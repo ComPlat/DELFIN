@@ -1,0 +1,32 @@
+# Weddell calibration tables rebuilt from the CSD must never enter the
+# repository.  The shipped tables in calibration/ are COD-derived and carry a
+# "source: COD ..." marker; a CSD licensee rebuilds the same files locally
+# (calibration/README.md) into WEDDELL_CALIBRATION_DIR, outside this tree.
+# These rules catch the places a rebuild can land in by mistake; the
+# repository licence guard (scripts/license_guard.py) refuses the same names
+# and, by content marker, any table whose source names the CSD.
+
+# the historical output location of the detectors' own calibrate modes
+detectors/_*.tsv
+detectors/_*.json
+detectors/_core_p999_bands.py
+detectors/_bond_sig_bands.py
+detectors/_torsion_bands.tsv
+detectors/_torsion_sigbands.tsv
+detectors/_torsion_l1.tsv
+
+# a CSD rebuild written next to the shipped tables under a marked name
+calibration/*.csd.*
+calibration/csd/
+calibration/local/
+calibration/private/
+calibration/_metal_overlap_ratios/
+calibration/GENERATED.tsv
+**/*_csd_prior*
+**/*_csd_bands*
+**/*_csd_floor*
+**/*_csd_landscape*
+**/*_csd_tables*
+
+# scratch output of the generators
+tools/calibration/out/

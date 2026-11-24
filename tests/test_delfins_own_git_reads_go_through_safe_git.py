@@ -66,6 +66,14 @@ ALLOWED = {
         "benchmark setup: builds its own fixture repository",
     "delfin/agent/pack/benchmark/setup/generalist_repo.py:git":
         "benchmark setup: builds its own fixture repository",
+    "delfin/weddell/tools/paired_floor.py:main":
+        "WEDDELL maintainer tool run by hand, never by the agent: "
+        "'rev-parse --short HEAD' of the checkout that holds the package, "
+        "recorded as provenance; reads one ref and runs nothing",
+    "delfin/weddell/tools/weddell_sync.py:_git":
+        "WEDDELL maintainer tool run by hand, never by the agent: reads the "
+        "HEAD and status of the development tree it copies from, to record "
+        "the source commit; runs no program of that repository",
 }
 
 

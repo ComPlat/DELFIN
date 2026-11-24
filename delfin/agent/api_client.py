@@ -3769,7 +3769,7 @@ _DELFIN_ENTRY_SCRIPT_BODY = (
     r"delfin/(?:__main__|main|cli|cli_\w+|build_up_complex|"
     r"cluster_bench/cli|guppy_sampling|guppy_batch|dev_cli|fixtures_store|"
     r"doc_server/(?:indexer|__main__)|tools/mcp_server|agent/cli|"
-    r"ops_server/__main__)\.py")
+    r"ops_server/__main__|weddell/(?:eye|__main__))\.py")
 _DELFIN_ENTRY_SCRIPT_RE = re.compile(
     r"(?:^|/)" + _DELFIN_ENTRY_SCRIPT_BODY + r"$", re.IGNORECASE)
 _DELFIN_PROGRAM_NAME_RE = re.compile(r"delfin(?:[-_][a-z0-9_-]+)?",

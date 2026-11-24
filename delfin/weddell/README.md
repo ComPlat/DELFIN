@@ -1,0 +1,300 @@
+<p align="center">
+  <img src="../logo/WEDDELL_readme_demo.gif" alt="Weddell logo animation" width="820">
+</p>
+
+<p align="center">
+  <a href="../../LICENSE"><img src="https://img.shields.io/badge/License-LGPL--3.0--or--later-blue.svg?style=for-the-badge" alt="License"></a>
+  <img src="https://img.shields.io/badge/data-license--clean-success.svg?style=for-the-badge" alt="License-clean">
+  <img src="https://img.shields.io/badge/verdict-reference--free%20core-blue.svg?style=for-the-badge" alt="Reference-free core">
+  <img src="https://img.shields.io/badge/part%20of-DELFIN-blueviolet.svg?style=for-the-badge" alt="Part of DELFIN">
+</p>
+
+# Weddell
+
+**Weddell** is the judge inside [DELFIN](../../README.md): given a built structure, or a whole
+isomer/conformer manifold, it decides -- **localised, per atom** -- whether the geometry is
+**chemically realistic**, and whether the manifold is **complete**. It is the instrument that
+[MANTA](../manta/README.md), DELFIN's coordination-structure constructor, is measured with;
+it works just as well on any other structure source (force-field builders, optimisers, crystal
+structures), because every check is pattern-based and never tied to a particular system or
+SMILES.
+
+> **Judge, don't trust.** A constructor can emit a structure that is topologically right and
+> geometrically wrong -- a metal sitting out of the plane of its donors, a ring torn open, a
+> hydrogen buried in a metal, an isomer missing from an ensemble that claims to be complete.
+> Weddell reports every such anomaly with the atoms that carry it, so a structure is never
+> accepted on a single number.
+
+## Quick start
+
+Install DELFIN (`pip install -e .` in the repository, optionally with
+`-c env/reference-environment.lock`), then judge a built structure or a whole
+manifold -- no crystal structures and no CSD licence needed:
+
+```bash
+# the whole calibrated battery on one built structure: a JSON record with
+# realism_score, n_findings, n_hard and one localised finding per anomaly
+delfin weddell full examples/manta_constructions/structures/ex_0001.xyz \
+    "C1=CC2=CC=CC3=C2[N+](=C1)[Pd-2]1([Se]3)[Se]C2=C3C(=CC=C2)C=CC=[N+]31"
+
+# the group-theoretic axis on a manifold: isomers built vs. the Polya count
+delfin weddell coverage examples/manta_constructions/structures/ex_0002.xyz \
+    "C1=CC2=CC=C3C=CC=[N+]4C3=C2[N+](=C1)[Cu-4]412([N+]3=CC=CC4=CC=C5C=CC=[N+]1C5=C43)[N+]1=CC=CC3=CC=C4C=CC=[N+]2C4=C31"
+
+# the same entry points as a module and as a console script
+python -m delfin.weddell full examples/manta_constructions/structures/ex_0003.xyz \
+    "[I][Cu-3]12[N+]3=CC=CC=C3[As](C3=CC=CC=[N+]31)C1=CC=CC=[N+]12"
+delfin-weddell measure examples/manta_constructions/structures/ex_0001.xyz
+```
+
+The first lines of `full` look like this (the finding names the atoms, zero-based):
+
+```
+{
+  "realism_score": 0.0,
+  "n_findings": 1,
+  "n_hard": 0,
+  "findings": [
+    {
+      "type": "aromatic_bla",
+      "where": "C1/C2/C3..",
+      "detail": "flat pyridine ring aromaticity destroyed: BLA 0.27A (crystal HOMA>-1.4, BLA<0.21)",
+      "severity": 1.092,
+      "atoms": [1, 2, 3, 8, 9, 10],
+      ...
+```
+
+With a local folder of reference crystal structures (`WEDDELL_CRYSTAL_DIR`,
+one `<id>.xyz` per structure) the same commands accept a reference id in
+place of the SMILES and add the crystal-anchored readings; see
+[Without a CCDC licence](#without-a-ccdc-licence).
+
+## Two axes
+
+| Axis | Question | How |
+|------|----------|-----|
+| **Geometric** | Is *this* geometry chemically correct? | bond lengths and angles against physically principled priors (Cordero/Pyykkö covalent radii, VSEPR ideal angles, bond-order-aware lengths), hybridisation and aromatic planarity derived from the input SMILES (RDKit), continuous-shape measure of the coordination polyhedron, metal-donor distances, intra- and inter-ligand clashes, torn rings and chains, explosion/decoordination -- **both extrema, too close and too far** |
+| **Group-theoretic** | Are *all* coordination isomers present? | Burnside/Pólya counting over the point group of the coordination polyhedron gives the theoretical count; MolBar barcodes de-duplicate the built frames into distinct isomers; **gap = theory − built** is the completeness deficit; with a reference structure the verdict also says whether the reference isomer is among the built ones |
+
+Every verdict judges the **whole manifold** across both axes (the best *valid* frame is chosen by
+scanning every frame), and the quality score is the whole battery -- RMSD against a reference is
+never more than a tiebreaker. Two guards (`quality_gate.py`, `manifold_gate.py`) assert these two
+properties when the package is imported, so an edit cannot silently regress them.
+
+## Usage
+
+```bash
+delfin weddell measure   structure.xyz                 # reference-free realism score + core anomalies
+delfin weddell full      structure.xyz "SMILES"        # the whole calibrated battery, one localised list
+delfin weddell coverage  manifold.xyz  "SMILES"        # isomers built vs theory (group-theoretic axis)
+delfin weddell inspect   structure.xyz "SMILES"        # human-readable report with atom indices
+delfin weddell check     structure.xyz "SMILES"        # SMILES-exact local geometry only
+```
+
+`delfin-weddell` and `python -m delfin.weddell` are the same command line. From Python:
+
+```python
+from delfin.weddell.eye import full, measure, coverage
+from delfin.weddell.detectors.full_verdict import run_full
+
+verdict = run_full(symbols, coordinates, smiles)   # {realism_score, n_findings, n_hard, findings: [...], per_detector}
+```
+
+Each finding is `{type, where, detail, severity, atoms, sources, n_detectors_agree, hard}`.
+`n_hard` counts findings from the detectors that are calibrated to be silent on clean crystal
+structures; everything else is advisory.
+
+## Without a CCDC licence
+
+Weddell runs **reference-free out of the box**: the core needs coordinates (and the SMILES for the
+SMILES-exact layer) and nothing else. **No crystal structure and no CSD-derived data table is
+distributed** with this package; the repository's licence guard (`scripts/license_guard.py`) and
+`tools/weddell_public_audit.py` refuse such files by name and by content marker.
+
+**What works without a licence** (everything the quick start shows):
+
+* every reference-free check -- the core realism score, the SMILES-exact per-atom geometry,
+  hybridisation and aromatic planarity, torsions, clashes, torn ligands, decoordination, the
+  continuous-shape measure of the coordination polyhedron, hydrogen placement, the
+  group-theoretic isomer count and the completeness gap;
+* the **calibration tables shipped in [`calibration/`](calibration)**: metal-ligand and
+  organic bond-length priors, the hydride prior, the terminal M=E bands, the donor-hybridisation
+  bands, the metal-overlap floor, the core p99.9 bands, the atom-signature bond bands, the
+  torsion landscape and the sp2 pyramidalisation ceilings -- all derived from the
+  **Crystallography Open Database (COD, CC0)** with the generators in
+  [`tools/calibration/`](tools/calibration), provenance in every file header
+  (`source: COD ...`) and in [`calibration/README.md`](calibration/README.md);
+* the **rule defaults**: a detector whose table is absent falls back to its built-in
+  physically principled default (covalent radii, VSEPR, bond-order lengths) and says so in its
+  record (`source='rule'`).
+
+**What needs a licence** (or your own crystal structures):
+
+* the **crystal-anchored readings** -- `full`/`coverage`/`inspect` with a reference id compare
+  the build with that crystal (`WEDDELL_CRYSTAL_DIR`, one `<id>.xyz` per reference; extracted
+  locally, never distributed); without the folder those readings report `no-reference`;
+* **CSD-calibrated tables**: the tables used inside the DELFIN project were derived from the
+  CSD; a licensee rebuilds them locally (below) and `WEDDELL_CALIBRATION_DIR` makes Weddell
+  prefer them over the shipped COD tables;
+* the **Mogul / CSD-API detectors** under [`oracle/`](oracle) and a few detectors
+  (`geometry_reference`, `metric_pucker`, `metric_angles`, ...) call the CSD Python API when
+  the `ccdc` package is importable; the imports are lazy and marked `# license-guard: allow`,
+  and without the package the functions report that the API is unavailable and nothing else
+  changes.
+
+**Rebuilding the CSD-calibrated tables with a licence.** Export the CSD to one single-complex
+`<refcode>.xyz` per structure with
+[`tools/calibration/export_csd_corpus.py`](tools/calibration/export_csd_corpus.py) (run with the
+CSD Python API interpreter; `--verify` checks the exported id list against the sha256, size and CSD
+release of our corpus recorded in [`calibration/CHECKSUMS`](calibration/CHECKSUMS) -- no refcode is
+distributed), then run the one-command rebuild into a folder OUTSIDE the repository and point
+Weddell at it:
+
+```bash
+python -m delfin.weddell.tools.calibration.rebuild_tables \
+    --corpus /path/to/csd_export --organic-corpus /path/to/csd_organic_export \
+    --smiles-pool /path/to/organic_ids_and_smiles.txt \
+    --ids-dir /path/to/ids --out ~/weddell_csd_tables --source-label "CSD 2026.1 export" --workers 16
+python -m delfin.weddell.tools.calibration.compare_tables verify \
+    delfin/weddell/calibration/CHECKSUMS ~/weddell_csd_tables      # content checksums, markers ignored
+export WEDDELL_CALIBRATION_DIR=~/weddell_csd_tables
+```
+
+Such a rebuilt table must never be committed: `.gitignore` under `delfin/weddell/` and the
+licence guard refuse the output names, and the guard also refuses any table whose provenance
+marker (`# source: ...` / `"source": ...`) names the CSD.
+
+Optional inputs, all through environment variables (documented in [`_config.py`](_config.py)):
+
+| Variable | What it points to |
+|----------|-------------------|
+| `WEDDELL_CALIBRATION_DIR` | locally rebuilt calibration tables; searched before the shipped `calibration/` folder. |
+| `WEDDELL_CRYSTAL_DIR` | reference crystal structures as `<id>.xyz`, for the crystal-anchored checks. |
+| `WEDDELL_SMILES_POOL` | an `<id>|<SMILES>` list so that a reference id can stand in for its SMILES on the command line. |
+| `WEDDELL_CHAMPION_HISTORY` | optional TSV (header + `<id>\t<best_rmsd>` rows) of a historical best-RMSD envelope; the eye's `validate()` reads it for the `champion` / `beats_champion` columns. Unset -> those columns stay `None`. |
+
+## What an eye verdict is defined by
+
+Two eye readings are comparable only when everything that feeds the verdict
+is identical. A verdict is defined by the tuple
+
+1. **eye commit** -- the commit of the Weddell eye (`SOURCE_COMMIT` records
+   the development commit this tree was synchronised from; the running copy's
+   own commit is what produced the rows),
+2. **delfin commit** -- the commit of the surrounding DELFIN library (the eye
+   imports shared DELFIN code),
+3. **SMILES source** -- where every system's SMILES came from (the pool file
+   configured through `WEDDELL_SMILES_POOL`, or the command line; a different
+   pool file is a different input even for the same ids),
+4. **table hashes** -- the content checksums of the calibration tables the
+   battery read (`calibration/CHECKSUMS` format; the shipped COD tables vs a
+   rebuilt set differ there), plus, for the crystal-anchored checks, the
+   crystal folder and, for the champion columns, the champion-history file.
+
+A comparison across any of these differences is not a like-for-like result.
+`tools/identity_check.py` verifies on real data that a copy reads an archive
+exactly like the original under the same input set.
+
+## Reading like the paper
+
+The WEDDELL readings reported in the MANTA/WEDDELL paper were made with the
+eye at the development commit recorded in `SOURCE_COMMIT` (the files of this
+package are that commit's files, ported mechanically; see
+`MIGRATION_NOTES.md`) and with the judge switches listed in
+[`configs/paper_2026.env`](configs/paper_2026.env) (the judge configuration
+of the paper's Supplementary Data). Most of these switches default to off, so
+an unconfigured run is not a paper reading. To read with the paper's switches:
+
+```bash
+set -a; . delfin/weddell/configs/paper_2026.env; set +a
+export WEDDELL_SMILES_POOL=/path/to/ids_and_smiles.txt        # <id>|<SMILES>
+export WEDDELL_CALIBRATION_DIR=~/weddell_csd_tables            # optional, CSD licence holders only
+export WEDDELL_CRYSTAL_DIR=/path/to/crystal_xyz                # optional, for the crystal-anchored fields
+delfin weddell validate <package> ON --json rows.json
+```
+
+The paper readings used CSD-calibrated tables and local crystal structures;
+neither is distributed. With the shipped COD tables every field that reads a
+calibration table may differ from the paper readings, and without a crystal
+folder the crystal-anchored fields report `no-reference`.
+
+## Data inputs of the eye
+
+| Input | Where it comes from | Default without it |
+|-------|--------------------|--------------------|
+| SMILES pool | `WEDDELL_SMILES_POOL` (aliases `EYE_SMILES_POOL`, `WEDDELL_BATCH`) | reference ids must be given with a SMILES on the command line |
+| Crystal dir | `WEDDELL_CRYSTAL_DIR` (alias `EYE_CCDC_DIR`) | crystal-anchored checks report `no-reference` |
+| Calibration dir | `WEDDELL_CALIBRATION_DIR` (searched first), then the shipped `calibration/` | shipped COD-derived tables (see below) |
+| Champion history | `WEDDELL_CHAMPION_HISTORY` | `champion` / `beats_champion` columns are `None` |
+| Probe library (geom audit tools) | `tools/eval/rw_probe.py`, shipped; `WEDDELL_PROBE_DIR` substitutes another copy | -- |
+
+**Shipped COD defaults.** The tables in `calibration/` are derived from the
+Crystallography Open Database (CC0), complete COD set as of 2026-05-21,
+cleaned to one complete molecule per entry: 117 427 metal-complex and 54 216
+organic structures. Their COD ids are shipped in `calibration/cod/` so the
+tables regenerate from the public database; `calibration/CHECKSUMS` holds the
+content checksum of every table (markers stripped).
+
+**Deriving the CSD versions (licence holders only).** Export the CSD to one
+single-complex `<refcode>.xyz` per structure with
+`tools/calibration/export_csd_corpus.py --out-dir DIR --verify` (its id list is checked against
+the checksum of our corpus in `calibration/CHECKSUMS`), run
+`python -m delfin.weddell.tools.calibration.rebuild_tables --corpus DIR --out
+OUT_DIR --source-label "CSD ..."` with `OUT_DIR` outside the repository,
+verify with `python -m delfin.weddell.tools.calibration.compare_tables verify
+calibration/CHECKSUMS OUT_DIR --set csd`, and point `WEDDELL_CALIBRATION_DIR`
+at `OUT_DIR`. CSD-derived tables must never be committed into this
+repository: the licence guard refuses them by name and by provenance marker
+(see [`calibration/README.md`](calibration/README.md) and
+[`LICENSE_GUARD.md`](../../LICENSE_GUARD.md)).
+
+## Layout
+
+```
+delfin/weddell/
+  eye.py              command line and library entry (measure / full / coverage / inspect / check ...)
+  quality_gate.py     import-time guard: quality is the whole battery, RMSD is a tiebreaker only
+  manifold_gate.py    import-time guard: every verdict judges the whole manifold on every axis
+  _config.py          optional data locations (environment variables), calibration lookup
+  configs/            paper_2026.env: the judge switches of the paper readings (opt-in)
+  calibration/        the shipped COD-derived calibration tables, their provenance, checksums,
+                      the COD id lists (README.md, CHECKSUMS, cod/)
+  detectors/          the calibrated detector battery
+    full_verdict.py           the aggregator: runs the battery on one structure, merges and de-duplicates
+    whole_system_anomaly.py   reference-free core score
+    smiles_geometry_check.py  SMILES-exact per-atom ideal geometry (RDKit)
+    metric_coord_shape.py     continuous shape measure of the coordination polyhedron
+    find_isomer_completeness.py / _polya_theory.py   the group-theoretic axis
+    find_*.py, metric_*.py    the individual detectors
+  oracle/             crystal-anchored comparisons (optional; some use the CSD Python API)
+  tools/              calibration on the user's own corpus, paired crystal floor, licence guard,
+                      the sync and audit scripts of the public copy
+    calibration/      the generators of every shipped table (rebuild_tables.py = one command for
+                      all of them; compare_tables.py = content checksums and diffs)
+```
+
+## Adding a detector
+
+1. Write `adapt_<name>(syms, P, smiles=None)` in `detectors/full_verdict.py` returning
+   `[{type, where, detail, severity, atoms}, ...]` -- only the detector's calibrated hard flags,
+   wrapped in `try/except -> []`.
+2. Show that it is silent on clean crystal structures (`tools/calibrate_full.py` on your own
+   corpus); if it is not, gate it or leave it out and record the reason.
+3. Append `(key, fn, tier, types, calibration_note)` to `_REGISTRY`. The verdict, the
+   de-duplication and `inspect` all read from it.
+
+## Dependencies
+
+Core: numpy, scipy, networkx, RDKit (all DELFIN dependencies). Optional: MolBar (isomer
+de-duplication on the group-theoretic axis; without it the axis falls back to a heavy-atom
+clustering), pymatgen/ChemEnv (coordination-environment cross-check), spyrmsd
+(symmetry-corrected RMSD against a reference), `ccdc` (CSD Python API, licence holders only).
+Install the optional open-source ones with `pip install "delfin-complat[weddell]"`.
+
+## Honestly still open
+
+The completeness gap is a count, not yet the list of the missing isomers; the theoretical count is
+an upper bound over all polyhedra DELFIN considers for a coordination number; multi-metal complexes
+are judged on the primary metal; conformer completeness is measured against a reference only. A
+blind spot is invisible until a wider view -- a human eye, a crystal, the whole built space --
+exposes it, so Weddell converges through use and is never provably finished.

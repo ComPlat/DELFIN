@@ -258,6 +258,16 @@ analysis = [
 orca = [
     "orca-pi==2.0.0",
 ]
+# Optional open-source libraries of the Weddell judge (delfin/weddell/README.md):
+# MolBar de-duplicates built frames into distinct isomers, pymatgen/ChemEnv
+# cross-checks the coordination environment, spyrmsd gives symmetry-corrected
+# RMSD against a reference. Without them the affected axes fall back to their
+# built-in alternatives; nothing in the reference-free core needs them.
+weddell = [
+    "molbar",
+    "pymatgen",
+    "spyrmsd",
+]
 ai-foundation = [
     "transformers",
     "torch",
@@ -387,6 +397,7 @@ delfin_NMR = "delfin.cli_nmr_report:main"
 delfin-json = "delfin.cli_delfin_collect:main"
 delfin-build = "delfin.build_up_complex:main"
 delfin-manta = "delfin.cli_manta:main"
+delfin-weddell = "delfin.weddell.eye:main"
 delfin-cluster = "delfin.cluster_bench.cli:main"
 delfin-guppy = "delfin.guppy_sampling:main"
 delfin-guppy-batch = "delfin.guppy_batch:main"
@@ -404,9 +415,29 @@ delfin-ops-server = "delfin.ops_server.__main__:main"
 
 [tool.setuptools.packages.find]
 where = ["."]
+# delfin.weddell is the structure judge (delfin/weddell/README.md); like
+# delfin.manta it is a sub-package of delfin and ships with it.
 include = ["delfin*"]
 
 [tool.setuptools.package-data]
+# Weddell ships code, its provenance notes and the COD-derived calibration
+# tables (delfin/weddell/calibration/README.md); the baked _*.py tables are
+# Python modules and travel with the package code.
+"delfin.weddell" = [
+    "README.md",
+    "MIGRATION_NOTES.md",
+    "SOURCE_COMMIT",
+    "SYNC_MANIFEST.txt",
+    "tools/audit_allowlist.txt",
+    "tools/eval/*.sh",
+    "tools/eval/README.md",
+    "calibration/_*.tsv",
+    "calibration/_*.json",
+    "calibration/CHECKSUMS",
+    "calibration/README.md",
+    "configs/*.env",
+    "calibration/cod/*.ids.gz",
+]
 "delfin" = [
     "installers/*.sh",
     # Fed over the tunnel by delfin/remote/install.py.

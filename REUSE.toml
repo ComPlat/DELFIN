@@ -67,3 +67,16 @@ SPDX-FileCopyrightText = [
     "Crystallography Open Database contributors (crystal structures, dedicated to the public domain)",
 ]
 SPDX-License-Identifier = "LGPL-3.0-or-later AND CC0-1.0"
+
+# WEDDELL's calibration corpora: the identifiers of the Crystallography Open
+# Database entries (https://www.crystallography.net) its shipped tables were
+# measured on. COD releases its data under CC0 1.0. The tables themselves are
+# DELFIN's own statistics and stay under the bulk annotation above
+# (THIRD_PARTY_NOTICES.md, section 1.4).
+[[annotations]]
+path = "delfin/weddell/calibration/cod/*.ids.gz"
+precedence = "override"
+SPDX-FileCopyrightText = [
+    "Crystallography Open Database contributors (dedicated to the public domain)",
+]
+SPDX-License-Identifier = "CC0-1.0"
