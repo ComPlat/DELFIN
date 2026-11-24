@@ -1,0 +1,195 @@
+# Files written by tools/weddell_sync.py (destination <- source, relative to the
+# weddell folder on both sides).  Files not listed here are owned by the repository.
+eye.py	<-	eye.py
+manifold_gate.py	<-	manifold_gate.py
+quality_gate.py	<-	quality_gate.py
+detectors/_bond_criterion.py	<-	detectors/_bond_criterion.py
+detectors/_burnside_groups.py	<-	detectors/_burnside_groups.py
+detectors/_crystal_api_utils.py	<-	detectors/_ccdc_utils.py
+detectors/_md_cutoff_table.py	<-	detectors/_md_cutoff_table.py
+detectors/_oxidation_state_eye.py	<-	detectors/_oxidation_state_eye.py
+detectors/_polya_isomer_count.py	<-	detectors/_polya_isomer_count.py
+detectors/_polya_theory.py	<-	detectors/_polya_theory.py
+detectors/_polyhedra.py	<-	detectors/_polyhedra.py
+detectors/_pyramid_table.py	<-	detectors/_pyramid_table.py
+detectors/_stereo_ref.py	<-	detectors/_stereo_ref.py
+detectors/agent_readable_report.py	<-	detectors/agent_readable_report.py
+detectors/aggregate_all_results.py	<-	detectors/aggregate_all_results.py
+detectors/anomaly_triage.py	<-	detectors/anomaly_triage.py
+detectors/atom_type_classifier.py	<-	detectors/atom_type_classifier.py
+detectors/atropisomer_sign.py	<-	detectors/atropisomer_sign.py
+detectors/auto_dispatch_proposal.py	<-	detectors/auto_dispatch_proposal.py
+detectors/bond_length_distribution.py	<-	detectors/bond_length_distribution.py
+detectors/bond_order_preservation.py	<-	detectors/bond_order_preservation.py
+detectors/bond_order_preservation_v2.py	<-	detectors/bond_order_preservation_v2.py
+detectors/bond_pair_ideals.py	<-	detectors/bond_pair_ideals.py
+detectors/bvs_check.py	<-	detectors/bvs_check.py
+detectors/calibrate_on_crystals.py	<-	detectors/calibrate_ccdc.py
+detectors/calibration_framework.py	<-	detectors/calibration_framework.py
+detectors/causal_triage.py	<-	detectors/causal_triage.py
+detectors/charge_balance.py	<-	detectors/charge_balance.py
+detectors/cn_match.py	<-	detectors/cn_match.py
+detectors/cod_rmsd.py	<-	detectors/cod_rmsd.py
+detectors/compute_ligand_angles.py	<-	detectors/compute_ligand_angles.py
+detectors/compute_polyhedron_match.py	<-	detectors/compute_polyhedron_match.py
+detectors/conjugated_torsion.py	<-	detectors/conjugated_torsion.py
+detectors/csd_rmsd_best_isomer.py	<-	detectors/csd_rmsd_best_isomer.py
+detectors/cshm_score.py	<-	detectors/cshm_score.py
+detectors/detector_severity_aggregator.py	<-	detectors/detector_severity_aggregator.py
+detectors/dihedral_realism.py	<-	detectors/dihedral_realism.py
+detectors/ez_stereo.py	<-	detectors/ez_stereo.py
+detectors/find_amine_h_orientation.py	<-	detectors/find_amine_h_orientation.py
+detectors/find_angle_realism.py	<-	detectors/find_angle_realism.py
+detectors/find_aromaticity.py	<-	detectors/find_aromaticity.py
+detectors/find_arrangement.py	<-	detectors/find_arrangement.py
+detectors/find_bridging_hapticity.py	<-	detectors/find_bridging_hapticity.py
+detectors/find_chelate_planarity.py	<-	detectors/find_chelate_planarity.py
+detectors/find_conformational_analysis.py	<-	detectors/find_conformational_analysis.py
+detectors/find_conformer_completeness.py	<-	detectors/find_conformer_completeness.py
+detectors/find_conformer_coverage.py	<-	detectors/find_conformer_coverage.py
+detectors/find_coord_angle.py	<-	detectors/find_coord_angle.py
+detectors/find_coord_angle_rmsd.py	<-	detectors/find_coord_angle_rmsd.py
+detectors/find_coord_geometry_realism.py	<-	detectors/find_coord_geometry_realism.py
+detectors/find_csd_disorder_cases.py	<-	detectors/find_csd_disorder_cases.py
+detectors/find_csd_vs_delfin_diff.py	<-	detectors/find_csd_vs_delfin_diff.py
+detectors/find_determinism.py	<-	detectors/find_determinism.py
+detectors/find_donor_angle.py	<-	detectors/find_donor_angle.py
+detectors/find_donor_h_toward_metal.py	<-	detectors/find_donor_h_toward_metal.py
+detectors/find_donor_hybridisation.py	<-	detectors/find_donor_hybridisation.py
+detectors/find_electronic_geometry.py	<-	detectors/find_electronic_geometry.py
+detectors/find_energy_realism.py	<-	detectors/find_energy_realism.py
+detectors/find_env_realism.py	<-	detectors/find_env_realism.py
+detectors/find_equivalent_bond_alternance.py	<-	detectors/find_equivalent_bond_alternance.py
+detectors/find_failure_mode_classifier.py	<-	detectors/find_failure_mode_classifier.py
+detectors/find_frame_consistency.py	<-	detectors/find_frame_consistency.py
+detectors/find_functional_group_geometry.py	<-	detectors/find_functional_group_geometry.py
+detectors/find_geometry_faults.py	<-	detectors/find_geometry_faults.py
+detectors/find_graph_geometry.py	<-	detectors/find_graph_geometry.py
+detectors/find_h_anomaly.py	<-	detectors/find_h_anomaly.py
+detectors/find_h_clash.py	<-	detectors/find_h_clash.py
+detectors/find_h_realism.py	<-	detectors/find_h_realism.py
+detectors/find_h_realism_extended.py	<-	detectors/find_h_realism_extended.py
+detectors/find_hapto_bridging_completeness.py	<-	detectors/find_hapto_bridging_completeness.py
+detectors/find_hapto_integrity.py	<-	detectors/find_hapto_integrity.py
+detectors/find_hydride_donor.py	<-	detectors/find_hydride_donor.py
+detectors/find_inter_ligand_clash.py	<-	detectors/find_inter_ligand_clash.py
+detectors/find_isomer_completeness.py	<-	detectors/find_isomer_completeness.py
+detectors/find_isomer_coverage.py	<-	detectors/find_isomer_coverage.py
+detectors/find_isomer_coverage_gap.py	<-	detectors/find_isomer_coverage_gap.py
+detectors/find_isomer_coverage_named.py	<-	detectors/find_isomer_coverage_named.py
+detectors/find_isomer_dedup.py	<-	detectors/find_isomer_dedup.py
+detectors/find_ligand_collapse.py	<-	detectors/find_ligand_collapse.py
+detectors/find_ligand_dimension_collapse.py	<-	detectors/find_ligand_dimension_collapse.py
+detectors/find_ligand_quality.py	<-	detectors/find_ligand_quality.py
+detectors/find_ligand_specific.py	<-	detectors/find_ligand_specific.py
+detectors/find_local_geom_vs_refs.py	<-	detectors/find_local_geom_vs_refs.py
+detectors/find_lone_pair_coordination.py	<-	detectors/find_lone_pair_coordination.py
+detectors/find_macrocycle_integrity.py	<-	detectors/find_macrocycle_integrity.py
+detectors/find_md_break.py	<-	detectors/find_md_break.py
+detectors/find_metal_atom_overlap.py	<-	detectors/find_metal_atom_overlap.py
+detectors/find_metal_specific.py	<-	detectors/find_metal_specific.py
+detectors/find_methyl_angle_quality.py	<-	detectors/find_methyl_angle_quality.py
+detectors/find_ml_bond_length.py	<-	detectors/find_ml_bond_length.py
+detectors/find_nitrate_geometry.py	<-	detectors/find_nitrate_geometry.py
+detectors/find_noncovalent_ww.py	<-	detectors/find_noncovalent_ww.py
+detectors/find_organic_bond_length.py	<-	detectors/find_organic_bond_length.py
+detectors/find_pi_coordination_geometry.py	<-	detectors/find_pi_coordination_geometry.py
+detectors/find_polya_completeness.py	<-	detectors/find_polya_completeness.py
+detectors/find_pyramidalization.py	<-	detectors/find_pyramidalization.py
+detectors/find_severe_atom_overlap.py	<-	detectors/find_severe_atom_overlap.py
+detectors/find_sigma_ligand_planarity.py	<-	detectors/find_sigma_ligand_planarity.py
+detectors/find_smiles_topology_match.py	<-	detectors/find_smiles_topology_match.py
+detectors/find_sp3_carbon_donor_geometry.py	<-	detectors/find_sp3_carbon_donor_geometry.py
+detectors/find_sp3_geometry.py	<-	detectors/find_sp3_geometry.py
+detectors/find_stereo_correctness.py	<-	detectors/find_stereo_correctness.py
+detectors/find_stereocenter_completeness.py	<-	detectors/find_stereocenter_completeness.py
+detectors/find_structure_intact.py	<-	detectors/find_structure_intact.py
+detectors/find_substructure_integrity.py	<-	detectors/find_substructure_integrity.py
+detectors/find_symmetry.py	<-	detectors/find_symmetry.py
+detectors/find_tmc_bond_sanity.py	<-	detectors/find_tmc_bond_sanity.py
+detectors/find_topology_diagnostic.py	<-	detectors/find_topology_diagnostic.py
+detectors/find_topology_diagnostic_v2.py	<-	detectors/find_topology_diagnostic_v2.py
+detectors/find_topology_loss.py	<-	detectors/find_topology_loss.py
+detectors/find_topology_preservation.py	<-	detectors/find_topology_preservation.py
+detectors/find_torsion.py	<-	detectors/find_torsion.py
+detectors/find_triangle_h.py	<-	detectors/find_triangle_h.py
+detectors/find_xh_integrity.py	<-	detectors/find_xh_integrity.py
+detectors/full_verdict.py	<-	detectors/full_verdict.py
+detectors/functional_group_realism.py	<-	detectors/functional_group_realism.py
+detectors/gen_vs_ref.py	<-	detectors/gen_vs_ref.py
+detectors/geometry_reference.py	<-	detectors/geometry_reference.py
+detectors/hapto_count_match.py	<-	detectors/hapto_count_match.py
+detectors/hapto_realism.py	<-	detectors/hapto_realism.py
+detectors/iso_guard.py	<-	detectors/iso_guard.py
+detectors/ligand_topology.py	<-	detectors/ligand_topology.py
+detectors/linkage_isomer_completeness.py	<-	detectors/linkage_isomer_completeness.py
+detectors/metal_bond_asymmetry.py	<-	detectors/metal_bond_asymmetry.py
+detectors/metric_angles.py	<-	detectors/metric_angles.py
+detectors/metric_cod_fragment_lookup.py	<-	detectors/metric_cod_fragment_lookup.py
+detectors/metric_coord_geom.py	<-	detectors/metric_coord_geom.py
+detectors/metric_coord_shape.py	<-	detectors/metric_coord_shape.py
+detectors/metric_donor_collapse.py	<-	detectors/metric_donor_collapse.py
+detectors/metric_fragment_fit.py	<-	detectors/metric_fragment_fit.py
+detectors/metric_h_axis.py	<-	detectors/metric_h_axis.py
+detectors/metric_hapto_unit.py	<-	detectors/metric_hapto_unit.py
+detectors/metric_inter_ligand_clash.py	<-	detectors/metric_inter_ligand_clash.py
+detectors/metric_md_angle_realism.py	<-	detectors/metric_md_angle_realism.py
+detectors/metric_md_direction.py	<-	detectors/metric_md_direction.py
+detectors/metric_md_short_collapse.py	<-	detectors/metric_md_short_collapse.py
+detectors/metric_pucker.py	<-	detectors/metric_pucker.py
+detectors/metric_ring_conformation.py	<-	detectors/metric_ring_conformation.py
+detectors/metric_stereo.py	<-	detectors/metric_stereo.py
+detectors/metric_two_coord_angle.py	<-	detectors/metric_two_coord_angle.py
+detectors/mm_distance_check.py	<-	detectors/mm_distance_check.py
+detectors/molbar_helper.py	<-	detectors/molbar_helper.py
+detectors/nonbonded_vdw_check.py	<-	detectors/nonbonded_vdw_check.py
+detectors/proton_state.py	<-	detectors/proton_state.py
+detectors/regression_triage.py	<-	detectors/regression_triage.py
+detectors/ring_piercing.py	<-	detectors/ring_piercing.py
+detectors/rs_stereo.py	<-	detectors/rs_stereo.py
+detectors/run_all_detectors.py	<-	detectors/run_all_detectors.py
+detectors/run_calibration.py	<-	detectors/run_calibration.py
+detectors/smiles_geometry_check.py	<-	detectors/smiles_geometry_check.py
+detectors/stereo_consistency.py	<-	detectors/stereo_consistency.py
+detectors/test_iso_guard.py	<-	detectors/test_iso_guard.py
+detectors/theoretical_isomers.py	<-	detectors/theoretical_isomers.py
+detectors/too_short_bonds.py	<-	detectors/too_short_bonds.py
+detectors/torsion_band.py	<-	detectors/torsion_band.py
+detectors/whole_system_anomaly.py	<-	detectors/whole_system_anomaly.py
+detectors/wired_detector_calibration.py	<-	detectors/wired_detector_calibration.py
+oracle/crystal_compare.py	<-	oracle/ccdc_compare.py
+oracle/crystal_overlay_symmetric.py	<-	oracle/ccdc_overlay_symmetric.py
+oracle/crystal_validate.py	<-	oracle/ccdc_validate.py
+oracle/conformer_entropy.py	<-	oracle/conformer_entropy.py
+oracle/csd_substructure_distributions.py	<-	oracle/csd_substructure_distributions.py
+oracle/find_hbond_geometry.py	<-	oracle/find_hbond_geometry.py
+oracle/find_hbond_propensity.py	<-	oracle/find_hbond_propensity.py
+oracle/find_interaction_map.py	<-	oracle/find_interaction_map.py
+oracle/native_geometry_analyser_pool.py	<-	oracle/native_mogul_pool.py
+oracle/simulated_xrd_pattern.py	<-	oracle/simulated_xrd_pattern.py
+tools/license_guard.py	<-	tools/license_guard.py
+tools/eye_integrity.py	<-	tools/eye_integrity.py
+tools/calibrate_full.py	<-	tools/calibrate_full.py
+tools/paired_floor.py	<-	tools/paired_floor.py
+tools/paired_floor_report.py	<-	tools/paired_floor_report.py
+tools/h_geometry.py	<-	tools/h_geometry.py
+
+# Not copied, with the reason:
+detectors/_bond_sig_bands.py	band table derived from licensed crystal data (env-gated consumer)
+detectors/_core_p999_bands.py	band table derived from licensed crystal data (env-gated consumer)
+detectors/_donor_hyb_bands.tsv	calibration table derived from licensed crystal data
+detectors/_donor_hyb_bands_v1_ohne_metallklasse.tsv	superseded calibration table (licensed crystal data)
+detectors/_donor_hyb_bands_v2_metallklasse_SCHLECHTER.tsv	superseded calibration table (licensed crystal data)
+detectors/_hydride_prior.json	prior derived from licensed crystal data
+detectors/_metal_overlap_floor.json	floor table derived from licensed crystal data
+detectors/_ml_multiple_bond_bands.tsv	calibration table derived from licensed crystal data
+detectors/_ml_prior.json	prior derived from licensed crystal data
+detectors/_org_bond_prior.json	prior derived from licensed crystal data
+detectors/_pyramid_env_ceilings.py	ceiling table derived from licensed crystal data
+detectors/_pyramid_env_ceilings_cod.py	duplicate of calibration/_pyramid_env_ceilings.py (the shipped COD table)
+detectors/_torsion_bands.tsv	torsion band table derived from licensed crystal data
+detectors/_torsion_l1.tsv	torsion band table derived from licensed crystal data
+detectors/_torsion_landscape.json	landscape table derived from licensed crystal data
+detectors/_torsion_sigbands.tsv	torsion band table derived from licensed crystal data
+detectors/per_element_bond_accuracy.py	needs a crystal-derived binary fragment library that is not shipped
+oracle/correct_ccdc_h_positions.py	depends on a private helper script outside Weddell
