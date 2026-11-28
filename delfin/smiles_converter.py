@@ -4813,35 +4813,31 @@ def smiles_to_xyz_mace(smiles: str) -> Tuple[Optional[str], Optional[str]]:
 def smiles_to_xyz_rxembed(smiles: str) -> Tuple[Optional[str], Optional[str]]:
     """Convert a SMILES to XYZ using rxembed (first frame).
 
-    The best-input rule runs first: rxembed builds from the dative form of
-    DELFIN's split (``delfin.common.constructor_inputs.input_for``), same
-    molecule as the drawn SMILES, every polyhedron of its register for the
-    site count.  Same shared build as the dashboard's RXEMBED button, in
-    rxembed's own environment (``DELFIN_RXEMBED_PYTHON``, or the one the
-    installer built).  The first frame is the first conformer of the first
-    species rxembed lists.
+    Same shared build as the dashboard's RXEMBED button, in rxembed's own
+    environment (``DELFIN_RXEMBED_PYTHON``, or the one the installer built).
+    ``build_frames`` applies the best-input rule
+    (``delfin.common.constructor_inputs.input_for``): rxembed builds the dative
+    form of DELFIN's split, strictly the same molecule as the SMILES, on every
+    polyhedron of its register for the site count.  The first frame is the
+    first conformer of the first species rxembed lists.
     """
-    from delfin.common.constructor_inputs import input_for
     from delfin.common.external_builders import build_first_xyz
-    best = input_for('rxembed', smiles)
-    return build_first_xyz('rxembed', best['smiles'], options={'geometries': best['geometries'] or 'all'})
+    return build_first_xyz('rxembed', smiles)
 
 
 def smiles_to_xyz_molassembler(smiles: str) -> Tuple[Optional[str], Optional[str]]:
     """Convert a SMILES to XYZ using Molassembler (first frame).
 
-    The best-input rule runs first: Molassembler reads the charge-separated
-    form, which is what the SMILES already is (``input_for`` returns
-    ``as drawn`` for it).  Same shared build as the dashboard's MOLASSEMBLER
-    button: every stereoisomer, ten distance-geometry conformers each, in
-    Molassembler's own environment (``DELFIN_MOLASSEMBLER_PYTHON``).
-    Dative bonds (``->``) cannot be read by Molassembler; such a SMILES is
-    an error, never another builder.
+    Same shared build as the dashboard's MOLASSEMBLER button: every stereoisomer
+    of every shape combination per metal centre, ten distance-geometry
+    conformers each, in Molassembler's own environment
+    (``DELFIN_MOLASSEMBLER_PYTHON``).  Molassembler's reader has no dative bond;
+    ``build_frames`` writes a SMILES with arrows charge-separated first
+    (``delfin.common.constructor_inputs.input_for``).  The first frame is the
+    first conformer of the first isomer of the shape Molassembler infers.
     """
-    from delfin.common.constructor_inputs import input_for
     from delfin.common.external_builders import build_first_xyz
-    best = input_for('molassembler', smiles)
-    return build_first_xyz('molassembler', best['smiles'], options={'shapes': 'all'})
+    return build_first_xyz('molassembler', smiles)
 
 
 def smiles_to_xyz_metallogen(smiles: str) -> Tuple[Optional[str], Optional[str]]:

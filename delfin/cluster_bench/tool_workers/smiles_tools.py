@@ -459,10 +459,12 @@ def run_molassembler(smiles, work, options=None):
     with_metal = [m for m in mols
                   if any(_masm_element(m, i) in _ST_METALS for i in range(m.graph.V))]
     mol = max(with_metal or mols, key=lambda x: x.graph.V)
-    if opts.get("shapes", "default") == "all":
-        frames, extra = _masm_all_shapes(masm, mol, masm_shape_combos(masm, mol, "all"), work, opts)
+    combos = masm_shape_combos(masm, mol, "all") if opts.get("shapes", "default") == "all" else []
+    if len(combos) > 1:
+        frames, extra = _masm_all_shapes(masm, mol, combos, work, opts)
         extra["n_components"] = len(mols)
         return frames, extra
+    # One shape only (no metal centre, or a site count with one shape): the build as before.
     cap = int(opts["max_isomers"])
     isomers = []
     _masm_enumerate(mol, isomers, cap + 1)

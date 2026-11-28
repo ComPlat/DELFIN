@@ -2,31 +2,38 @@
 
 The Ketcher editor hands DELFIN's charge-separated form (a drawn dative bond
 becomes ``[N+]`` on the donor and one minus per accepted bond on the metal,
-``delfin.dashboard.ketcher._charge_separate_dative``).  That form is what
-MANTA, Architector, molSimplify, epic-MACE, MetalloGen and Molassembler read.
-The benchmark found rxembed clearly better from the dative form -- dative
-bonds donor->metal, charged anionic ligands -- with every polyhedron of its
-register for the coordination number, so rxembed gets its own rewrite;
-Molassembler keeps the charge-separated form as written.
+:func:`charge_separate_dative`).  That form is what MANTA, Architector,
+molSimplify, epic-MACE, MetalloGen, MeCoBi and Molassembler read; the last
+four take DELFIN's split of it.  The benchmark fixed two more rules before
+any result:
 
-:func:`input_for` is the one rule: the dashboard and the pipeline call it once
-per build, so every entry point hands the same input.  The polyhedron and
-shape enumeration needs rxembed / Molassembler themselves, so it runs inside
-the workers (``delfin.cluster_bench.tool_workers.smiles_tools``), not here:
-``run_rxembed`` with ``options['geometries'] == 'all'`` builds every polyhedron
-of rxembed's register for the site count, ``run_molassembler`` with
-``options['shapes'] == 'all'`` every shape combination per metal centre.
-``'default'`` as the option reproduces the old runs.
+* rxembed builds clearly better from the dative form -- dative bonds
+  donor->metal, charged anionic ligands -- with every polyhedron of its
+  register for the site count, so rxembed gets its own rewrite, accepted
+  only when it is strictly the same molecule (:func:`strict_key`);
+* Molassembler's reader has no dative bond, so a SMILES written with arrows
+  reaches it charge-separated (same molecule, checked the same way), with
+  every shape combination per metal centre.
+
+:func:`input_for` is the one rule.  ``delfin.common.external_builders.
+build_frames`` applies it to every build, so the dashboard's buttons, CONTROL's
+smiles_converter and the pipeline block smiles_to_xyz all hand the same input;
+the Submit tab shows it.  The polyhedron and shape enumeration needs rxembed /
+Molassembler themselves, so it runs inside the workers
+(``delfin.cluster_bench.tool_workers.smiles_tools``): ``input_for`` only names
+the worker options (``geometries='all'``, ``shapes='all'``), whose own
+default ``'default'`` reproduces the old runs and the cluster batch.
 """
 
 from __future__ import annotations
 
-__all__ = ["input_for", "BuildError"]
+__all__ = ["input_for", "BuildError", "charge_separate_dative", "strict_key", "dative_from_spec"]
 
 from delfin.common.external_builders import BuildError, split_complex_smiles
 
 AS_DRAWN = "as drawn"
 DATIVE = "dative"
+CHARGE_SEPARATED = "charge-separated"
 
 
 def _rdkit_mol(smi):
@@ -37,6 +44,54 @@ def _rdkit_mol(smi):
     pp = Chem.SmilesParserParams()
     pp.removeHs = False
     return Chem.MolFromSmiles(smi, pp)
+
+
+def _rdkit_mol_any(smi):
+    """Like :func:`_rdkit_mol`, else unsanitised (a hypervalent donor drawn with a plain bond)."""
+    from rdkit import Chem
+
+    m = _rdkit_mol(smi)
+    if m is not None:
+        return m
+    pp = Chem.SmilesParserParams()
+    pp.removeHs = False
+    pp.sanitize = False
+    m = Chem.MolFromSmiles(smi, pp)
+    if m is not None:
+        m.UpdatePropertyCache(strict=False)
+    return m
+
+
+def charge_separate_dative(mol):
+    """Turn the dative bonds of *mol* into the charge-separated form, in place.
+
+    The donor gets one plus and the acceptor one minus per bond; the donor's
+    hydrogens are written down before the count is frozen, or an ammonia
+    donor comes back as a bare nitrogen ([NH3]->[Pt] became [N+][Pt-]).  The
+    one definition: the Ketcher editor brings a drawing into DELFIN's form with
+    it, and Molassembler's input is written with it.  Returns how many bonds
+    were converted.
+    """
+    from rdkit import Chem
+
+    editable = Chem.RWMol(mol)
+    moved = 0
+    for bond in editable.GetBonds():
+        if bond.GetBondType() != Chem.BondType.DATIVE:
+            continue
+        # The arrow points from the donor to what accepts it.
+        donor = bond.GetBeginAtom()
+        acceptor = bond.GetEndAtom()
+        bond.SetBondType(Chem.BondType.SINGLE)
+        donor.SetFormalCharge(donor.GetFormalCharge() + 1)
+        acceptor.SetFormalCharge(acceptor.GetFormalCharge() - 1)
+        donor.SetNumExplicitHs(donor.GetTotalNumHs())
+        donor.SetNoImplicit(True)
+        moved += 1
+    if not moved:
+        return 0
+    mol.__init__(editable.GetMol())
+    return moved
 
 
 def dative_from_spec(spec):
@@ -128,88 +183,190 @@ def strict_key(mol):
             int(sum(a.GetFormalCharge() for a in mol.GetAtoms())), n_h)
 
 
-def _rxembed_reads(dative_smiles):
-    """``(readable, detail)`` -- can rxembed read the dative form?
+def _split(smiles):
+    """``(spec, None)`` of DELFIN's split, or ``(None, why)``."""
+    try:
+        return split_complex_smiles(smiles), None
+    except BuildError as exc:
+        return None, str(exc)[:200]
+    except Exception as exc:  # noqa: BLE001 - an input the split cannot read is a note, never a crash
+        return None, "%s: %s" % (type(exc).__name__, str(exc)[:200])
 
-    rxembed runs in an environment of its own; where it imports (the worker),
-    the check is real ``rx.isomers``.  Where it does not (DELFIN's
-    interpreter), the form itself is what the benchmark ran, and the worker
-    confirms: ``run_rxembed`` raises ``NotExpressible`` with rxembed's own
-    message when it refuses a SMILES.
-    """
-    try:
-        import rxembed
-    except ImportError:
-        return None, None
-    try:
-        rxembed.isomers(dative_smiles)
-    except Exception as exc:  # noqa: BLE001 - rxembed raises plain ValueError/RuntimeError
-        return False, str(exc)
-    return True, None
+
+def site_count(spec):
+    """Coordination sites of the split: a hapto group (donors of one ligand bonded to each
+    other) is one site, as rxembed, Molassembler and MetalloGen count them."""
+    n = 0
+    for lig in spec["ligands"]:
+        donors = set(lig["coordList"])
+        m = _rdkit_mol_any(lig["smiles"])
+        if m is None:
+            n += len(donors)
+            continue
+        seen = set()
+        for d in sorted(donors):
+            if d in seen:
+                continue
+            n += 1
+            seen.add(d)
+            stack = [d]
+            while stack:
+                for nb in m.GetAtomWithIdx(stack.pop()).GetNeighbors():
+                    if nb.GetIdx() in donors and nb.GetIdx() not in seen:
+                        seen.add(nb.GetIdx())
+                        stack.append(nb.GetIdx())
+    return n
+
+
+def _sites_text(spec):
+    return "" if spec is None else " (%d sites)" % site_count(spec)
+
+
+def _answer(smiles, form, geometries, note, options=None, polyhedra=""):
+    return {"smiles": smiles, "form": form, "geometries": geometries,
+            "options": dict(options or {}), "polyhedra": polyhedra, "note": note}
 
 
 def _rxembed(smiles, geometries):
-    """Best input for rxembed: the dative form of DELFIN's split."""
-    try:
-        spec = split_complex_smiles(smiles)
-    except BuildError as exc:
-        return {"smiles": smiles, "form": AS_DRAWN, "geometries": geometries,
-                "note": "rxembed gets the SMILES as written: DELFIN's split refuses it (%s)"
-                        % str(exc)[:200]}
+    """Best input for rxembed: the dative form of DELFIN's split, every polyhedron."""
+    options = {"geometries": geometries or "all"}
+    polyhedra = ("every polyhedron of rxembed's register for the site count it reads"
+                 if not geometries else ", ".join(str(g) for g in geometries))
+    spec, why = _split(smiles)
+    if spec is None:
+        return _answer(smiles, AS_DRAWN, geometries,
+                       "rxembed gets the SMILES as written: DELFIN's split refuses it (%s)" % why,
+                       options, polyhedra)
+    if not geometries:
+        polyhedra += _sites_text(spec)
     try:
         dative = dative_from_spec(spec)
-    except ValueError as exc:
-        return {"smiles": smiles, "form": AS_DRAWN, "geometries": geometries,
-                "note": "rxembed gets the SMILES as written: the dative form cannot be "
-                        "written (%s)" % str(exc)[:200]}
-    m_in = _rdkit_mol(smiles)
-    m_out = _rdkit_mol(dative)
+    except Exception as exc:  # noqa: BLE001 - RDKit raises several kinds here
+        return _answer(smiles, AS_DRAWN, geometries,
+                       "rxembed gets the SMILES as written: the dative form cannot be "
+                       "written (%s)" % str(exc)[:200], options, polyhedra)
+    m_in = _rdkit_mol_any(smiles)
+    m_out = _rdkit_mol_any(dative)
     if m_in is None or m_out is None or strict_key(m_out) != strict_key(m_in):
-        return {"smiles": smiles, "form": AS_DRAWN, "geometries": geometries,
-                "note": "rxembed gets the SMILES as written: the dative form is not the "
-                        "same molecule as the input (strict_key differs)"}
-    readable, detail = _rxembed_reads(dative)
-    if readable is False:
-        return {"smiles": smiles, "form": AS_DRAWN, "geometries": geometries,
-                "note": "rxembed gets the SMILES as written: rxembed cannot read the "
-                        "dative form (%s)" % str(detail)[:200]}
-    note = ("rxembed gets the dative form of DELFIN's split (same molecule as the input, "
-            "strict_key); run_rxembed builds every polyhedron of rxembed's register for "
-            "the site count when the geometries option is 'all'")
-    if readable is None:
-        note += " -- rxembed confirms it can read the form when the worker runs"
-    return {"smiles": dative, "form": DATIVE, "geometries": geometries, "note": note}
+        return _answer(smiles, AS_DRAWN, geometries,
+                       "rxembed gets the SMILES as written: the dative form is not the "
+                       "same molecule as the input (strict_key differs)", options, polyhedra)
+    # The worker builds the SMILES as written when rxembed cannot read the dative form.
+    options["as_drawn"] = smiles
+    return _answer(dative, DATIVE, geometries,
+                   "rxembed gets the dative form of DELFIN's split (strictly the same molecule "
+                   "as the input); the SMILES as written if rxembed cannot read it",
+                   options, polyhedra)
 
 
 def _molassembler(smiles, geometries):
-    """Best input for Molassembler: the charge-separated form, as written."""
-    if "->" in smiles or "<-" in smiles:
-        return {"smiles": smiles, "form": AS_DRAWN, "geometries": geometries,
-                "note": "Molassembler's SMILES reader has no dative bond; the arrows are "
-                        "the caller's error, as run_molassembler raises"}
-    return {"smiles": smiles, "form": AS_DRAWN, "geometries": geometries,
-            "note": "Molassembler reads the charge-separated form (its reader has no "
-                    "dative bond); run_molassembler builds every shape combination per "
-                    "metal centre when the shapes option is 'all'"}
+    """Best input for Molassembler: the charge-separated form, every shape combination."""
+    options = {"shapes": geometries or "all"}
+    spec, _why = _split(smiles)
+    polyhedra = "every shape combination of Molassembler's register per metal centre"
+    polyhedra += _sites_text(spec)
+    if "->" not in smiles and "<-" not in smiles:
+        return _answer(smiles, AS_DRAWN, geometries,
+                       "Molassembler reads the charge-separated form, which the SMILES is",
+                       options, polyhedra)
+    m_in = _rdkit_mol_any(smiles)
+    out = None
+    if m_in is not None:
+        from rdkit import Chem
+
+        m = Chem.Mol(m_in)
+        charge_separate_dative(m)
+        out = Chem.MolToSmiles(m)
+        m_out = _rdkit_mol_any(out)
+        if m_out is None or strict_key(m_out) != strict_key(m_in) or "->" in out or "<-" in out:
+            out = None
+    if out is None:
+        return _answer(smiles, AS_DRAWN, geometries,
+                       "Molassembler's reader has no dative bond and the charge-separated form "
+                       "could not be written as the same molecule; Molassembler refuses the "
+                       "arrows", options, polyhedra)
+    return _answer(out, CHARGE_SEPARATED, geometries,
+                   "Molassembler's reader has no dative bond: the arrows are written "
+                   "charge-separated (strictly the same molecule as the input)",
+                   options, polyhedra)
+
+
+def _from_split(tool, smiles, geometries):
+    """MetalloGen, MeCoBi, epic-MACE, Architector and molSimplify: DELFIN's split of the SMILES."""
+    spec, why = _split(smiles)
+    if spec is None:
+        return _answer(smiles, AS_DRAWN, geometries,
+                       "%s builds from DELFIN's split, which refuses this SMILES (%s)" % (tool, why))
+    n = site_count(spec)
+    head = "%s builds from DELFIN's split: %s(%+d), %d donor atoms" % (
+        tool, spec["metal"], int(spec["metal_ox"]), sum(len(l["coordList"]) for l in spec["ligands"]))
+    if tool == "mecobi":
+        from delfin.cluster_bench.tool_workers.smiles_tools import mecobi_notation
+
+        return _answer(smiles, AS_DRAWN, geometries,
+                       head + ", MeCoBi notation " + mecobi_notation(spec),
+                       polyhedra="every geometry MeCoBi offers for CN %d, its default first; "
+                                 "relaxed with its own GFN2-xTB as shipped" % int(spec["cn"]))
+    if tool == "metallogen":
+        from delfin.cluster_bench.tool_workers.smiles_tools import METALLOGEN_GEOMS
+
+        geoms = METALLOGEN_GEOMS["common"].get(n) or []
+        return _answer(smiles, AS_DRAWN, geometries, head,
+                       polyhedra="every arrangement on " + (", ".join(geoms) or "no geometry")
+                                 + " (%d sites), relaxed with GFN2-xTB through ORCA" % n)
+    if tool == "mace":
+        from delfin.common.external_builders import MACE_DEFAULTS, MACE_GEOMS
+
+        geoms = MACE_GEOMS.get(MACE_DEFAULTS["geometries"], {}).get(n) or []
+        return _answer(smiles, AS_DRAWN, geometries, head,
+                       polyhedra=(", ".join(geoms) or "epic-MACE's geometry") + " (%d sites)" % n)
+    if tool == "architector":
+        return _answer(smiles, AS_DRAWN, geometries, head,
+                       polyhedra="every core geometry Architector knows for CN %d, every isomer"
+                                 % int(spec["cn"]))
+    if tool == "molsimplify":
+        from delfin.common.external_builders import MS_GEOMS
+
+        return _answer(smiles, AS_DRAWN, geometries, head,
+                       polyhedra=", ".join(MS_GEOMS.get(int(spec["cn"]), [])) or "")
+    return _answer(smiles, AS_DRAWN, geometries, head)
+
+
+#: The constructors that build through DELFIN's split (delfin.common.external_builders.TOOLS).
+_SPLIT_TOOLS = ("architector", "molsimplify", "mace", "metallogen", "mecobi")
 
 
 def input_for(tool, smiles, geometries=None):
     """The input *tool* builds best from, whatever form the user drew.
 
-    ``tool`` is a builder name ``delfin.common.external_builders.TOOLS`` knows
-    (rxembed, molassembler, metallogen, ...).  Returns
-    ``{'smiles': the SMILES handed to the tool, 'form': 'as drawn' | 'dative',
-    'geometries': list or None, 'note': why}``.  ``geometries`` is what the
-    caller passes as the worker's ``geometries`` option; ``None`` lets the
-    worker apply its default (rxembed: every polyhedron of its register for
-    the site count; Molassembler: every shape combination per centre).  Only
-    rxembed's input is rewritten; everyone else builds from the SMILES as
-    written.
+    ``tool`` is a converter mode or builder name in any case (rxembed, MOLASSEMBLER, manta,
+    ...).  Returns ``{'smiles': the SMILES handed to the tool, 'form': 'as drawn' | 'dative' |
+    'charge-separated', 'geometries': what the caller passed, 'options': the worker options the
+    rule asks for, 'polyhedra': what will be built (text, may be empty), 'note': why}``.
+    ``geometries`` overrides the polyhedra rule for rxembed (a list of codes, or ``'default'``)
+    and Molassembler (``'default'``).  Only rxembed's and an arrow-written Molassembler input
+    are rewritten; everyone else builds from the SMILES as written.  Never raises for a SMILES
+    the rules cannot read: the answer is the SMILES as written, with the reason in the note.
     """
     key = str(tool or "").strip().lower()
+    smiles = str(smiles or "").strip()
+    try:
+        return _input_for(key, smiles, geometries)
+    except Exception as exc:  # noqa: BLE001 - the rule never stops a build; the tool gets the input as written
+        return _answer(smiles, AS_DRAWN, geometries,
+                       "%s gets the SMILES as written: the input rule failed (%s: %s)"
+                       % (key or "the tool", type(exc).__name__, str(exc)[:160]))
+
+
+def _input_for(key, smiles, geometries):
     if key == "rxembed":
         return _rxembed(smiles, geometries)
     if key == "molassembler":
         return _molassembler(smiles, geometries)
-    return {"smiles": smiles, "form": AS_DRAWN, "geometries": geometries,
-            "note": "%s builds from the SMILES as written" % (key or "the tool")}
+    if key in _SPLIT_TOOLS:
+        return _from_split(key, smiles, geometries)
+    if key in ("manta", "guppy"):
+        return _answer(smiles, AS_DRAWN, geometries,
+                       "MANTA builds from the SMILES as written (DELFIN's charge-separated form)")
+    return _answer(smiles, AS_DRAWN, geometries,
+                   "%s builds from the SMILES as written" % (key or "the tool"))

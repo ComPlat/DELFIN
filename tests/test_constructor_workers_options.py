@@ -1,27 +1,32 @@
-"""run_rxembed / run_molassembler accept the benchmark's options: geometries
-('all' = every polyhedron of rxembed's register for the site count; 'default' =
-rxembed's own polyhedron) and shapes ('all' = every shape combination per
-metal centre; 'default' = Molassembler's own pick).  The real builds run only
-where the tool is: the interpreter DELFIN_<TOOL>_PYTHON names, or the
-environment ``python -m delfin.installer`` builds.  Without it the tests skip.
+"""The best-input rule reaches the tool through build_frames, and the workers' own defaults
+stay the old builds.
+
+``build_frames`` applies ``input_for`` once for every entry point (dashboard button, CONTROL,
+pipeline block): rxembed gets the dative form with ``geometries='all'`` and the SMILES as
+written as its fallback, Molassembler ``shapes='all'``.  The workers themselves default to
+``'default'`` -- the cluster batch passes no options and names its mode ``default``, so a
+benchmark run builds what it always built.  The real builds are in
+``tests/test_rxembed_molassembler_metallogen_are_constructors.py`` (they run where the tool's
+environment is).
 """
+
+import json
+import stat
 
 import pytest
 
 pytest.importorskip("rdkit")
 
-from delfin.common.constructor_inputs import input_for
-from delfin.cluster_bench.tool_workers import smiles_tools as st
+from delfin.common import external_builders as eb  # noqa: E402
+from delfin.cluster_bench.tool_workers import smiles_tools as st  # noqa: E402
 
 CISPLATIN = "[NH3+][Pt-2]([NH3+])(Cl)Cl"
-ZNCL4 = "Cl[Zn-2](Cl)(Cl)Cl"
+CISPLATIN_DATIVE = "N->[Pt](<-N)(Cl)Cl"
 
 
-def test_input_for_rxembed_dative_form():
-    """The default rule: rxembed gets the dative form, same molecule."""
-    out = input_for("rxembed", CISPLATIN)
-    assert out["form"] == "dative"
-    assert "->" in out["smiles"]
+def test_the_workers_default_to_the_old_build():
+    assert st.RXEMBED_DEFAULTS["geometries"] == "default"
+    assert st.MOLASSEMBLER_DEFAULTS["shapes"] == "default"
 
 
 def test_geometry_choice_port():
@@ -33,34 +38,56 @@ def test_geometry_choice_port():
           "geoms": ["4_square_planar", "4_tetrahedral"]}])
     assert geoms == ["4_square_planar", "4_tetrahedral"]
     assert note == "all_cn4"
+    assert st.geometry_choice([{"sites": 4, "geoms": ["a"]}, {"sites": 4, "geoms": ["a"]}])[0] is None
     geoms, note = st.geometry_choice(
         [{"metal": 0, "sym": "Pt", "q": 2, "sites": 4, "faces": 0, "geoms": []}])
     assert geoms is None
     assert note == "default:no_register_for_4_sites"
 
 
-def test_rxembed_worker_skips_without_env():
-    """The worker builds every listed polyhedron when rxembed is importable;
-    the test skips where it is not."""
-    pytest.importorskip("rxembed")
+def _fake_tool(tmp_path):
+    """An interpreter stand-in that records the request build_frames hands the worker."""
+    seen = tmp_path / "seen.json"
+    script = tmp_path / "fake_python"
+    # argv: -m delfin.common.external_builders TOOL REQUEST RESULT
+    script.write_text("#!/bin/sh\ncp \"$4\" \"%s\"\n"
+                      "printf '%%s' '{\"frames\": [{\"label\": \"x\", \"symbols\": [\"Pt\"], "
+                      "\"coords\": [[0, 0, 0]], \"energy\": null}], \"error\": null}' > \"$5\"\n"
+                      % seen)
+    script.chmod(script.stat().st_mode | stat.S_IXUSR)
+    return str(script), seen
 
-    import tempfile
-    work = tempfile.mkdtemp()
-    frames, extra = st.run_rxembed(CISPLATIN, work, {"geometries": "all"})
-    assert frames, "rxembed returned no frames"
-    frames_default, _ = st.run_rxembed(CISPLATIN, work, {"geometries": "default"})
-    assert frames_default
+
+@pytest.mark.parametrize("smiles", [CISPLATIN, CISPLATIN_DATIVE])
+def test_build_frames_hands_rxembed_the_dative_form_and_every_polyhedron(smiles, tmp_path):
+    python, seen = _fake_tool(tmp_path)
+    frames, error = eb.build_frames("rxembed", smiles, python=python, workdir=str(tmp_path))
+    assert error is None and len(frames) == 1
+    req = json.loads(seen.read_text())
+    assert "->" in req["smiles"] and "[Pt+2]" in req["smiles"]
+    assert req["options"]["geometries"] == "all"
+    assert req["options"]["as_drawn"] == smiles
 
 
-def test_molassembler_worker_skips_without_env():
-    """The worker builds every shape combination when Molassembler is there;
-    'default' stays reachable, reproducing the old runs."""
-    pytest.importorskip("scine_molassembler")
+def test_build_frames_hands_molassembler_charge_separated_every_shape(tmp_path):
+    python, seen = _fake_tool(tmp_path)
+    eb.build_frames("molassembler", CISPLATIN_DATIVE, python=python, workdir=str(tmp_path),
+                    timeout=600)
+    req = json.loads(seen.read_text())
+    assert "->" not in req["smiles"] and "[NH3+]" in req["smiles"]
+    assert req["options"]["shapes"] == "all"
+    assert req["options"]["wall_s"] == 540.0
 
-    import tempfile
-    work = tempfile.mkdtemp()
-    frames_all, extra = st.run_molassembler(ZNCL4, work, {"shapes": "all"})
-    assert frames_all
-    frames_default, _ = st.run_molassembler(ZNCL4, work, {"shapes": "default"})
-    assert frames_default
-    assert extra["n_components"] >= 1
+
+def test_an_option_the_caller_passes_wins_over_the_rule(tmp_path):
+    python, seen = _fake_tool(tmp_path)
+    eb.build_frames("rxembed", CISPLATIN, options={"geometries": "default"}, python=python,
+                    workdir=str(tmp_path))
+    assert json.loads(seen.read_text())["options"]["geometries"] == "default"
+
+
+def test_the_split_tools_get_the_smiles_as_written(tmp_path):
+    python, seen = _fake_tool(tmp_path)
+    eb.build_frames("mecobi", CISPLATIN, python=python, workdir=str(tmp_path))
+    req = json.loads(seen.read_text())
+    assert req["smiles"] == CISPLATIN and req["spec"]["metal"] == "Pt"

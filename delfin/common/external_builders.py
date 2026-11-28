@@ -986,6 +986,17 @@ def build_frames(tool: str, smiles: str, *, options=None, python=None,
     """
     key = tool_key(tool)
     info = TOOLS[key]
+    # The one input rule (delfin.common.constructor_inputs.input_for): the form this
+    # tool builds best from and the worker options it asks for (rxembed: the dative
+    # form, every polyhedron; Molassembler: charge-separated, every shape
+    # combination).  Every entry point builds through here, so the dashboard's
+    # buttons, CONTROL and the pipeline block hand the same input; an option the
+    # caller passes wins over the rule's.
+    from delfin.common.constructor_inputs import input_for
+    best = input_for(key, smiles)
+    smiles = best["smiles"]
+    if best["options"]:
+        options = dict(best["options"], **(options or {}))
     python = python or tool_python(key, environ)
     if python == sys.executable:
         import importlib.util
@@ -1039,6 +1050,9 @@ def build_frames(tool: str, smiles: str, *, options=None, python=None,
     run_options = dict(options or {})
     if info.get("partial_frames"):
         run_options.setdefault("partial_xyz", partial_path)
+    if key == "molassembler":
+        # Each shape combination gets an equal share of what is left before the limit.
+        run_options.setdefault("wall_s", max(30.0, timeout - 60.0))
     Path(request_path).write_text(json.dumps(
         {"smiles": str(smiles).strip(), "work": work, "options": run_options,
          "spec": spec}))
