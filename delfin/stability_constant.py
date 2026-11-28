@@ -711,6 +711,7 @@ def _convert_smiles_and_write(
         smiles_to_xyz,
         smiles_to_xyz_architector,
         smiles_to_xyz_mace,
+        smiles_to_xyz_mecobi,
         smiles_to_xyz_metallogen,
         smiles_to_xyz_molassembler,
         smiles_to_xyz_molsimplify,
@@ -733,6 +734,8 @@ def _convert_smiles_and_write(
         xyz_content, error = smiles_to_xyz_rxembed(smiles)
     elif converter == "MOLASSEMBLER":
         xyz_content, error = smiles_to_xyz_molassembler(smiles)
+    elif converter == "MECOBI":
+        xyz_content, error = smiles_to_xyz_mecobi(smiles)
     elif converter == "METALLOGEN":
         xyz_content, error = smiles_to_xyz_metallogen(smiles)
     elif converter in ("MANTA", "GUPPY"):

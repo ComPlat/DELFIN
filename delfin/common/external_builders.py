@@ -1,22 +1,26 @@
-"""Architector, molSimplify, epic-MACE, rxembed, Molassembler and MetalloGen as SMILES constructors.
+"""Architector, molSimplify, epic-MACE, rxembed, Molassembler, MetalloGen and MeCoBi as SMILES constructors.
 
 One definition per tool.  The dashboard (Submit Job and ORCA Builder, through
 the shared structure editor) and the CONTROL pipeline (``smiles_converter=
 ARCHITECTOR`` / ``MOLSIMPLIFY`` / ``MACE`` / ``RXEMBED`` / ``MOLASSEMBLER`` /
-``METALLOGEN``) all build through :func:`build_frames`, the same way the MANTA
+``METALLOGEN`` / ``MECOBI``) all build through :func:`build_frames`, the same way the MANTA
 entry points all build through :mod:`delfin.common.manta_build`.
 
-rxembed, Molassembler and MetalloGen run in environments of their own, too
+rxembed, Molassembler, MetalloGen and MeCoBi run in environments of their own
 (rxembed needs Python >= 3.12 and RDKit >= 2026.9.1, which DELFIN's RDKit is
 not); their builds are defined once in
 :mod:`delfin.cluster_bench.tool_workers.smiles_tools`, which the worker here
 and the cluster batch worker both import.  rxembed and Molassembler take the
-SMILES as written; MetalloGen takes DELFIN's split (cut here, like epic-MACE's)
-and only its ORCA calculator is used (GFN2-xTB through ORCA; its default
-calculator needs Gaussian).  ``python -m delfin.installer --install rxembed``
-(``molassembler``, ``metallogen``) builds the environment;
+SMILES as written; MetalloGen and MeCoBi take DELFIN's split (cut here, like
+epic-MACE's).  MetalloGen runs only its ORCA calculator (GFN2-xTB through
+ORCA; its default calculator needs Gaussian).  MeCoBi delivers its end product
+as shipped: the default build relaxes with its own GFN2-xTB
+(``relax=True``, ``xtb_bin`` beside its interpreter), ``relax=False`` is an
+option for construction-only comparisons.
+``python -m delfin.installer --install rxembed``
+(``molassembler``, ``metallogen``, ``mecobi``) builds the environment;
 ``DELFIN_RXEMBED_PYTHON`` / ``DELFIN_MOLASSEMBLER_PYTHON`` /
-``DELFIN_METALLOGEN_PYTHON`` point elsewhere.
+``DELFIN_METALLOGEN_PYTHON`` / ``DELFIN_MECOBI_PYTHON`` point elsewhere.
 
 epic-MACE (Chernyshov & Pidko, J. Chem. Theory Comput. 2024, 20, 2313;
 github.com/EPiCs-group/epic-mace, GPL-3.0) is called as an external program in
@@ -163,6 +167,21 @@ TOOLS = {
         "timeout": 7200,
         "partial_frames": True,
     },
+    "mecobi": {
+        "display": "MeCoBi",
+        "module": "mecobi",
+        "python_env": "DELFIN_MECOBI_PYTHON",
+        # MIT, v0.1.1, pinned GitHub commit 1e6b047ec3db; xtb sits beside the
+        # interpreter (xtb_bin = <env>/bin/xtb) for its default GFN2 relaxation.
+        "managed_env": ".mamba_env/mecobi",
+        "install": "python -m delfin.installer --install mecobi",
+        "spec_in_caller": True,
+        "energy_unit": "Eh, GFN2-xTB (relax=True)",
+        # Every geometry is one build_complex call with its own GFN2 relaxation:
+        # minutes, not seconds.
+        "timeout": 7200,
+        "partial_frames": True,
+    },
 }
 
 #: Programs that live in an environment of their own the installer builds under
@@ -216,7 +235,7 @@ PROGRAMS = {
 }
 
 #: Tools whose build is defined in delfin.cluster_bench.tool_workers.smiles_tools.
-SMILES_TOOLS = ("rxembed", "molassembler", "metallogen")
+SMILES_TOOLS = ("rxembed", "molassembler", "metallogen", "mecobi")
 
 #: epic-MACE settings, the same for the dashboard and for CONTROL.
 MACE_DEFAULTS = {"geometries": "extended", "num_confs": 10, "max_attempts": 10}

@@ -634,7 +634,135 @@ def run_metallogen(spec, work, options=None):
                     "truncated_geometries": report.get("truncated_geometries", [])}
 
 
+# ---------------------------------------------------------------------------
+# MeCoBi
+# ---------------------------------------------------------------------------
+
+#: ``relax=True`` is MeCoBi as shipped (its own GFN2-xTB relaxation); ``relax=False`` is the construction-only comparison.
+MECOBI_DEFAULTS = {"relax": True, "xtb_timeout_s": 600, "max_isomers": None}
+
+
+def mecobi_notation(spec):
+    """DELFIN's split -> MeCoBi's donor notation ``ligIdx(donorAtoms);...``.
+
+    ``ligIdx`` is the ligand's index in ``spec['ligands']`` (0-based, the order
+    MeCoBi reads); ``donorAtoms`` is that ligand's ``coordList``, joined with
+    commas.  The ``[geometry|]`` prefix is left off: it is ``build_complex``'s
+    argument, written per geometry by :func:`run_mecobi`, never part of the
+    notation itself.
+    """
+    parts = []
+    for i, lig in enumerate(spec["ligands"]):
+        donors = ",".join(str(c) for c in lig["coordList"])
+        parts.append("%d(%s)" % (i, donors))
+    return ";".join(parts)
+
+
+def mecobi_complex(spec):
+    """A ``mecobi.model.Complex`` from DELFIN's split spec.
+
+    The ligands are built exactly as ``inputs._make_ligand`` builds them, so a
+    ligand that looks like a counter-ion stays (``parse_csv`` would drop it and
+    shift the ``ligIdx`` of the notation).  Each built ligand is paired with its
+    entry in ``spec['ligands']`` and its ``donor_override`` set to that entry's
+    ``coordList``, so MeCoBi perceives the donors DELFIN's split found.
+    """
+    from mecobi import inputs
+    from mecobi.model import Complex, Metal
+    ligs = [inputs._make_ligand(l["smiles"]) for l in spec["ligands"]]
+    for lig, entry in zip(ligs, spec["ligands"]):
+        lig.donor_override = list(entry["coordList"])
+    metal = Metal(spec["metal"], int(spec["metal_ox"]))
+    return Complex(metal=metal, ligands=ligs, name=spec.get("name") or "delfin")
+
+
+def run_mecobi(spec, work, options=None):
+    """MeCoBi builds, exactly as its CLI ``mecobi build --all-isomers`` builds.
+
+    ``build_complex`` runs once per geometry (``relax`` from
+    ``MECOBI_DEFAULTS``, ``xtb_bin`` beside MeCoBi's interpreter, every other
+    argument at its shipped default); a geometry that returns no structure is
+    retried with ``all_isomers=False``, MeCoBi's default-isomer call (the CLI
+    without ``--all-isomers``).  Returns ``(frames, extra)`` like
+    :func:`run_metallogen`; ``extra`` carries the notation, the CN, ``relax``
+    and one ``per_geometry`` status per geometry.
+    """
+    opts = dict(MECOBI_DEFAULTS, **(options or {}))
+    from mecobi import geometry, pipeline, spin
+
+    cn = int(spec.get("cn") or sum(l["denticity"] for l in spec["ligands"]))
+    if not 2 <= cn <= 9:
+        raise NotExpressible("MeCoBi builds coordination numbers 2..9; the SMILES reads CN %d" % cn)
+    relax = bool(opts.get("relax", True))
+    xtb_bin = os.path.join(os.path.dirname(sys.executable), "xtb")
+    if relax and not os.path.isfile(xtb_bin):
+        raise NotExpressible("MeCoBi's GFN2 relaxation needs xtb beside its interpreter (%s is "
+                              "missing); install its environment or set DELFIN_MECOBI_PYTHON" % xtb_bin)
+    probe = mecobi_complex(spec)
+    notation = mecobi_notation(spec)
+    for i, d in enumerate(spec["ligands"]):
+        probe.ligands[i].donor_override = list(d["coordList"])
+    pipeline.resolve_perception(probe)
+    if probe.coordination_number != cn:
+        raise NotExpressible("MeCoBi's perception reads CN %d, DELFIN's split reads %d (%s)"
+                             % (probe.coordination_number, cn, notation))
+
+    # MeCoBi's own default geometry first, then its register in register order.
+    d = None
+    try:
+        d = geometry.propose_geometry(
+            probe.coordination_number,
+            spin.d_count_or_none(probe.metal.symbol, probe.metal.oxidation_state),
+            denticities=[l.denticity for l in probe.ligands],
+            lone_pair=spin.has_stereo_active_lone_pair(
+                probe.metal.symbol, probe.metal.oxidation_state)).value
+    except Exception:  # noqa: BLE001  (no default for this CN: keep the register)
+        d = None
+    geoms = [g.value for g in geometry.geometries_for_cn(probe.coordination_number)]
+    if d and d in geoms:
+        geoms = [d] + [g for g in geoms if g != d]
+
+    frames, per = [], {}
+    for i, g in enumerate(geoms):
+        gname = str(g)
+        tag = "%s-geom%d" % (gname, i)
+        complex_g = mecobi_complex(spec)
+        complex_g.isomer_spec = "%s|%s" % (g, notation) if g is not None else notation
+        try:
+            results = pipeline.build_complex(
+                complex_g, os.path.join(work, tag), all_isomers=True, relax=relax,
+                xtb_bin=xtb_bin, formats=("xyz",))
+            fallback = ""
+            if not results:
+                # MeCoBi's default-isomer call for this geometry (the CLI
+                # without --all-isomers): v0.1.1 returns no structure for some
+                # geometries; the fallback builds their default isomer.
+                results = pipeline.build_complex(
+                    complex_g, os.path.join(work, tag), all_isomers=False, relax=relax,
+                    xtb_bin=xtb_bin, formats=("xyz",))
+                fallback = " fallback=default_isomer"
+            for r in results:
+                if not r.xyz_path or not os.path.isfile(r.xyz_path):
+                    continue
+                lines = open(r.xyz_path).read().splitlines()
+                n = int(lines[0])
+                symbols, coords = [], []
+                for row in lines[2:2 + n]:
+                    p = row.split()
+                    symbols.append(p[0])
+                    coords.append([float(p[1]), float(p[2]), float(p[3])])
+                label = (r.isomer_label or "default").replace(" ", "_")
+                frames.append({"label": "%s-%s%s" % (tag, label, fallback), "symbols": symbols,
+                               "coords": coords, "energy": r.total_energy})
+            per[tag] = "%d frames%s" % (len(results), fallback)
+        except Exception as exc:  # noqa: BLE001  (each failed geometry is a result)
+            per[tag] = "%s: %s" % (type(exc).__name__, str(exc)[:160])
+            continue
+
+    return frames, {"notation": notation, "cn": cn, "relax": relax, "per_geometry": per}
+
+
 #: Which runner takes the SMILES as written and which takes DELFIN's split (a spec).
 RUNNERS = {"rxembed": run_rxembed, "molassembler": run_molassembler,
-           "metallogen": run_metallogen}
-TAKES_SPEC = {"metallogen"}
+           "metallogen": run_metallogen, "mecobi": run_mecobi}
+TAKES_SPEC = {"metallogen", "mecobi"}

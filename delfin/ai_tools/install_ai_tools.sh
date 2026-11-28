@@ -264,6 +264,17 @@ METALLOGEN_SHA256="${METALLOGEN_SHA256:-1a8a4f6a0223b7aa138b2eb0f57af4be6a84e056
 METALLOGEN_CONDA_SPECS="${METALLOGEN_CONDA_SPECS:-python=3.11.18 rdkit=2026.09.2 numpy=2.4.6 scipy=1.17.1 cclib=1.8.1 pulp=3.3.2 pip}"
 METALLOGEN_PIP_DEPS="${METALLOGEN_PIP_DEPS:-}"
 
+# MeCoBi (TheFreiLab, MIT), v0.1.1, pinned GitHub commit; its GFN2-xTB
+# relaxation needs xtb inside the environment (conda-forge), beside the
+# interpreter (build_complex's xtb_bin = <env>/bin/xtb).
+MECOBI_REF="${MECOBI_REF:-1e6b047ec3db}"
+MECOBI_URL="${MECOBI_URL:-https://github.com/TheFreiLab/MeCoBi/archive/${MECOBI_REF}.tar.gz}"
+# SHA-256 of the pinned tarball.  NOT KNOWN Offline: computed on the first
+# install from the network, or set here before installing offline.
+MECOBI_SHA256="${MECOBI_SHA256:-}"
+MECOBI_CONDA_SPECS="${MECOBI_CONDA_SPECS:-python=3.12 rdkit numpy xtb pip}"
+MECOBI_PIP_DEPS="${MECOBI_PIP_DEPS:-}"
+
 sha256_of() {
   if have sha256sum; then sha256sum "$1" | awk '{print $1}'
   elif have shasum; then shasum -a 256 "$1" | awk '{print $1}'
@@ -354,6 +365,8 @@ install_smiles_tools() {
   # Its dependencies (rdkit, numpy, scipy, cclib, pulp) come pinned from conda-forge above.
   install_own_env INSTALL_METALLOGEN MetalloGen metallogen MetalloGen \
     "${METALLOGEN_CONDA_SPECS}" "${METALLOGEN_PIP_DEPS}" "${METALLOGEN_URL}" "${METALLOGEN_SHA256}"
+  install_own_env INSTALL_MECOBI MeCoBi mecobi mecobi \
+    "${MECOBI_CONDA_SPECS}" "${MECOBI_PIP_DEPS}" "${MECOBI_URL}" "${MECOBI_SHA256}"
 }
 
 # orca-mlips (MIT), the program ORCA's ExtOpt starts as ProgExt for an MLIP GOAT
@@ -545,7 +558,7 @@ main() {
     printf "  %-24s %s\n" "epic-MACE" "not installed"
   fi
   for env_label in "rxembed:rxembed:rxembed" "molassembler:scine_molassembler:Molassembler" \
-      "metallogen:MetalloGen:MetalloGen" "orca_mlips:orca_mlips_plugins:orca-mlips" \
+      "metallogen:MetalloGen:MetalloGen" "mecobi:mecobi:MeCoBi" "orca_mlips:orca_mlips_plugins:orca-mlips" \
       "orca_mlips:mace:orca-mlips MACE" "orca_mlips_uma:fairchem.core:orca-mlips UMA" \
       "oet:oet:orca-external-tools"; do
     local env_name="${env_label%%:*}" rest="${env_label#*:}"

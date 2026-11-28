@@ -645,7 +645,7 @@ def create_construction_batch_panel(ctx, batch_text_widget) -> widgets.Accordion
     ])
     acc = widgets.Accordion(children=[body])
     acc.set_title(0, "Construction batch (MANTA / ARCHITECTOR / MOLSIMPLIFY / MACE / RXEMBED / "
-                     "MOLASSEMBLER / METALLOGEN)")
+                     "MOLASSEMBLER / METALLOGEN / MECOBI)")
     acc.selected_index = None
     acc.construction_batch_widgets = {
         "tool": tool, "mode": mode, "run_name": run_name, "list_path": list_path,

@@ -2069,6 +2069,7 @@ def _as_ap_method(value: Any) -> int | None:
 #: accepted because a CONTROL file written before the rename is still a valid
 #: CONTROL file, and the run it describes has not changed.
 _SMILES_CONVERTER_PLACEHOLDERS = (
+    "[QUICK|NORMAL|MANTA|ARCHITECTOR|MOLSIMPLIFY|MACE|RXEMBED|MOLASSEMBLER|METALLOGEN|MECOBI]",
     "[QUICK|NORMAL|MANTA|ARCHITECTOR|MOLSIMPLIFY|MACE|RXEMBED|MOLASSEMBLER|METALLOGEN]",
     "[QUICK|NORMAL|MANTA|ARCHITECTOR|MOLSIMPLIFY|MACE]",
     "[QUICK|NORMAL|MANTA|ARCHITECTOR|MOLSIMPLIFY]",
@@ -2085,7 +2086,7 @@ _SMILES_CONVERTER_PLACEHOLDERS = (
 #: construction batch and the pipeline block.  ``GUPPY`` is not a mode on
 #: its own; it is an accepted spelling of ``MANTA`` (see the alias map).
 SMILES_CONVERTER_MODES = ("QUICK", "NORMAL", "MANTA", "ARCHITECTOR", "MOLSIMPLIFY", "MACE",
-                          "RXEMBED", "MOLASSEMBLER", "METALLOGEN")
+                          "RXEMBED", "MOLASSEMBLER", "METALLOGEN", "MECOBI")
 
 #: One source of truth for the accepted alias spellings of a mode.
 SMILES_CONVERTER_ALIASES = {"GUPPY": "MANTA"}
@@ -2295,7 +2296,7 @@ def normalize_smiles_converter_mode(value: Any) -> str:
     normalized = _SMILES_CONVERTER_ALIASES.get(text.upper(), text.upper())
     if normalized not in _SMILES_CONVERTER_MODES:
         raise ValueError("must be QUICK, NORMAL, MANTA, ARCHITECTOR, MOLSIMPLIFY, MACE, "
-                         "RXEMBED, MOLASSEMBLER, or METALLOGEN")
+                         "RXEMBED, MOLASSEMBLER, METALLOGEN, or MECOBI")
     return normalized
 
 
@@ -3155,7 +3156,7 @@ def validate_control_config(config: MutableMapping[str, Any]) -> dict[str, Any]:
         ):
             errors.append(
                 "thermodynamics=yes requires thdy_smiles_converter to be set to QUICK, NORMAL, MANTA, "
-                "ARCHITECTOR, MOLSIMPLIFY, MACE, RXEMBED, MOLASSEMBLER, or METALLOGEN."
+                "ARCHITECTOR, MOLSIMPLIFY, MACE, RXEMBED, MOLASSEMBLER, METALLOGEN, or MECOBI."
             )
         if (
             "thdy_preopt" not in config

@@ -4856,6 +4856,20 @@ def smiles_to_xyz_metallogen(smiles: str) -> Tuple[Optional[str], Optional[str]]
     return build_first_xyz('metallogen', smiles)
 
 
+def smiles_to_xyz_mecobi(smiles: str) -> Tuple[Optional[str], Optional[str]]:
+    """Convert a metal-complex SMILES to XYZ using MeCoBi (first frame).
+
+    Same shared build as the dashboard's MECOBI button: MeCoBi builds the
+    complex as its CLI ``mecobi build --all-isomers`` does (its own GFN2-xTB
+    relaxation, ``DELFIN_MECOBI_PYTHON``, or the one the installer built), and
+    the first frame is the first isomer of its default geometry.  A donor
+    notation from DELFIN's split feeds the build; the first frame is the
+    lowest-index structure MeCoBi reports.
+    """
+    from delfin.common.external_builders import build_first_xyz
+    return build_first_xyz('mecobi', smiles)
+
+
 # ---------------------------------------------------------------------------
 # Package SX1: post-conversion check (findings only, never a silent fix).
 # ---------------------------------------------------------------------------

@@ -1769,7 +1769,7 @@ def _resolve_smiles_converter(config: Dict[str, Any]) -> str:
         # The old spelling of the same builder; see config._apply_guppy_legacy.
         return 'MANTA'
     if raw_value in {'QUICK', 'NORMAL', 'MANTA', 'ARCHITECTOR', 'MOLSIMPLIFY', 'MACE',
-                     'RXEMBED', 'MOLASSEMBLER', 'METALLOGEN'}:
+                     'RXEMBED', 'MOLASSEMBLER', 'METALLOGEN', 'MECOBI'}:
         return raw_value
     if str(config.get('GUPPY', 'no')).strip().lower() == 'yes':
         return 'GUPPY'
@@ -1798,6 +1798,7 @@ def build_smiles_geometry(smiles: str, converter: str, start_path: Path,
         smiles_to_xyz,
         smiles_to_xyz_architector,
         smiles_to_xyz_mace,
+        smiles_to_xyz_mecobi,
         smiles_to_xyz_metallogen,
         smiles_to_xyz_molassembler,
         smiles_to_xyz_molsimplify,
@@ -1828,7 +1829,7 @@ def build_smiles_geometry(smiles: str, converter: str, start_path: Path,
         return xyz_content
 
     if converter in ('ARCHITECTOR', 'MOLSIMPLIFY', 'MACE',
-                     'RXEMBED', 'MOLASSEMBLER', 'METALLOGEN'):
+                     'RXEMBED', 'MOLASSEMBLER', 'METALLOGEN', 'MECOBI'):
         # The shared external build (delfin.common.external_builders),
         # the same one as the dashboard's buttons; its first frame.
         build = {'ARCHITECTOR': smiles_to_xyz_architector,
@@ -1836,7 +1837,8 @@ def build_smiles_geometry(smiles: str, converter: str, start_path: Path,
                  'MACE': smiles_to_xyz_mace,
                  'RXEMBED': smiles_to_xyz_rxembed,
                  'MOLASSEMBLER': smiles_to_xyz_molassembler,
-                 'METALLOGEN': smiles_to_xyz_metallogen}[converter]
+                 'METALLOGEN': smiles_to_xyz_metallogen,
+                 'MECOBI': smiles_to_xyz_mecobi}[converter]
         xyz_content, error = build(smiles)
 
         if error:

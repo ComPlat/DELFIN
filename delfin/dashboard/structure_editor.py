@@ -21241,6 +21241,15 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                 'environment: python -m delfin.installer --install metallogen, or '
                 'DELFIN_METALLOGEN_PYTHON.',
     )
+    mecobi_button = widgets.Button(
+        description='MECOBI', button_style='warning',
+        layout=widgets.Layout(width='150px'),
+        tooltip='MeCoBi (TheFreiLab, MIT): build the complex exactly as its CLI '
+                '"mecobi build --all-isomers" does -- every geometry of the coordination '
+                'number, its own GFN2-xTB relaxation (relax=True as shipped; relax=False for '
+                'construction-only comparisons). Runs in its own environment: python -m '
+                'delfin.installer --install mecobi, or DELFIN_MECOBI_PYTHON.',
+    )
 
     # --- MANTA settings (the 5 keys a user actually needs; MANTA button sits BELOW) ---
     # Power-user knobs are CLI-only and pinned in _MANTA_DASH_DEFAULTS (module level).
@@ -22196,6 +22205,9 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
     def handle_metallogen(button):
         _start_external_build('metallogen')
 
+    def handle_mecobi(button):
+        _start_external_build('mecobi')
+
 
     def _clean_xyz_block(raw_xyz):
         text = (raw_xyz or '').strip()
@@ -22223,6 +22235,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
     rxembed_button.on_click(handle_rxembed)
     molassembler_button.on_click(handle_molassembler)
     metallogen_button.on_click(handle_metallogen)
+    mecobi_button.on_click(handle_mecobi)
 
     isomer_prev_btn.on_click(handle_isomer_prev)
     isomer_next_btn.on_click(handle_isomer_next)
