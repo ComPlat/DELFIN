@@ -28,8 +28,11 @@ Molassembler (Sobez & Reiher, JCIM 2020, 60, 3884; scine-molassembler 3.0.1, BSD
     earlier isomer compares equal (meso forms once), at most ``max_isomers`` (1000) distinct ones
     and 50000 leaves -- the same enumeration as the paper benchmark's runner.  Each isomer gets
     ``dg.generate_ensemble(isomer, num_confs, seed + i, Configuration())``; coordinates come in Bohr
-    and are converted to Angstrom.  Molassembler picks one polyhedron per centre from its graph
-    model (Pt(II)/Pd(II) with four donors: tetrahedral).
+    and are converted to Angstrom.  With ``shapes='default'`` (the default here and the cluster
+    batch's mode) Molassembler picks one polyhedron per centre from its graph model (Pt(II)/Pd(II)
+    with four donors: tetrahedral); ``shapes='all'`` (what the dashboard and CONTROL ask for) runs
+    every shape combination per metal centre, the inferred one first, each in a child process of
+    its own with an equal share of the time left (the paper benchmark's v3 runner).
 
 MetalloGen (Lee, Park, Park & Kim, JCIM 2025, 65, 11878; github.com/kyunghoonlee777/MetalloGen,
 BSD-3; pinned commit fa26e2ad)
@@ -62,7 +65,8 @@ BOHR_TO_ANGSTROM = 0.529177210903
 
 #: Defaults, the same for the dashboard, CONTROL and the cluster batch.
 RXEMBED_DEFAULTS = {"n": None, "seed": None, "geometries": "default", "as_drawn": None}
-MOLASSEMBLER_DEFAULTS = {"num_confs": 10, "max_isomers": 1000, "seed": 42}
+MOLASSEMBLER_DEFAULTS = {"num_confs": 10, "max_isomers": 1000, "seed": 42, "shapes": "default",
+                         "wall_s": None}
 METALLOGEN_DEFAULTS = {"geometries": "common", "num_conformer": 10, "final_relax": 1,
                        "max_arrangements": 48, "calculator": "orca", "seed": 42}
 
@@ -296,7 +300,149 @@ def _masm_enumerate(m, out, cap, seen=None, leaves=None):
             return
 
 
+#: Atoms whose shape is varied with ``shapes='all'``: the transition metals, lanthanides and
+#: actinides (the paper benchmark's v3 runner, mas_one_v3 CENTRE_METALS).
+MOLASSEMBLER_CENTRE_METALS = {
+    "Sc", "Ti", "V", "Cr", "Mn", "Fe", "Co", "Ni", "Cu", "Zn", "Y", "Zr", "Nb", "Mo", "Tc", "Ru",
+    "Rh", "Pd", "Ag", "Cd", "La", "Hf", "Ta", "W", "Re", "Os", "Ir", "Pt", "Au", "Hg", "Ce", "Pr",
+    "Nd", "Pm", "Sm", "Eu", "Gd", "Tb", "Dy", "Ho", "Er", "Tm", "Yb", "Lu", "Ac", "Th", "Pa", "U",
+    "Np", "Pu", "Am", "Rf", "Db", "Sg", "Bh", "Hs",
+}
+
+
+def masm_shape_combos(masm, m, mode):
+    """``[(label, {atom: shape})]``: the shape settings one build runs through.
+
+    Port of ``mas_one_v3.mas3_shape_combos``: for each metal centre Molassembler's own shapes of
+    its site count (a haptic group is one site), the inferred one first, then the others in
+    Molassembler's order; several centres: every combination, the inferred one first.  The
+    setting names only the centres whose shape differs from the inferred one.  ``mode='default'``
+    is the inferred shapes alone.
+    """
+    by_size = {}
+    for s in masm.shapes.Shape.__members__.values():
+        by_size.setdefault(masm.shapes.size(s), []).append(s)
+    centres = []
+    for i in range(m.graph.V):
+        if _masm_element(m, i) not in MOLASSEMBLER_CENTRE_METALS:
+            continue
+        p = m.stereopermutators.option(i)
+        if p is None:
+            continue
+        shapes = [p.shape] + [s for s in by_size.get(masm.shapes.size(p.shape), []) if s != p.shape]
+        centres.append((i, shapes if mode == "all" else [p.shape]))
+    if not centres:
+        return [("none", {})]
+    combos = []
+    for pick in itertools.product(*[o for _a, o in centres]):
+        label = "+".join(str(s).split(".")[-1] for s in pick).replace(" ", "_")
+        combos.append((label, {a: s for (a, o), s in zip(centres, pick) if s != o[0]}))
+    return combos
+
+
+def _masm_embed(masm, isomers, opts, iso0, label):
+    cfg = masm.dg.Configuration()
+    frames, n_err = [], 0
+    for i, iso in enumerate(isomers):
+        els = [_masm_element(iso, a) for a in range(iso.graph.V)]
+        ens = masm.dg.generate_ensemble(iso, int(opts["num_confs"]), int(opts["seed"]) + iso0 + i, cfg)
+        for j, pos in enumerate(ens):
+            if isinstance(pos, masm.dg.Error):
+                n_err += 1
+                continue
+            frames.append({"label": "%siso%d-conf%d" % (label, iso0 + i, j), "symbols": els,
+                           "coords": [[x * BOHR_TO_ANGSTROM, y * BOHR_TO_ANGSTROM,
+                                       z * BOHR_TO_ANGSTROM] for x, y, z in pos],
+                           "energy": None})
+    return frames, n_err
+
+
+def _masm_one_shape(masm, mol, setting, label, iso0, opts, out_path):
+    """In a forked child: one shape combination, enumerated and embedded -> *out_path* (JSON)."""
+    import json
+
+    res = {}
+    try:
+        m = copy.copy(mol)
+        for a, s in setting.items():
+            m.set_shape_at_atom(a, s)
+        cap = int(opts["max_isomers"])
+        isomers = []
+        _masm_enumerate(m, isomers, cap + 1)
+        capped = len(isomers) > cap
+        frames, n_err = _masm_embed(masm, isomers[:cap], opts, iso0, label + "-")
+        res = {"frames": frames, "n_isomers": min(len(isomers), cap), "capped": capped,
+               "n_dg_errors": n_err}
+    except Exception as exc:  # noqa: BLE001 - a failing shape is a result, never the others' end
+        res = {"error": "%s: %s" % (type(exc).__name__, str(exc)[:200])}
+    with open(out_path + ".part", "w") as fh:
+        json.dump(res, fh)
+    os.replace(out_path + ".part", out_path)
+
+
+def _masm_all_shapes(masm, mol, combos, work, opts):
+    """Every shape combination, each in a forked child with an equal share of the time left
+    (``wall_s``; unused time carries over), as the benchmark's v3 runner does: Molassembler's
+    distance geometry can run without end on some shapes, and one such shape must not cost the
+    others their frames."""
+    import json
+    import signal
+    import time
+
+    wall = opts.get("wall_s")
+    deadline = time.time() + float(wall) if wall else None
+    frames, per, n_iso, n_err = [], {}, 0, 0
+    for idx, (label, setting) in enumerate(combos):
+        out_path = os.path.join(work, "masm_shape%d.json" % idx)
+        share = (deadline - time.time()) / (len(combos) - idx) if deadline else None
+        pid = os.fork()
+        if pid == 0:
+            try:
+                _masm_one_shape(masm, mol, setting, label, n_iso, opts, out_path)
+            finally:
+                os._exit(0)
+        t_end = time.time() + share if share is not None else None
+        stopped = False
+        while True:
+            done, _status = os.waitpid(pid, os.WNOHANG)
+            if done:
+                break
+            if t_end is not None and time.time() > t_end:
+                os.kill(pid, signal.SIGKILL)
+                os.waitpid(pid, 0)
+                stopped = True
+                break
+            time.sleep(0.05)
+        if stopped:
+            per[label] = "time share of %.0f s exceeded" % share
+            continue
+        try:
+            with open(out_path) as fh:
+                res = json.load(fh)
+        except (OSError, ValueError):
+            res = {"error": "the shape process ended without a result"}
+        if "error" in res:
+            per[label] = res["error"]
+            continue
+        frames.extend(res["frames"])
+        n_iso += res["n_isomers"]
+        n_err += res["n_dg_errors"]
+        per[label] = "%d isomers%s, %d frames" % (res["n_isomers"], " (capped)" if res["capped"] else "",
+                                                 len(res["frames"]))
+        if opts.get("partial_xyz") and res["frames"]:
+            _mg_append_partial(opts["partial_xyz"], res["frames"])
+    return frames, {"n_isomers": n_iso, "n_dg_errors": n_err, "per_geometry": per,
+                    "shapes": [label for label, _s in combos]}
+
+
 def run_molassembler(smiles, work, options=None):
+    """Molassembler's build of *smiles*.
+
+    ``shapes``: ``'default'`` (the default here, and the cluster batch's mode) is the shape
+    Molassembler infers per centre, exactly as before; ``'all'`` is every shape combination per
+    metal centre (:func:`masm_shape_combos`), each enumerated and embedded on its own, at most
+    ``max_isomers`` isomers per shape (the first ones in enumeration order).
+    """
     if "->" in smiles or "<-" in smiles:
         raise NotExpressible("Molassembler's SMILES reader does not parse dative bonds (->); "
                              "write the complex charge-separated, e.g. [NH3+][Pt-2]([NH3+])(Cl)Cl")
@@ -313,24 +459,16 @@ def run_molassembler(smiles, work, options=None):
     with_metal = [m for m in mols
                   if any(_masm_element(m, i) in _ST_METALS for i in range(m.graph.V))]
     mol = max(with_metal or mols, key=lambda x: x.graph.V)
+    if opts.get("shapes", "default") == "all":
+        frames, extra = _masm_all_shapes(masm, mol, masm_shape_combos(masm, mol, "all"), work, opts)
+        extra["n_components"] = len(mols)
+        return frames, extra
     cap = int(opts["max_isomers"])
     isomers = []
     _masm_enumerate(mol, isomers, cap + 1)
     if len(isomers) > cap:
         raise NotExpressible("more than %d stereoisomers" % cap)
-    cfg = masm.dg.Configuration()
-    frames, n_err = [], 0
-    for i, iso in enumerate(isomers):
-        els = [_masm_element(iso, a) for a in range(iso.graph.V)]
-        ens = masm.dg.generate_ensemble(iso, int(opts["num_confs"]), int(opts["seed"]) + i, cfg)
-        for j, pos in enumerate(ens):
-            if isinstance(pos, masm.dg.Error):
-                n_err += 1
-                continue
-            frames.append({"label": "iso%d-conf%d" % (i, j), "symbols": els,
-                           "coords": [[x * BOHR_TO_ANGSTROM, y * BOHR_TO_ANGSTROM,
-                                       z * BOHR_TO_ANGSTROM] for x, y, z in pos],
-                           "energy": None})
+    frames, n_err = _masm_embed(masm, isomers, opts, 0, "")
     return frames, {"n_isomers": len(isomers), "n_dg_errors": n_err,
                     "n_components": len(mols)}
 
