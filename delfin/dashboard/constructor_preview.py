@@ -44,17 +44,20 @@ def preview_line(tool, smiles):
 
 
 def _render(tool, typed, chosen):
-    """The line itself: SMILES handed over, the form, the polyhedra."""
+    """The line itself: SMILES handed over, the form, what will be built, why."""
     handed = str(chosen.get("smiles", "") or "")
     form = str(chosen.get("form", "") or "")
     geometries = chosen.get("geometries")
+    polyhedra = str(chosen.get("polyhedra", "") or "")
     note = str(chosen.get("note", "") or "")
     parts = ["%s: %s" % (tool, handed if handed else typed)]
     if form:
         parts.append("(%s)" % form)
-    if geometries:
+    if geometries and not isinstance(geometries, str):
         parts.append("polyhedra: %s" % ", ".join(str(g) for g in geometries))
-    elif note:
+    elif polyhedra:
+        parts.append("polyhedra: %s" % polyhedra)
+    if note:
         parts.append(note)
     return "  --  ".join(p for p in parts if p)
 
@@ -69,15 +72,28 @@ def preview_label():
     )
 
 
+def _the_smiles_in(text):
+    """The SMILES the input box holds, read the way the convert buttons read it, or ''
+    for an XYZ block (nothing is converted, so no constructor receives anything)."""
+    try:
+        from delfin.dashboard.input_processing import clean_input_data
+        cleaned, kind = clean_input_data(text)
+    except Exception:                                   # noqa: BLE001
+        return ''
+    return cleaned if kind == 'smiles' else ''
+
+
 def update_preview(label, tool, smiles):
     """Set *label* to the preview line for a chosen constructor.
 
     The SMILES and the note are outside text reaching an HTML sink, so they
     go through ``html.escape`` (the dashboard's own rule, pinned by
-    ``tests/test_dashboard_html_escapes_external_text.py``). Empty *smiles*
-    clears the line: no structure, nothing the constructor would receive.
+    ``tests/test_dashboard_html_escapes_external_text.py``). An empty box or
+    an XYZ block clears the line: no SMILES, nothing the constructor would
+    receive.
     """
-    if not (smiles or '').strip():
+    smiles = _the_smiles_in(smiles or '')
+    if not tool or not smiles:
         label.value = ''
         return
     line = preview_line(tool, smiles)

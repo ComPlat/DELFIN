@@ -234,14 +234,21 @@ def create_tab(ctx):
         layout=widgets.Layout(width='220px'),
     )
 
-    def _preview_from_converter(change):
-        """The chosen converter, shown as what it will receive (from input_for)."""
-        tool = _normalize_smiles_converter_value(change['new'])
-        if tool:
-            _constructor_preview.update_preview(
-                _editor.constructor_preview_label, tool.lower(), coords_widget.value)
+    def _preview_from_converter(change=None):
+        """The chosen converter, shown as what it will receive (from input_for).
+
+        Recomputed when the converter changes and when the SMILES in the box
+        changes; an XYZ block or an empty box clears the line.
+        """
+        try:
+            label = _editor.constructor_preview_label
+        except NameError:      # a change while the tab is still being built
+            return
+        tool = _normalize_smiles_converter_value(only_goat_smiles_converter.value)
+        _constructor_preview.update_preview(label, tool.lower(), coords_widget.value)
 
     only_goat_smiles_converter.observe(_preview_from_converter, names='value')
+    coords_widget.observe(_preview_from_converter, names='value')
     only_goat_pal = widgets.IntText(
         value=12, description='PAL:', style=COMMON_STYLE,
         layout=widgets.Layout(width='140px'),

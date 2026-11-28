@@ -125,3 +125,44 @@ def test_the_tab_preview_serves_rxembed_from_input_for(tmp_path, monkeypatch):
     assert "(dative)" in shown
     assert "polyhedra: SP" in shown
 
+
+def _a_submit_tab(tmp_path, monkeypatch):
+    from delfin.dashboard.context import DashboardContext
+    for name in ("calc", "archive", "office"):
+        (tmp_path / name).mkdir()
+    monkeypatch.setenv("DELFIN_VOILA_ROOT_DIR", str(tmp_path))
+    ctx = DashboardContext(calc_dir=tmp_path / "calc", archive_dir=tmp_path / "archive",
+                           office_dir=tmp_path / "office")
+    ctx.run_js = lambda _script: None
+    _widget, refs = tab_submit.create_tab(ctx)
+    return refs
+
+
+def test_the_real_rule_shows_the_polyhedra_per_tool():
+    """No stubs: the line names what each tool builds, not only its input."""
+    rx = constructor_preview.preview_line("rxembed", PT_AMMINE)
+    assert "(dative)" in rx and "polyhedra: every polyhedron of rxembed's register" in rx
+    assert "(4 sites)" in rx
+    masm = constructor_preview.preview_line("molassembler", "N->[Pt](<-N)(Cl)Cl")
+    assert "(charge-separated)" in masm and "every shape combination" in masm
+    assert "4_square_planar" in constructor_preview.preview_line("metallogen", PT_AMMINE)
+    assert "GFN2-xTB" in constructor_preview.preview_line("mecobi", PT_AMMINE)
+    manta = constructor_preview.preview_line("manta", PT_AMMINE)
+    assert "manta: %s" % PT_AMMINE in manta and "(as drawn)" in manta
+
+
+def test_the_tab_line_follows_the_smiles_and_stays_empty_for_xyz(tmp_path, monkeypatch):
+    refs = _a_submit_tab(tmp_path, monkeypatch)
+    label = refs["constructor_preview_label"]
+    refs["only_goat_smiles_converter"].value = "RXEMBED"
+    assert label.value == ""                       # nothing in the box yet
+    refs["coords_widget"].value = PT_AMMINE
+    assert "(dative)" in label.value and "4 sites" in label.value
+    refs["coords_widget"].value = "Cl[Zn-2](Cl)(Cl)Cl"
+    assert "Zn" in label.value and "[Pt" not in label.value
+    refs["coords_widget"].value = "2\n\nH 0 0 0\nH 0 0 0.74"
+    assert label.value == ""                       # an XYZ block is not converted
+    refs["coords_widget"].value = PT_AMMINE
+    refs["only_goat_smiles_converter"].value = "MANTA"
+    assert "(as drawn)" in label.value and "&lt;-" not in label.value
+
