@@ -183,7 +183,7 @@ def strict_key(mol):
             int(sum(a.GetFormalCharge() for a in mol.GetAtoms())), n_h)
 
 
-def _split(smiles):
+def _split_or_why(smiles):
     """``(spec, None)`` of DELFIN's split, or ``(None, why)``."""
     try:
         return split_complex_smiles(smiles), None
@@ -222,7 +222,7 @@ def _sites_text(spec):
     return "" if spec is None else " (%d sites)" % site_count(spec)
 
 
-def _answer(smiles, form, geometries, note, options=None, polyhedra=""):
+def _rule_answer(smiles, form, geometries, note, options=None, polyhedra=""):
     return {"smiles": smiles, "form": form, "geometries": geometries,
             "options": dict(options or {}), "polyhedra": polyhedra, "note": note}
 
@@ -232,9 +232,9 @@ def _rxembed(smiles, geometries):
     options = {"geometries": geometries or "all"}
     polyhedra = ("every polyhedron of rxembed's register for the site count it reads"
                  if not geometries else ", ".join(str(g) for g in geometries))
-    spec, why = _split(smiles)
+    spec, why = _split_or_why(smiles)
     if spec is None:
-        return _answer(smiles, AS_DRAWN, geometries,
+        return _rule_answer(smiles, AS_DRAWN, geometries,
                        "rxembed gets the SMILES as written: DELFIN's split refuses it (%s)" % why,
                        options, polyhedra)
     if not geometries:
@@ -242,18 +242,18 @@ def _rxembed(smiles, geometries):
     try:
         dative = dative_from_spec(spec)
     except Exception as exc:  # noqa: BLE001 - RDKit raises several kinds here
-        return _answer(smiles, AS_DRAWN, geometries,
+        return _rule_answer(smiles, AS_DRAWN, geometries,
                        "rxembed gets the SMILES as written: the dative form cannot be "
                        "written (%s)" % str(exc)[:200], options, polyhedra)
     m_in = _rdkit_mol_any(smiles)
     m_out = _rdkit_mol_any(dative)
     if m_in is None or m_out is None or strict_key(m_out) != strict_key(m_in):
-        return _answer(smiles, AS_DRAWN, geometries,
+        return _rule_answer(smiles, AS_DRAWN, geometries,
                        "rxembed gets the SMILES as written: the dative form is not the "
                        "same molecule as the input (strict_key differs)", options, polyhedra)
     # The worker builds the SMILES as written when rxembed cannot read the dative form.
     options["as_drawn"] = smiles
-    return _answer(dative, DATIVE, geometries,
+    return _rule_answer(dative, DATIVE, geometries,
                    "rxembed gets the dative form of DELFIN's split (strictly the same molecule "
                    "as the input); the SMILES as written if rxembed cannot read it",
                    options, polyhedra)
@@ -262,11 +262,11 @@ def _rxembed(smiles, geometries):
 def _molassembler(smiles, geometries):
     """Best input for Molassembler: the charge-separated form, every shape combination."""
     options = {"shapes": geometries or "all"}
-    spec, _why = _split(smiles)
+    spec, _why = _split_or_why(smiles)
     polyhedra = "every shape combination of Molassembler's register per metal centre"
     polyhedra += _sites_text(spec)
     if "->" not in smiles and "<-" not in smiles:
-        return _answer(smiles, AS_DRAWN, geometries,
+        return _rule_answer(smiles, AS_DRAWN, geometries,
                        "Molassembler reads the charge-separated form, which the SMILES is",
                        options, polyhedra)
     m_in = _rdkit_mol_any(smiles)
@@ -281,21 +281,21 @@ def _molassembler(smiles, geometries):
         if m_out is None or strict_key(m_out) != strict_key(m_in) or "->" in out or "<-" in out:
             out = None
     if out is None:
-        return _answer(smiles, AS_DRAWN, geometries,
+        return _rule_answer(smiles, AS_DRAWN, geometries,
                        "Molassembler's reader has no dative bond and the charge-separated form "
                        "could not be written as the same molecule; Molassembler refuses the "
                        "arrows", options, polyhedra)
-    return _answer(out, CHARGE_SEPARATED, geometries,
+    return _rule_answer(out, CHARGE_SEPARATED, geometries,
                    "Molassembler's reader has no dative bond: the arrows are written "
                    "charge-separated (strictly the same molecule as the input)",
                    options, polyhedra)
 
 
-def _from_split(tool, smiles, geometries):
+def _from_split_or_why(tool, smiles, geometries):
     """MetalloGen, MeCoBi, epic-MACE, Architector and molSimplify: DELFIN's split of the SMILES."""
-    spec, why = _split(smiles)
+    spec, why = _split_or_why(smiles)
     if spec is None:
-        return _answer(smiles, AS_DRAWN, geometries,
+        return _rule_answer(smiles, AS_DRAWN, geometries,
                        "%s builds from DELFIN's split, which refuses this SMILES (%s)" % (tool, why))
     n = site_count(spec)
     head = "%s builds from DELFIN's split: %s(%+d), %d donor atoms" % (
@@ -303,7 +303,7 @@ def _from_split(tool, smiles, geometries):
     if tool == "mecobi":
         from delfin.cluster_bench.tool_workers.smiles_tools import mecobi_notation
 
-        return _answer(smiles, AS_DRAWN, geometries,
+        return _rule_answer(smiles, AS_DRAWN, geometries,
                        head + ", MeCoBi notation " + mecobi_notation(spec),
                        polyhedra="every geometry MeCoBi offers for CN %d, its default first; "
                                  "relaxed with its own GFN2-xTB as shipped" % int(spec["cn"]))
@@ -311,25 +311,25 @@ def _from_split(tool, smiles, geometries):
         from delfin.cluster_bench.tool_workers.smiles_tools import METALLOGEN_GEOMS
 
         geoms = METALLOGEN_GEOMS["common"].get(n) or []
-        return _answer(smiles, AS_DRAWN, geometries, head,
+        return _rule_answer(smiles, AS_DRAWN, geometries, head,
                        polyhedra="every arrangement on " + (", ".join(geoms) or "no geometry")
                                  + " (%d sites), relaxed with GFN2-xTB through ORCA" % n)
     if tool == "mace":
         from delfin.common.external_builders import MACE_DEFAULTS, MACE_GEOMS
 
         geoms = MACE_GEOMS.get(MACE_DEFAULTS["geometries"], {}).get(n) or []
-        return _answer(smiles, AS_DRAWN, geometries, head,
+        return _rule_answer(smiles, AS_DRAWN, geometries, head,
                        polyhedra=(", ".join(geoms) or "epic-MACE's geometry") + " (%d sites)" % n)
     if tool == "architector":
-        return _answer(smiles, AS_DRAWN, geometries, head,
+        return _rule_answer(smiles, AS_DRAWN, geometries, head,
                        polyhedra="every core geometry Architector knows for CN %d, every isomer"
                                  % int(spec["cn"]))
     if tool == "molsimplify":
         from delfin.common.external_builders import MS_GEOMS
 
-        return _answer(smiles, AS_DRAWN, geometries, head,
+        return _rule_answer(smiles, AS_DRAWN, geometries, head,
                        polyhedra=", ".join(MS_GEOMS.get(int(spec["cn"]), [])) or "")
-    return _answer(smiles, AS_DRAWN, geometries, head)
+    return _rule_answer(smiles, AS_DRAWN, geometries, head)
 
 
 #: The constructors that build through DELFIN's split (delfin.common.external_builders.TOOLS).
@@ -353,7 +353,7 @@ def input_for(tool, smiles, geometries=None):
     try:
         return _input_for(key, smiles, geometries)
     except Exception as exc:  # noqa: BLE001 - the rule never stops a build; the tool gets the input as written
-        return _answer(smiles, AS_DRAWN, geometries,
+        return _rule_answer(smiles, AS_DRAWN, geometries,
                        "%s gets the SMILES as written: the input rule failed (%s: %s)"
                        % (key or "the tool", type(exc).__name__, str(exc)[:160]))
 
@@ -364,9 +364,9 @@ def _input_for(key, smiles, geometries):
     if key == "molassembler":
         return _molassembler(smiles, geometries)
     if key in _SPLIT_TOOLS:
-        return _from_split(key, smiles, geometries)
+        return _from_split_or_why(key, smiles, geometries)
     if key in ("manta", "guppy"):
-        return _answer(smiles, AS_DRAWN, geometries,
+        return _rule_answer(smiles, AS_DRAWN, geometries,
                        "MANTA builds from the SMILES as written (DELFIN's charge-separated form)")
-    return _answer(smiles, AS_DRAWN, geometries,
+    return _rule_answer(smiles, AS_DRAWN, geometries,
                    "%s builds from the SMILES as written" % (key or "the tool"))
