@@ -403,6 +403,7 @@ def create_tab(ctx):
     rxembed_button = _editor.rxembed_button
     molassembler_button = _editor.molassembler_button
     metallogen_button = _editor.metallogen_button
+    mecobi_button = _editor.mecobi_button
     xyz_copy_btn = _editor.xyz_copy_btn
     xyz_copy_status = _editor.xyz_copy_status
     isomer_nav_row = _editor.isomer_nav_row
@@ -2170,7 +2171,7 @@ def create_tab(ctx):
         # MANTA button sits directly UNDER its settings; the external
         # metal-complex constructors stand beside it as equals.
         widgets.HBox([manta_button, architector_button, molsimplify_button, mace_button,
-                      rxembed_button, molassembler_button, metallogen_button],
+                      rxembed_button, molassembler_button, metallogen_button, mecobi_button],
                      layout=widgets.Layout(gap='10px', flex_flow='row wrap')),
         spacer_large,
         widgets.HTML('<b>Batch SMILES/XYZ:</b>'),
