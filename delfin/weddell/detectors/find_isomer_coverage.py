@@ -391,6 +391,46 @@ def _kabsch_resid_for_perm(P: np.ndarray, Qp: np.ndarray) -> float:
     return float(((P @ R.T - Qp) ** 2).sum())
 
 
+def _rotation_invariant_poly_starts(P: np.ndarray, Q: np.ndarray) -> List[np.ndarray]:
+    """Start rotations (P @ R.T ~ Q) for the high-CN vertex search that move WITH the donor cloud
+    (WEDDELL2 K1c).  The historical starts (identity + 7 seeded random rotations) sit in the lab
+    frame, so a rigidly moved copy of the same complex could settle in another vertex assignment
+    -- another coordination-isomer fingerprint for identical geometry.  Here: first the 4
+    principal-axis starts (csd_rmsd_best_isomer._principal_axis_starts, axes about the metal), then
+    anchor starts that put donor 0 and the donor most perpendicular to it (smallest |cos|, lower
+    index on a tie) onto every ordered pair of distinct ideal vertices.  The anchors are needed
+    because a near-regular polyhedron has a near-isotropic scatter matrix whose principal axes are
+    not stably defined.  No random numbers; the order of the starts is fixed."""
+    from delfin.weddell.detectors.csd_rmsd_best_isomer import _principal_axis_starts
+
+    def _orthonormal_frame_from_pair(u, w):
+        e1 = u / np.linalg.norm(u)
+        w2 = w - (w @ e1) * e1
+        nw = np.linalg.norm(w2)
+        if nw < 1e-8:
+            return None
+        e2 = w2 / nw
+        return np.column_stack([e1, e2, np.cross(e1, e2)])
+
+    starts = list(_principal_axis_starts(np.asarray(Q, float), np.asarray(P, float)))
+    n = len(P)
+    if n < 2:
+        return starts or [np.eye(3)]
+    u0 = P[0] / max(np.linalg.norm(P[0]), 1e-12)
+    cosv = [abs(float(u0 @ (P[k] / max(np.linalg.norm(P[k]), 1e-12)))) if k else 2.0 for k in range(n)]
+    j = min(range(1, n), key=lambda k: (round(cosv[k], 9), k))
+    Fp = _orthonormal_frame_from_pair(P[0], P[j])
+    if Fp is not None:
+        for a in range(len(Q)):
+            for b in range(len(Q)):
+                if a == b:
+                    continue
+                Fq = _orthonormal_frame_from_pair(Q[a], Q[b])
+                if Fq is not None:
+                    starts.append(Fq @ Fp.T)
+    return starts or [np.eye(3)]
+
+
 def _kabsch_best_perm(P: np.ndarray, Q: np.ndarray) -> Tuple[Tuple[int, ...], float]:
     """Best vertex permutation aligning donor units P onto ideal vertices Q by
     a PROPER rotation (no reflection).  Returns (perm, resid) where
@@ -414,18 +454,24 @@ def _kabsch_best_perm(P: np.ndarray, Q: np.ndarray) -> Tuple[Tuple[int, ...], fl
     except Exception:
         # Fallback: identity-ish greedy (rare path).
         return tuple(range(n)), _kabsch_resid_for_perm(P, Q)
-    rng = np.random.default_rng(0)
+    if os.environ.get("WEDDELL2_POLY_INVARIANT_STARTS", "0").strip() == "1":
+        starts = _rotation_invariant_poly_starts(P, Q)       # WEDDELL2 K1c
+    else:                                                    # historical: identity + 7 seeded random (lab frame)
+        rng = np.random.default_rng(0)
+        starts = []
+        for trial in range(8):
+            if trial == 0:
+                R0 = np.eye(3)
+            else:
+                A = rng.standard_normal((3, 3))
+                U, _, Vt = np.linalg.svd(A)
+                R0 = U @ Vt
+                if np.linalg.det(R0) < 0:
+                    R0[:, 0] *= -1
+            starts.append(R0)
     best_resid = float("inf")
     best_perm = tuple(range(n))
-    for trial in range(8):
-        if trial == 0:
-            R0 = np.eye(3)
-        else:
-            A = rng.standard_normal((3, 3))
-            U, _, Vt = np.linalg.svd(A)
-            R0 = U @ Vt
-            if np.linalg.det(R0) < 0:
-                R0[:, 0] *= -1
+    for R0 in starts:
         Pr = P @ R0.T
         perm = tuple(range(n))
         for _ in range(6):

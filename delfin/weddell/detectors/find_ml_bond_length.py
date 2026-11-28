@@ -507,12 +507,18 @@ def _bond_ceiling(metal, donor):
     return max(3.1, 1.45 * (_COV.get(metal, 1.5) + _COV.get(donor, 0.9)))
 
 
-def _build_anchored_mapping(bonds, ccdc_syms, ccdc_P, build_heavy_syms, build_heavy_P):
+def _build_anchored_mapping(bonds, ccdc_syms, ccdc_P, build_heavy_syms, build_heavy_P, smi=None):
     """rdkit idx -> crystal xyz idx via the BUILD as a geometric anchor -- the proven, symmetry-robust
     method (find_csd_vs_delfin_diff): element-aware Hungarian-Kabsch aligns the crystal onto the build,
     which fixes the correspondence unambiguously (the build's M-L may be 0.5 A off but its TOPOLOGY /
     shape is right, so the donor is still its nearest crystal atom of that element).  rdkit atom k ==
-    build heavy atom k (identity), so build->crystal composes to rdkit->crystal.  None on failure."""
+    build heavy atom k (identity), so build->crystal composes to rdkit->crystal.  None on failure.
+
+    WEDDELL2_ML_ANCHOR_VIA_STRUCTURE_MAP=1 (WEDDELL2 K1d) with a SMILES: that identity is not assumed.
+    A build that orders its atoms differently from the SMILES (metal first, say) had its reference
+    distances measured between the wrong atoms.  The map is composed instead, as
+    find_coord_angle._consistent_cmap does: rdkit -> build heavy index via _structure_mapping, then
+    build -> crystal via the correspondence.  If _structure_mapping fails, the identity stays."""
     try:
         from delfin.weddell.detectors.find_csd_vs_delfin_diff import _atom_correspondence
     except Exception:
@@ -527,7 +533,16 @@ def _build_anchored_mapping(bonds, ccdc_syms, ccdc_P, build_heavy_syms, build_he
         corr = None
     if not corr:
         return None
-    return {di: ci for ci, di in corr["pairs"]}          # build_heavy_idx (== rdkit idx) -> crystal idx
+    b2c = {di: ci for ci, di in corr["pairs"]}           # build_heavy_idx -> crystal idx
+    if smi and Chem is not None and os.environ.get("WEDDELL2_ML_ANCHOR_VIA_STRUCTURE_MAP", "0").strip() == "1":
+        try:
+            m = Chem.MolFromSmiles(smi)
+            imap = _structure_mapping(list(build_heavy_syms), np.asarray(build_heavy_P, float), smi, m) if m else None
+        except Exception:
+            imap = None
+        if imap:
+            return {r: b2c[bi] for r, bi in imap.items() if bi in b2c}   # rdkit idx -> crystal idx
+    return b2c                                           # historical: build_heavy_idx taken as the rdkit idx
 
 
 def _ref_from_mapping(bonds, mp, ccdc_P):
@@ -564,7 +579,7 @@ def crystal_ml_reference(smi, ccdc_syms, ccdc_P, build_heavy_syms=None, build_he
     if len(gref) == len(bonds):                          # graph iso mapped EVERY bond plausibly -> trust it
         return gref
     if build_heavy_syms is not None and build_heavy_P is not None:
-        bmp = _build_anchored_mapping(bonds, ccdc_syms, ccdc_P, build_heavy_syms, build_heavy_P)
+        bmp = _build_anchored_mapping(bonds, ccdc_syms, ccdc_P, build_heavy_syms, build_heavy_P, smi=smi)
         bref = _ref_from_mapping(bonds, bmp, ccdc_P)
         if len(bref) >= len(gref):                       # the anchor recovered >= as many real bonds
             return bref
