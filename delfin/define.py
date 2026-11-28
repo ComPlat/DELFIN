@@ -23,6 +23,7 @@ number_explicit_solv_molecules=2
 SMILES conversion:
 ----------
 smiles_converter=[QUICK|NORMAL|MANTA|ARCHITECTOR|MOLSIMPLIFY|MACE|RXEMBED|MOLASSEMBLER|METALLOGEN|MECOBI]
+MECOBI_RELAX=yes
 ------------------------------------------------------
 Global geometry optimisation:
 ----------

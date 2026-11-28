@@ -824,7 +824,9 @@ def run_metallogen(spec, work, options=None):
 # ---------------------------------------------------------------------------
 
 #: ``relax=True`` is MeCoBi as shipped (its own GFN2-xTB relaxation); ``relax=False`` is the construction-only comparison.
-MECOBI_DEFAULTS = {"relax": True, "xtb_timeout_s": 600, "max_isomers": None}
+#: Every other build_complex argument stays at MeCoBi's shipped default (600 s xtb per structure,
+#: its isomer cap), as its CLI calls it.
+MECOBI_DEFAULTS = {"relax": True}
 
 
 def mecobi_notation(spec):
@@ -873,43 +875,48 @@ def run_mecobi(spec, work, options=None):
     and one ``per_geometry`` status per geometry.
     """
     opts = dict(MECOBI_DEFAULTS, **(options or {}))
-    from mecobi import geometry, pipeline, spin
+    from mecobi import geometry, inputs, pipeline, spin
 
-    cn = int(spec.get("cn") or sum(l["denticity"] for l in spec["ligands"]))
-    if not 2 <= cn <= 9:
-        raise NotExpressible("MeCoBi builds coordination numbers 2..9; the SMILES reads CN %d" % cn)
     relax = bool(opts.get("relax", True))
     xtb_bin = os.path.join(os.path.dirname(sys.executable), "xtb")
     if relax and not os.path.isfile(xtb_bin):
         raise NotExpressible("MeCoBi's GFN2 relaxation needs xtb beside its interpreter (%s is "
                               "missing); install its environment or set DELFIN_MECOBI_PYTHON" % xtb_bin)
+    spec = dict(spec, metal=inputs._resolve_symbol(spec["metal"]))
     probe = mecobi_complex(spec)
     notation = mecobi_notation(spec)
-    for i, d in enumerate(spec["ligands"]):
-        probe.ligands[i].donor_override = list(d["coordList"])
+    # MeCoBi's own coordination number: sites after its hapto collapse, perceived with the
+    # donors pinned to DELFIN's split (a Cp face is one site, as in the benchmark runner).
     pipeline.resolve_perception(probe)
-    if probe.coordination_number != cn:
-        raise NotExpressible("MeCoBi's perception reads CN %d, DELFIN's split reads %d (%s)"
-                             % (probe.coordination_number, cn, notation))
-
-    # MeCoBi's own default geometry first, then its register in register order.
-    d = None
-    try:
-        d = geometry.propose_geometry(
-            probe.coordination_number,
-            spin.d_count_or_none(probe.metal.symbol, probe.metal.oxidation_state),
-            denticities=[l.denticity for l in probe.ligands],
-            lone_pair=spin.has_stereo_active_lone_pair(
-                probe.metal.symbol, probe.metal.oxidation_state)).value
-    except Exception:  # noqa: BLE001  (no default for this CN: keep the register)
-        d = None
-    geoms = [g.value for g in geometry.geometries_for_cn(probe.coordination_number)]
-    if d and d in geoms:
-        geoms = [d] + [g for g in geoms if g != d]
+    cn = probe.coordination_number
+    caps = sum(1 for l in probe.ligands for s in (l.pi_sites or []) if len(s) >= 3)
+    if caps == 2:
+        # Two eta caps: build_complex itself chooses the linear or bent metallocene, so
+        # this is one build without a geometry (mc_one_v3b).
+        geoms = [None]
+    else:
+        if not 2 <= cn <= 9:
+            raise NotExpressible("MeCoBi builds coordination numbers 2..9; it reads CN %d (%s)"
+                                 % (cn, notation))
+        try:
+            geoms = [g.value for g in geometry.geometries_for_cn(cn)]
+        except geometry.DenticityMismatchError as exc:
+            raise NotExpressible("MeCoBi has no geometry for CN %d: %s" % (cn, str(exc)[:160]))
+        # MeCoBi's own default geometry first, then its register in register order.
+        try:
+            d = geometry.propose_geometry(
+                cn, spin.d_count_or_none(probe.metal.symbol, probe.metal.oxidation_state),
+                denticities=[l.denticity for l in probe.ligands],
+                lone_pair=spin.has_stereo_active_lone_pair(
+                    probe.metal.symbol, probe.metal.oxidation_state)).value
+        except Exception:  # noqa: BLE001  (no default for this CN: keep the register)
+            d = None
+        if d and d in geoms:
+            geoms = [d] + [g for g in geoms if g != d]
 
     frames, per = [], {}
     for i, g in enumerate(geoms):
-        gname = str(g)
+        gname = str(g) if g is not None else "auto_metallocene"
         tag = "%s-geom%d" % (gname, i)
         complex_g = mecobi_complex(spec)
         complex_g.isomer_spec = "%s|%s" % (g, notation) if g is not None else notation
@@ -922,10 +929,13 @@ def run_mecobi(spec, work, options=None):
                 # MeCoBi's default-isomer call for this geometry (the CLI
                 # without --all-isomers): v0.1.1 returns no structure for some
                 # geometries; the fallback builds their default isomer.
+                complex_g = mecobi_complex(spec)
+                complex_g.isomer_spec = "%s|%s" % (g, notation) if g is not None else notation
                 results = pipeline.build_complex(
-                    complex_g, os.path.join(work, tag), all_isomers=False, relax=relax,
-                    xtb_bin=xtb_bin, formats=("xyz",))
+                    complex_g, os.path.join(work, tag + "-default"), all_isomers=False,
+                    relax=relax, xtb_bin=xtb_bin, formats=("xyz",))
                 fallback = " fallback=default_isomer"
+            done = []
             for r in results:
                 if not r.xyz_path or not os.path.isfile(r.xyz_path):
                     continue
@@ -937,14 +947,19 @@ def run_mecobi(spec, work, options=None):
                     symbols.append(p[0])
                     coords.append([float(p[1]), float(p[2]), float(p[3])])
                 label = (r.isomer_label or "default").replace(" ", "_")
-                frames.append({"label": "%s-%s%s" % (tag, label, fallback), "symbols": symbols,
-                               "coords": coords, "energy": r.total_energy})
-            per[tag] = "%d frames%s" % (len(results), fallback)
+                done.append({"label": "%s-%s%s" % (tag, label, fallback.replace(" ", "-")),
+                             "symbols": symbols, "coords": coords, "energy": r.total_energy})
+            per[tag] = "%d frames%s" % (len(done), fallback)
         except Exception as exc:  # noqa: BLE001  (each failed geometry is a result)
             per[tag] = "%s: %s" % (type(exc).__name__, str(exc)[:160])
             continue
+        frames.extend(done)
+        if opts.get("partial_xyz") and done:
+            # Each finished geometry is kept at once; a build stopped at its time limit keeps it.
+            _mg_append_partial(opts["partial_xyz"], done)
 
-    return frames, {"notation": notation, "cn": cn, "relax": relax, "per_geometry": per}
+    return frames, {"notation": notation, "cn": cn, "caps": caps, "relax": relax,
+                    "geometries": [g or "auto_metallocene" for g in geoms], "per_geometry": per}
 
 
 #: Which runner takes the SMILES as written and which takes DELFIN's split (a spec).

@@ -2323,6 +2323,9 @@ CONTROL_FIELD_SPECS: Iterable[FieldSpec] = (
     FieldSpec("smiles_converter", _as_smiles_converter, default="",
              help="How a SMILES input becomes 3D coordinates: QUICK (one embedding, fast), NORMAL (multi-seed embedding with force-field refinement), MANTA (isomer-conformer ensemble of a metal complex), or the external constructors " + ", ".join(SMILES_CONVERTER_MODES[3:]) + ". Required for a SMILES run.",
              allowed="one of: " + ", ".join(SMILES_CONVERTER_MODES) + " (empty = no SMILES input)"),
+    FieldSpec("MECOBI_RELAX", _as_yes_no, default="yes",
+             help="smiles_converter=MECOBI only: yes (default) delivers MeCoBi's end product as shipped, every structure relaxed with its own GFN2-xTB; no builds without that relaxation, for construction-only comparisons.",
+             allowed="yes or no"),
     # Legacy GUPPY keys.  Kept so an archived CONTROL file still validates --
     # 62 of the 126 archived GUPPY runs were configured through GUPPY=yes -- and
     # each is read as a fallback by its MANTA successor below.

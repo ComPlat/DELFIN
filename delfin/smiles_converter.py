@@ -4852,18 +4852,23 @@ def smiles_to_xyz_metallogen(smiles: str) -> Tuple[Optional[str], Optional[str]]
     return build_first_xyz('metallogen', smiles)
 
 
-def smiles_to_xyz_mecobi(smiles: str) -> Tuple[Optional[str], Optional[str]]:
+def smiles_to_xyz_mecobi(smiles: str, relax: bool = True) -> Tuple[Optional[str], Optional[str]]:
     """Convert a metal-complex SMILES to XYZ using MeCoBi (first frame).
 
-    Same shared build as the dashboard's MECOBI button: MeCoBi builds the
-    complex as its CLI ``mecobi build --all-isomers`` does (its own GFN2-xTB
-    relaxation, ``DELFIN_MECOBI_PYTHON``, or the one the installer built), and
-    the first frame is the first isomer of its default geometry.  A donor
-    notation from DELFIN's split feeds the build; the first frame is the
-    lowest-index structure MeCoBi reports.
+    Same shared build as the dashboard's MECOBI button, in MeCoBi's own
+    environment (``DELFIN_MECOBI_PYTHON``, or the one the installer built):
+    every geometry MeCoBi offers for the coordination number, all isomers, as
+    its CLI ``mecobi build --all-isomers`` builds them from DELFIN's split.
+    With *relax* (the default, MeCoBi as shipped; CONTROL ``MECOBI_RELAX=yes``)
+    each structure is relaxed with its own GFN2-xTB and the first frame is the
+    one of lowest GFN2-xTB energy; ``relax=False`` (``MECOBI_RELAX=no``, for
+    construction-only comparisons) gives no energies, and the first frame is
+    the first isomer of MeCoBi's default geometry.
     """
     from delfin.common.external_builders import build_first_xyz
-    return build_first_xyz('mecobi', smiles)
+    if relax:
+        return build_first_xyz('mecobi', smiles)
+    return build_first_xyz('mecobi', smiles, options={'relax': False})
 
 
 #: Converter mode -> the function that builds it with an external constructor (first
@@ -4887,10 +4892,16 @@ def smiles_to_xyz_with(mode: str, smiles: str,
                        config: Optional[Dict[str, Any]] = None) -> Tuple[Optional[str], Optional[str]]:
     """Build *smiles* with the external constructor of converter *mode* (first frame).
 
-    *config* is the run's CONTROL.  The function is looked up when called, so
-    a test that replaces one of them is seen.
+    *config* is the run's CONTROL; the one constructor option it carries is
+    ``MECOBI_RELAX`` (yes, the default: MeCoBi as shipped; no: without its
+    relaxation).  The function is looked up when called, so a test that
+    replaces one of them is seen.
     """
     build = globals()[CONSTRUCTOR_BUILDS[mode]]
+    if mode == 'MECOBI':
+        relax = str((config or {}).get('MECOBI_RELAX', 'yes') or 'yes').strip().lower()
+        if relax in ('no', 'false', '0', 'off'):
+            return build(smiles, relax=False)
     return build(smiles)
 
 
