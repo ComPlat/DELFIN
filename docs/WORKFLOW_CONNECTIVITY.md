@@ -13,14 +13,14 @@ step before it, and where its result goes. It is generated from the code
 so it cannot drift: a renamed entry point or an unlisted template key
 fails the test named above.
 
-`delfin/define.TEMPLATE` writes **186 keys**. All of them are
+`delfin/define.TEMPLATE` writes **187 keys**. All of them are
 central: the last table lists every one with the modules that read it.
 
 ## 1. Modules a CONTROL file switches on
 
 | Module | Switch key | Values | Entry point the pipeline calls |
 |---|---|---|---|
-| SMILES / structure construction | `smiles_converter` | `QUICK`, `NORMAL`, `MANTA`, `ARCHITECTOR`, `MOLSIMPLIFY`, `MACE`, `RXEMBED`, `MOLASSEMBLER`, `METALLOGEN` | `delfin.workflows.pipeline:normalize_input_file` |
+| SMILES / structure construction | `smiles_converter` | `QUICK`, `NORMAL`, `MANTA`, `ARCHITECTOR`, `MOLSIMPLIFY`, `MACE`, `RXEMBED`, `MOLASSEMBLER`, `METALLOGEN`, `MECOBI` | `delfin.workflows.pipeline:normalize_input_file` |
 | global geometry optimisation (xTB/CREST) | `global_optimizer` | `GOAT`, `CREST` | `delfin.workflows.pipeline:run_classic_phase` |
 | IMAG (imaginary-mode elimination) | `IMAG` | `yes` | `delfin.imag:run_IMAG` |
 | classic redox phase | `method` | `classic` | `delfin.workflows.pipeline:run_classic_phase` |
@@ -98,6 +98,7 @@ would miss it, which is how two of these were once reported as unused.
 | `XTB_SOLVATOR` | own name | `delfin/cli.py`, `delfin/cli_recalc.py`, `delfin/recalc_control.py`, `delfin/workflows/engine/occupier.py` (+2 more) |
 | `number_explicit_solv_molecules` | own name | `delfin/cli.py`, `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/recalc_control.py` (+1 more) |
 | `smiles_converter` | own name | `delfin/cli_fukui.py`, `delfin/common/control_validator.py`, `delfin/config.py`, `delfin/dashboard/tab_submit.py` (+6 more) |
+| `MECOBI_RELAX` | own name | `delfin/common/control_validator.py`, `delfin/smiles_converter.py`, `delfin/tools/adapters/smiles.py` |
 | `xTB_method` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/dashboard/goat_method.py`, `delfin/dashboard/tab_help.py` (+7 more) |
 | `XTB_preOPT` | read as `XTB_OPT` (alias) | `delfin/cli.py`, `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/config.py` (+4 more) |
 | `global_optimizer` | own name | `delfin/common/control_validator.py`, `delfin/config.py`, `delfin/dashboard/constants.py`, `delfin/dashboard/goat_method.py` (+5 more) |

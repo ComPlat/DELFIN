@@ -36,6 +36,15 @@ class SmilesToXyzAdapter(StepAdapter):
                               "single-conformer path, NORMAL adds the quick fallback, "
                               "and the constructor modes run their shared external "
                               "build. Raises ValueError for an unknown mode."),
+        ParamSpec("mecobi_relax", "bool", default=True,
+                  description="MeCoBi relaxation switch, the pipeline block's "
+                              "pendant of CONTROL's MECOBI_RELAX. Reaches the build "
+                              "ONLY when the converter is MECOBI (delfin.smiles_converter."
+                              "smiles_to_xyz_mecobi): True (default) is MeCoBi as shipped, "
+                              "every structure relaxed with its own GFN2-xTB; False builds "
+                              "without that relaxation, for construction-only comparisons. "
+                              "Ignored by every other converter — their build call is "
+                              "unchanged."),
     )
     # Generates a geometry from scratch — consumes no upstream capability.
     data_keys = (
@@ -68,6 +77,7 @@ class SmilesToXyzAdapter(StepAdapter):
         smiles = kwargs["smiles"]
         apply_uff = kwargs.get("apply_uff", True)
         hapto_approx = kwargs.get("hapto_approx", None)
+        mecobi_relax = kwargs.get("mecobi_relax", True)
         converter = normalize_smiles_converter_mode(kwargs.get("converter") or "")
 
         if converter:
@@ -80,8 +90,15 @@ class SmilesToXyzAdapter(StepAdapter):
             from delfin.workflows.pipeline import build_smiles_geometry
             from delfin.smiles_converter import check_converted_complex
 
+            # mecobi_relax speaks the same spelling the CONTROL route uses:
+            # it is handed to the dispatch as the MECOBI_RELAX key, and only
+            # for MECOBI -- every other converter builds unchanged.
+            config = {"PAL": cores}
+            if converter == "MECOBI":
+                config["MECOBI_RELAX"] = "yes" if mecobi_relax else "no"
+
             try:
-                build_smiles_geometry(smiles, converter, work_dir / "structure.xyz", {"PAL": cores})
+                build_smiles_geometry(smiles, converter, work_dir / "structure.xyz", config)
             except ValueError as exc:
                 xyz_content, error_msg = None, str(exc)
             else:
