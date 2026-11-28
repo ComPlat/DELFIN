@@ -15,6 +15,9 @@ rxembed (github.com/aligfellow/rxembed, MIT; pinned commit 9c0ba5a6, version 0.2
     ``rx.embed(rx.isomers(smiles))`` exactly as its README's "Metal Complexes" section: every
     stereoisomer and every coordination arrangement on rxembed's default polyhedron of the
     coordination number, its default conformer count and seed.  Python >= 3.12, RDKit >= 2026.9.1.
+    With ``geometries='all'`` (what the dashboard and CONTROL ask for) every polyhedron of
+    rxembed's register for the site count is one ``rx.embed(rx.isomers(smiles, geometry=code))``;
+    ``'default'`` (the default here and the cluster batch's mode) is the single call above.
 
 Molassembler (Sobez & Reiher, JCIM 2020, 60, 3884; scine-molassembler 3.0.1, BSD-3)
     ``io.experimental.from_smiles_multiple``; the component that holds a metal (else the largest)
@@ -58,7 +61,7 @@ import tempfile
 BOHR_TO_ANGSTROM = 0.529177210903
 
 #: Defaults, the same for the dashboard, CONTROL and the cluster batch.
-RXEMBED_DEFAULTS = {"n": None, "seed": None}
+RXEMBED_DEFAULTS = {"n": None, "seed": None, "geometries": "default", "as_drawn": None}
 MOLASSEMBLER_DEFAULTS = {"num_confs": 10, "max_isomers": 1000, "seed": 42}
 METALLOGEN_DEFAULTS = {"geometries": "common", "num_conformer": 10, "final_relax": 1,
                        "max_arrangements": 48, "calculator": "orca", "seed": 42}
@@ -161,42 +164,84 @@ def geometry_choice(sites):
     return list(s["geoms"]), "all_cn%d" % s["sites"]
 
 
-def run_rxembed(smiles, work, options=None):
-    import rxembed as rx
-
-    opts = dict(RXEMBED_DEFAULTS, **(options or {}))
-    kw = {k: opts[k] for k in ("n", "seed") if opts.get(k) is not None}
-    # 'all' (default): every polyhedron of rxembed's register for the site count
-    # (rx_sites / geometry_choice above); 'default': rxembed's own polyhedron, as
-    # the old runs did; a list: the caller's own geometry= values.
-    geometries = (options or {}).get("geometries") or "all"
-    if geometries != "default":
-        if isinstance(geometries, str):
-            geoms, _note = geometry_choice(rx_sites(smiles))
-        else:
-            geoms = [str(g) for g in geometries]
-        if geoms:
-            kw["geometry"] = geoms
-    try:
-        species = rx.isomers(smiles)
-    except (ValueError, RuntimeError) as exc:
-        raise NotExpressible("rxembed cannot read the SMILES: %s" % str(exc)[:300])
-    res = rx.embed(species, **kw)
-    d = tempfile.mkdtemp(prefix="rxembed_", dir=work)
-    # EnsembleSet.dump: one multi-frame xyz per species, named "sp_<index>_<species name>".
-    paths = res.dump(os.path.join(d, "sp.xyz"))
+def _rx_frames(res, d, tag, geom=None):
+    """The frames of one ``rx.embed`` result (``EnsembleSet.dump``: one multi-frame xyz per species,
+    named ``sp_<index>_<species name>``); *geom* is added to the label when several polyhedra were
+    built."""
+    paths = res.dump(os.path.join(d, "%s.xyz" % tag))
     frames = []
     for p in (paths if isinstance(paths, (list, tuple)) else [paths]):
         if not os.path.exists(p) or not os.path.getsize(p):
             continue
         label = os.path.basename(p)[:-4]
-        label = label[3:] if label.startswith("sp_") else label
+        label = label[len(tag) + 1:] if label.startswith(tag + "_") else label
+        if geom is not None:
+            label = "%s-%s" % (geom, label)
         for j, (_c, syms, xyz) in enumerate(st_read_xyz_frames(p)):
             frames.append({"label": "%s-conf%d" % (label, j), "symbols": syms, "coords": xyz,
                            "energy": None})
-    errors = [str(e)[:200] for e in (getattr(res, "errors", ()) or ())]
-    return frames, {"n_species": len(species), "n_species_failed": len(errors),
-                    "species_errors": errors[:20]}
+    return frames
+
+
+def run_rxembed(smiles, work, options=None):
+    """rxembed's build of *smiles*.
+
+    ``geometries``: ``'default'`` (the default here, and the cluster batch's mode) is
+    ``rx.embed(rx.isomers(smiles))`` exactly as before, rxembed's own polyhedron; ``'all'`` is every
+    polyhedron of rxembed's register for the site count it reads (rx_sites / geometry_choice), each
+    one its own ``rx.embed(rx.isomers(smiles, geometry=code))`` so that a polyhedron rxembed refuses
+    does not take the others with it (the paper benchmark's v3 runner); a list names the codes.
+    Where the polyhedra are not determinable (no metal, several metals) ``'all'`` is the default.
+    ``as_drawn``: the SMILES as the user wrote it, built instead when rxembed cannot read
+    *smiles* (the dative form DELFIN wrote for it) -- the benchmark's input rule.
+    """
+    import rxembed as rx
+
+    opts = dict(RXEMBED_DEFAULTS, **(options or {}))
+    kw = {k: opts[k] for k in ("n", "seed") if opts.get(k) is not None}
+    used = "given"
+    try:
+        rx.isomers(smiles)
+    except (ValueError, RuntimeError) as exc:
+        if not opts.get("as_drawn") or opts["as_drawn"] == smiles:
+            raise NotExpressible("rxembed cannot read the SMILES: %s" % str(exc)[:300])
+        smiles, used = opts["as_drawn"], "as_drawn (rxembed cannot read the dative form: %s)" % str(exc)[:160]
+    wanted = opts.get("geometries") or "default"
+    geoms, note = None, "default"
+    if wanted != "default":
+        if isinstance(wanted, str):
+            geoms, note = geometry_choice(rx_sites(smiles))
+        else:
+            geoms, note = [str(g) for g in wanted], "given"
+    d = tempfile.mkdtemp(prefix="rxembed_", dir=work)
+    if not geoms:
+        try:
+            species = rx.isomers(smiles)
+        except (ValueError, RuntimeError) as exc:
+            raise NotExpressible("rxembed cannot read the SMILES: %s" % str(exc)[:300])
+        res = rx.embed(species, **kw)
+        errors = [str(e)[:200] for e in (getattr(res, "errors", ()) or ())]
+        return _rx_frames(res, d, "sp"), {"n_species": len(species), "n_species_failed": len(errors),
+                                          "species_errors": errors[:20], "input": used,
+                                          "geometries": note}
+    frames, per, errors, n_species = [], {}, [], 0
+    for i, code in enumerate(geoms):
+        try:
+            species = rx.isomers(smiles, geometry=code)
+            res = rx.embed(species, **kw)
+        except Exception as exc:  # noqa: BLE001 - each refused polyhedron is a result, named
+            per[code] = "%s: %s" % (type(exc).__name__, str(exc)[:160])
+            continue
+        got = _rx_frames(res, d, "g%d" % i, code)
+        n_species += len(species)
+        errors += [str(e)[:200] for e in (getattr(res, "errors", ()) or ())]
+        per[code] = "%d frames" % len(got)
+        frames.extend(got)
+        if opts.get("partial_xyz") and got:
+            _mg_append_partial(opts["partial_xyz"], got)
+    return frames, {"n_species": n_species, "n_species_failed": len(errors),
+                    "species_errors": errors[:20], "input": used, "geometries": note,
+                    "per_geometry": per}
 
 
 # ---------------------------------------------------------------------------
