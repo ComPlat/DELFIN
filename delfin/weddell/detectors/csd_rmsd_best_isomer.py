@@ -334,6 +334,7 @@ def hungarian_kabsch_iter(
     max_iter: int = 8,
     convergence_eps: float = 0.005,
     n_seeds: int = 10,
+    return_transform: bool = False,
 ) -> Optional[dict]:
     """Iterative Hungarian + Kabsch alignment with multi-seed restarts.
 
@@ -344,6 +345,14 @@ def hungarian_kabsch_iter(
     Returns dict with keys:
       rmsd, n_matched, iters, matched_by_elem
     or None if matching is impossible (e.g. no common element).
+
+    With ``return_transform=True`` the dict also carries the rigid motion of
+    the best start (seed rotation composed with every ICP step):
+      rotation     3x3 rotation R and translation t (3,) such that
+      translation  ``delfin_xyz @ R.T + t`` lies on the CSD atoms.
+    Best start = smallest final rmsd; on a tie the lower fixed seed index
+    wins (strict ``<``), so the choice is deterministic.  The alignment
+    itself is unchanged; the motion is only tracked alongside it.
     """
     if not csd_atoms or not delfin_atoms:
         return None
@@ -379,6 +388,9 @@ def hungarian_kabsch_iter(
         # Apply seed rotation to delfin (delfin is centered already).
         delfin_work = {s: delfin_centered_init[s] @ seed_R.T for s in syms_sorted}
         csd_centered = {s: csd_centered_init[s].copy() for s in syms_sorted}
+        # Composite motion of this start on the centred frames: work = init @ M.T + v.
+        M_acc = seed_R.copy()
+        v_acc = np.zeros(3)
 
         prev_rmsd = float("inf")
         final_iter = 0
@@ -405,6 +417,9 @@ def hungarian_kabsch_iter(
 
             for s in syms_sorted:
                 delfin_work[s] = (delfin_work[s] - Q_cm) @ R.T + P_cm
+            if return_transform:
+                M_acc = R @ M_acc
+                v_acc = (v_acc - Q_cm) @ R.T + P_cm
 
             if abs(prev_rmsd - rmsd) < convergence_eps:
                 break
@@ -417,6 +432,11 @@ def hungarian_kabsch_iter(
                 "iters": final_iter,
                 "matched_by_elem": dict(final_matched),
             }
+            if return_transform:
+                # global frame: delfin_xyz @ M.T + t with t = v + csd_mean - delfin_mean @ M.T
+                overall_best["rotation"] = M_acc.copy()
+                overall_best["translation"] = (v_acc + csd_full.mean(axis=0)
+                                               - delfin_full.mean(axis=0) @ M_acc.T)
 
     return overall_best
 
