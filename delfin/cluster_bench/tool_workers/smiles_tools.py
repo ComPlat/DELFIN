@@ -115,11 +115,68 @@ def st_read_xyz_frames(path):
 # rxembed
 # ---------------------------------------------------------------------------
 
+def rx_sites(smi):
+    """Per metal centre the coordination sites rxembed itself counts.
+
+    Port of ``rx_v3_lib.rx_sites``: rxembed's canonical metal graph, donor bonds,
+    haptic faces collapsed to one centroid site.  -> list of ``{'metal', 'sym',
+    'q', 'sites', 'faces', 'geoms'}``; ``geoms`` is rxembed's own polyhedron
+    register for the site count, default first.
+    """
+    from rxembed import api
+    from rxembed.graph import metal_indices
+    from rxembed.metal.centres import chemical_graph, collapse_haptic
+    from rxembed.metal.polyhedra import geometries_for_cn
+    from rxembed.metal.sphere import LigandFacts
+
+    mol = api._mol_from_source(smi, "rx.isomers")
+    facts = LigandFacts(chemical_graph(mol))
+    out = []
+    for m in metal_indices(mol):
+        donors = [d for d, mm in facts.donor_bonds if mm == m]
+        col = collapse_haptic(facts.mol, donors)
+        n = len(col.sites)
+        atom = mol.GetAtomWithIdx(m)
+        out.append({"metal": m, "sym": atom.GetSymbol(),
+                    "q": atom.GetFormalCharge(), "sites": n,
+                    "faces": len(col.haptic),
+                    "geoms": [p.code for p in geometries_for_cn(n)]})
+    return out
+
+
+def geometry_choice(sites):
+    """The ``geometry=`` list for one system, or ``None`` for rxembed's default.
+
+    Port of ``rx_v3_lib.geometry_choice``: every polyhedron of rxembed's
+    register for the site count of its one metal centre; ``None`` when it is
+    not determinable (no metal, several metals, no register entry).
+    """
+    if not sites:
+        return None, "default:no_metal_read"
+    if len(sites) > 1:
+        return None, "default:multimetal(%d)" % len(sites)
+    s = sites[0]
+    if not s["geoms"]:
+        return None, "default:no_register_for_%d_sites" % s["sites"]
+    return list(s["geoms"]), "all_cn%d" % s["sites"]
+
+
 def run_rxembed(smiles, work, options=None):
     import rxembed as rx
 
     opts = dict(RXEMBED_DEFAULTS, **(options or {}))
     kw = {k: opts[k] for k in ("n", "seed") if opts.get(k) is not None}
+    # 'all' (default): every polyhedron of rxembed's register for the site count
+    # (rx_sites / geometry_choice above); 'default': rxembed's own polyhedron, as
+    # the old runs did; a list: the caller's own geometry= values.
+    geometries = (options or {}).get("geometries") or "all"
+    if geometries != "default":
+        if isinstance(geometries, str):
+            geoms, _note = geometry_choice(rx_sites(smiles))
+        else:
+            geoms = [str(g) for g in geometries]
+        if geoms:
+            kw["geometry"] = geoms
     try:
         species = rx.isomers(smiles)
     except (ValueError, RuntimeError) as exc:
