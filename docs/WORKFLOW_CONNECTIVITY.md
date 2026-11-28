@@ -97,7 +97,7 @@ would miss it, which is how two of these were once reported as unused.
 | `solvent` | own name | `delfin/agent/api_client.py`, `delfin/agent/briefing.py`, `delfin/agent/engine.py`, `delfin/agent/pack/benchmark/setup/a_small_calc_archive.py` (+60 more) |
 | `XTB_SOLVATOR` | own name | `delfin/cli.py`, `delfin/cli_recalc.py`, `delfin/recalc_control.py`, `delfin/workflows/engine/occupier.py` (+2 more) |
 | `number_explicit_solv_molecules` | own name | `delfin/cli.py`, `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/recalc_control.py` (+1 more) |
-| `smiles_converter` | own name | `delfin/cli_fukui.py`, `delfin/common/control_validator.py`, `delfin/config.py`, `delfin/dashboard/tab_submit.py` (+5 more) |
+| `smiles_converter` | own name | `delfin/cli_fukui.py`, `delfin/common/control_validator.py`, `delfin/config.py`, `delfin/dashboard/tab_submit.py` (+6 more) |
 | `xTB_method` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/dashboard/goat_method.py`, `delfin/dashboard/tab_help.py` (+7 more) |
 | `XTB_preOPT` | read as `XTB_OPT` (alias) | `delfin/cli.py`, `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/config.py` (+4 more) |
 | `global_optimizer` | own name | `delfin/common/control_validator.py`, `delfin/config.py`, `delfin/dashboard/constants.py`, `delfin/dashboard/goat_method.py` (+5 more) |
@@ -215,7 +215,7 @@ would miss it, which is how two of these were once reported as unused.
 | `qmmm_option` | own name | `delfin/occupier.py`, `delfin/tools/occupier_opi.py`, `delfin/xyz_io.py` |
 | `print_MOs` | own name | `delfin/common/orca_blocks.py`, `delfin/recalc_control.py` |
 | `print_Loewdin_population_analysis` | own name | `delfin/common/orca_blocks.py`, `delfin/recalc_control.py` |
-| `PAL` | own name | `delfin/agent/api_client.py`, `delfin/agent/bench_holdout_glue.py`, `delfin/agent/calc_policy.py`, `delfin/agent/cluster_efficiency.py` (+37 more) |
+| `PAL` | own name | `delfin/agent/api_client.py`, `delfin/agent/bench_holdout_glue.py`, `delfin/agent/calc_policy.py`, `delfin/agent/cluster_efficiency.py` (+38 more) |
 | `maxcore` | own name | `delfin/agent/api_client.py`, `delfin/agent/calc_budget.py`, `delfin/agent/calc_policy.py`, `delfin/agent/cluster_efficiency.py` (+60 more) |
 | `parallel_workflows` | own name | `delfin/cli.py`, `delfin/guppy_sampling.py`, `delfin/hyperpol.py`, `delfin/occupier.py` (+7 more) |
 | `pal_jobs` | own name | `delfin/cli.py`, `delfin/guppy_sampling.py`, `delfin/hyperpol.py`, `delfin/occupier.py` (+7 more) |

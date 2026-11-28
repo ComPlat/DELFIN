@@ -32,11 +32,16 @@ from pathlib import Path
 import ipywidgets as widgets
 
 from delfin.cluster_bench.provenance import MODES, TOOLS, cbatch_effective_timeout
+from delfin.common.control_validator import SMILES_CONVERTER_MODES
 
 #: Dropdown label -> ``delfin cluster`` tool name, in the order of the editor's buttons.
-CB_TOOL_CHOICES = (("MANTA", "manta"), ("ARCHITECTOR", "architector"),
-                   ("MOLSIMPLIFY", "molsimplify"), ("MACE", "mace"), ("RXEMBED", "rxembed"),
-                   ("MOLASSEMBLER", "molassembler"), ("METALLOGEN", "metallogen"))
+#: Derived from the one converter list: every mode except QUICK and NORMAL --
+#: a constructor comparison, so the two plain builders are not in it.
+CB_TOOL_CHOICES = tuple(
+    (mode, mode.lower())
+    for mode in SMILES_CONVERTER_MODES
+    if mode not in ("QUICK", "NORMAL")
+)
 CB_RUNS_SUBDIR = "construction_batch"
 
 

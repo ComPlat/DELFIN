@@ -2080,10 +2080,20 @@ _SMILES_CONVERTER_PLACEHOLDERS = (
 #: different builder: since MANTA v1 the GUPPY path has called
 #: ``smiles_to_xyz_isomers`` -- MANTA's own entry point -- and added an energy
 #: ranking on top.  The rename says what it was already doing.
-_SMILES_CONVERTER_ALIASES = {"GUPPY": "MANTA"}
+#: One source of truth for the converter modes, shared by every place that
+#: offers a choice of builder: the CONTROL key, the Submit Job tab, the
+#: construction batch and the pipeline block.  ``GUPPY`` is not a mode on
+#: its own; it is an accepted spelling of ``MANTA`` (see the alias map).
+SMILES_CONVERTER_MODES = ("QUICK", "NORMAL", "MANTA", "ARCHITECTOR", "MOLSIMPLIFY", "MACE",
+                          "RXEMBED", "MOLASSEMBLER", "METALLOGEN")
 
-_SMILES_CONVERTER_MODES = ("QUICK", "NORMAL", "MANTA", "ARCHITECTOR", "MOLSIMPLIFY", "MACE",
-                           "RXEMBED", "MOLASSEMBLER", "METALLOGEN")
+#: One source of truth for the accepted alias spellings of a mode.
+SMILES_CONVERTER_ALIASES = {"GUPPY": "MANTA"}
+
+# The private spellings stay as aliases; the validator and every CONTROL
+# reader below keep using them.
+_SMILES_CONVERTER_MODES = SMILES_CONVERTER_MODES
+_SMILES_CONVERTER_ALIASES = SMILES_CONVERTER_ALIASES
 
 
 def _as_manta_quality(value: Any) -> str:
@@ -2265,6 +2275,17 @@ def _as_optional_positive_int(value: Any) -> Any:
 
 def _as_smiles_converter(value: Any) -> str:
     """Coerce smiles_converter into one of the supported modes."""
+    return normalize_smiles_converter_mode(value)
+
+
+def normalize_smiles_converter_mode(value: Any) -> str:
+    """Public normalisation of one converter spelling: '' passes through.
+
+    The one shared coercion for every reader of ``smiles_converter`` --
+    CONTROL validation, the Submit tab, the connectivity switch, the
+    pipeline dispatch and the adapter parameter all accept the same
+    spellings and reject the same wrong ones.
+    """
     text = str(value or "").strip()
     if not text:
         return ""

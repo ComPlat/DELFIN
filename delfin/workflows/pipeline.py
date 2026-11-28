@@ -1783,6 +1783,96 @@ def _write_smiles_xyz_to_start(start_path: Path, xyz_content: str) -> None:
     logger.info("Converted SMILES to XYZ coordinates in %s (%d atoms)", start_path.name, coord_count)
 
 
+def build_smiles_geometry(smiles: str, converter: str, start_path: Path,
+                          config: Dict[str, Any]) -> str:
+    """The one SMILES-conversion dispatch: build *smiles* with *converter* and
+    write the geometry to *start_path*.
+
+    Shared by ``normalize_input_file`` (the CONTROL route) and the
+    ``smiles_to_xyz`` adapter (its ``converter`` parameter), so both speak the
+    same modes with the same errors -- one dispatch, not two.  Raises
+    ``ValueError`` when the conversion or the write fails and returns the
+    geometry text that was written (raw coordinates, no XYZ header).
+    """
+    from delfin.smiles_converter import (
+        smiles_to_xyz,
+        smiles_to_xyz_architector,
+        smiles_to_xyz_mace,
+        smiles_to_xyz_metallogen,
+        smiles_to_xyz_molassembler,
+        smiles_to_xyz_molsimplify,
+        smiles_to_xyz_quick,
+        smiles_to_xyz_rxembed,
+    )
+
+    if converter == 'MANTA':
+        try:
+            _run_guppy_for_smiles(smiles, start_path, config)
+        except Exception as exc:  # noqa: BLE001
+            logger.error("GUPPY sampling failed: %s", exc)
+            raise ValueError(f"GUPPY sampling failed: {exc}") from exc
+        return start_path.read_text(encoding='utf-8')
+
+    if converter == 'QUICK':
+        xyz_content, error = smiles_to_xyz_quick(smiles)
+
+        if error:
+            logger.error("QUICK SMILES conversion failed: %s", error)
+            raise ValueError(f"QUICK SMILES conversion failed: {error}")
+
+        try:
+            _write_smiles_xyz_to_start(start_path, xyz_content)
+        except Exception as exc:  # noqa: BLE001
+            logger.error("Could not write QUICK-converted coordinates to '%s': %s", start_path, exc)
+            raise ValueError(f"Could not write QUICK-converted coordinates: {exc}") from exc
+        return xyz_content
+
+    if converter in ('ARCHITECTOR', 'MOLSIMPLIFY', 'MACE',
+                     'RXEMBED', 'MOLASSEMBLER', 'METALLOGEN'):
+        # The shared external build (delfin.common.external_builders),
+        # the same one as the dashboard's buttons; its first frame.
+        build = {'ARCHITECTOR': smiles_to_xyz_architector,
+                 'MOLSIMPLIFY': smiles_to_xyz_molsimplify,
+                 'MACE': smiles_to_xyz_mace,
+                 'RXEMBED': smiles_to_xyz_rxembed,
+                 'MOLASSEMBLER': smiles_to_xyz_molassembler,
+                 'METALLOGEN': smiles_to_xyz_metallogen}[converter]
+        xyz_content, error = build(smiles)
+
+        if error:
+            logger.error("%s SMILES conversion failed: %s", converter, error)
+            raise ValueError(f"{converter} SMILES conversion failed: {error}")
+
+        try:
+            _write_smiles_xyz_to_start(start_path, xyz_content)
+        except Exception as exc:  # noqa: BLE001
+            logger.error("Could not write %s coordinates to '%s': %s", converter, start_path, exc)
+            raise ValueError(f"Could not write {converter} coordinates: {exc}") from exc
+        return xyz_content
+
+    if converter == 'NORMAL':
+        # NORMAL: use the robust DELFIN converter first, then fall back
+        # to the quick single-conformer path if the full conversion fails.
+        xyz_content, error = smiles_to_xyz(smiles)
+
+        if error:
+            logger.warning("NORMAL SMILES conversion failed, trying quick fallback: %s", error)
+            xyz_content, error = smiles_to_xyz_quick(smiles)
+
+        if error:
+            logger.error("NORMAL SMILES conversion failed after quick fallback: %s", error)
+            raise ValueError(f"NORMAL SMILES conversion failed after quick fallback: {error}")
+
+        try:
+            _write_smiles_xyz_to_start(start_path, xyz_content)
+        except Exception as exc:  # noqa: BLE001
+            logger.error("Could not write converted coordinates to '%s': %s", start_path, exc)
+            raise ValueError(f"Could not write converted coordinates: {exc}") from exc
+        return xyz_content
+
+    raise ValueError(f"unknown smiles_converter mode: {converter}")
+
+
 def normalize_input_file(config: Dict[str, Any], control_path: Path) -> str:
     input_entry = (config.get('input_file') or 'input.txt').strip() or 'input.txt'
     entry_path = Path(input_entry)
@@ -1843,63 +1933,7 @@ def normalize_input_file(config: Dict[str, Any], control_path: Path) -> str:
             converter = _resolve_smiles_converter(config)
             logger.info("Using smiles_converter=%s for %s", converter, input_path.name)
 
-            if converter == 'MANTA':
-                try:
-                    _run_guppy_for_smiles(smiles_line, start_path, config)
-                except Exception as exc:  # noqa: BLE001
-                    logger.error("GUPPY sampling failed: %s", exc)
-                    raise ValueError(f"GUPPY sampling failed: {exc}") from exc
-            elif converter == 'QUICK':
-                xyz_content, error = smiles_to_xyz_quick(smiles_line)
-
-                if error:
-                    logger.error("QUICK SMILES conversion failed: %s", error)
-                    raise ValueError(f"QUICK SMILES conversion failed: {error}")
-
-                try:
-                    _write_smiles_xyz_to_start(start_path, xyz_content)
-                except Exception as exc:  # noqa: BLE001
-                    logger.error("Could not write QUICK-converted coordinates to '%s': %s", start_path, exc)
-                    raise ValueError(f"Could not write QUICK-converted coordinates: {exc}") from exc
-            elif converter in ('ARCHITECTOR', 'MOLSIMPLIFY', 'MACE',
-                               'RXEMBED', 'MOLASSEMBLER', 'METALLOGEN'):
-                # The shared external build (delfin.common.external_builders),
-                # the same one as the dashboard's buttons; its first frame.
-                build = {'ARCHITECTOR': smiles_to_xyz_architector,
-                         'MOLSIMPLIFY': smiles_to_xyz_molsimplify,
-                         'MACE': smiles_to_xyz_mace,
-                         'RXEMBED': smiles_to_xyz_rxembed,
-                         'MOLASSEMBLER': smiles_to_xyz_molassembler,
-                         'METALLOGEN': smiles_to_xyz_metallogen}[converter]
-                xyz_content, error = build(smiles_line)
-
-                if error:
-                    logger.error("%s SMILES conversion failed: %s", converter, error)
-                    raise ValueError(f"{converter} SMILES conversion failed: {error}")
-
-                try:
-                    _write_smiles_xyz_to_start(start_path, xyz_content)
-                except Exception as exc:  # noqa: BLE001
-                    logger.error("Could not write %s coordinates to '%s': %s", converter, start_path, exc)
-                    raise ValueError(f"Could not write {converter} coordinates: {exc}") from exc
-            else:
-                # NORMAL: use the robust DELFIN converter first, then fall back
-                # to the quick single-conformer path if the full conversion fails.
-                xyz_content, error = smiles_to_xyz(smiles_line)
-
-                if error:
-                    logger.warning("NORMAL SMILES conversion failed, trying quick fallback: %s", error)
-                    xyz_content, error = smiles_to_xyz_quick(smiles_line)
-
-                if error:
-                    logger.error("NORMAL SMILES conversion failed after quick fallback: %s", error)
-                    raise ValueError(f"NORMAL SMILES conversion failed after quick fallback: {error}")
-
-                try:
-                    _write_smiles_xyz_to_start(start_path, xyz_content)
-                except Exception as exc:  # noqa: BLE001
-                    logger.error("Could not write converted coordinates to '%s': %s", start_path, exc)
-                    raise ValueError(f"Could not write converted coordinates: {exc}") from exc
+            build_smiles_geometry(smiles_line, converter, start_path, config)
         else:
             logger.warning("SMILES format detected but no valid SMILES string found")
             # Fallback to normal copy

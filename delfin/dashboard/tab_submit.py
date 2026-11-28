@@ -13,6 +13,8 @@ import threading
 import time
 from pathlib import Path
 
+from delfin.common.control_validator import SMILES_CONVERTER_MODES
+
 import ipywidgets as widgets
 from IPython import get_ipython
 from IPython.display import clear_output
@@ -225,8 +227,7 @@ def create_tab(ctx):
         style=COMMON_STYLE, layout=widgets.Layout(width='220px'),
     )
     only_goat_smiles_converter = widgets.Dropdown(
-        options=['QUICK', 'NORMAL', 'MANTA', 'ARCHITECTOR', 'MOLSIMPLIFY', 'MACE',
-                 'RXEMBED', 'MOLASSEMBLER', 'METALLOGEN'],
+        options=list(SMILES_CONVERTER_MODES),
         value='QUICK', description='Converter:', style=COMMON_STYLE,
         layout=widgets.Layout(width='220px'),
     )
@@ -1025,8 +1026,7 @@ def create_tab(ctx):
         if not text or text in SMILES_CONVERTER_PLACEHOLDERS:
             return ''
         normalized = text.upper()
-        if normalized in {'QUICK', 'NORMAL', 'MANTA', 'GUPPY', 'ARCHITECTOR', 'MOLSIMPLIFY', 'MACE',
-                          'RXEMBED', 'MOLASSEMBLER', 'METALLOGEN'}:
+        if normalized in SMILES_CONVERTER_MODES:
             return normalized
         return ''
 
