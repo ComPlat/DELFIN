@@ -44,6 +44,7 @@ from . import saddle as _saddle
 from . import scan_profile as _scan_profile
 from . import separate_systems as _separate
 from . import solvents as _solvents
+from . import constructor_preview as _constructor_preview
 from . import under_load as _under_load
 
 def _input_processing():
@@ -1123,6 +1124,8 @@ class Editor:
                 'convert_smiles_quick_button', 'convert_smiles_uff_button',
                 'isomer_nav_row', 'isomer_label', 'isomer_prev_btn',
                 'isomer_next_btn', 'xyz_copy_btn', 'xyz_copy_status',
+                # The one-line constructor preview shown under the SMILES.
+                'constructor_preview_label',
                 # The way in for a drawing that came from somewhere else --
                 # the Calculations browser hands a kept file over this way.
                 'open_drawing')
@@ -1248,6 +1251,9 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         return widgets.Layout(width='auto', margin='0')
 
     mol_status = widgets.HTML(value='', layout=_status_layout())
+    # One read-only line under the SMILES: what the chosen constructor will
+    # receive, from ``input_for`` -- empty until a constructor is chosen.
+    constructor_preview_label = _constructor_preview.preview_label()
     mol_status.add_class('delfin-structure-status-over')
     # A second one, kept and written but no longer a member of anything.  It
     # existed because fullscreen relocated the status line by hand and
@@ -22140,7 +22146,12 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         The input is read the way the convert buttons read it, and the result
         goes through the same ``_apply_smiles_conversion_result`` as MANTA's
         manifold, so every frame lands where the other constructors put theirs.
+        Choosing the tool is also when the one-line preview under the SMILES
+        is recomputed -- lazily, on selection, never at tab build time.
         """
+        _constructor_preview.update_preview(
+            constructor_preview_label, tool, (read_input() or ''))
+
         from delfin.common.external_builders import TOOLS as _EXT_TOOLS
         display_name = _EXT_TOOLS[tool]['display']
         typed = (read_input() or '').strip()

@@ -47,6 +47,7 @@ from . import goat_method as _goat_method
 from . import mopac_optimize as _mopac
 from . import solvents as _solvents
 from . import structure_editor as _structure_editor
+from . import constructor_preview as _constructor_preview
 from . import ketcher as _ketcher
 from . import separate_systems as _separate
 from .construction_batch import create_construction_batch_panel
@@ -231,6 +232,15 @@ def create_tab(ctx):
         value='QUICK', description='Converter:', style=COMMON_STYLE,
         layout=widgets.Layout(width='220px'),
     )
+
+    def _preview_from_converter(change):
+        """The chosen converter, shown as what it will receive (from input_for)."""
+        tool = _normalize_smiles_converter_value(change['new'])
+        if tool:
+            _constructor_preview.update_preview(
+                _editor.constructor_preview_label, tool.lower(), coords_widget.value)
+
+    only_goat_smiles_converter.observe(_preview_from_converter, names='value')
     only_goat_pal = widgets.IntText(
         value=12, description='PAL:', style=COMMON_STYLE,
         layout=widgets.Layout(width='140px'),
@@ -2136,7 +2146,11 @@ def create_tab(ctx):
     submit_left = widgets.VBox([
         job_name_widget, spacer,
         job_type_widget, custom_time_widget, spacer_large,
-        widgets.HTML('<b>Input (XYZ or SMILES):</b>'), coords_widget, spacer,
+        widgets.HTML('<b>Input (XYZ or SMILES):</b>'), coords_widget,
+        # One read-only line under the SMILES: what the chosen constructor
+        # will actually receive, from ``input_for`` -- computed on selection
+        # change, never a second copy of the rule here.
+        _editor.constructor_preview_label, spacer,
         # Drawing comes before converting, and the editor stands between them:
         # the order on screen is the order of the work -- draw it, hand it over
         # as a SMILES, then turn that into coordinates.  With the editor open,
@@ -2406,6 +2420,7 @@ def create_tab(ctx):
         'custom_time_widget': custom_time_widget,
         'handle_submit': handle_submit,
         'handle_validate_control': handle_validate_control,
+        'only_goat_smiles_converter': only_goat_smiles_converter,
         # Everything the editor is made of, under the names it uses.
         **_editor.exported,
         'submit_draw_open_btn': submit_draw_open_btn,
