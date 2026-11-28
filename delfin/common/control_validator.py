@@ -2096,6 +2096,9 @@ SMILES_CONVERTER_ALIASES = {"GUPPY": "MANTA"}
 _SMILES_CONVERTER_MODES = SMILES_CONVERTER_MODES
 _SMILES_CONVERTER_ALIASES = SMILES_CONVERTER_ALIASES
 
+#: The modes as one sentence for messages: "QUICK, NORMAL, ..., or MECOBI".
+SMILES_CONVERTER_CHOICES_TEXT = ", ".join(SMILES_CONVERTER_MODES[:-1]) + ", or " + SMILES_CONVERTER_MODES[-1]
+
 
 def _as_manta_quality(value: Any) -> str:
     """One of the builder's four conformer-depth presets.
@@ -2295,8 +2298,7 @@ def normalize_smiles_converter_mode(value: Any) -> str:
 
     normalized = _SMILES_CONVERTER_ALIASES.get(text.upper(), text.upper())
     if normalized not in _SMILES_CONVERTER_MODES:
-        raise ValueError("must be QUICK, NORMAL, MANTA, ARCHITECTOR, MOLSIMPLIFY, MACE, "
-                         "RXEMBED, MOLASSEMBLER, METALLOGEN, or MECOBI")
+        raise ValueError("must be " + SMILES_CONVERTER_CHOICES_TEXT)
     return normalized
 
 
@@ -2319,8 +2321,8 @@ CONTROL_FIELD_SPECS: Iterable[FieldSpec] = (
              help="Memory per core in MB that each ORCA process gets.  Total memory is roughly PAL x maxcore, and the SLURM --mem line is derived from it.  Defaults follow the job type when empty: the manual table says 4500; Fukui-style CLI runs fall back to 3000, ESD input generation to 6000.  Keep below the node's per-core share so PAL x maxcore fits in the allocation.",
              allowed="positive integer, MB per core (e.g. 1000-6000; must satisfy PAL x maxcore <= node memory)"),
     FieldSpec("smiles_converter", _as_smiles_converter, default="",
-             help="How a SMILES input becomes 3D coordinates: QUICK (one embedding, fast), NORMAL (multi-seed embedding with force-field refinement), MANTA (isomer-conformer ensemble of a metal complex), or the external builders ARCHITECTOR, MOLSIMPLIFY, MACE. Required for a SMILES run.",
-             allowed="one of: QUICK, NORMAL, MANTA, ARCHITECTOR, MOLSIMPLIFY, MACE (empty = no SMILES input)"),
+             help="How a SMILES input becomes 3D coordinates: QUICK (one embedding, fast), NORMAL (multi-seed embedding with force-field refinement), MANTA (isomer-conformer ensemble of a metal complex), or the external constructors " + ", ".join(SMILES_CONVERTER_MODES[3:]) + ". Required for a SMILES run.",
+             allowed="one of: " + ", ".join(SMILES_CONVERTER_MODES) + " (empty = no SMILES input)"),
     # Legacy GUPPY keys.  Kept so an archived CONTROL file still validates --
     # 62 of the 126 archived GUPPY runs were configured through GUPPY=yes -- and
     # each is read as a fallback by its MANTA successor below.
@@ -2701,7 +2703,7 @@ CONTROL_FIELD_SPECS: Iterable[FieldSpec] = (
     FieldSpec("logK_exp", _as_str, default="",
              help="Experimental log K, for comparison against the computed value in the report."),
     FieldSpec("thdy_smiles_converter", _as_smiles_converter, default="NORMAL",
-             help="Converter that builds the structures of the thermodynamics workflow: QUICK, NORMAL, MANTA, ARCHITECTOR, MOLSIMPLIFY or MACE."),
+             help="Converter that builds the structures of the thermodynamics workflow: " + SMILES_CONVERTER_CHOICES_TEXT + "."),
     FieldSpec("thdy_preopt", _as_preopt_mode, default="xtb",
              help="Pre-optimisation for the thermodynamics structures: none, xtb (default), crest, or goat."),
 
@@ -3155,8 +3157,8 @@ def validate_control_config(config: MutableMapping[str, Any]) -> dict[str, Any]:
                     for text in _SMILES_CONVERTER_PLACEHOLDERS)
         ):
             errors.append(
-                "thermodynamics=yes requires thdy_smiles_converter to be set to QUICK, NORMAL, MANTA, "
-                "ARCHITECTOR, MOLSIMPLIFY, MACE, RXEMBED, MOLASSEMBLER, METALLOGEN, or MECOBI."
+                "thermodynamics=yes requires thdy_smiles_converter to be set to "
+                + SMILES_CONVERTER_CHOICES_TEXT + "."
             )
         if (
             "thdy_preopt" not in config

@@ -708,15 +708,10 @@ def _convert_smiles_and_write(
     """Convert SMILES to XYZ and write start.txt in output_dir."""
     from delfin.workflows.pipeline import _run_guppy_for_smiles
     from delfin.smiles_converter import (
+        CONSTRUCTOR_BUILDS,
         smiles_to_xyz,
-        smiles_to_xyz_architector,
-        smiles_to_xyz_mace,
-        smiles_to_xyz_mecobi,
-        smiles_to_xyz_metallogen,
-        smiles_to_xyz_molassembler,
-        smiles_to_xyz_molsimplify,
         smiles_to_xyz_quick,
-        smiles_to_xyz_rxembed,
+        smiles_to_xyz_with,
     )
 
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -724,20 +719,9 @@ def _convert_smiles_and_write(
 
     if converter == "QUICK":
         xyz_content, error = smiles_to_xyz_quick(smiles)
-    elif converter == "ARCHITECTOR":
-        xyz_content, error = smiles_to_xyz_architector(smiles)
-    elif converter == "MOLSIMPLIFY":
-        xyz_content, error = smiles_to_xyz_molsimplify(smiles)
-    elif converter == "MACE":
-        xyz_content, error = smiles_to_xyz_mace(smiles)
-    elif converter == "RXEMBED":
-        xyz_content, error = smiles_to_xyz_rxembed(smiles)
-    elif converter == "MOLASSEMBLER":
-        xyz_content, error = smiles_to_xyz_molassembler(smiles)
-    elif converter == "MECOBI":
-        xyz_content, error = smiles_to_xyz_mecobi(smiles)
-    elif converter == "METALLOGEN":
-        xyz_content, error = smiles_to_xyz_metallogen(smiles)
+    elif converter in CONSTRUCTOR_BUILDS:
+        # The same external build as CONTROL's smiles_converter (one table).
+        xyz_content, error = smiles_to_xyz_with(converter, smiles, config)
     elif converter in ("MANTA", "GUPPY"):
         run_config = dict(config or {})
         _run_guppy_for_smiles(smiles, start_path, run_config)

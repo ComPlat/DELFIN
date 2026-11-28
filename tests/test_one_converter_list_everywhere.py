@@ -23,7 +23,7 @@ from delfin.common.control_validator import (  # noqa: E402
 def test_control_validator_is_the_source():
     expected = ("QUICK", "NORMAL", "MANTA", "ARCHITECTOR",
                 "MOLSIMPLIFY", "MACE", "RXEMBED",
-                "MOLASSEMBLER", "METALLOGEN")
+                "MOLASSEMBLER", "METALLOGEN", "MECOBI")
     assert SMILES_CONVERTER_MODES == expected
     assert SMILES_CONVERTER_ALIASES == {"GUPPY": "MANTA"}
 
@@ -35,39 +35,83 @@ def test_workflow_connectivity_reads_the_list():
     assert module.switch_values == SMILES_CONVERTER_MODES
 
 
-def test_construction_batch_is_the_constructor_subset():
+def test_construction_batch_offers_every_constructor_the_cluster_batch_can_run():
+    from delfin.cluster_bench.provenance import TOOLS
     from delfin.dashboard.construction_batch import CB_TOOL_CHOICES
 
-    # A constructor comparison: every mode except the two plain builders.
+    # A constructor comparison: every mode except the two plain builders, and only
+    # those the cluster batch has a worker for -- a choice it cannot run is not offered.
     expected = tuple(
         (mode, mode.lower()) for mode in SMILES_CONVERTER_MODES
-        if mode not in ("QUICK", "NORMAL")
+        if mode not in ("QUICK", "NORMAL") and mode.lower() in TOOLS
     )
     assert CB_TOOL_CHOICES == expected
+    assert all(tool in TOOLS for _label, tool in CB_TOOL_CHOICES)
+    assert ("MECOBI", "mecobi") not in CB_TOOL_CHOICES     # no cluster worker yet
+    assert len(CB_TOOL_CHOICES) == 7
 
 
-def test_pipeline_dispatch_builds_every_constructor_mode():
-    from delfin.smiles_converter import (
-        smiles_to_xyz_architector,
-        smiles_to_xyz_mace,
-        smiles_to_xyz_metallogen,
-        smiles_to_xyz_molassembler,
-        smiles_to_xyz_molsimplify,
-        smiles_to_xyz_rxembed,
-    )
+def test_one_table_builds_every_external_constructor():
+    from delfin import smiles_converter
 
-    expected = {
-        "ARCHITECTOR": smiles_to_xyz_architector,
-        "MOLSIMPLIFY": smiles_to_xyz_molsimplify,
-        "MACE": smiles_to_xyz_mace,
-        "RXEMBED": smiles_to_xyz_rxembed,
-        "MOLASSEMBLER": smiles_to_xyz_molassembler,
-        "METALLOGEN": smiles_to_xyz_metallogen,
-    }
-    for mode in SMILES_CONVERTER_MODES:
-        if mode in ("QUICK", "NORMAL", "MANTA"):
+    assert set(smiles_converter.CONSTRUCTOR_BUILDS) == (
+        set(SMILES_CONVERTER_MODES) - {"QUICK", "NORMAL", "MANTA"})
+    for mode, name in smiles_converter.CONSTRUCTOR_BUILDS.items():
+        assert callable(getattr(smiles_converter, name)), mode
+
+
+def test_no_hand_typed_converter_list_is_left_in_the_source():
+    """Three or more mode names written one after another, outside the one list."""
+    import re
+    from pathlib import Path
+
+    import delfin
+
+    names = "|".join(SMILES_CONVERTER_MODES)
+    pattern = re.compile(r"['\"](?:%s)['\"]\s*,\s*['\"](?:%s)['\"]\s*,\s*['\"](?:%s)['\"]"
+                         % (names, names, names))
+    root = Path(delfin.__file__).parent
+    found = []
+    for path in root.rglob("*.py"):
+        if path.name == "control_validator.py" or "agent/pack" in path.as_posix():
             continue
-        assert mode in expected
+        flat = re.sub(r"\s+", " ", path.read_text(encoding="utf-8", errors="replace"))
+        if pattern.search(flat):
+            found.append(str(path.relative_to(root)))
+    assert found == []
+
+
+def test_the_old_guppy_spellings_build_as_before(tmp_path, monkeypatch):
+    """smiles_converter=GUPPY is MANTA; a bare GUPPY=yes that skipped config parsing is the
+    'GUPPY' marker the CONTROL route builds as NORMAL, as it always did."""
+    from delfin import smiles_converter
+    from delfin.workflows import pipeline
+
+    assert pipeline._resolve_smiles_converter({"smiles_converter": "guppy"}) == "MANTA"
+    assert pipeline._resolve_smiles_converter({"GUPPY": "yes"}) == "GUPPY"
+    assert pipeline._resolve_smiles_converter({}) == "NORMAL"
+    calls = []
+    monkeypatch.setattr(smiles_converter, "smiles_to_xyz",
+                        lambda smi: (calls.append(smi) or "C 0 0 0", None))
+    pipeline.build_smiles_geometry("C", "GUPPY", tmp_path / "start.txt", {})
+    assert calls == ["C"] and (tmp_path / "start.txt").read_text() == "C 0 0 0"
+
+
+def test_the_thermodynamics_workflow_builds_through_the_same_table(tmp_path, monkeypatch):
+    from delfin import smiles_converter
+    from delfin.stability_constant import _convert_smiles_and_write
+
+    monkeypatch.setattr(smiles_converter, "smiles_to_xyz_mecobi", lambda smi: ("Pt 0 0 0", None))
+    path = _convert_smiles_and_write("[Pt]", tmp_path, converter="MECOBI")
+    assert path.read_text() == "Pt 0 0 0"
+
+
+def test_the_messages_name_every_mode():
+    from delfin.config import _MISSING_KEY_MESSAGES
+
+    with pytest.raises(ValueError, match="METALLOGEN, or MECOBI"):
+        normalize_smiles_converter_mode("NOT_A_MODE")
+    assert ", ".join(SMILES_CONVERTER_MODES) in _MISSING_KEY_MESSAGES["smiles_converter"]
 
 
 def test_adapter_param_choices_are_the_list():

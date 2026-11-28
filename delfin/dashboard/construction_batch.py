@@ -36,11 +36,13 @@ from delfin.common.control_validator import SMILES_CONVERTER_MODES
 
 #: Dropdown label -> ``delfin cluster`` tool name, in the order of the editor's buttons.
 #: Derived from the one converter list: every mode except QUICK and NORMAL --
-#: a constructor comparison, so the two plain builders are not in it.
+#: a constructor comparison, so the two plain builders are not in it -- and only
+#: the constructors the cluster batch has a worker for (delfin.cluster_bench.
+#: provenance.TOOLS; MeCoBi has none yet, so it is not offered here).
 CB_TOOL_CHOICES = tuple(
     (mode, mode.lower())
     for mode in SMILES_CONVERTER_MODES
-    if mode not in ("QUICK", "NORMAL")
+    if mode not in ("QUICK", "NORMAL") and mode.lower() in TOOLS
 )
 CB_RUNS_SUBDIR = "construction_batch"
 
@@ -644,8 +646,7 @@ def create_construction_batch_panel(ctx, batch_text_widget) -> widgets.Accordion
         status_html, command, out,
     ])
     acc = widgets.Accordion(children=[body])
-    acc.set_title(0, "Construction batch (MANTA / ARCHITECTOR / MOLSIMPLIFY / MACE / RXEMBED / "
-                     "MOLASSEMBLER / METALLOGEN / MECOBI)")
+    acc.set_title(0, "Construction batch (" + " / ".join(label for label, _t in CB_TOOL_CHOICES) + ")")
     acc.selected_index = None
     acc.construction_batch_widgets = {
         "tool": tool, "mode": mode, "run_name": run_name, "list_path": list_path,

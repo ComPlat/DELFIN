@@ -13,7 +13,7 @@ import threading
 import time
 from pathlib import Path
 
-from delfin.common.control_validator import SMILES_CONVERTER_MODES
+from delfin.common.control_validator import SMILES_CONVERTER_ALIASES, SMILES_CONVERTER_MODES
 
 import ipywidgets as widgets
 from IPython import get_ipython
@@ -1038,7 +1038,8 @@ def create_tab(ctx):
         if not text or text in SMILES_CONVERTER_PLACEHOLDERS:
             return ''
         normalized = text.upper()
-        if normalized in SMILES_CONVERTER_MODES:
+        # GUPPY, the old spelling of MANTA, is handed on as it always was.
+        if normalized in SMILES_CONVERTER_MODES or normalized in SMILES_CONVERTER_ALIASES:
             return normalized
         return ''
 

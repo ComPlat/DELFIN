@@ -24,6 +24,8 @@ from typing import Any
 
 import ipywidgets as W
 
+from delfin.common.control_validator import SMILES_CONVERTER_MODES
+
 
 # ---------------------------------------------------------------------------
 # Curated feature overview: generalised functions -> sub-functions
@@ -41,8 +43,8 @@ _FEATURE_GROUPS: tuple[tuple[str, str, tuple[tuple[str, str, str], ...]], ...] =
             ("SMILES converter",
              "Builds 3D coordinates from a SMILES: QUICK (one embedding, fast), "
              "NORMAL (multi-seed embedding + force-field refinement), MANTA "
-             "(metal-complex ensemble), or the external builders ARCHITECTOR, "
-             "MOLSIMPLIFY, MACE.",
+             "(metal-complex ensemble), or the external constructors "
+             + ", ".join(SMILES_CONVERTER_MODES[3:]) + ".",
              "smiles_converter, thdy_smiles_converter"),
             ("MANTA structure funnel",
              "Isomer-conformer ensemble of a metal complex: build, deduplicate, "

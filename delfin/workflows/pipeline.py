@@ -1763,14 +1763,21 @@ def _run_guppy_for_smiles(smiles: str, start_path: Path, config: Dict[str, Any])
 
 
 def _resolve_smiles_converter(config: Dict[str, Any]) -> str:
-    """Return the effective SMILES converter with legacy fallback."""
+    """Return the effective SMILES converter with legacy fallback.
+
+    Any spelling of a mode the one list knows (delfin.common.control_validator.
+    SMILES_CONVERTER_MODES, with its aliases: GUPPY is MANTA).  A bare legacy
+    GUPPY=yes that never went through config parsing (config._apply_guppy_legacy
+    turns it into MANTA there) still comes back as the marker 'GUPPY', as it
+    always did: the CONTROL route builds it as NORMAL, the thermodynamics route
+    as MANTA.
+    """
+    from delfin.common.control_validator import SMILES_CONVERTER_ALIASES, SMILES_CONVERTER_MODES
+
     raw_value = str(config.get('smiles_converter', '') or '').strip().upper()
-    if raw_value == 'GUPPY':
-        # The old spelling of the same builder; see config._apply_guppy_legacy.
-        return 'MANTA'
-    if raw_value in {'QUICK', 'NORMAL', 'MANTA', 'ARCHITECTOR', 'MOLSIMPLIFY', 'MACE',
-                     'RXEMBED', 'MOLASSEMBLER', 'METALLOGEN', 'MECOBI'}:
-        return raw_value
+    mode = SMILES_CONVERTER_ALIASES.get(raw_value, raw_value)
+    if mode in SMILES_CONVERTER_MODES:
+        return mode
     if str(config.get('GUPPY', 'no')).strip().lower() == 'yes':
         return 'GUPPY'
     return 'NORMAL'
@@ -1795,15 +1802,10 @@ def build_smiles_geometry(smiles: str, converter: str, start_path: Path,
     geometry text that was written (raw coordinates, no XYZ header).
     """
     from delfin.smiles_converter import (
+        CONSTRUCTOR_BUILDS,
         smiles_to_xyz,
-        smiles_to_xyz_architector,
-        smiles_to_xyz_mace,
-        smiles_to_xyz_mecobi,
-        smiles_to_xyz_metallogen,
-        smiles_to_xyz_molassembler,
-        smiles_to_xyz_molsimplify,
         smiles_to_xyz_quick,
-        smiles_to_xyz_rxembed,
+        smiles_to_xyz_with,
     )
 
     if converter == 'MANTA':
@@ -1828,18 +1830,10 @@ def build_smiles_geometry(smiles: str, converter: str, start_path: Path,
             raise ValueError(f"Could not write QUICK-converted coordinates: {exc}") from exc
         return xyz_content
 
-    if converter in ('ARCHITECTOR', 'MOLSIMPLIFY', 'MACE',
-                     'RXEMBED', 'MOLASSEMBLER', 'METALLOGEN', 'MECOBI'):
+    if converter in CONSTRUCTOR_BUILDS:
         # The shared external build (delfin.common.external_builders),
         # the same one as the dashboard's buttons; its first frame.
-        build = {'ARCHITECTOR': smiles_to_xyz_architector,
-                 'MOLSIMPLIFY': smiles_to_xyz_molsimplify,
-                 'MACE': smiles_to_xyz_mace,
-                 'RXEMBED': smiles_to_xyz_rxembed,
-                 'MOLASSEMBLER': smiles_to_xyz_molassembler,
-                 'METALLOGEN': smiles_to_xyz_metallogen,
-                 'MECOBI': smiles_to_xyz_mecobi}[converter]
-        xyz_content, error = build(smiles)
+        xyz_content, error = smiles_to_xyz_with(converter, smiles, config)
 
         if error:
             logger.error("%s SMILES conversion failed: %s", converter, error)
@@ -1852,8 +1846,9 @@ def build_smiles_geometry(smiles: str, converter: str, start_path: Path,
             raise ValueError(f"Could not write {converter} coordinates: {exc}") from exc
         return xyz_content
 
-    if converter == 'NORMAL':
-        # NORMAL: use the robust DELFIN converter first, then fall back
+    if converter in ('NORMAL', 'GUPPY'):
+        # NORMAL (and the bare legacy GUPPY=yes marker, as it always was): use the
+        # robust DELFIN converter first, then fall back
         # to the quick single-conformer path if the full conversion fails.
         xyz_content, error = smiles_to_xyz(smiles)
 
@@ -1884,17 +1879,7 @@ def normalize_input_file(config: Dict[str, Any], control_path: Path) -> str:
         input_path = resolve_path(control_path.parent / entry_path)
 
     # Check if input contains SMILES
-    from delfin.smiles_converter import (
-        is_smiles_string,
-        smiles_to_xyz,
-        smiles_to_xyz_architector,
-        smiles_to_xyz_mace,
-        smiles_to_xyz_metallogen,
-        smiles_to_xyz_molassembler,
-        smiles_to_xyz_molsimplify,
-        smiles_to_xyz_quick,
-        smiles_to_xyz_rxembed,
-    )
+    from delfin.smiles_converter import is_smiles_string
 
     is_smiles = False
     try:

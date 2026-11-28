@@ -4866,6 +4866,34 @@ def smiles_to_xyz_mecobi(smiles: str) -> Tuple[Optional[str], Optional[str]]:
     return build_first_xyz('mecobi', smiles)
 
 
+#: Converter mode -> the function that builds it with an external constructor (first
+#: frame).  The one table for CONTROL and the pipeline block (delfin.workflows.pipeline.
+#: build_smiles_geometry) and the thermodynamics workflow; QUICK, NORMAL and MANTA are
+#: DELFIN's own and are dispatched there.  Every other mode of
+#: delfin.common.control_validator.SMILES_CONVERTER_MODES must be a key here (pinned by
+#: tests/test_one_converter_list_everywhere.py).
+CONSTRUCTOR_BUILDS = {
+    'ARCHITECTOR': 'smiles_to_xyz_architector',
+    'MOLSIMPLIFY': 'smiles_to_xyz_molsimplify',
+    'MACE': 'smiles_to_xyz_mace',
+    'RXEMBED': 'smiles_to_xyz_rxembed',
+    'MOLASSEMBLER': 'smiles_to_xyz_molassembler',
+    'METALLOGEN': 'smiles_to_xyz_metallogen',
+    'MECOBI': 'smiles_to_xyz_mecobi',
+}
+
+
+def smiles_to_xyz_with(mode: str, smiles: str,
+                       config: Optional[Dict[str, Any]] = None) -> Tuple[Optional[str], Optional[str]]:
+    """Build *smiles* with the external constructor of converter *mode* (first frame).
+
+    *config* is the run's CONTROL.  The function is looked up when called, so
+    a test that replaces one of them is seen.
+    """
+    build = globals()[CONSTRUCTOR_BUILDS[mode]]
+    return build(smiles)
+
+
 # ---------------------------------------------------------------------------
 # Package SX1: post-conversion check (findings only, never a silent fix).
 # ---------------------------------------------------------------------------
