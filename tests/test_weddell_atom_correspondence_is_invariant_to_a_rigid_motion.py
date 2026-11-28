@@ -7,7 +7,10 @@ from the identity rotation, although the multi-start alignment before it had alr
 orientation: a build in the crystal's own frame was paired correctly by accident, the same build
 rigidly moved could lock into a wrong pairing (identical geometry, different verdict).
 ``WEDDELL2_CORR_SEEDED=1`` (WEDDELL2 K1) starts the ICP from the rotation of the best start instead;
-the default 0 keeps the historical behaviour byte for byte.
+the default 0 keeps the historical behaviour byte for byte.  The multi-start alignment itself
+started only from fixed LAB-frame rotations, so which start reached the optimum also depended on the
+orientation; ``WEDDELL2_HKI_PRINCIPAL_STARTS=1`` (WEDDELL2 K1b) puts four principal-axis starts, which
+rotate with the molecules, in front of them.
 
 Data: one public crystal structure from the Crystallography Open Database (COD 2201505, CC0; a
 Cu(II) chloride terpyridine complex, CN 4), in ``tests/fixtures/weddell_cod``.  The crystal is the
@@ -41,6 +44,7 @@ def _no_crystal_data(monkeypatch, tmp_path):
     monkeypatch.setenv("WEDDELL_CALIBRATION_DIR", str(tmp_path / "no_tables"))
     monkeypatch.setenv("WEDDELL_CRYSTAL_DIR", str(tmp_path / "no_crystals"))
     monkeypatch.delenv("WEDDELL2_CORR_SEEDED", raising=False)
+    monkeypatch.delenv("WEDDELL2_HKI_PRINCIPAL_STARTS", raising=False)
 
 
 def _axis_angle_rotation(axis, angle):
@@ -105,3 +109,53 @@ def test_best_start_motion_maps_the_build_onto_the_crystal():
     np.testing.assert_allclose(np.linalg.det(a["rotation"]), 1.0, atol=1e-9)
     back = np.array([p for _, p in moved]) @ a["rotation"].T + a["translation"]
     np.testing.assert_allclose(back, np.array([p for _, p in heavy]), atol=1e-6)
+
+
+def test_principal_axis_starts_make_the_alignment_rigid_invariant(monkeypatch):
+    syms, P = _cod_crystal()
+    heavy = heavy_only(list(zip(syms, P)))
+    moved = [heavy_only(list(zip(syms, _rigidly_moved(P, R, t)))) for R, t in _rigid_motions()]
+    old = [hungarian_kabsch_iter(heavy, m)["rmsd"] for m in moved]
+    monkeypatch.setenv("WEDDELL2_HKI_PRINCIPAL_STARTS", "1")
+    new = [hungarian_kabsch_iter(heavy, m)["rmsd"] for m in moved]
+    assert all(n <= o + 1e-12 for n, o in zip(new, old))     # a superset of starts: never worse
+    assert max(new) < 1e-6                                   # every moved copy found on the crystal
+    monkeypatch.setenv("WEDDELL2_CORR_SEEDED", "1")
+    verdict0 = FCA.manifold_worst_coord_angle([(syms, P)], SMILES, syms, P)
+    for (R, t), m in zip(_rigid_motions(), moved):
+        assert _pairs_are_identity(_atom_correspondence(heavy, m), len(heavy))
+        assert FCA.manifold_worst_coord_angle([(syms, _rigidly_moved(P, R, t))], SMILES, syms, P) == verdict0
+
+
+def test_principal_axis_starts_find_what_the_lab_frame_seeds_miss(monkeypatch):
+    """COD 4070168 (CC0, an Os phosphine complex, 24 heavy atoms): the ten lab-frame seeds miss the
+    optimum on 12 of the 24 rigid motions; with the principal-axis starts every moved copy aligns onto
+    the unmoved one and the seeded correspondence is the identity."""
+    syms, P = FCA._read_xyz_single(os.path.join(os.path.dirname(COD), "4070168.xyz"))
+    P = np.asarray(P, float)
+    heavy = heavy_only(list(zip(syms, P)))
+    moved = [heavy_only(list(zip(syms, _rigidly_moved(P, R, t)))) for R, t in _rigid_motions()]
+    old = [hungarian_kabsch_iter(heavy, m)["rmsd"] for m in moved]
+    assert sum(r > 1e-3 for r in old) == 12                  # historical seeds, pinned as measured
+    monkeypatch.setenv("WEDDELL2_HKI_PRINCIPAL_STARTS", "1")
+    monkeypatch.setenv("WEDDELL2_CORR_SEEDED", "1")
+    assert max(hungarian_kabsch_iter(heavy, m)["rmsd"] for m in moved) < 1e-6
+    assert all(_pairs_are_identity(_atom_correspondence(heavy, m), len(heavy)) for m in moved)
+
+
+def test_principal_axis_starts_are_proper_rotations_and_off_by_default(monkeypatch):
+    from delfin.weddell.detectors.csd_rmsd_best_isomer import _principal_axis_starts
+    syms, P = _cod_crystal()
+    X = np.array([p for _, p in heavy_only(list(zip(syms, P)))])
+    X = X - X.mean(axis=0)
+    starts = _principal_axis_starts(X, X)
+    assert len(starts) == 4
+    for S in starts:
+        np.testing.assert_allclose(S @ S.T, np.eye(3), atol=1e-9)
+        np.testing.assert_allclose(np.linalg.det(S), 1.0, atol=1e-9)
+    np.testing.assert_allclose(starts[0], np.eye(3), atol=1e-9)  # identical sets: first start = identity
+    heavy = heavy_only(list(zip(syms, P)))
+    moved = heavy_only(list(zip(syms, _rigidly_moved(P, *_rigid_motions()[3]))))
+    off = hungarian_kabsch_iter(heavy, moved)
+    monkeypatch.setenv("WEDDELL2_HKI_PRINCIPAL_STARTS", "0")
+    assert hungarian_kabsch_iter(heavy, moved) == off                 # "0" = unset = historical seeds

@@ -44,6 +44,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import os
 import re
 import sys
 import time
@@ -328,6 +329,38 @@ def _seed_rotations() -> List[np.ndarray]:
     return seeds
 
 
+def _principal_axis_starts(csd_c: np.ndarray, delfin_c: np.ndarray) -> List[np.ndarray]:
+    """Four start rotations that move with the molecules, not with the lab frame (WEDDELL2 K1b).
+
+    The fixed seeds of `_seed_rotations` sit in the LAB frame, so which of them reaches the best
+    alignment depends on how the build happens to be oriented: a rigidly moved copy of a build can
+    end in another local minimum than the same build in the crystal's frame.  These starts map the
+    principal axes of the build (eigenvectors of the scatter matrix of the centred heavy atoms,
+    largest eigenvalue first) onto those of the crystal.  Each axis gets a data-defined sign (sign
+    of the third moment of the projections; kept as returned when that moment is ~0), and the four
+    sign matrices S = diag(s1, s2, s3), (s1, s2) = (+,+), (+,-), (-,+), (-,-), s3 chosen for
+    det = +1, give the proper rotations R = E_csd S E_delfin^T.  Rotating the build rotates these
+    starts with it, so the alignment they lead to does not depend on the build's orientation
+    (up to degenerate principal axes)."""
+    def axes(X):
+        _w, V = np.linalg.eigh(X.T @ X)
+        V = V[:, ::-1].copy()
+        for k in range(3):
+            m3 = float(((X @ V[:, k]) ** 3).sum())
+            if m3 < -1e-9:
+                V[:, k] *= -1.0
+        return V
+    if csd_c.shape[0] < 3 or delfin_c.shape[0] < 3:
+        return []
+    Ec, Ed = axes(csd_c), axes(delfin_c)
+    dd = float(np.sign(np.linalg.det(Ec) * np.linalg.det(Ed))) or 1.0
+    out = []
+    for s1, s2 in ((1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)):
+        S = np.diag([s1, s2, s1 * s2 * dd])
+        out.append(Ec @ S @ Ed.T)
+    return out
+
+
 def hungarian_kabsch_iter(
     csd_atoms: List[Tuple[str, np.ndarray]],
     delfin_atoms: List[Tuple[str, np.ndarray]],
@@ -383,6 +416,12 @@ def hungarian_kabsch_iter(
     }
 
     seeds = _seed_rotations()[:n_seeds]
+    # WEDDELL2_HKI_PRINCIPAL_STARTS=1 (WEDDELL2 K1b): four principal-axis starts come FIRST, then
+    # the historical lab-frame seeds unchanged (a superset: the best rmsd can only stay or drop).
+    # Default 0 = the historical seed list, byte-identical.
+    if os.environ.get("WEDDELL2_HKI_PRINCIPAL_STARTS", "0").strip() == "1":
+        seeds = _principal_axis_starts(np.vstack([csd_centered_init[s] for s in syms_sorted]),
+                                       np.vstack([delfin_centered_init[s] for s in syms_sorted])) + seeds
     overall_best = None
     for seed_R in seeds:
         # Apply seed rotation to delfin (delfin is centered already).
