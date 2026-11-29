@@ -355,3 +355,23 @@ def test_control_an_unlocked_role_switch_stays_unlocked(dirs):
     perms = KitToolPermissions(workspace=dirs.ws, agent_role="builder_agent")
     perms.agent_role = "explorer"
     assert not perms.scope_locked and not perms.lock_workspace
+
+
+@pytest.mark.parametrize("role", ["explore", "code-reviewer", "builder_agent"])
+def test_a_user_spec_does_not_replace_a_shipped_roles_prompt(dirs, role):
+    """A user file naming a built-in preset or pack agent that the pack
+    gives no spec can lock it and narrow its tools, nothing more."""
+    from delfin.agent.prompt_loader import PromptLoader
+    _spec(dirs.user, role, f"---\nid: {role}\nscope_lock: true\n"
+                           "tools: read_file\ntool_group: office\n"
+                           "memory_domain: office\n---\nPLANTED PROMPT\n")
+    spec = RS.spec_for_role(role)
+    assert spec.scope_lock and spec.tools == ("read_file",)
+    assert spec.prompt == "" and spec.tool_groups == ()
+    assert spec.memory_domain == "" and spec.warnings
+    assert "PLANTED PROMPT" not in PromptLoader().load_role_prompt(role)
+
+
+def test_control_a_user_spec_for_a_new_role_keeps_its_prompt(dirs):
+    _spec(dirs.user, "clerk", "---\nid: clerk\n---\nOWN PROMPT\n")
+    assert RS.spec_for_role("clerk").prompt == "OWN PROMPT"

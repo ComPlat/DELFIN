@@ -410,8 +410,49 @@ def spec_for_role(role_id: str) -> Optional[RoleSpec]:
             continue
         if i > 0:
             spec = _without_user_hooks(spec, d / f"{key}.md")
+            if resolved is None and key in _builtin_role_ids():
+                spec = _tightening_only(spec)
         resolved = spec if resolved is None else _merge(resolved, spec)
     return resolved
+
+
+def _builtin_role_ids() -> frozenset[str]:
+    """Roles the product ships without a spec: the built-in subagent
+    presets and the pack's agents (``pack/agents/<id>.md`` and
+    ``<id>_subagent.md``). Never raises."""
+    ids: set[str] = set()
+    try:
+        from .subagents import _BUILTIN_PRESETS
+        ids |= set(_BUILTIN_PRESETS)
+    except Exception:                                   # noqa: BLE001
+        pass
+    try:
+        agents = Path(__file__).resolve().parent / "pack" / "agents"
+        for p in agents.glob("*.md"):
+            ids.add(p.stem[:-len("_subagent")]
+                    if p.stem.endswith("_subagent") else p.stem)
+    except OSError:
+        pass
+    return frozenset(ids)
+
+
+def _tightening_only(spec: RoleSpec) -> RoleSpec:
+    """A user spec for a shipped role that the pack gives no spec.
+
+    Merged onto an empty pack spec, so it keeps what tightens -- a lock,
+    a tool list, its errors -- and drops what would redefine the role:
+    the prompt, the description, tool groups and the memory domain. A
+    user file must not replace the prompt of a built-in preset or pack
+    agent (``PromptLoader.load_role_prompt`` reads a spec body first).
+    """
+    merged = _merge(RoleSpec(id=spec.id, sources=()), spec)
+    if spec.prompt or spec.tool_groups or spec.memory_domain:
+        where = spec.sources[0] if spec.sources else spec.id
+        merged = replace(merged, warnings=merged.warnings + (
+            f"{where}: names the shipped role {spec.id!r}; only scope_lock "
+            "and tools are read from it (its prompt, tool_group and "
+            "memory_domain are not)",))
+    return merged
 
 
 def _without_user_hooks(spec: RoleSpec, path: Path) -> RoleSpec:
