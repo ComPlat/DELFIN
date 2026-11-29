@@ -184,7 +184,7 @@ def session_permissions(
                                 readable, None)
     else:
         perms = ac._workspace_sandbox(str(workspace), mode, callback,
-                                      readable, None)
+                                      readable, None, granted)
     perms.session_allowed_tools = ac._normalise_tool_names(
         list(allowed_tools or ()))
     perms.session_denied_tools = ac._normalise_tool_names(

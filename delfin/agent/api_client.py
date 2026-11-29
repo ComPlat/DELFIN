@@ -38311,36 +38311,74 @@ def _persisted_start_mode(persisted) -> str:
     return mode if mode in {"plan", "default", "acceptEdits"} else "default"
 
 
+def _persisted_bash_and_write_scope(persisted, *, persisted_allow: bool):
+    """``(allow_patterns, deny_patterns, write_allow_globs)`` from the
+    built-in bash lists and the persisted settings record (or None).
+
+    Input: the loaded ``kit_settings`` record and whether the persisted
+    auto-allow patterns apply. Output: the built-in allow list (extended
+    by the persisted one only when ``persisted_allow``), the built-in deny
+    list extended by the persisted deny patterns, and the repository's
+    write scope. The deny patterns and the write scope only narrow, so
+    every sandbox builder takes them; the allow patterns widen, so only
+    the builders that already applied them pass ``persisted_allow=True``.
+    One function, so that a persisted narrowing holds on every provider
+    and the builders cannot drift apart again. Never raises."""
+    allow_patterns = tuple(_DEFAULT_BASH_AUTO_ALLOW)
+    deny_patterns = tuple(_DEFAULT_BASH_DENY_PATTERNS)
+    if persisted is None:
+        return allow_patterns, deny_patterns, ()
+    if persisted_allow:
+        allow_patterns = allow_patterns + tuple(
+            p for p in (getattr(persisted, "allow_patterns", ()) or ())
+            if p not in allow_patterns)
+    deny_patterns = deny_patterns + tuple(
+        p for p in (getattr(persisted, "deny_patterns", ()) or ())
+        if p not in deny_patterns)
+    write_globs = tuple(getattr(persisted, "write_allow_globs", ()) or ())
+    return allow_patterns, deny_patterns, write_globs
+
+
 def _workspace_sandbox(
     cwd: str, permission_mode: str,
     kit_confirm_callback: Optional[Callable[[str, dict, str], bool]],
     read_only_dirs: list[str] | None, confirm_write_dirs: list[str] | None,
+    extra_dirs: list[str] | None = None,
 ) -> "KitToolPermissions":
     """The permissions policy of a chat-API client without KIT settings of
-    its own: workspace at ``cwd``, persisted extra dirs and default mode,
-    the built-in bash allow and deny lists."""
+    its own: workspace at ``cwd``, caller then persisted extra dirs
+    (``--add-dir`` arrives as ``extra_dirs``, in the same order as
+    ``_kit_sandbox``), the persisted default mode, the built-in bash allow
+    list, the built-in bash deny list extended by the persisted one, and
+    the repository's write scope."""
     local_ws = Path(cwd).expanduser().resolve() if cwd else Path.cwd().resolve()
     try:
         from . import kit_settings as _kit_settings
         persisted = _kit_settings.load(repo_dir=local_ws)
     except Exception:
         persisted = None
-    local_extra: tuple[Path, ...] = ()
+    sources: list[str] = list(extra_dirs or ())
     if persisted is not None:
-        seen: list[Path] = []
-        for d in persisted.extra_workspace_dirs:
-            try:
-                p = Path(d).expanduser().resolve()
-            except Exception:
-                continue
-            if p == local_ws or p in seen or not p.is_dir():
-                continue
-            seen.append(p)
-        local_extra = tuple(seen)
+        sources.extend(persisted.extra_workspace_dirs)
+    seen: list[Path] = []
+    for d in sources:
+        try:
+            p = Path(d).expanduser().resolve()
+        except Exception:
+            continue
+        if p == local_ws or p in seen or not p.is_dir():
+            continue
+        seen.append(p)
+    local_extra = tuple(seen)
     local_mode = (
         _map_kit_permission_mode(permission_mode) if permission_mode
         else _persisted_start_mode(persisted)
     )
+    # The persisted deny patterns and write scope narrow, so they hold
+    # here as on the KIT path; the persisted auto-allow patterns are not
+    # applied on this path (_persisted_bash_and_write_scope).
+    allow_patterns, deny_patterns, write_globs = (
+        _persisted_bash_and_write_scope(persisted, persisted_allow=False))
     from . import exchange as _exchange
     local_perms = KitToolPermissions(
         workspace=local_ws, mode=local_mode,
@@ -38349,8 +38387,9 @@ def _workspace_sandbox(
         read_only_workspace_dirs=tuple(read_only_dirs or ()),
         confirm_write_dirs=tuple(confirm_write_dirs or ()),
         session_read_dirs=_persisted_read_dirs(persisted),
-        bash_auto_allow_patterns=tuple(_DEFAULT_BASH_AUTO_ALLOW),
-        bash_deny_patterns=tuple(_DEFAULT_BASH_DENY_PATTERNS),
+        bash_auto_allow_patterns=allow_patterns,
+        bash_deny_patterns=deny_patterns,
+        write_allow_globs=write_globs,
     )
     return local_perms
 
@@ -38408,16 +38447,8 @@ def _kit_sandbox(
         kit_mode = _persisted_start_mode(persisted)
 
     # Allow/deny patterns: append persisted ones to the built-in defaults.
-    allow_patterns = tuple(_DEFAULT_BASH_AUTO_ALLOW)
-    deny_patterns = tuple(_DEFAULT_BASH_DENY_PATTERNS)
-    if persisted is not None:
-        extra_allow = tuple(p for p in persisted.allow_patterns
-                            if p not in allow_patterns)
-        extra_deny = tuple(p for p in persisted.deny_patterns
-                           if p not in deny_patterns)
-        allow_patterns = allow_patterns + extra_allow
-        deny_patterns = deny_patterns + extra_deny
-    write_globs = tuple(getattr(persisted, "write_allow_globs", ()) or ())
+    allow_patterns, deny_patterns, write_globs = (
+        _persisted_bash_and_write_scope(persisted, persisted_allow=True))
 
     from . import exchange as _exchange
     kit_perms = KitToolPermissions(
@@ -38533,7 +38564,7 @@ def create_client(
             api_key=openai_key, model=model, provider="openai",
             permissions=_workspace_sandbox(
                 cwd, permission_mode, kit_confirm_callback,
-                read_only_dirs, confirm_write_dirs),
+                read_only_dirs, confirm_write_dirs, extra_dirs),
             effort=effort,
         )
     if provider == "ollama":
@@ -38563,7 +38594,7 @@ def create_client(
         # same sandbox + allow-list as the cloud-providers do.
         local_perms = _workspace_sandbox(
             cwd, permission_mode, kit_confirm_callback,
-            read_only_dirs, confirm_write_dirs)
+            read_only_dirs, confirm_write_dirs, extra_dirs)
         # Ollama's OpenAI surface requires no auth — pass a placeholder so
         # the openai-python client doesn't blow up on missing-key.
         return OpenAIClient(
