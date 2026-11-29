@@ -441,30 +441,69 @@ def _rotation_invariant_poly_starts(P: np.ndarray, Q: np.ndarray) -> List[np.nda
 _POLY_START_TIE_TOL = 1e-6
 
 
-def _kabsch_best_perm(P: np.ndarray, Q: np.ndarray) -> Tuple[Tuple[int, ...], float]:
+def _vertex_tie_set(cands) -> List[Tuple[float, Tuple[int, ...]]]:
+    """WEDDELL2 K1c3: the (resid, perm) candidates within _POLY_START_TIE_TOL of the smallest residual, in
+    candidate order, each permutation once."""
+    if not cands:
+        return []
+    r_min = min(r for r, _p in cands)
+    out, seen = [], set()
+    for r, p in cands:
+        if r <= r_min + _POLY_START_TIE_TOL and p not in seen:
+            seen.add(p)
+            out.append((r, p))
+    return out
+
+
+def _canonical_key_over_ties(ties, key_of_perm):
+    """WEDDELL2 K1c3: over the tied vertex assignments, the canonically smallest fingerprint key (the Python tuple
+    order the keys are already minimised in over the rotation group); equal keys -> smaller residual, then the
+    earlier assignment.  Keys that are None do not count.  Returns (key, resid) or None."""
+    best = None
+    for r, p in ties:
+        k = key_of_perm(p)
+        if k is None:
+            continue
+        if best is None or k < best[0] or (k == best[0] and r < best[1]):
+            best = (k, r)
+    return best
+
+
+def _tie_canonical_on() -> bool:
+    return os.environ.get("WEDDELL2_POLY_INVARIANT_STARTS", "0").strip() == "1"
+
+
+def _kabsch_best_perm(P: np.ndarray, Q: np.ndarray, return_ties: bool = False):
     """Best vertex permutation aligning donor units P onto ideal vertices Q by
     a PROPER rotation (no reflection).  Returns (perm, resid) where
     ``perm[i]`` = ideal-vertex index that donor i occupies.  Exhaustive over
     permutations for CN<=7; for CN>=8 uses deterministic Hungarian + iterative
     Kabsch refinement (the n! search is intractable there and high-CN donor
-    clouds are rare)."""
+    clouds are rare).  With return_ties (WEDDELL2 K1c3) returns (perm, resid, ties), ties = every candidate
+    assignment within _POLY_START_TIE_TOL of the smallest residual (_vertex_tie_set)."""
     n = len(Q)
     if n <= _EXHAUSTIVE_PERM_CN_MAX:
         best_resid = float("inf")
         best_perm: Tuple[int, ...] = tuple(range(n))
+        cands = [] if return_ties else None
         for perm in itertools.permutations(range(n)):
             resid = _kabsch_resid_for_perm(P, Q[list(perm)])
+            if cands is not None:
+                cands.append((resid, perm))
             if resid < best_resid:
                 best_resid = resid
                 best_perm = perm
+        if return_ties:
+            return best_perm, best_resid, _vertex_tie_set(cands)
         return best_perm, best_resid
     # High-CN: co-refine rotation + Hungarian assignment from several seeds.
     try:
         from scipy.optimize import linear_sum_assignment
     except Exception:
         # Fallback: identity-ish greedy (rare path).
-        return tuple(range(n)), _kabsch_resid_for_perm(P, Q)
-    invariant = os.environ.get("WEDDELL2_POLY_INVARIANT_STARTS", "0").strip() == "1"
+        _r = _kabsch_resid_for_perm(P, Q)
+        return (tuple(range(n)), _r, [(_r, tuple(range(n)))]) if return_ties else (tuple(range(n)), _r)
+    invariant =os.environ.get("WEDDELL2_POLY_INVARIANT_STARTS", "0").strip() == "1"
     if invariant:
         starts = _rotation_invariant_poly_starts(P, Q)       # WEDDELL2 K1c
     else:                                                  # historical: identity + 7 seeded random (lab frame)
@@ -505,6 +544,8 @@ def _kabsch_best_perm(P: np.ndarray, Q: np.ndarray) -> Tuple[Tuple[int, ...], fl
         # every start has run; the earliest start within the tie tolerance of the smallest residual wins
         r_min = min(r for r, _p in per_start)
         best_resid, best_perm = next((r, p) for r, p in per_start if r <= r_min + _POLY_START_TIE_TOL)
+    if return_ties:
+        return best_perm, best_resid, _vertex_tie_set(per_start)
     return best_perm, best_resid
 
 
@@ -1012,25 +1053,32 @@ def _realized_fingerprint(atoms: List[tuple], mi: int, donors: List[int],
     norms = np.linalg.norm(du, axis=1, keepdims=True)
     norms[norms < 1e-9] = 1.0
     du = du / norms
+
+    def _k1c3_fp_of_vertex_perm(perm):
+        # perm[i] = ideal vertex occupied by donor i
+        vert_of_donor = {donors[i]: perm[i] for i in range(n)}
+        elem: List[Optional[str]] = [None] * n
+        chel_partner: List[Optional[int]] = [None] * n
+        _nh_on = nb is not None and os.environ.get("DELFIN_EYE_NH_STEREO", "0") == "1"
+        for d, vv in vert_of_donor.items():
+            _lab = (donor_label.get(d, atoms[d][0]) if donor_label else atoms[d][0])
+            if _nh_on:                                # append the N-H stereocentre sign (up/down fold)
+                _lab = _lab + _nh_sign(atoms, mi, d, nb)
+            elem[vv] = _lab
+        for g in groups:
+            gd = [d for d in g if d in vert_of_donor]
+            if len(gd) == 2:
+                a, b = vert_of_donor[gd[0]], vert_of_donor[gd[1]]
+                chel_partner[a] = b
+                chel_partner[b] = a
+        return _fingerprint(elem, chel_partner, group, V)
+
+    if _tie_canonical_on():                       # WEDDELL2 K1c3: canonically smallest fp over the tied assignments
+        _p0, _r0, _ties = _kabsch_best_perm(du, V, return_ties=True)
+        _best = _canonical_key_over_ties(_ties, _k1c3_fp_of_vertex_perm)
+        return _best if _best is not None else (_k1c3_fp_of_vertex_perm(_p0), _r0)
     perm, resid = _kabsch_best_perm(du, V)
-    # perm[i] = ideal vertex occupied by donor i
-    vert_of_donor = {donors[i]: perm[i] for i in range(n)}
-    elem: List[Optional[str]] = [None] * n
-    chel_partner: List[Optional[int]] = [None] * n
-    _nh_on = nb is not None and os.environ.get("DELFIN_EYE_NH_STEREO", "0") == "1"
-    for d, vv in vert_of_donor.items():
-        _lab = (donor_label.get(d, atoms[d][0]) if donor_label else atoms[d][0])
-        if _nh_on:                                # append the N-H stereocentre sign (up/down fold)
-            _lab = _lab + _nh_sign(atoms, mi, d, nb)
-        elem[vv] = _lab
-    for g in groups:
-        gd = [d for d in g if d in vert_of_donor]
-        if len(gd) == 2:
-            a, b = vert_of_donor[gd[0]], vert_of_donor[gd[1]]
-            chel_partner[a] = b
-            chel_partner[b] = a
-    fp = _fingerprint(elem, chel_partner, group, V)
-    return fp, resid
+    return _k1c3_fp_of_vertex_perm(perm), resid
 
 
 def _frame_geometry(atoms: List[tuple], mi: int, donors: List[int], cn: int) -> Optional[str]:
@@ -1911,11 +1959,18 @@ def _realized_okey(atoms: List[tuple], mi: int, donors: List[int], geom_key: str
     norms = np.linalg.norm(du, axis=1, keepdims=True)
     norms[norms < 1e-9] = 1.0
     du = du / norms
-    perm, resid = _kabsch_best_perm(du, V)
-    vmap = {donors[i]: perm[i] for i in range(n)}
     signs = None
     if signs_nb is not None and os.environ.get("DELFIN_EYE_NH_STEREO", "0") == "1":
         signs = {d: _nh_sign(atoms, mi, d, signs_nb) for d in donors}
+    if _tie_canonical_on():                       # WEDDELL2 K1c3: canonically smallest key over the tied assignments
+        _p0, _r0, _ties = _kabsch_best_perm(du, V, return_ties=True)
+        _best = _canonical_key_over_ties(
+            _ties, lambda p: _okey(units, {donors[i]: p[i] for i in range(n)}, group, signs))
+        if _best is not None:
+            return _best
+        return _okey(units, {donors[i]: _p0[i] for i in range(n)}, group, signs), _r0
+    perm, resid = _kabsch_best_perm(du, V)
+    vmap = {donors[i]: perm[i] for i in range(n)}
     return _okey(units, vmap, group, signs), resid
 
 

@@ -15,6 +15,7 @@ square antiprism) and 2201505 (Cu terpyridine chloride, atom order metal first).
 """
 from __future__ import annotations
 
+import itertools
 import os
 import sys
 
@@ -187,3 +188,69 @@ def test_ml_anchor_goes_through_the_structure_map(monkeypatch):
     new = FML._build_anchored_mapping(bonds, syms, P, syms, P, smi=TERPY)
     assert all(_ml_reference_is_bonded(new, syms, P))
     assert FML._build_anchored_mapping(bonds, syms, P, syms, P) == old   # no SMILES -> historical map
+
+
+def _cod_atoms(cod):
+    at = CR.parse_xyz_single(__import__("pathlib").Path(FIX, f"{cod}.xyz"))
+    return [(s, *np.asarray(p, float)) for s, p in at]
+
+
+def _k1c3_isomer_keys(atoms):
+    """(realized fingerprint, orbit key) of a complex, read in its own polyhedron (as for the crystal)."""
+    mi = ISO._find_metal(atoms)
+    donors = ISO._find_donors(atoms, mi)
+    geom = ISO._crystal_geometry(atoms, len(donors))
+    assert geom is not None
+    fp = ISO._realized_fingerprint(atoms, mi, donors, [], geom)[0]
+    return fp, ISO._crystal_okey(atoms, geom, len(donors), False)
+
+
+@pytest.mark.parametrize("cod", ["1512927", "1501781", "2201505", "4070168"])
+def test_isomer_keys_do_not_depend_on_atom_order(monkeypatch, cod):
+    """V5-perm on public COD complexes (CN 8, 9, 4 and the Os complex): 16 random atom orders (seed 20261129),
+    each also rigidly moved with 6-decimal coordinates, give the same fingerprint and orbit key as the file order,
+    with the K1c3 rule (canonically smallest key over the tied vertex assignments)."""
+    monkeypatch.setenv("WEDDELL2_POLY_INVARIANT_STARTS", "1")
+    atoms = _cod_atoms(cod)
+    ref = _k1c3_isomer_keys(atoms)
+    assert ref[0] is not None
+    rng = np.random.default_rng(20261129)
+    moved = _moved_atoms([(a[0], a[1:]) for a in atoms], n=16)
+    for k in range(16):
+        perm = rng.permutation(len(atoms))
+        assert _k1c3_isomer_keys([atoms[i] for i in perm]) == ref
+        assert _k1c3_isomer_keys([moved[k][i] for i in perm]) == ref
+
+
+def test_tie_set_and_canonical_key():
+    """The tie set keeps every assignment within 1e-6 of the smallest residual once, in order; the canonical key is
+    the smallest key, equal keys resolved by the smaller residual."""
+    ties = ISO._vertex_tie_set([(0.5, (1, 0)), (0.2, (0, 1)), (0.2000005, (1, 0)), (0.2000001, (0, 1)), (0.3, (2, 3))])
+    assert ties == [(0.2, (0, 1)), (0.2000005, (1, 0))]
+    keys = {(0, 1): ("b",), (1, 0): ("a",)}
+    assert ISO._canonical_key_over_ties(ties, keys.get) == (("a",), 0.2000005)
+    assert ISO._canonical_key_over_ties(ties, lambda p: ("same",)) == (("same",), 0.2)
+    assert ISO._canonical_key_over_ties(ties, lambda p: None) is None
+
+
+def _k1c3_cube_complex(order, R):
+    """Synthetic exact tie: a metal with 8 donors on a cube (O on one tetrahedron, N on the other), read in the
+    square antiprism.  The cube has rotations the antiprism group lacks, so non-equivalent vertex assignments tie
+    exactly in residual."""
+    verts = [np.array(v, float) for v in itertools.product((-1, 1), repeat=3)]
+    don = [("O" if (v > 0).sum() % 2 == 0 else "N", 2.0 * (R @ v) / np.sqrt(3.0)) for v in verts]
+    don = [don[i] for i in order]
+    return [("Zr", 0.0, 0.0, 0.0)] + [(s, *np.round(p, 6)) for s, p in don]
+
+
+def test_exact_tie_fingerprint_does_not_depend_on_donor_order(monkeypatch):
+    rng = np.random.default_rng(20261129)
+    cases = [(rng.permutation(8), R) for R in _rotations(16)]
+    donors = list(range(1, 9))
+    fps = {}
+    for sw in ("0", "1"):
+        monkeypatch.setenv("WEDDELL2_POLY_INVARIANT_STARTS", sw)
+        fps[sw] = {ISO._realized_fingerprint(_k1c3_cube_complex(o, R), 0, donors, [], "square_antiprism")[0]
+                   for o, R in cases}
+    assert len(fps["1"]) == 1                                     # K1c3: one fingerprint for every order and pose
+    assert len(fps["0"]) > 1                                      # historical search: the order/pose decides
