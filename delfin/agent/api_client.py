@@ -32560,6 +32560,40 @@ def _caged_read_paths(perms) -> list[str]:
     return out
 
 
+def _home_configuration_files() -> tuple[Path, ...]:
+    """The user-level files under ``~/.delfin`` that a loader reads as
+    commands or trust: the hooks settings (``hooks._user_settings_path``),
+    the MCP servers (``mcp_client._user_config_path``) and the trust
+    record (``workspace_trust``)."""
+    base = Path.home() / ".delfin"
+    return (base / "settings.json", base / "mcp_servers.json",
+            base / "trusted_workspaces.json")
+
+
+def _ensure_protected_dir(p) -> None:
+    """Create *p* as an empty 0700 directory if nothing is there; never
+    raises (an unbound path is then what it was before)."""
+    try:
+        if not os.path.lexists(str(p)):
+            os.makedirs(str(p), mode=0o700, exist_ok=True)
+    except OSError:
+        pass
+
+
+def _ensure_protected_file(p) -> None:
+    """Create *p* holding ``{}`` (0600) if nothing is there; never raises.
+    ``O_EXCL``, so a file that appeared meanwhile is left as it is."""
+    try:
+        if os.path.lexists(str(p)):
+            return
+        os.makedirs(os.path.dirname(str(p)), mode=0o700, exist_ok=True)
+        fd = os.open(str(p), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w") as fh:
+            fh.write("{}\n")
+    except OSError:
+        pass
+
+
 def _caged_readonly_paths(perms) -> list[str]:
     """Existing paths bound read-only for a command admitted by the caged
     rule: the git metadata directories, every non-wildcard entry of
@@ -32618,11 +32652,25 @@ def _caged_readonly_paths(perms) -> list[str]:
                               .glob("*/memory"))
         except OSError:
             pass
-    # The role-spec directories, on the same terms.
+    # The role-spec directories and the user's skills, on the same terms.
     _stores += list(_role_spec_roots())
+    _stores.append(Path.home() / ".delfin" / "skills")
+    # A protected path that does not exist yet is not bound (_add skips
+    # it), and a caged command could then create it: `mkdir -p
+    # ~/.delfin/role_specs && printf ... > .../x.md` under a granted
+    # ~/.delfin. Each directory in this list and each configuration file
+    # below is therefore created first -- an empty directory (0700) or a
+    # file holding an empty JSON object (0600), which every loader of
+    # these files reads as "nothing configured" -- so that it is bound
+    # read-only like one that existed.
     for r in _stores:
         if _writable(r):
+            _ensure_protected_dir(r)
             _add(r)
+    for f in _home_configuration_files():
+        if _writable(f):
+            _ensure_protected_file(f)
+            _add(f)
     for d in (tuple(getattr(perms, "confirm_write_dirs", ()) or ())
               + tuple(getattr(perms, "read_only_workspace_dirs", ()) or ())):
         _add(d)
