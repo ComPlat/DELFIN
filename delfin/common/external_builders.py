@@ -814,18 +814,29 @@ def _molsimplify_child_error(rundir: str):
 
 
 def _molsimplify_child(inputs: dict):
-    """Run one startgen_pythonic attempt in a fresh child; (exit_code, signal).
+    """One startgen_pythonic attempt in a fresh child; (exit_code, signal, timed_out).
 
     A spawn context, not a fork: the child re-imports in a clean interpreter,
     so nothing this process may hold (a Voila kernel, an old libstdc++)
     reaches it, and a child that aborts can never take the caller down with it.
+    Each attempt is bounded by DEFAULT_TIMEOUT (DELFIN_EXTERNAL_BUILDER_TIMEOUT,
+    like the other builder routes): a child that hangs is terminated, killed if
+    still alive, and reported as timed out, with the exit code and signal left
+    as None.
     """
     ctx = multiprocessing.get_context("spawn")
     proc = ctx.Process(target=_molsimplify_child_runner, args=(inputs,))
     proc.start()
-    proc.join()
+    proc.join(DEFAULT_TIMEOUT)
+    if proc.is_alive():
+        proc.terminate()
+        proc.join(5)
+        if proc.is_alive():
+            proc.kill()
+            proc.join(5)
+        return (None, None, True)
     code = proc.exitcode
-    return (code, -code if isinstance(code, int) and code < 0 else None)
+    return (code, -code if isinstance(code, int) and code < 0 else None, False)
 
 
 def _run_molsimplify(spec: dict, work: str, options: dict) -> tuple:
@@ -839,15 +850,16 @@ def _run_molsimplify(spec: dict, work: str, options: dict) -> tuple:
                        "-errorjson": os.path.join(rd, "delfin_error.json")})
 
         def attempt(dd):
-            """One child attempt: (exit_code, signal, xyz files, error text)."""
-            c, s = _molsimplify_child(dict(dd))
+            """One child attempt: (exit_code, signal, timed_out, xyz files,
+            error text)."""
+            c, s, t = _molsimplify_child(dict(dd))
             xs = sorted(glob.glob(os.path.join(rd, "**", name + ".xyz"),
                                   recursive=True))
             err = _molsimplify_child_error(rd)
-            return c, s, xs, err
+            return c, s, t, xs, err
 
-        code, sig, xyzs, _first_err = attempt(d)
-        if sig is not None or code != 0 or not xyzs:
+        code, sig, timed_out, xyzs, _first_err = attempt(d)
+        if timed_out or sig is not None or code != 0 or not xyzs:
             # A failed attempt, in every form the child can take: the
             # bond-length ANN -- a Keras 2.2 model current Keras cannot
             # load -- aborting it by signal with no exception to catch here,
@@ -855,21 +867,34 @@ def _run_molsimplify(spec: dict, work: str, options: dict) -> tuple:
             # crash) that left no structure.  The build itself does not need
             # the ANN, so retry it without.  A non-zero exit with a (partial)
             # xyz is failed too: the xyz is discarded with the rundir.
-            per_geo[geo + "_ann"] = (f"ANN attempt aborted by signal {sig}"
+            per_geo[geo + "_ann"] = (f"ANN attempt timed out after {int(DEFAULT_TIMEOUT)} s"
+                                     if timed_out
+                                     else f"ANN attempt aborted by signal {sig}"
                                      if sig is not None
                                      else f"ANN attempt exited with code {code}"
                                      if code != 0
                                      else "ANN attempt wrote no structure")
             import shutil
             shutil.rmtree(rd, ignore_errors=True)
-            rcode, rsig, xyzs, rerr = attempt(dict(d, **{"-skipANN": "True"}))
-            if rsig is not None or rcode != 0 or not xyzs:
+            rcode, rsig, rtimeout, xyzs, rerr = attempt(dict(d, **{"-skipANN": "True"}))
+            if rtimeout or rsig is not None or rcode != 0 or not xyzs:
                 # The retry failed too.  Record its exit code / signal, and
-                # the exception it passed back through the rundir, if any.
-                if rerr is not None:
+                # the exception it passed back through the rundir, if any;
+                # an attempt that ran out of time is recorded as timed out
+                # either way.  An exception passed back by a child that died
+                # by signal is recorded with that signal: the exception is
+                # what the child tried to say, the signal is how it ended.
+                if rtimeout:
+                    per_geo[geo] = f"timed out after {int(DEFAULT_TIMEOUT)} s"
+                elif rerr is not None:
                     rtype, rmsg = rerr
-                    per_geo[geo] = (f"{rtype}: {rmsg[:160]} (exit code {rcode})"
-                                    if rmsg else f"{rtype} (exit code {rcode})")
+                    per_geo[geo] = (f"{rtype}: {rmsg[:160]} (aborted by signal {rsig})"
+                                    if rsig is not None
+                                    else f"{rtype}: {rmsg[:160]} (exit code {rcode})"
+                                    if rmsg
+                                    else f"{rtype} (aborted by signal {rsig})"
+                                    if rsig is not None
+                                    else f"{rtype} (exit code {rcode})")
                 elif rsig is not None:
                     per_geo[geo] = f"aborted by signal {rsig}"
                 elif rcode != 0:

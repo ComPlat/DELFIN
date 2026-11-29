@@ -7,26 +7,32 @@ raise a Python exception: TensorFlow aborts the whole process, so the in-process
 it fine.  Each startgen_pythonic attempt now runs in a fresh child
 (:data:`delfin.common.external_builders._molsimplify_child`); when that child
 dies by signal, exits non-zero -- with or without a (partial) xyz -- or writes
-no structure, the geometry is retried once with ``-skipANN: True`` in a fresh
-child, and the parent keeps running.
+no structure or hangs past DEFAULT_TIMEOUT (terminated, then killed if still
+alive, and reported as timed out), the geometry is retried once with
+``-skipANN: True`` in a fresh child, and the parent keeps running; a geometry
+that times out twice takes at most two timeouts.
 
 Bookkeeping (``per_geometry``): every retry leaves a ``<geo>_ann`` record --
-``ANN attempt aborted by signal N``, ``ANN attempt exited with code N`` or
-``ANN attempt wrote no structure`` -- and a failed retry is recorded with its
-exit code or signal plus, when the child left an exception in its rundir, the
-exception type and its first 160 characters.  A zero exit with its xyz stays a
+``ANN attempt timed out after N s``, ``ANN attempt aborted by signal N``,
+``ANN attempt exited with code N`` or ``ANN attempt wrote no structure`` -- and
+a failed retry is recorded as timed out, with its signal, or with its exit
+code, plus, when the child left an exception in its rundir, the exception type
+and its first 160 characters, the signal taking the place of the (negative)
+exit code when the child died by signal.  A zero exit with its xyz stays a
 success: one call, no -skipANN.
 
 The child is monkeypatched for most tests (no real molSimplify, no absolute
-host paths); the last one runs the real ``_molsimplify_child`` with a target
-that kills itself with SIGABRT, so the real exitcode -> signal mapping is
-exercised.
+host paths); the last two run the real ``_molsimplify_child`` -- one with a
+target that kills itself with SIGABRT, so the real exitcode -> signal mapping
+is exercised, one with a target that sleeps past a shrunken DEFAULT_TIMEOUT,
+so the real timeout, terminate and kill path is.
 """
 
 from __future__ import annotations
 
 import os
 import signal
+import time
 from pathlib import Path
 
 import pytest
@@ -53,11 +59,11 @@ def _fake_child_factory(calls):
         call = dict(inputs)
         calls.append(call)
         if call.get("-geometry") == "oct" and call.get("-skipANN") != "True":
-            return (-6, 6)  # SIGABRT, as TensorFlow aborts the real child
+            return (-6, 6, False)  # SIGABRT, as TensorFlow aborts the real child
         rundir = call["-rundir"]
         Path(rundir).mkdir(parents=True, exist_ok=True)
         (Path(rundir) / (call["-name"] + ".xyz")).write_text(XYZ_BODY)
-        return (0, None)
+        return (0, None, False)
 
     return fake_child
 
@@ -108,9 +114,9 @@ def test_a_nonzero_exit_with_a_partial_xyz_is_retried_and_not_used(
         rundir.mkdir(parents=True, exist_ok=True)
         if call.get("-geometry") == "oct" and call.get("-skipANN") != "True":
             (rundir / (call["-name"] + ".xyz")).write_text(PARTIAL_XYZ)
-            return (1, None)
+            return (1, None, False)
         (rundir / (call["-name"] + ".xyz")).write_text(XYZ_BODY)
-        return (0, None)
+        return (0, None, False)
 
     monkeypatch.setattr(eb, "molsimplify_inputs",
                         lambda spec: [("oct", {"-geometry": "oct"})])
@@ -147,12 +153,12 @@ def test_a_failed_retry_is_recorded_with_its_exit_code_and_error(monkeypatch,
         call = dict(inputs)
         calls.append(call)
         if call.get("-geometry") == "oct" and call.get("-skipANN") != "True":
-            return (-6, 6)  # first attempt: SIGABRT, no xyz
+            return (-6, 6, False)  # first attempt: SIGABRT, no xyz
         rundir = Path(call["-rundir"])
         rundir.mkdir(parents=True, exist_ok=True)
         (rundir / "delfin_error.json").write_text(
             f'{{"type": "ValueError", "message": "{message}"}}')
-        return (3, None)  # the -skipANN retry fails without a structure
+        return (3, None, False)  # the -skipANN retry fails without a structure
 
     monkeypatch.setattr(eb, "molsimplify_inputs",
                         lambda spec: [("oct", {"-geometry": "oct"})])
@@ -169,9 +175,9 @@ def test_a_failed_retry_is_recorded_with_its_exit_code_and_error(monkeypatch,
 
 
 @pytest.mark.parametrize("first,record", [
-    ((-6, 6), "ANN attempt aborted by signal 6"),
-    ((1, None), "ANN attempt exited with code 1"),
-    ((0, None), "ANN attempt wrote no structure"),
+    ((-6, 6, False), "ANN attempt aborted by signal 6"),
+    ((1, None, False), "ANN attempt exited with code 1"),
+    ((0, None, False), "ANN attempt wrote no structure"),
 ])
 def test_every_retry_kind_leaves_its_ann_record(monkeypatch, tmp_path,
                                                 first, record):
@@ -187,7 +193,7 @@ def test_every_retry_kind_leaves_its_ann_record(monkeypatch, tmp_path,
         if call.get("-skipANN") != "True":
             return first  # dies / exits non-zero / exits 0, no xyz in all three
         (rundir / (call["-name"] + ".xyz")).write_text(XYZ_BODY)
-        return (0, None)
+        return (0, None, False)
 
     monkeypatch.setattr(eb, "molsimplify_inputs",
                         lambda spec: [("oct", {"-geometry": "oct"})])
@@ -222,6 +228,98 @@ def test_the_real_child_maps_a_sigabrt_death_to_signal_6(monkeypatch,
     (exit_code, signal) mapping yields (-6, 6)."""
     monkeypatch.setattr(eb, "_molsimplify_child_runner", _self_killer_target)
 
-    code, sig = eb._molsimplify_child({"-rundir": str(tmp_path) + "/"})
+    code, sig, timed_out = eb._molsimplify_child({"-rundir": str(tmp_path) + "/"})
     assert code == -6
     assert sig == 6
+    assert timed_out is False
+
+
+def _sleeper_target(inputs: dict) -> None:
+    """Test target for a real _molsimplify_child run: the attempt without
+    -skipANN records its own pid and sleeps past DEFAULT_TIMEOUT (shrunken by
+    its test), as a molSimplify child that hangs instead of aborting would;
+    the -skipANN attempt writes the expected structure and exits 0, as the
+    build does in reality once the ANN is skipped.
+
+    Module level (not a closure): a spawn child resolves the pickled target
+    by re-importing this module, so the sleeper must be importable there.
+    """
+    if inputs.get("-skipANN") != "True":
+        # The rundir is deleted before the retry, so the pid is recorded in
+        # the work dir, which survives.
+        rundir = Path(inputs["-rundir"])
+        rundir.mkdir(parents=True, exist_ok=True)
+        (rundir.parent / "delfin_pid").write_text(str(os.getpid()))
+        time.sleep(60)
+    else:
+        rundir = Path(inputs["-rundir"])
+        rundir.mkdir(parents=True, exist_ok=True)
+        (rundir / (inputs["-name"] + ".xyz")).write_text(XYZ_BODY)
+
+
+def test_a_hanging_child_times_out_is_killed_and_is_retried(monkeypatch,
+                                                            tmp_path):
+    """The real spawn child runs a target that sleeps past a shrunken
+    DEFAULT_TIMEOUT (set through the same module attribute the code reads):
+    the attempt is reported as timed out, the child is no longer alive when
+    the build returns, and the geometry is retried with -skipANN."""
+    monkeypatch.setattr(eb, "DEFAULT_TIMEOUT", 1.0)
+    monkeypatch.setattr(eb, "_molsimplify_child_runner", _sleeper_target)
+    monkeypatch.setattr(eb, "molsimplify_inputs",
+                        lambda spec: [("oct", {"-geometry": "oct"})])
+
+    work = tmp_path / "work"
+    t0 = time.monotonic()
+    frames, extra = eb._run_molsimplify({"cn": 6}, str(work), {})
+    elapsed = time.monotonic() - t0
+    per_geo = extra["per_geometry"]
+
+    # The hung attempt is recorded as timed out and the retried child wrote
+    # the structure; both attempts bound by the same timeout, so the whole
+    # build takes at most two timeouts plus the terminate/join grace.
+    assert per_geo["oct_ann"] == "ANN attempt timed out after 1 s"
+    assert per_geo["oct"] == "ok"
+    assert len(frames) == 1
+    assert frames[0]["label"] == "oct"
+    assert elapsed < 2 * 1.0 + 12
+    # The hung child (it said its own pid before sleeping) is no longer alive.
+    pid = int((work / "delfin_pid").read_text().strip())
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        pass
+    else:
+        pytest.fail(f"the timed-out child {pid} is still alive")
+
+
+def test_a_failed_retry_with_an_error_and_a_signal_records_the_signal(
+        monkeypatch, tmp_path):
+    """A retry that died by signal and, in its last breath, wrote the
+    exception it was raising into delfin_error.json is recorded with the
+    signal in place of the (negative) exit code: the exception is what the
+    child tried to say, the signal is how it ended."""
+    message = ("the ligand cannot be placed at the site and the whole build "
+               "must be abandoned in favour of another geometry entirely, "
+               "because every remaining placement fails")
+
+    def fake_child(inputs):
+        call = dict(inputs)
+        if call.get("-geometry") == "oct" and call.get("-skipANN") != "True":
+            return (-6, 6, False)  # first attempt: SIGABRT, no xyz
+        rundir = Path(call["-rundir"])
+        rundir.mkdir(parents=True, exist_ok=True)
+        (rundir / "delfin_error.json").write_text(
+            f'{{"type": "ValueError", "message": "{message}"}}')
+        return (-6, 6, False)  # the -skipANN retry: same death, error left
+
+    monkeypatch.setattr(eb, "molsimplify_inputs",
+                        lambda spec: [("oct", {"-geometry": "oct"})])
+    monkeypatch.setattr(eb, "_molsimplify_child", fake_child)
+
+    work = tmp_path / "work"
+    frames, extra = eb._run_molsimplify({"cn": 6}, str(work), {})
+    per_geo = extra["per_geometry"]
+
+    assert per_geo["oct_ann"] == "ANN attempt aborted by signal 6"
+    assert per_geo["oct"] == f"ValueError: {message} (aborted by signal 6)"
+    assert frames == []
