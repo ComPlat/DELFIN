@@ -140,8 +140,10 @@ def _summary(log: Path) -> dict:
 
 def _one(probe: dict, side: str, code: Path, provider: str, model: str, key: str,
          out: Path) -> dict:
-    with tempfile.TemporaryDirectory(prefix="delfin-realrun-") as tmp:
-        tmp = Path(tmp)
+    from .branch_cage import remove_tree
+    # Not TemporaryDirectory: its cleanup recurses, and the run writes here.
+    tmp = Path(tempfile.mkdtemp(prefix="delfin-realrun-"))
+    try:
         home, ws = tmp / "home", tmp / "ws"
         home.mkdir()
         if probe.get("workspace") == "repo":
@@ -205,6 +207,8 @@ def _one(probe: dict, side: str, code: Path, provider: str, model: str, key: str
         row = _summary(log)
         row["s"] = round(time.time() - t0)
         return row
+    finally:
+        remove_tree(tmp)
 
 
 def run(run_name: str, tid: str) -> dict:
@@ -229,7 +233,11 @@ def run(run_name: str, tid: str) -> dict:
     out = wt / "scratch" / "realrun"
     out.mkdir(parents=True, exist_ok=True)
     rows = []
-    with tempfile.TemporaryDirectory(prefix="delfin-realrun-code-") as codes:
+    from .branch_cage import remove_tree
+    # The archives hold whatever the branch committed, a tree nested beyond
+    # recursion included: removed without recursion, never raising.
+    codes = tempfile.mkdtemp(prefix="delfin-realrun-code-")
+    try:
         sides = {"base": str(task.get("base") or "origin/main"), "branch": "HEAD"}
         for side, ref in sides.items():
             _archive(wt if side == "branch" else repo, ref, Path(codes) / side)
@@ -237,6 +245,8 @@ def run(run_name: str, tid: str) -> dict:
             for side in sides:
                 row = _one(probe, side, Path(codes) / side, provider, model, key, out)
                 rows.append({"probe": probe["name"], "side": side, **row})
+    finally:
+        remove_tree(codes)
     key = ""
     lines = [f"# Real runs for {run_name}/{tid}", "",
              f"{provider} / {model}; each probe on the base ({sides['base']}) and on the "

@@ -1,33 +1,47 @@
 """A real run reaches its provider's endpoint and nothing else; the land
-gate's verdict is a report, not a printed line.
+gate's verdict is pytest's report, not a printed line.
 
-Two gaps measured on the cage branch (2026-11-29), each closed here:
+Two gaps measured on the cage branch (2026-11-29):
 
 1. ``realrun._one`` shared the host's network namespace with the member's
    code so that the run could reach the model endpoint. Shared, the
    namespace also offered every service on the host's loopback (a local
    model server, a message broker, a dashboard) and every other host, to
-   code nobody had reviewed, with the provider key in its environment. Now
-   the cage keeps its own namespace and a forwarder of the harness's leads
-   to the endpoint's host and port alone (``branch_cage.run(endpoint=)``).
+   code nobody had reviewed, with the provider key in its environment.
+   Closed: the cage keeps its own namespace and a forwarder of the
+   harness's leads to the endpoint's host and port alone
+   (``branch_cage.run(endpoint=)``), connecting to public addresses only,
+   serving a bounded number of connections, and gone after the run.
 2. ``land.check`` read "passed" from the last line of the run's output and
    the exit code; a ``conftest.py`` that printed ``1 passed`` and called
-   ``os._exit(0)`` satisfied both without running a test. Now the verdict
-   is the JUnit report pytest writes to a directory the harness chose
-   (``land._pytest_run``).
+   ``os._exit(0)`` satisfied both without running a test. Closed, exactly:
+   that spoof, and an empty, missing, linked or inconsistent report -- the
+   verdict is now the JUnit report pytest writes to a directory the harness
+   chose (``land._pytest_run``). NOT closed: branch-side pytest cannot
+   certify itself; a conftest hook can set every outcome to passed and
+   pytest writes a consistent green report. ``review_gate`` stays the guard.
+
+Also here, from the review of that change: the harness's threads and
+cleanup cannot be exhausted or crashed by what the run does inside the
+cage (a flood of connections to the forwarder's socket, a tree nested
+thousands deep in the report directory), a crash in ``check`` is a recorded
+refusal and not a halted landing pass, and a command that prints a cage's
+refusal and exits 126 is a command that ran.
 
 The real-run tests drive ``realrun._one`` with a planted ``delfin.agent.cli``
 that tries three connections and reports what each got as the stream-json
 result line ``realrun._summary`` reads: the host's loopback by address, a
 host that is not the endpoint through the forwarder, and the endpoint. The
-endpoint and the other host are names the proxy resolves to one local web
-server (a stand-in, as the egress proxy's own tests do); nothing here
+endpoint and the other host are names the forwarder connects to one local
+web server (a stand-in, as the egress proxy's own tests do); nothing here
 reaches the network. The gate tests drive ``land.check`` on a real worktree
 with a planted conftest. Where the cage cannot be built the tests assert the
 refusal, as the cage tests do.
 """
 from __future__ import annotations
 
+import base64
+import glob
 import http.server
 import json
 import os
@@ -35,6 +49,7 @@ import socket
 import subprocess
 import sys
 import threading
+import time
 
 import pytest
 
@@ -108,9 +123,16 @@ def realrun_env(web, tmp_path, monkeypatch):
     monkeypatch.setattr(wave, "settings", lambda: {})
     monkeypatch.setattr(realrun, "provider_endpoint",
                         lambda p: f"http://endpoint.test:{port}" if p == "kit" else "")
-    monkeypatch.setattr(
-        EP.EgressProxy, "_connect_public",
-        staticmethod(lambda h, p, t: socket.create_connection(("127.0.0.1", port), timeout=t)))
+    real = branch_cage._endpoint_proxy
+    dirs: list = []
+
+    def local(url, connector=None):
+        p = real(url, connector=lambda h, pt, t: socket.create_connection(
+            ("127.0.0.1", port), timeout=t))
+        dirs.append(os.path.dirname(p.socket_path))
+        return p
+
+    monkeypatch.setattr(branch_cage, "_endpoint_proxy", local)
     targets = {"port": port, "elsewhere": f"http://other.test:{port}/elsewhere",
                "endpoint": f"http://endpoint.test:{port}/v1/models"}
     code = tmp_path / "code"
@@ -120,7 +142,7 @@ def realrun_env(web, tmp_path, monkeypatch):
     (code / "delfin" / "agent" / "cli.py").write_text(_CLI.format(targets=json.dumps(targets)))
     out = tmp_path / "out"
     out.mkdir()
-    return {"code": code, "out": out, "port": port, "web": web}
+    return {"code": code, "out": out, "port": port, "web": web, "dirs": dirs}
 
 
 def _run(env) -> dict:
@@ -191,6 +213,204 @@ def test_the_forwarder_refuses_a_target_that_is_not_the_endpoint():
 def test_the_cage_takes_an_endpoint_or_the_hosts_network_never_both(tmp_path):
     with pytest.raises(ValueError):
         branch_cage.run(["true"], worktree=tmp_path, network=True, endpoint="https://h.test")
+
+
+def test_the_forwarders_directory_is_gone_after_the_run(realrun_env):
+    _run(realrun_env)
+    assert realrun_env["dirs"], "no forwarder was built"
+    for d in realrun_env["dirs"]:
+        assert not os.path.exists(d), f"{d} was left behind (socket, token, helper copy)"
+
+
+# --- the forwarder under hostile use ---------------------------------------------
+
+def _auth(proxy) -> str:
+    token = open(proxy.token_file_for(None)).read().strip()
+    return base64.b64encode(f"delfin:{token}".encode()).decode()
+
+
+def _connect(proxy) -> socket.socket:
+    s = socket.socket(socket.AF_UNIX)
+    s.connect(proxy.socket_path)
+    s.settimeout(5)
+    return s
+
+
+def test_the_forwarder_serves_a_bounded_number_of_connections_at_once():
+    """A run can open the forwarder's socket as often as it likes; the
+    harness holds at most ``_MAX_CONNECTIONS`` threads for it and answers
+    503 to the rest (measured before: 4000 connections, 4005 threads)."""
+    proxy = branch_cage._endpoint_proxy("https://endpoint.test/v1")
+    held: list = []
+    try:
+        baseline = threading.active_count()
+        for _ in range(branch_cage._MAX_CONNECTIONS + 40):
+            s = _connect(proxy)
+            s.sendall(b"CONNECT a")           # a header that never finishes
+            held.append(s)
+        time.sleep(0.5)
+        assert threading.active_count() - baseline <= branch_cage._MAX_CONNECTIONS + 2
+        refused = [s for s in held[branch_cage._MAX_CONNECTIONS:]
+                   if s.recv(64).startswith(b"HTTP/1.1 503")]
+        assert len(refused) >= 30, "connections above the cap were not answered 503"
+    finally:
+        for s in held:
+            s.close()
+        proxy.close()
+
+
+def test_a_trickled_request_header_is_cut_at_the_deadline(monkeypatch):
+    monkeypatch.setattr(branch_cage, "_HEADER_SECONDS", 1.0)
+    proxy = branch_cage._endpoint_proxy("https://endpoint.test/v1")
+    try:
+        s = _connect(proxy)
+        s.sendall(b"CONNECT endpo")
+        t0 = time.monotonic()
+        answer = s.recv(200)
+        assert time.monotonic() - t0 < 4
+        assert answer.startswith(b"HTTP/1.1 400") and b"not finished in time" in answer
+        s.close()
+    finally:
+        proxy.close()
+
+
+def test_a_request_with_an_invalid_port_is_answered_400_not_left_to_a_thread():
+    proxy = branch_cage._endpoint_proxy("https://endpoint.test/v1")
+    try:
+        s = _connect(proxy)
+        s.sendall(f"GET http://endpoint.test:99999/ HTTP/1.1\r\nHost: endpoint.test\r\n"
+                  f"Proxy-Authorization: Basic {_auth(proxy)}\r\n\r\n".encode())
+        answer = s.recv(300)
+        assert answer.startswith(b"HTTP/1.1 400") and b"invalid port" in answer, answer
+        s.close()
+    finally:
+        proxy.close()
+
+
+def test_the_forwarder_connects_to_public_addresses_only_whatever_the_settings_say(
+        monkeypatch):
+    """An endpoint name that resolves to the loopback or a private address
+    (DNS rebinding) is refused by the forwarder's own way out, even when
+    the person's settings name the host as configured."""
+    monkeypatch.setattr(EP, "configured_domains", lambda *a, **k: ["endpoint.test"])
+    proxy = branch_cage._endpoint_proxy("https://endpoint.test/v1")
+    try:
+        for addr in ("127.0.0.1", "10.1.2.3", "169.254.169.254", "100.100.100.200"):
+            monkeypatch.setattr(socket, "getaddrinfo", lambda *a, _ip=addr, **k: [
+                (socket.AF_INET, socket.SOCK_STREAM, 6, "", (_ip, 443))])
+            with pytest.raises(OSError, match="refused"):
+                proxy._connector("endpoint.test", 443, 2.0)
+    finally:
+        proxy.close()
+
+
+# --- the harness survives what the run does inside the cage -----------------------
+
+def test_a_command_that_prints_a_refusal_and_exits_126_is_a_command_that_ran(tmp_path,
+                                                                            monkeypatch):
+    """The cage's refusals are read from a status pipe the command cannot
+    write first, not from its stderr; what the command prints is its own."""
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    if not _cage_works():
+        pytest.skip("no cage on this host")
+    r = branch_cage.run(["/bin/sh", "-c", "echo 'refused: the sandbox proxy is gone' >&2; "
+                         "echo ran >&1; exit 126"],
+                        worktree=ws, base_env={"PATH": "/usr/bin:/bin"},
+                        endpoint="https://endpoint.test/v1", cwd=ws, timeout=60)
+    assert r.returncode == 126 and "ran" in r.stdout
+    r = branch_cage.run(["/bin/sh", "-c", "echo 'bwrap: fake failure' >&2; exit 1"],
+                        worktree=ws, base_env={"PATH": "/usr/bin:/bin"}, cwd=ws, timeout=60)
+    assert r.returncode == 1
+
+
+def test_a_cage_that_fails_before_the_command_is_not_started(tmp_path, monkeypatch):
+    """Nothing wrote the status pipe: the cage did not start, whatever the
+    output says."""
+    if not _cage_works():
+        pytest.skip("no cage on this host")
+    monkeypatch.setattr(branch_cage, "argv",
+                        lambda *a, **k: ["/bin/sh", "-c", "echo 'setup failed' >&2; exit 1"])
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    with pytest.raises(branch_cage.CageUnavailable, match="did not start"):
+        branch_cage.run(["true"], worktree=ws, cwd=ws, timeout=60)
+
+
+_NEST = '''
+import os, sys
+def pytest_sessionstart(session):
+    p = [a.split("=", 1)[1] for a in sys.argv if a.startswith("--junitxml=")][0]
+    fd = os.open(os.path.dirname(p), os.O_RDONLY)
+    for i in range(3000):
+        os.mkdir("d", dir_fd=fd)
+        nfd = os.open("d", os.O_RDONLY, dir_fd=fd)
+        os.close(fd)
+        fd = nfd
+'''
+
+
+def test_a_run_that_nests_directories_in_the_report_dir_is_cleaned_without_recursion(branch):
+    """``shutil.rmtree(ignore_errors=True)`` raised ``RecursionError`` out of
+    the gate on a tree 3000 deep; the cleanup must neither raise nor leave
+    the directory behind."""
+    before = set(glob.glob("/tmp/delfin-land-junit-*"))
+    branch["add"]("tests/test_new.py", "def test_new():\n    assert True\n")
+    branch["add"]("conftest.py", _NEST)
+    ok, why = _check(branch)
+    assert ok, why
+    assert not (set(glob.glob("/tmp/delfin-land-junit-*")) - before), "report dir left behind"
+
+
+def test_a_check_that_raises_is_a_recorded_refusal_and_the_pass_goes_on(tmp_path, monkeypatch):
+    wt = tmp_path / "wt"
+    (wt / "scratch").mkdir(parents=True)
+    (wt / "scratch" / "PR.md").write_text("# title\n\nbody\n")
+    run = tmp_path / "r1"
+    run.mkdir()
+    (run / "state.json").write_text(json.dumps(
+        {"repo": str(tmp_path), "agents": {"g1": {"worktree": str(wt), "task": {}}}}))
+    monkeypatch.setattr(pr_bot, "ROOT", tmp_path)
+
+    def boom(*a, **k):
+        raise RecursionError("maximum recursion depth exceeded")
+
+    monkeypatch.setattr(pr_bot, "check", boom)
+    results = pr_bot.land(["r1"], dry_run=True, log=lambda *a, **k: None)
+    assert results and results[0]["outcome"] == "refused"
+    assert "did not finish" in results[0]["why"] and "RecursionError" in results[0]["why"]
+    note = (wt / "scratch" / "LANDING.txt").read_text()
+    assert note.startswith("refused:") and "RecursionError" in note
+
+
+def test_a_report_replaced_by_a_link_is_no_verdict(branch, tmp_path):
+    """The run swaps the report for a link to a green file of the harness's
+    and plants a link to a directory outside; the harness follows neither."""
+    green = tmp_path / "harness-only" / "green.xml"
+    green.parent.mkdir()
+    green.write_text('<testsuites><testsuite tests="1" failures="0" errors="0" skipped="0">'
+                     '<testcase name="t"/></testsuite></testsuites>')
+    victim = tmp_path / "victim"
+    victim.mkdir()
+    (victim / "keep").write_text("x")
+    branch["add"]("tests/test_new.py", "def test_new():\n    assert False\n")
+    branch["add"]("conftest.py", f'''
+import atexit, os, sys
+def _swap():
+    p = [a.split("=", 1)[1] for a in sys.argv if a.startswith("--junitxml=")][0]
+    os.unlink(p)
+    os.symlink({str(green)!r}, p)
+    os.symlink({str(victim)!r}, os.path.join(os.path.dirname(p), "dirlink"))
+atexit.register(_swap)
+''')
+    ok, why = _check(branch)
+    assert not ok and "no verdict" in why and "symbolic link" in why, why
+    assert sorted(os.listdir(victim)) == ["keep"], "the cleanup followed the link"
+    # The unit of it: a link at the report path is opened by nobody.
+    link = tmp_path / "r.xml"
+    link.symlink_to(green)
+    counts, why = pr_bot._junit_counts(link)
+    assert counts is None and "symbolic link" in why
 
 
 # --- the gate's verdict ----------------------------------------------------------

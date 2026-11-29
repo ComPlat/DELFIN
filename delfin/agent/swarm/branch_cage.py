@@ -64,12 +64,26 @@ from __future__ import annotations
 import os
 import pwd
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 from pathlib import Path
 from typing import Callable, Iterable, Mapping, Optional, Sequence
 from urllib.parse import urlsplit
+
+#: Connections the endpoint forwarder serves at once; one above it is
+#: answered 503 and closed. A branch can open the proxy's socket directly
+#: (it is bound into the cage), so the number of harness threads it can
+#: hold is this and not the number of connections it opens (measured
+#: 2026-11-29: 4000 connections, 4005 harness threads, before this).
+_MAX_CONNECTIONS = 48
+#: Seconds a connection has to finish its request header; a trickled
+#: header held a serving thread for as long as it trickled.
+_HEADER_SECONDS = 10.0
+_MAX_HEADER = 64 * 1024
 
 #: Variables a caged command inherits from the harness, by exact name.
 _KEEP_ENV = frozenset({
@@ -127,12 +141,48 @@ def _endpoint_address(url: str) -> tuple[str, int]:
     return parts.hostname, int(port or (443 if parts.scheme == "https" else 80))
 
 
-def _endpoint_proxy(url: str):
+def _public_connect(host: str, port: int, timeout: float):
+    """The forwarder's one way out: ``web_tools._checked_create_connection``,
+    which resolves ``host`` once and connects to a public address only --
+    a loopback, private, link-local, multicast or CGNAT answer is refused
+    (``OSError("refused: ...")``, which the proxy answers 403). Whatever
+    the person's settings say about the host: an endpoint whose name is
+    pointed at the host's loopback (DNS rebinding) must not become a door
+    to the services there."""
+    from delfin.agent.web_tools import _checked_create_connection
+    return _checked_create_connection((host, port), timeout=timeout)
+
+
+class _Buffered:
+    """A socket whose first ``recv`` calls return bytes read already (the
+    request header the forwarder read under its deadline); everything else
+    is the socket's."""
+
+    def __init__(self, sock, data: bytes) -> None:
+        self._sock = sock
+        self._data = data
+
+    def recv(self, n: int, *a):
+        if self._data:
+            out, self._data = self._data[:n], self._data[n:]
+            return out
+        return self._sock.recv(n, *a)
+
+    def __getattr__(self, name):
+        return getattr(self._sock, name)
+
+
+def _endpoint_proxy(url: str, connector: Optional[Callable] = None):
     """A proxy that lets a caged command reach ``url``'s host and port and
     refuses every other target, built on ``egress_proxy.EgressProxy`` (the
-    socket, the token, the serving and the relay are its); only the
-    decision is replaced. Raises ``CageUnavailable`` when it cannot be
-    started, so the caller refuses instead of running without it."""
+    socket, the token, the serving and the relay are its). Replaced: the
+    decision (one host and port, nobody to ask), the way out
+    (:func:`_public_connect`, or ``connector`` -- a test's stand-in), and
+    the accepting (at most ``_MAX_CONNECTIONS`` at once, a header within
+    ``_HEADER_SECONDS`` and ``_MAX_HEADER`` bytes, a malformed request
+    answered 400 rather than left to a thread). Raises ``CageUnavailable``
+    when it cannot be started, so the caller refuses instead of running
+    without it."""
     host, port = _endpoint_address(url)
     try:
         from delfin.agent import egress_proxy as _ep
@@ -147,10 +197,78 @@ def _endpoint_proxy(url: str):
         place the run is meant to send it."""
 
         def __init__(self) -> None:
+            self._slots = threading.BoundedSemaphore(_MAX_CONNECTIONS)
             super().__init__(allowed_domains=[host], allowed_ports=[port],
-                             upload_ask_bytes=0, upload_domains=[host])
+                             upload_ask_bytes=0, upload_domains=[host],
+                             connector=connector or _public_connect)
             self.endpoint = (host.lower(), int(port))
 
+        # -- accepting: bounded ------------------------------------------------
+        def _accept_loop(self, server) -> None:
+            while not self._closed:
+                try:
+                    conn, _ = server.accept()
+                except OSError:
+                    return
+                if not self._slots.acquire(blocking=False):
+                    try:
+                        self._refuse(conn, 503, "too many connections to this run's "
+                                                "forwarder; nothing else is served")
+                    finally:
+                        conn.close()
+                    continue
+                threading.Thread(target=self._serve_slot, args=(conn,), daemon=True).start()
+
+        def _serve_slot(self, conn) -> None:
+            try:
+                self._serve(conn)
+            except Exception as exc:   # never a thread traceback for a request
+                try:
+                    self._refuse(conn, 400, f"malformed request ({type(exc).__name__})")
+                except Exception:
+                    pass
+            finally:
+                try:
+                    conn.close()
+                except OSError:
+                    pass
+                self._slots.release()
+
+        def _serve(self, conn) -> None:
+            """The header under a deadline and a size, then the request
+            line checked (three words; an http URL with a valid port, or a
+            CONNECT target), then ``EgressProxy._serve`` on the bytes."""
+            deadline = time.monotonic() + _HEADER_SECONDS
+            data = b""
+            while b"\r\n\r\n" not in data:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    self._refuse(conn, 400, "request header not finished in time")
+                    return
+                conn.settimeout(min(left, 2.0))
+                try:
+                    chunk = conn.recv(4096)
+                except socket.timeout:
+                    continue
+                if not chunk:
+                    return
+                data += chunk
+                if len(data) > _MAX_HEADER:
+                    self._refuse(conn, 400, "request header too large")
+                    return
+            parts = data.split(b"\r\n", 1)[0].decode("latin-1").split(" ")
+            if len(parts) != 3:
+                self._refuse(conn, 400, "malformed request line")
+                return
+            if parts[0].upper() != "CONNECT":
+                try:
+                    urlsplit(parts[1]).port
+                except ValueError:
+                    self._refuse(conn, 400, "invalid port in the request URL")
+                    return
+            super()._serve(_Buffered(conn, data))
+
+        # -- the decision: one host and port -------------------------------------
         def decide(self, h, p, *, method="CONNECT", body_bytes=0, perms=None,
                    peer_pid=0):
             if (str(h or "").lower(), int(p)) == self.endpoint:
@@ -173,6 +291,14 @@ def _endpoint_proxy(url: str):
         def _payload_refusal(self, url, h, perms):
             return None
 
+        def close(self) -> None:
+            # The helper copy staged beside the socket goes with the directory.
+            try:
+                os.unlink(os.path.join(os.path.dirname(self.socket_path), "landlock_exec.py"))
+            except OSError:
+                pass
+            super().close()
+
     try:
         return _EndpointProxy()
     except (OSError, ValueError) as exc:
@@ -180,13 +306,14 @@ def _endpoint_proxy(url: str):
                               "the code was not run")
 
 
-def _forwarded(cmd: Sequence[str], proxy) -> list[str]:
+def _forwarded(cmd: Sequence[str], proxy, status_fd: int) -> list[str]:
     """``cmd`` under the sandbox helper, which serves a loopback port inside
     the cage's network namespace leading to ``proxy``'s socket and sets the
     proxy variables for the command (``--netns 1``: the namespace is the
     caller's; ``--fs 0 --guard 0``: the cage's own layers hold the files
     and the sockets; ``--strict 1``: an unreachable proxy refuses the
-    command, exit 126). The helper is a copy of the harness's own beside
+    command, exit 126; ``--status-fd``: the pipe the helper reports on,
+    see :func:`run`). The helper is a copy of the harness's own beside
     the socket, run with ``python -I`` so that the branch's ``PYTHONPATH``
     cannot put a module in front of the standard library it uses."""
     d = os.path.dirname(proxy.socket_path)
@@ -198,7 +325,34 @@ def _forwarded(cmd: Sequence[str], proxy) -> list[str]:
                               "the code was not run")
     return [sys.executable, "-I", helper, "--fs", "0", "--guard", "0", "--netns", "1",
             "--net", "proxy", "--strict", "1", "--proxy-socket", proxy.socket_path,
-            "--proxy-token-file", proxy.token_file_for(None), "--", *cmd]
+            "--proxy-token-file", proxy.token_file_for(None),
+            "--status-fd", str(status_fd), "--", *cmd]
+
+
+def remove_tree(path) -> None:
+    """Remove a directory tree that branch code may have shaped, without
+    recursing into it: ``rm -rf --one-file-system``, with ``shutil.rmtree``
+    as the fallback where that ``rm`` is not available. Never raises.
+
+    Why: ``shutil.rmtree(..., ignore_errors=True)`` ignores ``OSError``
+    only; a tree nested a few thousand directories deep -- which a conftest
+    can make in any directory the cage lets it write -- raised
+    ``RecursionError`` out of the cleanup and with it out of the gate
+    (measured 2026-11-29)."""
+    p = str(path)
+    if not p or p == "/" or not os.path.lexists(p):
+        return
+    try:
+        r = subprocess.run(["rm", "-rf", "--one-file-system", "--", p],
+                           stdin=subprocess.DEVNULL, capture_output=True, timeout=600)
+        if r.returncode == 0 and not os.path.lexists(p):
+            return
+    except Exception:
+        pass
+    try:
+        shutil.rmtree(p, ignore_errors=True)
+    except Exception:
+        pass
 
 
 def _settings() -> dict:
@@ -424,7 +578,7 @@ def scrub_env(extra: Optional[Mapping[str, str]] = None,
 
 def argv(cmd: Sequence[str], *, worktree, home: str, write: Iterable = (),
          read: Iterable = (), network: bool = False, cwd=None,
-         env: Optional[Mapping[str, str]] = None) -> list[str]:
+         env: Optional[Mapping[str, str]] = None, status_fd: int = -1) -> list[str]:
     """The bubblewrap argv that runs ``cmd`` in the cage (see the module).
 
     Input: the command; the member's ``worktree`` (read-write); the cage's
@@ -432,7 +586,9 @@ def argv(cmd: Sequence[str], *, worktree, home: str, write: Iterable = (),
     ``read`` directories; ``network`` (False: a namespace of its own);
     ``cwd`` inside a writable or readable bind (default: the worktree);
     ``env``, the environment the command will see (its PATH and PYTHONPATH
-    entries are bound back read-only where a fresh mount hides them). Raises ``CageUnavailable``
+    entries are bound back read-only where a fresh mount hides them);
+    ``status_fd``, a pipe the cage's shell writes ``started`` to right
+    before the command (see :func:`run`; -1: none). Raises ``CageUnavailable``
     when a writable directory would re-expose a hidden home (a worktree at
     $HOME), or a path does not exist."""
     exe = _bwrap()
@@ -541,8 +697,14 @@ def argv(cmd: Sequence[str], *, worktree, home: str, write: Iterable = (),
     # init is PID 1, and a command whose parent is PID 1 looks orphaned to
     # code that walks its ancestry (measured: a stop_all test failed caged
     # and passed uncaged until this).
-    args += ["--chdir", _real(cwd or wt), "--",
-             "/bin/sh", "-c", '"$@"; exit $?', "branch-code", *cmd]
+    script = '"$@"; exit $?'
+    if status_fd >= 0:
+        # Written before the command exists: the command can append to the
+        # pipe through /proc, never write its first line. Through /dev/fd,
+        # because dash's ``>&N`` takes one digit only (measured: "Bad fd
+        # number" for fd 12).
+        script = f"echo started > /dev/fd/{int(status_fd)}; " + script
+    args += ["--chdir", _real(cwd or wt), "--", "/bin/sh", "-c", script, "branch-code", *cmd]
     return args
 
 
@@ -573,10 +735,20 @@ def run(cmd: Sequence[str], *, worktree, write: Iterable = (), read: Iterable = 
 
     Raises ``CageUnavailable`` -- and runs nothing -- when policy refuses
     branch code, when bubblewrap cannot build the cage here, when the
-    forwarder to ``endpoint`` cannot be started or refuses (the helper's
-    exit 126), or when the cage fails at setup (bwrap's own diagnostic on
-    stderr): the caller refuses with that sentence. There is no uncaged
-    fallback."""
+    forwarder to ``endpoint`` cannot be started or refuses, or when the
+    cage fails before the command (bwrap's setup): the caller refuses with
+    that sentence. There is no uncaged fallback.
+
+    Whether the command ran is read from a status pipe, not from the
+    output: the cage's shell (or, with ``endpoint``, the sandbox helper)
+    writes ``started`` to it right before the command, the helper writes
+    ``refused: ...`` when it does not run the command, and nothing is
+    written when bwrap fails first. The command inherits no end of the
+    pipe; what it can reach through ``/proc`` of the processes above it
+    only appends after that first line. A command that prints ``bwrap:``
+    or ``refused:`` and exits 126 is therefore a command that ran, and its
+    exit code is returned as it is (measured 2026-11-29: before this, such
+    a command turned a run into "not started")."""
     if network and endpoint:
         raise ValueError("network=True and endpoint= contradict each other")
     if policy() == "refuse":
@@ -588,6 +760,7 @@ def run(cmd: Sequence[str], *, worktree, write: Iterable = (), read: Iterable = 
                               "the code was not run")
     made = None
     proxy = None
+    status_r, status_w = os.pipe()
     if home is None:
         made = tempfile.mkdtemp(prefix="delfin-branch-home-")
         home = made
@@ -596,10 +769,12 @@ def run(cmd: Sequence[str], *, worktree, write: Iterable = (), read: Iterable = 
         if made:
             # Only in a home this call made: a caller's home is the caller's.
             (Path(home) / ".gitconfig").write_text(_GITCONFIG)
+        announce = status_w
         if endpoint:
             proxy = _endpoint_proxy(endpoint)
-            cmd = _forwarded(cmd, proxy)
+            cmd = _forwarded(cmd, proxy, status_w)
             read = [*read, os.path.dirname(proxy.socket_path)]
+            announce = -1           # the helper reports, not the shell
         full_env = scrub_env(env, grant, base_env)
         full_env.update({"HOME": home, "TMPDIR": "/tmp", "TMP": "/tmp", "TEMP": "/tmp",
                          "XDG_CONFIG_HOME": os.path.join(home, ".config"),
@@ -607,25 +782,52 @@ def run(cmd: Sequence[str], *, worktree, write: Iterable = (), read: Iterable = 
                          "XDG_DATA_HOME": os.path.join(home, ".local", "share"),
                          "XDG_STATE_HOME": os.path.join(home, ".local", "state")})
         cage = argv(cmd, worktree=worktree, home=home, write=write, read=read,
-                    network=network, cwd=cwd, env=full_env)
+                    network=network, cwd=cwd, env=full_env, status_fd=announce)
         full = list(wrap(cage)) if wrap is not None else cage
         popen_env = dict(full_env)
         for k in _OUTER_ONLY_ENV:
             if outer_env and outer_env.get(k):
                 popen_env[k] = str(outer_env[k])
         from delfin.agent import contained_run
-        r = contained_run.run(full, cwd="/", env=popen_env, timeout=timeout)
-        err = (r.stderr or "").lstrip()
-        if r.returncode != 0 and err.startswith("bwrap:"):
-            raise CageUnavailable("the cage for branch code failed to start: "
-                                  + err.splitlines()[0][:200] + "; the code was not run")
-        if proxy is not None and r.returncode == 126 and err.startswith("refused:"):
-            # The helper's own refusal (its proxy unreachable): nothing ran.
+        r = contained_run.run(full, cwd="/", env=popen_env, timeout=timeout,
+                              pass_fds=[status_w])
+        os.close(status_w)
+        status_w = -1
+        first = _first_line(status_r)
+        if first == "started":
+            return r
+        err = ((r.stderr or "").strip().splitlines() or [""])[0][:200]
+        if first.startswith("refused:"):
             raise CageUnavailable("the forwarder to the endpoint refused to start: "
-                                  + err.splitlines()[0][:200])
-        return r
+                                  + first[:200] + "; the code was not run")
+        raise CageUnavailable("the cage for branch code did not start"
+                              + (f" ({err})" if err else "") + "; the code was not run")
     finally:
+        for fd in (status_r, status_w):
+            if fd >= 0:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
         if proxy is not None:
             proxy.close()
         if made:
-            shutil.rmtree(made, ignore_errors=True)
+            remove_tree(made)
+
+
+def _first_line(fd: int) -> str:
+    """The first line on a pipe whose writers have all exited: read to the
+    end (bounded; the writers are gone, so this returns), the first line
+    decoded. "" when nothing was written."""
+    chunks: list[bytes] = []
+    total = 0
+    try:
+        while total < 1 << 20:
+            b = os.read(fd, 65536)
+            if not b:
+                break
+            chunks.append(b)
+            total += len(b)
+    except OSError:
+        pass
+    return b"".join(chunks).split(b"\n", 1)[0].decode("utf-8", "replace").strip()

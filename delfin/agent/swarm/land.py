@@ -111,19 +111,37 @@ def _junit_counts(report: Path) -> tuple[Optional[dict], str]:
 
     Input: the report path. Output: ``tests``, ``failures``, ``errors``,
     ``skipped`` summed over its test suites and ``passed`` derived from
-    them; or why no count can be read -- the file is missing, too large to
-    be a report, not XML, names no suite, or its ``tests`` attribute does
-    not match the test cases it lists. A report the run did not write is
-    not a verdict, and says so."""
+    them; or why no count can be read -- the file is missing, a symbolic
+    link or not a regular file (opened ``O_NOFOLLOW`` and checked on the
+    open descriptor: the run can replace the report with a link to a file
+    of the harness's), too large to be a report, not XML, names no suite,
+    or its ``tests`` attribute does not match the test cases it lists. A
+    report the run did not write is not a verdict, and says so."""
+    import errno
+    import stat
     import xml.etree.ElementTree as ET
     try:
-        if not report.is_file():
-            return None, "the run left no JUnit report"
-        if report.stat().st_size > 16 * 1024 * 1024:
+        fd = os.open(str(report), os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except FileNotFoundError:
+        return None, "the run left no JUnit report"
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            return None, "the JUnit report is a symbolic link, not a file the run wrote"
+        return None, f"the JUnit report cannot be opened ({type(exc).__name__})"
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return None, "the JUnit report is not a regular file"
+        if st.st_size > 16 * 1024 * 1024:
             return None, "the JUnit report is too large to be one"
-        root = ET.parse(report).getroot()
+        with os.fdopen(fd, "rb") as fh:
+            fd = -1
+            root = ET.parse(fh).getroot()
     except (OSError, ET.ParseError) as exc:
         return None, f"the JUnit report cannot be read ({type(exc).__name__})"
+    finally:
+        if fd >= 0:
+            os.close(fd)
     suites = [root] if root.tag == "testsuite" else list(root.iter("testsuite"))
     if not suites:
         return None, "the JUnit report names no test suite"
@@ -155,16 +173,19 @@ def _pytest_run(python: str, tree: Path, tests, *, env=None,
     verdict. Not green: a non-zero exit, a failure or error, a run in which
     nothing passed (all skipped), or no readable report.
 
-    Why a report and not the last line of output: both come from the
-    member's interpreter, but a conftest that prints ``1 passed`` and calls
-    ``os._exit(0)`` satisfied the line (measured 2026-11-29); forging the
-    report takes a deliberate write of a consistent XML document to a path
-    only the harness chose. That raises the bar, it does not close the gap:
-    the interpreter still runs the member's code, so the independent review
-    of the diff (``review_gate``) remains the guard this gate relies on.
-    Raises ``branch_cage.CageUnavailable`` like :func:`run_branch_code`."""
-    import shutil
+    What this closes, exactly: a run that printed a passing line and
+    exited 0 without writing a report (a conftest with ``print('1
+    passed'); os._exit(0)``, measured 2026-11-29), and an empty, missing,
+    linked or inconsistent report. What it does not close: the member's
+    interpreter runs the member's code, and pytest's own hooks let a
+    conftest set every test's outcome to passed, after which pytest itself
+    writes a consistent green report. Branch-side pytest cannot certify
+    itself. The verdict here is "pytest, as the branch configured it,
+    reported green"; the independent review of the diff (``review_gate``)
+    is the guard against a branch that configured it to lie. Raises
+    ``branch_cage.CageUnavailable`` like :func:`run_branch_code`."""
     import tempfile
+    from .branch_cage import remove_tree
     report_dir = tempfile.mkdtemp(prefix="delfin-land-junit-")
     report = Path(report_dir) / "report.xml"
     try:
@@ -174,7 +195,9 @@ def _pytest_run(python: str, tree: Path, tests, *, env=None,
         tail = ((r.stdout or "").strip().splitlines() or [""])[-1][:160]
         counts, why = _junit_counts(report)
     finally:
-        shutil.rmtree(report_dir, ignore_errors=True)
+        # The run could write anything into this directory (a tree nested
+        # thousands deep): removed without recursion, and never raising.
+        remove_tree(report_dir)
     if counts is None:
         return False, f"no verdict: {why} (exit {r.returncode}; last line: {tail!r})"
     said = f"{counts['passed']} passed"
@@ -477,8 +500,10 @@ def proof_refusal(wt: Path, base: str, *, run: str = "", tid: str = "") -> str:
         return f"the proof's tests were not run: {exc}"
     finally:
         if base_tree:
-            import shutil
-            shutil.rmtree(base_tree, ignore_errors=True)
+            # The branch's test ran in it with it writable: removed without
+            # recursion (branch_cage.remove_tree), never raising.
+            from .branch_cage import remove_tree
+            remove_tree(base_tree)
     return ""
 
 
@@ -2228,7 +2253,17 @@ def land(runs=None, *, dry_run: bool = True, only=None, log=print) -> list[dict]
                 _record(run, "land_" + outcome, tid, why=why[:300])
                 log(f"{run}/{tid}: {outcome} -- {why}")
 
-            ok, why = check(wt, base, run=run, tid=tid)
+            try:
+                ok, why = check(wt, base, run=run, tid=tid)
+            except Exception as exc:
+                # A check that does not finish is a refusal with a note, not a
+                # halted pass: without the note the next pass met the same
+                # branch first and stopped there too (measured 2026-11-29 with
+                # a branch whose test nested directories until the harness's
+                # cleanup raised).
+                done("refused", f"the check did not finish: {type(exc).__name__}: "
+                                f"{str(exc)[:200]}")
+                continue
             if not ok:
                 done("refused", why)
                 continue

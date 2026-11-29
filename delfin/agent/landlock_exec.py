@@ -21,13 +21,16 @@ instead of running it unconfined.
         [--tmpdir DIR] [--allow-socket DIR ...] [--strict 1] [--fs 0] \
         [--net open|proxy|none] [--proxy-socket PATH] [--allow-tcp IP:PORT ...] \
         [--deny-socket DIR ...] [--read-only PATH ...] [--read DIR ...] \
-        [--proxy-token-file PATH] [--guard 0] [--netns 1] \
+        [--proxy-token-file PATH] [--guard 0] [--netns 1] [--status-fd N] \
         [--own-listener INODE ...] [--inbound loopback|any] -- /bin/bash -c CMD
 
 ``--read-only`` (any number) keeps a path beneath a write root readable
 but not writable. ``--read`` (any number) confines reading to beneath those
 directories and the write roots; without it the command reads everywhere
-except ``--hide``. ``--proxy-token-file`` names the per-session proxy token
+except ``--hide``. ``--status-fd N`` names a pipe the caller reads after
+the run: this helper writes ``started`` to it right before the command
+replaces the child, or ``refused: ...`` when it does not run the command,
+and closes it first, so the command can never write the first line. ``--proxy-token-file`` names the per-session proxy token
 (default: ``token`` beside the proxy socket). ``--guard 0`` leaves out the
 seccomp supervisor (a host without user notification, or a test of the
 layers below it); ``--netns 1`` says the caller already put the command in
@@ -374,6 +377,43 @@ _UNSET_VARS = ("no_proxy", "NO_PROXY", "all_proxy", "ALL_PROXY",
                "SSH_AUTH_SOCK", "SSH_AGENT_PID", "TMUX", "TMUX_PANE", "STY",
                "DBUS_SESSION_BUS_ADDRESS")
 
+#: ``--status-fd``: a pipe the caller reads after the run. This helper
+#: writes one line to it -- ``started`` right before the command replaces
+#: the child, or ``refused: ...`` when it refuses to run the command -- and
+#: closes it before the command exists. The command inherits no end of the
+#: pipe and can only ever append after the first line, so the first line
+#: is the helper's own: a command that prints ``refused:`` and exits 126
+#: is a command that ran. -1: no such pipe.
+_STATUS_FD = -1
+
+
+def _status(line: str) -> None:
+    """One line on the status pipe, when there is one. Never raises."""
+    if _STATUS_FD < 0:
+        return
+    try:
+        os.write(_STATUS_FD, (line.rstrip("\n") + "\n").encode("utf-8", "replace"))
+    except OSError:
+        pass
+
+
+def _status_close() -> None:
+    global _STATUS_FD
+    if _STATUS_FD >= 0:
+        try:
+            os.close(_STATUS_FD)
+        except OSError:
+            pass
+        _STATUS_FD = -1
+
+
+def _refuse(message: str) -> int:
+    """Say why the command was not run, on stderr and on the status pipe,
+    and answer the exit code that means it (126)."""
+    print(message, file=sys.stderr)
+    _status(message.splitlines()[0] if message else "refused: the command was not run")
+    return 126
+
 
 def _run_guarded(write: list[str], hide: list[str], allowed: list[str],
                  command: list[str], strict: bool, *, use_fs: bool = True,
@@ -418,9 +458,8 @@ def _run_guarded(write: list[str], hide: list[str], allowed: list[str],
             allow_tcp.append(f"127.0.0.1:{forwarder.port}")
         except OSError as exc:
             if strict:
-                print(f"refused: the sandbox's network proxy is not reachable "
-                      f"({exc}); the command was not run.", file=sys.stderr)
-                return 126
+                return _refuse(f"refused: the sandbox's network proxy is not reachable "
+                               f"({exc}); the command was not run.")
             forwarder = None
     if held:
         return _run_held(write, hide, read_only or [], command, strict,
@@ -429,30 +468,28 @@ def _run_guarded(write: list[str], hide: list[str], allowed: list[str],
                          netns=netns, sg=sg, read=read)
     if not guard:
         if restricted and strict:
-            print("refused: this host cannot restrict the command's network "
-                  "(no seccomp user notification); the command was not run.",
-                  file=sys.stderr)
-            return 126
+            return _refuse("refused: this host cannot restrict the command's network "
+                           "(no seccomp user notification); the command was not run.")
         try:
             if use_fs:
                 apply(write, hide, read_only or [], read)
             elif _libc.prctl(_PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0:
                 raise _Refused("prctl(PR_SET_NO_NEW_PRIVS) failed")
         except _Refused as exc:
-            print(f"refused: filesystem isolation could not be applied ({exc}); "
-                  "the command was not run.", file=sys.stderr)
-            return 126
+            return _refuse(f"refused: filesystem isolation could not be applied ({exc}); "
+                           "the command was not run.")
         try:
             if sg is None or not sg.filter_supported():
                 raise OSError("no seccomp filter for this platform")
             sg.install_block_unix_filter(block_inet_datagrams=False)
         except Exception as exc:
             if strict:
-                print("refused: the command could not be kept from the user's "
-                      f"sessions ({exc}); the command was not run.", file=sys.stderr)
-                return 126
+                return _refuse("refused: the command could not be kept from the user's "
+                               f"sessions ({exc}); the command was not run.")
         for key in _UNSET_VARS:
             os.environ.pop(key, None)
+        _status("started")
+        _status_close()
         try:
             os.execvp(command[0], command)
         except OSError as exc:
@@ -489,13 +526,17 @@ def _run_guarded(write: list[str], hide: list[str], allowed: list[str],
             _libc.prctl(_PR_SET_PDEATHSIG, 9, 0, 0, 0)
             if os.getppid() == 1:
                 os._exit(126)
+            _status("started")
+            _status_close()
             os.execvp(command[0], command)
         except BaseException as exc:                # noqa: BLE001 - child must exit
             try:
+                _status(f"refused: sandbox could not be applied ({exc})")
                 os.write(2, f"refused: sandbox could not be applied ({exc}); "
                             "the command was not run.\n".encode())
             finally:
                 os._exit(126)
+    _status_close()
     child_end.close()
     # The child holds the listener and has reported its fd NUMBER over
     # the socketpair (a plain send, not a filtered syscall). The parent
@@ -525,6 +566,7 @@ def _run_guarded(write: list[str], hide: list[str], allowed: list[str],
                           "check /proc/sys/kernel/yama/ptrace_scope")
         go = True
     except Exception as exc:
+        # The status pipe is closed already; the child's own line stands.
         print(f"refused: the cage supervisor could not take over ({exc}); "
               "the command was not run.", file=sys.stderr)
         parent_end.close()
@@ -592,13 +634,17 @@ def _run_held(write, hide, read_only, command, strict, *, use_fs, forwarder,
             for key in _UNSET_VARS:
                 os.environ.pop(key, None)
             os.environ.update(env_updates)
+            _status("started")
+            _status_close()
             os.execvp(command[0], command)
         except BaseException as exc:                # noqa: BLE001 - child must exit
             try:
+                _status(f"refused: sandbox could not be applied ({exc})")
                 os.write(2, f"refused: sandbox could not be applied ({exc}); "
                             "the command was not run.\n".encode())
             finally:
                 os._exit(126)
+    _status_close()
     if forwarder is not None:
         forwarder.start()
     _pid, status = os.waitpid(pid, 0)
@@ -684,14 +730,15 @@ def main(argv: list[str]) -> int:
             own_listeners.append(value)
         elif flag == "--inbound":
             inbound = "any" if value == "any" else "loopback"
+        elif flag == "--status-fd":
+            global _STATUS_FD
+            _STATUS_FD = int(value) if value.isdigit() else -1
         else:
-            print(f"landlock_exec: unknown option {flag}", file=sys.stderr)
-            return 126
+            return _refuse(f"landlock_exec: unknown option {flag}")
         i += 2
     command = argv[i + 1:]
     if not command:
-        print("landlock_exec: no command", file=sys.stderr)
-        return 126
+        return _refuse("landlock_exec: no command")
     if tmpdir:
         write.append(tmpdir)
         for key in ("TMPDIR", "TMP", "TEMP"):
