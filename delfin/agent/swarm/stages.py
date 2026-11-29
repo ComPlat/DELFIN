@@ -112,7 +112,7 @@ def advance(run: str, busy: set | None = None, *, start_real_run=None) -> list[d
         # measurement, so a killed member usually has one.
         killed = not res.get("stop_reason")
         if killed or (res.get("stop_reason") == "error"
-                      and not (wt / "scratch" / "PR.md").is_file()):
+                      and not wave._member_file(wt, "scratch/PR.md")):
             counter = d / f"{tid}.error_resumes"
             n = int(counter.read_text() or 0) if counter.exists() else 0
             try:
@@ -136,7 +136,7 @@ def advance(run: str, busy: set | None = None, *, start_real_run=None) -> list[d
         elif (d / f"{tid}.realrun").exists():
             _mark(run, tid, "final", "after its real run\n")
             done.append({"id": tid, "did": "final", "why": "after its real run"})
-        elif (wt / "scratch" / "realrun.json").is_file():
+        elif wave._member_file(wt, "scratch/realrun.json"):
             busy.add(tid)
             # Written before the run starts, so no other tick can start it twice.
             (d / f"{tid}.realrun_running").write_text(str(os.getpid()))

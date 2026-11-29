@@ -144,9 +144,12 @@ def h_review(run: str, member: str) -> str:
             from delfin.agent import safe_git
             return safe_git.out(wt, *args, timeout=60).strip()
 
-        def text(p: Path, limit: int = 20000) -> str:
+        def text(rel: str, limit: int = 20000) -> str:
+            # Through member_files: a linked PR.md handed a file of the
+            # harness's to the client (reproduced 2026-11-29).
+            from . import member_files
             try:
-                return p.read_text(errors="replace")[:limit]
+                return member_files.read_text(wt, rel, limit=4 << 20)[:limit]
             except OSError:
                 return ""
 
@@ -155,8 +158,8 @@ def h_review(run: str, member: str) -> str:
                 "commits": git("log", "--oneline", f"{base}..HEAD").splitlines()[:50],
                 "diffstat": git("diff", "--stat", f"{base}...HEAD").splitlines()[-40:],
                 "uncommitted": git("status", "--porcelain").splitlines()[:40],
-                "pr_md": text(wt / "scratch" / "PR.md"),
-                "realrun_summary": text(wt / "scratch" / "realrun" / "summary.md", 8000),
+                "pr_md": text("scratch/PR.md"),
+                "realrun_summary": text("scratch/realrun/summary.md", 8000),
                 "last_session": {"stop_reason": res.get("stop_reason"),
                                  "error": (res.get("error") or "")[:400],
                                  "answer_tail": (res.get("text") or "")[-1500:]}}

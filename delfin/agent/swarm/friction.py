@@ -144,12 +144,17 @@ def collect(run_names: list[str] | None = None) -> list[dict]:
     for run in run_names if run_names is not None else wave.runs():
         for tid, a in wave.load_state(run)["agents"].items():
             model = str((a.get("task") or {}).get("model") or "")
-            sources = [(Path(a["log"]), "member")]
-            sources += [(p, "realrun:" + p.stem) for p in
-                        sorted((Path(a["worktree"]) / "scratch" / "realrun").glob("*.jsonl"))]
-            for path, src in sources:
+            from . import member_files
+            wt = Path(a["worktree"])
+            # The member's log is the harness's file; the real-run logs lie in
+            # the member's worktree and are read through member_files.
+            sources = [(lambda p=Path(a["log"]): p.read_text(errors="replace"), "member")]
+            sources += [(lambda rel=rel: member_files.read_text(wt, rel),
+                         "realrun:" + Path(rel).stem)
+                        for rel in member_files.list_files(wt, "scratch/realrun", "*.jsonl")]
+            for read, src in sources:
                 try:
-                    lines = path.read_text(errors="replace").splitlines()
+                    lines = read().splitlines()
                 except OSError:
                     continue
                 for kind, code, detail in records(lines):
@@ -211,6 +216,10 @@ _SRC = "member:"
 #: weeks of waves while keeping the file the report re-reads bounded.
 _LEDGER_KEEP_LINES = 50_000
 
+#: The most one sweep reads of one log per pass: the cap ``member_files``
+#: puts on a member's file (the largest real-run log measured is 451 KB).
+_SWEEP_CAP = 64 * 1024 * 1024
+
 
 def _ledger_path() -> Path:
     return wave.root() / ".friction.jsonl"
@@ -259,9 +268,23 @@ def _sources(run: str, tid: str, a: dict) -> list[tuple[Path, str]]:
     except TypeError:
         return out
     if wt.is_dir():
-        out += [(p, "realrun:" + p.stem) for p in sorted((wt / "scratch" / "realrun")
-                                                         .glob("*.jsonl"))]
+        # Through member_files: no link below the member's tree is followed
+        # (a linked scratch/realrun listed a harness directory, 2026-11-29).
+        from . import member_files
+        out += [(wt / rel, "realrun:" + Path(rel).stem)
+                for rel in member_files.list_files(wt, "scratch/realrun", "*.jsonl")]
     return out
+
+
+def _open_source(path: Path, a: dict) -> int:
+    """A read descriptor on one source: the member's own log opened as the
+    harness's file, a real-run log opened through ``member_files`` (below
+    the worktree, no link followed, a regular file). The caller closes it."""
+    wt = Path(a.get("worktree") or "")
+    if str(wt) and str(path).startswith(str(wt) + os.sep):
+        from . import member_files
+        return member_files.open_read(wt, os.path.relpath(str(path), str(wt)))
+    return os.open(str(path), os.O_RDONLY | os.O_CLOEXEC)
 
 
 def sweep(run_names: list[str] | None = None) -> dict:
@@ -298,22 +321,41 @@ def sweep(run_names: list[str] | None = None) -> dict:
                     key = str(path)
                     n_src += 1
                     try:
-                        size = path.stat().st_size
+                        fd = _open_source(path, a)
                     except OSError:
-                        continue
-                    start = cur.get(key)
-                    start = int(start) if isinstance(start, (int, float)) else 0
-                    if start > size:                   # rewritten, not appended
-                        start = 0
-                    if start == size:
                         continue
                     try:
-                        with open(path, "rb") as fh:
-                            fh.seek(start)
-                            chunk = fh.read()
+                        size = os.fstat(fd).st_size
+                        start = cur.get(key)
+                        start = int(start) if isinstance(start, (int, float)) else 0
+                        if start > size:               # rewritten, not appended
+                            start = 0
+                        if start == size:
+                            continue
+                        os.lseek(fd, start, os.SEEK_SET)
+                        # At most one cap per pass: a member writes this
+                        # file, and a sparse 100 GB log costs it no disk but
+                        # would cost the tick service its memory.
+                        want = min(size - start, _SWEEP_CAP)
+                        parts = []
+                        got = 0
+                        while got < want:
+                            b = os.read(fd, min(1 << 20, want - got))
+                            if not b:
+                                break
+                            parts.append(b)
+                            got += len(b)
+                        chunk = b"".join(parts)
                     except OSError:
                         continue
+                    finally:
+                        os.close(fd)
                     cut = chunk.rfind(b"\n")
+                    if cut < 0 and len(chunk) >= _SWEEP_CAP:
+                        # A full cap without one line end is no log line:
+                        # passed over, so the next pass does not read it again.
+                        new[key] = {"next": start + len(chunk), "recs": []}
+                        continue
                     if cut < 0:                        # a part line: next read
                         continue                       # takes it from byte 0
                     done = chunk[:cut + 1]

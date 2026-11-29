@@ -10,7 +10,12 @@ cage (members never hold a forge credential) and refuses a branch unless:
   * it changes no path under ``agent.swarm.land_forbidden_paths`` (default: the
     ORCA knowledge cards, which need an expert pass first);
   * the test files the branch adds or changes pass on the test interpreter
-    (``agent.swarm.test_python``), run serially at low priority;
+    (``agent.swarm.test_python``), run serially at low priority and in the
+    branch cage (``branch_cage``: no network, no credential, a fresh HOME,
+    the worktree the only writable tree) -- they are the member's code, and
+    where that cage cannot be built they are not run and the branch is refused.
+    The verdict is the JUnit report pytest writes to a directory of the
+    gate's, not the run's last printed line (``_pytest_run``);
   * a model of a DIFFERENT family than the one that wrote the branch reviews
     the diff and finds nothing (``review_gate``). That reviewer must have
     passed the calibration corpus, or the branch is refused: the gate never
@@ -38,7 +43,7 @@ import socket
 import subprocess
 import sys
 from pathlib import Path
-from typing import NamedTuple
+from typing import NamedTuple, Optional
 
 HOME = Path.home()
 
@@ -77,6 +82,133 @@ HOME_PATH = re.compile(r"/home/(?=[A-Za-z0-9_.-]*[A-Za-z0-9])[A-Za-z0-9_.-]+")
 
 def sh(args, cwd=None, timeout=1800):
     return subprocess.run(args, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+
+
+def run_branch_code(cmd, tree, *, env=None, timeout=1800, write=()):
+    """Run ``cmd`` -- code from a member's branch -- in ``tree``, caged.
+
+    Input: an argv list (a test interpreter and its arguments, a grader
+    script), the directory it runs in (the member's worktree or an archive
+    of its base), variables to add (filtered; see ``branch_cage.scrub_env``),
+    a timeout and ``write``, further directories the command may write
+    (a report directory of the gate's). Output: the ``CompletedProcess``
+    with text output.
+
+    The one way this gate executes what a member wrote: through
+    ``branch_cage.run``, at the lowest CPU and I/O priority, with ``tree``
+    and ``write`` the only writable directories, no network, no credential
+    and a fresh HOME. Raises ``branch_cage.CageUnavailable`` -- having run
+    nothing -- where the cage cannot be built; every caller turns that into
+    a refusal, never into an uncaged run."""
+    from . import branch_cage
+    return branch_cage.run(list(cmd), worktree=Path(tree), env=env, timeout=timeout,
+                           write=list(write),
+                           wrap=lambda argv: ["nice", "-n", "15", "ionice", "-c3", *argv])
+
+
+def _junit_counts(report: Path) -> tuple[Optional[dict], str]:
+    """The counts of a pytest JUnit report: ``(counts, "")`` or ``(None, why)``.
+
+    Input: the report path. Output: ``tests``, ``failures``, ``errors``,
+    ``skipped`` summed over its test suites and ``passed`` derived from
+    them; or why no count can be read -- the file is missing, a symbolic
+    link or not a regular file (opened ``O_NOFOLLOW`` and checked on the
+    open descriptor: the run can replace the report with a link to a file
+    of the harness's), too large to be a report, not XML, names no suite,
+    or its ``tests`` attribute does not match the test cases it lists. A
+    report the run did not write is not a verdict, and says so."""
+    import errno
+    import stat
+    import xml.etree.ElementTree as ET
+    try:
+        fd = os.open(str(report), os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except FileNotFoundError:
+        return None, "the run left no JUnit report"
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            return None, "the JUnit report is a symbolic link, not a file the run wrote"
+        return None, f"the JUnit report cannot be opened ({type(exc).__name__})"
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return None, "the JUnit report is not a regular file"
+        if st.st_size > 16 * 1024 * 1024:
+            return None, "the JUnit report is too large to be one"
+        with os.fdopen(fd, "rb") as fh:
+            fd = -1
+            root = ET.parse(fh).getroot()
+    except (OSError, ET.ParseError) as exc:
+        return None, f"the JUnit report cannot be read ({type(exc).__name__})"
+    finally:
+        if fd >= 0:
+            os.close(fd)
+    suites = [root] if root.tag == "testsuite" else list(root.iter("testsuite"))
+    if not suites:
+        return None, "the JUnit report names no test suite"
+    counts = {"tests": 0, "failures": 0, "errors": 0, "skipped": 0}
+    for s in suites:
+        for k in counts:
+            try:
+                counts[k] += int(s.get(k) or 0)
+            except ValueError:
+                return None, f"the JUnit report's {k} count is not a number"
+    cases = sum(1 for _ in root.iter("testcase"))
+    if cases != counts["tests"]:
+        return None, (f"the JUnit report is inconsistent: {cases} test cases listed, "
+                      f"{counts['tests']} counted")
+    counts["passed"] = (counts["tests"] - counts["failures"] - counts["errors"]
+                        - counts["skipped"])
+    return counts, ""
+
+
+def _pytest_run(python: str, tree: Path, tests, *, env=None,
+                timeout: int = 1800) -> tuple[bool, str]:
+    """Run ``tests`` in ``tree`` on ``python`` the way this gate runs tests:
+    ``(green, one line)``.
+
+    Green means: the run exited 0 AND the JUnit report pytest wrote to a
+    directory of the gate's -- outside the tree, bound into the cage for
+    writing, read back and removed here -- counts at least one passed test
+    and no failure or error. The line names the counts, or why there is no
+    verdict. Not green: a non-zero exit, a failure or error, a run in which
+    nothing passed (all skipped), or no readable report.
+
+    What this closes, exactly: a run that printed a passing line and
+    exited 0 without writing a report (a conftest with ``print('1
+    passed'); os._exit(0)``, measured 2026-11-29), and an empty, missing,
+    linked or inconsistent report. What it does not close: the member's
+    interpreter runs the member's code, and pytest's own hooks let a
+    conftest set every test's outcome to passed, after which pytest itself
+    writes a consistent green report. Branch-side pytest cannot certify
+    itself. The verdict here is "pytest, as the branch configured it,
+    reported green"; the independent review of the diff (``review_gate``)
+    is the guard against a branch that configured it to lie. Raises
+    ``branch_cage.CageUnavailable`` like :func:`run_branch_code`."""
+    import tempfile
+    from .branch_cage import remove_tree
+    report_dir = tempfile.mkdtemp(prefix="delfin-land-junit-")
+    report = Path(report_dir) / "report.xml"
+    try:
+        r = run_branch_code([python, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                             f"--junitxml={report}", *[str(t) for t in tests]],
+                            tree, env=env, timeout=timeout, write=[report_dir])
+        tail = ((r.stdout or "").strip().splitlines() or [""])[-1][:160]
+        counts, why = _junit_counts(report)
+    finally:
+        # The run could write anything into this directory (a tree nested
+        # thousands deep): removed without recursion, and never raising.
+        remove_tree(report_dir)
+    if counts is None:
+        return False, f"no verdict: {why} (exit {r.returncode}; last line: {tail!r})"
+    said = f"{counts['passed']} passed"
+    for k in ("failures", "errors", "skipped"):
+        if counts[k]:
+            said += f", {counts[k]} {k}"
+    if r.returncode != 0 or counts["failures"] or counts["errors"]:
+        return False, f"tests fail: {said} (exit {r.returncode})"
+    if counts["passed"] <= 0:
+        return False, f"no test passed ({said})"
+    return True, said
 
 
 def git(args, cwd, timeout=1800):
@@ -203,11 +335,10 @@ def _pytest_verdict(python: str, tree: Path, test: str) -> tuple[bool, str]:
     """
     if not (Path(tree) / test).is_file():
         return False, f"{test} does not exist in {Path(tree).name}"
-    r = subprocess.run(["nice", "-n", "15", "ionice", "-c3", python, "-m", "pytest",
-                        "-q", "-p", "no:cacheprovider", str(test)],
-                       cwd=str(tree), capture_output=True, text=True, timeout=1800)
-    tail = ((r.stdout or "").strip().splitlines() or [""])[-1]
-    return r.returncode == 0, tail[:160]
+    # Caged, with the JUnit report as the verdict (``_pytest_run``);
+    # ``branch_cage.CageUnavailable`` goes to the caller, because "could
+    # not be run" must never read as "red on the base".
+    return _pytest_run(python, Path(tree), [test], timeout=1800)
 
 
 def _archive_tree(repo: Path, ref: str, dest: Path) -> None:
@@ -260,13 +391,14 @@ def _probe_log_reached(wt: Path, probe: str, changed: set[str]) -> tuple[bool, s
     (recorded outside the cage by ``realrun.run``) BEFORE reading it. Neither
     half is trusted alone.
     """
-    logs = sorted((Path(wt) / "scratch" / "realrun").glob(f"{probe}-branch.jsonl"))
+    from . import member_files
+    logs = member_files.list_files(wt, "scratch/realrun", f"{probe}-branch.jsonl")
     if not logs:
         return False, f"{probe} left no branch log in scratch/realrun/"
     seen: list[str] = []
     for log in logs:
         try:
-            text = log.read_text(errors="replace")
+            text = member_files.read_text(wt, log)
         except OSError as exc:
             return False, f"{probe}'s branch log cannot be read ({exc})"
         for line in text.splitlines():
@@ -327,15 +459,17 @@ def proof_refusal(wt: Path, base: str, *, run: str = "", tid: str = "") -> str:
     checked, because a proof that could not be examined is not a proof that
     held.
     """
-    pr = Path(wt) / "scratch" / "PR.md"
+    from . import member_files
     try:
-        rows = [r for r in proof_rows(pr.read_text()) if r["item"]]
+        rows = [r for r in proof_rows(member_files.read_text(wt, "scratch/PR.md", limit=1 << 20))
+                if r["item"]]
     except OSError as exc:
         return f"no proof table: scratch/PR.md cannot be read ({exc})"
     if not rows:
         return ("no proof table: scratch/PR.md carries no decision table with a "
                 "package column (one row per package: the package, its test, its real run)")
     base_tree: str = ""
+    from .branch_cage import CageUnavailable
     try:
         for r in rows:
             pkg, test = r["item"], r["test"]
@@ -364,10 +498,14 @@ def proof_refusal(wt: Path, base: str, *, run: str = "", tid: str = "") -> str:
                                           wt=Path(wt), changed=changed)
             if not reached:
                 return f"{pkg}: no real run reached the change -- {why}"
+    except CageUnavailable as exc:
+        return f"the proof's tests were not run: {exc}"
     finally:
         if base_tree:
-            import shutil
-            shutil.rmtree(base_tree, ignore_errors=True)
+            # The branch's test ran in it with it writable: removed without
+            # recursion (branch_cage.remove_tree), never raising.
+            from .branch_cage import remove_tree
+            remove_tree(base_tree)
     return ""
 
 
@@ -541,20 +679,19 @@ def check(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = "") 
     opi = [t for t in tests if Path(t).name.startswith("test_opi_")]
     main_tests = [t for t in tests if t not in opi]
     results = []
+    from .branch_cage import CageUnavailable
     for py, group, env in ((PYCI, main_tests, None), (PYOPI, opi, {"DELFIN_OPI_REQUIRED": "1"})):
         if not group:
             continue
-        r = subprocess.run(["nice", "-n", "15", "ionice", "-c3", py, "-m", "pytest", "-q",
-                            "-p", "no:cacheprovider", *group], cwd=wt, capture_output=True,
-                           text=True, timeout=3600,
-                           env={**os.environ, **env} if env else None)
-        tail = (r.stdout or "").strip().splitlines()[-1:] or [""]
-        if r.returncode != 0:
-            return False, f"tests fail ({Path(py).parent.parent.name}): {tail[0][:200]}"
-        # A run in which nothing passed proves nothing (all skipped).
-        if " passed" not in tail[0]:
-            return False, f"no test passed ({tail[0][:120]}) on {Path(py).parent.parent.name}"
-        results.append(tail[0][:120])
+        # The branch's tests are the member's code: caged, or not run at all;
+        # the verdict is the JUnit report, not a printed line (_pytest_run).
+        try:
+            green, said = _pytest_run(py, wt, group, env=env, timeout=3600)
+        except CageUnavailable as exc:
+            return False, f"the branch's tests were not run: {exc}"
+        if not green:
+            return False, f"{said} ({Path(py).parent.parent.name})"
+        results.append(said[:120])
     # The proof each package in scratch/PR.md claims, checked AFTER the tests
     # the branch itself carries have been shown green: a branch whose own tests
     # do not run has nothing to prove anything with.
@@ -1853,7 +1990,8 @@ def review_gate(wt: Path, run: str, tid: str, agent: dict) -> tuple[bool, str, d
     rec["notes"] = (res["a"].get("notes"), res["b"].get("notes"))
     rec["pair_why"] = res["why"]
     try:
-        (wt / "scratch" / "REVIEW.json").write_text(json.dumps(
+        from . import member_files
+        member_files.write_text(wt, "scratch/REVIEW.json", json.dumps(
             {"reviewers": [model_a, model_b], "calibrated_at": cal.get("iso"),
              "pair_bounds": cal.get("bounds"),
              "corpus": cal.get("corpus_cases"), "author_models": authors,
@@ -2089,7 +2227,11 @@ def land(runs=None, *, dry_run: bool = True, only=None, log=print) -> list[dict]
     ``runs`` default every run under the waves root; ``only`` limits the
     members; ``dry_run`` (the default) checks and reviews but pushes and opens
     nothing. Returns one record per member considered:
-    ``{"run", "id", "outcome": "refused"|"ready"|"opened"|"error", "why"}``."""
+    ``{"run", "id", "outcome": "refused"|"ready"|"opened"|"error"|"skipped", "why"}``
+    -- ``skipped`` for a member whose process is still running (its tree can
+    change under the lander; nothing is written into it, it is seen again
+    next pass)."""
+    from . import member_files
     records: list[dict] = []
     results: list[dict] = []
     for run in (runs or sorted(p.name for p in ROOT.iterdir() if (p / "state.json").is_file())):
@@ -2106,23 +2248,58 @@ def land(runs=None, *, dry_run: bool = True, only=None, log=print) -> list[dict]
             if str(task.get("land") or "") == "none":
                 continue
             wt = Path(a["worktree"])
-            pr = wt / "scratch" / "PR.md"
-            if not pr.is_file():
-                continue
-            note = wt / "scratch" / "LANDING.txt"
             base = str(task.get("base") or "origin/main")
 
+            # Everything the lander reads from or writes into the member's
+            # worktree goes through member_files: a link at scratch/PR.md
+            # or scratch/LANDING.txt is the member's to make, and followed
+            # it read a file of the harness's as a PR body or wrote the note
+            # over any file the person can write (reproduced 2026-11-29).
             def done(outcome, why):
-                note.write_text(f"{outcome}: {why}\n")
+                try:
+                    member_files.write_text(wt, "scratch/LANDING.txt", f"{outcome}: {why}\n")
+                except OSError as exc:
+                    log(f"{run}/{tid}: scratch/LANDING.txt not written ({exc})")
                 results.append({"run": run, "id": tid, "outcome": outcome, "why": why})
                 _record(run, "land_" + outcome, tid, why=why[:300])
                 log(f"{run}/{tid}: {outcome} -- {why}")
 
-            ok, why = check(wt, base, run=run, tid=tid)
+            if not member_files.is_regular(wt, "scratch/PR.md"):
+                if os.path.lexists(wt / "scratch" / "PR.md"):
+                    done("refused", "scratch/PR.md is not a regular file reached through "
+                                    "no link; the lander does not follow it")
+                continue
+            # A member still running can change its tree under the lander
+            # (swap a link in between a check and a use); its branch is
+            # landed once it has ended. Nothing is written into its tree.
+            from . import wave as _wave
+            if a.get("pid") and _wave.alive(a["pid"]):
+                log(f"{run}/{tid}: skipped -- the member is still running")
+                results.append({"run": run, "id": tid, "outcome": "skipped",
+                                "why": "the member is still running"})
+                continue
+            try:
+                ok, why = check(wt, base, run=run, tid=tid)
+            except Exception as exc:
+                # A check that does not finish is a refusal with a note, not a
+                # halted pass: without the note the next pass met the same
+                # branch first and stopped there too (measured 2026-11-29 with
+                # a branch whose test nested directories until the harness's
+                # cleanup raised). The exception's text stays on the harness
+                # side: the note goes into the member's tree.
+                log(f"{run}/{tid}: the check did not finish: {type(exc).__name__}: "
+                    f"{str(exc)[:500]}")
+                done("refused", f"the check did not finish ({type(exc).__name__}); "
+                                "the harness log has the detail")
+                continue
             if not ok:
                 done("refused", why)
                 continue
-            text = pr.read_text().strip().splitlines()
+            try:
+                text = member_files.read_text(wt, "scratch/PR.md", limit=1 << 20).strip().splitlines()
+            except OSError as exc:
+                done("refused", f"scratch/PR.md cannot be read ({exc})")
+                continue
             title, body = text[0].lstrip("# ").strip(), "\n".join(text[1:]).strip()
             # The PR text is public too: a home path or user name in it is refused.
             if HOME_PATH.search(title + "\n" + body) or HOME.name in (title + body):
@@ -2166,17 +2343,31 @@ def land(runs=None, *, dry_run: bool = True, only=None, log=print) -> list[dict]
             if push.returncode != 0:
                 done("error", f"push failed: {push.stderr.strip()[:200]}")
                 continue
-            bodyf = wt / "scratch" / "PR.body.md"
-            bodyf.write_text(body + "\n")
-            target = _forge_repo(repo)
-            cmd = ["gh", "pr", "create", "--repo", target,
-                   "--base", str(_swarm_settings().get("land_base") or "main"),
-                   "--head", branch, "--title", title, "--body-file", str(bodyf)]
-            if mode == "draft":
-                cmd.append("--draft")
-            r = sh(cmd, repo)
+            # The body goes to gh from a file of the harness's own (0600,
+            # outside the worktree, removed afterwards): gh follows links,
+            # and a file in the member's tree is the member's to swap.
+            import tempfile
+            fd, body_path = tempfile.mkstemp(prefix="delfin-land-body-", suffix=".md")
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    fh.write(body + "\n")
+                target = _forge_repo(repo)
+                cmd = ["gh", "pr", "create", "--repo", target,
+                       "--base", str(_swarm_settings().get("land_base") or "main"),
+                       "--head", branch, "--title", title, "--body-file", body_path]
+                if mode == "draft":
+                    cmd.append("--draft")
+                r = sh(cmd, repo)
+            finally:
+                try:
+                    os.unlink(body_path)
+                except OSError:
+                    pass
             if r.returncode == 0:
-                pr.rename(pr.with_suffix(".md.opened"))
+                try:
+                    member_files.rename(wt, "scratch/PR.md", "scratch/PR.md.opened")
+                except OSError as exc:
+                    log(f"{run}/{tid}: scratch/PR.md not renamed ({exc})")
                 done("opened", r.stdout.strip())
             else:
                 done("error", (r.stderr or r.stdout).strip()[:300])
