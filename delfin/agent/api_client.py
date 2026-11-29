@@ -10108,6 +10108,17 @@ _DEFAULT_PATH_PROTECTED_GLOBS: tuple[str, ...] = (
     # the file exists to withhold.
     ".delfin/trusted_workspaces.json",
     "**/.delfin/trusted_workspaces.json",
+    # Role specs and their hooks files (role_specs): a spec states a
+    # role's lock and tool list, and a hooks file beside it is a command
+    # the harness runs for that role. Read from the state root, which a
+    # granted ``~/.delfin`` makes writable; a write here would let the
+    # contained party redraw its own boundary. A state root outside any
+    # ``.delfin`` directory ($DELFIN_STATE) is matched by its resolved
+    # path (``_is_role_spec_path``).
+    ".delfin/role_specs",
+    "**/.delfin/role_specs",
+    ".delfin/role_specs/**",
+    "**/.delfin/role_specs/**",
     # The user's settings file (user_settings.SETTINGS_FILE_NAME): it holds
     # the git roles and the approval posture. It lives in the home
     # directory, which is never a writable root, so the workspace boundary
@@ -10139,6 +10150,37 @@ def _memory_store_roots() -> tuple[Path, ...]:
     except Exception:
         pass
     return tuple(roots)
+
+
+def _role_spec_roots() -> tuple[Path, ...]:
+    """The user-side role-spec directories: ``~/.delfin/role_specs`` and
+    ``<state root>/role_specs`` when ``$DELFIN_STATE`` moves the state
+    root elsewhere. The shipped pack directory is source code and is
+    protected with the rest of the agent's files."""
+    roots = [Path.home() / ".delfin" / "role_specs"]
+    try:
+        from .role_specs import SPEC_DIRNAME
+        from .state_paths import state_root
+        roots.append(Path(state_root()) / SPEC_DIRNAME)
+    except Exception:                                   # noqa: BLE001
+        pass
+    return tuple(roots)
+
+
+def _is_role_spec_path(resolved) -> bool:
+    """Whether a write to *resolved* writes into a role-spec directory
+    (``_role_spec_roots``), by the path as given or its real path, or
+    names such a directory itself. Never raises."""
+    try:
+        cands = {Path(os.path.abspath(str(resolved))),
+                 Path(os.path.realpath(str(resolved)))}
+        roots: set[Path] = set()
+        for r in _role_spec_roots():
+            roots |= {Path(os.path.abspath(str(r))),
+                      Path(os.path.realpath(str(r)))}
+        return any(c == r or r in c.parents for c in cands for r in roots)
+    except Exception:                                   # noqa: BLE001
+        return False
 
 
 def _is_memory_store_path(resolved) -> bool:
@@ -22261,7 +22303,8 @@ class _DocToolExecutor:
             rel_str = str(resolved.relative_to(perms.workspace)).replace("\\", "/")
         except Exception:
             rel_str = path_arg.replace("\\", "/")
-        is_protected = perms.matches_path_protected(rel_str)
+        is_protected = (perms.matches_path_protected(rel_str)
+                        or _is_role_spec_path(resolved))
         _low = rel_str.lower()
         _is_gitcfg = is_protected and any(
             fnmatch.fnmatchcase(_low, g.lower())
@@ -32517,6 +32560,8 @@ def _caged_readonly_paths(perms) -> list[str]:
                               .glob("*/memory"))
         except OSError:
             pass
+    # The role-spec directories, on the same terms.
+    _stores += list(_role_spec_roots())
     for r in _stores:
         if _writable(r):
             _add(r)
