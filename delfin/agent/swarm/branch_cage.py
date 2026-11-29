@@ -1,0 +1,449 @@
+"""Code from a member's branch runs here, in a cage, or it does not run.
+
+The harness executes code a swarm member wrote: the land gate runs the
+branch's test files (``land.check``, ``land.proof_refusal``) and the
+real-run stage starts the branch's own DELFIN (``realrun``). Both did so
+with a plain ``subprocess.run`` as the person's account -- outside every
+cage, with the person's credentials readable at their absolute paths
+(``~/.delfin/credentials.json``, ``~/.config/gh``), $HOME writable and the
+network open. A test file is a program; whoever wrote the branch chose
+what it does. This module is the one path through which the harness runs
+such code, so that a new caller (a benchmark grader, a repository-wide
+scanner run on a branch) inherits the cage by calling :func:`run`.
+
+What the cage holds (bubblewrap, the mechanism DELFIN's other cages use;
+the secret list and the hide list are ``sandbox``'s):
+
+* filesystem -- ``/`` read-only; ``/tmp`` and ``/run`` fresh tmpfs (no
+  agent, bus, tmux or docker socket of the host); every home directory of
+  the account (``$HOME`` and the passwd entry's) a fresh tmpfs, remounted
+  read-only. Bound back: the worktree and the caller's ``write`` dirs
+  read-write; the interpreter's prefix, the ``PYTHONPATH`` and ``PATH``
+  entries under a hidden home, the worktree's git metadata and the
+  caller's ``read`` dirs read-only. The git ``config`` files are masked
+  (a remote URL can carry a token), and every ``sandbox`` home secret and
+  ``DELFIN_CAGE_HIDE`` / ``agent.swarm.branch_cage_hide`` path that a bind
+  brings back is masked again after the binds.
+* home -- a fresh directory (HOME and the XDG directories point there)
+  holding a ``.gitconfig`` with a neutral identity and nothing else; the
+  person's own git configuration names a credential helper.
+* network -- a namespace of its own (loopback only, which reaches nothing
+  on the host) unless the caller asks for it by name: a real run has to
+  reach the model endpoint.
+* environment -- an allow-list (locale, PATH, the Python variables); a
+  variable the caller adds is dropped when its name looks like a secret,
+  unless it is handed in on purpose through ``grant``. Values never appear
+  in the argv, which every local account can read.
+* processes -- own PID, IPC, UTS and cgroup namespaces, a new session (no
+  terminal to type into), the cage dies with the harness, and the whole
+  process group ends with the command (``contained_run``).
+
+It fails CLOSED: where bubblewrap is missing or cannot build this cage,
+:class:`CageUnavailable` is raised and the caller refuses; nothing here
+falls back to running the code uncaged. ``agent.swarm.branch_code`` can
+only make it stricter: ``"refuse"`` refuses every execution of branch
+code; any other value means the cage.
+"""
+from __future__ import annotations
+
+import os
+import pwd
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+from typing import Callable, Iterable, Mapping, Optional, Sequence
+
+#: Variables a caged command inherits from the harness, by exact name.
+_KEEP_ENV = frozenset({
+    "PATH", "LANG", "LANGUAGE", "TZ", "TERM", "COLUMNS", "LINES",
+    "USER", "LOGNAME", "SHELL",
+    "PYTHONPATH", "PYTHONHASHSEED", "PYTHONIOENCODING", "PYTHONUNBUFFERED",
+    "PYTHONWARNINGS", "PYTHONDONTWRITEBYTECODE",
+    "OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS",
+    "NUMEXPR_NUM_THREADS", "CONDA_PREFIX", "CONDA_DEFAULT_ENV",
+    "SOURCE_DATE_EPOCH", "CI",
+})
+#: Name prefixes inherited the same way.
+_KEEP_ENV_PREFIXES = ("LC_",)
+#: Name prefixes never passed in, whoever adds them: forge and git
+#: credentials, SSH agents, the session bus.
+_NEVER_ENV_PREFIXES = ("GH_", "GITHUB_", "GIT_", "SSH_", "DBUS_", "XDG_RUNTIME")
+#: Variables the outer wrapper may need (``systemd-run --user`` reaches the
+#: user manager through them) and the cage removes before the command runs.
+_OUTER_ONLY_ENV = ("XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS")
+
+#: Identity the fresh home's git configuration carries: tests that commit
+#: in a scratch repository need one, and the person's own file is not
+#: brought in (it names a credential helper).
+_GITCONFIG = ("[user]\n\tname = DELFIN branch test\n"
+              "\temail = branch-test@localhost.invalid\n"
+              "[init]\n\tdefaultBranch = main\n")
+
+_PROBE_OK: Optional[bool] = None
+_PROBE_WHY = ""
+
+
+class CageUnavailable(RuntimeError):
+    """The cage cannot be built on this host, or policy refuses branch code.
+
+    The message is one sentence a refusal can carry as it is."""
+
+
+def _settings() -> dict:
+    try:
+        from delfin.user_settings import load_settings
+        return ((load_settings() or {}).get("agent") or {}).get("swarm") or {}
+    except Exception:
+        return {}
+
+
+def policy() -> str:
+    """``"refuse"`` when ``agent.swarm.branch_code`` says so, else ``"caged"``.
+
+    Input: the person's settings. Only the stricter value is honoured: an
+    ``"off"`` or ``"uncaged"`` there still means the cage, because the
+    unattended path must not be one setting away from running a branch as
+    the person."""
+    value = str(_settings().get("branch_code") or "").strip().lower()
+    return "refuse" if value == "refuse" else "caged"
+
+
+def _bwrap() -> str:
+    """The bubblewrap binary, or "" when the host has none."""
+    return shutil.which("bwrap") or ""
+
+
+def available() -> tuple[bool, str]:
+    """Whether this cage can be built here: ``(ok, why not)``.
+
+    Probes once per process with the namespace shape :func:`argv` uses (all
+    namespaces unshared, read-only root, fresh /tmp); a host whose user
+    namespaces are refused, or that has no bubblewrap, answers no. Never
+    raises."""
+    global _PROBE_OK, _PROBE_WHY
+    exe = _bwrap()
+    if not exe:
+        return False, "bubblewrap (bwrap) is not installed on this host"
+    if _PROBE_OK is None:
+        try:
+            r = subprocess.run(
+                [exe, "--unshare-all", "--die-with-parent", "--new-session",
+                 "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
+                 "--tmpfs", "/tmp", "--", "true"],
+                capture_output=True, text=True, timeout=20)
+            _PROBE_OK = r.returncode == 0
+            _PROBE_WHY = (r.stderr or "").strip().splitlines()[0][:200] if (
+                r.returncode and (r.stderr or "").strip()) else ""
+        except (OSError, subprocess.SubprocessError) as exc:
+            # A slow start is not an answer: not cached, asked again next time.
+            return False, f"bubblewrap did not start ({type(exc).__name__})"
+    if not _PROBE_OK:
+        return False, ("bubblewrap cannot build a namespace here"
+                       + (f" ({_PROBE_WHY})" if _PROBE_WHY else
+                          " (user namespaces refused)"))
+    return True, ""
+
+
+def _real(p) -> str:
+    return os.path.realpath(os.path.expanduser(str(p)))
+
+
+def _under(path: str, root: str) -> bool:
+    root = root.rstrip("/") or "/"
+    return path == root or path.startswith(root + "/")
+
+
+def hidden_homes() -> list[str]:
+    """The account's home directories the cage replaces: ``$HOME`` and the
+    passwd entry's home, resolved, once each. Never ``/``."""
+    out: list[str] = []
+    cands = [str(Path.home())]
+    try:
+        cands.append(pwd.getpwuid(os.getuid()).pw_dir)
+    except (KeyError, OSError):
+        pass
+    for c in cands:
+        r = _real(c)
+        if r != "/" and os.path.isdir(r) and r not in out:
+            out.append(r)
+    return out
+
+
+def _git_metadata(worktree: str) -> list[str]:
+    """The git directories ``worktree`` reads from, without running git:
+    ``.git`` itself, or the gitdir a linked worktree's ``.git`` file names
+    and its ``commondir``. Existing directories only, resolved."""
+    out: list[str] = []
+    dot = Path(worktree) / ".git"
+    try:
+        if dot.is_dir():
+            out.append(_real(dot))
+        elif dot.is_file():
+            line = dot.read_text(errors="replace").strip()
+            if line.startswith("gitdir:"):
+                gd = Path(line[len("gitdir:"):].strip())
+                if not gd.is_absolute():
+                    gd = Path(worktree) / gd
+                if gd.is_dir():
+                    out.append(_real(gd))
+                    common = gd / "commondir"
+                    if common.is_file():
+                        cd = Path(common.read_text().strip())
+                        if not cd.is_absolute():
+                            cd = gd / cd
+                        if cd.is_dir():
+                            out.append(_real(cd))
+    except OSError:
+        pass
+    return list(dict.fromkeys(out))
+
+
+def _prefix_of(exe: str) -> list[str]:
+    """The directories a program needs besides itself: its own directory and,
+    for an interpreter in a conda environment or a venv, the environment's
+    prefix (and a venv's base interpreter prefix)."""
+    out: list[str] = []
+    for p in dict.fromkeys([os.path.abspath(exe), _real(exe)]):
+        d = os.path.dirname(p)
+        out.append(d)
+        prefix = os.path.dirname(d)
+        if os.path.isdir(os.path.join(prefix, "conda-meta")):
+            out.append(prefix)
+        cfg = os.path.join(prefix, "pyvenv.cfg")
+        if os.path.isfile(cfg):
+            out.append(prefix)
+            try:
+                for line in Path(cfg).read_text().splitlines():
+                    k, _, v = line.partition("=")
+                    if k.strip() == "home" and v.strip():
+                        out += _prefix_of(os.path.join(v.strip(), "python"))
+            except OSError:
+                pass
+    return list(dict.fromkeys(out))
+
+
+def _programs(cmd: Sequence[str], path: str) -> list[str]:
+    """The executables ``cmd`` names: absolute paths that exist, and the
+    first word looked up on ``path``."""
+    out: list[str] = []
+    for i, tok in enumerate(cmd):
+        if os.path.isabs(tok) and os.path.isfile(tok) and os.access(tok, os.X_OK):
+            out.append(tok)
+        elif i == 0:
+            found = shutil.which(tok, path=path)
+            if found:
+                out.append(found)
+    return out
+
+
+def scrub_env(extra: Optional[Mapping[str, str]] = None,
+              grant: Optional[Mapping[str, str]] = None,
+              base: Optional[Mapping[str, str]] = None) -> dict:
+    """The environment a caged command gets.
+
+    Input: ``base`` (default: the harness's own environment) filtered to the
+    allow-list; ``extra`` added, minus every name that looks like a secret
+    (``api_client``'s markers and names, ``GH_*``, ``GITHUB_*``, ``GIT_*``,
+    ``SSH_*``); ``grant`` added unfiltered -- the one way a key reaches the
+    command, so that doing it is visible at the call. Output: a new dict."""
+    try:
+        from delfin.agent.api_client import _SECRET_ENV_MARKERS, _SECRET_ENV_NAMES
+    except Exception:  # the cage must not depend on the client importing
+        _SECRET_ENV_MARKERS = ("_API_KEY", "_TOKEN", "_SECRET", "_PASSWORD",
+                               "_CREDENTIALS", "_PRIVATE_KEY")
+        _SECRET_ENV_NAMES = frozenset()
+
+    def secret(name: str) -> bool:
+        up = name.upper()
+        return (name in _SECRET_ENV_NAMES or up.startswith(_NEVER_ENV_PREFIXES)
+                or any(m in up for m in _SECRET_ENV_MARKERS))
+
+    src = os.environ if base is None else base
+    env = {k: v for k, v in src.items()
+           if (k in _KEEP_ENV or k.startswith(_KEEP_ENV_PREFIXES)) and not secret(k)}
+    for k, v in (extra or {}).items():
+        if not secret(str(k)):
+            env[str(k)] = str(v)
+    for k, v in (grant or {}).items():
+        env[str(k)] = str(v)
+    env.setdefault("PATH", "/usr/bin:/bin")
+    return env
+
+
+def argv(cmd: Sequence[str], *, worktree, home: str, write: Iterable = (),
+         read: Iterable = (), network: bool = False, cwd=None,
+         env: Optional[Mapping[str, str]] = None) -> list[str]:
+    """The bubblewrap argv that runs ``cmd`` in the cage (see the module).
+
+    Input: the command; the member's ``worktree`` (read-write); the cage's
+    ``home`` (read-write, made by the caller); further ``write`` and
+    ``read`` directories; ``network`` (False: a namespace of its own);
+    ``cwd`` inside a writable or readable bind (default: the worktree);
+    ``env``, the environment the command will see (its PATH and PYTHONPATH
+    entries are bound back read-only where a fresh mount hides them). Raises ``CageUnavailable``
+    when a writable directory would re-expose a hidden home (a worktree at
+    $HOME), or a path does not exist."""
+    exe = _bwrap()
+    if not exe:
+        raise CageUnavailable("bubblewrap (bwrap) is not installed on this host")
+    homes = hidden_homes()
+    wt = _real(worktree)
+    rw = [wt, _real(home)] + [_real(p) for p in write]
+    for p in rw:
+        if not os.path.isdir(p):
+            raise CageUnavailable(f"the cage cannot bind {p}: it does not exist")
+        if any(_under(h, p) for h in homes):
+            raise CageUnavailable(
+                f"the cage cannot make {p} writable: it holds the home directory")
+    ro: list[str] = []
+    ro += _git_metadata(wt)
+    ro += [_real(p) for p in read]
+    env = os.environ if env is None else env
+    env_path = str(env.get("PATH") or "")
+    for prog in _programs(cmd, env_path):
+        ro += _prefix_of(prog)
+    for entry in (str(env.get("PYTHONPATH") or "").split(os.pathsep)
+                  + env_path.split(os.pathsep)):
+        if entry and os.path.isabs(entry):
+            ro.append(_real(entry))
+            if os.path.basename(entry.rstrip("/")) == "bin":
+                parent = os.path.dirname(_real(entry))
+                if os.path.isdir(os.path.join(parent, "conda-meta")):
+                    ro.append(parent)
+
+    # Only what the fresh mounts hide needs binding back, and never a
+    # directory that would bring a whole home back with it.
+    def needed(p: str) -> bool:
+        return (os.path.isdir(p) and not any(_under(h, p) for h in homes)
+                and (any(_under(p, h) for h in homes) or _under(p, "/tmp")
+                     or _under(p, "/run")))
+
+    binds: list[tuple[str, str]] = [(p, "--bind") for p in dict.fromkeys(rw)]
+    named = {p for p, _ in binds}
+    for p in dict.fromkeys(ro):
+        if p not in named and needed(p):
+            binds.append((p, "--ro-bind"))
+            named.add(p)
+    # bwrap binds recursively and in order: a shallow bind placed after a
+    # deep one would cover it, so the shallow ones go first (stable sort).
+    binds.sort(key=lambda b: b[0].rstrip("/").count("/"))
+
+    args = [exe, "--unshare-all"]
+    if network:
+        args.append("--share-net")
+    args += ["--die-with-parent", "--new-session",
+             "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
+             "--tmpfs", "/tmp", "--tmpfs", "/run"]
+    if network and os.path.isdir("/run/systemd/resolve"):
+        # The host's stub resolver configuration (/etc/resolv.conf points
+        # into it on systemd hosts); no socket lives there.
+        args += ["--ro-bind", "/run/systemd/resolve", "/run/systemd/resolve"]
+    for h in homes:
+        if not _under(h, "/tmp"):
+            args += ["--tmpfs", h]
+        else:
+            args += ["--dir", h]        # already behind the fresh /tmp
+    for p, flag in binds:
+        args += [flag, p, p]
+    # The git configuration files: a remote URL can carry a token, and the
+    # gate's own git calls read them outside the cage, never this command.
+    for g in _git_metadata(wt):
+        for name in ("config", "config.worktree"):
+            f = os.path.join(g, name)
+            if os.path.isfile(f):
+                args += ["--ro-bind", "/dev/null", f]
+    # Secrets a bind brought back, masked after every bind: the sandbox's
+    # list for each home, the run's DELFIN_CAGE_HIDE and this setting's.
+    masks: list[str] = []
+    try:
+        from delfin.agent import sandbox as _sb
+        for h in homes:
+            masks += _sb.home_secret_paths(Path(h))
+        masks += _sb.run_hidden_paths()
+    except Exception:
+        pass
+    masks += [_real(p) for p in (_settings().get("branch_cage_hide") or [])
+              if str(p).strip()]
+    bound = [p for p, _ in binds]
+    for m in dict.fromkeys(masks):
+        if not any(_under(m, b) for b in bound):
+            continue
+        if os.path.isdir(m):
+            args += ["--tmpfs", m]
+        elif os.path.isfile(m):
+            args += ["--ro-bind", "/dev/null", m]
+    for h in homes:
+        if not _under(h, "/tmp"):
+            args += ["--remount-ro", h]
+    for var in _OUTER_ONLY_ENV:
+        args += ["--unsetenv", var]
+    args += ["--chdir", _real(cwd or wt), "--", *cmd]
+    return args
+
+
+def run(cmd: Sequence[str], *, worktree, write: Iterable = (), read: Iterable = (),
+        env: Optional[Mapping[str, str]] = None,
+        grant: Optional[Mapping[str, str]] = None,
+        base_env: Optional[Mapping[str, str]] = None,
+        home=None, network: bool = False, cwd=None,
+        timeout: Optional[float] = None,
+        wrap: Optional[Callable[[list], list]] = None,
+        outer_env: Optional[Mapping[str, str]] = None) -> subprocess.CompletedProcess:
+    """Run branch code ``cmd`` in the cage; the harness's only way to do so.
+
+    Input: ``cmd`` an argv list; ``worktree`` the member's tree; ``write``
+    and ``read`` further directories; ``env`` extra variables (filtered,
+    see :func:`scrub_env`), ``grant`` variables handed in on purpose,
+    ``base_env`` the environment to filter instead of the harness's own;
+    ``home`` a directory to use as HOME (default: a fresh one, removed
+    afterwards); ``network`` to share the host's network; ``wrap`` a
+    function that puts an outer wrapper around the finished argv (a
+    ``systemd-run --scope``), whose own variables ``outer_env`` reach only
+    it. Output: the ``CompletedProcess`` with text output, as
+    ``subprocess.run(capture_output=True, text=True)`` gives it; raises
+    ``subprocess.TimeoutExpired`` after ending the whole group.
+
+    Raises ``CageUnavailable`` -- and runs nothing -- when policy refuses
+    branch code, when bubblewrap cannot build the cage here, or when the
+    cage fails at setup (bwrap's own diagnostic on stderr): the caller
+    refuses with that sentence. There is no uncaged fallback."""
+    if policy() == "refuse":
+        raise CageUnavailable("agent.swarm.branch_code is \"refuse\": no code "
+                              "from a member's branch is run on this host")
+    ok, why = available()
+    if not ok:
+        raise CageUnavailable(f"the cage for branch code cannot be built: {why}; "
+                              "the code was not run")
+    made = None
+    if home is None:
+        made = tempfile.mkdtemp(prefix="delfin-branch-home-")
+        home = made
+    try:
+        home = _real(home)
+        gitconfig = Path(home) / ".gitconfig"
+        if not gitconfig.exists():
+            gitconfig.write_text(_GITCONFIG)
+        full_env = scrub_env(env, grant, base_env)
+        full_env.update({"HOME": home, "TMPDIR": "/tmp", "TMP": "/tmp", "TEMP": "/tmp",
+                         "XDG_CONFIG_HOME": os.path.join(home, ".config"),
+                         "XDG_CACHE_HOME": os.path.join(home, ".cache"),
+                         "XDG_DATA_HOME": os.path.join(home, ".local", "share"),
+                         "XDG_STATE_HOME": os.path.join(home, ".local", "state")})
+        cage = argv(cmd, worktree=worktree, home=home, write=write, read=read,
+                    network=network, cwd=cwd, env=full_env)
+        full = list(wrap(cage)) if wrap is not None else cage
+        popen_env = dict(full_env)
+        for k in _OUTER_ONLY_ENV:
+            if outer_env and outer_env.get(k):
+                popen_env[k] = str(outer_env[k])
+        from delfin.agent import contained_run
+        r = contained_run.run(full, cwd="/", env=popen_env, timeout=timeout)
+        err = (r.stderr or "").lstrip()
+        if r.returncode != 0 and err.startswith("bwrap:"):
+            raise CageUnavailable("the cage for branch code failed to start: "
+                                  + err.splitlines()[0][:200] + "; the code was not run")
+        return r
+    finally:
+        if made:
+            shutil.rmtree(made, ignore_errors=True)

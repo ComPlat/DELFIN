@@ -79,6 +79,25 @@ def sh(args, cwd=None, timeout=1800):
     return subprocess.run(args, cwd=cwd, capture_output=True, text=True, timeout=timeout)
 
 
+def run_branch_code(cmd, tree, *, env=None, timeout=1800):
+    """Run ``cmd`` -- code from a member's branch -- in ``tree``, caged.
+
+    Input: an argv list (a test interpreter and its arguments, a grader
+    script), the directory it runs in (the member's worktree or an archive
+    of its base), variables to add (filtered; see ``branch_cage.scrub_env``)
+    and a timeout. Output: the ``CompletedProcess`` with text output.
+
+    The one way this gate executes what a member wrote: through
+    ``branch_cage.run``, at the lowest CPU and I/O priority, with ``tree``
+    the only writable directory, no network, no credential and a fresh
+    HOME. Raises ``branch_cage.CageUnavailable`` -- having run nothing --
+    where the cage cannot be built; every caller turns that into a refusal,
+    never into an uncaged run."""
+    from . import branch_cage
+    return branch_cage.run(list(cmd), worktree=Path(tree), env=env, timeout=timeout,
+                           wrap=lambda argv: ["nice", "-n", "15", "ionice", "-c3", *argv])
+
+
 def git(args, cwd, timeout=1800):
     """git on a member's worktree, through ``safe_git``: the worktree is the
     member's to write, and a program its repository configuration named
@@ -203,9 +222,10 @@ def _pytest_verdict(python: str, tree: Path, test: str) -> tuple[bool, str]:
     """
     if not (Path(tree) / test).is_file():
         return False, f"{test} does not exist in {Path(tree).name}"
-    r = subprocess.run(["nice", "-n", "15", "ionice", "-c3", python, "-m", "pytest",
-                        "-q", "-p", "no:cacheprovider", str(test)],
-                       cwd=str(tree), capture_output=True, text=True, timeout=1800)
+    # Caged; ``branch_cage.CageUnavailable`` goes to the caller, because
+    # "could not be run" must never read as "red on the base".
+    r = run_branch_code([python, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                         str(test)], tree, timeout=1800)
     tail = ((r.stdout or "").strip().splitlines() or [""])[-1]
     return r.returncode == 0, tail[:160]
 
@@ -336,6 +356,7 @@ def proof_refusal(wt: Path, base: str, *, run: str = "", tid: str = "") -> str:
         return ("no proof table: scratch/PR.md carries no decision table with a "
                 "package column (one row per package: the package, its test, its real run)")
     base_tree: str = ""
+    from .branch_cage import CageUnavailable
     try:
         for r in rows:
             pkg, test = r["item"], r["test"]
@@ -364,6 +385,8 @@ def proof_refusal(wt: Path, base: str, *, run: str = "", tid: str = "") -> str:
                                           wt=Path(wt), changed=changed)
             if not reached:
                 return f"{pkg}: no real run reached the change -- {why}"
+    except CageUnavailable as exc:
+        return f"the proof's tests were not run: {exc}"
     finally:
         if base_tree:
             import shutil
@@ -541,13 +564,16 @@ def check(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = "") 
     opi = [t for t in tests if Path(t).name.startswith("test_opi_")]
     main_tests = [t for t in tests if t not in opi]
     results = []
+    from .branch_cage import CageUnavailable
     for py, group, env in ((PYCI, main_tests, None), (PYOPI, opi, {"DELFIN_OPI_REQUIRED": "1"})):
         if not group:
             continue
-        r = subprocess.run(["nice", "-n", "15", "ionice", "-c3", py, "-m", "pytest", "-q",
-                            "-p", "no:cacheprovider", *group], cwd=wt, capture_output=True,
-                           text=True, timeout=3600,
-                           env={**os.environ, **env} if env else None)
+        # The branch's tests are the member's code: caged, or not run at all.
+        try:
+            r = run_branch_code([py, "-m", "pytest", "-q", "-p", "no:cacheprovider", *group],
+                                wt, env=env, timeout=3600)
+        except CageUnavailable as exc:
+            return False, f"the branch's tests were not run: {exc}"
         tail = (r.stdout or "").strip().splitlines()[-1:] or [""]
         if r.returncode != 0:
             return False, f"tests fail ({Path(py).parent.parent.name}): {tail[0][:200]}"
