@@ -9,9 +9,9 @@ it fine.  Each startgen_pythonic attempt now runs in a fresh child
 dies by signal -- or exits without its xyz -- the geometry is retried once with
 ``-skipANN: True`` in a fresh child, and the parent keeps running.
 
-The child is monkeypatched here (no real molSimplify, no /home paths): the first
-attempt for the 'oct' geometry simulates death by SIGABRT, and the retry writes
-the expected xyz.
+The child is monkeypatched here (no real molSimplify, no absolute host
+paths): the first attempt for the 'oct' geometry simulates death by
+SIGABRT, and the retry writes the expected xyz.
 """
 
 from __future__ import annotations
