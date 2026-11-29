@@ -87,6 +87,15 @@ except ImportError:
         yaml = None  # type: ignore[assignment]
 
 
+def _declared_memory_domain(role_id: str) -> str:
+    """The memory domain *role_id*'s declarative spec names, or ""."""
+    try:
+        from .role_specs import memory_domain
+        return memory_domain(role_id)
+    except Exception:                                   # noqa: BLE001
+        return ""
+
+
 def _read_text(path: Path) -> str:
     """Read a text file, return empty string if missing."""
     try:
@@ -2002,16 +2011,21 @@ class PromptLoader:
         the body IS the role prompt; the frontmatter's tools and mode
         are read by the registry and by _role_allowlist, which is where
         they belong.
+
+        A role spec's body (``role_specs``) comes before the preset: a
+        preset may live in the user's ``~/.delfin/subagents``, and a
+        preset of the same name must not replace the prompt of a role
+        whose spec states its guarantees.
         """
         path = self.agent_dir / "agents" / f"{role_id}.md"
         if path.is_file():
             return self._fill_generated_blocks(
                 self._select_workspace_blocks(self._cached_read(path)))
-        body = self._preset_body(role_id)
+        body = self._spec_body(role_id) or self._preset_body(role_id)
         if body:
             return self._fill_generated_blocks(
                 self._select_workspace_blocks(body))
-        # Neither: read the missing file so the error is the one a
+        # None of the three: read the missing file so the error is the one a
         # reader expects from a bad role id, unchanged from before.
         return self._fill_generated_blocks(self._select_workspace_blocks(
             self._cached_read(path)))
@@ -2032,7 +2046,22 @@ class PromptLoader:
             return False
         if (self.agent_dir / "agents" / f"{role_id}.md").is_file():
             return True
-        return bool(self._preset_body(role_id))
+        return bool(self._spec_body(role_id) or self._preset_body(role_id))
+
+    @staticmethod
+    def _spec_body(role_id: str) -> str:
+        """The prompt body of *role_id*'s declarative spec, or "".
+
+        The third source of a role prompt, after ``agents/<role>.md`` and
+        the subagent preset: a specialist defined by one spec file
+        (``role_specs``) carries its prompt in that file's body.
+        """
+        try:
+            from .role_specs import spec_for_role
+        except ImportError:
+            return ""
+        spec = spec_for_role(role_id)
+        return spec.prompt if spec else ""
 
     def _preset_body(self, role_id: str) -> str:
         """The markdown body of the subagent preset *role_id*, or "".
@@ -2648,6 +2677,12 @@ class PromptLoader:
                 mode_entry = m
                 break
         if mode_entry is None:
+            # A role defined by its own spec (role_specs) is a one-role
+            # mode of the same name, so a specialist added as one spec
+            # file is selectable without an edit to the manifest.
+            spec_mode = self._spec_mode(mode_id)
+            if spec_mode is not None:
+                return spec_mode
             raise ValueError(
                 f"Unknown agent mode '{mode_id}'. "
                 f"Available: {[m.get('id') for m in modes]}"
@@ -2658,6 +2693,23 @@ class PromptLoader:
         if mode_file:
             description = self._cached_read(self.agent_lite_dir / mode_file)
         return {"route": route, "description": description}
+
+    @staticmethod
+    def _spec_mode(mode_id: str) -> dict[str, Any] | None:
+        """``load_mode``'s answer for a spec-defined role, or None."""
+        try:
+            from .role_specs import spec_for_role
+        except ImportError:
+            return None
+        spec = spec_for_role(mode_id)
+        if spec is not None and spec.errors:
+            # Present but not valid: refused with the reason, not reported
+            # as an unknown mode, so the author sees which line to fix.
+            from .role_specs import spec_refusal
+            raise ValueError(spec_refusal(spec))
+        if spec is None or not spec.prompt:
+            return None
+        return {"route": [spec.id], "description": spec.description}
 
     def available_modes(self) -> list[str]:
         """Return list of available mode IDs."""
@@ -3325,7 +3377,11 @@ class PromptLoader:
         # passed explicitly, and episodic recall is left out because past
         # SESSIONS are recorded against the source tree and would carry
         # technical work into an administrative turn.
-        if role_id == "office_agent":
+        # A role whose spec declares a memory domain (role_specs) is kept
+        # apart the same way: its own domain's recall, no shared lessons.
+        _own_domain = role_id == "office_agent" or _declared_memory_domain(
+            role_id)
+        if _own_domain:
             try:
                 from .memory_store import domain_for_role
                 _office_domain = domain_for_role(role_id, mode_id)
@@ -3345,7 +3401,7 @@ class PromptLoader:
         # Shared lessons for every role but the administrative one, whose
         # memories are kept apart by domain (above) and whose work the
         # technical lessons do not describe.
-        if role_id != "office_agent":
+        if not _own_domain:
             knowledge_ctx = self._load_knowledge_context(
                 task_text, max_chars=1200 if role_id == "dashboard_agent"
                 else None)

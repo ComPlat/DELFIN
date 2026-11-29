@@ -7656,7 +7656,31 @@ def _role_allowlist(role: str) -> "frozenset[str] | None":
     Derived, never a second dict entry: the preset's ``tools:`` line is
     the single statement of what that specialist may do, and a hand
     copy here is how two statements of one list start to disagree.
+
+    AND THE ROLE'S SPEC ON TOP OF BOTH. A spec with a ``tools:`` field
+    (``role_specs``) makes its role deny-by-default for every tool the
+    field does not name; where the dict or a preset also restricts the
+    role, the answer is the intersection, so a spec can narrow a shipped
+    list and never widen it. A spec without ``tools:`` changes nothing.
+    A spec that is present but not valid answers with the empty list:
+    its calls are refused anyway (``_role_spec_pre_tool_block``), and the
+    surface offers it nothing beyond ``_ALWAYS_ALLOWED_TOOLS``.
     """
+    base = _role_allowlist_without_spec(role)
+    if not role:
+        return base
+    spec, refusal = _role_spec_or_refusal(role)
+    if refusal:
+        return frozenset()
+    if spec is None or spec.tools is None:
+        return base
+    from .role_specs import bare_names
+    declared = bare_names(spec.tools)
+    return declared if base is None else base & declared
+
+
+def _role_allowlist_without_spec(role: str) -> "frozenset[str] | None":
+    """``_role_allowlist`` from the fixed dict and the preset alone."""
     allow = _ROLE_EXEC_ALLOWLIST.get(role or "")
     if allow is not None:
         return allow
@@ -7699,7 +7723,60 @@ _ALWAYS_ALLOWED_TOOLS: frozenset[str] = frozenset({
 # folder of administrative documents; there is no legitimate reason for
 # it to read the rest of the machine, and "ask the user" is the wrong
 # answer when the answer is always no.
+#
+# This set is the FLOOR, not the whole answer: a role whose spec says
+# ``scope_lock: true`` (role_specs) is locked too. The set stays because
+# a containment boundary must not open when a spec file goes missing; a
+# spec can add a lock to any role and remove none.
 _SCOPE_LOCKED_ROLES: frozenset[str] = frozenset({"office_agent"})
+
+
+def _role_is_scope_locked(role: str) -> bool:
+    """Whether *role* is locked, by the floor above or by its spec."""
+    role = (role or "").strip()
+    if not role:
+        return False
+    if role in _SCOPE_LOCKED_ROLES:
+        return True
+    # A spec that is present but not valid, or a registry that failed
+    # while a spec file exists, locks the role (fail closed;
+    # role_specs.resolved_spec_or_refusal).
+    spec, refusal = _role_spec_or_refusal(role)
+    return bool(refusal) or bool(spec and spec.scope_lock)
+
+
+def _role_spec_or_refusal(role: str):
+    """``role_specs.resolved_spec_or_refusal`` for *role*; never raises.
+
+    The one place api_client resolves a role's spec: the lock, the tool
+    list and the hook guard all read it from here.
+    """
+    try:
+        from .role_specs import resolved_spec_or_refusal
+    except Exception as exc:                            # noqa: BLE001
+        # The registry cannot even be imported. A role with a spec file
+        # may be one that declares a lock: refused, as for a registry
+        # that fails while answering. A role without one is unaffected.
+        if not _role_spec_file_exists(role):
+            return None, None
+        return None, (f"the role spec registry could not be loaded "
+                      f"({exc.__class__.__name__}); role {role!r} has a "
+                      "spec file, so it is locked and its calls are refused")
+    return resolved_spec_or_refusal(role)
+
+
+def _role_spec_file_exists(role: str) -> bool:
+    """Whether ``<role>.md`` exists in the pack's or a user-side spec
+    directory, read without ``role_specs``. True on an error."""
+    try:
+        name = f"{(role or '').strip()}.md"
+        if name == ".md" or "/" in name:
+            return False
+        dirs = [Path(__file__).resolve().parent / "pack" / "role_specs",
+                *_role_spec_roots()]
+        return any((d / name).exists() for d in dirs)
+    except Exception:                                   # noqa: BLE001
+        return True
 
 
 _LOCKED_ROOTS_CACHE: tuple[Path, ...] | None = None
@@ -7877,6 +7954,16 @@ def _mcp_call_refusal(fn_name: str, fn_args: dict,
                            "reason": hook_block[:1200]})
     if rule_hit is not None and rule_hit[0] == "deny":
         return json.dumps({"error": _refuse_by_rule(fn_name, rule_hit[1])})
+    # The role's spec hooks, after the refusals above and before any
+    # dialog. A call the gate refuses below anyway -- the role's list, the
+    # session lists, plan mode (_gate_mcp_tool (0)-(0b)) -- is left to
+    # that refusal without starting a hook, so the order is execute()'s.
+    if not _mcp_refused_before_dialog(permissions, fn_name):
+        role_block = _role_spec_pre_tool_block(permissions, base, fn_args)
+        if role_block is not None:
+            _record_gate_refusal("blocked_by_hook", fn_name, role_block[:300])
+            return json.dumps({"error": "blocked_by_hook",
+                               "reason": role_block[:1200]})
     if rule_hit is not None:
         refusal = _doc_executor._ask_by_rule(permissions, fn_name,
                                              fn_args, rule_hit[1])
@@ -7895,10 +7982,35 @@ def _mcp_call_refusal(fn_name: str, fn_args: dict,
     return None
 
 
-def _session_hooks(perms):
+def _mcp_refused_before_dialog(permissions, fn_name: str) -> bool:
+    """Whether ``_gate_mcp_tool`` refuses *fn_name* in its first checks
+    (role list, session lists, plan mode), the refusals ``execute`` makes
+    before the role's hooks. The same predicates, read without recording
+    an event: the gate records its own refusal when it runs."""
+    if permissions is None:
+        return False
+    if _tool_denied_for_role(getattr(permissions, "agent_role", "") or "",
+                             fn_name):
+        return True
+    if _tool_denied_for_session(permissions, fn_name):
+        return True
+    return (getattr(permissions, "mode", "") == "plan"
+            and _bare_tool_name(fn_name) not in _PLAN_READONLY_MCP_TOOLS
+            and not _plan_mode_admits_for_delegate(fn_name, permissions))
+
+
+def _session_hooks(perms, *, role: bool = True):
     """The hook definitions in force for *perms*, as a ``HooksConfig``.
 
     An empty one when this session reads no hooks at all.
+
+    With *role* (the default) the hooks of the active role's spec
+    (``role_specs.hooks_for_role``) follow the settings hooks. They are
+    added even when hook discovery is off: a spec hook is not ambient
+    configuration but part of the role, read from the two trusted spec
+    directories only, like the role's ``scope_lock``. ``role=False`` is
+    for the PreToolUse point, which runs the role's hooks itself and
+    fails closed on them (``_pre_tool_use_block``).
 
     Every hook point reaches ``hooks.load_hooks`` through here, so the
     per-session switch is checked once and before the loader runs.
@@ -7912,8 +8024,90 @@ def _session_hooks(perms):
     """
     from . import hooks as _hooks_mod
     if getattr(perms, "skip_hook_discovery", False):
-        return _hooks_mod.HooksConfig()
-    return _hooks_mod.load_hooks(_hook_workspace(perms))
+        cfg = _hooks_mod.HooksConfig()
+    else:
+        cfg = _hooks_mod.load_hooks(_hook_workspace(perms))
+    if role:
+        role_cfg = _role_spec_hooks(perms)
+        for event, cmds in role_cfg.by_event.items():
+            cfg.by_event.setdefault(event, []).extend(cmds)
+        cfg.warnings.extend(role_cfg.warnings)
+    return cfg
+
+
+def _role_spec_hooks(perms):
+    """The hooks of the active role's spec, as a ``HooksConfig``."""
+    from .role_specs import hooks_for_role
+    return hooks_for_role(getattr(perms, "agent_role", "") or "")
+
+
+def _pre_tool_use_block(perms, name: str, arguments: dict, *,
+                        role: bool = True) -> Optional[str]:
+    """The reason a PreToolUse hook refuses this call, or None.
+
+    The settings hooks run first and keep their tolerant behaviour: an
+    error while loading or running them lets the call through, as before.
+    With *role*, the active role's spec hooks run after them and fail
+    closed (``_role_spec_pre_tool_block``). Either kind can only refuse.
+
+    The two entry points (``execute`` and ``_mcp_call_refusal``) pass
+    ``role=False`` and run the role's hooks themselves AFTER the gate's
+    deny chain (role allow-list, managed and user deny rules, auto mode,
+    session lists, plan mode), so no role hook process is started for a
+    call the gate refuses anyway. Both hand the role's hooks the bare
+    tool name (``_bare_tool_name``), as the settings hooks get on the MCP
+    path, so a matcher on ``write_file`` covers every server's copy.
+    """
+    from . import hooks as _hooks_mod
+    try:
+        cfg = _session_hooks(perms, role=False)
+        if not cfg.is_empty():
+            blk = _hooks_mod.first_block(_hooks_mod.run_hooks(
+                "PreToolUse", cfg, tool_name=name, arguments=arguments,
+                workspace=perms.workspace))
+            if blk is not None:
+                return blk.reason or blk.stderr or "blocked by PreToolUse hook"
+    except Exception:
+        pass
+    if not role:
+        return None
+    return _role_spec_pre_tool_block(perms, name, arguments)
+
+
+def _role_spec_pre_tool_block(perms, name: str,
+                              arguments: dict) -> Optional[str]:
+    """The refusal of the active role's PreToolUse spec hooks, or None.
+
+    Fails closed (role_specs, "Role hooks"): a hooks file that cannot be
+    read completely, a loader or runner that raises, and a hook that
+    times out or exits non-zero all refuse the call. A role without a
+    spec, or a spec without hooks, returns None.
+    """
+    role = (getattr(perms, "agent_role", "") or "").strip()
+    if not role:
+        return None
+    spec, refusal = _role_spec_or_refusal(role)
+    if refusal:
+        return refusal
+    if spec is None or not spec.hooks:
+        return None
+    from .role_specs import hooks_config
+    cfg = hooks_config(spec)
+    if not cfg.for_event("PreToolUse"):
+        return None
+    from . import hooks as _hooks_mod
+    try:
+        results = _hooks_mod.run_hooks(
+            "PreToolUse", cfg, tool_name=name, arguments=arguments,
+            workspace=getattr(perms, "workspace", None))
+    except Exception as exc:                            # noqa: BLE001
+        return (f"a PreToolUse hook of role {role!r} could not run "
+                f"({exc.__class__.__name__}); the call is refused")
+    blk = _hooks_mod.first_block(results)
+    if blk is None:
+        return None
+    return (blk.reason or blk.stderr.strip()
+            or f"blocked by a PreToolUse hook of role {role!r}")
 
 
 def _session_skills(perms, *, domain: str = "") -> list:
@@ -9141,8 +9335,9 @@ def _tool_denied_for_role(role: str, name: str) -> bool:
     """Deny-by-default per-role execution check (pure, testable).
 
     Returns True when *role* has a defined execution allow-list AND *name*
-    is not on it, or when *role* has a deny-list that names it. Roles with
-    neither are never denied here. The ``mcp__server__tool`` namespace is
+    is not on it, or when *role* has a deny-list that names it. The
+    allow-list includes a role spec's ``tools:`` field
+    (``_role_allowlist``). Roles with neither are never denied here. The ``mcp__server__tool`` namespace is
     stripped so a namespaced call is judged by its underlying tool name.
     """
     base = name.rsplit("__", 1)[-1] if name.startswith("mcp__") else name
@@ -9154,7 +9349,17 @@ def _tool_denied_for_role(role: str, name: str) -> bool:
         return False
     if name in _ALWAYS_ALLOWED_TOOLS or base in _ALWAYS_ALLOWED_TOOLS:
         return False
-    return base not in allow
+    if base not in allow:
+        return True
+    # A spec's list also says WHICH server: a bare name admits the native
+    # tool and DELFIN's own servers only, ``mcp__srv__tool`` that server
+    # (role_specs.admits). The base-name check above cannot tell them apart.
+    if role:
+        spec, _refusal = _role_spec_or_refusal(role)
+        if spec is not None and spec.tools is not None:
+            from .role_specs import admits
+            return not admits(spec.tools, name)
+    return False
 
 
 def _normalise_tool_names(names: Any) -> frozenset[str]:
@@ -9992,6 +10197,17 @@ _DEFAULT_PATH_PROTECTED_GLOBS: tuple[str, ...] = (
     # the file exists to withhold.
     ".delfin/trusted_workspaces.json",
     "**/.delfin/trusted_workspaces.json",
+    # Role specs and their hooks files (role_specs): a spec states a
+    # role's lock and tool list, and a hooks file beside it is a command
+    # the harness runs for that role. Read from the state root, which a
+    # granted ``~/.delfin`` makes writable; a write here would let the
+    # contained party redraw its own boundary. A state root outside any
+    # ``.delfin`` directory ($DELFIN_STATE) is matched by its resolved
+    # path (``_is_role_spec_path``).
+    ".delfin/role_specs",
+    "**/.delfin/role_specs",
+    ".delfin/role_specs/**",
+    "**/.delfin/role_specs/**",
     # The user's settings file (user_settings.SETTINGS_FILE_NAME): it holds
     # the git roles and the approval posture. It lives in the home
     # directory, which is never a writable root, so the workspace boundary
@@ -10023,6 +10239,39 @@ def _memory_store_roots() -> tuple[Path, ...]:
     except Exception:
         pass
     return tuple(roots)
+
+
+def _role_spec_roots() -> tuple[Path, ...]:
+    """The user-side role-spec directories: ``~/.delfin/role_specs`` and
+    ``<state root>/role_specs`` when ``$DELFIN_STATE`` moves the state
+    root elsewhere. The shipped pack directory is source code and is
+    protected with the rest of the agent's files."""
+    roots = [Path.home() / ".delfin" / "role_specs"]
+    try:
+        from .state_paths import state_root
+        # The literal name, not role_specs.SPEC_DIRNAME: this must answer
+        # when role_specs itself cannot be imported.
+        roots.append(Path(state_root()) / "role_specs")
+    except Exception:                                   # noqa: BLE001
+        pass
+    return tuple(roots)
+
+
+def _is_role_spec_path(resolved) -> bool:
+    """Whether a write to *resolved* writes into a role-spec directory
+    (``_role_spec_roots``), by the path as given or its real path, or
+    names such a directory itself. Never raises: an error answers True,
+    so the write is asked about rather than let through."""
+    try:
+        cands = {Path(os.path.abspath(str(resolved))),
+                 Path(os.path.realpath(str(resolved)))}
+        roots: set[Path] = set()
+        for r in _role_spec_roots():
+            roots |= {Path(os.path.abspath(str(r))),
+                      Path(os.path.realpath(str(r)))}
+        return any(c == r or r in c.parents for c in cands for r in roots)
+    except Exception:                                   # noqa: BLE001
+        return True
 
 
 def _is_memory_store_path(resolved) -> bool:
@@ -11078,7 +11327,35 @@ class KitToolPermissions:
         # managed_policy.coerce_mode names. One attribute, every route.
         if key == "mode" and isinstance(value, str):
             value = _managed_mode(value)
+        # A scope lock outlives the role that brought it. Switching mode
+        # stamps the next role on these same permissions (engine, the
+        # dashboard); a session that ran under a locked role and switched
+        # out of it would otherwise have its door back in the same
+        # workspace. The lock becomes the session's own, in
+        # ``lock_workspace``, which no role change clears.
+        # Whether the old role was locked is the answer recorded when it
+        # was assigned, not a fresh lookup: a spec that turns unreadable
+        # between the two would otherwise lock a session that never ran
+        # locked.
+        if key == "agent_role":
+            old = self.__dict__.get("agent_role") or ""
+            if (old and old != (value or "")
+                    and not self.__dict__.get("lock_workspace")
+                    and self.__dict__.get("_role_was_locked", False)):
+                object.__setattr__(self, "lock_workspace", True)
+                object.__setattr__(self, "_lock_notice", (
+                    f"scope lock kept: this session ran as {old!r}, which "
+                    f"is locked to {self.__dict__.get('workspace')}; it "
+                    "stays locked to that folder after the mode switch"))
+            object.__setattr__(self, "_role_was_locked",
+                               _role_is_scope_locked(value or ""))
         object.__setattr__(self, key, value)
+
+    def pop_lock_notice(self) -> str:
+        """The one-line notice of a scope lock kept over a mode switch,
+        once; "" when there is none."""
+        note = self.__dict__.pop("_lock_notice", "") or ""
+        return note
 
     def __post_init__(self) -> None:
         self.workspace = Path(self.workspace).expanduser().resolve()
@@ -11185,6 +11462,10 @@ class KitToolPermissions:
         guarantee that depends on the caller wiring it correctly is not a
         guarantee, and sub-agents inherit it because ``_derive_perms``
         copies the role.
+        A role is locked when it is in ``_SCOPE_LOCKED_ROLES`` or when its
+        declarative spec says ``scope_lock: true`` (``role_specs``), so a
+        specialist added as one spec file gets the lock without an edit
+        here.
 
         The WORKSPACE, because the role alone was wrong in one direction.
         Switching mode mid-session stamps the office role on the next turn
@@ -11196,7 +11477,7 @@ class KitToolPermissions:
         so a child relocated INTO a locked folder is locked too.
         """
         return bool(self.lock_workspace
-                    or (self.agent_role or "") in _SCOPE_LOCKED_ROLES
+                    or _role_is_scope_locked(self.agent_role)
                     or _workspace_is_locked(self.workspace))
 
     def all_workspace_roots(self) -> tuple[Path, ...]:
@@ -17752,7 +18033,8 @@ class _DocToolExecutor:
         string if a hook blocks, else None. Shared by execute() and the MCP
         dispatch path (which skips execute()) so a PreToolUse matcher on e.g.
         ``bash`` also catches ``mcp__kit-coding__bash`` (call with the base
-        name)."""
+        name). The role's spec hooks are not run here: both callers run
+        them after the gate's deny chain (``_pre_tool_use_block``)."""
         if permissions is None:
             return None
         if permissions.pre_tool_hook:
@@ -17760,20 +18042,7 @@ class _DocToolExecutor:
                 permissions.pre_tool_hook(name, arguments)
             except Exception:
                 pass
-        try:
-            from . import hooks as _hooks_mod
-            cfg = _session_hooks(permissions)
-            if not cfg.is_empty():
-                pre_results = _hooks_mod.run_hooks(
-                    "PreToolUse", cfg, tool_name=name, arguments=arguments,
-                    workspace=permissions.workspace,
-                )
-                blk = _hooks_mod.first_block(pre_results)
-                if blk is not None:
-                    return blk.reason or blk.stderr or "blocked by PreToolUse hook"
-        except Exception:
-            pass
-        return None
+        return _pre_tool_use_block(permissions, name, arguments, role=False)
 
     def _run_post_tool_hooks(
         self, name: str, arguments: dict,
@@ -17925,22 +18194,12 @@ class _DocToolExecutor:
         # Settings-driven PreToolUse hooks (.delfin-native).
         # A blocking hook short-circuits dispatch and surfaces the
         # reason back to the agent as the tool result so it can react.
+        # The active role's spec hooks are not run here but in the chain
+        # below, after every refusal of the gate itself.
         block_reason = ""
         if permissions is not None:
-            try:
-                from . import hooks as _hooks_mod
-                cfg = _session_hooks(permissions)
-                if not cfg.is_empty():
-                    pre_results = _hooks_mod.run_hooks(
-                        "PreToolUse", cfg,
-                        tool_name=name, arguments=arguments,
-                        workspace=permissions.workspace,
-                    )
-                    blk = _hooks_mod.first_block(pre_results)
-                    if blk is not None:
-                        block_reason = blk.reason or blk.stderr or "blocked by PreToolUse hook"
-            except Exception:
-                pass
+            block_reason = _pre_tool_use_block(
+                permissions, name, arguments, role=False) or ""
 
         # Central authorization checkpoint (deny-by-default per role). Every
         # tool passes through here before dispatch, so a role's execution
@@ -18018,7 +18277,13 @@ class _DocToolExecutor:
             _record_gate_refusal("plan_mode", name, "")
             result = json.dumps({"error": _plan_mode_refusal(
                 _bare_tool_name(name))})
-        elif block_reason:
+        elif block_reason or (block_reason := (
+                _role_spec_pre_tool_block(
+                    permissions, _bare_tool_name(name), arguments)
+                or "")):
+            # Settings hooks answered above; the role's spec hooks run
+            # only here, so a call refused by the role, a rule, the mode
+            # or a session list starts no role hook process.
             _record_gate_refusal("blocked_by_hook", name, block_reason[:300])
             result = json.dumps({
                 "error": "blocked_by_hook",
@@ -22166,7 +22431,8 @@ class _DocToolExecutor:
             rel_str = str(resolved.relative_to(perms.workspace)).replace("\\", "/")
         except Exception:
             rel_str = path_arg.replace("\\", "/")
-        is_protected = perms.matches_path_protected(rel_str)
+        is_protected = (perms.matches_path_protected(rel_str)
+                        or _is_role_spec_path(resolved))
         _low = rel_str.lower()
         _is_gitcfg = is_protected and any(
             fnmatch.fnmatchcase(_low, g.lower())
@@ -32364,6 +32630,40 @@ def _caged_read_paths(perms) -> list[str]:
     return out
 
 
+def _home_configuration_files() -> tuple[Path, ...]:
+    """The user-level files under ``~/.delfin`` that a loader reads as
+    commands or trust: the hooks settings (``hooks._user_settings_path``),
+    the MCP servers (``mcp_client._user_config_path``) and the trust
+    record (``workspace_trust``)."""
+    base = Path.home() / ".delfin"
+    return (base / "settings.json", base / "mcp_servers.json",
+            base / "trusted_workspaces.json")
+
+
+def _ensure_protected_dir(p) -> None:
+    """Create *p* as an empty 0700 directory if nothing is there; never
+    raises (an unbound path is then what it was before)."""
+    try:
+        if not os.path.lexists(str(p)):
+            os.makedirs(str(p), mode=0o700, exist_ok=True)
+    except OSError:
+        pass
+
+
+def _ensure_protected_file(p) -> None:
+    """Create *p* holding ``{}`` (0600) if nothing is there; never raises.
+    ``O_EXCL``, so a file that appeared meanwhile is left as it is."""
+    try:
+        if os.path.lexists(str(p)):
+            return
+        os.makedirs(os.path.dirname(str(p)), mode=0o700, exist_ok=True)
+        fd = os.open(str(p), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w") as fh:
+            fh.write("{}\n")
+    except OSError:
+        pass
+
+
 def _caged_readonly_paths(perms) -> list[str]:
     """Existing paths bound read-only for a command admitted by the caged
     rule: the git metadata directories, every non-wildcard entry of
@@ -32422,9 +32722,25 @@ def _caged_readonly_paths(perms) -> list[str]:
                               .glob("*/memory"))
         except OSError:
             pass
+    # The role-spec directories and the user's skills, on the same terms.
+    _stores += list(_role_spec_roots())
+    _stores.append(Path.home() / ".delfin" / "skills")
+    # A protected path that does not exist yet is not bound (_add skips
+    # it), and a caged command could then create it: `mkdir -p
+    # ~/.delfin/role_specs && printf ... > .../x.md` under a granted
+    # ~/.delfin. Each directory in this list and each configuration file
+    # below is therefore created first -- an empty directory (0700) or a
+    # file holding an empty JSON object (0600), which every loader of
+    # these files reads as "nothing configured" -- so that it is bound
+    # read-only like one that existed.
     for r in _stores:
         if _writable(r):
+            _ensure_protected_dir(r)
             _add(r)
+    for f in _home_configuration_files():
+        if _writable(f):
+            _ensure_protected_file(f)
+            _add(f)
     for d in (tuple(getattr(perms, "confirm_write_dirs", ()) or ())
               + tuple(getattr(perms, "read_only_workspace_dirs", ()) or ())):
         _add(d)
@@ -38311,36 +38627,74 @@ def _persisted_start_mode(persisted) -> str:
     return mode if mode in {"plan", "default", "acceptEdits"} else "default"
 
 
+def _persisted_bash_and_write_scope(persisted, *, persisted_allow: bool):
+    """``(allow_patterns, deny_patterns, write_allow_globs)`` from the
+    built-in bash lists and the persisted settings record (or None).
+
+    Input: the loaded ``kit_settings`` record and whether the persisted
+    auto-allow patterns apply. Output: the built-in allow list (extended
+    by the persisted one only when ``persisted_allow``), the built-in deny
+    list extended by the persisted deny patterns, and the repository's
+    write scope. The deny patterns and the write scope only narrow, so
+    every sandbox builder takes them; the allow patterns widen, so only
+    the builders that already applied them pass ``persisted_allow=True``.
+    One function, so that a persisted narrowing holds on every provider
+    and the builders cannot drift apart again. Never raises."""
+    allow_patterns = tuple(_DEFAULT_BASH_AUTO_ALLOW)
+    deny_patterns = tuple(_DEFAULT_BASH_DENY_PATTERNS)
+    if persisted is None:
+        return allow_patterns, deny_patterns, ()
+    if persisted_allow:
+        allow_patterns = allow_patterns + tuple(
+            p for p in (getattr(persisted, "allow_patterns", ()) or ())
+            if p not in allow_patterns)
+    deny_patterns = deny_patterns + tuple(
+        p for p in (getattr(persisted, "deny_patterns", ()) or ())
+        if p not in deny_patterns)
+    write_globs = tuple(getattr(persisted, "write_allow_globs", ()) or ())
+    return allow_patterns, deny_patterns, write_globs
+
+
 def _workspace_sandbox(
     cwd: str, permission_mode: str,
     kit_confirm_callback: Optional[Callable[[str, dict, str], bool]],
     read_only_dirs: list[str] | None, confirm_write_dirs: list[str] | None,
+    extra_dirs: list[str] | None = None,
 ) -> "KitToolPermissions":
     """The permissions policy of a chat-API client without KIT settings of
-    its own: workspace at ``cwd``, persisted extra dirs and default mode,
-    the built-in bash allow and deny lists."""
+    its own: workspace at ``cwd``, caller then persisted extra dirs
+    (``--add-dir`` arrives as ``extra_dirs``, in the same order as
+    ``_kit_sandbox``), the persisted default mode, the built-in bash allow
+    list, the built-in bash deny list extended by the persisted one, and
+    the repository's write scope."""
     local_ws = Path(cwd).expanduser().resolve() if cwd else Path.cwd().resolve()
     try:
         from . import kit_settings as _kit_settings
         persisted = _kit_settings.load(repo_dir=local_ws)
     except Exception:
         persisted = None
-    local_extra: tuple[Path, ...] = ()
+    sources: list[str] = list(extra_dirs or ())
     if persisted is not None:
-        seen: list[Path] = []
-        for d in persisted.extra_workspace_dirs:
-            try:
-                p = Path(d).expanduser().resolve()
-            except Exception:
-                continue
-            if p == local_ws or p in seen or not p.is_dir():
-                continue
-            seen.append(p)
-        local_extra = tuple(seen)
+        sources.extend(persisted.extra_workspace_dirs)
+    seen: list[Path] = []
+    for d in sources:
+        try:
+            p = Path(d).expanduser().resolve()
+        except Exception:
+            continue
+        if p == local_ws or p in seen or not p.is_dir():
+            continue
+        seen.append(p)
+    local_extra = tuple(seen)
     local_mode = (
         _map_kit_permission_mode(permission_mode) if permission_mode
         else _persisted_start_mode(persisted)
     )
+    # The persisted deny patterns and write scope narrow, so they hold
+    # here as on the KIT path; the persisted auto-allow patterns are not
+    # applied on this path (_persisted_bash_and_write_scope).
+    allow_patterns, deny_patterns, write_globs = (
+        _persisted_bash_and_write_scope(persisted, persisted_allow=False))
     from . import exchange as _exchange
     local_perms = KitToolPermissions(
         workspace=local_ws, mode=local_mode,
@@ -38349,8 +38703,9 @@ def _workspace_sandbox(
         read_only_workspace_dirs=tuple(read_only_dirs or ()),
         confirm_write_dirs=tuple(confirm_write_dirs or ()),
         session_read_dirs=_persisted_read_dirs(persisted),
-        bash_auto_allow_patterns=tuple(_DEFAULT_BASH_AUTO_ALLOW),
-        bash_deny_patterns=tuple(_DEFAULT_BASH_DENY_PATTERNS),
+        bash_auto_allow_patterns=allow_patterns,
+        bash_deny_patterns=deny_patterns,
+        write_allow_globs=write_globs,
     )
     return local_perms
 
@@ -38408,16 +38763,8 @@ def _kit_sandbox(
         kit_mode = _persisted_start_mode(persisted)
 
     # Allow/deny patterns: append persisted ones to the built-in defaults.
-    allow_patterns = tuple(_DEFAULT_BASH_AUTO_ALLOW)
-    deny_patterns = tuple(_DEFAULT_BASH_DENY_PATTERNS)
-    if persisted is not None:
-        extra_allow = tuple(p for p in persisted.allow_patterns
-                            if p not in allow_patterns)
-        extra_deny = tuple(p for p in persisted.deny_patterns
-                           if p not in deny_patterns)
-        allow_patterns = allow_patterns + extra_allow
-        deny_patterns = deny_patterns + extra_deny
-    write_globs = tuple(getattr(persisted, "write_allow_globs", ()) or ())
+    allow_patterns, deny_patterns, write_globs = (
+        _persisted_bash_and_write_scope(persisted, persisted_allow=True))
 
     from . import exchange as _exchange
     kit_perms = KitToolPermissions(
@@ -38533,7 +38880,7 @@ def create_client(
             api_key=openai_key, model=model, provider="openai",
             permissions=_workspace_sandbox(
                 cwd, permission_mode, kit_confirm_callback,
-                read_only_dirs, confirm_write_dirs),
+                read_only_dirs, confirm_write_dirs, extra_dirs),
             effort=effort,
         )
     if provider == "ollama":
@@ -38563,7 +38910,7 @@ def create_client(
         # same sandbox + allow-list as the cloud-providers do.
         local_perms = _workspace_sandbox(
             cwd, permission_mode, kit_confirm_callback,
-            read_only_dirs, confirm_write_dirs)
+            read_only_dirs, confirm_write_dirs, extra_dirs)
         # Ollama's OpenAI surface requires no auth — pass a placeholder so
         # the openai-python client doesn't blow up on missing-key.
         return OpenAIClient(
