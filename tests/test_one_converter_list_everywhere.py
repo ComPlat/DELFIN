@@ -47,8 +47,8 @@ def test_construction_batch_offers_every_constructor_the_cluster_batch_can_run()
     )
     assert CB_TOOL_CHOICES == expected
     assert all(tool in TOOLS for _label, tool in CB_TOOL_CHOICES)
-    assert ("MECOBI", "mecobi") not in CB_TOOL_CHOICES     # no cluster worker yet
-    assert len(CB_TOOL_CHOICES) == 7
+    assert ("MECOBI", "mecobi") in CB_TOOL_CHOICES     # the cluster batch now has its worker
+    assert len(CB_TOOL_CHOICES) == 8
 
 
 def test_one_table_builds_every_external_constructor():

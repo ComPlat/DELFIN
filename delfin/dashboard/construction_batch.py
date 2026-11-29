@@ -38,7 +38,7 @@ from delfin.common.control_validator import SMILES_CONVERTER_MODES
 #: Derived from the one converter list: every mode except QUICK and NORMAL --
 #: a constructor comparison, so the two plain builders are not in it -- and only
 #: the constructors the cluster batch has a worker for (delfin.cluster_bench.
-#: provenance.TOOLS; MeCoBi has none yet, so it is not offered here).
+#: provenance.TOOLS).
 CB_TOOL_CHOICES = tuple(
     (mode, mode.lower())
     for mode in SMILES_CONVERTER_MODES
@@ -178,6 +178,8 @@ CB_MODE_HELP = {
     ("molassembler", "default"): "every stereoisomer, ten distance-geometry conformers each",
     ("metallogen", "common"): "every donor arrangement on the usual polyhedra, GFN2-xTB via ORCA",
     ("metallogen", "all"): "as common, on every geometry MetalloGen knows for the site count",
+    ("mecobi", "relax"): "every isomer MeCoBi builds, each relaxed with its own GFN2-xTB (as shipped)",
+    ("mecobi", "construction"): "as relax, without the relaxation (construction only)",
 }
 #: ``delfin cluster slurm`` defaults the panel shows instead of leaving them implicit.
 CB_DEFAULT_WALL = "72:00:00"
