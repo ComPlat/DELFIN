@@ -7699,7 +7699,30 @@ _ALWAYS_ALLOWED_TOOLS: frozenset[str] = frozenset({
 # folder of administrative documents; there is no legitimate reason for
 # it to read the rest of the machine, and "ask the user" is the wrong
 # answer when the answer is always no.
+#
+# This set is the FLOOR, not the whole answer: a role whose spec says
+# ``scope_lock: true`` (role_specs) is locked too. The set stays because
+# a containment boundary must not open when a spec file goes missing; a
+# spec can add a lock to any role and remove none.
 _SCOPE_LOCKED_ROLES: frozenset[str] = frozenset({"office_agent"})
+
+
+def _role_is_scope_locked(role: str) -> bool:
+    """Whether *role* is locked, by the floor above or by its spec."""
+    role = (role or "").strip()
+    if not role:
+        return False
+    if role in _SCOPE_LOCKED_ROLES:
+        return True
+    try:
+        from .role_specs import scope_lock
+        return scope_lock(role)
+    except Exception:                                   # noqa: BLE001
+        # A spec registry that cannot be read must not be the thing that
+        # decides; but failing CLOSED here would lock every role on a
+        # broken install. The floor above already holds for the shipped
+        # locked role, so the unreadable spec means "no extra lock".
+        return False
 
 
 _LOCKED_ROOTS_CACHE: tuple[Path, ...] | None = None
@@ -11185,6 +11208,10 @@ class KitToolPermissions:
         guarantee that depends on the caller wiring it correctly is not a
         guarantee, and sub-agents inherit it because ``_derive_perms``
         copies the role.
+        A role is locked when it is in ``_SCOPE_LOCKED_ROLES`` or when its
+        declarative spec says ``scope_lock: true`` (``role_specs``), so a
+        specialist added as one spec file gets the lock without an edit
+        here.
 
         The WORKSPACE, because the role alone was wrong in one direction.
         Switching mode mid-session stamps the office role on the next turn
@@ -11196,7 +11223,7 @@ class KitToolPermissions:
         so a child relocated INTO a locked folder is locked too.
         """
         return bool(self.lock_workspace
-                    or (self.agent_role or "") in _SCOPE_LOCKED_ROLES
+                    or _role_is_scope_locked(self.agent_role)
                     or _workspace_is_locked(self.workspace))
 
     def all_workspace_roots(self) -> tuple[Path, ...]:
