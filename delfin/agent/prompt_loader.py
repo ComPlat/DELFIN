@@ -2011,12 +2011,17 @@ class PromptLoader:
         the body IS the role prompt; the frontmatter's tools and mode
         are read by the registry and by _role_allowlist, which is where
         they belong.
+
+        A role spec's body (``role_specs``) comes before the preset: a
+        preset may live in the user's ``~/.delfin/subagents``, and a
+        preset of the same name must not replace the prompt of a role
+        whose spec states its guarantees.
         """
         path = self.agent_dir / "agents" / f"{role_id}.md"
         if path.is_file():
             return self._fill_generated_blocks(
                 self._select_workspace_blocks(self._cached_read(path)))
-        body = self._preset_body(role_id) or self._spec_body(role_id)
+        body = self._spec_body(role_id) or self._preset_body(role_id)
         if body:
             return self._fill_generated_blocks(
                 self._select_workspace_blocks(body))
@@ -2041,7 +2046,7 @@ class PromptLoader:
             return False
         if (self.agent_dir / "agents" / f"{role_id}.md").is_file():
             return True
-        return bool(self._preset_body(role_id) or self._spec_body(role_id))
+        return bool(self._spec_body(role_id) or self._preset_body(role_id))
 
     @staticmethod
     def _spec_body(role_id: str) -> str:
