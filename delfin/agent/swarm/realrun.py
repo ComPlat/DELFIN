@@ -21,6 +21,13 @@ characters; at most 40 turns. Output: ``scratch/realrun/<probe>-<side>.jsonl``
 ``scratch/realrun/summary.md``, a table of stop reason, tool calls,
 tokens, seconds and error per probe and side, then each final answer.
 
+The side's code is the member's, so each run starts in the branch cage
+(``branch_cage.run``): the run's HOME and workspace are its only writable
+trees, the code copy is read-only, the person's home and its secrets are
+absent, and the environment holds the provider key and nothing else of
+the harness's. The network is shared -- the run has to reach the model
+endpoint -- which is the one way this cage is wider than the land gate's.
+
 Each run is ``python -P -m delfin.agent.cli chat`` with ``PYTHONPATH`` on
 the side's code copy, checked to import from there: ``-P`` because a
 ``repo`` workspace is itself a copy of the repository, which ``python
@@ -116,16 +123,35 @@ def _one(probe: dict, side: str, code: Path, provider: str, model: str, key: str
             subprocess.run(["cp", "-a", f"{code}/.", str(ws)], check=True)
         else:
             ws.mkdir()
-        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(home),
-               "LANG": "C.UTF-8", "PYTHONPATH": str(code), "DELFIN_NO_BROWSER": "1"}
-        if key and provider in PROVIDER_KEYS:
-            env[PROVIDER_KEYS[provider]] = key
-        for name in ("XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"):
-            if os.environ.get(name):
-                env[name] = os.environ[name]
-        where = subprocess.run(
-            [sys.executable, "-P", "-c", "import delfin, os; print(os.path.realpath(delfin.__file__))"],
-            cwd=str(ws), env=env, capture_output=True, text=True)
+        # The side's code is the member's (on the branch side) and runs in
+        # the branch cage: its HOME and workspace the only writable trees,
+        # the code read-only, the person's home and its secrets absent. The
+        # network is shared because the run must reach the model endpoint;
+        # the provider key is the one variable handed in on purpose.
+        base_env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                    "LANG": "C.UTF-8", "PYTHONPATH": str(code)}
+        grant = ({PROVIDER_KEYS[provider]: key}
+                 if key and provider in PROVIDER_KEYS else None)
+        # systemd-run (wave._scoped) reaches the user manager through these;
+        # the cage removes them before the run starts.
+        outer = {name: os.environ[name] for name in ("XDG_RUNTIME_DIR",
+                                                     "DBUS_SESSION_BUS_ADDRESS")
+                 if os.environ.get(name)}
+
+        def caged(cmd, *, timeout, wrap=None):
+            from . import branch_cage
+            return branch_cage.run(cmd, worktree=ws, read=[code], home=home,
+                                   base_env=base_env, env={"DELFIN_NO_BROWSER": "1"},
+                                   grant=grant, network=True, cwd=ws, timeout=timeout,
+                                   wrap=wrap, outer_env=outer)
+
+        from .branch_cage import CageUnavailable
+        try:
+            where = caged([sys.executable, "-P", "-c",
+                           "import delfin, os; print(os.path.realpath(delfin.__file__))"],
+                          timeout=300)
+        except CageUnavailable as exc:
+            return {"error": f"the run was not started: {exc}"}
         if not where.stdout.strip().startswith(os.path.realpath(code)):
             return {"error": "the run imported DELFIN from elsewhere: "
                              + _redact(where.stdout.strip() or where.stderr[-200:])}
@@ -137,9 +163,11 @@ def _one(probe: dict, side: str, code: Path, provider: str, model: str, key: str
         log = out / f"{probe['name']}-{side}.jsonl"
         t0 = time.time()
         try:
-            proc = subprocess.run(wave._scoped(cmd, wave.settings()), cwd=str(ws), env=env,
-                                  capture_output=True, text=True, timeout=1500)
+            proc = caged(cmd, timeout=1500,
+                         wrap=lambda argv: wave._scoped(argv, wave.settings()))
             text = proc.stdout + ("\n" + proc.stderr[-4000:] if proc.stderr else "")
+        except CageUnavailable as exc:
+            return {"error": f"the run was not started: {exc}"}
         except subprocess.TimeoutExpired as exc:
             text = (exc.stdout or "") if isinstance(exc.stdout, str) else ""
             text += "\n(timed out after 1500 s)"

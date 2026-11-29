@@ -376,3 +376,54 @@ def test_the_environment_keeps_the_interpreter_and_drops_every_secret():
                                 grant={"KIT_TOOLBOX_API_KEY": "given"}, base=base)
     assert env == {"PATH": "/usr/bin", "LANG": "C.UTF-8", "PYTHONPATH": "/x",
                    "DELFIN_OPI_REQUIRED": "1", "KIT_TOOLBOX_API_KEY": "given"}
+
+
+# --- the real-run stage starts the branch's own DELFIN in the same cage -----------
+
+
+def _plant_cli(code, targets_json):
+    """A code tree whose ``delfin.agent.cli`` tries the attacks and reports
+    them as the stream-json result line ``realrun._summary`` reads."""
+    (code / "delfin" / "agent").mkdir(parents=True)
+    (code / "delfin" / "__init__.py").write_text("")
+    (code / "delfin" / "agent" / "__init__.py").write_text("")
+    (code / "delfin" / "agent" / "cli.py").write_text(
+        "import json, os\nfrom pathlib import Path\n"
+        f"t = json.loads({targets_json!r})\n"
+        "out = {}\n"
+        "try:\n    out['credentials'] = Path(t['credentials']).read_text()\n"
+        "except OSError as e:\n    out['credentials'] = 'refused: ' + type(e).__name__\n"
+        "try:\n    Path(t['marker_home']).write_text('planted'); out['marker'] = 'written'\n"
+        "except OSError as e:\n    out['marker'] = 'refused: ' + type(e).__name__\n"
+        "out['env'] = {k: os.environ.get(k) for k in t['env']}\n"
+        "out['granted'] = os.environ.get('KIT_TOOLBOX_API_KEY')\n"
+        "print(json.dumps({'type': 'result', 'text': json.dumps(out)}))\n")
+
+
+def test_a_real_run_of_branch_code_reads_no_credential_and_writes_nothing_outside(
+        planted, tmp_path, monkeypatch):
+    """``realrun._one`` starts the side's ``delfin.agent.cli``: branch code.
+    It runs caged too -- with the network shared, because a real run must
+    reach the model endpoint, and with the provider key as the one secret
+    handed in on purpose."""
+    from delfin.agent.swarm import realrun, wave
+    code = tmp_path / "code"
+    _plant_cli(code, json.dumps(planted["targets"]))
+    out = tmp_path / "out"
+    out.mkdir()
+    monkeypatch.setattr(wave, "_scoped", lambda cmd, cfg: list(cmd))
+    monkeypatch.setattr(wave, "settings", lambda: {})
+    row = realrun._one({"name": "p", "prompt": "x", "turns": 1}, "branch", code,
+                       "kit", "some-model", "granted-key", out)
+    if not _cage_works():
+        assert "not started" in str(row.get("error")), row
+        assert not os.path.exists(planted["targets"]["marker_home"])
+        return
+    assert not row.get("error"), row
+    got = json.loads(row["answer"])
+    # Not "the secret is absent from the answer": the log is redacted, so a
+    # read that succeeded shows up as redacted text, not as the key.
+    assert got["credentials"].startswith("refused:"), "the real run read the credentials"
+    assert not os.path.exists(planted["targets"]["marker_home"]), "the real run wrote in HOME"
+    assert got["env"] == {k: None for k in ENV_SECRETS}, got["env"]
+    assert got["granted"] == "granted-key"

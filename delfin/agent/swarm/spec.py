@@ -46,6 +46,8 @@ PROTECTED_GLOBS: tuple[str, ...] = (
     "delfin/agent/terminal_confirm.py",
     "delfin/agent/file_confirm.py",
     "delfin/agent/mcp_isolation.py",
+    # The cage the harness runs a member's branch code in.
+    "delfin/agent/swarm/branch_cage.py",
     # The chemistry core is a deliverable nobody edits from a swarm
     # member: results published from it outrank any parallel feature.
     "delfin/api.py",
