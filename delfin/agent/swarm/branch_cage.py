@@ -199,6 +199,46 @@ def _git_metadata(worktree: str) -> list[str]:
     return list(dict.fromkeys(out))
 
 
+#: The git configuration keys a caged command sees: those that say how to
+#: read the repository, none that names a program, a remote or a credential.
+_GIT_FORMAT_KEYS = frozenset({
+    "core.repositoryformatversion", "core.bare", "core.filemode",
+    "core.logallrefupdates", "core.ignorecase", "core.precomposeunicode",
+    "core.symlinks", "core.autocrlf", "core.eol", "core.safecrlf",
+})
+
+
+def _format_keys(config_file: str) -> str:
+    """The format keys of one git configuration file, as configuration text.
+
+    Input: a repository's ``config`` or ``config.worktree``. Output: its
+    ``_GIT_FORMAT_KEYS`` and ``extensions.*`` entries, nothing else; "" when
+    git is missing or the file cannot be read. ``git config -f`` reads the
+    file only (no include is followed, no program named in it runs)."""
+    exe = shutil.which("git")
+    if not exe:
+        return ""
+    try:
+        r = subprocess.run([exe, "config", "-f", config_file, "--null", "--list"],
+                           capture_output=True, text=True, timeout=20,
+                           stdin=subprocess.DEVNULL,
+                           env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                                "GIT_CONFIG_NOSYSTEM": "1", "HOME": "/nonexistent"})
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    sections: dict[str, list[str]] = {}
+    for item in (r.stdout or "").split("\0"):
+        key, _, value = item.partition("\n")
+        key = key.strip().lower()
+        if key in _GIT_FORMAT_KEYS or (key.startswith("extensions.")
+                                       and key.count(".") == 1):
+            sec, _, name = key.partition(".")
+            if value and not any(c in value for c in '\n"\\'):
+                sections.setdefault(sec, []).append(f"\t{name} = {value}")
+    return "".join(f"[{sec}]\n" + "\n".join(lines) + "\n"
+                   for sec, lines in sections.items())
+
+
 def _prefix_of(exe: str) -> list[str]:
     """The directories a program needs besides itself: its own directory and,
     for an interpreter in a conda environment or a venv, the environment's
@@ -346,13 +386,17 @@ def argv(cmd: Sequence[str], *, worktree, home: str, write: Iterable = (),
             args += ["--dir", h]        # already behind the fresh /tmp
     for p, flag in binds:
         args += [flag, p, p]
-    # The git configuration files: a remote URL can carry a token, and the
-    # gate's own git calls read them outside the cage, never this command.
-    for g in _git_metadata(wt):
+    # The git configuration files, replaced by their format keys alone: a
+    # remote URL or an http header can carry a token, and the rest names
+    # programs. git refuses a device in their place, so the stand-in is a
+    # regular file in the cage's home.
+    for n, g in enumerate(_git_metadata(wt)):
         for name in ("config", "config.worktree"):
             f = os.path.join(g, name)
             if os.path.isfile(f):
-                args += ["--ro-bind", "/dev/null", f]
+                stand_in = os.path.join(_real(home), f".git-{name}-{n}")
+                Path(stand_in).write_text(_format_keys(f))
+                args += ["--ro-bind", stand_in, f]
     # Secrets a bind brought back, masked after every bind: the sandbox's
     # list for each home, the run's DELFIN_CAGE_HIDE and this setting's.
     masks: list[str] = []
