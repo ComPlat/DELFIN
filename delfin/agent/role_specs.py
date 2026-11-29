@@ -120,6 +120,8 @@ class RoleSpec:
     #: the role is locked and every call it makes is refused
     #: (:func:`resolved_spec_or_refusal`).
     errors: tuple[str, ...] = ()
+    #: The spec files this resolution was read from, pack first.
+    sources: tuple[str, ...] = ()
 
 
 def spec_dirs() -> tuple[Path, ...]:
@@ -215,7 +217,7 @@ def _broken_spec(path: Path, error: str) -> RoleSpec:
     a lock, and an unreadable guarantee must not read as no guarantee.
     """
     return RoleSpec(id=path.stem, scope_lock=True,
-                    errors=(f"{path}: {error}",))
+                    errors=(f"{path}: {error}",), sources=(str(path),))
 
 
 def _read_spec(path: Path) -> Optional[RoleSpec]:
@@ -262,6 +264,7 @@ def _read_spec(path: Path) -> Optional[RoleSpec]:
         hooks=hooks,
         hook_errors=hook_errors,
         errors=tuple(errors),
+        sources=(str(path),),
     )
 
 
@@ -277,6 +280,7 @@ def _merge(base: RoleSpec, extra: RoleSpec) -> RoleSpec:
         hooks=base.hooks + extra.hooks,
         hook_errors=base.hook_errors + extra.hook_errors,
         errors=base.errors + extra.errors,
+        sources=base.sources + extra.sources,
     )
 
 
@@ -376,6 +380,31 @@ def resolved_spec_or_refusal(
                       f"({exc.__class__.__name__}); the role is locked and "
                       "its calls are refused")
     return spec, spec_refusal(spec)
+
+
+def list_specs() -> list[RoleSpec]:
+    """Every role a spec file names, resolved, sorted by id.
+
+    For inspection (``/roles``): each entry carries its sources, its
+    guarantees and its errors, so a guarantee that is broken is visible
+    rather than merely absent.
+    """
+    ids: set[str] = set()
+    for d in spec_dirs():
+        try:
+            for p in d.glob("*.md"):
+                if _ID_RE.match(p.stem):
+                    ids.add(p.stem)
+        except OSError:
+            continue
+    out: list[RoleSpec] = []
+    for rid in sorted(ids):
+        spec, _refusal = resolved_spec_or_refusal(rid)
+        if spec is None:
+            spec = RoleSpec(id=rid, scope_lock=True,
+                            errors=(_refusal or "unreadable",))
+        out.append(spec)
+    return out
 
 
 def hooks_config(spec: Optional[RoleSpec]):

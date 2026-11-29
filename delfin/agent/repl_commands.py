@@ -1483,6 +1483,32 @@ def _show_proposal(skill_proposals, target: str) -> CommandResult:
     return CommandResult(output="\n".join(parts))
 
 
+def _roles(_ctx, _args: str) -> CommandResult:
+    """The resolved role specs: where each was read, what it guarantees,
+    and what could not be read. A role listed with errors is locked and
+    its calls are refused (``role_specs.resolved_spec_or_refusal``)."""
+    try:
+        from . import role_specs
+        specs = role_specs.list_specs()
+    except Exception as exc:
+        return CommandResult(output=f"role specs unavailable ({exc})")
+    if not specs:
+        return CommandResult(output="no role specs")
+    lines: list[str] = []
+    for s in specs:
+        tools = getattr(s, "tools", None)
+        lines.append(
+            f"  {s.id:<20} scope_lock={'yes' if s.scope_lock else 'no'}"
+            f"  tools={'all' if tools is None else ','.join(tools) or '-'}"
+            f"  groups={','.join(s.tool_groups) or '-'}"
+            f"  memory={s.memory_domain or '-'}  hooks={len(s.hooks)}")
+        for src in s.sources:
+            lines.append(f"        source {src}")
+        for err in tuple(s.errors) + tuple(s.hook_errors):
+            lines.append(f"    ! {err}")
+    return CommandResult(output="\n".join(lines))
+
+
 def _hooks(ctx, _args: str) -> CommandResult:
     """Which hooks are registered, and what the load could not do.
 
@@ -2302,6 +2328,8 @@ BUILTINS: dict[str, ReplCommand] = {
         ReplCommand("/hooks", "setup", "Hooks registered for this workspace",
                     _hooks),
         ReplCommand("/agents", "setup", "Subagent presets", _agents),
+        ReplCommand("/roles", "setup",
+                    "Role specs: source, guarantees, errors", _roles),
         ReplCommand("/skills", "setup", "Discovered skills", _skills, True),
         ReplCommand("/commands", "setup", "User-defined slash commands",
                     _commands, True),

@@ -280,3 +280,21 @@ def test_a_spec_that_cannot_be_answered_locks_its_role(tmp_path, monkeypatch):
     perms = KitToolPermissions(workspace=tmp_path, agent_role="records_clerk")
     assert "could not be read" in api_client._role_spec_pre_tool_block(
         perms, "read_file", {"path": "a"})
+
+
+def test_the_roles_command_lists_sources_guarantees_and_errors(dirs):
+    """A guarantee nobody can inspect is one nobody notices is broken."""
+    from delfin.agent import repl_commands as rc
+    _spec(dirs.pack, "office_agent", OFFICE_PACK)
+    _spec(dirs.user, "clerk", "---\nid: clerk\nscope_lock: ture\n---\n")
+    out = rc.dispatch("/roles", rc.ReplContext()).output
+    assert "office_agent" in out and "scope_lock=yes" in out
+    assert "groups=office" in out and "memory=office" in out
+    assert str(dirs.pack / "office_agent.md") in out
+    assert "clerk" in out and "ture" in out and "! " in out
+    assert "/roles" in rc.dispatch("/help", rc.ReplContext()).output
+
+
+def test_the_roles_command_says_so_when_there_are_none(dirs):
+    from delfin.agent import repl_commands as rc
+    assert rc.dispatch("/roles", rc.ReplContext()).output == "no role specs"
