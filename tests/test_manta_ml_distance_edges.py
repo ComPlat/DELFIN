@@ -83,3 +83,18 @@ def test_cisplatin_unchanged(monkeypatch):
     on = (TC._heavy_component_stats_xyz(xyz), TC._fragment_topology_ok(xyz, CISPLATIN))
     assert off == on
     assert on == ((1, 5, 5), True)
+
+
+def test_guppy_scope_only_in_the_post_xtb_check(monkeypatch):
+    """switch 'guppy': GUPPY's post-xTB check accepts the converged Fe(aq); the constructor-side calls (no keyword)
+    keep the old verdict, so MANTA's own frames are unchanged."""
+    from delfin import guppy_sampling as GS
+    monkeypatch.setenv("DELFIN_MANTA_ML_DISTANCE_EDGES", "guppy")
+    xyz = _mlde_fe_aqua_xyz()
+    ok, why = GS._topology_checks_pass(xyz_delfin=xyz, smiles=FE_AQ, mol_template=None, stage="xtb")
+    assert ok, why
+    if TC._heavy_component_stats_xyz(xyz)[0] != 1:      # Open Babel misses Fe-O here: constructor side unchanged
+        assert not TC._fragment_topology_ok(xyz, FE_AQ)
+    monkeypatch.delenv("DELFIN_MANTA_ML_DISTANCE_EDGES", raising=False)
+    if TC._heavy_component_stats_xyz(xyz)[0] != 1:
+        assert not GS._topology_checks_pass(xyz_delfin=xyz, smiles=FE_AQ, mol_template=None, stage="xtb")[0]
