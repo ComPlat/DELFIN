@@ -805,18 +805,20 @@ def _run_molsimplify(spec: dict, work: str, options: dict) -> tuple:
         name = f"delfin_{geo}"
         d = dict(d, **{"-rundir": rd + "/", "-name": name})
         code, sig = _molsimplify_child(dict(d))
-        if code != 0 or not any(glob.glob(os.path.join(rd, "**", name + ".xyz"),
-                                          recursive=True)):
-            # molSimplify died (a Python error or a quit() in the child, or the
-            # bond-length ANN -- a Keras 2.2 model current Keras cannot load --
-            # aborting the child by signal, with no exception to catch here);
-            # the build itself does not need the ANN, so retry it without.
+        xyzs = sorted(glob.glob(os.path.join(rd, "**", name + ".xyz"), recursive=True))
+        if sig is not None or (code != 0 and not xyzs):
+            # molSimplify died in the child: the bond-length ANN -- a Keras 2.2
+            # model current Keras cannot load -- aborting it by signal with no
+            # exception to catch here, or a Python error / quit() exiting it
+            # non-zero without writing a structure.  The build itself does not
+            # need the ANN, so retry it without.
             if sig is not None:
                 per_geo[geo + "_ann"] = f"ANN skipped after abort by signal {sig}"
             import shutil
             shutil.rmtree(rd, ignore_errors=True)
             _molsimplify_child(dict(d, **{"-skipANN": "True"}))
-        xyzs = sorted(glob.glob(os.path.join(rd, "**", name + ".xyz"), recursive=True))
+            xyzs = sorted(glob.glob(os.path.join(rd, "**", name + ".xyz"),
+                                    recursive=True))
         if not xyzs:
             per_geo[geo] = "no structure written"
             continue
