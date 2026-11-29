@@ -5986,6 +5986,23 @@ def _route_argv(argv: list[str], known: frozenset[str]) -> list[str]:
     return ["chat", *argv]
 
 
+def _mode_list_help() -> str:
+    """The modes ``--mode`` takes, as one line of help.
+
+    Asked from the same enumeration ``load_mode`` reads, so the help cannot
+    name fewer modes than the flag accepts. A role spec with a body is one of
+    them, and is shown with the directory its spec came from and whether it
+    locks the session to one folder. Returns the shipped list alone when the
+    spec registry cannot be read: a person with a broken spec directory must
+    still see the modes that work.
+    """
+    try:
+        from .role_specs import spec_mode_help
+        return spec_mode_help()
+    except Exception:                                     # noqa: BLE001
+        return ("solo / dashboard / office / research / workflow / lab")
+
+
 def _add_agent_flags(p: argparse.ArgumentParser, *,
                      mode_default: str = "solo",
                      max_tokens_default: int = 4096) -> None:
@@ -5999,10 +6016,16 @@ def _add_agent_flags(p: argparse.ArgumentParser, *,
     # product had dropped, and the flag took it because there is no
     # `choices=`. Named modes only, and an unknown one falls back to solo
     # rather than failing, which is what the engine already does.
+    #
+    # The list is asked for, not written out. A specialist added as one role
+    # spec file is selectable with `--mode <id>`, and a help text that named
+    # only the shipped six told a person the mode they were told about did not
+    # exist. Each spec mode is shown with where its spec came from and whether
+    # it locks the session, because those are the two things that change what
+    # choosing it does.
     p.add_argument("--mode", default=mode_default,
-                   help="Agent mode: solo / dashboard / office / research / "
-                        "workflow / lab (plan is a permission profile, not a "
-                        "mode)")
+                   help=f"Agent mode: {_mode_list_help()} "
+                        "(plan is a permission profile, not a mode)")
     p.add_argument("--backend", default="", choices=["", "api", "cli"],
                    help="api (direct Anthropic) or cli (subprocess)")
     p.add_argument("--provider", default="",
