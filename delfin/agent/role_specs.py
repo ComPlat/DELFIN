@@ -114,6 +114,12 @@ class RoleSpec:
     #: What could not be read from a hooks file. Non-empty means the
     #: role's guard is incomplete, and its PreToolUse calls are refused.
     hook_errors: tuple[str, ...] = ()
+    #: What could not be read from the spec file itself: a file that is
+    #: present but not a spec, or a guarantee field whose value is not
+    #: recognised. Non-empty means the role's guarantees are unknown, so
+    #: the role is locked and every call it makes is refused
+    #: (:func:`resolved_spec_or_refusal`).
+    errors: tuple[str, ...] = ()
 
 
 def spec_dirs() -> tuple[Path, ...]:
@@ -125,14 +131,23 @@ def spec_dirs() -> tuple[Path, ...]:
     return (_PACK_SPEC_DIR, state_root() / SPEC_DIRNAME)
 
 
-def _parse_bool(raw: object) -> bool:
-    """``true``/``yes``/``on``/``1`` is True; anything else is False.
+_TRUE = ("true", "yes", "on", "1")
+_FALSE = ("false", "no", "off", "0", "")
 
-    A guarantee is switched on by saying so. An unreadable value grants
-    nothing, which for a lock means the pack's own value still stands
-    (the OR in :func:`_merge`).
+
+def _parse_bool(raw: object) -> Optional[bool]:
+    """``true``/``yes``/``on``/``1`` is True, ``false``/``no``/``off``/``0``
+    or an absent field is False, and anything else is None.
+
+    None is an error, not False: ``scope_lock: ture`` states an intention
+    to lock that a reader taking it for False would silently drop.
     """
-    return str(raw or "").strip().lower() in ("true", "yes", "on", "1")
+    value = str(raw if raw is not None else "").strip().lower()
+    if value in _TRUE:
+        return True
+    if value in _FALSE:
+        return False
+    return None
 
 
 def _parse_groups(raw: object) -> tuple[str, ...]:
@@ -193,33 +208,60 @@ def _read_spec_hooks(spec_path: Path) -> tuple[tuple, tuple[str, ...]]:
     return tuple(pairs), tuple(errors)
 
 
+def _broken_spec(path: Path, error: str) -> RoleSpec:
+    """The spec of a file that exists but cannot be read as a spec.
+
+    Locked and carrying the error: the file may be the one that declared
+    a lock, and an unreadable guarantee must not read as no guarantee.
+    """
+    return RoleSpec(id=path.stem, scope_lock=True,
+                    errors=(f"{path}: {error}",))
+
+
 def _read_spec(path: Path) -> Optional[RoleSpec]:
-    """Parse one spec file, or None when it is not a valid spec.
+    """Parse one spec file; None only when no file is there.
+
+    A file that is present but not a valid spec -- unreadable, not UTF-8,
+    no frontmatter, an id that is not its file stem, a guarantee field
+    with an unrecognised value -- is returned as a spec with ``errors``
+    and ``scope_lock`` set (:func:`_broken_spec`), never as None.
 
     The id must equal the file stem: a file cannot claim another role's
     name and so attach its fields to a role a reader would not look for.
     """
     try:
         text = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
+    except FileNotFoundError:
         return None
+    except UnicodeDecodeError:
+        return _broken_spec(path, "not UTF-8 text")
+    except OSError as exc:
+        return _broken_spec(path, f"unreadable ({exc.__class__.__name__})")
     from .skills import _parse_frontmatter
     meta, body = _parse_frontmatter(text)
     if not meta:
-        return None
+        return _broken_spec(path, "no frontmatter")
     role_id = str(meta.get("id") or meta.get("name") or "").strip()
     if role_id != path.stem or not _ID_RE.match(role_id):
-        return None
+        return _broken_spec(
+            path, f"id {role_id!r} does not match the file name")
+    errors: list[str] = []
+    lock = _parse_bool(meta.get("scope_lock"))
+    if lock is None:
+        errors.append(f"{path}: scope_lock: {meta.get('scope_lock')!r} "
+                      "is neither true nor false")
+        lock = True
     hooks, hook_errors = _read_spec_hooks(path)
     return RoleSpec(
         id=role_id,
         description=str(meta.get("description") or "").strip(),
-        scope_lock=_parse_bool(meta.get("scope_lock")),
+        scope_lock=lock,
         tool_groups=_parse_groups(meta.get("tool_group")),
         memory_domain=_parse_domain(meta.get("memory_domain")),
         prompt=body.strip(),
         hooks=hooks,
         hook_errors=hook_errors,
+        errors=tuple(errors),
     )
 
 
@@ -234,6 +276,7 @@ def _merge(base: RoleSpec, extra: RoleSpec) -> RoleSpec:
         prompt=base.prompt,
         hooks=base.hooks + extra.hooks,
         hook_errors=base.hook_errors + extra.hook_errors,
+        errors=base.errors + extra.errors,
     )
 
 
@@ -246,8 +289,11 @@ _CACHE: dict[tuple, Optional[RoleSpec]] = {}
 def _cached_spec(path: Path) -> Optional[RoleSpec]:
     try:
         st = path.stat()
-    except OSError:
+    except FileNotFoundError:
         return None
+    except OSError as exc:
+        return _broken_spec(path,
+                            f"cannot be read ({exc.__class__.__name__})")
     try:
         hst = _hooks_path(path).stat()
         hkey = (hst.st_mtime_ns, hst.st_size)
@@ -278,6 +324,73 @@ def spec_for_role(role_id: str) -> Optional[RoleSpec]:
     return resolved
 
 
+def spec_refusal(spec: Optional[RoleSpec]) -> Optional[str]:
+    """Why every call of *spec*'s role is refused, or None.
+
+    A spec whose file or hooks file could not be read completely: the
+    role's guarantees are not known, so none of its calls run.
+    """
+    if spec is None:
+        return None
+    if spec.errors:
+        return (f"the role spec of {spec.id!r} is not valid "
+                f"({'; '.join(spec.errors)[:600]}); the role is locked and "
+                "its calls are refused until the file is fixed")
+    if spec.hook_errors:
+        return (f"the hooks file of role {spec.id!r} is not valid "
+                f"({'; '.join(spec.hook_errors)[:600]}); its calls are "
+                "refused until it is fixed")
+    return None
+
+
+def resolved_spec_or_refusal(
+        role_id: str) -> tuple[Optional[RoleSpec], Optional[str]]:
+    """``(spec, refusal)`` for *role_id*: the one lookup the gate uses.
+
+    * ``(None, None)`` -- no spec names the role; the caller's fixed
+      floor decides.
+    * ``(spec, None)`` -- a valid spec.
+    * ``(spec, reason)`` -- a spec that is present but not valid
+      (:func:`spec_refusal`).
+    * ``(None, reason)`` -- the registry itself failed while a spec file
+      of that name exists.
+
+    In both refusal cases the role is treated as locked and its calls are
+    refused. A registry failure for a role with no spec file anywhere is
+    ``(None, None)``, so a broken install does not lock every ordinary
+    session.
+    """
+    key = (role_id or "").strip()
+    if not key:
+        return None, None
+    try:
+        spec = spec_for_role(key)
+    except Exception as exc:                            # noqa: BLE001
+        try:
+            present = any((d / f"{key}.md").exists() for d in spec_dirs())
+        except Exception:                               # noqa: BLE001
+            present = False
+        if not present:
+            return None, None
+        return None, (f"the role spec of {key!r} could not be read "
+                      f"({exc.__class__.__name__}); the role is locked and "
+                      "its calls are refused")
+    return spec, spec_refusal(spec)
+
+
+def hooks_config(spec: Optional[RoleSpec]):
+    """*spec*'s hooks as a ``hooks.HooksConfig`` (empty for None); its
+    ``warnings`` carry the spec's ``hook_errors``."""
+    from .hooks import HooksConfig
+    cfg = HooksConfig()
+    if spec is None:
+        return cfg
+    for event, cmd in spec.hooks:
+        cfg.by_event.setdefault(event, []).append(cmd)
+    cfg.warnings.extend(spec.hook_errors)
+    return cfg
+
+
 def scope_lock(role_id: str) -> bool:
     """Whether *role_id*'s spec locks its session to the workspace."""
     spec = spec_for_role(role_id)
@@ -304,12 +417,4 @@ def hooks_for_role(role_id: str):
     runs the role's PreToolUse guard refuses the call when they are
     non-empty (``api_client._role_spec_pre_tool_block``).
     """
-    from .hooks import HooksConfig
-    cfg = HooksConfig()
-    spec = spec_for_role(role_id)
-    if spec is None:
-        return cfg
-    for event, cmd in spec.hooks:
-        cfg.by_event.setdefault(event, []).append(cmd)
-    cfg.warnings.extend(spec.hook_errors)
-    return cfg
+    return hooks_config(spec_for_role(role_id))

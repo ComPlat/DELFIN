@@ -97,9 +97,57 @@ def test_a_user_spec_can_add_a_lock_to_a_shipped_role(dirs):
                               agent_role="builder_x").scope_locked
 
 
-def test_a_spec_whose_id_is_not_its_file_name_is_not_a_spec(dirs):
+def test_a_spec_whose_id_is_not_its_file_name_is_locked_and_refused(dirs):
     _spec(dirs.user, "clerk", "---\nid: office_agent\nscope_lock: false\n---\n")
-    assert RS.spec_for_role("clerk") is None
+    spec = RS.spec_for_role("clerk")
+    assert spec.scope_lock and spec.errors
+    assert "does not match the file name" in spec.errors[0]
+    # The fields of the other role's name are not attached to it.
+    assert RS.spec_for_role("office_agent") is None
+
+
+@pytest.mark.parametrize("raw", [
+    b"---\nid: clerk\nscope_lock: ture\n---\nbody\n",
+    b"id: clerk\nscope_lock: true\n",
+    b"---\nid: clerk\nscope_lock: true\nbody without an end\n",
+    b"---\nid: clerk\nscope_lock: true\n---\n\xff\xfe broken\n",
+    b"---\nid: someone_else\n---\n",
+], ids=["bad-bool", "no-frontmatter", "unterminated", "not-utf8",
+        "id-mismatch"])
+def test_a_spec_that_does_not_parse_fails_closed(dirs, raw):
+    """Present but unreadable is not absent: locked, refused, and said."""
+    from delfin.agent import api_client
+    (dirs.user / "clerk.md").write_bytes(raw)
+    spec, refusal = RS.resolved_spec_or_refusal("clerk")
+    assert spec is not None and spec.errors and spec.scope_lock
+    assert refusal and "clerk" in refusal and "not valid" in refusal
+    perms = KitToolPermissions(workspace=dirs.ws, agent_role="clerk")
+    assert perms.scope_locked
+    assert api_client._role_spec_pre_tool_block(
+        perms, "read_file", {"path": "a"}) == refusal
+
+
+def test_a_broken_user_spec_also_locks_a_shipped_role(dirs):
+    """The pack spec is valid; a broken user file beside it still refuses:
+    the user may have meant to add a lock."""
+    _spec(dirs.pack, "builder_x", "---\nid: builder_x\n---\n")
+    _spec(dirs.user, "builder_x", "---\nid: builder_x\nscope_lock: yse\n---\n")
+    spec, refusal = RS.resolved_spec_or_refusal("builder_x")
+    assert spec.scope_lock and refusal and "yse" in refusal
+
+
+def test_a_broken_spec_is_refused_as_a_mode_with_its_reason(dirs):
+    from delfin.agent.prompt_loader import PromptLoader
+    _spec(dirs.user, "clerk", "---\nid: clerk\nscope_lock: ture\n---\nbody\n")
+    with pytest.raises(ValueError, match="scope_lock"):
+        PromptLoader().load_mode("clerk")
+
+
+def test_control_a_valid_spec_has_no_errors_and_no_refusal(dirs):
+    _spec(dirs.user, "clerk", "---\nid: clerk\nscope_lock: false\n---\nbody\n")
+    spec, refusal = RS.resolved_spec_or_refusal("clerk")
+    assert spec.errors == () and refusal is None and not spec.scope_lock
+    assert RS.resolved_spec_or_refusal("no_such_role") == (None, None)
 
 
 def test_unknown_groups_and_domains_are_dropped(dirs):
@@ -201,6 +249,9 @@ def test_a_spec_that_cannot_be_answered_locks_its_role(tmp_path, monkeypatch):
 
     def broken(_role):
         raise RuntimeError("registry unreadable")
-    monkeypatch.setattr(role_specs, "scope_lock", broken)
+    monkeypatch.setattr(role_specs, "spec_for_role", broken)
     assert api_client._role_is_scope_locked("records_clerk") is True
     assert api_client._role_is_scope_locked("builder_agent") is False
+    perms = KitToolPermissions(workspace=tmp_path, agent_role="records_clerk")
+    assert "could not be read" in api_client._role_spec_pre_tool_block(
+        perms, "read_file", {"path": "a"})

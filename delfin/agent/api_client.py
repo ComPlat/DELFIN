@@ -7714,24 +7714,24 @@ def _role_is_scope_locked(role: str) -> bool:
         return False
     if role in _SCOPE_LOCKED_ROLES:
         return True
-    try:
-        from .role_specs import scope_lock
-        return scope_lock(role)
-    except Exception:                                   # noqa: BLE001
-        # The registry failed while answering. A role that HAS a spec file
-        # may be one that declares a lock, so it is locked (fail closed);
-        # a role with no spec file anywhere keeps its old, unlocked answer,
-        # so a broken install does not lock every ordinary session.
-        return _role_has_spec_file(role)
+    # A spec that is present but not valid, or a registry that failed
+    # while a spec file exists, locks the role (fail closed;
+    # role_specs.resolved_spec_or_refusal).
+    spec, refusal = _role_spec_or_refusal(role)
+    return bool(refusal) or bool(spec and spec.scope_lock)
 
 
-def _role_has_spec_file(role: str) -> bool:
-    """Whether a spec file named *role* exists in a spec directory."""
+def _role_spec_or_refusal(role: str):
+    """``role_specs.resolved_spec_or_refusal`` for *role*; never raises.
+
+    The one place api_client resolves a role's spec: the lock, the tool
+    list and the hook guard all read it from here.
+    """
     try:
-        from .role_specs import spec_dirs
-        return any((d / f"{role}.md").exists() for d in spec_dirs())
+        from .role_specs import resolved_spec_or_refusal
     except Exception:                                   # noqa: BLE001
-        return False
+        return None, None
+    return resolved_spec_or_refusal(role)
 
 
 _LOCKED_ROOTS_CACHE: tuple[Path, ...] | None = None
@@ -8003,18 +8003,13 @@ def _role_spec_pre_tool_block(perms, name: str,
     role = (getattr(perms, "agent_role", "") or "").strip()
     if not role:
         return None
-    try:
-        cfg = _role_spec_hooks(perms)
-    except Exception as exc:                            # noqa: BLE001
-        if _role_has_spec_file(role):
-            return (f"the hooks of role {role!r} could not be loaded "
-                    f"({exc.__class__.__name__}); its calls are refused "
-                    "until they load")
+    spec, refusal = _role_spec_or_refusal(role)
+    if refusal:
+        return refusal
+    if spec is None or not spec.hooks:
         return None
-    if cfg.warnings:
-        return (f"the hooks file of role {role!r} is not valid "
-                f"({'; '.join(cfg.warnings)[:600]}); its calls are refused "
-                "until it is fixed")
+    from .role_specs import hooks_config
+    cfg = hooks_config(spec)
     if not cfg.for_event("PreToolUse"):
         return None
     from . import hooks as _hooks_mod

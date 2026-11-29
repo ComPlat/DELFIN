@@ -2697,6 +2697,11 @@ class PromptLoader:
         except ImportError:
             return None
         spec = spec_for_role(mode_id)
+        if spec is not None and spec.errors:
+            # Present but not valid: refused with the reason, not reported
+            # as an unknown mode, so the author sees which line to fix.
+            from .role_specs import spec_refusal
+            raise ValueError(spec_refusal(spec))
         if spec is None or not spec.prompt:
             return None
         return {"route": [spec.id], "description": spec.description}
