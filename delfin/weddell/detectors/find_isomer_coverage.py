@@ -1237,7 +1237,89 @@ def _frame_content_key(atoms):
         return None
 
 
-def _graph_spec_from_smiles(smiles: str, frames: list):
+def _k13_order_free_spec_map(smiles, smi_sym, smi_edges, frames, perceived, ccdc_xyz=None) -> dict:
+    """WEDDELL2 K13 (WEDDELL2_SPEC_ORDER_FREE): SMILES index -> xyz index of the spec frame by a route that does not
+    depend on the build's atom order.  (1) The first frame whose perceived graph CONTAINS the SMILES graph (element-
+    labelled monomorphism over all nodes: every SMILES bond perceived, extra contacts allowed -- the order-free form of
+    the identity test; iso_guard.iso_mapping(mono=True) under its step budget), frame-graph nodes inserted in a
+    canonical order (element, perceived degree, distance to the metal to 1e-3 A, index).  (2) No such frame: per frame
+    the composed map SMILES -> crystal (graph, find_ml_bond_length) -> build (_atom_correspondence), a bijection onto
+    equal elements; the frame with the largest share of perceived SMILES bonds (earlier on a tie) is taken at >= 80 %
+    ("crystal_partialNN").  Returns {"mapping", "how", "frame"} or {"error": ...}."""
+    import networkx as nx
+    from delfin.weddell.detectors import iso_guard as _IG
+    n = len(smi_sym)
+    g_smi = nx.Graph()
+    for s in range(n):
+        g_smi.add_node(s, e=smi_sym[s])
+    g_smi.add_edges_from(smi_edges)
+    perceived_frames = []
+    for fi, (_h, atoms) in enumerate(frames):
+        heavy, syms, edges = perceived(atoms)
+        if len(heavy) != n:
+            return {"error": f"heavy_count_{n}_vs_{len(heavy)}"}
+        perceived_frames.append((heavy, syms, edges))
+        if sorted(syms) != sorted(smi_sym) or len(edges) < len(smi_edges):
+            continue
+        deg: Dict[int, int] = defaultdict(int)
+        for a, b in edges:
+            deg[a] += 1
+            deg[b] += 1
+        mi = _find_metal(atoms)
+        mpos = atoms[mi] if mi is not None else None
+        rkey = {k: (round(_dist(atoms[heavy[k]], mpos), 3) if mpos is not None else 0.0) for k in range(n)}
+        g = nx.Graph()
+        for k in sorted(range(n), key=lambda k: (syms[k], deg[k], rkey[k], k)):
+            g.add_node(k, e=syms[k])
+        g.add_edges_from(sorted(tuple(sorted(e)) for e in edges))
+        hit = _IG.iso_mapping(g, g_smi, "e", mono=True)        # frame node -> SMILES index
+        if hit is not None and len(hit) == n:
+            return {"mapping": {s: heavy[k] for k, s in hit.items()}, "how": "monomorphism", "frame": fi}
+    if ccdc_xyz is None:
+        return {"error": "no_isomorphic_frame"}
+    try:
+        import collections as _co
+        from pathlib import Path as _P
+        from delfin.weddell.detectors import csd_rmsd_best_isomer as _CR
+        from delfin.weddell.detectors import find_ml_bond_length as _FML
+        from delfin.weddell.detectors.find_csd_vs_delfin_diff import _atom_correspondence as _corr
+        f0h = [a[0] for a in frames[0][1] if a[0] != "H"]
+        crys = _CR.heavy_only(_CR.extract_metal_fragment(_CR.parse_xyz_single(_P(ccdc_xyz)),
+                                                         _co.Counter(f0h)))
+        cs, cp = [s for s, _ in crys], np.array([p for _, p in crys], float)
+        cmap = (_FML._full_graph_mapping(smiles, cs, cp)
+                or _FML._ligand_map_plus_metal(smiles, cs, cp, _FML.ml_bonds_from_smiles(smiles)))
+    except Exception:
+        return {"error": "no_isomorphic_frame"}
+    if not cmap or any(s not in cmap for s in range(n)):
+        return {"error": "no_isomorphic_frame"}
+    best = (-1.0, None, None)
+    for fi, ((_h, atoms), (heavy, syms, edges)) in enumerate(zip(frames, perceived_frames)):
+        fh = [(atoms[i][0], np.array([atoms[i][1], atoms[i][2], atoms[i][3]], float)) for i in heavy]
+        try:
+            c = _corr(crys, fh)
+        except Exception:
+            c = None
+        if not c or not c.get("pairs"):
+            continue
+        c2b = {int(ci): int(bi) for ci, bi in c["pairs"]}
+        comp = {s: c2b.get(int(cmap[s])) for s in range(n)}
+        if any(v is None for v in comp.values()) or len(set(comp.values())) != n \
+                or any(syms[comp[s]] != smi_sym[s] for s in range(n)):
+            continue
+        und = set(tuple(sorted(e)) for e in edges)
+        frac = sum(1 for p, q in smi_edges if tuple(sorted((comp[p], comp[q]))) in und) / max(1, len(smi_edges))
+        if frac > best[0]:
+            best = (frac, fi, comp)
+    if best[0] >= 0.80:
+        frac, fi, comp = best
+        heavy = perceived_frames[fi][0]
+        return {"mapping": {s: heavy[comp[s]] for s in range(n)}, "how": f"crystal_partial{int(round(100 * frac))}",
+                "frame": fi}
+    return {"error": "no_isomorphic_frame"}
+
+
+def _graph_spec_from_smiles(smiles: str, frames: list, ccdc_xyz=None):
     """Donors, CN and the non-metal bond graph of a build, read from its SMILES.
 
     WHY.  Three majority votes over the BUILT frames -- the CN, the polyhedron and the first
@@ -1318,7 +1400,13 @@ def _graph_spec_from_smiles(smiles: str, frames: list):
     how = None
     frame_used = None
     part_best = (-1.0, None, None)  # (fraction of SMILES bonds perceived, frame, heavy) under identity
-    for fi, (_h, atoms) in enumerate(frames):
+    _k13_on = os.environ.get("WEDDELL2_SPEC_ORDER_FREE", "0").strip() == "1"
+    if _k13_on:                    # WEDDELL2 K13: one route for every atom order (no identity / identity_partial)
+        _k13 = _k13_order_free_spec_map(smiles, smi_sym, smi_edges, frames, _perceived, ccdc_xyz)
+        if "error" in _k13:
+            return _k13
+        mapping, how, frame_used = _k13["mapping"], _k13["how"], _k13["frame"]
+    for fi, (_h, atoms) in enumerate([] if _k13_on else frames):
         heavy, syms, edges = _perceived(atoms)
         if len(heavy) != n_smi:
             return {"error": f"heavy_count_{n_smi}_vs_{len(heavy)}"}
@@ -2151,7 +2239,7 @@ def analyse_complex(xyz_path: Path, smiles: str = "",
     # when the SMILES cannot be mapped onto the build.  Default OFF -> byte-identical rows.
     _gspec = None
     if os.environ.get("DELFIN_EYE_SPEC_FROM_GRAPH", "0") == "1":
-        _gspec = _graph_spec_from_smiles(smiles, frames)
+        _gspec = _graph_spec_from_smiles(smiles, frames, ccdc_xyz=ccdc_xyz)   # crystal used only under K13
         if _gspec is not None and "error" in _gspec:
             rec["spec_fallback_reason"] = _gspec["error"]
             _gspec = None
@@ -2206,7 +2294,7 @@ def analyse_complex(xyz_path: Path, smiles: str = "",
             _seq_k = tuple(a[0] for a in atoms)
             if _seq_k not in _spec_by_seq:
                 try:
-                    _sp = _graph_spec_from_smiles(smiles, [frames[_fk]])
+                    _sp = _graph_spec_from_smiles(smiles, [frames[_fk]], ccdc_xyz=ccdc_xyz)
                 except Exception:
                     _sp = None
                 _spec_by_seq[_seq_k] = None if (_sp is None or "error" in _sp) else _sp

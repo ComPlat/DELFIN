@@ -254,3 +254,64 @@ def test_exact_tie_fingerprint_does_not_depend_on_donor_order(monkeypatch):
                    for o, R in cases}
     assert len(fps["1"]) == 1                                     # K1c3: one fingerprint for every order and pose
     assert len(fps["0"]) > 1                                      # historical search: the order/pose decides
+
+
+# ---- WEDDELL2 K13: the isomer specification does not depend on the atom order ------------------------------------
+
+def _k13_smiles_ordered_terpy():
+    """COD 2201505 with its heavy atoms put into the RDKit order of TERPY (hydrogens after them)."""
+    from rdkit import Chem
+    at = CR.parse_xyz_single(__import__("pathlib").Path(FIX, "2201505.xyz"))
+    syms = [s for s, _ in at]
+    P = np.array([p for _, p in at], float)
+    m = Chem.MolFromSmiles(TERPY)
+    mp = FML._structure_mapping(syms, P, TERPY, m)
+    heavy = [mp[k] for k in range(m.GetNumAtoms())]
+    order = heavy + [j for j in range(len(syms)) if j not in set(heavy)]
+    return [(syms[j], *P[j]) for j in order], m
+
+
+def _k13_torn(atoms, m):
+    """tear one CH ring carbon out of its ring (moved 1.8 A along z): two SMILES bonds are no longer perceived"""
+    k = next(a.GetIdx() for a in m.GetAtoms() if a.GetSymbol() == "C" and a.GetDegree() == 2
+             and all(n.GetSymbol() == "C" for n in a.GetNeighbors()))
+    out = list(atoms)
+    s, x, y, z = out[k]
+    out[k] = (s, x, y, z + 1.8)
+    return out
+
+
+def _k13_spec(atoms, ccdc=None):
+    g = ISO._graph_spec_from_smiles(TERPY, [("f0", atoms)], ccdc_xyz=ccdc)
+    if "error" in g:
+        return g["error"], None
+    key = sorted((atoms[d][0], tuple(np.round(atoms[d][1:4], 4))) for d in g["donors"])
+    return g["mapping"].rstrip("0123456789"), (g["cn"], key, tuple(np.round(atoms[g["mi"]][1:4], 4)))
+
+
+def test_spec_identity_partial_only_in_smiles_order_without_switch(monkeypatch):
+    monkeypatch.setenv("DELFIN_EYE_ISO_BUDGET", "1")
+    atoms, m = _k13_smiles_ordered_terpy()
+    torn = _k13_torn(atoms, m)
+    assert _k13_spec(atoms)[0] == "identity"
+    assert _k13_spec(torn)[0] == "identity_partial"
+    perm = np.random.default_rng(20261129).permutation(len(torn))
+    assert _k13_spec([torn[i] for i in perm])[0] == "no_isomorphic_frame"     # the historical asymmetry
+
+
+def test_spec_is_the_same_for_every_atom_order_with_k13(monkeypatch):
+    monkeypatch.setenv("DELFIN_EYE_ISO_BUDGET", "1")
+    monkeypatch.setenv("WEDDELL2_SPEC_ORDER_FREE", "1")
+    ccdc = os.path.join(FIX, "2201505.xyz")
+    atoms, m = _k13_smiles_ordered_terpy()
+    torn = _k13_torn(atoms, m)
+    how0, ref = _k13_spec(atoms)
+    howt, reft = _k13_spec(torn, ccdc)
+    assert how0 == "monomorphism" and howt == "crystal_partial"
+    assert reft == ref                                            # the tear does not change donors, CN or metal
+    rng = np.random.default_rng(20261129)
+    for _ in range(12):
+        perm = rng.permutation(len(atoms))
+        assert _k13_spec([atoms[i] for i in perm]) == (how0, ref)
+        assert _k13_spec([torn[i] for i in perm], ccdc) == (howt, reft)
+    assert _k13_spec([torn[i] for i in perm])[0] == "no_isomorphic_frame"   # no crystal: no partial route
