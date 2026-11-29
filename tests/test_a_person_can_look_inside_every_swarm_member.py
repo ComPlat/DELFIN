@@ -31,7 +31,7 @@ from delfin.agent.swarm import wave
 
 #: A credential the output guard recognises, planted in a tool argument so the
 #: redaction claim is a measurement and not a hope.
-_SECRET = "ghp_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+_SECRET = "ghp_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"  # secret-guard: allow (synthetic credential planted to test output redaction)
 _HOME = "/home/someone/.delfin/settings.json"
 _OUTSIDE = "/opt/elsewhere/notes.md"
 
