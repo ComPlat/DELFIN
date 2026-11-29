@@ -765,10 +765,24 @@ def is_office_workspace(path: Path | str) -> bool:
     return False
 
 
+def _spec_memory_domain(role_id: str) -> str:
+    """The domain *role_id*'s declarative spec names (``role_specs``), or ""."""
+    if not (role_id or "").strip():
+        return ""
+    try:
+        from .role_specs import memory_domain
+        return memory_domain(role_id.strip())
+    except Exception:                                   # noqa: BLE001
+        return ""
+
+
 def domain_for_role(role_id: str = "", mode_id: str = "") -> str:
     """Domain of a turn, from the role that runs it and the active mode."""
     if (role_id or "").strip().lower() in _OFFICE_ROLES:
         return DOMAIN_OFFICE
+    declared = _spec_memory_domain(role_id)
+    if declared:
+        return declared
     if (mode_id or "").strip().lower() in _OFFICE_MODES:
         return DOMAIN_OFFICE
     return DOMAIN_CODE

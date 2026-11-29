@@ -113,6 +113,20 @@ _OFFICE_EXTS = frozenset({
 })
 
 
+def _spec_tool_groups(role: str) -> tuple[str, ...]:
+    """The tool groups *role*'s declarative spec always offers.
+
+    ``role_specs`` reads ``tool_group:`` from the shipped pack and the
+    user's state root. A spec only adds groups; the workspace decision
+    still applies to every group it does not name.
+    """
+    try:
+        from .role_specs import tool_groups
+        return tool_groups(role)
+    except Exception:                                   # noqa: BLE001
+        return ()
+
+
 def _office_tool_names() -> frozenset[str]:
     from .api_client import _OFFICE_TOOL_NAMES
     return _OFFICE_TOOL_NAMES
@@ -439,6 +453,8 @@ class WorkspaceToolsets:
 
     def offered(self, group: str, *, role: str = "") -> bool:
         if group == OFFICE and role == "office_agent":
+            return True
+        if role and group in _spec_tool_groups(role):
             return True
         return group in self.decided()
 
