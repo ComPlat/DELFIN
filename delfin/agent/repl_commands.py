@@ -1506,6 +1506,8 @@ def _roles(_ctx, _args: str) -> CommandResult:
             lines.append(f"        source {src}")
         for err in tuple(s.errors) + tuple(s.hook_errors):
             lines.append(f"    ! {err}")
+        for note in getattr(s, "warnings", ()):
+            lines.append(f"    - {note}")
     return CommandResult(output="\n".join(lines))
 
 

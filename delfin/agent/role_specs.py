@@ -89,7 +89,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Optional
 
@@ -131,6 +131,9 @@ class RoleSpec:
     #: The tools the role may call (bare names), or None when the spec
     #: has no ``tools:`` field and states no tool restriction.
     tools: Optional[tuple[str, ...]] = None
+    #: Notices that do not refuse anything: a user-side hooks file that
+    #: was ignored. Shown by ``/roles`` and with the session's hooks.
+    warnings: tuple[str, ...] = ()
     #: The spec files this resolution was read from, pack first.
     sources: tuple[str, ...] = ()
 
@@ -245,6 +248,13 @@ def _read_spec_hooks(spec_path: Path) -> tuple[tuple, tuple[str, ...]]:
             if cmd.type != "command" or not cmd.command.strip():
                 errors.append(f"{hp}: [{event}] entry without a command")
                 continue
+            if cmd.env:
+                # No pass-through: a role hook runs with the scrubbed
+                # child environment and nothing added. A guard that needs
+                # a provider key or a token is not a guard.
+                errors.append(f"{hp}: [{event}] entry names 'env', which "
+                              "a role hook may not")
+                continue
             pairs.append((event, cmd))
     return tuple(pairs), tuple(errors)
 
@@ -336,6 +346,7 @@ def _merge(base: RoleSpec, extra: RoleSpec) -> RoleSpec:
         hook_errors=base.hook_errors + extra.hook_errors,
         errors=base.errors + extra.errors,
         sources=base.sources + extra.sources,
+        warnings=base.warnings + extra.warnings,
     )
 
 
@@ -375,12 +386,30 @@ def spec_for_role(role_id: str) -> Optional[RoleSpec]:
     if not _ID_RE.match(key):
         return None
     resolved: Optional[RoleSpec] = None
-    for d in spec_dirs():
+    for i, d in enumerate(spec_dirs()):
         spec = _cached_spec(d / f"{key}.md")
         if spec is None:
             continue
+        if i > 0:
+            spec = _without_user_hooks(spec, d / f"{key}.md")
         resolved = spec if resolved is None else _merge(resolved, spec)
     return resolved
+
+
+def _without_user_hooks(spec: RoleSpec, path: Path) -> RoleSpec:
+    """*spec* read from the state root, with its hooks file ignored.
+
+    Role hooks come from the pack only. The user's unconditional hooks
+    stay in ``~/.delfin/settings.json``; a user-side role hook would add
+    only a per-role scope, at the cost of a second user-writable source
+    of commands the harness runs. The file is reported, not run.
+    """
+    hp = _hooks_path(path)
+    if not (spec.hooks or spec.hook_errors or hp.exists()):
+        return spec
+    return replace(spec, hooks=(), hook_errors=(), warnings=spec.warnings + (
+        f"{hp}: ignored; role hooks are read from the shipped pack only "
+        "(user hooks belong in ~/.delfin/settings.json)",))
 
 
 def spec_refusal(spec: Optional[RoleSpec]) -> Optional[str]:
@@ -472,6 +501,7 @@ def hooks_config(spec: Optional[RoleSpec]):
     for event, cmd in spec.hooks:
         cfg.by_event.setdefault(event, []).append(cmd)
     cfg.warnings.extend(spec.hook_errors)
+    cfg.warnings.extend(spec.warnings)
     return cfg
 
 

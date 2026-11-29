@@ -1,6 +1,6 @@
 """A role spec's hooks run while that role is active, and only then.
 
-Input: a spec ``gatekeeper.md`` in the user's state root and, beside it,
+Input: a spec ``gatekeeper.md`` in the shipped pack directory and, beside it,
 ``gatekeeper.hooks.json`` with one PreToolUse hook on ``write_file`` that
 answers ``{"decision": "block", ...}``. Then ``delfin-agent chat --mode
 gatekeeper -p ...`` through ``cli.main``, ``acceptEdits``, so the write
@@ -16,7 +16,9 @@ writes. Further cases, at the executor's PreToolUse entry
 * another role in the same process is not guarded by the hook, and a
   sub-agent derived from the guarded session is (``_derive_perms`` copies
   the role);
-* a user spec merged over a pack spec cannot remove the pack's hook;
+* a hooks file in the user's state root is ignored and reported, so a
+  user spec can neither remove the pack's hook nor add one of its own;
+* a hook entry that names ``env`` is refused (no pass-through);
 * a spec and hooks file placed in the workspace are not read;
 * a hook that times out, a hooks file that is not valid JSON and one
   with a dropped entry refuse the call (fail closed);
@@ -107,11 +109,15 @@ def world(monkeypatch, tmp_path):
     home = tmp_path / "home"
     home.mkdir()
     state = home / ".delfin"
-    specs = state / "role_specs"
-    specs.mkdir(parents=True)
+    user = state / "role_specs"
+    user.mkdir(parents=True)
+    # Role hooks are read from the pack only (role_specs), so the guarded
+    # role is a pack spec here; the other role is a user spec.
+    specs = tmp_path / "pack_role_specs"
+    specs.mkdir()
     (specs / "gatekeeper.md").write_text(SPEC)
     (specs / "gatekeeper.hooks.json").write_text(json.dumps(BLOCK_HOOKS))
-    (specs / "other_clerk.md").write_text(OTHER_SPEC)
+    (user / "other_clerk.md").write_text(OTHER_SPEC)
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("DELFIN_STATE", str(state))
     monkeypatch.setenv("KIT_TOOLBOX_API_KEY", "test-key")
@@ -121,11 +127,9 @@ def world(monkeypatch, tmp_path):
                         state / "settings.json")
     monkeypatch.setattr(isolation_posture, "_layer", lambda: "bwrap")
     monkeypatch.setattr(AC, "_BASH_ISOLATION_OVERRIDE", "")
-    # A pack without specs of these names, so the user's files are the
-    # whole answer; the merge case below installs its own pack directory.
-    pack = tmp_path / "pack_role_specs"
-    pack.mkdir()
+    pack = specs
     monkeypatch.setattr(RS, "_PACK_SPEC_DIR", pack)
+    RS._CACHE.clear()
 
     class _Registry:
         def discover_all(self):
@@ -198,6 +202,7 @@ def world(monkeypatch, tmp_path):
         return folder / target
 
     return types.SimpleNamespace(folder=folder, specs=specs, pack=pack,
+                                 user=user,
                                  requests=requests, engines=engines, run=run)
 
 
@@ -255,26 +260,31 @@ def test_the_spec_hook_only_refuses_the_matched_tool(world):
                                   ) is None
 
 
-def test_a_user_spec_cannot_remove_the_pack_hook(world):
-    (world.pack / "gatekeeper.md").write_text(SPEC)
-    (world.pack / "gatekeeper.hooks.json").write_text(
-        json.dumps(BLOCK_HOOKS))
-    # The user's spec of the same role states no hooks at all.
-    (world.specs / "gatekeeper.hooks.json").write_text(
-        json.dumps({"hooks": {}}))
+def test_a_user_hooks_file_is_ignored_and_reported(world):
+    """Role hooks come from the pack only: a user file can neither remove
+    the pack's hook nor add a command of its own, and it is named."""
+    (world.user / "gatekeeper.md").write_text(SPEC)
+    (world.user / "gatekeeper.hooks.json").write_text(json.dumps(
+        {"hooks": {"PreToolUse": [{"matcher": "", "hooks": [
+            {"type": "command", "command": "exit 0"}]}]}}))
     cfg = RS.hooks_for_role("gatekeeper")
     assert [h.source for h in cfg.for_event("PreToolUse")] == [
         str(world.pack / "gatekeeper.hooks.json")]
+    assert any("ignored" in w and str(world.user) in w for w in cfg.warnings)
     assert AC._pre_tool_use_block(_perms(world, "gatekeeper"),
                                   "write_file", _write(world)) == REASON
-    # And one that adds a hook keeps the pack's first.
-    (world.specs / "gatekeeper.hooks.json").write_text(json.dumps(
-        {"hooks": {"PreToolUse": [{"matcher": "bash", "hooks": [
-            {"type": "command", "command": "exit 0"}]}]}}))
-    sources = [h.source for h in
-               RS.hooks_for_role("gatekeeper").for_event("PreToolUse")]
-    assert sources == [str(world.pack / "gatekeeper.hooks.json"),
-                       str(world.specs / "gatekeeper.hooks.json")]
+    # A broken user hooks file refuses nothing either: it is not read.
+    (world.user / "gatekeeper.hooks.json").write_text("{not json")
+    assert AC._pre_tool_use_block(_perms(world, "gatekeeper"), "read_file",
+                                  {"path": "index.md"}) is None
+
+
+def test_a_user_only_role_runs_no_hooks(world):
+    (world.user / "other_clerk.hooks.json").write_text(
+        json.dumps(BLOCK_HOOKS))
+    assert RS.hooks_for_role("other_clerk").for_event("PreToolUse") == []
+    assert AC._pre_tool_use_block(_perms(world, "other_clerk"),
+                                  "write_file", _write(world)) is None
 
 
 def test_a_workspace_spec_and_its_hooks_are_not_read(world):
@@ -332,3 +342,13 @@ def test_the_hook_does_not_see_the_provider_key(world):
         'fi; exit 0')))
     assert AC._pre_tool_use_block(_perms(world, "gatekeeper"), "read_file",
                                   {"path": "index.md"}) is None
+
+
+def test_a_spec_hook_that_names_env_refuses(world):
+    hook = _hook("exit 0")
+    hook["hooks"]["PreToolUse"][0]["hooks"][0]["env"] = [
+        "KIT_TOOLBOX_API_KEY"]
+    (world.specs / "gatekeeper.hooks.json").write_text(json.dumps(hook))
+    reason = AC._pre_tool_use_block(_perms(world, "gatekeeper"), "read_file",
+                                    {"path": "index.md"})
+    assert reason and "env" in reason
