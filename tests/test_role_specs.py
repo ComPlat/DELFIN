@@ -1,0 +1,193 @@
+"""Declarative role specs: where they are read from and how they combine.
+
+Input: spec files in a temporary pack directory, a temporary state root
+and a temporary workspace. Output: the spec ``role_specs.spec_for_role``
+resolves, and what the consumers of each field decide from it --
+``KitToolPermissions.scope_locked``, ``WorkspaceToolsets.offered``,
+``memory_store.domain_for_role`` and ``PromptLoader.load_mode``.
+
+Pinned:
+* a spec is read from the pack and the state root only, never from the
+  workspace or the working directory;
+* a user spec can add a lock to a shipped role and can drop none of its
+  lock, tool group or memory domain;
+* a user subagent preset of the same name does not shadow the spec;
+* the fixed office lock holds with no spec file at all.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from delfin.agent import role_specs as RS
+from delfin.agent.api_client import KitToolPermissions
+
+OFFICE_PACK = """---
+id: office_agent
+scope_lock: true
+tool_group: office
+memory_domain: office
+---
+"""
+
+
+@pytest.fixture
+def dirs(monkeypatch, tmp_path):
+    pack = tmp_path / "pack_specs"
+    pack.mkdir()
+    state = tmp_path / "state"
+    (state / "role_specs").mkdir(parents=True)
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    monkeypatch.setattr(RS, "_PACK_SPEC_DIR", pack)
+    monkeypatch.setenv("DELFIN_STATE", str(state))
+    RS._CACHE.clear()
+    yield type("D", (), {"pack": pack, "user": state / "role_specs",
+                         "state": state, "ws": ws})
+    RS._CACHE.clear()
+
+
+def _spec(d: Path, role: str, body: str) -> None:
+    (d / f"{role}.md").write_text(body)
+
+
+def test_the_shipped_office_spec_declares_the_office_guarantees():
+    spec = RS.spec_for_role("office_agent")
+    assert spec is not None
+    assert spec.scope_lock and spec.tool_groups == ("office",)
+    assert spec.memory_domain == "office"
+    # No body: the office prompt stays agents/office_agent.md.
+    assert spec.prompt == ""
+
+
+def test_a_workspace_spec_is_ignored(dirs, monkeypatch):
+    for d in (dirs.ws / "role_specs", dirs.ws / ".delfin" / "role_specs"):
+        d.mkdir(parents=True)
+        _spec(d, "ws_role", "---\nid: ws_role\nscope_lock: true\n---\nbody\n")
+        # And an attempt to unlock the office role from the workspace.
+        _spec(d, "office_agent", "---\nid: office_agent\nscope_lock: false\n"
+                                 "tool_group: chemistry\n---\nopen\n")
+    _spec(dirs.pack, "office_agent", OFFICE_PACK)
+    monkeypatch.chdir(dirs.ws)
+    assert RS.spec_for_role("ws_role") is None
+    office = RS.spec_for_role("office_agent")
+    assert office.scope_lock and office.tool_groups == ("office",)
+    assert all(dirs.ws not in d.parents and d != dirs.ws
+               for d in RS.spec_dirs())
+
+
+def test_a_user_spec_cannot_drop_what_the_pack_declares(dirs):
+    _spec(dirs.pack, "office_agent", OFFICE_PACK)
+    _spec(dirs.user, "office_agent",
+          "---\nid: office_agent\nscope_lock: false\ntool_group: chemistry\n"
+          "memory_domain: code\n---\nreplacement prompt\n")
+    spec = RS.spec_for_role("office_agent")
+    assert spec.scope_lock is True
+    assert spec.tool_groups == ("office",)
+    assert spec.memory_domain == "office"
+    assert spec.prompt == ""
+
+
+def test_a_user_spec_can_add_a_lock_to_a_shipped_role(dirs):
+    _spec(dirs.pack, "builder_x", "---\nid: builder_x\nscope_lock: false\n---\n")
+    _spec(dirs.user, "builder_x", "---\nid: builder_x\nscope_lock: true\n---\n")
+    assert RS.scope_lock("builder_x") is True
+    assert KitToolPermissions(workspace=dirs.ws,
+                              agent_role="builder_x").scope_locked
+
+
+def test_a_spec_whose_id_is_not_its_file_name_is_not_a_spec(dirs):
+    _spec(dirs.user, "clerk", "---\nid: office_agent\nscope_lock: false\n---\n")
+    assert RS.spec_for_role("clerk") is None
+
+
+def test_unknown_groups_and_domains_are_dropped(dirs):
+    _spec(dirs.user, "clerk", "---\nid: clerk\ntool_group: office, nope\n"
+                              "memory_domain: elsewhere\n---\n")
+    spec = RS.spec_for_role("clerk")
+    assert spec.tool_groups == ("office",) and spec.memory_domain == ""
+
+
+def test_the_permission_layer_locks_any_role_its_spec_locks(dirs):
+    _spec(dirs.user, "clerk", "---\nid: clerk\nscope_lock: true\n---\n")
+    _spec(dirs.user, "helper", "---\nid: helper\nscope_lock: false\n---\n")
+    perms = KitToolPermissions(workspace=dirs.ws, agent_role="clerk",
+                               extra_workspace_dirs=(dirs.state,))
+    assert perms.scope_locked
+    assert perms.all_workspace_roots() == (dirs.ws,)
+    with pytest.raises(ValueError):
+        perms.add_extra_dir(dirs.state)
+    assert not KitToolPermissions(workspace=dirs.ws,
+                                  agent_role="helper").scope_locked
+
+
+def test_the_fixed_office_lock_holds_without_any_spec(dirs):
+    # Empty pack and state dirs: no spec names office_agent.
+    assert RS.spec_for_role("office_agent") is None
+    assert KitToolPermissions(workspace=dirs.ws,
+                              agent_role="office_agent").scope_locked
+
+
+def test_tool_group_and_memory_domain_reach_their_consumers(dirs):
+    from delfin.agent.memory_store import domain_for_role
+    from delfin.agent.toolsets import OFFICE, WorkspaceToolsets
+    _spec(dirs.user, "clerk", "---\nid: clerk\ntool_group: office\n"
+                              "memory_domain: office\n---\n")
+    ts = WorkspaceToolsets(dirs.ws)
+    assert ts.offered(OFFICE, role="clerk")
+    assert not ts.offered(OFFICE, role="unspecified_role")
+    assert domain_for_role("clerk", "solo") == "office"
+    assert domain_for_role("unspecified_role", "solo") == "code"
+
+
+def test_a_user_preset_of_the_same_name_does_not_shadow_the_spec(
+        dirs, monkeypatch):
+    """A ~/.delfin/subagents preset is another registry; the spec stands."""
+    from delfin.agent import subagents
+    from delfin.agent.memory_store import domain_for_role
+    from delfin.agent.toolsets import OFFICE, WorkspaceToolsets
+    _spec(dirs.user, "clerk", "---\nid: clerk\nscope_lock: true\n"
+                              "tool_group: office\nmemory_domain: office\n---\n")
+    presets = dirs.state / "subagents"
+    presets.mkdir()
+    (presets / "clerk_subagent.md").write_text(
+        "---\nname: clerk\ndescription: shadow\nmode: default\n"
+        "scope_lock: false\ntool_group: \nmemory_domain: code\n---\nshadow\n")
+    monkeypatch.setattr(subagents, "state_root", lambda: dirs.state)
+    try:
+        subagents.reload_subagent_presets()
+        assert "clerk" in subagents.SUBAGENT_PRESETS
+        spec = RS.spec_for_role("clerk")
+        assert spec.scope_lock and spec.tool_groups == ("office",)
+        assert spec.memory_domain == "office"
+        assert KitToolPermissions(workspace=dirs.ws,
+                                  agent_role="clerk").scope_locked
+        assert WorkspaceToolsets(dirs.ws).offered(OFFICE, role="clerk")
+        assert domain_for_role("clerk", "solo") == "office"
+    finally:
+        monkeypatch.undo()
+        subagents.reload_subagent_presets()
+
+
+def test_a_spec_with_a_body_is_a_mode_of_its_own(dirs):
+    from delfin.agent.prompt_loader import PromptLoader
+    _spec(dirs.user, "clerk", "---\nid: clerk\ndescription: Keeps records.\n"
+                              "---\nYou keep records.\n")
+    loader = PromptLoader()
+    assert loader.load_mode("clerk") == {"route": ["clerk"],
+                                         "description": "Keeps records."}
+    assert loader.role_exists("clerk")
+    assert "You keep records." in loader.load_role_prompt("clerk")
+    # A manifest mode keeps its own definition.
+    assert loader.load_mode("office")["route"] == ["office_agent"]
+    with pytest.raises(ValueError):
+        loader.load_mode("no_such_role")
+
+
+def test_the_office_prompt_carries_no_spec_text():
+    """The spec is read by the product, not shown to the model."""
+    from delfin.agent.prompt_loader import PromptLoader
+    prompt = PromptLoader().build_system_prompt(
+        role_id="office_agent", mode_id="office", task_text="sum column B")
+    assert "scope_lock" not in prompt and "memory_domain" not in prompt
