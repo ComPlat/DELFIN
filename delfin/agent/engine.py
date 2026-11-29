@@ -3886,8 +3886,8 @@ class AgentEngine:
                 _kp.agent_role = self.current_role or ""
                 # A lock kept over a mode switch is said once, not
                 # discovered later as an unexplained refusal.
-                _kept = _kp.pop_lock_notice()
-                if _kept:
+                _kept = getattr(_kp, "pop_lock_notice", lambda: "")()
+                if isinstance(_kept, str) and _kept:
                     _notice(f"\n[{_kept}]\n")
         except Exception:
             pass
