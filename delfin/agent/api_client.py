@@ -7656,7 +7656,30 @@ def _role_allowlist(role: str) -> "frozenset[str] | None":
     Derived, never a second dict entry: the preset's ``tools:`` line is
     the single statement of what that specialist may do, and a hand
     copy here is how two statements of one list start to disagree.
+
+    AND THE ROLE'S SPEC ON TOP OF BOTH. A spec with a ``tools:`` field
+    (``role_specs``) makes its role deny-by-default for every tool the
+    field does not name; where the dict or a preset also restricts the
+    role, the answer is the intersection, so a spec can narrow a shipped
+    list and never widen it. A spec without ``tools:`` changes nothing.
+    A spec that is present but not valid answers with the empty list:
+    its calls are refused anyway (``_role_spec_pre_tool_block``), and the
+    surface offers it nothing beyond ``_ALWAYS_ALLOWED_TOOLS``.
     """
+    base = _role_allowlist_without_spec(role)
+    if not role:
+        return base
+    spec, refusal = _role_spec_or_refusal(role)
+    if refusal:
+        return frozenset()
+    if spec is None or spec.tools is None:
+        return base
+    declared = frozenset(spec.tools)
+    return declared if base is None else base & declared
+
+
+def _role_allowlist_without_spec(role: str) -> "frozenset[str] | None":
+    """``_role_allowlist`` from the fixed dict and the preset alone."""
     allow = _ROLE_EXEC_ALLOWLIST.get(role or "")
     if allow is not None:
         return allow
@@ -9252,8 +9275,9 @@ def _tool_denied_for_role(role: str, name: str) -> bool:
     """Deny-by-default per-role execution check (pure, testable).
 
     Returns True when *role* has a defined execution allow-list AND *name*
-    is not on it, or when *role* has a deny-list that names it. Roles with
-    neither are never denied here. The ``mcp__server__tool`` namespace is
+    is not on it, or when *role* has a deny-list that names it. The
+    allow-list includes a role spec's ``tools:`` field
+    (``_role_allowlist``). Roles with neither are never denied here. The ``mcp__server__tool`` namespace is
     stripped so a namespaced call is judged by its underlying tool name.
     """
     base = name.rsplit("__", 1)[-1] if name.startswith("mcp__") else name

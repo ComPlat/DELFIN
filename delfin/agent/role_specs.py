@@ -19,8 +19,15 @@ Each field has one consumer in the product:
   has that name (``prompt_loader.PromptLoader.load_mode``).
 * ``scope_lock`` -- the session may not leave its workspace
   (``api_client.KitToolPermissions.scope_locked``).
+* ``tools`` -- the tools the role may call, comma-separated bare names
+  (``api_client._role_allowlist``). With the field, every other tool is
+  refused except ``api_client._ALWAYS_ALLOWED_TOOLS``; without it the
+  role keeps whatever restriction it already had, which for a role
+  defined only by a spec is none. An empty value allows nothing.
 * ``tool_group`` -- tool groups the role is always offered
-  (``toolsets.WorkspaceToolsets.offered``); comma-separated.
+  (``toolsets.WorkspaceToolsets.offered``); comma-separated. This is
+  ADVERTISING, not authorisation: a group shows tools, it never permits
+  one. Restriction is ``tools``.
 * ``description`` -- the mode description of a spec-defined role.
 * the body -- that role's prompt (``PromptLoader.load_role_prompt``).
 * ``memory_domain`` -- the memory domain its turns read and write
@@ -67,7 +74,8 @@ party draw its own boundary.
 How two specs of one role combine
 ---------------------------------
 A user spec for a role the pack also specifies can only TIGHTEN it:
-``scope_lock`` is the OR of both, the pack's ``tool_group`` and
+``scope_lock`` is the OR of both, ``tools`` the intersection (a user
+list narrows a pack list, or restricts a pack spec that had none), the pack's ``tool_group`` and
 ``memory_domain`` are kept as shipped (a group is a capability, so a user
 file adding one would widen the role), and the pack's prompt stays. A user
 file therefore cannot drop a lock, a group or a domain the shipped spec
@@ -120,6 +128,9 @@ class RoleSpec:
     #: the role is locked and every call it makes is refused
     #: (:func:`resolved_spec_or_refusal`).
     errors: tuple[str, ...] = ()
+    #: The tools the role may call (bare names), or None when the spec
+    #: has no ``tools:`` field and states no tool restriction.
+    tools: Optional[tuple[str, ...]] = None
     #: The spec files this resolution was read from, pack first.
     sources: tuple[str, ...] = ()
 
@@ -160,6 +171,34 @@ def _parse_groups(raw: object) -> tuple[str, ...]:
         if name in GROUPS and name not in out:
             out.append(name)
     return tuple(out)
+
+
+_TOOL_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,127}$")
+
+
+def _parse_tools(raw: object) -> tuple[Optional[tuple[str, ...]], list[str]]:
+    """``(tools, bad)`` from a ``tools:`` value; ``tools`` is None when
+    the field is absent.
+
+    Comma-separated, brackets and quotes allowed (``[read_file, ls]``).
+    ``mcp__server__tool`` is kept as ``tool``, the name the gate judges.
+    A name that is not a tool name at all is returned in *bad*, an error
+    of the spec: a list with a typo in it would otherwise read as a
+    shorter list than its author wrote, or the field as absent.
+    """
+    if raw is None:
+        return None, []
+    out: list[str] = []
+    bad: list[str] = []
+    for part in str(raw).replace("[", "").replace("]", "").split(","):
+        name = part.strip().strip("'\"").rsplit("__", 1)[-1]
+        if not name:
+            continue
+        if not _TOOL_RE.match(name):
+            bad.append(part.strip())
+        elif name not in out:
+            out.append(name)
+    return tuple(out), bad
 
 
 def _parse_domain(raw: object) -> str:
@@ -253,6 +292,9 @@ def _read_spec(path: Path) -> Optional[RoleSpec]:
         errors.append(f"{path}: scope_lock: {meta.get('scope_lock')!r} "
                       "is neither true nor false")
         lock = True
+    tools, bad_tools = _parse_tools(meta.get("tools"))
+    if bad_tools:
+        errors.append(f"{path}: tools: not tool names: {bad_tools}")
     hooks, hook_errors = _read_spec_hooks(path)
     return RoleSpec(
         id=role_id,
@@ -264,13 +306,26 @@ def _read_spec(path: Path) -> Optional[RoleSpec]:
         hooks=hooks,
         hook_errors=hook_errors,
         errors=tuple(errors),
+        tools=tools,
         sources=(str(path),),
     )
+
+
+def _narrow_tools(base: Optional[tuple[str, ...]],
+                  extra: Optional[tuple[str, ...]]
+                  ) -> Optional[tuple[str, ...]]:
+    """The intersection of two allow-lists, None standing for "all"."""
+    if extra is None:
+        return base
+    if base is None:
+        return extra
+    return tuple(t for t in base if t in extra)
 
 
 def _merge(base: RoleSpec, extra: RoleSpec) -> RoleSpec:
     """*base* (the pack's) tightened by *extra* (the user's), never loosened."""
     return RoleSpec(
+        tools=_narrow_tools(base.tools, extra.tools),
         id=base.id,
         description=base.description,
         scope_lock=base.scope_lock or extra.scope_lock,

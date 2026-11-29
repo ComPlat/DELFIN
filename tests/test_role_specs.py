@@ -298,3 +298,40 @@ def test_the_roles_command_lists_sources_guarantees_and_errors(dirs):
 def test_the_roles_command_says_so_when_there_are_none(dirs):
     from delfin.agent import repl_commands as rc
     assert rc.dispatch("/roles", rc.ReplContext()).output == "no role specs"
+
+
+def test_a_user_spec_can_only_narrow_a_pack_tool_list(dirs):
+    _spec(dirs.pack, "clerk", "---\nid: clerk\ntools: read_file, list_dir\n"
+                              "---\nbody\n")
+    _spec(dirs.user, "clerk", "---\nid: clerk\ntools: read_file, bash\n---\n")
+    assert RS.spec_for_role("clerk").tools == ("read_file",)
+    from delfin.agent import api_client as A
+    assert A._tool_denied_for_role("clerk", "bash")
+    assert A._tool_denied_for_role("clerk", "list_dir")
+    assert not A._tool_denied_for_role("clerk", "read_file")
+
+
+def test_a_user_tool_list_narrows_a_pack_spec_without_one(dirs):
+    _spec(dirs.pack, "clerk", "---\nid: clerk\n---\nbody\n")
+    _spec(dirs.user, "clerk", "---\nid: clerk\ntools: read_file\n---\n")
+    assert RS.spec_for_role("clerk").tools == ("read_file",)
+
+
+def test_a_spec_tool_list_narrows_a_fixed_allow_list(dirs):
+    from delfin.agent import api_client as A
+    _spec(dirs.user, "office_agent",
+          "---\nid: office_agent\ntools: read_file, not_an_office_tool\n---\n")
+    allow = A._role_allowlist("office_agent")
+    assert allow <= A._OFFICE_AGENT_ALLOWED_TOOLS
+    assert allow == frozenset({"read_file"})
+
+
+def test_no_tool_list_is_no_restriction_and_a_bad_name_is_an_error(dirs):
+    from delfin.agent import api_client as A
+    _spec(dirs.user, "free", "---\nid: free\n---\nbody\n")
+    assert RS.spec_for_role("free").tools is None
+    assert A._role_allowlist("free") is None
+    _spec(dirs.user, "typo", "---\nid: typo\ntools: read_file, rm -rf\n---\n")
+    spec, refusal = RS.resolved_spec_or_refusal("typo")
+    assert spec.errors and refusal and "rm -rf" in refusal
+    assert A._role_allowlist("typo") == frozenset()
