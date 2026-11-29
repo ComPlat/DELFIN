@@ -33,7 +33,8 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from delfin.cluster_bench.prepare import cbatch_chunk_dir, cbatch_load_manifest, cbatch_shard_rows
-from delfin.cluster_bench.provenance import (HERE, REPO_ROOT, WORKERS_DIR, cbatch_effective_timeout,
+from delfin.cluster_bench.provenance import (HERE, REPO_ROOT, TOOLS, WORKERS_DIR,
+                                             cbatch_effective_timeout,
                                              cbatch_provenance, cbatch_provenance_mismatch,
                                              cbatch_sha256_file, cbatch_tool_child_env,
                                              cbatch_tool_isolated)
@@ -50,6 +51,20 @@ def cbatch_tool_python(man) -> str:
     The staged copy is unpacked from a cached tar of the same venv, so it matches the provenance
     recorded for the manifest interpreter (provenance still probes the original)."""
     return os.environ.get("DELFIN_CLUSTER_TOOL_PYTHON") or man["settings"]["tool_python"]
+
+
+def cbatch_tool_command(man, rid, specs: Path, archive: Path, work: Path) -> list:
+    """argv of the worker of one system.  The worker is the one TOOLS names for the tool --
+    one source of truth, so a new constructor needs no change here: mace_worker takes the
+    spec paths with --geoms and no tool name; every other worker takes the tool name with
+    --mode.  (MANTA runs manta_child.py in the runner and never reaches this.)"""
+    s = man["settings"]
+    worker = TOOLS[man["tool"]]["worker"]
+    if man["tool"] == "mace":
+        return [cbatch_tool_python(man), str(WORKERS_DIR / worker), rid, str(specs),
+                str(archive), str(work), "--geoms", s["mode"]]
+    return [cbatch_tool_python(man), str(WORKERS_DIR / worker), man["tool"], rid, str(specs),
+            str(archive), str(work), "--mode", s["mode"]]
 
 
 def cbatch_copy_system(archive_ws: Path, archive_build: Path, rid: str,
@@ -243,15 +258,7 @@ def cbatch_tool_one(man, rid, specs, archive: Path, workroot: Path, logroot: Pat
     s = man["settings"]
     tool = man["tool"]
     work = workroot / rid
-    if tool == "mace":
-        cmd = [cbatch_tool_python(man), str(WORKERS_DIR / "mace_worker.py"), rid, str(specs),
-               str(archive), str(work), "--geoms", s["mode"]]
-    elif tool in ("rxembed", "molassembler", "metallogen"):
-        cmd = [cbatch_tool_python(man), str(WORKERS_DIR / "smiles_worker.py"), tool, rid,
-               str(specs), str(archive), str(work), "--mode", s["mode"]]
-    else:
-        cmd = [cbatch_tool_python(man), str(WORKERS_DIR / "bench_worker.py"), tool, rid, str(specs),
-               str(archive), str(work), "--mode", s["mode"]]
+    cmd = cbatch_tool_command(man, rid, specs, archive, work)
     env = cbatch_tool_child_env({}, nousersite=cbatch_tool_isolated(tool))
     t0 = time.time()
     killed = {"v": False}
