@@ -98,6 +98,7 @@ rdkit and the tool (and openbabel for Architector and molSimplify).
 from __future__ import annotations
 
 import json
+import multiprocessing
 import os
 import subprocess
 import sys
@@ -774,28 +775,47 @@ def _run_architector(spec: dict, work: str, options: dict) -> tuple:
     return frames, {}
 
 
+def _molsimplify_child_runner(inputs: dict) -> None:
+    """startgen_pythonic of one molSimplify geometry, as the child sees it."""
+    from molSimplify.Scripts.generator import startgen_pythonic
+    startgen_pythonic(inputs, write=True)
+
+
+def _molsimplify_child(inputs: dict):
+    """Run one startgen_pythonic attempt in a fresh child; (exit_code, signal).
+
+    A spawn context, not a fork: the child re-imports in a clean interpreter,
+    so nothing this process may hold (a Voila kernel, an old libstdc++)
+    reaches it, and a child that aborts can never take the caller down with it.
+    """
+    ctx = multiprocessing.get_context("spawn")
+    proc = ctx.Process(target=_molsimplify_child_runner, args=(inputs,))
+    proc.start()
+    proc.join()
+    code = proc.exitcode
+    return (code, -code if isinstance(code, int) and code < 0 else None)
+
+
 def _run_molsimplify(spec: dict, work: str, options: dict) -> tuple:
     import glob
-    from molSimplify.Scripts.generator import startgen_pythonic
 
     frames, per_geo = [], {}
     for geo, d in molsimplify_inputs(spec):
         rd = os.path.join(work, geo)
         name = f"delfin_{geo}"
         d = dict(d, **{"-rundir": rd + "/", "-name": name})
-        try:
-            startgen_pythonic(d, write=True)
-        except (Exception, SystemExit) as exc:   # molSimplify also quit()s
-            # Its bond-length ANN (octahedral only) is a Keras 2.2 model that
-            # current Keras refuses to load; the build itself does not need it.
-            try:
-                import shutil
-                shutil.rmtree(rd, ignore_errors=True)
-                startgen_pythonic(dict(d, **{"-skipANN": "True"}), write=True)
-                per_geo[geo + "_ann"] = f"ANN skipped after {type(exc).__name__}"
-            except (Exception, SystemExit) as exc2:
-                per_geo[geo] = f"{type(exc2).__name__}: {str(exc2)[:160]}"
-                continue
+        code, sig = _molsimplify_child(dict(d))
+        if code != 0 or not any(glob.glob(os.path.join(rd, "**", name + ".xyz"),
+                                          recursive=True)):
+            # molSimplify died (a Python error or a quit() in the child, or the
+            # bond-length ANN -- a Keras 2.2 model current Keras cannot load --
+            # aborting the child by signal, with no exception to catch here);
+            # the build itself does not need the ANN, so retry it without.
+            if sig is not None:
+                per_geo[geo + "_ann"] = f"ANN skipped after abort by signal {sig}"
+            import shutil
+            shutil.rmtree(rd, ignore_errors=True)
+            _molsimplify_child(dict(d, **{"-skipANN": "True"}))
         xyzs = sorted(glob.glob(os.path.join(rd, "**", name + ".xyz"), recursive=True))
         if not xyzs:
             per_geo[geo] = "no structure written"
