@@ -394,3 +394,25 @@ def test_a_bare_tool_name_admits_no_foreign_mcp_server(dirs):
 def test_a_malformed_pinned_name_is_an_error(dirs):
     _spec(dirs.user, "clerk", "---\nid: clerk\ntools: mcp____x\n---\nb\n")
     assert RS.spec_for_role("clerk").errors
+
+
+def test_the_kept_lock_is_announced_once(dirs):
+    _spec(dirs.user, "clerk", "---\nid: clerk\nscope_lock: true\n---\nbody\n")
+    perms = KitToolPermissions(workspace=dirs.ws, agent_role="clerk")
+    assert perms.pop_lock_notice() == ""
+    perms.agent_role = "builder_agent"
+    note = perms.pop_lock_notice()
+    assert "clerk" in note and str(dirs.ws) in note and "\n" not in note
+    assert perms.pop_lock_notice() == ""
+
+
+def test_a_spec_broken_at_switch_time_does_not_lock_an_unlocked_session(
+        dirs):
+    """The old role was unlocked while it ran; its file turning invalid
+    afterwards must not make the switch lock the session."""
+    _spec(dirs.user, "clerk", "---\nid: clerk\nscope_lock: false\n---\nb\n")
+    perms = KitToolPermissions(workspace=dirs.ws, agent_role="clerk")
+    assert not perms.scope_locked
+    _spec(dirs.user, "clerk", "---\nid: clerk\nscope_lock: ture\n---\nbody\n")
+    perms.agent_role = "builder_agent"
+    assert not perms.lock_workspace and not perms.scope_locked

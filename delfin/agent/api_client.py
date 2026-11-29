@@ -11310,13 +11310,29 @@ class KitToolPermissions:
         # out of it would otherwise have its door back in the same
         # workspace. The lock becomes the session's own, in
         # ``lock_workspace``, which no role change clears.
+        # Whether the old role was locked is the answer recorded when it
+        # was assigned, not a fresh lookup: a spec that turns unreadable
+        # between the two would otherwise lock a session that never ran
+        # locked.
         if key == "agent_role":
             old = self.__dict__.get("agent_role") or ""
             if (old and old != (value or "")
                     and not self.__dict__.get("lock_workspace")
-                    and _role_is_scope_locked(old)):
+                    and self.__dict__.get("_role_was_locked", False)):
                 object.__setattr__(self, "lock_workspace", True)
+                object.__setattr__(self, "_lock_notice", (
+                    f"scope lock kept: this session ran as {old!r}, which "
+                    f"is locked to {self.__dict__.get('workspace')}; it "
+                    "stays locked to that folder after the mode switch"))
+            object.__setattr__(self, "_role_was_locked",
+                               _role_is_scope_locked(value or ""))
         object.__setattr__(self, key, value)
+
+    def pop_lock_notice(self) -> str:
+        """The one-line notice of a scope lock kept over a mode switch,
+        once; "" when there is none."""
+        note = self.__dict__.pop("_lock_notice", "") or ""
+        return note
 
     def __post_init__(self) -> None:
         self.workspace = Path(self.workspace).expanduser().resolve()
