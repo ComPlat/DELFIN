@@ -391,13 +391,14 @@ def _probe_log_reached(wt: Path, probe: str, changed: set[str]) -> tuple[bool, s
     (recorded outside the cage by ``realrun.run``) BEFORE reading it. Neither
     half is trusted alone.
     """
-    logs = sorted((Path(wt) / "scratch" / "realrun").glob(f"{probe}-branch.jsonl"))
+    from . import member_files
+    logs = member_files.list_files(wt, "scratch/realrun", f"{probe}-branch.jsonl")
     if not logs:
         return False, f"{probe} left no branch log in scratch/realrun/"
     seen: list[str] = []
     for log in logs:
         try:
-            text = log.read_text(errors="replace")
+            text = member_files.read_text(wt, log)
         except OSError as exc:
             return False, f"{probe}'s branch log cannot be read ({exc})"
         for line in text.splitlines():
@@ -458,9 +459,10 @@ def proof_refusal(wt: Path, base: str, *, run: str = "", tid: str = "") -> str:
     checked, because a proof that could not be examined is not a proof that
     held.
     """
-    pr = Path(wt) / "scratch" / "PR.md"
+    from . import member_files
     try:
-        rows = [r for r in proof_rows(pr.read_text()) if r["item"]]
+        rows = [r for r in proof_rows(member_files.read_text(wt, "scratch/PR.md", limit=1 << 20))
+                if r["item"]]
     except OSError as exc:
         return f"no proof table: scratch/PR.md cannot be read ({exc})"
     if not rows:
@@ -1988,7 +1990,8 @@ def review_gate(wt: Path, run: str, tid: str, agent: dict) -> tuple[bool, str, d
     rec["notes"] = (res["a"].get("notes"), res["b"].get("notes"))
     rec["pair_why"] = res["why"]
     try:
-        (wt / "scratch" / "REVIEW.json").write_text(json.dumps(
+        from . import member_files
+        member_files.write_text(wt, "scratch/REVIEW.json", json.dumps(
             {"reviewers": [model_a, model_b], "calibrated_at": cal.get("iso"),
              "pair_bounds": cal.get("bounds"),
              "corpus": cal.get("corpus_cases"), "author_models": authors,
@@ -2225,6 +2228,7 @@ def land(runs=None, *, dry_run: bool = True, only=None, log=print) -> list[dict]
     members; ``dry_run`` (the default) checks and reviews but pushes and opens
     nothing. Returns one record per member considered:
     ``{"run", "id", "outcome": "refused"|"ready"|"opened"|"error", "why"}``."""
+    from . import member_files
     records: list[dict] = []
     results: list[dict] = []
     for run in (runs or sorted(p.name for p in ROOT.iterdir() if (p / "state.json").is_file())):
@@ -2241,18 +2245,27 @@ def land(runs=None, *, dry_run: bool = True, only=None, log=print) -> list[dict]
             if str(task.get("land") or "") == "none":
                 continue
             wt = Path(a["worktree"])
-            pr = wt / "scratch" / "PR.md"
-            if not pr.is_file():
-                continue
-            note = wt / "scratch" / "LANDING.txt"
             base = str(task.get("base") or "origin/main")
 
+            # Everything the lander reads from or writes into the member's
+            # worktree goes through member_files: a link at scratch/PR.md
+            # or scratch/LANDING.txt is the member's to make, and followed
+            # it read a file of the harness's as a PR body or wrote the note
+            # over any file the person can write (reproduced 2026-11-29).
             def done(outcome, why):
-                note.write_text(f"{outcome}: {why}\n")
+                try:
+                    member_files.write_text(wt, "scratch/LANDING.txt", f"{outcome}: {why}\n")
+                except OSError as exc:
+                    log(f"{run}/{tid}: scratch/LANDING.txt not written ({exc})")
                 results.append({"run": run, "id": tid, "outcome": outcome, "why": why})
                 _record(run, "land_" + outcome, tid, why=why[:300])
                 log(f"{run}/{tid}: {outcome} -- {why}")
 
+            if not member_files.is_regular(wt, "scratch/PR.md"):
+                if os.path.lexists(wt / "scratch" / "PR.md"):
+                    done("refused", "scratch/PR.md is not a regular file reached through "
+                                    "no link; the lander does not follow it")
+                continue
             try:
                 ok, why = check(wt, base, run=run, tid=tid)
             except Exception as exc:
@@ -2260,14 +2273,21 @@ def land(runs=None, *, dry_run: bool = True, only=None, log=print) -> list[dict]
                 # halted pass: without the note the next pass met the same
                 # branch first and stopped there too (measured 2026-11-29 with
                 # a branch whose test nested directories until the harness's
-                # cleanup raised).
-                done("refused", f"the check did not finish: {type(exc).__name__}: "
-                                f"{str(exc)[:200]}")
+                # cleanup raised). The exception's text stays on the harness
+                # side: the note goes into the member's tree.
+                log(f"{run}/{tid}: the check did not finish: {type(exc).__name__}: "
+                    f"{str(exc)[:500]}")
+                done("refused", f"the check did not finish ({type(exc).__name__}); "
+                                "the harness log has the detail")
                 continue
             if not ok:
                 done("refused", why)
                 continue
-            text = pr.read_text().strip().splitlines()
+            try:
+                text = member_files.read_text(wt, "scratch/PR.md", limit=1 << 20).strip().splitlines()
+            except OSError as exc:
+                done("refused", f"scratch/PR.md cannot be read ({exc})")
+                continue
             title, body = text[0].lstrip("# ").strip(), "\n".join(text[1:]).strip()
             # The PR text is public too: a home path or user name in it is refused.
             if HOME_PATH.search(title + "\n" + body) or HOME.name in (title + body):
@@ -2311,8 +2331,14 @@ def land(runs=None, *, dry_run: bool = True, only=None, log=print) -> list[dict]
             if push.returncode != 0:
                 done("error", f"push failed: {push.stderr.strip()[:200]}")
                 continue
-            bodyf = wt / "scratch" / "PR.body.md"
-            bodyf.write_text(body + "\n")
+            try:
+                member_files.write_text(wt, "scratch/PR.body.md", body + "\n")
+                bodyf = member_files.path_of(wt, "scratch/PR.body.md")
+                if bodyf is None:
+                    raise OSError("scratch/PR.body.md is not a regular file")
+            except OSError as exc:
+                done("error", f"the PR body could not be written: {exc}")
+                continue
             target = _forge_repo(repo)
             cmd = ["gh", "pr", "create", "--repo", target,
                    "--base", str(_swarm_settings().get("land_base") or "main"),
@@ -2321,7 +2347,10 @@ def land(runs=None, *, dry_run: bool = True, only=None, log=print) -> list[dict]
                 cmd.append("--draft")
             r = sh(cmd, repo)
             if r.returncode == 0:
-                pr.rename(pr.with_suffix(".md.opened"))
+                try:
+                    member_files.rename(wt, "scratch/PR.md", "scratch/PR.md.opened")
+                except OSError as exc:
+                    log(f"{run}/{tid}: scratch/PR.md not renamed ({exc})")
                 done("opened", r.stdout.strip())
             else:
                 done("error", (r.stderr or r.stdout).strip()[:300])

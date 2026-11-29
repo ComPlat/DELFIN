@@ -489,19 +489,48 @@ def denied_local_paths(repo: Path, cfg: dict | None = None, *, depth: int = 4,
     return out
 
 
+def _member_file(wt, rel: str) -> bool:
+    """Whether the member wrote ``rel`` as a regular file: a link in its
+    place reads as absent (``member_files.is_regular``)."""
+    from . import member_files
+    return member_files.is_regular(wt, rel)
+
+
 def _hidden(task: dict) -> list[str]:
     hide = [str(Path(p).expanduser()) for p in task.get("hide") or [] if p]
     hide.append(str(Path.home() / ".delfin"))
     return list(dict.fromkeys(hide))
 
 
-def _copy_in(src_dir: Path, dest: Path, depth: int = 2, limit: int = 2_000_000) -> None:
-    for f in (src_dir.glob("**/*") if src_dir.is_dir() else []):
-        rel = f.relative_to(src_dir)
-        if (f.is_file() and not f.is_symlink() and len(rel.parts) <= depth
-                and rel.parts[0] != "arms" and f.stat().st_size < limit):
-            (dest / rel).parent.mkdir(parents=True, exist_ok=True)
-            (dest / rel).write_bytes(f.read_bytes())
+def _copy_in(src_wt: Path, dest_wt: Path, dest_rel: str, depth: int = 2,
+             limit: int = 2_000_000) -> None:
+    """The files of ``src_wt/scratch`` (two levels, ``arms/`` left out, each
+    under ``limit`` bytes) copied to ``dest_rel`` below ``dest_wt``. Both
+    trees are members' worktrees, so both sides go through ``member_files``:
+    no link is followed on either -- a directory link in one member's
+    scratch would otherwise have been read for the other, and a link in the
+    other's would have taken the copy wherever it pointed."""
+    from . import member_files
+    from pathlib import PurePosixPath
+
+    def copy(rel_dir: str, level: int) -> None:
+        for f in member_files.list_files(src_wt, rel_dir):
+            try:
+                data = member_files.read_bytes(src_wt, f, limit=limit - 1)
+            except OSError:
+                continue
+            target = str(PurePosixPath(dest_rel, *PurePosixPath(f).parts[1:]))
+            try:
+                member_files.write_bytes(dest_wt, target, data, make_dirs=True)
+            except OSError:
+                continue
+        if level < depth:
+            for d in member_files.list_dirs(src_wt, rel_dir):
+                if PurePosixPath(d).parts[1:] == ("arms",):
+                    continue
+                copy(d, level + 1)
+
+    copy("scratch", 1)
 
 
 def member_argv(run: str, task: dict, *, session: str = "", cfg: dict | None = None,
@@ -557,14 +586,15 @@ def _launch(run: str, task: dict, repo: Path, session: str = "") -> dict:
     # either): the orchestrator reviews the branch and pushes it.
     _git(repo, "config", "extensions.worktreeConfig", "true")
     _git(repo, "config", "--worktree", "remote.origin.pushurl", _PUSH_NOWHERE, cwd=wt)
+    from . import member_files
     for src in task.get("attach") or []:
         p = Path(src).expanduser()
         if p.is_file():
-            (wt / "scratch").mkdir(exist_ok=True)
-            (wt / "scratch" / p.name).write_bytes(p.read_bytes())
+            member_files.mkdir(wt, "scratch")
+            member_files.write_bytes(wt, f"scratch/{p.name}", p.read_bytes())
     for ref in task.get("collect") or []:
         orun, _, otid = ref.partition("/")
-        _copy_in(run_dir(orun) / otid / "scratch", wt / "scratch" / "arms" / otid)
+        _copy_in(run_dir(orun) / otid, wt, f"scratch/arms/{otid}")
     log = d / f"{tid}.log"
     env = dict(os.environ, DELFIN_SWARM_RUN=run, DELFIN_NO_BROWSER="1",
                DELFIN_AGENT_LABEL=f"{run}/{tid}",
@@ -949,7 +979,7 @@ def status(run: str) -> dict:
                  "running" if alive(a["pid"]) else "ended")
         rows.append({"id": tid, "state": state,
                      "pid": a["pid"], "branch": a["branch"], "commits": commits, "dirty": dirty,
-                     "pr_md": (wt / "scratch" / "PR.md").is_file(),
+                     "pr_md": _member_file(wt, "scratch/PR.md"),
                      "stop_reason": res.get("stop_reason"), "error": (res.get("error") or "")[:200],
                      "resumes": a.get("resumes", 0), "marks": marks, "idle_min": idle_min,
                      "provider": t.get("provider"), "model": t.get("model")})
@@ -1007,8 +1037,8 @@ def _observe(run: str, silent_min: float) -> list[dict]:
                 wt = Path(a["worktree"])
                 new.append(record(run, "ended", tid, stop_reason=res.get("stop_reason"),
                                   error=(res.get("error") or "")[:300],
-                                  pr_md=(wt / "scratch" / "PR.md").is_file(),
-                                  realrun_asked=(wt / "scratch" / "realrun.json").is_file()))
+                                  pr_md=_member_file(wt, "scratch/PR.md"),
+                                  realrun_asked=_member_file(wt, "scratch/realrun.json")))
                 seen[key] = time.time()
         else:
             try:

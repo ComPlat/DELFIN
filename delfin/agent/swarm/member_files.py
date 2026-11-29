@@ -1,0 +1,296 @@
+"""Files inside a member's worktree, read and written by the harness.
+
+A member's worktree is the member's: every path in it, ``scratch/`` and
+its contents included, is something the member's code could have made,
+and a symbolic link is one of the things it can make. The harness reads
+``scratch/PR.md`` and ``scratch/realrun.json`` from there and writes
+``scratch/LANDING.txt``, ``scratch/REVIEW.json``, the real-run logs and
+the attached files into it. Through ``Path.read_text`` and
+``Path.write_text`` a link at any of those names was followed: a
+``LANDING.txt`` that was a link overwrote the file it pointed to -- any
+file the person can write, in a dry run too -- with text the member had
+partly chosen, and a linked ``PR.md`` made a file of the harness's into a
+PR body (reproduced 2026-11-29).
+
+This module is the one way the harness touches a path below a member's
+worktree. Every operation walks the path from the worktree root one
+component at a time on directory descriptors, each opened ``O_NOFOLLOW``
+(a link anywhere below the root, ``scratch`` itself included, refuses the
+operation -- :class:`MemberPathRefused`, an ``OSError``), and the final
+component is opened ``O_NOFOLLOW`` and checked on the descriptor to be a
+regular file; a read is capped in size. Walking on descriptors rather
+than checking paths and then opening them leaves no moment between the
+check and the open in which a component could be swapped for a link.
+
+The root itself is taken as the harness gave it (``state.json`` names it;
+the harness made it). ``..`` and absolute relative paths are refused.
+Callers catch ``OSError``: a refused path reads like a missing or
+unreadable file, which is what it is to the harness.
+"""
+from __future__ import annotations
+
+import fnmatch
+import os
+import stat
+from pathlib import Path, PurePosixPath
+from typing import Optional
+
+#: Reads above this size are refused: no file the harness reads from a
+#: worktree is this large (a PR body, a request, a run's log).
+DEFAULT_LIMIT = 16 * 1024 * 1024
+
+
+class MemberPathRefused(OSError):
+    """A path below a member's worktree that the harness will not follow:
+    a link on it, a component that is not a directory, a final component
+    that is not a regular file, ``..``, or a read above the size cap."""
+
+
+def _parts(rel) -> list[str]:
+    p = PurePosixPath(str(rel))
+    if p.is_absolute() or any(part in ("..", "") for part in p.parts):
+        raise MemberPathRefused(f"{rel!r} is not a plain relative path")
+    return list(p.parts)
+
+
+class _Walk:
+    """Directory descriptors from the worktree root down to the parent of
+    the final component, each opened ``O_NOFOLLOW``; closed on exit."""
+
+    def __init__(self, worktree, rel, *, make_dirs: bool = False) -> None:
+        self.root = str(worktree)
+        self.parts = _parts(rel)
+        if not self.parts:
+            raise MemberPathRefused("the worktree root itself is not a file")
+        self.make_dirs = make_dirs
+        self.fds: list[int] = []
+
+    def __enter__(self) -> "_Walk":
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | getattr(os, "O_DIRECTORY", 0)
+        try:
+            fd = os.open(self.root, flags)
+        except OSError as exc:
+            raise MemberPathRefused(f"the worktree {self.root} cannot be opened: {exc}")
+        self.fds.append(fd)
+        try:
+            for name in self.parts[:-1]:
+                try:
+                    nfd = os.open(name, flags, dir_fd=fd)
+                except FileNotFoundError:
+                    if not self.make_dirs:
+                        raise
+                    os.mkdir(name, 0o755, dir_fd=fd)
+                    nfd = os.open(name, flags, dir_fd=fd)
+                except OSError as exc:
+                    # ELOOP: a link where a directory was expected; ENOTDIR:
+                    # a file. Either way not a path the harness follows.
+                    raise MemberPathRefused(
+                        f"{'/'.join(self.parts)} below {self.root}: {name} is not a "
+                        f"directory the harness follows ({exc.strerror or exc})")
+                self.fds.append(nfd)
+                fd = nfd
+        except BaseException:
+            self.close()
+            raise
+        return self
+
+    @property
+    def dir_fd(self) -> int:
+        return self.fds[-1]
+
+    @property
+    def name(self) -> str:
+        return self.parts[-1]
+
+    def close(self) -> None:
+        for fd in self.fds:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        self.fds = []
+
+    def __exit__(self, *exc) -> None:
+        self.close()
+
+
+def _open_regular(walk: _Walk, flags: int, mode: int = 0o644) -> int:
+    """The final component opened ``O_NOFOLLOW`` relative to its parent and
+    checked to be a regular file; the descriptor."""
+    try:
+        fd = os.open(walk.name, flags | os.O_NOFOLLOW | os.O_CLOEXEC, mode,
+                     dir_fd=walk.dir_fd)
+    except FileNotFoundError:
+        raise
+    except OSError as exc:
+        raise MemberPathRefused(f"{'/'.join(walk.parts)} below {walk.root} is not a file "
+                                f"the harness follows ({exc.strerror or exc})")
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise MemberPathRefused(f"{'/'.join(walk.parts)} below {walk.root} is not a "
+                                    "regular file")
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def read_bytes(worktree, rel, *, limit: int = DEFAULT_LIMIT) -> bytes:
+    """The bytes of ``rel`` below ``worktree``. Raises ``FileNotFoundError``
+    when there is no such file and :class:`MemberPathRefused` (an
+    ``OSError``) for a link on the path, a non-regular file, or a file
+    above ``limit`` bytes."""
+    with _Walk(worktree, rel) as w:
+        fd = _open_regular(w, os.O_RDONLY)
+        try:
+            size = os.fstat(fd).st_size
+            if size > limit:
+                raise MemberPathRefused(f"{'/'.join(w.parts)} below {w.root} is {size} bytes, "
+                                        f"above the {limit}-byte cap")
+            chunks: list[bytes] = []
+            total = 0
+            while total <= limit:
+                b = os.read(fd, 1 << 20)
+                if not b:
+                    break
+                chunks.append(b)
+                total += len(b)
+            if total > limit:
+                raise MemberPathRefused(f"{'/'.join(w.parts)} below {w.root} grew past the cap")
+            return b"".join(chunks)
+        finally:
+            os.close(fd)
+
+
+def read_text(worktree, rel, *, limit: int = DEFAULT_LIMIT, errors: str = "replace") -> str:
+    """:func:`read_bytes` decoded as UTF-8 (``errors`` as for ``bytes.decode``)."""
+    return read_bytes(worktree, rel, limit=limit).decode("utf-8", errors)
+
+
+def write_bytes(worktree, rel, data: bytes, *, make_dirs: bool = False) -> None:
+    """Write ``data`` to ``rel`` below ``worktree``, creating or truncating a
+    regular file; never through a link. ``make_dirs`` creates missing
+    parent directories (never over a link)."""
+    with _Walk(worktree, rel, make_dirs=make_dirs) as w:
+        fd = _open_regular(w, os.O_WRONLY | os.O_CREAT | os.O_TRUNC)
+        try:
+            view = memoryview(data)
+            while view:
+                n = os.write(fd, view)
+                view = view[n:]
+        finally:
+            os.close(fd)
+
+
+def write_text(worktree, rel, text: str, *, make_dirs: bool = False) -> None:
+    write_bytes(worktree, rel, text.encode("utf-8"), make_dirs=make_dirs)
+
+
+def is_regular(worktree, rel) -> bool:
+    """Whether ``rel`` below ``worktree`` is a regular file reached through
+    no link. False for a link, a directory, a missing file, a refused path:
+    the harness treats each of those as "no such file"."""
+    try:
+        with _Walk(worktree, rel) as w:
+            st = os.stat(w.name, dir_fd=w.dir_fd, follow_symlinks=False)
+            return stat.S_ISREG(st.st_mode)
+    except OSError:
+        return False
+
+
+def mkdir(worktree, rel) -> None:
+    """Make the directory ``rel`` below ``worktree`` (parents too), each
+    component a real directory. An existing link or file in its place
+    refuses (``MemberPathRefused``)."""
+    with _Walk(worktree, rel, make_dirs=True) as w:
+        try:
+            os.mkdir(w.name, 0o755, dir_fd=w.dir_fd)
+        except FileExistsError:
+            st = os.stat(w.name, dir_fd=w.dir_fd, follow_symlinks=False)
+            if not stat.S_ISDIR(st.st_mode):
+                raise MemberPathRefused(f"{'/'.join(w.parts)} below {w.root} exists and is "
+                                        "not a directory")
+
+
+def rename(worktree, rel_from, rel_to) -> None:
+    """Rename a regular file below ``worktree`` to another name below it; a
+    link at either name refuses, and an existing regular file at the
+    destination is replaced."""
+    with _Walk(worktree, rel_from) as src, _Walk(worktree, rel_to) as dst:
+        st = os.stat(src.name, dir_fd=src.dir_fd, follow_symlinks=False)
+        if not stat.S_ISREG(st.st_mode):
+            raise MemberPathRefused(f"{'/'.join(src.parts)} below {src.root} is not a "
+                                    "regular file")
+        try:
+            dt = os.stat(dst.name, dir_fd=dst.dir_fd, follow_symlinks=False)
+            if not stat.S_ISREG(dt.st_mode):
+                raise MemberPathRefused(f"{'/'.join(dst.parts)} below {dst.root} exists and "
+                                        "is not a regular file")
+        except FileNotFoundError:
+            pass
+        os.rename(src.name, dst.name, src_dir_fd=src.dir_fd, dst_dir_fd=dst.dir_fd)
+
+
+def list_files(worktree, rel_dir, pattern: str = "*") -> list[str]:
+    """The regular files (no link followed) directly in the directory
+    ``rel_dir`` below ``worktree`` whose names match ``pattern``, as paths
+    relative to the worktree, sorted. An absent or refused directory lists
+    nothing."""
+    try:
+        parts = _parts(rel_dir)
+        # With a sentinel last component the walk's last descriptor is the
+        # listed directory itself, opened like every other component.
+        with _Walk(worktree, str(PurePosixPath(*parts, "x")) if parts else "x") as w:
+            dfd = os.dup(w.dir_fd)
+            try:
+                names = sorted(n for n in os.listdir(dfd) if fnmatch.fnmatch(n, pattern))
+                out = []
+                for n in names:
+                    st = os.stat(n, dir_fd=dfd, follow_symlinks=False)
+                    if stat.S_ISREG(st.st_mode):
+                        out.append(str(PurePosixPath(*parts, n)))
+                return out
+            finally:
+                os.close(dfd)
+    except OSError:
+        return []
+
+
+def list_dirs(worktree, rel_dir) -> list[str]:
+    """The real directories (no link followed) directly in ``rel_dir`` below
+    ``worktree``, as paths relative to the worktree, sorted; nothing for an
+    absent or refused directory."""
+    try:
+        parts = _parts(rel_dir)
+        with _Walk(worktree, str(PurePosixPath(*parts, "x")) if parts else "x") as w:
+            dfd = os.dup(w.dir_fd)
+            try:
+                out = []
+                for n in sorted(os.listdir(dfd)):
+                    st = os.stat(n, dir_fd=dfd, follow_symlinks=False)
+                    if stat.S_ISDIR(st.st_mode):
+                        out.append(str(PurePosixPath(*parts, n)))
+                return out
+            finally:
+                os.close(dfd)
+    except OSError:
+        return []
+
+
+def path_of(worktree, rel) -> Optional[Path]:
+    """The absolute path of ``rel`` below ``worktree`` when every component
+    down to it is a real directory and it is a regular file or absent;
+    None when the harness should not use the path (a link on it). For a
+    caller that must hand a path to another program after checking it."""
+    try:
+        with _Walk(worktree, rel) as w:
+            try:
+                st = os.stat(w.name, dir_fd=w.dir_fd, follow_symlinks=False)
+            except FileNotFoundError:
+                return Path(w.root, *w.parts)
+            if stat.S_ISREG(st.st_mode):
+                return Path(w.root, *w.parts)
+            return None
+    except OSError:
+        return None

@@ -163,8 +163,12 @@ class _Buffered:
         self._data = data
 
     def recv(self, n: int, *a):
+        # The whole buffer at once, whatever ``n``: the header reader takes
+        # the request's first bytes after the header end as ``rest`` and
+        # sends them on; bytes left here would never have been sent
+        # (measured: a POST split so that its body stayed buffered).
         if self._data:
-            out, self._data = self._data[:n], self._data[n:]
+            out, self._data = self._data, b""
             return out
         return self._sock.recv(n, *a)
 
@@ -291,6 +295,25 @@ def _endpoint_proxy(url: str, connector: Optional[Callable] = None):
         def _payload_refusal(self, url, h, perms):
             return None
 
+        def _refuse(self, conn, code: int, reason: str) -> None:
+            """``EgressProxy._refuse`` knows 403 and 407 (it records the 403);
+            every other code it labelled "Bad Gateway". The 400 and 503 this
+            proxy answers carry their own phrase."""
+            if code in (403, 407):
+                return super()._refuse(conn, code, reason)
+            from http import HTTPStatus
+            try:
+                phrase = HTTPStatus(code).phrase
+            except ValueError:
+                phrase = "Error"
+            body = (reason + "\n").encode("utf-8", "replace")
+            head = (f"HTTP/1.1 {code} {phrase}\r\nContent-Type: text/plain; charset=utf-8\r\n"
+                    f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n").encode()
+            try:
+                conn.sendall(head + body)
+            except OSError:
+                pass
+
         def close(self) -> None:
             # The helper copy staged beside the socket goes with the directory.
             try:
@@ -342,15 +365,42 @@ def remove_tree(path) -> None:
     p = str(path)
     if not p or p == "/" or not os.path.lexists(p):
         return
+    if os.path.islink(p):
+        # The path itself a link: the link goes, what it points to stays
+        # (chmod -R and rm -rf would both follow a link named on the line).
+        try:
+            os.unlink(p)
+        except OSError:
+            pass
+        return
     try:
+        # A directory the run left without permissions (mode 000) cannot be
+        # listed, so rm leaves it and the tree stays (measured: one such
+        # directory per gate run). GNU chmod -R changes no link it meets
+        # while recursing, so nothing outside the tree is touched.
+        subprocess.run(["chmod", "-R", "u+rwx", "--", p],
+                       stdin=subprocess.DEVNULL, capture_output=True, timeout=600)
         r = subprocess.run(["rm", "-rf", "--one-file-system", "--", p],
                            stdin=subprocess.DEVNULL, capture_output=True, timeout=600)
         if r.returncode == 0 and not os.path.lexists(p):
             return
     except Exception:
         pass
+
+    def _retry(func, target, _exc):
+        # The fallback where no GNU rm exists: give the owner the bits a
+        # removal needs and try the one step again; never raise out.
+        try:
+            parent = os.path.dirname(target.rstrip("/")) or target
+            for q in (parent, target):
+                if not os.path.islink(q):
+                    os.chmod(q, 0o700)
+            func(target)
+        except Exception:
+            pass
+
     try:
-        shutil.rmtree(p, ignore_errors=True)
+        shutil.rmtree(p, onerror=_retry)
     except Exception:
         pass
 
@@ -587,13 +637,17 @@ def argv(cmd: Sequence[str], *, worktree, home: str, write: Iterable = (),
     ``cwd`` inside a writable or readable bind (default: the worktree);
     ``env``, the environment the command will see (its PATH and PYTHONPATH
     entries are bound back read-only where a fresh mount hides them);
-    ``status_fd``, a pipe the cage's shell writes ``started`` to right
-    before the command (see :func:`run`; -1: none). Raises ``CageUnavailable``
+    ``status_fd``, a pipe the launcher (``_ANNOUNCE``, the harness
+    interpreter under ``-I``) writes ``started`` to and closes right before
+    it becomes the command (see :func:`run`; -1: none). Raises ``CageUnavailable``
     when a writable directory would re-expose a hidden home (a worktree at
     $HOME), or a path does not exist."""
     exe = _bwrap()
     if not exe:
         raise CageUnavailable("bubblewrap (bwrap) is not installed on this host")
+    cmd = list(cmd)
+    if status_fd >= 0:
+        cmd = [sys.executable, "-I", "-c", _ANNOUNCE, str(int(status_fd)), *cmd]
     homes = hidden_homes()
     wt = _real(worktree)
     rw = [wt, _real(home)] + [_real(p) for p in write]
@@ -697,15 +751,22 @@ def argv(cmd: Sequence[str], *, worktree, home: str, write: Iterable = (),
     # init is PID 1, and a command whose parent is PID 1 looks orphaned to
     # code that walks its ancestry (measured: a stop_all test failed caged
     # and passed uncaged until this).
-    script = '"$@"; exit $?'
-    if status_fd >= 0:
-        # Written before the command exists: the command can append to the
-        # pipe through /proc, never write its first line. Through /dev/fd,
-        # because dash's ``>&N`` takes one digit only (measured: "Bad fd
-        # number" for fd 12).
-        script = f"echo started > /dev/fd/{int(status_fd)}; " + script
-    args += ["--chdir", _real(cwd or wt), "--", "/bin/sh", "-c", script, "branch-code", *cmd]
+    args += ["--chdir", _real(cwd or wt), "--",
+             "/bin/sh", "-c", '"$@"; exit $?', "branch-code", *cmd]
     return args
+
+
+#: The launcher that announces the command on the status pipe and becomes
+#: it: ``python -I -c _ANNOUNCE <fd> <cmd...>``. It closes the pipe before
+#: the exec, so the command inherits no end of it; a shell could not (dash
+#: redirects one-digit descriptors only, and ``echo >/dev/fd/N`` left N
+#: open in the command). Written before the command exists: the command can
+#: append to the pipe through /proc, never write its first line.
+_ANNOUNCE = ("import os, sys\n"
+             "fd = int(sys.argv[1])\n"
+             "os.write(fd, b'started\\n')\n"
+             "os.close(fd)\n"
+             "os.execvp(sys.argv[2], sys.argv[2:])\n")
 
 
 def run(cmd: Sequence[str], *, worktree, write: Iterable = (), read: Iterable = (),
@@ -740,8 +801,9 @@ def run(cmd: Sequence[str], *, worktree, write: Iterable = (), read: Iterable = 
     that sentence. There is no uncaged fallback.
 
     Whether the command ran is read from a status pipe, not from the
-    output: the cage's shell (or, with ``endpoint``, the sandbox helper)
-    writes ``started`` to it right before the command, the helper writes
+    output: the launcher (or, with ``endpoint``, the sandbox helper)
+    writes ``started`` to it and closes it right before the command, so
+    the command inherits no end of it; the helper writes
     ``refused: ...`` when it does not run the command, and nothing is
     written when bwrap fails first. The command inherits no end of the
     pipe; what it can reach through ``/proc`` of the processes above it

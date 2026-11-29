@@ -86,8 +86,9 @@ def provider_endpoint(provider: str) -> str:
 def read_request(worktree: Path) -> dict:
     """The member's ``scratch/realrun.json``, checked; WaveError names what
     is wrong."""
+    from . import member_files
     try:
-        req = json.loads((Path(worktree) / "scratch" / "realrun.json").read_text())
+        req = json.loads(member_files.read_text(worktree, "scratch/realrun.json", limit=1 << 20))
     except (OSError, ValueError) as exc:
         raise wave.WaveError(f"scratch/realrun.json is missing or not JSON ({exc})")
     probes = req.get("probes") if isinstance(req, dict) else None
@@ -123,9 +124,11 @@ def _archive(repo: Path, ref: str, dest: Path) -> None:
     subprocess.run(["tar", "-x", "-C", str(dest)], input=tar, check=True)
 
 
-def _summary(log: Path) -> dict:
+def _summary(log) -> dict:
+    """The row of one run from its log: the path of a log, or its text."""
+    text = log if isinstance(log, str) else Path(log).read_text(errors="replace")
     tools, result = 0, {}
-    for line in log.read_text(errors="replace").splitlines():
+    for line in text.splitlines():
         if line.startswith('{"type": "tool_use"'):
             tools += 1
         elif line.startswith('{"type": "result"'):
@@ -139,7 +142,10 @@ def _summary(log: Path) -> dict:
 
 
 def _one(probe: dict, side: str, code: Path, provider: str, model: str, key: str,
-         out: Path) -> dict:
+         out: Path, *, worktree: Path | None = None) -> dict:
+    """One probe on one side; the row ``_summary`` makes of its log. The log
+    is written below ``worktree`` (``scratch/realrun/<probe>-<side>.jsonl``)
+    through ``member_files``; without a worktree, below ``out`` itself."""
     from .branch_cage import remove_tree
     # Not TemporaryDirectory: its cleanup recurses, and the run writes here.
     tmp = Path(tempfile.mkdtemp(prefix="delfin-realrun-"))
@@ -203,8 +209,17 @@ def _one(probe: dict, side: str, code: Path, provider: str, model: str, key: str
         except subprocess.TimeoutExpired as exc:
             text = (exc.stdout or "") if isinstance(exc.stdout, str) else ""
             text += "\n(timed out after 1500 s)"
-        log.write_text(_redact(text))
-        row = _summary(log)
+        text = _redact(text)
+        # Into the member's worktree through member_files: a link planted at
+        # the log's name would otherwise take the write wherever it points.
+        from . import member_files
+        root, rel = ((worktree, f"scratch/realrun/{log.name}") if worktree is not None
+                     else (out, log.name))
+        try:
+            member_files.write_text(root, rel, text)
+        except OSError as exc:
+            return {"error": f"the run's log could not be written: {exc}"}
+        row = _summary(text)
         row["s"] = round(time.time() - t0)
         return row
     finally:
@@ -230,8 +245,9 @@ def run(run_name: str, tid: str) -> dict:
         from delfin.agent.credentials import load_credential
         key = load_credential(PROVIDER_KEYS[provider]) or ""
     repo = Path(st.get("repo") or ".")
+    from . import member_files
     out = wt / "scratch" / "realrun"
-    out.mkdir(parents=True, exist_ok=True)
+    member_files.mkdir(wt, "scratch/realrun")      # never over a link of the member's
     rows = []
     from .branch_cage import remove_tree
     # The archives hold whatever the branch committed, a tree nested beyond
@@ -243,7 +259,8 @@ def run(run_name: str, tid: str) -> dict:
             _archive(wt if side == "branch" else repo, ref, Path(codes) / side)
         for probe in req["probes"]:
             for side in sides:
-                row = _one(probe, side, Path(codes) / side, provider, model, key, out)
+                row = _one(probe, side, Path(codes) / side, provider, model, key, out,
+                           worktree=wt)
                 rows.append({"probe": probe["name"], "side": side, **row})
     finally:
         remove_tree(codes)
@@ -260,7 +277,7 @@ def run(run_name: str, tid: str) -> dict:
     for r in rows:
         lines += ["", f"## {r['probe']} / {r['side']}: final answer (last 1200 characters)", "",
                   "```", r.get("answer") or "(none)", "```"]
-    (out / "summary.md").write_text(_redact("\n".join(lines) + "\n"))
+    member_files.write_text(wt, "scratch/realrun/summary.md", _redact("\n".join(lines) + "\n"))
     wave.record(run_name, "realrun", tid, rows=[{k: r.get(k) for k in ("probe", "side", "stop", "tools", "error")}
                                                 for r in rows])
     return {"run": run_name, "id": tid, "rows": rows, "summary": str(out / "summary.md")}

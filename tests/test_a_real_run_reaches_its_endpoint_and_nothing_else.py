@@ -236,23 +236,57 @@ def _connect(proxy) -> socket.socket:
     return s
 
 
+def _refused_count(held: list, wanted: int, deadline_s: float = 20.0) -> int:
+    """How many of ``held`` the proxy turned away: a 503 answer, or a
+    connection it closed before the client got to send or read (under load
+    the 503 and the close come before the client's ``sendall``, which then
+    raises ``BrokenPipeError``; a later read sees EOF or a reset). Readable
+    sockets are gathered with ``select`` under one deadline, so a slow host
+    costs waiting, not a wrong count; a held connection stays unreadable."""
+    import select
+    refused = 0
+    pending = list(held)
+    end = time.monotonic() + deadline_s
+    while pending and refused < wanted and time.monotonic() < end:
+        readable, _, errored = select.select(pending, [], pending, 0.5)
+        for s in set(readable) | set(errored):
+            pending.remove(s)
+            try:
+                data = s.recv(64)
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                refused += 1
+                continue
+            if not data or data.startswith(b"HTTP/1.1 503"):
+                refused += 1
+    return refused
+
+
 def test_the_forwarder_serves_a_bounded_number_of_connections_at_once():
     """A run can open the forwarder's socket as often as it likes; the
-    harness holds at most ``_MAX_CONNECTIONS`` threads for it and answers
-    503 to the rest (measured before: 4000 connections, 4005 threads)."""
+    harness holds at most ``_MAX_CONNECTIONS`` threads for it and turns the
+    rest away (measured before: 4000 connections, 4005 threads). Turned away
+    means a 503, or a connection already closed when the client sends --
+    under load the proxy's answer comes first (measured once in a 322-file
+    run at a host load of 500, as ``BrokenPipeError`` from ``sendall``)."""
+    cap = branch_cage._MAX_CONNECTIONS
     proxy = branch_cage._endpoint_proxy("https://endpoint.test/v1")
     held: list = []
+    refused_early = 0
     try:
         baseline = threading.active_count()
-        for _ in range(branch_cage._MAX_CONNECTIONS + 40):
+        for _ in range(cap + 40):
             s = _connect(proxy)
-            s.sendall(b"CONNECT a")           # a header that never finishes
+            try:
+                s.sendall(b"CONNECT a")           # a header that never finishes
+            except (BrokenPipeError, ConnectionResetError):
+                refused_early += 1
+                s.close()
+                continue
             held.append(s)
         time.sleep(0.5)
-        assert threading.active_count() - baseline <= branch_cage._MAX_CONNECTIONS + 2
-        refused = [s for s in held[branch_cage._MAX_CONNECTIONS:]
-                   if s.recv(64).startswith(b"HTTP/1.1 503")]
-        assert len(refused) >= 30, "connections above the cap were not answered 503"
+        assert threading.active_count() - baseline <= cap + 2
+        refused = refused_early + _refused_count(held, 40 - refused_early)
+        assert refused >= 40, f"{refused} of 40 connections above the cap were turned away"
     finally:
         for s in held:
             s.close()

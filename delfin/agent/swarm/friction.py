@@ -144,12 +144,17 @@ def collect(run_names: list[str] | None = None) -> list[dict]:
     for run in run_names if run_names is not None else wave.runs():
         for tid, a in wave.load_state(run)["agents"].items():
             model = str((a.get("task") or {}).get("model") or "")
-            sources = [(Path(a["log"]), "member")]
-            sources += [(p, "realrun:" + p.stem) for p in
-                        sorted((Path(a["worktree"]) / "scratch" / "realrun").glob("*.jsonl"))]
-            for path, src in sources:
+            from . import member_files
+            wt = Path(a["worktree"])
+            # The member's log is the harness's file; the real-run logs lie in
+            # the member's worktree and are read through member_files.
+            sources = [(lambda p=Path(a["log"]): p.read_text(errors="replace"), "member")]
+            sources += [(lambda rel=rel: member_files.read_text(wt, rel),
+                         "realrun:" + Path(rel).stem)
+                        for rel in member_files.list_files(wt, "scratch/realrun", "*.jsonl")]
+            for read, src in sources:
                 try:
-                    lines = path.read_text(errors="replace").splitlines()
+                    lines = read().splitlines()
                 except OSError:
                     continue
                 for kind, code, detail in records(lines):
