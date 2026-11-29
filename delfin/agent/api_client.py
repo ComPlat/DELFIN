@@ -7926,8 +7926,7 @@ def _mcp_call_refusal(fn_name: str, fn_args: dict,
             return json.dumps({"error": refusal})
         asked = True
         rule_hit = None
-    hook_block = _doc_executor._run_pre_tool_hooks(base, fn_args, permissions,
-                                                   role=False)
+    hook_block = _doc_executor._run_pre_tool_hooks(base, fn_args, permissions)
     if hook_block is not None:
         return json.dumps({"error": "blocked_by_hook",
                            "reason": hook_block[:1200]})
@@ -17960,13 +17959,13 @@ class _DocToolExecutor:
     def _run_pre_tool_hooks(
         self, name: str, arguments: dict,
         permissions: Optional["KitToolPermissions"],
-        *, role: bool = True,
     ) -> Optional[str]:
         """Run pre_tool_hook + settings PreToolUse hooks. Returns a block-reason
         string if a hook blocks, else None. Shared by execute() and the MCP
         dispatch path (which skips execute()) so a PreToolUse matcher on e.g.
         ``bash`` also catches ``mcp__kit-coding__bash`` (call with the base
-        name)."""
+        name). The role's spec hooks are not run here: both callers run
+        them after the gate's deny chain (``_pre_tool_use_block``)."""
         if permissions is None:
             return None
         if permissions.pre_tool_hook:
@@ -17974,7 +17973,7 @@ class _DocToolExecutor:
                 permissions.pre_tool_hook(name, arguments)
             except Exception:
                 pass
-        return _pre_tool_use_block(permissions, name, arguments, role=role)
+        return _pre_tool_use_block(permissions, name, arguments, role=False)
 
     def _run_post_tool_hooks(
         self, name: str, arguments: dict,
