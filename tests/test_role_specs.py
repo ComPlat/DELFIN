@@ -335,3 +335,23 @@ def test_no_tool_list_is_no_restriction_and_a_bad_name_is_an_error(dirs):
     spec, refusal = RS.resolved_spec_or_refusal("typo")
     assert spec.errors and refusal and "rm -rf" in refusal
     assert A._role_allowlist("typo") == frozenset()
+
+
+@pytest.mark.parametrize("locked", ["clerk", "office_agent"])
+def test_a_scope_lock_survives_a_mode_switch_out_of_the_role(dirs, locked):
+    """The engine stamps the next role on the same permissions when the
+    mode changes; the session that ran locked stays locked."""
+    _spec(dirs.user, "clerk", "---\nid: clerk\nscope_lock: true\n---\nbody\n")
+    perms = KitToolPermissions(workspace=dirs.ws, agent_role=locked)
+    assert perms.scope_locked
+    perms.agent_role = "builder_agent"
+    assert perms.scope_locked and perms.lock_workspace
+    assert perms.all_workspace_roots() == (dirs.ws,)
+    with pytest.raises(ValueError):
+        perms.add_extra_dir(dirs.state)
+
+
+def test_control_an_unlocked_role_switch_stays_unlocked(dirs):
+    perms = KitToolPermissions(workspace=dirs.ws, agent_role="builder_agent")
+    perms.agent_role = "explorer"
+    assert not perms.scope_locked and not perms.lock_workspace

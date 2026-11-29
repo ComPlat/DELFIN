@@ -11275,6 +11275,18 @@ class KitToolPermissions:
         # managed_policy.coerce_mode names. One attribute, every route.
         if key == "mode" and isinstance(value, str):
             value = _managed_mode(value)
+        # A scope lock outlives the role that brought it. Switching mode
+        # stamps the next role on these same permissions (engine, the
+        # dashboard); a session that ran under a locked role and switched
+        # out of it would otherwise have its door back in the same
+        # workspace. The lock becomes the session's own, in
+        # ``lock_workspace``, which no role change clears.
+        if key == "agent_role":
+            old = self.__dict__.get("agent_role") or ""
+            if (old and old != (value or "")
+                    and not self.__dict__.get("lock_workspace")
+                    and _role_is_scope_locked(old)):
+                object.__setattr__(self, "lock_workspace", True)
         object.__setattr__(self, key, value)
 
     def __post_init__(self) -> None:
