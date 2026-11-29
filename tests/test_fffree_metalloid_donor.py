@@ -37,14 +37,17 @@ from delfin.manta import decompose as DEC
 from delfin.manta import polyhedra as PLY
 from delfin.manta.converter_backend import _fffree_isomers
 
-# The distibine FF-free build depends on the RDKit release (2026-09-10, private register
-# #430): under RDKit 2025.3.5 and 2025.9.3 it builds a coordinated frame, under 2026.3.5 --
-# the release the CI resolves -- it returns None (the defect first filed as #353 on
-# 2026-09-06 in a 2026.3.5 environment).  A version-conditional expectation encodes the
-# measured state on both sides: expected to fail on 2026 (strict, so a root fix is noticed),
-# required to pass on 2025.  Removing the marker would turn the CI red; keeping it
-# unconditional turns every 2025 environment red.
-_RDKIT_2026 = int(rdkit.__version__.split(".")[0]) >= 2026
+# The distibine FF-free build depends on the RDKit release.  Measured on this
+# checkout (2026-11-29, two clean installs of the CI install command):
+#   * 2025.3.5 / 2025.9.3 (register #430, 2026-09-10): builds a coordinated frame;
+#   * 2026.3.5: returns None (the defect first filed as #353 on 2026-09-06 in a
+#     2026.3.5 environment) -- expected to FAIL here, strict, so a root fix is
+#     noticed. The nightly pins rdkit to 2026.3.5, so this must stay active;
+#   * 2026.9.2: builds again (measured 2026-11-29) -- the break is specific to
+#     the 2026.3 SERIES, not "all of 2026". A 2026.9+ environment must pass, so
+#     the marker is conditioned on the 2026.3 series only.
+_RDKIT_2026_3 = (int(rdkit.__version__.split(".")[0]) == 2026
+                 and int(rdkit.__version__.split(".")[1]) <= 3)
 
 # ATOQUV: Pd(II) coordinated by two o-phenylene-bis(dimethylstibine) chelates (4 Sb).
 ATOQUV_PD = ("[CH3][Sb+]1([CH3])[CH2]C2=CC=CC=C2[CH2][Sb+]([CH3])([CH3])[Pd-2]12"
@@ -134,7 +137,7 @@ def test_distibine_decomposes_consistently_with_flag(clean_env):
     assert d_pt["metal"] == "Pt"
 
 
-@pytest.mark.xfail(condition=_RDKIT_2026, strict=True, reason="distibine ligand builds no frame on the FF-free path (None) under RDKit >= 2026 -- builds under 2025.3.5 and 2025.9.3; RDKit-release-dependent construction, tracked in the private register (2026-09-06 #353, 2026-09-10 #430); strict so a root fix is noticed")
+@pytest.mark.xfail(condition=_RDKIT_2026_3, strict=True, reason="distibine FF-free build returns None on the RDKit 2026.3 SERIES (2026.3.5 measured 2026-11-29; first filed #353 2026-09-06) -- builds under 2025.x and again on 2026.9+ (2026.9.2 measured 2026-11-29); strict so a root fix of the 2026.3 break is noticed")
 def test_distibine_builds_coordinated_frame(clean_env):
     for k, v in _BUILD_FLAGS.items():
         clean_env.setenv(k, v)
@@ -203,7 +206,7 @@ def test_flag_on_inert_on_non_metalloid(clean_env):
 # --------------------------------------------------------------------------- #
 # determinism
 # --------------------------------------------------------------------------- #
-@pytest.mark.xfail(condition=_RDKIT_2026, strict=True, reason="distibine ligand builds no frame on the FF-free path (None) under RDKit >= 2026 -- builds under 2025.3.5 and 2025.9.3; RDKit-release-dependent construction, tracked in the private register (2026-09-06 #353, 2026-09-10 #430); strict so a root fix is noticed")
+@pytest.mark.xfail(condition=_RDKIT_2026_3, strict=True, reason="distibine FF-free build returns None on the RDKit 2026.3 SERIES (2026.3.5 measured 2026-11-29; first filed #353 2026-09-06) -- builds under 2025.x and again on 2026.9+ (2026.9.2 measured 2026-11-29); strict so a root fix of the 2026.3 break is noticed")
 def test_distibine_build_is_deterministic(clean_env):
     for k, v in _BUILD_FLAGS.items():
         clean_env.setenv(k, v)
