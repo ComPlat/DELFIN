@@ -246,8 +246,11 @@ def _check(branch):
 
 
 def test_a_conftest_that_prints_a_passing_line_and_exits_is_refused(branch):
+    """The branch owns pytest's configuration too: ``addopts = -s`` keeps
+    pytest's capture from swallowing the line the conftest prints."""
     branch["add"]("tests/test_new.py",
                   "def test_new():\n    assert False, 'this would expose the change'\n")
+    branch["add"]("pytest.ini", "[pytest]\naddopts = -s\n")
     branch["add"]("conftest.py",
                   "import os, sys\nprint('1 passed in 0.01s')\nsys.stdout.flush()\nos._exit(0)\n")
     ok, why = _check(branch)
