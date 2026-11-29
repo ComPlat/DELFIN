@@ -418,6 +418,7 @@ def _merge(base: RoleSpec, extra: RoleSpec) -> RoleSpec:
 # lookups run on every tool offer and every permission check, so a file
 # is parsed once per change of the spec or of its hooks file.
 _CACHE: dict[tuple, Optional[RoleSpec]] = {}
+_CACHE_MAX = 256
 
 
 def _cached_spec(path: Path) -> Optional[RoleSpec]:
@@ -434,9 +435,14 @@ def _cached_spec(path: Path) -> Optional[RoleSpec]:
     except OSError:
         hkey = (0, -1)
     key = (str(path), st.st_mtime_ns, st.st_size, *hkey)
-    if key not in _CACHE:
-        _CACHE[key] = _read_spec(path)
-    return _CACHE[key]
+    hit = _CACHE.get(key)
+    if hit is None and key not in _CACHE:
+        if len(_CACHE) >= _CACHE_MAX:
+            # Every edit of a spec adds a key; the stale ones are never
+            # read again, so a full cache is simply emptied.
+            _CACHE.clear()
+        hit = _CACHE[key] = _read_spec(path)
+    return hit
 
 
 def spec_for_role(role_id: str) -> Optional[RoleSpec]:
