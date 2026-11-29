@@ -7753,9 +7753,30 @@ def _role_spec_or_refusal(role: str):
     """
     try:
         from .role_specs import resolved_spec_or_refusal
-    except Exception:                                   # noqa: BLE001
-        return None, None
+    except Exception as exc:                            # noqa: BLE001
+        # The registry cannot even be imported. A role with a spec file
+        # may be one that declares a lock: refused, as for a registry
+        # that fails while answering. A role without one is unaffected.
+        if not _role_spec_file_exists(role):
+            return None, None
+        return None, (f"the role spec registry could not be loaded "
+                      f"({exc.__class__.__name__}); role {role!r} has a "
+                      "spec file, so it is locked and its calls are refused")
     return resolved_spec_or_refusal(role)
+
+
+def _role_spec_file_exists(role: str) -> bool:
+    """Whether ``<role>.md`` exists in the pack's or a user-side spec
+    directory, read without ``role_specs``. True on an error."""
+    try:
+        name = f"{(role or '').strip()}.md"
+        if name == ".md" or "/" in name:
+            return False
+        dirs = [Path(__file__).resolve().parent / "pack" / "role_specs",
+                *_role_spec_roots()]
+        return any((d / name).exists() for d in dirs)
+    except Exception:                                   # noqa: BLE001
+        return True
 
 
 _LOCKED_ROOTS_CACHE: tuple[Path, ...] | None = None
@@ -10227,9 +10248,10 @@ def _role_spec_roots() -> tuple[Path, ...]:
     protected with the rest of the agent's files."""
     roots = [Path.home() / ".delfin" / "role_specs"]
     try:
-        from .role_specs import SPEC_DIRNAME
         from .state_paths import state_root
-        roots.append(Path(state_root()) / SPEC_DIRNAME)
+        # The literal name, not role_specs.SPEC_DIRNAME: this must answer
+        # when role_specs itself cannot be imported.
+        roots.append(Path(state_root()) / "role_specs")
     except Exception:                                   # noqa: BLE001
         pass
     return tuple(roots)
@@ -10238,7 +10260,8 @@ def _role_spec_roots() -> tuple[Path, ...]:
 def _is_role_spec_path(resolved) -> bool:
     """Whether a write to *resolved* writes into a role-spec directory
     (``_role_spec_roots``), by the path as given or its real path, or
-    names such a directory itself. Never raises."""
+    names such a directory itself. Never raises: an error answers True,
+    so the write is asked about rather than let through."""
     try:
         cands = {Path(os.path.abspath(str(resolved))),
                  Path(os.path.realpath(str(resolved)))}
@@ -10248,7 +10271,7 @@ def _is_role_spec_path(resolved) -> bool:
                       Path(os.path.realpath(str(r)))}
         return any(c == r or r in c.parents for c in cands for r in roots)
     except Exception:                                   # noqa: BLE001
-        return False
+        return True
 
 
 def _is_memory_store_path(resolved) -> bool:

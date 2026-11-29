@@ -416,3 +416,38 @@ def test_a_spec_broken_at_switch_time_does_not_lock_an_unlocked_session(
     _spec(dirs.user, "clerk", "---\nid: clerk\nscope_lock: ture\n---\nbody\n")
     perms.agent_role = "builder_agent"
     assert not perms.lock_workspace and not perms.scope_locked
+
+
+def test_an_unimportable_registry_locks_a_role_with_a_spec_file(
+        dirs, monkeypatch):
+    import builtins
+    from delfin.agent import api_client as A
+    _spec(dirs.user, "clerk", "---\nid: clerk\n---\nbody\n")
+    real = builtins.__import__
+
+    def _no_registry(name, globals=None, locals=None, fromlist=(), level=0):
+        if name == "role_specs" or name.endswith(".role_specs"):
+            raise ImportError("registry missing")
+        return real(name, globals, locals, fromlist, level)
+
+    monkeypatch.setattr(builtins, "__import__", _no_registry)
+    spec, refusal = A._role_spec_or_refusal("clerk")
+    assert spec is None and refusal and "clerk" in refusal
+    assert A._role_is_scope_locked("clerk")
+    assert A._role_spec_or_refusal("no_such_role") == (None, None)
+
+
+def test_a_failing_path_check_counts_as_a_spec_path(monkeypatch):
+    from delfin.agent import api_client as A
+
+    def _boom():
+        raise RuntimeError("no home")
+    monkeypatch.setattr(A, "_role_spec_roots", _boom)
+    assert A._is_role_spec_path("/anything/at/all") is True
+
+
+def test_the_spec_cache_is_bounded(dirs):
+    for i in range(RS._CACHE_MAX + 40):
+        _spec(dirs.user, "clerk", f"---\nid: clerk\ndescription: {'x' * i}\n---\n")
+        RS.spec_for_role("clerk")
+    assert len(RS._CACHE) <= RS._CACHE_MAX
