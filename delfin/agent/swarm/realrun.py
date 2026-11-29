@@ -25,8 +25,12 @@ The side's code is the member's, so each run starts in the branch cage
 (``branch_cage.run``): the run's HOME and workspace are its only writable
 trees, the code copy is read-only, the person's home and its secrets are
 absent, and the environment holds the provider key and nothing else of
-the harness's. The network is shared -- the run has to reach the model
-endpoint -- which is the one way this cage is wider than the land gate's.
+the harness's. The network is the cage's own: the run reaches the
+provider's endpoint (``provider_endpoint``) through the cage's forwarder
+and nothing else -- not a service on the host's loopback, not another
+host. A provider whose endpoint is not known here gets no run. The key
+is in the run's environment because the run's own client sends it; what
+the key can reach is the endpoint alone.
 
 Each run is ``python -P -m delfin.agent.cli chat`` with ``PYTHONPATH`` on
 the side's code copy, checked to import from there: ``-P`` because a
@@ -56,6 +60,27 @@ _NAME = re.compile(r"^[a-z0-9-]{1,40}$")
 #: pinned by tests/test_a_wave_is_run_through_delfin.py).
 PROVIDER_KEYS = {"kit": "KIT_TOOLBOX_API_KEY", "blablador": "BLABLADOR_API_KEY",
                  "openai": "OPENAI_API_KEY", "anthropic": "ANTHROPIC_API_KEY"}
+#: The endpoints of the providers whose clients read a fixed URL
+#: (``api_client.create_client``); the two hosted ones are the client's.
+_FIXED_ENDPOINTS = {"openai": "https://api.openai.com/v1",
+                    "anthropic": "https://api.anthropic.com/v1"}
+
+
+def provider_endpoint(provider: str) -> str:
+    """The URL a run with ``provider`` must reach, or "" for a provider
+    whose endpoint is not known here: the cage then has nowhere to forward
+    to and the run is not started. KIT and Blablador come from
+    ``model_capabilities``, the same constants the client uses."""
+    p = str(provider or "").strip().lower()
+    try:
+        from delfin.agent import model_capabilities as _mc
+        if p == "kit":
+            return str(_mc._KIT_BASE_URL)
+        if p == "blablador":
+            return str(_mc._BLABLADOR_BASE_URL)
+    except Exception:
+        return ""
+    return _FIXED_ENDPOINTS.get(p, "")
 
 
 def read_request(worktree: Path) -> dict:
@@ -126,8 +151,13 @@ def _one(probe: dict, side: str, code: Path, provider: str, model: str, key: str
         # The side's code is the member's (on the branch side) and runs in
         # the branch cage: its HOME and workspace the only writable trees,
         # the code read-only, the person's home and its secrets absent. The
-        # network is shared because the run must reach the model endpoint;
-        # the provider key is the one variable handed in on purpose.
+        # network is the cage's own, with a forwarder to the provider's
+        # endpoint and to nothing else; the provider key is the one
+        # variable handed in on purpose.
+        endpoint = provider_endpoint(provider)
+        if not endpoint:
+            return {"error": f"the run was not started: no endpoint is known for the "
+                             f"provider {provider!r}, so the cage has nowhere to forward to"}
         base_env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"),
                     "LANG": "C.UTF-8", "PYTHONPATH": str(code)}
         grant = ({PROVIDER_KEYS[provider]: key}
@@ -142,8 +172,8 @@ def _one(probe: dict, side: str, code: Path, provider: str, model: str, key: str
             from . import branch_cage
             return branch_cage.run(cmd, worktree=ws, read=[code], home=home,
                                    base_env=base_env, env={"DELFIN_NO_BROWSER": "1"},
-                                   grant=grant, network=True, cwd=ws, timeout=timeout,
-                                   wrap=wrap, outer_env=outer)
+                                   grant=grant, endpoint=endpoint, cwd=ws,
+                                   timeout=timeout, wrap=wrap, outer_env=outer)
 
         from .branch_cage import CageUnavailable
         try:

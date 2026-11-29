@@ -13,7 +13,9 @@ cage (members never hold a forge credential) and refuses a branch unless:
     (``agent.swarm.test_python``), run serially at low priority and in the
     branch cage (``branch_cage``: no network, no credential, a fresh HOME,
     the worktree the only writable tree) -- they are the member's code, and
-    where that cage cannot be built they are not run and the branch is refused;
+    where that cage cannot be built they are not run and the branch is refused.
+    The verdict is the JUnit report pytest writes to a directory of the
+    gate's, not the run's last printed line (``_pytest_run``);
   * a model of a DIFFERENT family than the one that wrote the branch reviews
     the diff and finds nothing (``review_gate``). That reviewer must have
     passed the calibration corpus, or the branch is refused: the gate never
@@ -41,7 +43,7 @@ import socket
 import subprocess
 import sys
 from pathlib import Path
-from typing import NamedTuple
+from typing import NamedTuple, Optional
 
 HOME = Path.home()
 
@@ -82,23 +84,108 @@ def sh(args, cwd=None, timeout=1800):
     return subprocess.run(args, cwd=cwd, capture_output=True, text=True, timeout=timeout)
 
 
-def run_branch_code(cmd, tree, *, env=None, timeout=1800):
+def run_branch_code(cmd, tree, *, env=None, timeout=1800, write=()):
     """Run ``cmd`` -- code from a member's branch -- in ``tree``, caged.
 
     Input: an argv list (a test interpreter and its arguments, a grader
     script), the directory it runs in (the member's worktree or an archive
-    of its base), variables to add (filtered; see ``branch_cage.scrub_env``)
-    and a timeout. Output: the ``CompletedProcess`` with text output.
+    of its base), variables to add (filtered; see ``branch_cage.scrub_env``),
+    a timeout and ``write``, further directories the command may write
+    (a report directory of the gate's). Output: the ``CompletedProcess``
+    with text output.
 
     The one way this gate executes what a member wrote: through
     ``branch_cage.run``, at the lowest CPU and I/O priority, with ``tree``
-    the only writable directory, no network, no credential and a fresh
-    HOME. Raises ``branch_cage.CageUnavailable`` -- having run nothing --
-    where the cage cannot be built; every caller turns that into a refusal,
-    never into an uncaged run."""
+    and ``write`` the only writable directories, no network, no credential
+    and a fresh HOME. Raises ``branch_cage.CageUnavailable`` -- having run
+    nothing -- where the cage cannot be built; every caller turns that into
+    a refusal, never into an uncaged run."""
     from . import branch_cage
     return branch_cage.run(list(cmd), worktree=Path(tree), env=env, timeout=timeout,
+                           write=list(write),
                            wrap=lambda argv: ["nice", "-n", "15", "ionice", "-c3", *argv])
+
+
+def _junit_counts(report: Path) -> tuple[Optional[dict], str]:
+    """The counts of a pytest JUnit report: ``(counts, "")`` or ``(None, why)``.
+
+    Input: the report path. Output: ``tests``, ``failures``, ``errors``,
+    ``skipped`` summed over its test suites and ``passed`` derived from
+    them; or why no count can be read -- the file is missing, too large to
+    be a report, not XML, names no suite, or its ``tests`` attribute does
+    not match the test cases it lists. A report the run did not write is
+    not a verdict, and says so."""
+    import xml.etree.ElementTree as ET
+    try:
+        if not report.is_file():
+            return None, "the run left no JUnit report"
+        if report.stat().st_size > 16 * 1024 * 1024:
+            return None, "the JUnit report is too large to be one"
+        root = ET.parse(report).getroot()
+    except (OSError, ET.ParseError) as exc:
+        return None, f"the JUnit report cannot be read ({type(exc).__name__})"
+    suites = [root] if root.tag == "testsuite" else list(root.iter("testsuite"))
+    if not suites:
+        return None, "the JUnit report names no test suite"
+    counts = {"tests": 0, "failures": 0, "errors": 0, "skipped": 0}
+    for s in suites:
+        for k in counts:
+            try:
+                counts[k] += int(s.get(k) or 0)
+            except ValueError:
+                return None, f"the JUnit report's {k} count is not a number"
+    cases = sum(1 for _ in root.iter("testcase"))
+    if cases != counts["tests"]:
+        return None, (f"the JUnit report is inconsistent: {cases} test cases listed, "
+                      f"{counts['tests']} counted")
+    counts["passed"] = (counts["tests"] - counts["failures"] - counts["errors"]
+                        - counts["skipped"])
+    return counts, ""
+
+
+def _pytest_run(python: str, tree: Path, tests, *, env=None,
+                timeout: int = 1800) -> tuple[bool, str]:
+    """Run ``tests`` in ``tree`` on ``python`` the way this gate runs tests:
+    ``(green, one line)``.
+
+    Green means: the run exited 0 AND the JUnit report pytest wrote to a
+    directory of the gate's -- outside the tree, bound into the cage for
+    writing, read back and removed here -- counts at least one passed test
+    and no failure or error. The line names the counts, or why there is no
+    verdict. Not green: a non-zero exit, a failure or error, a run in which
+    nothing passed (all skipped), or no readable report.
+
+    Why a report and not the last line of output: both come from the
+    member's interpreter, but a conftest that prints ``1 passed`` and calls
+    ``os._exit(0)`` satisfied the line (measured 2026-11-29); forging the
+    report takes a deliberate write of a consistent XML document to a path
+    only the harness chose. That raises the bar, it does not close the gap:
+    the interpreter still runs the member's code, so the independent review
+    of the diff (``review_gate``) remains the guard this gate relies on.
+    Raises ``branch_cage.CageUnavailable`` like :func:`run_branch_code`."""
+    import shutil
+    import tempfile
+    report_dir = tempfile.mkdtemp(prefix="delfin-land-junit-")
+    report = Path(report_dir) / "report.xml"
+    try:
+        r = run_branch_code([python, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                             f"--junitxml={report}", *[str(t) for t in tests]],
+                            tree, env=env, timeout=timeout, write=[report_dir])
+        tail = ((r.stdout or "").strip().splitlines() or [""])[-1][:160]
+        counts, why = _junit_counts(report)
+    finally:
+        shutil.rmtree(report_dir, ignore_errors=True)
+    if counts is None:
+        return False, f"no verdict: {why} (exit {r.returncode}; last line: {tail!r})"
+    said = f"{counts['passed']} passed"
+    for k in ("failures", "errors", "skipped"):
+        if counts[k]:
+            said += f", {counts[k]} {k}"
+    if r.returncode != 0 or counts["failures"] or counts["errors"]:
+        return False, f"tests fail: {said} (exit {r.returncode})"
+    if counts["passed"] <= 0:
+        return False, f"no test passed ({said})"
+    return True, said
 
 
 def git(args, cwd, timeout=1800):
@@ -225,12 +312,10 @@ def _pytest_verdict(python: str, tree: Path, test: str) -> tuple[bool, str]:
     """
     if not (Path(tree) / test).is_file():
         return False, f"{test} does not exist in {Path(tree).name}"
-    # Caged; ``branch_cage.CageUnavailable`` goes to the caller, because
-    # "could not be run" must never read as "red on the base".
-    r = run_branch_code([python, "-m", "pytest", "-q", "-p", "no:cacheprovider",
-                         str(test)], tree, timeout=1800)
-    tail = ((r.stdout or "").strip().splitlines() or [""])[-1]
-    return r.returncode == 0, tail[:160]
+    # Caged, with the JUnit report as the verdict (``_pytest_run``);
+    # ``branch_cage.CageUnavailable`` goes to the caller, because "could
+    # not be run" must never read as "red on the base".
+    return _pytest_run(python, Path(tree), [test], timeout=1800)
 
 
 def _archive_tree(repo: Path, ref: str, dest: Path) -> None:
@@ -571,19 +656,15 @@ def check(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = "") 
     for py, group, env in ((PYCI, main_tests, None), (PYOPI, opi, {"DELFIN_OPI_REQUIRED": "1"})):
         if not group:
             continue
-        # The branch's tests are the member's code: caged, or not run at all.
+        # The branch's tests are the member's code: caged, or not run at all;
+        # the verdict is the JUnit report, not a printed line (_pytest_run).
         try:
-            r = run_branch_code([py, "-m", "pytest", "-q", "-p", "no:cacheprovider", *group],
-                                wt, env=env, timeout=3600)
+            green, said = _pytest_run(py, wt, group, env=env, timeout=3600)
         except CageUnavailable as exc:
             return False, f"the branch's tests were not run: {exc}"
-        tail = (r.stdout or "").strip().splitlines()[-1:] or [""]
-        if r.returncode != 0:
-            return False, f"tests fail ({Path(py).parent.parent.name}): {tail[0][:200]}"
-        # A run in which nothing passed proves nothing (all skipped).
-        if " passed" not in tail[0]:
-            return False, f"no test passed ({tail[0][:120]}) on {Path(py).parent.parent.name}"
-        results.append(tail[0][:120])
+        if not green:
+            return False, f"{said} ({Path(py).parent.parent.name})"
+        results.append(said[:120])
     # The proof each package in scratch/PR.md claims, checked AFTER the tests
     # the branch itself carries have been shown green: a branch whose own tests
     # do not run has nothing to prove anything with.

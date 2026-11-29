@@ -28,8 +28,23 @@ the secret list and the hide list are ``sandbox``'s):
   holding a ``.gitconfig`` with a neutral identity and nothing else; the
   person's own git configuration names a credential helper.
 * network -- a namespace of its own (loopback only, which reaches nothing
-  on the host) unless the caller asks for it by name: a real run has to
-  reach the model endpoint.
+  on the host). A caller that names an ``endpoint`` gets a way to that one
+  host and port and to nothing else: a proxy of the harness's
+  (``egress_proxy.EgressProxy``, allowing exactly the endpoint) listens on
+  a unix socket in a private directory bound read-only into the cage, and
+  ``landlock_exec.py`` -- the sandbox helper DELFIN's other cages run,
+  here with ``python -I`` from a copy beside that socket -- leads a
+  loopback port inside the namespace to it and sets the proxy variables
+  for the command. The namespace is not shared: a real run reaches its
+  model endpoint through the forwarder, and a service on the host's
+  loopback (a local model server, a message broker, a dashboard) is as
+  unreachable as from the land gate. The provider key still travels in
+  the command's environment: the branch's client pins its endpoint URL
+  and the tunnel is TLS end to end, so the harness cannot put the key in
+  on the way; with egress limited to the endpoint the key can only be
+  spent at the provider, which a real run does anyway. ``network=True``
+  shares the host's network for a caller that must have it and says so;
+  no caller in the harness does.
 * environment -- an allow-list (locale, PATH, the Python variables); a
   variable the caller adds is dropped when its name looks like a secret,
   unless it is handed in on purpose through ``grant``. Values never appear
@@ -50,9 +65,11 @@ import os
 import pwd
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 from typing import Callable, Iterable, Mapping, Optional, Sequence
+from urllib.parse import urlsplit
 
 #: Variables a caged command inherits from the harness, by exact name.
 _KEEP_ENV = frozenset({
@@ -83,11 +100,105 @@ _GITCONFIG = ("[user]\n\tname = DELFIN branch test\n"
 _PROBE_OK: Optional[bool] = None
 _PROBE_WHY = ""
 
+#: The sandbox helper that forwards a loopback port inside the cage to the
+#: endpoint proxy's socket: the harness's own copy, never the branch's.
+_HELPER_SRC = Path(__file__).resolve().parents[1] / "landlock_exec.py"
+
 
 class CageUnavailable(RuntimeError):
     """The cage cannot be built on this host, or policy refuses branch code.
 
     The message is one sentence a refusal can carry as it is."""
+
+
+def _endpoint_address(url: str) -> tuple[str, int]:
+    """``(host, port)`` of an endpoint URL; the port from the URL, else the
+    scheme's. Raises ``CageUnavailable`` for anything but an http(s) URL
+    with a host, because a forwarder to nowhere is not a forwarder."""
+    parts = urlsplit(str(url or "").strip())
+    try:
+        port = parts.port
+    except ValueError:
+        port = None
+        parts = parts._replace(scheme="")
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        raise CageUnavailable(f"the endpoint {str(url)[:80]!r} is not an http(s) URL "
+                              "with a host; the code was not run")
+    return parts.hostname, int(port or (443 if parts.scheme == "https" else 80))
+
+
+def _endpoint_proxy(url: str):
+    """A proxy that lets a caged command reach ``url``'s host and port and
+    refuses every other target, built on ``egress_proxy.EgressProxy`` (the
+    socket, the token, the serving and the relay are its); only the
+    decision is replaced. Raises ``CageUnavailable`` when it cannot be
+    started, so the caller refuses instead of running without it."""
+    host, port = _endpoint_address(url)
+    try:
+        from delfin.agent import egress_proxy as _ep
+    except Exception as exc:
+        raise CageUnavailable(f"the egress proxy cannot be imported ({type(exc).__name__}); "
+                              "the code was not run")
+
+    class _EndpointProxy(_ep.EgressProxy):
+        """One ``(host, port)``: allowed; everything else: refused, with
+        nobody to ask. No upload limit either way -- a chat request with
+        a long context is an upload by size, and the endpoint is the one
+        place the run is meant to send it."""
+
+        def __init__(self) -> None:
+            super().__init__(allowed_domains=[host], allowed_ports=[port],
+                             upload_ask_bytes=0, upload_domains=[host])
+            self.endpoint = (host.lower(), int(port))
+
+        def decide(self, h, p, *, method="CONNECT", body_bytes=0, perms=None,
+                   peer_pid=0):
+            if (str(h or "").lower(), int(p)) == self.endpoint:
+                return "allow", "", False
+            return "deny", (f"blocked: this real run reaches {host}:{port} and "
+                            f"nothing else; {h}:{p} is not it"), False
+
+        def settle(self, h, p, *, method="CONNECT", body_bytes=0, perms=None,
+                   peer_pid=0):
+            verdict, why, _ = self.decide(h, p, method=method, body_bytes=body_bytes,
+                                          perms=perms, peer_pid=peer_pid)
+            return None if verdict == "allow" else why
+
+        def known(self, h, perms=None):
+            return str(h or "").lower() == self.endpoint[0]
+
+        def upload_allowed(self, h):
+            return self.known(h)
+
+        def _payload_refusal(self, url, h, perms):
+            return None
+
+    try:
+        return _EndpointProxy()
+    except (OSError, ValueError) as exc:
+        raise CageUnavailable(f"the forwarder to {host}:{port} could not start ({exc}); "
+                              "the code was not run")
+
+
+def _forwarded(cmd: Sequence[str], proxy) -> list[str]:
+    """``cmd`` under the sandbox helper, which serves a loopback port inside
+    the cage's network namespace leading to ``proxy``'s socket and sets the
+    proxy variables for the command (``--netns 1``: the namespace is the
+    caller's; ``--fs 0 --guard 0``: the cage's own layers hold the files
+    and the sockets; ``--strict 1``: an unreachable proxy refuses the
+    command, exit 126). The helper is a copy of the harness's own beside
+    the socket, run with ``python -I`` so that the branch's ``PYTHONPATH``
+    cannot put a module in front of the standard library it uses."""
+    d = os.path.dirname(proxy.socket_path)
+    helper = os.path.join(d, "landlock_exec.py")
+    try:
+        shutil.copyfile(_HELPER_SRC, helper)
+    except OSError as exc:
+        raise CageUnavailable(f"the sandbox helper cannot be staged ({exc}); "
+                              "the code was not run")
+    return [sys.executable, "-I", helper, "--fs", "0", "--guard", "0", "--netns", "1",
+            "--net", "proxy", "--strict", "1", "--proxy-socket", proxy.socket_path,
+            "--proxy-token-file", proxy.token_file_for(None), "--", *cmd]
 
 
 def _settings() -> dict:
@@ -439,7 +550,7 @@ def run(cmd: Sequence[str], *, worktree, write: Iterable = (), read: Iterable = 
         env: Optional[Mapping[str, str]] = None,
         grant: Optional[Mapping[str, str]] = None,
         base_env: Optional[Mapping[str, str]] = None,
-        home=None, network: bool = False, cwd=None,
+        home=None, network: bool = False, endpoint: str = "", cwd=None,
         timeout: Optional[float] = None,
         wrap: Optional[Callable[[list], list]] = None,
         outer_env: Optional[Mapping[str, str]] = None) -> subprocess.CompletedProcess:
@@ -450,17 +561,24 @@ def run(cmd: Sequence[str], *, worktree, write: Iterable = (), read: Iterable = 
     see :func:`scrub_env`), ``grant`` variables handed in on purpose,
     ``base_env`` the environment to filter instead of the harness's own;
     ``home`` a directory to use as HOME (default: a fresh one, removed
-    afterwards); ``network`` to share the host's network; ``wrap`` a
-    function that puts an outer wrapper around the finished argv (a
-    ``systemd-run --scope``), whose own variables ``outer_env`` reach only
-    it. Output: the ``CompletedProcess`` with text output, as
+    afterwards); ``endpoint`` an http(s) URL whose host and port are the
+    one place the command may reach, through the forwarder (see the
+    module); ``network`` to share the host's network instead (never
+    together with ``endpoint``); ``wrap`` a function that puts an outer
+    wrapper around the finished argv (a ``systemd-run --scope``), whose
+    own variables ``outer_env`` reach only it. Output: the
+    ``CompletedProcess`` with text output, as
     ``subprocess.run(capture_output=True, text=True)`` gives it; raises
     ``subprocess.TimeoutExpired`` after ending the whole group.
 
     Raises ``CageUnavailable`` -- and runs nothing -- when policy refuses
-    branch code, when bubblewrap cannot build the cage here, or when the
-    cage fails at setup (bwrap's own diagnostic on stderr): the caller
-    refuses with that sentence. There is no uncaged fallback."""
+    branch code, when bubblewrap cannot build the cage here, when the
+    forwarder to ``endpoint`` cannot be started or refuses (the helper's
+    exit 126), or when the cage fails at setup (bwrap's own diagnostic on
+    stderr): the caller refuses with that sentence. There is no uncaged
+    fallback."""
+    if network and endpoint:
+        raise ValueError("network=True and endpoint= contradict each other")
     if policy() == "refuse":
         raise CageUnavailable("agent.swarm.branch_code is \"refuse\": no code "
                               "from a member's branch is run on this host")
@@ -469,6 +587,7 @@ def run(cmd: Sequence[str], *, worktree, write: Iterable = (), read: Iterable = 
         raise CageUnavailable(f"the cage for branch code cannot be built: {why}; "
                               "the code was not run")
     made = None
+    proxy = None
     if home is None:
         made = tempfile.mkdtemp(prefix="delfin-branch-home-")
         home = made
@@ -477,6 +596,10 @@ def run(cmd: Sequence[str], *, worktree, write: Iterable = (), read: Iterable = 
         if made:
             # Only in a home this call made: a caller's home is the caller's.
             (Path(home) / ".gitconfig").write_text(_GITCONFIG)
+        if endpoint:
+            proxy = _endpoint_proxy(endpoint)
+            cmd = _forwarded(cmd, proxy)
+            read = [*read, os.path.dirname(proxy.socket_path)]
         full_env = scrub_env(env, grant, base_env)
         full_env.update({"HOME": home, "TMPDIR": "/tmp", "TMP": "/tmp", "TEMP": "/tmp",
                          "XDG_CONFIG_HOME": os.path.join(home, ".config"),
@@ -496,7 +619,13 @@ def run(cmd: Sequence[str], *, worktree, write: Iterable = (), read: Iterable = 
         if r.returncode != 0 and err.startswith("bwrap:"):
             raise CageUnavailable("the cage for branch code failed to start: "
                                   + err.splitlines()[0][:200] + "; the code was not run")
+        if proxy is not None and r.returncode == 126 and err.startswith("refused:"):
+            # The helper's own refusal (its proxy unreachable): nothing ran.
+            raise CageUnavailable("the forwarder to the endpoint refused to start: "
+                                  + err.splitlines()[0][:200])
         return r
     finally:
+        if proxy is not None:
+            proxy.close()
         if made:
             shutil.rmtree(made, ignore_errors=True)
