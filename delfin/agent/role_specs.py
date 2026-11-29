@@ -27,10 +27,38 @@ Each field has one consumer in the product:
   (``memory_store.domain_for_role`` and the recall blocks of
   ``prompt_loader``).
 
+* ``<id>.hooks.json`` -- a sibling file in the same spec directory, with
+  the schema of the ``hooks`` object of ``settings.json`` (``hooks``
+  module). Its hooks run only while ``<id>`` is the active role
+  (``api_client._session_hooks`` and ``api_client._pre_tool_use_block``).
+  The frontmatter reader is line-based and cannot carry the nested
+  structure, so hooks live in the sibling file and only there.
+
+Role hooks
+----------
+Role hooks are the hooks of ``hooks.py`` -- the same schema, the same
+runner, the same stripped child environment (no provider key, no token)
+-- with three rules of their own:
+
+* They are read only next to a valid spec in one of the two spec
+  directories, never from the workspace; workspace hooks keep their own
+  trust rule (``workspace_trust``) unchanged.
+* They can only add checks. A hook can block a call and nothing more
+  (``hooks.HookResult.blocks``; an ``approve`` decision is not read by
+  any caller), and it runs after the gate has already had its say, so it
+  cannot allow what the gate or another hook refused.
+* A PreToolUse role hook fails CLOSED: a hook that times out, crashes,
+  cannot be started, or a hooks file that cannot be read or holds an
+  entry that was dropped, refuses the call. A role hook is part of the
+  role's guarantee, like ``scope_lock``, and a guard that silently stops
+  running looks exactly like a guard that found nothing. Settings hooks
+  keep their tolerant behaviour; only the role's guard is held to this.
+
 Where specs come from
 ---------------------
 Two directories and no others: the shipped pack (``pack/role_specs``) and
-the user's state root (``~/.delfin/role_specs``, or ``$DELFIN_STATE``).
+the user's state root (``~/.delfin/role_specs``, or ``$DELFIN_STATE``),
+and the hooks file beside each spec from the same directory.
 The workspace is never consulted. A spec decides whether a session is
 contained, and a workspace is exactly the text the agent and anything it
 downloaded can write: a spec read from there would let the contained
@@ -43,17 +71,19 @@ A user spec for a role the pack also specifies can only TIGHTEN it:
 ``memory_domain`` are kept as shipped (a group is a capability, so a user
 file adding one would widen the role), and the pack's prompt stays. A user
 file therefore cannot drop a lock, a group or a domain the shipped spec
-states -- the failure that would otherwise be silent, since a role without
+states. Hooks are the union: a user spec adds its hooks after the pack's
+and cannot remove one -- the failure that would otherwise be silent, since a role without
 its lock still runs.
 Subagent presets (``~/.delfin/subagents``) are a separate registry and are
 not read here, so a preset of the same name cannot shadow a spec either.
 """
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 from .state_paths import state_root
 
@@ -61,6 +91,9 @@ from .state_paths import state_root
 SPEC_DIRNAME = "role_specs"
 
 _PACK_SPEC_DIR = Path(__file__).resolve().parent / "pack" / SPEC_DIRNAME
+
+#: The suffix of a spec's hooks file: ``<id>.hooks.json`` beside ``<id>.md``.
+HOOKS_SUFFIX = ".hooks.json"
 
 _ID_RE = re.compile(r"^[a-z][a-z0-9_-]{0,63}$")
 
@@ -75,6 +108,12 @@ class RoleSpec:
     tool_groups: tuple[str, ...] = ()
     memory_domain: str = ""
     prompt: str = ""
+    #: ``(event, hooks.HookCommand)`` pairs from the spec's hooks file,
+    #: pack first.
+    hooks: tuple[tuple[str, Any], ...] = ()
+    #: What could not be read from a hooks file. Non-empty means the
+    #: role's guard is incomplete, and its PreToolUse calls are refused.
+    hook_errors: tuple[str, ...] = ()
 
 
 def spec_dirs() -> tuple[Path, ...]:
@@ -112,6 +151,48 @@ def _parse_domain(raw: object) -> str:
     return value if value in MEMORY_DOMAINS else ""
 
 
+def _hooks_path(spec_path: Path) -> Path:
+    return spec_path.with_name(spec_path.stem + HOOKS_SUFFIX)
+
+
+def _read_spec_hooks(spec_path: Path) -> tuple[tuple, tuple[str, ...]]:
+    """``(hooks, errors)`` from the hooks file beside *spec_path*.
+
+    No file is no hooks and no error. Everything that is present but not
+    loaded -- unreadable JSON, no ``hooks`` object, an unknown event, an
+    entry the hooks loader dropped or would skip -- is an error, because
+    for a role's guard a dropped entry is a removed check.
+    """
+    hp = _hooks_path(spec_path)
+    if not hp.is_file():
+        return (), ()
+    try:
+        raw = json.loads(hp.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
+        return (), (f"{hp}: unreadable ({exc.__class__.__name__})",)
+    from .hooks import HooksConfig, _VALID_EVENTS, _merge_hooks
+    errors: list[str] = []
+    events = raw.get("hooks") if isinstance(raw, dict) else None
+    if not isinstance(events, dict):
+        return (), (f"{hp}: no 'hooks' object",)
+    for event, entries in events.items():
+        if event not in _VALID_EVENTS:
+            errors.append(f"{hp}: unknown event {event!r}")
+        elif not isinstance(entries, list):
+            errors.append(f"{hp}: [{event}] is not a list")
+    cfg = HooksConfig()
+    _merge_hooks(cfg, raw, source=hp)
+    errors.extend(cfg.warnings)
+    pairs = []
+    for event, cmds in cfg.by_event.items():
+        for cmd in cmds:
+            if cmd.type != "command" or not cmd.command.strip():
+                errors.append(f"{hp}: [{event}] entry without a command")
+                continue
+            pairs.append((event, cmd))
+    return tuple(pairs), tuple(errors)
+
+
 def _read_spec(path: Path) -> Optional[RoleSpec]:
     """Parse one spec file, or None when it is not a valid spec.
 
@@ -129,6 +210,7 @@ def _read_spec(path: Path) -> Optional[RoleSpec]:
     role_id = str(meta.get("id") or meta.get("name") or "").strip()
     if role_id != path.stem or not _ID_RE.match(role_id):
         return None
+    hooks, hook_errors = _read_spec_hooks(path)
     return RoleSpec(
         id=role_id,
         description=str(meta.get("description") or "").strip(),
@@ -136,6 +218,8 @@ def _read_spec(path: Path) -> Optional[RoleSpec]:
         tool_groups=_parse_groups(meta.get("tool_group")),
         memory_domain=_parse_domain(meta.get("memory_domain")),
         prompt=body.strip(),
+        hooks=hooks,
+        hook_errors=hook_errors,
     )
 
 
@@ -148,12 +232,15 @@ def _merge(base: RoleSpec, extra: RoleSpec) -> RoleSpec:
         tool_groups=base.tool_groups,
         memory_domain=base.memory_domain,
         prompt=base.prompt,
+        hooks=base.hooks + extra.hooks,
+        hook_errors=base.hook_errors + extra.hook_errors,
     )
 
 
-# (path, mtime_ns, size) -> parsed spec. The lookups run on every tool
-# offer and every permission check, so a file is parsed once per change.
-_CACHE: dict[tuple[str, int, int], Optional[RoleSpec]] = {}
+# (path, mtime_ns, size, hooks mtime_ns, hooks size) -> parsed spec. The
+# lookups run on every tool offer and every permission check, so a file
+# is parsed once per change of the spec or of its hooks file.
+_CACHE: dict[tuple, Optional[RoleSpec]] = {}
 
 
 def _cached_spec(path: Path) -> Optional[RoleSpec]:
@@ -161,7 +248,12 @@ def _cached_spec(path: Path) -> Optional[RoleSpec]:
         st = path.stat()
     except OSError:
         return None
-    key = (str(path), st.st_mtime_ns, st.st_size)
+    try:
+        hst = _hooks_path(path).stat()
+        hkey = (hst.st_mtime_ns, hst.st_size)
+    except OSError:
+        hkey = (0, -1)
+    key = (str(path), st.st_mtime_ns, st.st_size, *hkey)
     if key not in _CACHE:
         _CACHE[key] = _read_spec(path)
     return _CACHE[key]
@@ -202,3 +294,22 @@ def memory_domain(role_id: str) -> str:
     """The memory domain *role_id*'s spec declares, or ""."""
     spec = spec_for_role(role_id)
     return spec.memory_domain if spec else ""
+
+
+def hooks_for_role(role_id: str):
+    """The hooks *role_id*'s spec declares, as a ``hooks.HooksConfig``.
+
+    Empty for a role without a spec or without a hooks file. The
+    config's ``warnings`` carry the spec's ``hook_errors``; a caller that
+    runs the role's PreToolUse guard refuses the call when they are
+    non-empty (``api_client._role_spec_pre_tool_block``).
+    """
+    from .hooks import HooksConfig
+    cfg = HooksConfig()
+    spec = spec_for_role(role_id)
+    if spec is None:
+        return cfg
+    for event, cmd in spec.hooks:
+        cfg.by_event.setdefault(event, []).append(cmd)
+    cfg.warnings.extend(spec.hook_errors)
+    return cfg
