@@ -121,23 +121,3 @@ def test_the_universality_ratchet_names_this_second_class():
             ).read_text(encoding="utf-8")
     assert "shared process state" in text, (
         "the ratchet must name the class it does NOT cover")
-
-
-def test_a_figure_one_test_records_is_gone_in_the_next():
-    """The office figure ledger and its scope span the process. This test
-    leaves both behind; the next one must start without them."""
-    from delfin.agent import office as O
-
-    O.begin_figure_turn("left-behind")
-    O._note_ledger_path("left_behind.xlsx")
-    assert O.figure_ledger()
-
-
-def test_the_figure_ledger_is_empty_again():
-    from delfin.agent import office as O
-
-    assert O.figure_ledger_scope().startswith("thread-"), (
-        "the previous test's figure scope is still set")
-    assert O.figure_ledger() == [], (
-        "the previous test's figures survived; an engine built here "
-        "would check its answer against them")

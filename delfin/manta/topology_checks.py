@@ -979,7 +979,7 @@ def _organic_fragment_signature_xyz(xyz_delfin: str) -> "frozenset | None":
         return None
 
 
-def _heavy_component_stats_xyz(xyz_delfin: str, ml_distance_edges: bool = False) -> Optional[Tuple[int, int, int]]:
+def _heavy_component_stats_xyz(xyz_delfin: str) -> Optional[Tuple[int, int, int]]:
     """Return heavy-atom component stats for XYZ via Open Babel, incl. metals."""
     if not OPENBABEL_AVAILABLE:
         return None
@@ -1006,58 +1006,9 @@ def _heavy_component_stats_xyz(xyz_delfin: str, ml_distance_edges: bool = False)
             if i1 in adj and i2 in adj:
                 adj[i1].add(i2)
                 adj[i2].add(i1)
-        if ml_distance_edges or os.environ.get("DELFIN_MANTA_ML_DISTANCE_EDGES", "0") == "1":
-            for i1, i2 in _ml_distance_edges_for_components(lines):
-                if i1 in adj and i2 in adj:
-                    adj[i1].add(i2)
-                    adj[i2].add(i1)
         return _component_stats_from_adj(adj)
     except Exception:
         return None
-
-
-# 29.11.2026 (DELFIN_MANTA_ML_DISTANCE_EDGES; library default off, shipped as 'guppy' in the champion
-# construction env, cli_manta._CHAMPION_EXTRA_ENV, which every entry point applies): the heavy-atom component count of the XYZ side took its
-# metal-donor bonds from Open Babel's bond perception alone, which does not perceive them for e.g. [Fe(OH2)6]:
-# a converged octahedral FeO6 (Fe-O 2.01-2.09 A) read as 7 components against 1 from the SMILES, so every GUPPY run
-# was rejected and smiles_converter=MANTA failed.  With the switch, a metal and a heavy atom are also joined when
-# their distance is at most ML_EDGE_FRAC x MANTA's own M-D check length (_check_ml_bond_length, the length every
-# M-D check of this module uses); a ligand that really left the metal (> 1.30 x its length) stays a fragment.
-# Scope: DELFIN_MANTA_ML_DISTANCE_EDGES=guppy -> only GUPPY's post-xTB check (guppy_sampling._topology_checks_pass,
-# the defect's place; the constructor's own frames stay byte-identical); =1 -> every caller of the component count,
-# which also admits construction candidates the count rejected (measured 29.11.: alternative binding modes such as
-# an abnormal-carbene 'alt-C' isomer can then become frame 0) -- not for shipping without the user's review;
-# any other value (off, 0, unset) -> the old check exactly.
-ML_EDGE_FRAC = 1.30
-
-
-def ml_distance_edges_for_guppy() -> bool:
-    """True when GUPPY's post-xTB topology check counts metal-donor contacts by distance (switch 'guppy' or '1')."""
-    return os.environ.get("DELFIN_MANTA_ML_DISTANCE_EDGES", "0") in ("1", "guppy")
-
-
-def _ml_distance_edges_for_components(lines: List[str]) -> List[Tuple[int, int]]:
-    """(i, j) pairs, 1-based like Open Babel, of metal - heavy atom contacts within ML_EDGE_FRAC x the M-D length."""
-    atoms = []
-    for line in lines:
-        p = line.split()
-        if len(p) < 4:
-            return []
-        atoms.append((p[0], float(p[1]), float(p[2]), float(p[3])))
-    out = []
-    for i, (si, xi, yi, zi) in enumerate(atoms):
-        if si not in _METAL_SET:
-            continue
-        for j, (sj, xj, yj, zj) in enumerate(atoms):
-            if j == i or sj == "H" or (sj in _METAL_SET and j < i):
-                continue
-            ref = float(_get_ml_bond_length(si, sj)) if sj not in _METAL_SET else 0.0
-            if ref <= 0.0:
-                continue
-            d = math.sqrt((xi - xj) ** 2 + (yi - yj) ** 2 + (zi - zj) ** 2)
-            if d <= ML_EDGE_FRAC * ref:
-                out.append((i + 1, j + 1))
-    return out
 
 
 def _global_heavy_connectivity_ok(
@@ -1065,7 +1016,6 @@ def _global_heavy_connectivity_ok(
     original_smiles: str,
     max_extra_components: int = 1,
     min_largest_frac: float = 0.70,
-    ml_distance_edges: bool = False,
 ) -> bool:
     """Reject severely fragmented heavy-atom graphs vs original SMILES.
 
@@ -1074,7 +1024,7 @@ def _global_heavy_connectivity_ok(
     internally intact.
     """
     orig_stats = _heavy_component_stats_smiles(original_smiles)
-    xyz_stats = _heavy_component_stats_xyz(xyz_delfin, ml_distance_edges=ml_distance_edges)
+    xyz_stats = _heavy_component_stats_xyz(xyz_delfin)
     if orig_stats is None or xyz_stats is None:
         return True
 
@@ -1336,7 +1286,7 @@ def _verify_metal_connectivity(
         return False
 
 
-def _fragment_topology_ok(xyz_delfin: str, original_smiles: str, ml_distance_edges: bool = False) -> bool:
+def _fragment_topology_ok(xyz_delfin: str, original_smiles: str) -> bool:
     """Return True if topology is consistent with the original SMILES."""
     orig_sig = _organic_fragment_signature(original_smiles)
     xyz_sig = _organic_fragment_signature_xyz(xyz_delfin)
@@ -1350,7 +1300,7 @@ def _fragment_topology_ok(xyz_delfin: str, original_smiles: str, ml_distance_edg
         )
         return False
 
-    if not _global_heavy_connectivity_ok(xyz_delfin, original_smiles, ml_distance_edges=ml_distance_edges):
+    if not _global_heavy_connectivity_ok(xyz_delfin, original_smiles):
         return False
 
     return True

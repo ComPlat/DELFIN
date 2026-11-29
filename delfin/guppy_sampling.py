@@ -46,7 +46,6 @@ from delfin.smiles_converter import (
     smiles_to_xyz_isomers,
     smiles_to_xyz_quick,
 )
-from delfin.manta.topology_checks import ml_distance_edges_for_guppy  # 29.11.2026, DELFIN_MANTA_ML_DISTANCE_EDGES
 
 if RDKIT_AVAILABLE:
     from rdkit import Chem
@@ -1031,11 +1030,7 @@ def _topology_checks_pass(
     if not smiles:
         return True, None
 
-    # 29.11.2026: with DELFIN_MANTA_ML_DISTANCE_EDGES=guppy|1 the component count joins metal-donor contacts by distance
-    # (Open Babel misses e.g. every Fe-O of [Fe(OH2)6]); switch off = the call exactly as before
-    _frag_ok = (_fragment_topology_ok(xyz_delfin, smiles, ml_distance_edges=True) if ml_distance_edges_for_guppy()
-                else _fragment_topology_ok(xyz_delfin, smiles))
-    if not _frag_ok:
+    if not _fragment_topology_ok(xyz_delfin, smiles):
         if not _fragment_topology_relaxed_fallback_ok(xyz_delfin, smiles):
             return False, f"Topology changed: fragment mismatch after {stage}"
         if not _xyz_passes_final_geometry_checks(xyz_delfin, mol_template):
