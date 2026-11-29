@@ -38315,28 +38315,32 @@ def _workspace_sandbox(
     cwd: str, permission_mode: str,
     kit_confirm_callback: Optional[Callable[[str, dict, str], bool]],
     read_only_dirs: list[str] | None, confirm_write_dirs: list[str] | None,
+    extra_dirs: list[str] | None = None,
 ) -> "KitToolPermissions":
     """The permissions policy of a chat-API client without KIT settings of
-    its own: workspace at ``cwd``, persisted extra dirs and default mode,
-    the built-in bash allow and deny lists."""
+    its own: workspace at ``cwd``, caller then persisted extra dirs
+    (``--add-dir`` arrives as ``extra_dirs``, in the same order as
+    ``_kit_sandbox``), the persisted default mode, the built-in bash allow
+    and deny lists."""
     local_ws = Path(cwd).expanduser().resolve() if cwd else Path.cwd().resolve()
     try:
         from . import kit_settings as _kit_settings
         persisted = _kit_settings.load(repo_dir=local_ws)
     except Exception:
         persisted = None
-    local_extra: tuple[Path, ...] = ()
+    sources: list[str] = list(extra_dirs or ())
     if persisted is not None:
-        seen: list[Path] = []
-        for d in persisted.extra_workspace_dirs:
-            try:
-                p = Path(d).expanduser().resolve()
-            except Exception:
-                continue
-            if p == local_ws or p in seen or not p.is_dir():
-                continue
-            seen.append(p)
-        local_extra = tuple(seen)
+        sources.extend(persisted.extra_workspace_dirs)
+    seen: list[Path] = []
+    for d in sources:
+        try:
+            p = Path(d).expanduser().resolve()
+        except Exception:
+            continue
+        if p == local_ws or p in seen or not p.is_dir():
+            continue
+        seen.append(p)
+    local_extra = tuple(seen)
     local_mode = (
         _map_kit_permission_mode(permission_mode) if permission_mode
         else _persisted_start_mode(persisted)
@@ -38533,7 +38537,7 @@ def create_client(
             api_key=openai_key, model=model, provider="openai",
             permissions=_workspace_sandbox(
                 cwd, permission_mode, kit_confirm_callback,
-                read_only_dirs, confirm_write_dirs),
+                read_only_dirs, confirm_write_dirs, extra_dirs),
             effort=effort,
         )
     if provider == "ollama":
@@ -38563,7 +38567,7 @@ def create_client(
         # same sandbox + allow-list as the cloud-providers do.
         local_perms = _workspace_sandbox(
             cwd, permission_mode, kit_confirm_callback,
-            read_only_dirs, confirm_write_dirs)
+            read_only_dirs, confirm_write_dirs, extra_dirs)
         # Ollama's OpenAI surface requires no auth — pass a placeholder so
         # the openai-python client doesn't blow up on missing-key.
         return OpenAIClient(
