@@ -264,9 +264,23 @@ def _sources(run: str, tid: str, a: dict) -> list[tuple[Path, str]]:
     except TypeError:
         return out
     if wt.is_dir():
-        out += [(p, "realrun:" + p.stem) for p in sorted((wt / "scratch" / "realrun")
-                                                         .glob("*.jsonl"))]
+        # Through member_files: no link below the member's tree is followed
+        # (a linked scratch/realrun listed a harness directory, 2026-11-29).
+        from . import member_files
+        out += [(wt / rel, "realrun:" + Path(rel).stem)
+                for rel in member_files.list_files(wt, "scratch/realrun", "*.jsonl")]
     return out
+
+
+def _open_source(path: Path, a: dict) -> int:
+    """A read descriptor on one source: the member's own log opened as the
+    harness's file, a real-run log opened through ``member_files`` (below
+    the worktree, no link followed, a regular file). The caller closes it."""
+    wt = Path(a.get("worktree") or "")
+    if str(wt) and str(path).startswith(str(wt) + os.sep):
+        from . import member_files
+        return member_files.open_read(wt, os.path.relpath(str(path), str(wt)))
+    return os.open(str(path), os.O_RDONLY | os.O_CLOEXEC)
 
 
 def sweep(run_names: list[str] | None = None) -> dict:
@@ -303,21 +317,29 @@ def sweep(run_names: list[str] | None = None) -> dict:
                     key = str(path)
                     n_src += 1
                     try:
-                        size = path.stat().st_size
+                        fd = _open_source(path, a)
                     except OSError:
-                        continue
-                    start = cur.get(key)
-                    start = int(start) if isinstance(start, (int, float)) else 0
-                    if start > size:                   # rewritten, not appended
-                        start = 0
-                    if start == size:
                         continue
                     try:
-                        with open(path, "rb") as fh:
-                            fh.seek(start)
-                            chunk = fh.read()
+                        size = os.fstat(fd).st_size
+                        start = cur.get(key)
+                        start = int(start) if isinstance(start, (int, float)) else 0
+                        if start > size:               # rewritten, not appended
+                            start = 0
+                        if start == size:
+                            continue
+                        os.lseek(fd, start, os.SEEK_SET)
+                        parts = []
+                        while True:
+                            b = os.read(fd, 1 << 20)
+                            if not b:
+                                break
+                            parts.append(b)
+                        chunk = b"".join(parts)
                     except OSError:
                         continue
+                    finally:
+                        os.close(fd)
                     cut = chunk.rfind(b"\n")
                     if cut < 0:                        # a part line: next read
                         continue                       # takes it from byte 0

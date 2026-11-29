@@ -64,7 +64,7 @@ def test_a_regular_file_is_read_and_written(tree):
     assert member_files.is_regular(wt, "scratch/PR.md")
     member_files.rename(wt, "scratch/PR.md", "scratch/PR.md.opened")
     assert not member_files.is_regular(wt, "scratch/PR.md")
-    assert member_files.path_of(wt, "scratch/PR.md.opened") == wt / "scratch" / "PR.md.opened"
+    assert member_files.is_regular(wt, "scratch/PR.md.opened")
 
 
 def test_a_link_at_the_file_is_neither_read_nor_written_through(tree):
@@ -76,7 +76,6 @@ def test_a_link_at_the_file_is_neither_read_nor_written_through(tree):
     with pytest.raises(member_files.MemberPathRefused):
         member_files.read_text(wt, "scratch/LANDING.txt")
     assert not member_files.is_regular(wt, "scratch/LANDING.txt")
-    assert member_files.path_of(wt, "scratch/LANDING.txt") is None
     with pytest.raises(member_files.MemberPathRefused):
         member_files.rename(wt, "scratch/PR.md", "scratch/LANDING.txt")
     assert victim.read_text() == "the person's file\n"

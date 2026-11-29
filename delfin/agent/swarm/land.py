@@ -2227,7 +2227,10 @@ def land(runs=None, *, dry_run: bool = True, only=None, log=print) -> list[dict]
     ``runs`` default every run under the waves root; ``only`` limits the
     members; ``dry_run`` (the default) checks and reviews but pushes and opens
     nothing. Returns one record per member considered:
-    ``{"run", "id", "outcome": "refused"|"ready"|"opened"|"error", "why"}``."""
+    ``{"run", "id", "outcome": "refused"|"ready"|"opened"|"error"|"skipped", "why"}``
+    -- ``skipped`` for a member whose process is still running (its tree can
+    change under the lander; nothing is written into it, it is seen again
+    next pass)."""
     from . import member_files
     records: list[dict] = []
     results: list[dict] = []
@@ -2265,6 +2268,15 @@ def land(runs=None, *, dry_run: bool = True, only=None, log=print) -> list[dict]
                 if os.path.lexists(wt / "scratch" / "PR.md"):
                     done("refused", "scratch/PR.md is not a regular file reached through "
                                     "no link; the lander does not follow it")
+                continue
+            # A member still running can change its tree under the lander
+            # (swap a link in between a check and a use); its branch is
+            # landed once it has ended. Nothing is written into its tree.
+            from . import wave as _wave
+            if a.get("pid") and _wave.alive(a["pid"]):
+                log(f"{run}/{tid}: skipped -- the member is still running")
+                results.append({"run": run, "id": tid, "outcome": "skipped",
+                                "why": "the member is still running"})
                 continue
             try:
                 ok, why = check(wt, base, run=run, tid=tid)
@@ -2331,21 +2343,26 @@ def land(runs=None, *, dry_run: bool = True, only=None, log=print) -> list[dict]
             if push.returncode != 0:
                 done("error", f"push failed: {push.stderr.strip()[:200]}")
                 continue
+            # The body goes to gh from a file of the harness's own (0600,
+            # outside the worktree, removed afterwards): gh follows links,
+            # and a file in the member's tree is the member's to swap.
+            import tempfile
+            fd, body_path = tempfile.mkstemp(prefix="delfin-land-body-", suffix=".md")
             try:
-                member_files.write_text(wt, "scratch/PR.body.md", body + "\n")
-                bodyf = member_files.path_of(wt, "scratch/PR.body.md")
-                if bodyf is None:
-                    raise OSError("scratch/PR.body.md is not a regular file")
-            except OSError as exc:
-                done("error", f"the PR body could not be written: {exc}")
-                continue
-            target = _forge_repo(repo)
-            cmd = ["gh", "pr", "create", "--repo", target,
-                   "--base", str(_swarm_settings().get("land_base") or "main"),
-                   "--head", branch, "--title", title, "--body-file", str(bodyf)]
-            if mode == "draft":
-                cmd.append("--draft")
-            r = sh(cmd, repo)
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    fh.write(body + "\n")
+                target = _forge_repo(repo)
+                cmd = ["gh", "pr", "create", "--repo", target,
+                       "--base", str(_swarm_settings().get("land_base") or "main"),
+                       "--head", branch, "--title", title, "--body-file", body_path]
+                if mode == "draft":
+                    cmd.append("--draft")
+                r = sh(cmd, repo)
+            finally:
+                try:
+                    os.unlink(body_path)
+                except OSError:
+                    pass
             if r.returncode == 0:
                 try:
                     member_files.rename(wt, "scratch/PR.md", "scratch/PR.md.opened")

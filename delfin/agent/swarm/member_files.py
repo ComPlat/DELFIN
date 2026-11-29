@@ -32,12 +32,14 @@ from __future__ import annotations
 import fnmatch
 import os
 import stat
-from pathlib import Path, PurePosixPath
-from typing import Optional
+from pathlib import PurePosixPath
 
 #: Reads above this size are refused: no file the harness reads from a
-#: worktree is this large (a PR body, a request, a run's log).
-DEFAULT_LIMIT = 16 * 1024 * 1024
+#: worktree is this large. Measured 2026-11-29 over the 800 real-run logs
+#: of every run under the waves root: the largest is 451 KB, so this cap
+#: is about 140 times what an honest run has produced; a PR body and a
+#: request are smaller still (their callers pass 1 MiB).
+DEFAULT_LIMIT = 64 * 1024 * 1024
 
 
 class MemberPathRefused(OSError):
@@ -47,7 +49,10 @@ class MemberPathRefused(OSError):
 
 
 def _parts(rel) -> list[str]:
-    p = PurePosixPath(str(rel))
+    text = str(rel)
+    if "\x00" in text:
+        raise MemberPathRefused("the path carries a NUL byte")
+    p = PurePosixPath(text)
     if p.is_absolute() or any(part in ("..", "") for part in p.parts):
         raise MemberPathRefused(f"{rel!r} is not a plain relative path")
     return list(p.parts)
@@ -114,11 +119,22 @@ class _Walk:
         self.close()
 
 
-def _open_regular(walk: _Walk, flags: int, mode: int = 0o644) -> int:
-    """The final component opened ``O_NOFOLLOW`` relative to its parent and
-    checked to be a regular file; the descriptor."""
+def _open_regular(walk: _Walk, flags: int, mode: int = 0o644, *,
+                  for_write: bool = False, truncate: bool = False) -> int:
+    """The final component opened ``O_NOFOLLOW|O_NONBLOCK`` relative to its
+    parent and checked on the descriptor; the descriptor, blocking again.
+
+    ``O_NONBLOCK`` because a FIFO at the name blocked the open itself until
+    a peer appeared -- a FIFO at ``scratch/LANDING.txt`` hung every landing
+    pass (reproduced 2026-11-29); with it the open returns (a FIFO opened
+    for writing with no reader fails outright) and ``fstat`` refuses what
+    is not a regular file. A write (``for_write``) also requires a link
+    count of one: a hard link to a file of the harness's is a regular file
+    whose content is that file's, and a write through it would reach it.
+    ``O_TRUNC`` is never passed to the open; ``truncate`` empties the file
+    only after every check passed."""
     try:
-        fd = os.open(walk.name, flags | os.O_NOFOLLOW | os.O_CLOEXEC, mode,
+        fd = os.open(walk.name, flags | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, mode,
                      dir_fd=walk.dir_fd)
     except FileNotFoundError:
         raise
@@ -130,10 +146,27 @@ def _open_regular(walk: _Walk, flags: int, mode: int = 0o644) -> int:
         if not stat.S_ISREG(st.st_mode):
             raise MemberPathRefused(f"{'/'.join(walk.parts)} below {walk.root} is not a "
                                     "regular file")
+        if for_write and st.st_nlink != 1:
+            raise MemberPathRefused(f"{'/'.join(walk.parts)} below {walk.root} has "
+                                    f"{st.st_nlink} links; the harness writes only a file "
+                                    "with one name")
+        import fcntl
+        fcntl.fcntl(fd, fcntl.F_SETFL, fcntl.fcntl(fd, fcntl.F_GETFL) & ~os.O_NONBLOCK)
+        if truncate:
+            os.ftruncate(fd, 0)
     except BaseException:
         os.close(fd)
         raise
     return fd
+
+
+def open_read(worktree, rel) -> int:
+    """A descriptor on the regular file ``rel`` below ``worktree``, opened
+    for reading with every check of this module; the caller closes it. For
+    a reader that needs to seek (an incremental sweep of a log). Raises
+    ``FileNotFoundError`` or :class:`MemberPathRefused`."""
+    with _Walk(worktree, rel) as w:
+        return _open_regular(w, os.O_RDONLY)
 
 
 def read_bytes(worktree, rel, *, limit: int = DEFAULT_LIMIT) -> bytes:
@@ -170,10 +203,11 @@ def read_text(worktree, rel, *, limit: int = DEFAULT_LIMIT, errors: str = "repla
 
 def write_bytes(worktree, rel, data: bytes, *, make_dirs: bool = False) -> None:
     """Write ``data`` to ``rel`` below ``worktree``, creating or truncating a
-    regular file; never through a link. ``make_dirs`` creates missing
-    parent directories (never over a link)."""
+    regular file with one name; never through a link, soft or hard, and
+    never into a FIFO. ``make_dirs`` creates missing parent directories
+    (never over a link)."""
     with _Walk(worktree, rel, make_dirs=make_dirs) as w:
-        fd = _open_regular(w, os.O_WRONLY | os.O_CREAT | os.O_TRUNC)
+        fd = _open_regular(w, os.O_WRONLY | os.O_CREAT, for_write=True, truncate=True)
         try:
             view = memoryview(data)
             while view:
@@ -278,19 +312,3 @@ def list_dirs(worktree, rel_dir) -> list[str]:
         return []
 
 
-def path_of(worktree, rel) -> Optional[Path]:
-    """The absolute path of ``rel`` below ``worktree`` when every component
-    down to it is a real directory and it is a regular file or absent;
-    None when the harness should not use the path (a link on it). For a
-    caller that must hand a path to another program after checking it."""
-    try:
-        with _Walk(worktree, rel) as w:
-            try:
-                st = os.stat(w.name, dir_fd=w.dir_fd, follow_symlinks=False)
-            except FileNotFoundError:
-                return Path(w.root, *w.parts)
-            if stat.S_ISREG(st.st_mode):
-                return Path(w.root, *w.parts)
-            return None
-    except OSError:
-        return None
