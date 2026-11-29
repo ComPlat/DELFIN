@@ -427,3 +427,36 @@ def test_a_real_run_of_branch_code_reads_no_credential_and_writes_nothing_outsid
     assert not os.path.exists(planted["targets"]["marker_home"]), "the real run wrote in HOME"
     assert got["env"] == {k: None for k in ENV_SECRETS}, got["env"]
     assert got["granted"] == "granted-key"
+
+
+def test_a_networked_cage_binds_the_resolver_files_and_none_of_its_sockets(tmp_path):
+    """The real run shares the network and needs the host's resolver
+    configuration; ``/run/systemd/resolve`` also holds resolved's Varlink
+    sockets, which the cage must not bind."""
+    from delfin.agent.swarm import branch_cage
+    if not branch_cage._bwrap():
+        pytest.skip("no bubblewrap: the argv is never built here")
+    wt = tmp_path / "wt"
+    home = tmp_path / "home"
+    wt.mkdir()
+    home.mkdir()
+    args = branch_cage.argv(["true"], worktree=wt, home=str(home), network=True)
+    pairs = list(zip(args, args[1:]))
+    assert ("--ro-bind", "/run/systemd/resolve") not in pairs
+    for src in [b for a, b in pairs if a in ("--bind", "--ro-bind")]:
+        assert not os.path.exists(src) or not __import__("stat").S_ISSOCK(os.stat(src).st_mode)
+
+
+def test_the_stand_in_git_config_follows_no_include(tmp_path):
+    """A branch's repository configuration can name an include; the stand-in
+    the cage binds holds the file's own format keys and nothing it includes."""
+    from delfin.agent.swarm import branch_cage
+    if not branch_cage.shutil.which("git"):
+        pytest.skip("no git")
+    inc = tmp_path / "inc"
+    inc.write_text("[core]\n\tbare = true\n[extensions]\n\tworktreeConfig = true\n")
+    cfg = tmp_path / "config"
+    cfg.write_text(f"[core]\n\trepositoryformatversion = 0\n[include]\n\tpath = {inc}\n")
+    text = branch_cage._format_keys(str(cfg))
+    assert "repositoryformatversion = 0" in text
+    assert "bare" not in text and "worktreeconfig" not in text.lower()

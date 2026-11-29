@@ -213,13 +213,13 @@ def _format_keys(config_file: str) -> str:
 
     Input: a repository's ``config`` or ``config.worktree``. Output: its
     ``_GIT_FORMAT_KEYS`` and ``extensions.*`` entries, nothing else; "" when
-    git is missing or the file cannot be read. ``git config -f`` reads the
-    file only (no include is followed, no program named in it runs)."""
+    git is missing or the file cannot be read. ``git config -f --no-includes`` reads
+    the file only (no include is followed, no program named in it runs)."""
     exe = shutil.which("git")
     if not exe:
         return ""
     try:
-        r = subprocess.run([exe, "config", "-f", config_file, "--null", "--list"],
+        r = subprocess.run([exe, "config", "-f", config_file, "--no-includes", "--null", "--list"],
                            capture_output=True, text=True, timeout=20,
                            stdin=subprocess.DEVNULL,
                            env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"),
@@ -374,10 +374,14 @@ def argv(cmd: Sequence[str], *, worktree, home: str, write: Iterable = (),
     args += ["--die-with-parent", "--new-session",
              "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
              "--tmpfs", "/tmp", "--tmpfs", "/run"]
-    if network and os.path.isdir("/run/systemd/resolve"):
+    if network:
         # The host's stub resolver configuration (/etc/resolv.conf points
-        # into it on systemd hosts); no socket lives there.
-        args += ["--ro-bind", "/run/systemd/resolve", "/run/systemd/resolve"]
+        # into /run/systemd/resolve on systemd hosts). The two files only:
+        # the directory also holds resolved's Varlink sockets.
+        for name in ("resolv.conf", "stub-resolv.conf"):
+            f = os.path.join("/run/systemd/resolve", name)
+            if os.path.isfile(f):
+                args += ["--ro-bind", f, f]
     for h in homes:
         if not _under(h, "/tmp"):
             args += ["--tmpfs", h]
