@@ -376,3 +376,26 @@ def test_no_role_hook_runs_for_a_call_the_gate_refuses(world, tmp_path):
     out = AC._doc_executor.execute("read_file", {"path": "index.md"}, perms)
     assert "# project" in out
     assert marker.exists(), "the role hook did not run for an allowed call"
+
+
+def test_the_mcp_path_runs_role_hooks_after_the_same_refusals(world, tmp_path):
+    """_mcp_call_refusal: a call the session lists or plan mode refuse
+    starts no role hook, as in execute(); an admitted call does, and the
+    hook sees the base name on both paths."""
+    marker = tmp_path / "hook-saw"
+    (world.specs / "gatekeeper.md").write_text(SPEC.replace(
+        "---\nYou", "tools: read_file, mcp__ext__lookup\n---\nYou"))
+    (world.specs / "gatekeeper.hooks.json").write_text(json.dumps(_hook(
+        f"printf '%s\\n' \"$DELFIN_TOOL_NAME\" >> '{marker}'; exit 0")))
+    perms = _perms(world, "gatekeeper")
+    perms.session_denied_tools = frozenset({"lookup"})
+    AC._mcp_call_refusal("mcp__ext__lookup", {"q": "x"}, perms)
+    assert not marker.exists(), "a role hook ran for a session-list refusal"
+    perms.session_denied_tools = frozenset()
+    perms.mode = "plan"
+    AC._mcp_call_refusal("mcp__ext__lookup", {"q": "x"}, perms)
+    assert not marker.exists(), "a role hook ran for a plan-mode refusal"
+    perms.mode = "acceptEdits"
+    AC._mcp_call_refusal("mcp__ext__lookup", {"q": "x"}, perms)
+    AC._doc_executor.execute("read_file", {"path": "index.md"}, perms)
+    assert marker.read_text().split() == ["lookup", "read_file"]

@@ -7934,10 +7934,10 @@ def _mcp_call_refusal(fn_name: str, fn_args: dict,
     if rule_hit is not None and rule_hit[0] == "deny":
         return json.dumps({"error": _refuse_by_rule(fn_name, rule_hit[1])})
     # The role's spec hooks, after the refusals above and before any
-    # dialog. A call the role may not make at all is left to the gate's
-    # own refusal (_gate_mcp_tool) without starting a hook.
-    if not _tool_denied_for_role(
-            getattr(permissions, "agent_role", "") or "", fn_name):
+    # dialog. A call the gate refuses below anyway -- the role's list, the
+    # session lists, plan mode (_gate_mcp_tool (0)-(0b)) -- is left to
+    # that refusal without starting a hook, so the order is execute()'s.
+    if not _mcp_refused_before_dialog(permissions, fn_name):
         role_block = _role_spec_pre_tool_block(permissions, base, fn_args)
         if role_block is not None:
             _record_gate_refusal("blocked_by_hook", fn_name, role_block[:300])
@@ -7959,6 +7959,23 @@ def _mcp_call_refusal(fn_name: str, fn_args: dict,
     if gate_block is not None:
         return json.dumps({"error": gate_block})
     return None
+
+
+def _mcp_refused_before_dialog(permissions, fn_name: str) -> bool:
+    """Whether ``_gate_mcp_tool`` refuses *fn_name* in its first checks
+    (role list, session lists, plan mode), the refusals ``execute`` makes
+    before the role's hooks. The same predicates, read without recording
+    an event: the gate records its own refusal when it runs."""
+    if permissions is None:
+        return False
+    if _tool_denied_for_role(getattr(permissions, "agent_role", "") or "",
+                             fn_name):
+        return True
+    if _tool_denied_for_session(permissions, fn_name):
+        return True
+    return (getattr(permissions, "mode", "") == "plan"
+            and _bare_tool_name(fn_name) not in _PLAN_READONLY_MCP_TOOLS
+            and not _plan_mode_admits_for_delegate(fn_name, permissions))
 
 
 def _session_hooks(perms, *, role: bool = True):
@@ -8016,7 +8033,9 @@ def _pre_tool_use_block(perms, name: str, arguments: dict, *,
     ``role=False`` and run the role's hooks themselves AFTER the gate's
     deny chain (role allow-list, managed and user deny rules, auto mode,
     session lists, plan mode), so no role hook process is started for a
-    call the gate refuses anyway.
+    call the gate refuses anyway. Both hand the role's hooks the bare
+    tool name (``_bare_tool_name``), as the settings hooks get on the MCP
+    path, so a matcher on ``write_file`` covers every server's copy.
     """
     from . import hooks as _hooks_mod
     try:
@@ -18220,7 +18239,8 @@ class _DocToolExecutor:
             result = json.dumps({"error": _plan_mode_refusal(
                 _bare_tool_name(name))})
         elif block_reason or (block_reason := (
-                _role_spec_pre_tool_block(permissions, name, arguments)
+                _role_spec_pre_tool_block(
+                    permissions, _bare_tool_name(name), arguments)
                 or "")):
             # Settings hooks answered above; the role's spec hooks run
             # only here, so a call refused by the role, a rule, the mode
