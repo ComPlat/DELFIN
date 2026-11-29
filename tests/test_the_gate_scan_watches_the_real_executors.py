@@ -53,6 +53,15 @@ _REVIEWED = ("`git ls-files --error-unmatch` and `git status --porcelain` "
 #: (executor, function holding the access, sink kind) -> why it needs no
 #: gate.  Each was driven through the real executor in a tmp workspace.
 EXPLAINED = {
+    **{("_execute_run_tests", fn, op): (
+        "_caged_readonly_paths creates a missing protected home path "
+        "(~/.delfin role_specs, skills, memory, settings, MCP and trust "
+        "files) empty, only inside a writable root, so the cage can bind "
+        "it read-only; the harness writes it, never the command")
+       for fn, op in (("_ensure_protected_dir", "os.makedirs"),
+                      ("_ensure_protected_file", "os.makedirs"),
+                      ("_ensure_protected_file", "os.open"),
+                      ("_ensure_protected_file", "write"))},
     ("_execute_pinned", "_ensure_loaded", "read_text"):
         "the documentation index at get_default_index_path()",
     ("_execute_pinned", "_read", "read_text"):
