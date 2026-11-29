@@ -10,7 +10,10 @@ cage (members never hold a forge credential) and refuses a branch unless:
   * it changes no path under ``agent.swarm.land_forbidden_paths`` (default: the
     ORCA knowledge cards, which need an expert pass first);
   * the test files the branch adds or changes pass on the test interpreter
-    (``agent.swarm.test_python``), run serially at low priority;
+    (``agent.swarm.test_python``), run serially at low priority and in the
+    branch cage (``branch_cage``: no network, no credential, a fresh HOME,
+    the worktree the only writable tree) -- they are the member's code, and
+    where that cage cannot be built they are not run and the branch is refused;
   * a model of a DIFFERENT family than the one that wrote the branch reviews
     the diff and finds nothing (``review_gate``). That reviewer must have
     passed the calibration corpus, or the branch is refused: the gate never

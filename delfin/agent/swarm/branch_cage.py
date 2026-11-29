@@ -356,8 +356,7 @@ def argv(cmd: Sequence[str], *, worktree, home: str, write: Iterable = (),
     # directory that would bring a whole home back with it.
     def needed(p: str) -> bool:
         return (os.path.isdir(p) and not any(_under(h, p) for h in homes)
-                and (any(_under(p, h) for h in homes) or _under(p, "/tmp")
-                     or _under(p, "/run")))
+                and (any(_under(p, h) for h in homes) or _under(p, "/tmp")))
 
     binds: list[tuple[str, str]] = [(p, "--bind") for p in dict.fromkeys(rw)]
     named = {p for p, _ in binds}
@@ -422,7 +421,13 @@ def argv(cmd: Sequence[str], *, worktree, home: str, write: Iterable = (),
             args += ["--remount-ro", h]
     for var in _OUTER_ONLY_ENV:
         args += ["--unsetenv", var]
-    args += ["--chdir", _real(cwd or wt), "--", *cmd]
+    # The command runs under a shell that waits for it (two statements, so
+    # the shell does not exec the last one): in the PID namespace bwrap's
+    # init is PID 1, and a command whose parent is PID 1 looks orphaned to
+    # code that walks its ancestry (measured: a stop_all test failed caged
+    # and passed uncaged until this).
+    args += ["--chdir", _real(cwd or wt), "--",
+             "/bin/sh", "-c", '"$@"; exit $?', "branch-code", *cmd]
     return args
 
 
@@ -465,9 +470,9 @@ def run(cmd: Sequence[str], *, worktree, write: Iterable = (), read: Iterable = 
         home = made
     try:
         home = _real(home)
-        gitconfig = Path(home) / ".gitconfig"
-        if not gitconfig.exists():
-            gitconfig.write_text(_GITCONFIG)
+        if made:
+            # Only in a home this call made: a caller's home is the caller's.
+            (Path(home) / ".gitconfig").write_text(_GITCONFIG)
         full_env = scrub_env(env, grant, base_env)
         full_env.update({"HOME": home, "TMPDIR": "/tmp", "TMP": "/tmp", "TEMP": "/tmp",
                          "XDG_CONFIG_HOME": os.path.join(home, ".config"),

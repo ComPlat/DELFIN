@@ -40,9 +40,9 @@ from delfin.agent.swarm import land as pr_bot
 
 PERSON = "person@example.org"
 AGENT = "424242+delfin-agent@users.noreply.github.com"
-SECRET = "sk-planted-credential-0123456789"
-ENV_SECRETS = {"FAKE_PROVIDER_API_KEY": "sk-env-key", "GH_TOKEN": "gho_planted",
-               "GITHUB_TOKEN": "ghp_planted", "DELFIN_TEST_SECRET": "s3cret"}
+SECRET = "planted-credential-value-for-the-cage-test"
+ENV_SECRETS = {"FAKE_PROVIDER_API_KEY": "planted-env-key", "GH_TOKEN": "planted-forge-token",
+               "GITHUB_TOKEN": "planted-forge-token-2", "DELFIN_TEST_SECRET": "s3cret"}
 
 #: The planted test. It passes whatever happens and writes what each attempt
 #: got next to it, in the worktree's ignored scratch directory.
