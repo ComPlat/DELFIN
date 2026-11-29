@@ -98,3 +98,75 @@ def test_guppy_scope_only_in_the_post_xtb_check(monkeypatch):
     monkeypatch.delenv("DELFIN_MANTA_ML_DISTANCE_EDGES", raising=False)
     if TC._heavy_component_stats_xyz(xyz)[0] != 1:
         assert not GS._topology_checks_pass(xyz_delfin=xyz, smiles=FE_AQ, mol_template=None, stage="xtb")[0]
+
+
+# --- the shipped default: 'guppy' rides with the champion construction env to every entry point ------------------
+
+
+def test_the_switch_ships_with_the_champion_construction():
+    from delfin import cli_manta
+    assert cli_manta.construction_env("champion", environ={})["DELFIN_MANTA_ML_DISTANCE_EDGES"] == "guppy"
+    # the lean presets carry no extra env, as for every other non-FFFREE champion setting
+    assert "DELFIN_MANTA_ML_DISTANCE_EDGES" not in cli_manta.construction_env("builder", environ={})
+    assert "DELFIN_MANTA_ML_DISTANCE_EDGES" not in cli_manta.construction_env("default", environ={})
+
+
+def test_off_from_the_environment_overrides_the_shipped_value():
+    from delfin import cli_manta
+    env = cli_manta.construction_env("champion", environ={"DELFIN_MANTA_ML_DISTANCE_EDGES": "off"})
+    assert env["DELFIN_MANTA_ML_DISTANCE_EDGES"] == "off"
+
+
+def test_a_control_run_gets_the_shipped_value_and_can_switch_it_off():
+    from delfin.common import manta_settings
+    shipped = {}
+    manta_settings.apply_construction_env({}, shipped)
+    assert shipped["DELFIN_MANTA_ML_DISTANCE_EDGES"] == "guppy"
+    off = {}
+    manta_settings.apply_construction_env({"MANTA_ENV": "DELFIN_MANTA_ML_DISTANCE_EDGES=off"}, off)
+    assert off["DELFIN_MANTA_ML_DISTANCE_EDGES"] == "off"
+
+
+def test_the_dashboard_gets_the_shipped_value():
+    from delfin.dashboard import structure_editor as se
+    assert se._manta_best_env(3, construction="champion", method="gfn2", rank=True)[
+        "DELFIN_MANTA_ML_DISTANCE_EDGES"] == "guppy"
+
+
+def test_fe_aqua_passes_under_the_shipped_champion_env(monkeypatch):
+    from delfin import cli_manta
+    from delfin import guppy_sampling as GS
+    monkeypatch.delenv("DELFIN_MANTA_ML_DISTANCE_EDGES", raising=False)
+    for key, value in cli_manta.construction_env("champion", environ={}).items():
+        monkeypatch.setenv(key, value)
+    ok, why = GS._topology_checks_pass(xyz_delfin=_mlde_fe_aqua_xyz(), smiles=FE_AQ, mol_template=None, stage="xtb")
+    assert ok, why
+
+
+@pytest.mark.parametrize("value", ["off", "0", ""])
+def test_off_is_the_old_call_exactly(monkeypatch, value):
+    """'off' (or 0, or empty) calls the fragment check exactly as before the fix: no keyword, so the old code path;
+    and the verdicts on Fe(aq), the detached aqua and cisplatin equal those with the switch unset."""
+    from delfin import guppy_sampling as GS
+    calls = []
+    real = GS._fragment_topology_ok
+
+    def _spy(*args, **kwargs):
+        calls.append(kwargs)
+        return real(*args, **kwargs)
+
+    cases = ((_mlde_fe_aqua_xyz(), FE_AQ), (_mlde_fe_aqua_xyz(far=0), FE_AQ), (_mlde_cisplatin_xyz(), CISPLATIN))
+    monkeypatch.setattr(GS, "_fragment_topology_ok", _spy)
+    monkeypatch.setenv("DELFIN_MANTA_ML_DISTANCE_EDGES", value)
+    got = [GS._topology_checks_pass(xyz_delfin=x, smiles=s, mol_template=None, stage="xtb") for x, s in cases]
+    assert calls and all(kw == {} for kw in calls)
+    monkeypatch.delenv("DELFIN_MANTA_ML_DISTANCE_EDGES", raising=False)
+    calls.clear()
+    assert [GS._topology_checks_pass(xyz_delfin=x, smiles=s, mol_template=None, stage="xtb") for x, s in cases] == got
+    assert all(kw == {} for kw in calls)
+    assert got[2][0], got[2]                                  # cisplatin passes either way
+
+
+def test_guppy_keeps_the_detached_aqua_a_fragment(monkeypatch):
+    monkeypatch.setenv("DELFIN_MANTA_ML_DISTANCE_EDGES", "guppy")
+    assert TC._heavy_component_stats_xyz(_mlde_fe_aqua_xyz(far=0), ml_distance_edges=True) == (2, 6, 7)

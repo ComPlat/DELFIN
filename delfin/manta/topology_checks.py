@@ -1016,7 +1016,8 @@ def _heavy_component_stats_xyz(xyz_delfin: str, ml_distance_edges: bool = False)
         return None
 
 
-# 29.11.2026 (DELFIN_MANTA_ML_DISTANCE_EDGES, default off): the heavy-atom component count of the XYZ side took its
+# 29.11.2026 (DELFIN_MANTA_ML_DISTANCE_EDGES; library default off, shipped as 'guppy' in the champion
+# construction env, cli_manta._CHAMPION_EXTRA_ENV, which every entry point applies): the heavy-atom component count of the XYZ side took its
 # metal-donor bonds from Open Babel's bond perception alone, which does not perceive them for e.g. [Fe(OH2)6]:
 # a converged octahedral FeO6 (Fe-O 2.01-2.09 A) read as 7 components against 1 from the SMILES, so every GUPPY run
 # was rejected and smiles_converter=MANTA failed.  With the switch, a metal and a heavy atom are also joined when
@@ -1025,7 +1026,8 @@ def _heavy_component_stats_xyz(xyz_delfin: str, ml_distance_edges: bool = False)
 # Scope: DELFIN_MANTA_ML_DISTANCE_EDGES=guppy -> only GUPPY's post-xTB check (guppy_sampling._topology_checks_pass,
 # the defect's place; the constructor's own frames stay byte-identical); =1 -> every caller of the component count,
 # which also admits construction candidates the count rejected (measured 29.11.: alternative binding modes such as
-# an abnormal-carbene 'alt-C' isomer can then become frame 0) -- not for shipping without the user's review.
+# an abnormal-carbene 'alt-C' isomer can then become frame 0) -- not for shipping without the user's review;
+# any other value (off, 0, unset) -> the old check exactly.
 ML_EDGE_FRAC = 1.30
 
 

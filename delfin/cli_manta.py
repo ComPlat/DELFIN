@@ -454,6 +454,16 @@ _CHAMPION_EXTRA_ENV = {
     "DELFIN_FFFREE_ML_TARGETS_BV_SCOPE": "lengths",
     "DELFIN_FFFREE_ML_TARGETS_BV_JT": "all",
     "DELFIN_FRAME_REALISM_RANK": "1",
+    # GUPPY's post-xTB topology check counts metal-donor contacts by distance (<= 1.30 x MANTA's
+    # own M-D check length) next to Open Babel's bond perception, which misses e.g. every Fe-O of
+    # [Fe(OH2)6]: all 30 converged xTB runs of Fe(aq) were rejected and smiles_converter=MANTA
+    # failed.  Value 'guppy' touches only that check (guppy_sampling._topology_checks_pass); the
+    # constructor's own candidate checks keep the old verdict.  Measured: Fe(aq) 0 / 30 -> 30 / 30
+    # runs kept; 479 xTB-relaxed benchmark systems, 53 rescued (no kept frame before), 1535 frames
+    # rejected -> kept, 0 kept -> rejected; constructor A/B on the loop pool byte-identical where
+    # both arms finished in time.  'off' restores the old check exactly
+    # (DELFIN_MANTA_ML_DISTANCE_EDGES, delfin/manta/topology_checks.py).
+    "DELFIN_MANTA_ML_DISTANCE_EDGES": "guppy",
 }
 
 
