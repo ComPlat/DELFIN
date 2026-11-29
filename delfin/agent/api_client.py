@@ -7718,10 +7718,19 @@ def _role_is_scope_locked(role: str) -> bool:
         from .role_specs import scope_lock
         return scope_lock(role)
     except Exception:                                   # noqa: BLE001
-        # A spec registry that cannot be read must not be the thing that
-        # decides; but failing CLOSED here would lock every role on a
-        # broken install. The floor above already holds for the shipped
-        # locked role, so the unreadable spec means "no extra lock".
+        # The registry failed while answering. A role that HAS a spec file
+        # may be one that declares a lock, so it is locked (fail closed);
+        # a role with no spec file anywhere keeps its old, unlocked answer,
+        # so a broken install does not lock every ordinary session.
+        return _role_has_spec_file(role)
+
+
+def _role_has_spec_file(role: str) -> bool:
+    """Whether a spec file named *role* exists in a spec directory."""
+    try:
+        from .role_specs import spec_dirs
+        return any((d / f"{role}.md").exists() for d in spec_dirs())
+    except Exception:                                   # noqa: BLE001
         return False
 
 

@@ -191,3 +191,16 @@ def test_the_office_prompt_carries_no_spec_text():
     prompt = PromptLoader().build_system_prompt(
         role_id="office_agent", mode_id="office", task_text="sum column B")
     assert "scope_lock" not in prompt and "memory_domain" not in prompt
+
+
+def test_a_spec_that_cannot_be_answered_locks_its_role(tmp_path, monkeypatch):
+    """The registry failing while a spec file exists fails closed."""
+    from delfin.agent import api_client, role_specs
+    monkeypatch.setattr(role_specs, "spec_dirs", lambda: (tmp_path,))
+    (tmp_path / "records_clerk.md").write_text("---\nid: records_clerk\n---\n")
+
+    def broken(_role):
+        raise RuntimeError("registry unreadable")
+    monkeypatch.setattr(role_specs, "scope_lock", broken)
+    assert api_client._role_is_scope_locked("records_clerk") is True
+    assert api_client._role_is_scope_locked("builder_agent") is False
