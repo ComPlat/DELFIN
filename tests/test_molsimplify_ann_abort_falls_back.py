@@ -30,6 +30,7 @@ so the real timeout, terminate and kill path is.
 
 from __future__ import annotations
 
+import json
 import os
 import signal
 import time
@@ -257,6 +258,17 @@ def _sleeper_target(inputs: dict) -> None:
         (rundir / (inputs["-name"] + ".xyz")).write_text(XYZ_BODY)
 
 
+def _hang_target(inputs: dict) -> None:
+    """Test target for a real _molsimplify_child run: sleep past any join
+    bound, with or without -skipANN, as a molSimplify child that hangs
+    instead of aborting would; a hung attempt never writes its structure.
+
+    Module level (not a closure): a spawn child resolves the pickled target
+    by re-importing this module, so the sleeper must be importable there.
+    """
+    time.sleep(60)
+
+
 def test_a_hanging_child_times_out_is_killed_and_is_retried(monkeypatch,
                                                             tmp_path):
     """The real spawn child runs a target that sleeps past a shrunken
@@ -322,4 +334,133 @@ def test_a_failed_retry_with_an_error_and_a_signal_records_the_signal(
 
     assert per_geo["oct_ann"] == "ANN attempt aborted by signal 6"
     assert per_geo["oct"] == f"ValueError: {message} (aborted by signal 6)"
+    assert frames == []
+
+
+def test_a_wall_budget_bounds_the_build_and_stops_later_geometries(
+        monkeypatch, tmp_path):
+    """A wall_s budget (as build_frames gives molSimplify one) is spent by the
+    build as a whole, not per attempt: each hanging child attempt joins with
+    the smaller of DEFAULT_TIMEOUT and what is left of the budget, so the
+    build returns within the budget instead of two timeouts per geometry, and
+    a geometry reached after the budget is spent is recorded as not started
+    rather than attempted (the outer kill no longer fires mid-retry)."""
+    monkeypatch.setattr(eb, "DEFAULT_TIMEOUT", 1.5)
+    monkeypatch.setattr(eb, "_molsimplify_child_runner", _hang_target)
+    monkeypatch.setattr(eb, "molsimplify_inputs",
+                        lambda spec: [("oct", {"-geometry": "oct"}),
+                                      ("sq", {"-geometry": "sq"})])
+
+    work = tmp_path / "work"
+    t0 = time.monotonic()
+    frames, extra = eb._run_molsimplify({"cn": 6}, str(work), {"wall_s": 2.5})
+    elapsed = time.monotonic() - t0
+    per_geo = extra["per_geometry"]
+
+    # The first geometry gets its (budgeted) attempts and is timed out; the
+    # second, reached after the budget ran out, is never attempted.
+    assert per_geo["oct"] == "timed out after 1 s"
+    assert per_geo["oct_ann"] == "ANN attempt timed out after 1 s"
+    assert per_geo["sq"] == "not started: wall budget used"
+    assert frames == []
+    # Without the budget the same build would take up to two geometries x two
+    # attempts x 1.5 s = 6 s; with the 2.5 s budget it stays within it (plus
+    # the terminate/join grace).
+    assert elapsed < 2.5 + 3.0
+
+
+def test_without_a_wall_budget_every_geometry_gets_two_attempts(
+        monkeypatch, tmp_path):
+    """No wall_s in options -> the old behaviour holds: every geometry gets
+    its full two attempts (ANN + -skipANN retry) even when both hang, and
+    nothing is recorded as not started."""
+    calls = []
+
+    def fake_child(inputs):
+        calls.append(dict(inputs))
+        return (None, None, True)  # hangs, in every attempt
+
+    monkeypatch.setattr(eb, "DEFAULT_TIMEOUT", 5.0)
+    monkeypatch.setattr(eb, "_molsimplify_child", fake_child)
+    monkeypatch.setattr(eb, "molsimplify_inputs",
+                        lambda spec: [("oct", {"-geometry": "oct"}),
+                                      ("sq", {"-geometry": "sq"})])
+
+    work = tmp_path / "work"
+    frames, extra = eb._run_molsimplify({"cn": 6}, str(work), {})
+    per_geo = extra["per_geometry"]
+
+    for geo in ("oct", "sq"):
+        geo_calls = [c for c in calls if c.get("-geometry") == geo]
+        assert len(geo_calls) == 2  # the ANN attempt and its -skipANN retry
+        assert geo_calls[1]["-skipANN"] == "True"
+        assert per_geo[geo] == "timed out after 5 s"
+    assert not any(v == "not started: wall budget used"
+                   for v in per_geo.values())
+    assert frames == []
+
+
+@pytest.mark.parametrize("rcode,rsig,rerr,expected", [
+    (3, 6, ("ValueError", "the site is occupied"),
+     "ValueError: the site is occupied (aborted by signal 6)"),
+    (3, 6, ("ValueError", ""),
+     "ValueError (aborted by signal 6)"),
+    (3, None, ("ValueError", "the site is occupied"),
+     "ValueError: the site is occupied (exit code 3)"),
+    (3, None, ("ValueError", ""),
+     "ValueError (exit code 3)"),
+    (3, 6, None, "aborted by signal 6"),
+    (3, None, None, "exited with code 3"),
+    (0, None, None, "no structure written"),
+])
+def test_every_failed_retry_arm_is_reachable(monkeypatch, tmp_path,
+                                             rcode, rsig, rerr, expected):
+    """Each way a -skipANN retry can fail leaves its own <geo> record, and the
+    arms no longer shadow each other: an exception with an EMPTY message plus
+    a signal is recorded as the type with the signal (no stray ': '), and an
+    exception with a message plus an exit code is recorded with the message."""
+    calls = []
+
+    def fake_child(inputs):
+        call = dict(inputs)
+        calls.append(call)
+        if call.get("-skipANN") != "True":
+            return (-6, 6, False)  # first attempt: SIGABRT, no xyz
+        if rerr is not None:
+            rundir = Path(call["-rundir"])
+            rundir.mkdir(parents=True, exist_ok=True)
+            (rundir / "delfin_error.json").write_text(json.dumps(
+                {"type": rerr[0], "message": rerr[1]}))
+        return (rcode, rsig, False)  # the -skipANN retry fails in this form
+
+    monkeypatch.setattr(eb, "molsimplify_inputs",
+                        lambda spec: [("oct", {"-geometry": "oct"})])
+    monkeypatch.setattr(eb, "_molsimplify_child", fake_child)
+
+    work = tmp_path / "work"
+    frames, extra = eb._run_molsimplify({"cn": 6}, str(work), {})
+    per_geo = extra["per_geometry"]
+
+    assert per_geo["oct_ann"] == "ANN attempt aborted by signal 6"
+    assert per_geo["oct"] == expected
+    assert frames == []
+    assert len(calls) == 2
+    assert calls[1]["-skipANN"] == "True"
+
+
+def test_a_timed_out_retry_is_recorded_as_timed_out(monkeypatch, tmp_path):
+    """A retry that hangs past its join bound (the real spawn child, no wall
+    budget so the full DEFAULT_TIMEOUT applies) is recorded as timed out, not
+    as a bare no-structure or signal."""
+    monkeypatch.setattr(eb, "DEFAULT_TIMEOUT", 1.0)
+    monkeypatch.setattr(eb, "_molsimplify_child_runner", _hang_target)
+    monkeypatch.setattr(eb, "molsimplify_inputs",
+                        lambda spec: [("oct", {"-geometry": "oct"})])
+
+    work = tmp_path / "work"
+    frames, extra = eb._run_molsimplify({"cn": 6}, str(work), {})
+    per_geo = extra["per_geometry"]
+
+    assert per_geo["oct_ann"] == "ANN attempt timed out after 1 s"
+    assert per_geo["oct"] == "timed out after 1 s"
     assert frames == []
