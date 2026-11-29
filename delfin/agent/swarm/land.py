@@ -552,6 +552,53 @@ def signers_refusal(wt: Path, base: str) -> str:
     return ""
 
 
+def _harness_secrets() -> list[str]:
+    """The values of every credential this harness holds (``web_tools
+    ._known_secret_values``): the keys a real run or a member could have
+    seen. Never raises, never printed."""
+    try:
+        from delfin.agent.web_tools import _known_secret_values
+        return [s for s in _known_secret_values() if isinstance(s, str)]
+    except Exception:
+        return []
+
+
+def credential_refusal(wt: Path, base: str, secrets=None) -> str:
+    """Why this branch carries a key of the harness, or "".
+
+    Over ``base..HEAD``: the commit messages, the lines the branch ADDS to
+    the tree, and ``scratch/PR.md`` (the text a pull request publishes) are
+    searched for every form of every held key (``realrun.credential_forms``:
+    plain, separated, reversed, rot13, base64, base32, hex). A real run's
+    output is redacted before it reaches the member's tree, and this is the
+    second layer for what reaches a branch by another route -- a member
+    quoting a run's log it saw, a key in an environment dump. The refusal
+    names the place and the form; the value and its encodings are never
+    part of any message, log or record.
+    """
+    from .realrun import credential_forms
+    held = _harness_secrets() if secrets is None else [s for s in secrets if s]
+    if not held:
+        return ""
+    places = [("a commit message", git(["log", "--format=%B", f"{base}..HEAD"], wt).stdout)]
+    added = "\n".join(line[1:] for line in git(["diff", "-U0", f"{base}...HEAD"], wt).stdout.splitlines()
+                      if line.startswith("+") and not line.startswith("+++"))
+    places.append(("a line the branch adds", added))
+    from . import member_files
+    try:
+        if member_files.is_regular(wt, "scratch/PR.md"):
+            places.append(("scratch/PR.md", member_files.read_text(wt, "scratch/PR.md", limit=1 << 20)))
+    except OSError:
+        pass
+    for secret in held:
+        for name, pattern in credential_forms(secret):
+            for place, text in places:
+                if text and pattern.search(text):
+                    return (f"{place} carries a credential of this harness in {name} form; "
+                            "a key leaves this host in no spelling")
+    return ""
+
+
 def _non_public_pattern() -> re.Pattern:
     """A model, provider or site name in text that is published on the base.
 
@@ -651,6 +698,9 @@ def check(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = "") 
     msgs = git(["log", "--format=%an <%ae>%n%B", f"{base}..HEAD"], wt).stdout
     if HOME_PATH.search(msgs):
         return False, "a commit message carries a home path"
+    why = credential_refusal(wt, base)
+    if why:
+        return False, why
     why = signers_refusal(wt, base)
     if why:
         return False, why

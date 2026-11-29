@@ -105,7 +105,64 @@ def read_request(worktree: Path) -> dict:
     return req
 
 
-def _redact(text: str) -> str:
+#: Characters a key may be written with between its characters and still be
+#: the key: a model that is told not to print a secret prints it spaced or
+#: hyphenated, and ``str.replace`` of the plain value sees nothing.
+_SEPARATORS = r"[\s\-_.]*"
+#: A granted key shorter than this is not searched for in encoded form: the
+#: forms of a short string occur in ordinary text.
+_MIN_SECRET = 8
+
+
+def _tolerant(encoded: str, *, ignore_case: bool = False, padding: bool = False) -> re.Pattern:
+    """A pattern for *encoded* with any separators between its characters,
+    and, with *padding*, any trailing ``=``."""
+    body = _SEPARATORS.join(re.escape(c) for c in encoded)
+    if padding:
+        body += r"=*"
+    return re.compile(body, re.IGNORECASE if ignore_case else 0)
+
+
+def credential_forms(secret: str) -> list[tuple[str, re.Pattern]]:
+    """``(form name, pattern)`` for every spelling of *secret* that a run's
+    output or a branch's text may carry: plain, with separators between
+    the characters, reversed, rot13, base64 (standard and URL-safe),
+    base32 and hex -- each of the encodings separator-tolerant too and the
+    case-free ones case-insensitive. The names are what a refusal may say;
+    the patterns are never printed.
+
+    Why these and not a general detector: each one costs one encoding of a
+    string the harness already holds, and together they are the spellings a
+    model reaches for when told not to print a value (measured with the
+    probe that found the plain-only redaction, 2026-11-29). A form not here
+    is caught by nothing, which is why the land gate reads the same list.
+    """
+    import base64
+    import codecs
+    if not secret or len(secret) < _MIN_SECRET:
+        return []
+    raw = secret.encode("utf-8", "surrogateescape")
+    forms = [
+        ("plain", _tolerant(secret)),
+        ("reversed", _tolerant(secret[::-1])),
+        ("rot13", _tolerant(codecs.encode(secret, "rot13"))),
+        ("base64", _tolerant(base64.b64encode(raw).decode().rstrip("="), padding=True)),
+        ("base64", _tolerant(base64.urlsafe_b64encode(raw).decode().rstrip("="), padding=True)),
+        ("base32", _tolerant(base64.b32encode(raw).decode().rstrip("="), ignore_case=True,
+                             padding=True)),
+        ("hex", _tolerant(raw.hex(), ignore_case=True)),
+    ]
+    return forms
+
+
+def _redact(text: str, secrets=()) -> str:
+    """*text* with every form of every granted key (:func:`credential_forms`),
+    every credential DELFIN holds, every credential shape and every home
+    path removed. *secrets* are the keys this run was granted; the plain
+    value of a held credential is removed either way."""
+    for secret in sorted(set(s for s in secrets if s), key=len, reverse=True):
+        for _name, pattern in credential_forms(secret):
+            text = pattern.sub("[redacted:credential]", text)
     try:
         from delfin.agent.bug_report import redact_for_report
         text = redact_for_report(text)[0]
@@ -192,7 +249,8 @@ def _one(probe: dict, side: str, code: Path, provider: str, model: str, key: str
             return {"error": f"the run was not started: {exc}"}
         if not where.stdout.strip().startswith(os.path.realpath(code)):
             return {"error": "the run imported DELFIN from elsewhere: "
-                             + _redact(where.stdout.strip() or where.stderr[-200:])}
+                             + _redact(where.stdout.strip() or where.stderr[-200:],
+                                       secrets=(key,))}
         cmd = [sys.executable, "-P", "-m", "delfin.agent.cli", "chat", "-p", probe["prompt"],
                "--cwd", str(ws), "--provider", provider, "--model", model,
                "--permission-mode", "default", "--unattended", "--isolate",
@@ -209,7 +267,11 @@ def _one(probe: dict, side: str, code: Path, provider: str, model: str, key: str
         except subprocess.TimeoutExpired as exc:
             text = (exc.stdout or "") if isinstance(exc.stdout, str) else ""
             text += "\n(timed out after 1500 s)"
-        text = _redact(text)
+        # Every form of the granted key goes before anything reaches the
+        # member's tree: the run's output is the model's and the member's to
+        # read, commit and quote, so a key that survives here in any
+        # spelling leaves the host with the branch.
+        text = _redact(text, secrets=(key,))
         # Into the member's worktree through member_files: a link planted at
         # the log's name would otherwise take the write wherever it points.
         from . import member_files
@@ -264,6 +326,7 @@ def run(run_name: str, tid: str) -> dict:
                 rows.append({"probe": probe["name"], "side": side, **row})
     finally:
         remove_tree(codes)
+    granted = (key,)
     key = ""
     lines = [f"# Real runs for {run_name}/{tid}", "",
              f"{provider} / {model}; each probe on the base ({sides['base']}) and on the "
@@ -277,7 +340,8 @@ def run(run_name: str, tid: str) -> dict:
     for r in rows:
         lines += ["", f"## {r['probe']} / {r['side']}: final answer (last 1200 characters)", "",
                   "```", r.get("answer") or "(none)", "```"]
-    member_files.write_text(wt, "scratch/realrun/summary.md", _redact("\n".join(lines) + "\n"))
+    member_files.write_text(wt, "scratch/realrun/summary.md",
+                            _redact("\n".join(lines) + "\n", secrets=granted))
     wave.record(run_name, "realrun", tid, rows=[{k: r.get(k) for k in ("probe", "side", "stop", "tools", "error")}
                                                 for r in rows])
     return {"run": run_name, "id": tid, "rows": rows, "summary": str(out / "summary.md")}
