@@ -254,3 +254,45 @@ def test_the_friction_sweep_reads_no_real_run_log_through_a_link(tmp_path, monke
     assert out["sources"] == 2
     cursor = friction._load_cursor()
     assert not any("linked.jsonl" in k for k in cursor), cursor
+
+
+def test_the_friction_sweep_reads_at_most_one_cap_of_a_members_log(tmp_path, monkeypatch):
+    """A member writes its real-run logs, and a sparse file costs it no disk:
+    the tick service's sweep reads at most one cap of a log per pass, and a
+    cap without a line end is passed over instead of being read again."""
+    cap = 1 << 16
+    monkeypatch.setattr(friction, "_SWEEP_CAP", cap)
+    wt = tmp_path / "wt"
+    (wt / "scratch" / "realrun").mkdir(parents=True)
+    big = wt / "scratch" / "realrun" / "big.jsonl"
+    with open(big, "wb") as fh:
+        fh.truncate(40 * cap)                        # sparse, no newline
+    log = tmp_path / "m1.log"
+    log.write_text("")
+    a = {"log": str(log), "worktree": str(wt), "task": {}}
+    root = tmp_path / "root"
+    root.mkdir()
+    monkeypatch.setattr(wave, "root", lambda: root)
+    monkeypatch.setattr(wave, "runs", lambda: ["r1"])
+    monkeypatch.setattr(wave, "load_state", lambda run: {"agents": {"m1": a}})
+    real_read = os.read
+    read = []
+
+    def counting_read(fd, n):
+        b = real_read(fd, n)
+        read.append(len(b))
+        return b
+
+    monkeypatch.setattr(friction.os, "read", counting_read)
+    friction.sweep()
+    assert sum(read) <= cap, sum(read)
+    key = next(k for k in friction._load_cursor() if k.endswith("big.jsonl"))
+    first = friction._load_cursor()[key]
+    first = first["next"] if isinstance(first, dict) else first
+    assert first == cap
+    read.clear()
+    friction.sweep()
+    assert sum(read) <= cap
+    second = friction._load_cursor()[key]
+    second = second["next"] if isinstance(second, dict) else second
+    assert second == 2 * cap

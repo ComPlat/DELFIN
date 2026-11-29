@@ -216,6 +216,10 @@ _SRC = "member:"
 #: weeks of waves while keeping the file the report re-reads bounded.
 _LEDGER_KEEP_LINES = 50_000
 
+#: The most one sweep reads of one log per pass: the cap ``member_files``
+#: puts on a member's file (the largest real-run log measured is 451 KB).
+_SWEEP_CAP = 64 * 1024 * 1024
+
 
 def _ledger_path() -> Path:
     return wave.root() / ".friction.jsonl"
@@ -329,18 +333,29 @@ def sweep(run_names: list[str] | None = None) -> dict:
                         if start == size:
                             continue
                         os.lseek(fd, start, os.SEEK_SET)
+                        # At most one cap per pass: a member writes this
+                        # file, and a sparse 100 GB log costs it no disk but
+                        # would cost the tick service its memory.
+                        want = min(size - start, _SWEEP_CAP)
                         parts = []
-                        while True:
-                            b = os.read(fd, 1 << 20)
+                        got = 0
+                        while got < want:
+                            b = os.read(fd, min(1 << 20, want - got))
                             if not b:
                                 break
                             parts.append(b)
+                            got += len(b)
                         chunk = b"".join(parts)
                     except OSError:
                         continue
                     finally:
                         os.close(fd)
                     cut = chunk.rfind(b"\n")
+                    if cut < 0 and len(chunk) >= _SWEEP_CAP:
+                        # A full cap without one line end is no log line:
+                        # passed over, so the next pass does not read it again.
+                        new[key] = {"next": start + len(chunk), "recs": []}
+                        continue
                     if cut < 0:                        # a part line: next read
                         continue                       # takes it from byte 0
                     done = chunk[:cut + 1]
