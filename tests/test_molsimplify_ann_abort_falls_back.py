@@ -1,4 +1,4 @@
-"""A molSimplify child killed by the Keras-2.2 ANN (SIGABRT) is retried with -skipANN.
+"""A failed molSimplify child attempt is retried with -skipANN, with full bookkeeping.
 
 In the real tool environment molSimplify's octahedral bond-length ANN does not
 raise a Python exception: TensorFlow aborts the whole process, so the in-process
@@ -6,17 +6,30 @@ raise a Python exception: TensorFlow aborts the whole process, so the in-process
 [NH3][Co](Cl)(Cl)([NH3])([NH3])Cl failed, although ``-skipANN True`` alone builds
 it fine.  Each startgen_pythonic attempt now runs in a fresh child
 (:data:`delfin.common.external_builders._molsimplify_child`); when that child
-dies by signal -- or exits without its xyz -- the geometry is retried once with
-``-skipANN: True`` in a fresh child, and the parent keeps running.
+dies by signal, exits non-zero -- with or without a (partial) xyz -- or writes
+no structure, the geometry is retried once with ``-skipANN: True`` in a fresh
+child, and the parent keeps running.
 
-The child is monkeypatched here (no real molSimplify, no absolute host
-paths): the first attempt for the 'oct' geometry simulates death by
-SIGABRT, and the retry writes the expected xyz.
+Bookkeeping (``per_geometry``): every retry leaves a ``<geo>_ann`` record --
+``ANN attempt aborted by signal N``, ``ANN attempt exited with code N`` or
+``ANN attempt wrote no structure`` -- and a failed retry is recorded with its
+exit code or signal plus, when the child left an exception in its rundir, the
+exception type and its first 160 characters.  A zero exit with its xyz stays a
+success: one call, no -skipANN.
+
+The child is monkeypatched for most tests (no real molSimplify, no absolute
+host paths); the last one runs the real ``_molsimplify_child`` with a target
+that kills itself with SIGABRT, so the real exitcode -> signal mapping is
+exercised.
 """
 
 from __future__ import annotations
 
+import os
+import signal
 from pathlib import Path
+
+import pytest
 
 from delfin.common import external_builders as eb
 
@@ -27,6 +40,8 @@ XYZ_BODY = (
     "N 1.930 0.000 0.000\n"
     "Cl 0.000 0.000 2.220\n"
 )
+
+PARTIAL_XYZ = "1\npartial frame\nCo 0.000 0.000 0.000\n"
 
 
 def _fake_child_factory(calls):
@@ -73,9 +88,140 @@ def test_an_aborted_ann_attempt_is_retried_with_skipann(monkeypatch, tmp_path):
     # The fallback is recorded, both geometries came back, one frame each.
     assert per_geo["oct"] == "ok"
     assert per_geo["tpr"] == "ok"
-    assert "signal 6" in per_geo["oct_ann"]
-    assert "ANN skipped" in per_geo["oct_ann"]
+    assert per_geo["oct_ann"] == "ANN attempt aborted by signal 6"
     oct_frames = [f for f in frames if f["label"] == "oct"]
     assert len(oct_frames) == 1
     assert oct_frames[0]["symbols"] == ["Co", "N", "Cl"]
     assert [f["label"] for f in frames] == ["oct", "tpr"]
+
+
+def test_a_nonzero_exit_with_a_partial_xyz_is_retried_and_not_used(
+        monkeypatch, tmp_path):
+    """A failed exit is a failed attempt even if a (partial) xyz is left
+    behind -- the retry runs in a clean rundir and only its xyz is used."""
+    calls = []
+
+    def fake_child(inputs):
+        call = dict(inputs)
+        calls.append(call)
+        rundir = Path(call["-rundir"])
+        rundir.mkdir(parents=True, exist_ok=True)
+        if call.get("-geometry") == "oct" and call.get("-skipANN") != "True":
+            (rundir / (call["-name"] + ".xyz")).write_text(PARTIAL_XYZ)
+            return (1, None)
+        (rundir / (call["-name"] + ".xyz")).write_text(XYZ_BODY)
+        return (0, None)
+
+    monkeypatch.setattr(eb, "molsimplify_inputs",
+                        lambda spec: [("oct", {"-geometry": "oct"})])
+    monkeypatch.setattr(eb, "_molsimplify_child", fake_child)
+
+    work = tmp_path / "work"
+    frames, extra = eb._run_molsimplify({"cn": 6}, str(work), {})
+    per_geo = extra["per_geometry"]
+
+    oct_calls = [c for c in calls if c.get("-geometry") == "oct"]
+    assert len(oct_calls) == 2
+    assert oct_calls[0].get("-skipANN") is None
+    assert oct_calls[1]["-skipANN"] == "True"
+    # The partial output was discarded with the rundir: one 'ok' geometry,
+    # exactly one frame, the full structure of the clean retry.
+    assert per_geo["oct"] == "ok"
+    assert len(frames) == 1
+    assert frames[0]["label"] == "oct"
+    assert frames[0]["symbols"] == ["Co", "N", "Cl"]
+    assert per_geo["oct_ann"] == "ANN attempt exited with code 1"
+
+
+def test_a_failed_retry_is_recorded_with_its_exit_code_and_error(monkeypatch,
+                                                                  tmp_path):
+    """A retry that fails is not discarded -- per_geometry carries its exit
+    code and, from the error JSON the child left behind, the exception type
+    and message."""
+    calls = []
+    message = ("the ligand cannot be placed at the site and the whole build "
+               "must be abandoned in favour of another geometry entirely, "
+               "because every remaining placement fails")
+
+    def fake_child(inputs):
+        call = dict(inputs)
+        calls.append(call)
+        if call.get("-geometry") == "oct" and call.get("-skipANN") != "True":
+            return (-6, 6)  # first attempt: SIGABRT, no xyz
+        rundir = Path(call["-rundir"])
+        rundir.mkdir(parents=True, exist_ok=True)
+        (rundir / "delfin_error.json").write_text(
+            f'{{"type": "ValueError", "message": "{message}"}}')
+        return (3, None)  # the -skipANN retry fails without a structure
+
+    monkeypatch.setattr(eb, "molsimplify_inputs",
+                        lambda spec: [("oct", {"-geometry": "oct"})])
+    monkeypatch.setattr(eb, "_molsimplify_child", fake_child)
+
+    work = tmp_path / "work"
+    frames, extra = eb._run_molsimplify({"cn": 6}, str(work), {})
+    per_geo = extra["per_geometry"]
+
+    assert len(calls) == 2
+    assert per_geo["oct_ann"] == "ANN attempt aborted by signal 6"
+    assert per_geo["oct"] == (f"ValueError: {message} (exit code 3)")
+    assert frames == []
+
+
+@pytest.mark.parametrize("first,record", [
+    ((-6, 6), "ANN attempt aborted by signal 6"),
+    ((1, None), "ANN attempt exited with code 1"),
+    ((0, None), "ANN attempt wrote no structure"),
+])
+def test_every_retry_kind_leaves_its_ann_record(monkeypatch, tmp_path,
+                                                first, record):
+    """Signal death, non-zero exit and missing xyz each leave their
+    '<geo>_ann' record, and each is retried once with -skipANN."""
+    calls = []
+
+    def fake_child(inputs):
+        call = dict(inputs)
+        calls.append(call)
+        rundir = Path(call["-rundir"])
+        rundir.mkdir(parents=True, exist_ok=True)
+        if call.get("-skipANN") != "True":
+            return first  # dies / exits non-zero / exits 0, no xyz in all three
+        (rundir / (call["-name"] + ".xyz")).write_text(XYZ_BODY)
+        return (0, None)
+
+    monkeypatch.setattr(eb, "molsimplify_inputs",
+                        lambda spec: [("oct", {"-geometry": "oct"})])
+    monkeypatch.setattr(eb, "_molsimplify_child", fake_child)
+
+    work = tmp_path / "work"
+    frames, extra = eb._run_molsimplify({"cn": 6}, str(work), {})
+    per_geo = extra["per_geometry"]
+
+    assert per_geo["oct_ann"] == record
+    assert per_geo["oct"] == "ok"
+    oct_calls = [c for c in calls if c.get("-geometry") == "oct"]
+    assert len(oct_calls) == 2
+    assert oct_calls[1]["-skipANN"] == "True"
+    assert len(frames) == 1
+
+
+def _self_killer_target(inputs: dict) -> None:
+    """Test target for a real _molsimplify_child run: kill the child itself
+    with SIGABRT, as TensorFlow's Keras-2.2 abort does to the real one.
+
+    Module level (not a closure): a spawn child resolves the pickled target
+    by re-importing this module, so the killer must be importable there.
+    """
+    os.kill(os.getpid(), signal.SIGABRT)
+
+
+def test_the_real_child_maps_a_sigabrt_death_to_signal_6(monkeypatch,
+                                                         tmp_path):
+    """No monkeypatch of _molsimplify_child: the real spawn child machinery
+    runs a target that kills itself with SIGABRT, and the real
+    (exit_code, signal) mapping yields (-6, 6)."""
+    monkeypatch.setattr(eb, "_molsimplify_child_runner", _self_killer_target)
+
+    code, sig = eb._molsimplify_child({"-rundir": str(tmp_path) + "/"})
+    assert code == -6
+    assert sig == 6

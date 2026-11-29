@@ -776,9 +776,41 @@ def _run_architector(spec: dict, work: str, options: dict) -> tuple:
 
 
 def _molsimplify_child_runner(inputs: dict) -> None:
-    """startgen_pythonic of one molSimplify geometry, as the child sees it."""
+    """startgen_pythonic of one molSimplify geometry, as the child sees it.
+
+    Module level (not a closure): a spawn child re-imports this module in a
+    fresh interpreter, and that import must not drag in anything beyond the
+    standard library -- see the module docstring.  A Python error that
+    startgen_pythonic raises is written to a small JSON file in the rundir
+    (``-errorjson``) before the exit, so the parent can record the exception
+    type and message instead of only "no structure written".
+    """
     from molSimplify.Scripts.generator import startgen_pythonic
-    startgen_pythonic(inputs, write=True)
+    try:
+        startgen_pythonic(inputs, write=True)
+    except BaseException as exc:
+        path = inputs.get("-errorjson")
+        if path:
+            try:
+                with open(path, "w") as fh:
+                    json.dump({"type": type(exc).__name__, "message": str(exc)},
+                              fh)
+            except OSError:
+                pass
+        raise
+
+
+def _molsimplify_child_error(rundir: str):
+    """The (exception type, message) a failed child left in its rundir, else None."""
+    try:
+        data = json.loads((Path(rundir) / "delfin_error.json").read_text())
+    except (OSError, ValueError):
+        return None
+    t = data.get("type")
+    if not isinstance(t, str) or not t:
+        return None
+    m = data.get("message")
+    return (t, m if isinstance(m, str) else "")
 
 
 def _molsimplify_child(inputs: dict):
@@ -803,25 +835,48 @@ def _run_molsimplify(spec: dict, work: str, options: dict) -> tuple:
     for geo, d in molsimplify_inputs(spec):
         rd = os.path.join(work, geo)
         name = f"delfin_{geo}"
-        d = dict(d, **{"-rundir": rd + "/", "-name": name})
-        code, sig = _molsimplify_child(dict(d))
-        xyzs = sorted(glob.glob(os.path.join(rd, "**", name + ".xyz"), recursive=True))
-        if sig is not None or (code != 0 and not xyzs):
-            # molSimplify died in the child: the bond-length ANN -- a Keras 2.2
-            # model current Keras cannot load -- aborting it by signal with no
-            # exception to catch here, or a Python error / quit() exiting it
-            # non-zero without writing a structure.  The build itself does not
-            # need the ANN, so retry it without.
-            if sig is not None:
-                per_geo[geo + "_ann"] = f"ANN skipped after abort by signal {sig}"
+        d = dict(d, **{"-rundir": rd + "/", "-name": name,
+                       "-errorjson": os.path.join(rd, "delfin_error.json")})
+
+        def attempt(dd):
+            """One child attempt: (exit_code, signal, xyz files, error text)."""
+            c, s = _molsimplify_child(dict(dd))
+            xs = sorted(glob.glob(os.path.join(rd, "**", name + ".xyz"),
+                                  recursive=True))
+            err = _molsimplify_child_error(rd)
+            return c, s, xs, err
+
+        code, sig, xyzs, _first_err = attempt(d)
+        if sig is not None or code != 0 or not xyzs:
+            # A failed attempt, in every form the child can take: the
+            # bond-length ANN -- a Keras 2.2 model current Keras cannot
+            # load -- aborting it by signal with no exception to catch here,
+            # a Python error / quit() exiting it non-zero, or an exit (or a
+            # crash) that left no structure.  The build itself does not need
+            # the ANN, so retry it without.  A non-zero exit with a (partial)
+            # xyz is failed too: the xyz is discarded with the rundir.
+            per_geo[geo + "_ann"] = (f"ANN attempt aborted by signal {sig}"
+                                     if sig is not None
+                                     else f"ANN attempt exited with code {code}"
+                                     if code != 0
+                                     else "ANN attempt wrote no structure")
             import shutil
             shutil.rmtree(rd, ignore_errors=True)
-            _molsimplify_child(dict(d, **{"-skipANN": "True"}))
-            xyzs = sorted(glob.glob(os.path.join(rd, "**", name + ".xyz"),
-                                    recursive=True))
-        if not xyzs:
-            per_geo[geo] = "no structure written"
-            continue
+            rcode, rsig, xyzs, rerr = attempt(dict(d, **{"-skipANN": "True"}))
+            if rsig is not None or rcode != 0 or not xyzs:
+                # The retry failed too.  Record its exit code / signal, and
+                # the exception it passed back through the rundir, if any.
+                if rerr is not None:
+                    rtype, rmsg = rerr
+                    per_geo[geo] = (f"{rtype}: {rmsg[:160]} (exit code {rcode})"
+                                    if rmsg else f"{rtype} (exit code {rcode})")
+                elif rsig is not None:
+                    per_geo[geo] = f"aborted by signal {rsig}"
+                elif rcode != 0:
+                    per_geo[geo] = f"exited with code {rcode}"
+                else:
+                    per_geo[geo] = "no structure written"
+                continue
         per_geo[geo] = "ok"
         for f in xyzs:
             ln = Path(f).read_text().splitlines()
