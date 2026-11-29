@@ -38311,6 +38311,34 @@ def _persisted_start_mode(persisted) -> str:
     return mode if mode in {"plan", "default", "acceptEdits"} else "default"
 
 
+def _persisted_bash_and_write_scope(persisted, *, persisted_allow: bool):
+    """``(allow_patterns, deny_patterns, write_allow_globs)`` from the
+    built-in bash lists and the persisted settings record (or None).
+
+    Input: the loaded ``kit_settings`` record and whether the persisted
+    auto-allow patterns apply. Output: the built-in allow list (extended
+    by the persisted one only when ``persisted_allow``), the built-in deny
+    list extended by the persisted deny patterns, and the repository's
+    write scope. The deny patterns and the write scope only narrow, so
+    every sandbox builder takes them; the allow patterns widen, so only
+    the builders that already applied them pass ``persisted_allow=True``.
+    One function, so that a persisted narrowing holds on every provider
+    and the builders cannot drift apart again. Never raises."""
+    allow_patterns = tuple(_DEFAULT_BASH_AUTO_ALLOW)
+    deny_patterns = tuple(_DEFAULT_BASH_DENY_PATTERNS)
+    if persisted is None:
+        return allow_patterns, deny_patterns, ()
+    if persisted_allow:
+        allow_patterns = allow_patterns + tuple(
+            p for p in (getattr(persisted, "allow_patterns", ()) or ())
+            if p not in allow_patterns)
+    deny_patterns = deny_patterns + tuple(
+        p for p in (getattr(persisted, "deny_patterns", ()) or ())
+        if p not in deny_patterns)
+    write_globs = tuple(getattr(persisted, "write_allow_globs", ()) or ())
+    return allow_patterns, deny_patterns, write_globs
+
+
 def _workspace_sandbox(
     cwd: str, permission_mode: str,
     kit_confirm_callback: Optional[Callable[[str, dict, str], bool]],
@@ -38321,7 +38349,8 @@ def _workspace_sandbox(
     its own: workspace at ``cwd``, caller then persisted extra dirs
     (``--add-dir`` arrives as ``extra_dirs``, in the same order as
     ``_kit_sandbox``), the persisted default mode, the built-in bash allow
-    and deny lists."""
+    list, the built-in bash deny list extended by the persisted one, and
+    the repository's write scope."""
     local_ws = Path(cwd).expanduser().resolve() if cwd else Path.cwd().resolve()
     try:
         from . import kit_settings as _kit_settings
@@ -38345,6 +38374,11 @@ def _workspace_sandbox(
         _map_kit_permission_mode(permission_mode) if permission_mode
         else _persisted_start_mode(persisted)
     )
+    # The persisted deny patterns and write scope narrow, so they hold
+    # here as on the KIT path; the persisted auto-allow patterns are not
+    # applied on this path (_persisted_bash_and_write_scope).
+    allow_patterns, deny_patterns, write_globs = (
+        _persisted_bash_and_write_scope(persisted, persisted_allow=False))
     from . import exchange as _exchange
     local_perms = KitToolPermissions(
         workspace=local_ws, mode=local_mode,
@@ -38353,8 +38387,9 @@ def _workspace_sandbox(
         read_only_workspace_dirs=tuple(read_only_dirs or ()),
         confirm_write_dirs=tuple(confirm_write_dirs or ()),
         session_read_dirs=_persisted_read_dirs(persisted),
-        bash_auto_allow_patterns=tuple(_DEFAULT_BASH_AUTO_ALLOW),
-        bash_deny_patterns=tuple(_DEFAULT_BASH_DENY_PATTERNS),
+        bash_auto_allow_patterns=allow_patterns,
+        bash_deny_patterns=deny_patterns,
+        write_allow_globs=write_globs,
     )
     return local_perms
 
@@ -38412,16 +38447,8 @@ def _kit_sandbox(
         kit_mode = _persisted_start_mode(persisted)
 
     # Allow/deny patterns: append persisted ones to the built-in defaults.
-    allow_patterns = tuple(_DEFAULT_BASH_AUTO_ALLOW)
-    deny_patterns = tuple(_DEFAULT_BASH_DENY_PATTERNS)
-    if persisted is not None:
-        extra_allow = tuple(p for p in persisted.allow_patterns
-                            if p not in allow_patterns)
-        extra_deny = tuple(p for p in persisted.deny_patterns
-                           if p not in deny_patterns)
-        allow_patterns = allow_patterns + extra_allow
-        deny_patterns = deny_patterns + extra_deny
-    write_globs = tuple(getattr(persisted, "write_allow_globs", ()) or ())
+    allow_patterns, deny_patterns, write_globs = (
+        _persisted_bash_and_write_scope(persisted, persisted_allow=True))
 
     from . import exchange as _exchange
     kit_perms = KitToolPermissions(
