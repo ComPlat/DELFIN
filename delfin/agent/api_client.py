@@ -7674,7 +7674,8 @@ def _role_allowlist(role: str) -> "frozenset[str] | None":
         return frozenset()
     if spec is None or spec.tools is None:
         return base
-    declared = frozenset(spec.tools)
+    from .role_specs import bare_names
+    declared = bare_names(spec.tools)
     return declared if base is None else base & declared
 
 
@@ -9308,7 +9309,17 @@ def _tool_denied_for_role(role: str, name: str) -> bool:
         return False
     if name in _ALWAYS_ALLOWED_TOOLS or base in _ALWAYS_ALLOWED_TOOLS:
         return False
-    return base not in allow
+    if base not in allow:
+        return True
+    # A spec's list also says WHICH server: a bare name admits the native
+    # tool and DELFIN's own servers only, ``mcp__srv__tool`` that server
+    # (role_specs.admits). The base-name check above cannot tell them apart.
+    if role:
+        spec, _refusal = _role_spec_or_refusal(role)
+        if spec is not None and spec.tools is not None:
+            from .role_specs import admits
+            return not admits(spec.tools, name)
+    return False
 
 
 def _normalise_tool_names(names: Any) -> frozenset[str]:

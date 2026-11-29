@@ -23,7 +23,10 @@ Each field has one consumer in the product:
   (``api_client._role_allowlist``). With the field, every other tool is
   refused except ``api_client._ALWAYS_ALLOWED_TOOLS``; without it the
   role keeps whatever restriction it already had, which for a role
-  defined only by a spec is none. An empty value allows nothing.
+  defined only by a spec is none. An empty value allows nothing. A bare
+  name admits the native tool and the same tool on DELFIN's own MCP
+  servers (``TRUSTED_MCP_SERVERS``); ``mcp__server__tool`` admits that
+  server's tool only (:func:`admits`).
 * ``tool_group`` -- tool groups the role is always offered
   (``toolsets.WorkspaceToolsets.offered``); comma-separated. This is
   ADVERTISING, not authorisation: a group shows tools, it never permits
@@ -202,7 +205,14 @@ def _parse_tools(raw: object) -> tuple[Optional[tuple[str, ...]], list[str]]:
     the field is absent.
 
     Comma-separated, brackets and quotes allowed (``[read_file, ls]``).
-    ``mcp__server__tool`` is kept as ``tool``, the name the gate judges.
+    Two forms (:func:`admits`):
+
+    * a bare name, ``read_file`` -- the native tool, and the same tool
+      served by one of DELFIN's own MCP servers (``TRUSTED_MCP_SERVERS``),
+      never one of the same name on any other server;
+    * a pinned name, ``mcp__server__tool`` -- that tool on that server
+      only, kept as written.
+
     A name that is not a tool name at all is returned in *bad*, an error
     of the spec: a list with a typo in it would otherwise read as a
     shorter list than its author wrote, or the field as absent.
@@ -212,14 +222,50 @@ def _parse_tools(raw: object) -> tuple[Optional[tuple[str, ...]], list[str]]:
     out: list[str] = []
     bad: list[str] = []
     for part in str(raw).replace("[", "").replace("]", "").split(","):
-        name = part.strip().strip("'\"").rsplit("__", 1)[-1]
+        name = part.strip().strip("'\"")
         if not name:
             continue
-        if not _TOOL_RE.match(name):
+        if name.startswith("mcp__"):
+            server, _, tool = name[5:].partition("__")
+            ok = (bool(server) and _TOOL_RE.match(server) is not None
+                  and _TOOL_RE.match(tool) is not None)
+        else:
+            ok = _TOOL_RE.match(name) is not None
+        if not ok:
             bad.append(part.strip())
         elif name not in out:
             out.append(name)
     return tuple(out), bad
+
+
+#: MCP servers whose tools a bare name in ``tools:`` also admits: DELFIN's
+#: built-in servers (``mcp_client._BUILTIN_SERVERS``) and the KIT
+#: provider's coding backend, which serves the native tools under its own
+#: namespace (``mcp__kit-coding__bash``). Any other server's tool must be
+#: named with its server to be admitted.
+TRUSTED_MCP_SERVERS: frozenset[str] = frozenset(
+    {"delfin-tools", "delfin-ops", "kit-coding"})
+
+
+def bare_names(tools: tuple[str, ...]) -> frozenset[str]:
+    """The tool names a list admits on some route, judged by base name
+    (the form ``api_client._role_allowlist`` returns)."""
+    return frozenset(t.rsplit("__", 1)[-1] for t in tools)
+
+
+def admits(tools: tuple[str, ...], name: str) -> bool:
+    """Whether the ``tools:`` list *tools* admits a call of *name*.
+
+    A native name is admitted by its bare entry. ``mcp__server__tool``
+    is admitted by that exact pinned entry, or by the bare ``tool`` when
+    *server* is one of ``TRUSTED_MCP_SERVERS``.
+    """
+    if not name.startswith("mcp__"):
+        return name in tools
+    if name in tools:
+        return True
+    server, _, tool = name[5:].partition("__")
+    return server in TRUSTED_MCP_SERVERS and tool in tools
 
 
 def _parse_domain(raw: object) -> str:

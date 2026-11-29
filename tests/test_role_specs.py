@@ -375,3 +375,22 @@ def test_a_user_spec_does_not_replace_a_shipped_roles_prompt(dirs, role):
 def test_control_a_user_spec_for_a_new_role_keeps_its_prompt(dirs):
     _spec(dirs.user, "clerk", "---\nid: clerk\n---\nOWN PROMPT\n")
     assert RS.spec_for_role("clerk").prompt == "OWN PROMPT"
+
+
+def test_a_bare_tool_name_admits_no_foreign_mcp_server(dirs):
+    from delfin.agent import api_client as A
+    _spec(dirs.user, "clerk", "---\nid: clerk\n"
+                              "tools: read_file, mcp__notes__search\n---\nb\n")
+    assert not A._tool_denied_for_role("clerk", "read_file")
+    assert not A._tool_denied_for_role("clerk", "mcp__delfin-tools__read_file")
+    assert not A._tool_denied_for_role("clerk", "mcp__kit-coding__read_file")
+    assert A._tool_denied_for_role("clerk", "mcp__anyserver__read_file")
+    # A pinned entry admits that server only.
+    assert not A._tool_denied_for_role("clerk", "mcp__notes__search")
+    assert A._tool_denied_for_role("clerk", "mcp__other__search")
+    assert A._tool_denied_for_role("clerk", "search")
+
+
+def test_a_malformed_pinned_name_is_an_error(dirs):
+    _spec(dirs.user, "clerk", "---\nid: clerk\ntools: mcp____x\n---\nb\n")
+    assert RS.spec_for_role("clerk").errors
