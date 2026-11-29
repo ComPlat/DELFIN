@@ -4843,6 +4843,13 @@ def _derive_perms(parent_perms, mode: str, workspace=None, preset_tools=(),
     delegation — the child is never handed a wider scope than the parent.
     The derivation refuses (``SubagentPermissionsError``) rather than
     dropping the restriction, the same rule the tool list follows.
+
+    ``agent_role`` is copied from the parent unchanged, and that copy is
+    how a role spec (``role_specs``) reaches a delegate: the child runs
+    under the parent role's ``scope_lock``, ``tools`` list and spec hooks.
+    The spec named after the child's own preset is not consulted; the
+    preset narrows through ``preset_tools`` and ``preset_write_globs``
+    only.
     """
     if parent_perms is None:
         return None
