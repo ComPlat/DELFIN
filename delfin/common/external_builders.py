@@ -103,6 +103,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 #: Tools this module knows, keyed by the name used everywhere in DELFIN.
@@ -813,21 +814,23 @@ def _molsimplify_child_error(rundir: str):
     return (t, m if isinstance(m, str) else "")
 
 
-def _molsimplify_child(inputs: dict):
+def _molsimplify_child(inputs: dict, timeout: float | None = None):
     """One startgen_pythonic attempt in a fresh child; (exit_code, signal, timed_out).
 
     A spawn context, not a fork: the child re-imports in a clean interpreter,
     so nothing this process may hold (a Voila kernel, an old libstdc++)
     reaches it, and a child that aborts can never take the caller down with it.
-    Each attempt is bounded by DEFAULT_TIMEOUT (DELFIN_EXTERNAL_BUILDER_TIMEOUT,
-    like the other builder routes): a child that hangs is terminated, killed if
-    still alive, and reported as timed out, with the exit code and signal left
-    as None.
+    Each attempt is bounded by *timeout*, else DEFAULT_TIMEOUT
+    (DELFIN_EXTERNAL_BUILDER_TIMEOUT, like the other builder routes): a child
+    that hangs is terminated, killed if still alive, and reported as timed out,
+    with the exit code and signal left as None.  *timeout* lets a caller that
+    carries its own wall budget join each attempt with only what is left of it,
+    so the budget holds for the whole build, not per attempt.
     """
     ctx = multiprocessing.get_context("spawn")
     proc = ctx.Process(target=_molsimplify_child_runner, args=(inputs,))
     proc.start()
-    proc.join(DEFAULT_TIMEOUT)
+    proc.join(timeout if timeout is not None else DEFAULT_TIMEOUT)
     if proc.is_alive():
         proc.terminate()
         proc.join(5)
@@ -843,7 +846,16 @@ def _run_molsimplify(spec: dict, work: str, options: dict) -> tuple:
     import glob
 
     frames, per_geo = [], {}
+    # The wall budget, when the caller gave one (build_frames gives molSimplify
+    # one by default, as it does Molassembler): every attempt joins with the
+    # smaller of DEFAULT_TIMEOUT and what is left of the budget, so the build
+    # cannot outgrow the interpreter limit and lose every geometry it built.
+    deadline = (time.time() + float(options["wall_s"])
+                if options.get("wall_s") else None)
     for geo, d in molsimplify_inputs(spec):
+        if deadline is not None and time.time() >= deadline:
+            per_geo[geo] = "not started: wall budget used"
+            continue
         rd = os.path.join(work, geo)
         name = f"delfin_{geo}"
         d = dict(d, **{"-rundir": rd + "/", "-name": name,
@@ -851,8 +863,15 @@ def _run_molsimplify(spec: dict, work: str, options: dict) -> tuple:
 
         def attempt(dd):
             """One child attempt: (exit_code, signal, timed_out, xyz files,
-            error text)."""
-            c, s, t = _molsimplify_child(dict(dd))
+            error text).  Bounded by DEFAULT_TIMEOUT, or by whatever is left
+            of the wall budget when there is one and less than that."""
+            if deadline is not None:
+                # min(DEFAULT_TIMEOUT, time left): the attempt never outlives
+                # the per-attempt cap, and never outlives the budget.
+                left = max(0.0, deadline - time.time())
+                c, s, t = _molsimplify_child(dict(dd), min(DEFAULT_TIMEOUT, left))
+            else:
+                c, s, t = _molsimplify_child(dict(dd))
             xs = sorted(glob.glob(os.path.join(rd, "**", name + ".xyz"),
                                   recursive=True))
             err = _molsimplify_child_error(rd)
@@ -887,14 +906,16 @@ def _run_molsimplify(spec: dict, work: str, options: dict) -> tuple:
                 if rtimeout:
                     per_geo[geo] = f"timed out after {int(DEFAULT_TIMEOUT)} s"
                 elif rerr is not None:
+                    # The exception the child left in its rundir, with how the
+                    # attempt ended: by signal, or with its exit code.  An
+                    # empty message is recorded without the colon, so no branch
+                    # can print a bare ": ".
                     rtype, rmsg = rerr
-                    per_geo[geo] = (f"{rtype}: {rmsg[:160]} (aborted by signal {rsig})"
-                                    if rsig is not None
-                                    else f"{rtype}: {rmsg[:160]} (exit code {rcode})"
-                                    if rmsg
-                                    else f"{rtype} (aborted by signal {rsig})"
-                                    if rsig is not None
-                                    else f"{rtype} (exit code {rcode})")
+                    per_geo[geo] = ((f"{rtype}: {rmsg[:160]}"
+                                     if rmsg else f"{rtype}")
+                                    + (f" (aborted by signal {rsig})"
+                                       if rsig is not None
+                                       else f" (exit code {rcode})"))
                 elif rsig is not None:
                     per_geo[geo] = f"aborted by signal {rsig}"
                 elif rcode != 0:
@@ -1152,8 +1173,11 @@ def build_frames(tool: str, smiles: str, *, options=None, python=None,
     run_options = dict(options or {})
     if info.get("partial_frames"):
         run_options.setdefault("partial_xyz", partial_path)
-    if key == "molassembler":
-        # Each shape combination gets an equal share of what is left before the limit.
+    if key in ("molassembler", "molsimplify"):
+        # Each shape combination / each geometry gets its share of what is
+        # left before the limit: molSimplify may take two attempts per
+        # geometry, and the outer kill must not fire mid-retry and lose
+        # every geometry built so far.
         run_options.setdefault("wall_s", max(30.0, timeout - 60.0))
     Path(request_path).write_text(json.dumps(
         {"smiles": str(smiles).strip(), "work": work, "options": run_options,
