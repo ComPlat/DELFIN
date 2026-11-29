@@ -296,3 +296,16 @@ def test_the_friction_sweep_reads_at_most_one_cap_of_a_members_log(tmp_path, mon
     second = friction._load_cursor()[key]
     second = second["next"] if isinstance(second, dict) else second
     assert second == 2 * cap
+
+
+def test_a_file_the_harness_creates_in_a_members_tree_is_the_owners_alone(tmp_path):
+    """The notes, reviews and logs the harness writes below a member's
+    worktree quote the member's run; a new one is created 0600."""
+    wt = tmp_path / "wt"
+    (wt / "scratch").mkdir(parents=True)
+    old = os.umask(0)
+    try:
+        member_files.write_text(wt, "scratch/LANDING.txt", "refused: x\n")
+    finally:
+        os.umask(old)
+    assert stat.S_IMODE(os.stat(wt / "scratch" / "LANDING.txt").st_mode) == 0o600

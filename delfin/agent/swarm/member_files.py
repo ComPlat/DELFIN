@@ -119,7 +119,7 @@ class _Walk:
         self.close()
 
 
-def _open_regular(walk: _Walk, flags: int, mode: int = 0o644, *,
+def _open_regular(walk: _Walk, flags: int, mode: int = 0o600, *,
                   for_write: bool = False, truncate: bool = False) -> int:
     """The final component opened ``O_NOFOLLOW|O_NONBLOCK`` relative to its
     parent and checked on the descriptor; the descriptor, blocking again.
@@ -132,7 +132,8 @@ def _open_regular(walk: _Walk, flags: int, mode: int = 0o644, *,
     count of one: a hard link to a file of the harness's is a regular file
     whose content is that file's, and a write through it would reach it.
     ``O_TRUNC`` is never passed to the open; ``truncate`` empties the file
-    only after every check passed."""
+    only after every check passed. A file it creates is the owner's alone
+    (0600): the member runs as the same account, and nobody else needs it."""
     try:
         fd = os.open(walk.name, flags | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, mode,
                      dir_fd=walk.dir_fd)
