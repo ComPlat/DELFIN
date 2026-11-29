@@ -7926,12 +7926,23 @@ def _mcp_call_refusal(fn_name: str, fn_args: dict,
             return json.dumps({"error": refusal})
         asked = True
         rule_hit = None
-    hook_block = _doc_executor._run_pre_tool_hooks(base, fn_args, permissions)
+    hook_block = _doc_executor._run_pre_tool_hooks(base, fn_args, permissions,
+                                                   role=False)
     if hook_block is not None:
         return json.dumps({"error": "blocked_by_hook",
                            "reason": hook_block[:1200]})
     if rule_hit is not None and rule_hit[0] == "deny":
         return json.dumps({"error": _refuse_by_rule(fn_name, rule_hit[1])})
+    # The role's spec hooks, after the refusals above and before any
+    # dialog. A call the role may not make at all is left to the gate's
+    # own refusal (_gate_mcp_tool) without starting a hook.
+    if not _tool_denied_for_role(
+            getattr(permissions, "agent_role", "") or "", fn_name):
+        role_block = _role_spec_pre_tool_block(permissions, base, fn_args)
+        if role_block is not None:
+            _record_gate_refusal("blocked_by_hook", fn_name, role_block[:300])
+            return json.dumps({"error": "blocked_by_hook",
+                               "reason": role_block[:1200]})
     if rule_hit is not None:
         refusal = _doc_executor._ask_by_rule(permissions, fn_name,
                                              fn_args, rule_hit[1])
@@ -7992,13 +8003,20 @@ def _role_spec_hooks(perms):
     return hooks_for_role(getattr(perms, "agent_role", "") or "")
 
 
-def _pre_tool_use_block(perms, name: str, arguments: dict) -> Optional[str]:
+def _pre_tool_use_block(perms, name: str, arguments: dict, *,
+                        role: bool = True) -> Optional[str]:
     """The reason a PreToolUse hook refuses this call, or None.
 
     The settings hooks run first and keep their tolerant behaviour: an
     error while loading or running them lets the call through, as before.
-    The active role's spec hooks run after them and fail closed
-    (``_role_spec_pre_tool_block``). Either kind can only refuse.
+    With *role*, the active role's spec hooks run after them and fail
+    closed (``_role_spec_pre_tool_block``). Either kind can only refuse.
+
+    The two entry points (``execute`` and ``_mcp_call_refusal``) pass
+    ``role=False`` and run the role's hooks themselves AFTER the gate's
+    deny chain (role allow-list, managed and user deny rules, auto mode,
+    session lists, plan mode), so no role hook process is started for a
+    call the gate refuses anyway.
     """
     from . import hooks as _hooks_mod
     try:
@@ -8011,6 +8029,8 @@ def _pre_tool_use_block(perms, name: str, arguments: dict) -> Optional[str]:
                 return blk.reason or blk.stderr or "blocked by PreToolUse hook"
     except Exception:
         pass
+    if not role:
+        return None
     return _role_spec_pre_tool_block(perms, name, arguments)
 
 
@@ -17928,6 +17948,7 @@ class _DocToolExecutor:
     def _run_pre_tool_hooks(
         self, name: str, arguments: dict,
         permissions: Optional["KitToolPermissions"],
+        *, role: bool = True,
     ) -> Optional[str]:
         """Run pre_tool_hook + settings PreToolUse hooks. Returns a block-reason
         string if a hook blocks, else None. Shared by execute() and the MCP
@@ -17941,7 +17962,7 @@ class _DocToolExecutor:
                 permissions.pre_tool_hook(name, arguments)
             except Exception:
                 pass
-        return _pre_tool_use_block(permissions, name, arguments)
+        return _pre_tool_use_block(permissions, name, arguments, role=role)
 
     def _run_post_tool_hooks(
         self, name: str, arguments: dict,
@@ -18093,10 +18114,12 @@ class _DocToolExecutor:
         # Settings-driven PreToolUse hooks (.delfin-native).
         # A blocking hook short-circuits dispatch and surfaces the
         # reason back to the agent as the tool result so it can react.
+        # The active role's spec hooks are not run here but in the chain
+        # below, after every refusal of the gate itself.
         block_reason = ""
         if permissions is not None:
             block_reason = _pre_tool_use_block(
-                permissions, name, arguments) or ""
+                permissions, name, arguments, role=False) or ""
 
         # Central authorization checkpoint (deny-by-default per role). Every
         # tool passes through here before dispatch, so a role's execution
@@ -18174,7 +18197,12 @@ class _DocToolExecutor:
             _record_gate_refusal("plan_mode", name, "")
             result = json.dumps({"error": _plan_mode_refusal(
                 _bare_tool_name(name))})
-        elif block_reason:
+        elif block_reason or (block_reason := (
+                _role_spec_pre_tool_block(permissions, name, arguments)
+                or "")):
+            # Settings hooks answered above; the role's spec hooks run
+            # only here, so a call refused by the role, a rule, the mode
+            # or a session list starts no role hook process.
             _record_gate_refusal("blocked_by_hook", name, block_reason[:300])
             result = json.dumps({
                 "error": "blocked_by_hook",

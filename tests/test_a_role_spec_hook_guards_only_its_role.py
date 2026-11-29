@@ -352,3 +352,27 @@ def test_a_spec_hook_that_names_env_refuses(world):
     reason = AC._pre_tool_use_block(_perms(world, "gatekeeper"), "read_file",
                                     {"path": "index.md"})
     assert reason and "env" in reason
+
+
+def test_no_role_hook_runs_for_a_call_the_gate_refuses(world, tmp_path):
+    """The role's hooks run after the gate's deny chain: a call refused
+    by the role's own tool list or by plan mode starts no hook process
+    (the marker the hook writes is absent), and a call that passes the
+    gate runs it."""
+    marker = tmp_path / "hook-ran"
+    (world.specs / "gatekeeper.md").write_text(
+        SPEC.replace("---\nYou", "tools: read_file, bash\n---\nYou"))
+    (world.specs / "gatekeeper.hooks.json").write_text(
+        json.dumps(_hook(f"touch '{marker}'; exit 0")))
+    perms = _perms(world, "gatekeeper")
+    out = AC._doc_executor.execute("write_file", _write(world), perms)
+    assert "not available to the 'gatekeeper' role" in out
+    assert not marker.exists(), "a role hook ran for a refused call"
+    assert not (world.folder / "x.txt").exists()
+    perms.mode = "plan"
+    AC._doc_executor.execute("bash", {"command": "true"}, perms)
+    assert not marker.exists(), "a role hook ran for a plan-mode refusal"
+    perms.mode = "acceptEdits"
+    out = AC._doc_executor.execute("read_file", {"path": "index.md"}, perms)
+    assert "# project" in out
+    assert marker.exists(), "the role hook did not run for an allowed call"

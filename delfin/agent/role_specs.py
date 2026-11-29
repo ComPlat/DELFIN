@@ -45,15 +45,31 @@ Role hooks
 ----------
 Role hooks are the hooks of ``hooks.py`` -- the same schema, the same
 runner, the same stripped child environment (no provider key, no token)
--- with three rules of their own:
+-- with these rules of their own:
 
-* They are read only next to a valid spec in one of the two spec
-  directories, never from the workspace; workspace hooks keep their own
-  trust rule (``workspace_trust``) unchanged.
+* They are read only next to a spec in the shipped pack. A hooks file
+  beside a spec in the state root is ignored and reported in the spec's
+  ``warnings``: user hooks that run unconditionally belong in
+  ``~/.delfin/settings.json``, and a second user-writable source of
+  commands would add only a per-role scope. The workspace is never read;
+  workspace hooks keep their own trust rule (``workspace_trust``).
+* No environment is passed through. A hook entry that names ``env`` is an
+  error of the spec (``hook_errors``): a role hook runs with the scrubbed
+  child environment and nothing added to it.
 * They can only add checks. A hook can block a call and nothing more
   (``hooks.HookResult.blocks``; an ``approve`` decision is not read by
-  any caller), and it runs after the gate has already had its say, so it
-  cannot allow what the gate or another hook refused.
+  any caller). The PreToolUse role hooks run AFTER the gate's deny chain
+  (``api_client._DocToolExecutor.execute`` and
+  ``api_client._mcp_call_refusal``): a call refused by the role's tool
+  list, a deny rule, auto mode, a session list or plan mode starts no
+  hook process and its arguments reach no hook.
+* Sub-agents inherit them through ``agent_role``, not through their
+  preset. ``subagents._derive_perms`` copies the parent's ``agent_role``
+  into the child's permissions, so a sub-agent of a guarded role runs the
+  parent role's hooks, lock and tool list. A sub-agent spawned with a
+  preset of its own (explorer, reviewer) still carries the parent's role
+  id for the gate; the spec of the child's preset name is NOT consulted.
+  A spec therefore attaches to the session's role, never to a delegate.
 * A PreToolUse role hook fails CLOSED: a hook that times out, crashes,
   cannot be started, or a hooks file that cannot be read or holds an
   entry that was dropped, refuses the call. A role hook is part of the
@@ -65,7 +81,7 @@ Where specs come from
 ---------------------
 Two directories and no others: the shipped pack (``pack/role_specs``) and
 the user's state root (``~/.delfin/role_specs``, or ``$DELFIN_STATE``),
-and the hooks file beside each spec from the same directory.
+and the hooks file beside a pack spec (role hooks are pack-only, above).
 The workspace is never consulted. A spec decides whether a session is
 contained, and a workspace is exactly the text the agent and anything it
 downloaded can write: a spec read from there would let the contained
@@ -75,13 +91,15 @@ How two specs of one role combine
 ---------------------------------
 A user spec for a role the pack also specifies can only TIGHTEN it:
 ``scope_lock`` is the OR of both, ``tools`` the intersection (a user
-list narrows a pack list, or restricts a pack spec that had none), the pack's ``tool_group`` and
-``memory_domain`` are kept as shipped (a group is a capability, so a user
+list narrows a pack list, or restricts a pack spec that had none), the
+pack's ``tool_group`` and ``memory_domain`` are kept as shipped (a group is a capability, so a user
 file adding one would widen the role), and the pack's prompt stays. A user
 file therefore cannot drop a lock, a group or a domain the shipped spec
-states. Hooks are the union: a user spec adds its hooks after the pack's
-and cannot remove one -- the failure that would otherwise be silent, since a role without
-its lock still runs.
+states. The role's hooks are the pack's; a user hooks file is ignored
+(above), so it can neither remove a pack hook nor add one.
+The directories themselves are protected paths
+(``api_client._is_role_spec_path`` and the ``.delfin/role_specs`` globs):
+no write tool or shell command of the agent writes them unasked.
 Subagent presets (``~/.delfin/subagents``) are a separate registry and are
 not read here, so a preset of the same name cannot shadow a spec either.
 """
