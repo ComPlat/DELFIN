@@ -89,6 +89,73 @@ def test_invariant_starts_are_deterministic_proper_rotations(monkeypatch):
     assert ISO._kabsch_best_perm(P, Q) == off                     # "0" = unset = historical search
 
 
+def test_anchor_starts_come_before_the_principal_axis_starts():
+    """Re-registered start order: the 8*7 anchor starts first, in (a, b) order, then the 4 principal-axis starts."""
+    P, Q = _la_donor_units(), ISO._GEOM_REF["square_antiprism"]
+    starts = ISO._rotation_invariant_poly_starts(P, Q)
+    for R0 in starts[:8 * 7:7]:                                   # starts 0, 7, 14, ...: anchor a = 0, 1, 2, ...
+        assert np.isclose(min(np.linalg.norm(P[0] @ R0.T - Q, axis=1)), 0.0, atol=1e-9)
+    for k, R0 in enumerate(starts[:8]):                           # a = 0 for the first 7, then a = 1
+        assert np.allclose(P[0] @ R0.T, Q[0 if k < 7 else 1], atol=1e-9)
+    tail = list(CR._principal_axis_starts(np.asarray(Q, float), np.asarray(P, float)))
+    assert len(tail) == 4
+    for x, y in zip(starts[-4:], tail):
+        np.testing.assert_array_equal(x, y)
+
+
+def _moved_atoms(atoms, n=24):
+    """24 rigid motions (rotation + translation), coordinates rounded to 6 decimals as in an xyz file."""
+    rng = np.random.default_rng(20261129)
+    out = []
+    for _ in range(n):
+        a = rng.normal(size=3)
+        a /= np.linalg.norm(a)
+        t = rng.uniform(0.3, 3.0)
+        K = np.array([[0, -a[2], a[1]], [a[2], 0, -a[0]], [-a[1], a[0], 0]])
+        R = np.eye(3) + np.sin(t) * K + (1 - np.cos(t)) * (K @ K)
+        sh = rng.uniform(-8, 8, size=3)
+        out.append([(s, *np.round(R @ np.asarray(p) + sh, 6)) for s, p in atoms])
+    return out
+
+
+@pytest.mark.parametrize("cod, metal, geom, n_old", [
+    ("1512927", "La", "square_antiprism", 4),           # CN 8
+    ("1501781", "Zr", "tricapped_trigonal_prism", 10),  # CN 9
+])
+def test_high_cn_fingerprint_of_a_rigidly_moved_copy_is_unchanged(monkeypatch, cod, metal, geom, n_old):
+    """The coordination-isomer fingerprint of a COD complex with CN >= 8 is the same for 24 rigidly moved copies
+    (6-decimal coordinates) with the switch; the historical lab-frame starts change it, pinned as measured."""
+    at = CR.parse_xyz_single(__import__("pathlib").Path(FIX, f"{cod}.xyz"))
+    mi = next(i for i, (s, _p) in enumerate(at) if s == metal)
+    M = np.asarray(at[mi][1])
+    don = [i for i, (s, p) in enumerate(at) if i != mi and s != "H"
+           and np.linalg.norm(np.asarray(p) - M) <= 1.25 * (CR.COV_R.get(metal, 1.5) + CR.COV_R.get(s, 0.8))]
+    assert len(don) == len(ISO._GEOM_REF[geom]) >= 8
+    base = [(s, *np.asarray(p)) for s, p in at]
+    copies = _moved_atoms(at)
+    fp_old = ISO._realized_fingerprint(base, mi, don, [], geom)[0]
+    assert fp_old is not None
+    assert sum(ISO._realized_fingerprint(c, mi, don, [], geom)[0] != fp_old for c in copies) == n_old
+    monkeypatch.setenv("WEDDELL2_POLY_INVARIANT_STARTS", "1")
+    fp_new = ISO._realized_fingerprint(base, mi, don, [], geom)[0]
+    assert all(ISO._realized_fingerprint(c, mi, don, [], geom)[0] == fp_new for c in copies)
+
+
+def test_tied_vertex_assignments_go_to_the_earliest_start(monkeypatch):
+    """An ideal square antiprism, rigidly moved and rounded to 6 decimals, has 8 equivalent vertex assignments whose
+    residuals differ only by rounding noise; with the tie tolerance the same (earliest-start) assignment wins in every
+    orientation."""
+    monkeypatch.setenv("WEDDELL2_POLY_INVARIANT_STARTS", "1")
+    Q = ISO._GEOM_REF["square_antiprism"]
+    perms = set()
+    for R in _rotations():
+        P = np.round(Q @ R.T, 6)
+        perm, resid = ISO._kabsch_best_perm(P, Q)
+        assert resid < 1e-6
+        perms.add(perm)
+    assert len(perms) == 1
+
+
 def _terpy():
     at = CR.parse_xyz_single(__import__("pathlib").Path(FIX, "2201505.xyz"))   # file order: Cu, Cl, N, C ...
     heavy = CR.heavy_only(at)

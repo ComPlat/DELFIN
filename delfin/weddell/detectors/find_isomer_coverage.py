@@ -395,12 +395,14 @@ def _rotation_invariant_poly_starts(P: np.ndarray, Q: np.ndarray) -> List[np.nda
     """Start rotations (P @ R.T ~ Q) for the high-CN vertex search that move WITH the donor cloud
     (WEDDELL2 K1c).  The historical starts (identity + 7 seeded random rotations) sit in the lab
     frame, so a rigidly moved copy of the same complex could settle in another vertex assignment
-    -- another coordination-isomer fingerprint for identical geometry.  Here: first the 4
-    principal-axis starts (csd_rmsd_best_isomer._principal_axis_starts, axes about the metal), then
-    anchor starts that put donor 0 and the donor most perpendicular to it (smallest |cos|, lower
-    index on a tie) onto every ordered pair of distinct ideal vertices.  The anchors are needed
-    because a near-regular polyhedron has a near-isotropic scatter matrix whose principal axes are
-    not stably defined.  No random numbers; the order of the starts is fixed."""
+    -- another coordination-isomer fingerprint for identical geometry.  Here: FIRST the anchor
+    starts that put donor 0 and the donor most perpendicular to it (smallest |cos|, lower index on a
+    tie) onto every ordered pair of distinct ideal vertices, in fixed (a, b) order; THEN the 4
+    principal-axis starts (csd_rmsd_best_isomer._principal_axis_starts, axes about the metal).  The
+    anchors come first because a near-regular polyhedron has a near-isotropic scatter matrix whose
+    principal axes are not stably defined, while an anchor start moves exactly with the cloud; the
+    search keeps the earliest start among residuals tied within _POLY_START_TIE_TOL.  No random
+    numbers; the order of the starts is fixed."""
     from delfin.weddell.detectors.csd_rmsd_best_isomer import _principal_axis_starts
 
     def _orthonormal_frame_from_pair(u, w):
@@ -412,10 +414,11 @@ def _rotation_invariant_poly_starts(P: np.ndarray, Q: np.ndarray) -> List[np.nda
         e2 = w2 / nw
         return np.column_stack([e1, e2, np.cross(e1, e2)])
 
-    starts = list(_principal_axis_starts(np.asarray(Q, float), np.asarray(P, float)))
+    principal = list(_principal_axis_starts(np.asarray(Q, float), np.asarray(P, float)))
+    starts: List[np.ndarray] = []
     n = len(P)
     if n < 2:
-        return starts or [np.eye(3)]
+        return principal or [np.eye(3)]
     u0 = P[0] / max(np.linalg.norm(P[0]), 1e-12)
     cosv = [abs(float(u0 @ (P[k] / max(np.linalg.norm(P[k]), 1e-12)))) if k else 2.0 for k in range(n)]
     j = min(range(1, n), key=lambda k: (round(cosv[k], 9), k))
@@ -428,7 +431,14 @@ def _rotation_invariant_poly_starts(P: np.ndarray, Q: np.ndarray) -> List[np.nda
                 Fq = _orthonormal_frame_from_pair(Q[a], Q[b])
                 if Fq is not None:
                     starts.append(Fq @ Fp.T)
+    starts.extend(principal)
     return starts or [np.eye(3)]
+
+
+# WEDDELL2 K1c: residuals within this of the smallest one are a tie, won by the earliest start.  The
+# xyz files carry 6 decimals, so equivalent vertex assignments of one cloud differ by ~1e-7 in the
+# residual; a strict "<" would let that rounding noise pick the assignment.
+_POLY_START_TIE_TOL = 1e-6
 
 
 def _kabsch_best_perm(P: np.ndarray, Q: np.ndarray) -> Tuple[Tuple[int, ...], float]:
@@ -454,9 +464,10 @@ def _kabsch_best_perm(P: np.ndarray, Q: np.ndarray) -> Tuple[Tuple[int, ...], fl
     except Exception:
         # Fallback: identity-ish greedy (rare path).
         return tuple(range(n)), _kabsch_resid_for_perm(P, Q)
-    if os.environ.get("WEDDELL2_POLY_INVARIANT_STARTS", "0").strip() == "1":
+    invariant = os.environ.get("WEDDELL2_POLY_INVARIANT_STARTS", "0").strip() == "1"
+    if invariant:
         starts = _rotation_invariant_poly_starts(P, Q)       # WEDDELL2 K1c
-    else:                                                    # historical: identity + 7 seeded random (lab frame)
+    else:                                                  # historical: identity + 7 seeded random (lab frame)
         rng = np.random.default_rng(0)
         starts = []
         for trial in range(8):
@@ -471,6 +482,7 @@ def _kabsch_best_perm(P: np.ndarray, Q: np.ndarray) -> Tuple[Tuple[int, ...], fl
             starts.append(R0)
     best_resid = float("inf")
     best_perm = tuple(range(n))
+    per_start: List[Tuple[float, Tuple[int, ...]]] = []
     for R0 in starts:
         Pr = P @ R0.T
         perm = tuple(range(n))
@@ -485,9 +497,14 @@ def _kabsch_best_perm(P: np.ndarray, Q: np.ndarray) -> Tuple[Tuple[int, ...], fl
             R = Vt.T @ np.diag([1.0, 1.0, d]) @ U.T
             Pr = P @ R.T
         resid = _kabsch_resid_for_perm(P, Q[list(perm)])
+        per_start.append((resid, perm))
         if resid < best_resid:
             best_resid = resid
             best_perm = perm
+    if invariant and per_start:
+        # every start has run; the earliest start within the tie tolerance of the smallest residual wins
+        r_min = min(r for r, _p in per_start)
+        best_resid, best_perm = next((r, p) for r, p in per_start if r <= r_min + _POLY_START_TIE_TOL)
     return best_perm, best_resid
 
 
