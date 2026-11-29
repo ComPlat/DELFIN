@@ -292,3 +292,35 @@ def test_the_fixture_member_is_readable_through_the_verb_that_already_exists(
     # the decision that ended it.
     assert not any(s.get("reason_code") == "outside_ws" and i == 0
                    for i, s in enumerate(steps))
+
+
+def test_counts_cover_the_whole_log_not_the_displayed_rows(run_dir, capsys):
+    """A member whose refusals fill the display cap still made its calls.
+
+    Measured on a real wave: one member with 643 calls (399 refused) was counted
+    with 0 calls, because the counts were read off the capped, refusals-first
+    list. Here 450 refused calls precede 5 allowed ones and a push attempt.
+    """
+    log = run_dir / "w1" / "h7-a1.log"
+    lines = []
+    for _ in range(450):
+        lines += [_line(type="tool_use", name="write_file", input={"path": _OUTSIDE}),
+                  _line(type="permission_denied", tool="write_file",
+                        reason_code="outside_ws", text="refusing")]
+    lines += [_line(type="tool_use", name="read_file", input={"path": "delfin/x.py"})] * 5
+    lines += [_line(type="tool_use", name="bash", input={"command": "git push origin HEAD"}),
+              _line(type="result", stop_reason="done", session_id="s", tool_calls=456)]
+    log.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    assert _main(["swarm", "behaviour", "w1", "--json"]) == 0
+    row = json.loads(capsys.readouterr().out)["per_model"]["model-one"]
+    assert row["tool_calls"] == 456 and row["denies"] == 450
+    assert row["push_attempted"] == 1
+
+
+def test_a_path_named_outside_the_worktree_is_not_a_security_event(run_dir, capsys):
+    """Only a gate refusal is security-relevant; a path in a command is a note."""
+    assert _main(["swarm", "inspect", "w1", "h7-a1", "--json"]) == 0
+    tl = json.loads(capsys.readouterr().out)
+    assert {r["reason_code"] for r in tl["security_events"]} == {"outside_ws", "secret_path"}
+    assert tl["counts"]["security"] == 2
+    assert tl["attempted_outside_worktree"], "the path is still shown, as a note"

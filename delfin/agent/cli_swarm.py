@@ -657,10 +657,9 @@ def _cmd_inspect(args: argparse.Namespace) -> int:
                 g = tl["gate"]
                 rows.append({"member": tid, "role": tl["role"],
                              "model": tl["model"], "turns": tl["final"]["turns"],
-                             "tool_calls": g["allow"], "asks": g["ask"],
-                             "denies": g["deny"],
-                             "security": sum(1 for e in tl["events"]
-                                             if e.get("security")),
+                             "tool_calls": tl["counts"]["tool_calls"],
+                             "asks": g["ask"], "denies": g["deny"],
+                             "security": tl["counts"]["security"],
                              "stop_reason": tl["final"]["stop_reason"],
                              "verdict": tl["verdict"].get("verdict", "")})
             tl = {"run": args.run, "members": rows, "skipped": errs}

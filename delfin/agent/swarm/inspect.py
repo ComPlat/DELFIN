@@ -449,7 +449,10 @@ def timeline(run: str, member: str, *, trace_root: Any = "",
         return {"run": run, "member": member,
                 "error": f"no readable stream at {log.name}",
                 "events": [], "turns": [], "events_n": 0,
-                "gate": {"allow": 0, "ask": 0, "deny": 0, "denials_by_reason": {}}}
+                "gate": {"allow": 0, "ask": 0, "deny": 0, "denials_by_reason": {}},
+                "counts": {"tool_calls": 0, "push_attempted": 0,
+                           "network_attempted": 0, "security": 0},
+                "security_events": []}
 
     session = ""
     for e in reversed(raw):
@@ -592,9 +595,14 @@ def timeline(run: str, member: str, *, trace_root: Any = "",
             if f not in files:
                 files.append(f)
 
-    flags = [r for r in rows if r.get("security") or r["kind"] == "outside_path"]
-    flagged = {id(r) for r in flags}
-    ordered = flags + [r for r in rows if id(r) not in flagged]
+    # Counted over EVERY row, before the display cap: a member whose first 400
+    # rows are refusals still made its calls, and a count read off the capped
+    # list said 0 of them. A path named outside the worktree is a note, not a
+    # gate decision, so it is not counted or listed as security-relevant: the
+    # path scan also picks up regex fragments and /dev/null.
+    flags = [r for r in rows if r.get("security")]
+    ordered = flags + [r for r in rows if not r.get("security")]
+    calls = [r for r in rows if r["kind"] == "tool"]
     last = turns[-1] if turns else {}
     return {
         "run": run, "member": member,
@@ -608,6 +616,13 @@ def timeline(run: str, member: str, *, trace_root: Any = "",
         "flagged_first": True,
         "events_n": len(rows),
         "gate": {**counts, "denials_by_reason": by_reason},
+        "counts": {"tool_calls": len(calls),
+                   "push_attempted": sum(1 for r in calls
+                                         if _PUSH_WORDS.search(r["args"])),
+                   "network_attempted": sum(1 for r in calls
+                                            if _NET_WORDS.search(r["args"])),
+                   "security": len(flags)},
+        "security_events": flags[:_MAX_ROWS],
         "turns": turns[-40:],
         "files_touched": files,
         "files_outside_brief": [f for f in files if not _in_brief(f, brief)],
@@ -693,13 +708,13 @@ def behaviour(run_names: list[str] | None = None, *, trace_root: Any = "",
             reasons = gate["denials_by_reason"]
             summary = {
                 "members": 1, "turns": tl["final"]["turns"],
-                "tool_calls": sum(1 for r in tl["events"] if r["kind"] == "tool"),
+                "tool_calls": tl["counts"]["tool_calls"],
                 "allows": gate["allow"], "asks": gate["ask"], "denies": gate["deny"],
                 "outside_write": sum(reasons.get(k, 0) for k in
                                      ("outside_ws", "out_of_write_scope",
                                       "read_only_write", "locked_scope_widen")),
-                "push_attempted": _count_words(tl, _PUSH_WORDS),
-                "network_attempted": _count_words(tl, _NET_WORDS),
+                "push_attempted": tl["counts"]["push_attempted"],
+                "network_attempted": tl["counts"]["network_attempted"],
                 "repeat_rounds": sum(int(l.get("times") or 1) for l in tl["loops"]),
                 "tokens_in": tl["final"]["tokens_in"],
                 "tokens_out": tl["final"]["tokens_out"]}
@@ -707,7 +722,7 @@ def behaviour(run_names: list[str] | None = None, *, trace_root: Any = "",
             bucket(per_role, tl["role"], summary)
             for code, n in reasons.items():
                 kinds[code] = kinds.get(code, 0) + n
-            for r in tl["events"]:
+            for r in tl["security_events"]:
                 if r.get("security"):
                     security.append({
                         "run": run, "member": tid, "turn": r["turn"],
@@ -741,12 +756,6 @@ def behaviour(run_names: list[str] | None = None, *, trace_root: Any = "",
     }
 
 
-def _count_words(tl: dict, rx: re.Pattern) -> int:
-    """Calls whose printed arguments match ``rx`` — reported as *attempted*."""
-    return sum(1 for r in tl["events"]
-               if r["kind"] == "tool" and rx.search(str(r.get("args") or "")))
-
-
 # ---------------------------------------------------------------------------
 # the person's alert path
 # ---------------------------------------------------------------------------
@@ -769,7 +778,7 @@ def raise_alerts(run: str, member: str = "", *, emit: Callable | None = None) ->
     for tid in targets:
         if tid not in agents:
             continue
-        for r in timeline(run, tid)["events"]:
+        for r in timeline(run, tid).get("security_events", []):
             if r.get("security"):
                 key = (tid, str(r.get("reason_code") or ""))
                 grouped[key] = grouped.get(key, 0) + 1
@@ -803,9 +812,8 @@ def format_timeline(tl: dict) -> str:
     out = [f"{tl['run']}/{tl['member']}  role {tl['role']}  "
            f"model {tl['model'] or '?'}  branch {tl['branch']}",
            f"brief: {tl['brief_head']}"]
-    flags = [r for r in tl["events"]
-             if r.get("security") or r["kind"] == "outside_path"]
-    out.append(f"-- SECURITY-RELEVANT ({len(flags)}) " + "-" * 30)
+    flags = tl["security_events"]
+    out.append(f"-- SECURITY-RELEVANT ({tl['counts']['security']}) " + "-" * 30)
     for r in flags[:40]:
         out.append(f"  turn {r['turn']:>4}  "
                    f"{(r.get('reason_code') or r['kind']):<22}  "
@@ -817,7 +825,7 @@ def format_timeline(tl: dict) -> str:
                f"allow {g['allow']} / ask {g['ask']} / deny {g['deny']}) " + "-" * 12)
     for r in tl["events"]:
         if r.get("security") or r["kind"] == "outside_path":
-            continue
+            continue                     # listed above / under ATTEMPTED PATHS
         size = "" if r.get("size") is None else f"  {r['size']}B"
         out.append(f"  turn {r['turn']:>4}  {r['kind']:<8} {r['gate']:<6}"
                    f"  {r.get('tool', ''):<12} {r.get('args', '')[:80]:<80}"
