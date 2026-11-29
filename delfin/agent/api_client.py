@@ -7927,10 +7927,18 @@ def _mcp_call_refusal(fn_name: str, fn_args: dict,
     return None
 
 
-def _session_hooks(perms):
+def _session_hooks(perms, *, role: bool = True):
     """The hook definitions in force for *perms*, as a ``HooksConfig``.
 
     An empty one when this session reads no hooks at all.
+
+    With *role* (the default) the hooks of the active role's spec
+    (``role_specs.hooks_for_role``) follow the settings hooks. They are
+    added even when hook discovery is off: a spec hook is not ambient
+    configuration but part of the role, read from the two trusted spec
+    directories only, like the role's ``scope_lock``. ``role=False`` is
+    for the PreToolUse point, which runs the role's hooks itself and
+    fails closed on them (``_pre_tool_use_block``).
 
     Every hook point reaches ``hooks.load_hooks`` through here, so the
     per-session switch is checked once and before the loader runs.
@@ -7944,8 +7952,84 @@ def _session_hooks(perms):
     """
     from . import hooks as _hooks_mod
     if getattr(perms, "skip_hook_discovery", False):
-        return _hooks_mod.HooksConfig()
-    return _hooks_mod.load_hooks(_hook_workspace(perms))
+        cfg = _hooks_mod.HooksConfig()
+    else:
+        cfg = _hooks_mod.load_hooks(_hook_workspace(perms))
+    if role:
+        role_cfg = _role_spec_hooks(perms)
+        for event, cmds in role_cfg.by_event.items():
+            cfg.by_event.setdefault(event, []).extend(cmds)
+        cfg.warnings.extend(role_cfg.warnings)
+    return cfg
+
+
+def _role_spec_hooks(perms):
+    """The hooks of the active role's spec, as a ``HooksConfig``."""
+    from .role_specs import hooks_for_role
+    return hooks_for_role(getattr(perms, "agent_role", "") or "")
+
+
+def _pre_tool_use_block(perms, name: str, arguments: dict) -> Optional[str]:
+    """The reason a PreToolUse hook refuses this call, or None.
+
+    The settings hooks run first and keep their tolerant behaviour: an
+    error while loading or running them lets the call through, as before.
+    The active role's spec hooks run after them and fail closed
+    (``_role_spec_pre_tool_block``). Either kind can only refuse.
+    """
+    from . import hooks as _hooks_mod
+    try:
+        cfg = _session_hooks(perms, role=False)
+        if not cfg.is_empty():
+            blk = _hooks_mod.first_block(_hooks_mod.run_hooks(
+                "PreToolUse", cfg, tool_name=name, arguments=arguments,
+                workspace=perms.workspace))
+            if blk is not None:
+                return blk.reason or blk.stderr or "blocked by PreToolUse hook"
+    except Exception:
+        pass
+    return _role_spec_pre_tool_block(perms, name, arguments)
+
+
+def _role_spec_pre_tool_block(perms, name: str,
+                              arguments: dict) -> Optional[str]:
+    """The refusal of the active role's PreToolUse spec hooks, or None.
+
+    Fails closed (role_specs, "Role hooks"): a hooks file that cannot be
+    read completely, a loader or runner that raises, and a hook that
+    times out or exits non-zero all refuse the call. A role without a
+    spec, or a spec without hooks, returns None.
+    """
+    role = (getattr(perms, "agent_role", "") or "").strip()
+    if not role:
+        return None
+    try:
+        cfg = _role_spec_hooks(perms)
+    except Exception as exc:                            # noqa: BLE001
+        if _role_has_spec_file(role):
+            return (f"the hooks of role {role!r} could not be loaded "
+                    f"({exc.__class__.__name__}); its calls are refused "
+                    "until they load")
+        return None
+    if cfg.warnings:
+        return (f"the hooks file of role {role!r} is not valid "
+                f"({'; '.join(cfg.warnings)[:600]}); its calls are refused "
+                "until it is fixed")
+    if not cfg.for_event("PreToolUse"):
+        return None
+    from . import hooks as _hooks_mod
+    try:
+        results = _hooks_mod.run_hooks(
+            "PreToolUse", cfg, tool_name=name, arguments=arguments,
+            workspace=getattr(perms, "workspace", None))
+    except Exception as exc:                            # noqa: BLE001
+        return (f"a PreToolUse hook of role {role!r} could not run "
+                f"({exc.__class__.__name__}); the call is refused")
+    blk = _hooks_mod.first_block(results)
+    if blk is None:
+        return None
+    return (blk.reason or blk.stderr.strip()
+            or f"blocked by a PreToolUse hook of role {role!r}")
 
 
 def _session_skills(perms, *, domain: str = "") -> list:
@@ -17796,20 +17880,7 @@ class _DocToolExecutor:
                 permissions.pre_tool_hook(name, arguments)
             except Exception:
                 pass
-        try:
-            from . import hooks as _hooks_mod
-            cfg = _session_hooks(permissions)
-            if not cfg.is_empty():
-                pre_results = _hooks_mod.run_hooks(
-                    "PreToolUse", cfg, tool_name=name, arguments=arguments,
-                    workspace=permissions.workspace,
-                )
-                blk = _hooks_mod.first_block(pre_results)
-                if blk is not None:
-                    return blk.reason or blk.stderr or "blocked by PreToolUse hook"
-        except Exception:
-            pass
-        return None
+        return _pre_tool_use_block(permissions, name, arguments)
 
     def _run_post_tool_hooks(
         self, name: str, arguments: dict,
@@ -17963,20 +18034,8 @@ class _DocToolExecutor:
         # reason back to the agent as the tool result so it can react.
         block_reason = ""
         if permissions is not None:
-            try:
-                from . import hooks as _hooks_mod
-                cfg = _session_hooks(permissions)
-                if not cfg.is_empty():
-                    pre_results = _hooks_mod.run_hooks(
-                        "PreToolUse", cfg,
-                        tool_name=name, arguments=arguments,
-                        workspace=permissions.workspace,
-                    )
-                    blk = _hooks_mod.first_block(pre_results)
-                    if blk is not None:
-                        block_reason = blk.reason or blk.stderr or "blocked by PreToolUse hook"
-            except Exception:
-                pass
+            block_reason = _pre_tool_use_block(
+                permissions, name, arguments) or ""
 
         # Central authorization checkpoint (deny-by-default per role). Every
         # tool passes through here before dispatch, so a role's execution
