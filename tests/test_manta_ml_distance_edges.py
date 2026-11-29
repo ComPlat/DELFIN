@@ -1,0 +1,85 @@
+"""DELFIN_MANTA_ML_DISTANCE_EDGES (29.11.2026): the XYZ-side heavy-atom component count of MANTA's post-xTB topology
+check joins a metal and a heavy atom within 1.30 x MANTA's own M-D check length, instead of relying on Open Babel's
+bond perception for the metal-donor bonds.  Real-run defect: [Fe(OH2)6] converged to a correct octahedron, Open Babel
+perceived no Fe-O bond, the XYZ read as 7 components against 1 and every GUPPY run was rejected."""
+import math
+
+import pytest
+
+from delfin.manta import topology_checks as TC
+
+pytestmark = pytest.mark.skipif(not TC.OPENBABEL_AVAILABLE, reason="Open Babel not installed")
+
+FE_AQ = "[OH2+][Fe-3]([OH2+])([OH2+])([OH2+])([OH2+])[OH2+]"
+CISPLATIN = "N[Pt](N)(Cl)Cl"
+AXES = [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)]
+
+
+def _mlde_test_frame(e):
+    """two unit vectors perpendicular to the axis e and to each other (test geometry only)."""
+    u = (0.0, 0.0, 1.0) if abs(e[2]) < 0.9 else (1.0, 0.0, 0.0)
+    p = (e[1] * u[2] - e[2] * u[1], e[2] * u[0] - e[0] * u[2], e[0] * u[1] - e[1] * u[0])
+    n = math.sqrt(sum(c * c for c in p))
+    p = tuple(c / n for c in p)
+    w = (e[1] * p[2] - e[2] * p[1], e[2] * p[0] - e[0] * p[2], e[0] * p[1] - e[1] * p[0])
+    return p, w
+
+
+def _mlde_fe_aqua_xyz(far=None):
+    """ideal [Fe(OH2)6]: Fe-O 2.05 A, O-H 0.97 A, H-O-H 104.5 deg, H pointing away; `far` = index of an aqua put at
+    4.5 A (a ligand that really left)."""
+    lines = ["Fe 0.000000 0.000000 0.000000"]
+    a = math.radians(104.5 / 2)
+    for k, e in enumerate(AXES):
+        r = 4.5 if k == far else 2.05
+        o = tuple(r * c for c in e)
+        p, _ = _mlde_test_frame(e)
+        lines.append("O %.6f %.6f %.6f" % o)
+        for s in (1, -1):
+            h = tuple(o[i] + 0.97 * (math.cos(a) * e[i] + s * math.sin(a) * p[i]) for i in range(3))
+            lines.append("H %.6f %.6f %.6f" % h)
+    return "\n".join(lines)
+
+
+def _mlde_cisplatin_xyz():
+    lines = ["Pt 0.000000 0.000000 0.000000", "Cl 2.310000 0.000000 0.000000", "Cl 0.000000 2.310000 0.000000"]
+    for e in ((-1, 0, 0), (0, -1, 0)):
+        n = tuple(2.05 * c for c in e)
+        lines.append("N %.6f %.6f %.6f" % n)
+        p, w = _mlde_test_frame(e)
+        for k in range(3):
+            f = 2 * math.pi * k / 3
+            d = [0.334 * e[i] + 0.943 * (math.cos(f) * p[i] + math.sin(f) * w[i]) for i in range(3)]
+            lines.append("H %.6f %.6f %.6f" % tuple(n[i] + 1.01 * d[i] for i in range(3)))
+    return "\n".join(lines)
+
+
+def test_fe_aqua_rejected_without_switch(monkeypatch):
+    monkeypatch.delenv("DELFIN_MANTA_ML_DISTANCE_EDGES", raising=False)
+    x = TC._heavy_component_stats_xyz(_mlde_fe_aqua_xyz())
+    assert TC._heavy_component_stats_smiles(FE_AQ) == (1, 7, 7)
+    if x[0] == 1:
+        pytest.skip("this Open Babel perceives the Fe-O bonds; the defect does not reproduce here")
+    assert not TC._fragment_topology_ok(_mlde_fe_aqua_xyz(), FE_AQ)
+
+
+def test_fe_aqua_one_component_with_switch(monkeypatch):
+    monkeypatch.setenv("DELFIN_MANTA_ML_DISTANCE_EDGES", "1")
+    assert TC._heavy_component_stats_xyz(_mlde_fe_aqua_xyz()) == (1, 7, 7)
+    assert TC._global_heavy_connectivity_ok(_mlde_fe_aqua_xyz(), FE_AQ)
+    assert TC._fragment_topology_ok(_mlde_fe_aqua_xyz(), FE_AQ)
+
+
+def test_detached_aqua_stays_a_fragment(monkeypatch):
+    monkeypatch.setenv("DELFIN_MANTA_ML_DISTANCE_EDGES", "1")
+    assert TC._heavy_component_stats_xyz(_mlde_fe_aqua_xyz(far=0)) == (2, 6, 7)
+
+
+def test_cisplatin_unchanged(monkeypatch):
+    monkeypatch.delenv("DELFIN_MANTA_ML_DISTANCE_EDGES", raising=False)
+    xyz = _mlde_cisplatin_xyz()
+    off = (TC._heavy_component_stats_xyz(xyz), TC._fragment_topology_ok(xyz, CISPLATIN))
+    monkeypatch.setenv("DELFIN_MANTA_ML_DISTANCE_EDGES", "1")
+    on = (TC._heavy_component_stats_xyz(xyz), TC._fragment_topology_ok(xyz, CISPLATIN))
+    assert off == on
+    assert on == ((1, 5, 5), True)

@@ -1006,9 +1006,47 @@ def _heavy_component_stats_xyz(xyz_delfin: str) -> Optional[Tuple[int, int, int]
             if i1 in adj and i2 in adj:
                 adj[i1].add(i2)
                 adj[i2].add(i1)
+        if os.environ.get("DELFIN_MANTA_ML_DISTANCE_EDGES", "0") == "1":
+            for i1, i2 in _ml_distance_edges_for_components(lines):
+                if i1 in adj and i2 in adj:
+                    adj[i1].add(i2)
+                    adj[i2].add(i1)
         return _component_stats_from_adj(adj)
     except Exception:
         return None
+
+
+# 29.11.2026 (DELFIN_MANTA_ML_DISTANCE_EDGES, default off): the heavy-atom component count of the XYZ side took its
+# metal-donor bonds from Open Babel's bond perception alone, which does not perceive them for e.g. [Fe(OH2)6]:
+# a converged octahedral FeO6 (Fe-O 2.01-2.09 A) read as 7 components against 1 from the SMILES, so every GUPPY run
+# was rejected and smiles_converter=MANTA failed.  With the switch, a metal and a heavy atom are also joined when
+# their distance is at most ML_EDGE_FRAC x MANTA's own M-D check length (_check_ml_bond_length, the length every
+# M-D check of this module uses); a ligand that really left the metal (> 1.30 x its length) stays a fragment.
+ML_EDGE_FRAC = 1.30
+
+
+def _ml_distance_edges_for_components(lines: List[str]) -> List[Tuple[int, int]]:
+    """(i, j) pairs, 1-based like Open Babel, of metal - heavy atom contacts within ML_EDGE_FRAC x the M-D length."""
+    atoms = []
+    for line in lines:
+        p = line.split()
+        if len(p) < 4:
+            return []
+        atoms.append((p[0], float(p[1]), float(p[2]), float(p[3])))
+    out = []
+    for i, (si, xi, yi, zi) in enumerate(atoms):
+        if si not in _METAL_SET:
+            continue
+        for j, (sj, xj, yj, zj) in enumerate(atoms):
+            if j == i or sj == "H" or (sj in _METAL_SET and j < i):
+                continue
+            ref = float(_get_ml_bond_length(si, sj)) if sj not in _METAL_SET else 0.0
+            if ref <= 0.0:
+                continue
+            d = math.sqrt((xi - xj) ** 2 + (yi - yj) ** 2 + (zi - zj) ** 2)
+            if d <= ML_EDGE_FRAC * ref:
+                out.append((i + 1, j + 1))
+    return out
 
 
 def _global_heavy_connectivity_ok(
