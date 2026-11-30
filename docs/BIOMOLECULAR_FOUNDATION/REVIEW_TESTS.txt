@@ -48,3 +48,4 @@ tests/test_bio_ligand_parameters.py
 tests/test_the_producer_hint_names_the_general_step_first.py
 tests/test_a_rebuilt_chat_keeps_its_3d_viewers.py
 tests/test_molecule_viewer_settings.py
+tests/test_bio_docking_installation.py

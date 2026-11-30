@@ -8,7 +8,7 @@ sichtbar und werden nicht durch einen grünen Schnittstellentest erledigt.
 ## Abgegrenzter Inhalt
 
 Reviewt werden die typisierten Pläne und Artefakte, 30 Ausführungsbindungen,
-neun isolierte Installationsrezepte, vorhandene Cluster-Umgebungen, serialisierte
+zehn isolierte Installationsrezepte, vorhandene Cluster-Umgebungen, serialisierte
 Ausführung und Wiederaufnahme sowie Processing, Viewer und die dokumentierten
 eingeschränkten Engine-Adapter. Der OpenMM-Pfad unterstützt ff14SB-Protein mit optional einem SMIRNOFF-Liganden,
 Vakuum oder feste orthorhombische TIP3P/PME-Box, CPU/Reference. Die periodische
@@ -59,7 +59,7 @@ Die JavaScript-Viewer-Steuerprüfung und das Offline-Processing-Beispiel laufen
 erfolgreich. Das belegt weder Browser/WebGL-Rendering noch wissenschaftliche
 Qualität eines Docking- oder MD-Laufs.
 
-Die erweiterte Auswahl nach Integration von `main` besteht mit **754 bestandenen
+Der vorherige veröffentlichte Stand nach Integration von `main` bestand mit **754 bestandenen
 und acht übersprungenen Tests**, ohne Fehler, in 50 Testdateien. Die Dateiliste
 steht in [REVIEW_TESTS.txt](REVIEW_TESTS.txt). Der abschließende Lauf meldet
 keine Fehler oder Warnungen. Die Viewer-Prüfung umfasst jetzt auch die
@@ -111,7 +111,8 @@ Für das ursprünglich gewünschte **vollständige QM-Niveau** bleibt dagegen
 Implementierungsarbeit offen: 18 der 48 Backendverträge haben noch keine
 DAG-Ausführungsbindung. Darunter fallen AlphaFold/ColabFold/Boltz/Chai,
 GROMACS/Amber/NAMD, weitere Docking-/Design-Backends und die Bio-QM/MM-Region.
-GNINA, smina und ESMFold haben Adapter, aber kein verwaltetes Installationsrezept.
+smina und ESMFold haben Adapter, aber kein verwaltetes Installationsrezept.
+GNINA hat jetzt ein gepinntes natives Release-Rezept mit Prüfung vor Ausführung.
 Automatische Ligandenladungen, breitere Rezeptorchemie, NPT/Unwrapping und
 Pro-Knoten-Recovery sind ebenfalls Folgearbeit. Die Katalogzahl darf nicht als
 Anzahl fertig integrierter oder wissenschaftlich validierter Engines erscheinen.
@@ -119,3 +120,41 @@ Anzahl fertig integrierter oder wissenschaftlich validierter Engines erscheinen.
 Empfehlung: diesen abgegrenzten Fundament-PR nach grüner aktueller CI zur Review
 freigeben und die oben genannten Ausbauschritte separat verfolgen. Nicht als
 vollständige QM-Parität deklarieren. Der Status bleibt bis zur Freigabe Draft.
+
+
+## Lokaler Paritätsausbau
+
+Die weitere Arbeit liegt ausschließlich lokal auf `bio/docking-parity-local`,
+basierend auf `origin/main` `51cce004ddcc305d2bfd2de029cf4425366002b3`.
+Der bestehende Bio-Draft wurde darauf übernommen. Neue Änderungen werden erst
+nach ausdrücklicher Freigabe veröffentlicht.
+
+Der öffentliche Installer-Test für GNINA scheitert auf diesem Main-Stand mit
+„gnina has no central installer entry“. Auf dem lokalen Branch wird das Tool
+über denselben zentralen Einstieg geplant und installiert. Weitere Tests prüfen
+Hash-/Größen-/Architekturfehler vor Ausführung, Ownership, fehlgeschlagene Reparatur,
+Timeout, Plattformablehnung, Modulvorrang, Opt-out und den echten `run_step`-Einstieg
+mit ersetzter Engine-Prozessgrenze. Kein wissenschaftliches Programm wurde gestartet.
+
+
+### Lokaler Abschluss dieses Ausbauschritts
+
+**775 bestanden, 8 übersprungen**, ohne Fehler oder Warnungen im Python-Testlauf,
+über die 51 Dateien aus `REVIEW_TESTS.txt`. Darin sind 21 gezielte Tests zum
+GNINA-Installer und seiner Docking-Anbindung enthalten. Die vorgeschriebenen
+Lintregeln und beide JavaScript-Viewer-Prüfungen bestehen. Ruff meldet zusätzlich
+eine bereits auf main vorhandene ungültige `noqa`-Anmerkung in
+`tests/test_branch_dropdown_options.py`; diese fremde Datei bleibt unverändert.
+
+Der identische Test
+`tests/test_bio_docking_installation.py::test_docking_is_available_through_the_central_installer`
+wurde mit `PYTHONPATH=/tmp/delfin-parity-red-main` gegen einen unveränderten
+Worktree von `51cce004` ausgeführt: ein erwarteter Assertion-Fehler, weil der
+zentrale Installer GNINA nicht kennt. Im lokalen Paritätsbranch besteht derselbe
+Test. Die übrigen Fälle ersetzen Netzwerk und Engine-Prozess, prüfen aber die
+echten Installer-, Reparatur- und Docking-Einstiege.
+
+Der [vorbereitete PR-Text](PARITY_PR_DRAFT.md) bleibt lokal. Veröffentlichung,
+PR-Statuswechsel und Merge erfordern ausdrückliche Freigabe. Dieser Ausbau
+verändert keine der reservierten Schwarm-Funktionen; die mitübernommene frühere
+Bio-Basis ist vom neuen Installer-Inkrement im Commitverlauf getrennt.

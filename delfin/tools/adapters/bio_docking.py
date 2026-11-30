@@ -58,16 +58,25 @@ class DockingAdapter(StepAdapter):
     def runtime_preflight(self, **kwargs):
         from delfin import qm_runtime
         resolved = qm_runtime.resolve_tool(self.engine)
-        if resolved is None and kwargs.get('_allow_install', False) and self.engine == 'vina':
+        if resolved is None and kwargs.get('_allow_install', False) and self.engine in {'vina', 'gnina'}:
             import re
             from delfin.tools.bio.environments import ensure_binary
-            match = re.fullmatch(r'AutoDock Vina v([0-9]+\.[0-9]+\.[0-9]+)', kwargs['expected_version'].strip())
+            pattern = (r'AutoDock Vina v([0-9]+\.[0-9]+\.[0-9]+)' if self.engine == 'vina'
+                       else re.escape(self.engine) + r' v?([0-9]+\.[0-9]+\.[0-9]+)(?: .*|)')
+            match = re.fullmatch(pattern, kwargs['expected_version'].strip())
             if not match:
-                raise ValueError('Automatic Vina installation requires an exact AutoDock Vina vX.Y.Z banner')
-            path = ensure_binary('vina', match.group(1))
-            resolved = qm_runtime.ResolvedTool('vina', 'vina', path, 'bio_tools')
+                raise ValueError('Automatic installation requires an exact named engine/version banner')
+            path = ensure_binary(self.engine, match.group(1))
+            resolved = qm_runtime.ResolvedTool(self.engine, self.engine, path, 'bio_tools')
         if resolved is None:
             raise ImportError(f"optional engine is not installed: {self.engine}")
+        # Managed release bytes must be checked before even asking for --version.
+        if self.engine == 'gnina':
+            from delfin.tools.bio.environments import recipe, root
+            from delfin.tools.bio.binary_releases import validate_binary
+            if (getattr(resolved, 'source', '') == 'bio_tools'
+                    or Path(resolved.path).absolute().is_relative_to(root() / 'envs')):
+                validate_binary(recipe(self.engine), Path(resolved.path))
         command = (getattr(resolved, 'requested_name', self.engine)
                    if getattr(resolved, 'source', '').startswith('module:') else resolved.path)
         version = qm_runtime.run_tool(command, ["--version"], capture_output=True,

@@ -18,17 +18,30 @@ import sys
 
 
 @dataclass(frozen=True)
+class Release:
+    url: str
+    sha256: str
+    size: int
+    system: str = 'Linux'
+    machine: str = 'x86_64'
+
+
+@dataclass(frozen=True)
 class Recipe:
     name: str
     version: str
     modules: tuple[str, ...] = ()
     commands: tuple[str, ...] = ()
     dependencies: tuple[str, ...] = ()
+    release: Release | None = None
 
 
 RECIPES = {
     r.name: r for r in (
         Recipe('vina', '1.2.5', commands=('vina',)),
+        Recipe('gnina', '1.3.3', commands=('gnina',), release=Release(
+            'https://github.com/gnina/gnina/releases/download/v1.3.3/gnina.cuda12.8.static',
+            '3340c1f49cd3c7c84d8699182a1c6af13c7fa2a22448d1204640446106f72172', 2056131000)),
         Recipe('meeko', '0.7.1', modules=('meeko',), commands=('mk_prepare_ligand.py', 'mk_prepare_receptor.py', 'mk_export.py'), dependencies=('rdkit', 'gemmi', 'scipy')),
         Recipe('pdbfixer', '1.12', modules=('pdbfixer', 'openmm'), dependencies=('openmm=8.4.0',)),
         Recipe('openmm', '8.4.0', modules=('openmm',)),
@@ -55,11 +68,16 @@ def recipe(name: str, version: str | None = None) -> Recipe:
     if version is not None:
         if not isinstance(version, str) or not re.fullmatch(r'[0-9][A-Za-z0-9.!+_-]*', version):
             raise ValueError('version must be one exact release, not a solver expression or URL')
+        if value.release and version != value.version:
+            raise ValueError('No pinned release artifact for ' + name + ' ' + version)
         value = replace(value, version=version)
     return value
 
 
 def specification(item: Recipe) -> list[str]:
+    if item.release:
+        from dataclasses import asdict
+        return [item.name + '=' + item.version, json.dumps(asdict(item.release), sort_keys=True)]
     return ['python=3.11', item.name + '=' + item.version, *item.dependencies]
 
 
@@ -151,12 +169,25 @@ def check_python(item: Recipe, python: str, *, environment_module: str | None = 
 
 
 def installation_command(item: Recipe, manager: str) -> list[str]:
+    if item.release:
+        raise ValueError('Release artifacts use the checksummed binary installer, not conda')
     return [manager, 'create', '--yes', '--prefix', str(prefix(item)), '--override-channels',
             '--channel', 'conda-forge', '--strict-channel-priority', *specification(item)]
 
 
 def check_binary(item: Recipe, binary: str) -> dict:
     from delfin import qm_runtime
+    if item.release:
+        from delfin.tools.bio.binary_releases import validate_binary
+        # A managed executable may be discovered by its command name during
+        # repair. Resolve that name before inspecting bytes; keep a preexisting
+        # cluster module in its own runtime context.
+        found = qm_runtime.resolve_tool(binary) if not Path(binary).is_absolute() else None
+        if found is not None and getattr(found, 'source', '').startswith('module:'):
+            binary = found.requested_name
+        else:
+            binary = found.path if found is not None else binary
+            validate_binary(item, Path(binary))
     done = qm_runtime.run_tool(binary, ['--version'], capture_output=True, timeout=30,
                                track_process=True, allow_install=False)
     banner = ((done.stdout or '') + (done.stderr or '')).strip()
@@ -171,6 +202,10 @@ def install(names, *, on_line=None, timeout=1800, versions=None, repair=False) -
     outcomes = []
     for name in names:
         item = recipe(name, (versions or {}).get(name))
+        if item.release:
+            from delfin.tools.bio.binary_releases import install_release
+            outcomes.append(install_release(item, on_line=on_line, timeout=timeout, repair=repair))
+            continue
         manager = next((shutil.which(n) for n in ('micromamba', 'mamba', 'conda') if shutil.which(n)), None)
         if not manager:
             outcomes.append({'name': name, 'ok': False, 'lines': ['No micromamba, mamba or conda available; use the existing DELFIN bootstrap first.']})
