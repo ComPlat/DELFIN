@@ -179,6 +179,10 @@ function Invoke-OpenSSH([string]$program, [string[]]$arguments) {
         return $script:sshProcess.ExitCode
     } finally { $script:sshProcess.Dispose(); $script:sshProcess = $null }
 }
+# The defaults for the one-off windows (Connect Claude Code, Update): nothing
+# to watch. The dashboard window defines its own (a Disconnect from the app).
+function Update-WorkerControls {}
+$script:disconnectRequested = $false
 function Copy-ServerScripts([string]$target, [string[]]$identity, $version) {
     # The start reported a missing or different copy (exit 10): the two
     # scripts go over as plain files with Windows OpenSSH's scp, once per
@@ -893,13 +897,35 @@ try {
         $combo.SelectedIndex = $script:profiles.Count - 1
         return $id
     }
+    function Remove-Current {
+        # Takes the selected connection off this PC: its saved entry and an
+        # unused invitation key. Nothing on the server changes; the server's
+        # owner revokes this PC's key there (delfin-launcher-<name>).
+        $id = $script:selectedId
+        if (-not $id) { throw 'Select a saved connection first.' }
+        $p = @($script:profiles | Where-Object { $_.Id -eq $id })[0]
+        $answer = [Windows.Forms.MessageBox]::Show(('Remove the connection ' + $p.Name + ' from this PC?' + [Environment]::NewLine + 'Nothing on the server changes.'), 'DELFIN', [Windows.Forms.MessageBoxButtons]::YesNo, [Windows.Forms.MessageBoxIcon]::Question)
+        if ($answer -ne [Windows.Forms.DialogResult]::Yes) { return }
+        $script:profiles = @($script:profiles | Where-Object { $_.Id -ne $id })
+        [void][IO.Directory]::CreateDirectory($store)
+        ConvertTo-Json -InputObject @($script:profiles) | Set-Content -LiteralPath $profilesFile -Encoding UTF8
+        $inviteKey = Join-Path $store ('invite-' + $id + '.key')
+        if (Test-Path -LiteralPath $inviteKey) { Remove-Item -LiteralPath $inviteKey -Force }
+        $script:selectedId = $null
+        $combo.Items.Clear()
+        foreach ($item in $script:profiles) { [void]$combo.Items.Add($item.Name) }
+        if ($combo.Items.Count -gt 0) { $combo.SelectedIndex = 0 } else { $combo.SelectedIndex = -1; foreach ($key in $keys) { $fields[$key].Text = '' } }
+        $script:connectionStatus.Text = 'Connection removed from this PC.'
+    }
     $actionButtons = @()
-    foreach ($spec in @(@('New',15),@('Save',130),@('Start / Reconnect',280))) {
+    foreach ($spec in @(@('New',15),@('Save',115),@('Remove',215),@('Start / Reconnect',315))) {
         $button = New-Object Windows.Forms.Button
         $button.Text = $spec[0]
         $button.Location = New-Object Drawing.Point($spec[1],420)
-        $button.Size = New-Object Drawing.Size($(if ($spec[1] -eq 280) { 285 } else { 105 }),35)
-        if ($spec[0] -eq 'New') {
+        $button.Size = New-Object Drawing.Size($(if ($spec[1] -eq 315) { 250 } else { 95 }),35)
+        if ($spec[0] -eq 'Remove') {
+            $button.add_Click({ try { Remove-Current } catch { [void][Windows.Forms.MessageBox]::Show($_.Exception.Message,'DELFIN') } })
+        } elseif ($spec[0] -eq 'New') {
             $button.add_Click({ $script:selectedId=$null; $combo.SelectedIndex=-1; foreach ($key in $keys) { $fields[$key].Text='' }; $fields.Port.Text='0'; $advanced.Checked=$false; $workingToggle.Checked=$false; $keepToggle.Checked=$false; $rememberToggle.Checked=$true })
         } elseif ($spec[0] -eq 'Save') {
             $button.add_Click({ try { [void](Save-Current) } catch { [void][Windows.Forms.MessageBox]::Show($_.Exception.Message,'DELFIN') } })
