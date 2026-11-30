@@ -92,6 +92,30 @@ def _manifests_dir() -> Path:
     return Path(session_report._report_dir())
 
 
+def _under_root(path: Path) -> bool:
+    """Whether ``path`` sits inside the state root the report reads.
+
+    The three stores are resolved through the modules that own them, and one
+    of those paths is fixed at import time: ``agent_metrics._LOG_PATH`` is
+    bound to the home directory before any ``DELFIN_STATE`` is read, so a
+    run under a redirected root has one store on another tree. Reading it
+    anyway would mix another state root's rows into this table; refusing it
+    silently would print a confident zero over a store nobody looked at.
+    So the location decides, and the caller is told which store it left
+    alone -- the report names it and its columns are 0 because nobody
+    looked, which is then the truth.
+
+    A path that cannot be resolved is treated as inside: an OSError about
+    where a store would be says nothing about whether it may be read.
+    """
+    try:
+        from .state_paths import state_root
+        root = Path(state_root()).resolve()
+        return str(Path(path).resolve()).startswith(str(root) + "/")
+    except Exception:
+        return True
+
+
 def _outcome_ts(row: dict) -> float:
     """``CycleOutcome.timestamp`` is an ISO string, not an epoch.
 
@@ -176,6 +200,20 @@ def collect(*, since_s: float = DEFAULT_WINDOW_S) -> dict[str, Any]:
     models: dict[str, dict[str, Any]] = {}
     sources: dict[str, int] = {"outcomes": 0, "metric_rows": 0, "manifests": 0}
     unreadable_stamps = 0
+    # Which stores this report may read, decided before a row of any of
+    # them is opened. See ``_under_root``: one path in this tree is fixed
+    # at import time, so a run under a redirected state root would
+    # otherwise count another root's rows while the note below says it
+    # looked at nothing. Skipped here, named below -- one decision, so the
+    # table and the warning cannot disagree.
+    outside = [label for label, path in
+               (("agent_metrics.jsonl", _metrics_path()),
+                ("outcome_history.jsonl", _outcome_path()),
+                ("session_reports", _manifests_dir()))
+               if not _under_root(path)]
+    read_outcomes = "outcome_history.jsonl" not in outside
+    read_metrics = "agent_metrics.jsonl" not in outside
+    read_manifests = "session_reports" not in outside
 
     def row(model: str) -> dict[str, Any]:
         key = str(model or "").strip() or "unknown"
@@ -184,7 +222,7 @@ def collect(*, since_s: float = DEFAULT_WINDOW_S) -> dict[str, Any]:
         return models[key]
 
     # -- per turn: verdict + error class -----------------------------------
-    for rec in _jsonl(_outcome_path()):
+    for rec in (_jsonl(_outcome_path()) if read_outcomes else ()):
         ts = _outcome_ts(rec)
         if not ts:
             unreadable_stamps += 1
@@ -210,7 +248,7 @@ def collect(*, since_s: float = DEFAULT_WINDOW_S) -> dict[str, Any]:
             r["error_types"][etype] = r["error_types"].get(etype, 0) + 1
 
     # -- per turn: silence and who it ran as -------------------------------
-    for rec in _jsonl(_metrics_path()):
+    for rec in (_jsonl(_metrics_path()) if read_metrics else ()):
         ts = _float_ts(rec.get("ts"))
         if ts < cut:
             continue
@@ -226,7 +264,7 @@ def collect(*, since_s: float = DEFAULT_WINDOW_S) -> dict[str, Any]:
         r["roles"][role] = r["roles"].get(role, 0) + 1
 
     # -- per session: the termination a per-turn store does not keep -------
-    for path in _manifest_files(_manifests_dir()):
+    for path in (_manifest_files(_manifests_dir()) if read_manifests else ()):
         try:
             man = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -262,37 +300,17 @@ def collect(*, since_s: float = DEFAULT_WINDOW_S) -> dict[str, Any]:
         "since_s": float(since_s or DEFAULT_WINDOW_S),
         "generated_s": time.time(),
         "sources": sources,
-        # A store that sits outside the state root the others honour. Empty
-        # when all three agree, which is the normal case. Named rather than
-        # absorbed: on this tree ``agent_metrics._LOG_PATH`` is bound to
-        # ``Path.home()/...`` at import time, so ``DELFIN_STATE`` redirects
-        # the other two stores and leaves that one on the real home. A
-        # report that read 0 rows there and said nothing would print a
-        # confident zero over a store it never looked at.
-        "stores_outside_root": _outside_root(),
+        # The stores this report did NOT read, and the reason each is
+        # empty: its path sits outside the state root the others honour.
+        # Empty when all three agree, which is the normal case. This list
+        # and the loops above come from ONE decision (``outside``), so the
+        # table cannot show a store's rows while the note says the report
+        # never looked at it.
+        "stores_outside_root": outside,
         "unreadable_stamps": unreadable_stamps,
         "models": dict(sorted(models.items(),
                               key=lambda kv: (-kv[1]["turns"], kv[0]))),
     }
-
-
-def _outside_root() -> list[str]:
-    """The store paths that are not under ``state_paths.state_root()``."""
-    try:
-        from .state_paths import state_root
-        root = Path(state_root()).resolve()
-    except Exception:
-        return []
-    out = []
-    for label, path in (("agent_metrics.jsonl", _metrics_path()),
-                        ("outcome_history.jsonl", _outcome_path()),
-                        ("session_reports", _manifests_dir())):
-        try:
-            if not str(Path(path).resolve()).startswith(str(root) + "/"):
-                out.append(label)
-        except (OSError, ValueError):
-            continue
-    return out
 
 
 def _manifest_files(base: Path) -> list[Path]:
@@ -319,6 +337,21 @@ def _pct(fraction: float) -> str:
     return f"{fraction * 100:.0f}%"
 
 
+def _not_read_note(outside: list[str]) -> str:
+    """The sentence for the stores ``collect`` skipped, or ``""``.
+
+    One wording, used by both branches of the table, because the reader's
+    question is the same whether or not other models had rows: which of the
+    columns on this page were filled from a store the report never opened.
+    """
+    if not outside:
+        return ""
+    return ("NOT READ: " + ", ".join(outside) + " is outside the state root "
+            "this report reads (a store whose path is fixed at import time). "
+            "The columns it feeds are 0 because nobody looked, not because "
+            "nothing was recorded.")
+
+
 def format_table(data: dict[str, Any]) -> str:
     """The table a person reads, with the population of every column.
 
@@ -331,16 +364,25 @@ def format_table(data: dict[str, Any]) -> str:
     """
     models = data.get("models") or {}
     sources = data.get("sources") or {}
+    outside = data.get("stores_outside_root") or []
     if not models:
-        return (
+        # The empty branch says what it counted, and it must not count a
+        # store it never opened as a store holding nothing: ``0`` there
+        # would be the confident zero this report exists to remove. The
+        # note goes in both branches for that reason.
+        return "\n".join(filter(None, [
             "No turn records in this window "
             f"({_window_label(data.get('since_s') or DEFAULT_WINDOW_S)}) "
             "from any of the three stores "
             f"(outcome_history {sources.get('outcomes', 0)}, "
             f"agent_metrics {sources.get('metric_rows', 0)}, "
-            f"session manifests {sources.get('manifests', 0)}).\n"
-            "An empty table is not a clean run: nothing was recorded here."
-        )
+            f"session manifests {sources.get('manifests', 0)}).",
+            ("An empty table is not a clean run: nothing was recorded here."
+             if not outside else
+             "An empty table is not a clean run -- and it is not even a "
+             "complete look: see below."),
+            _not_read_note(outside),
+        ]))
 
     header = (f"{'model':<30}{'turns':>6}{'fail':>6}{'rate':>6}"
               f"{'rows':>6}{'silent':>7}{'loop':>6}{'ident':>6}{'sess':>6}"
@@ -364,13 +406,10 @@ def format_table(data: dict[str, Any]) -> str:
         "loop/ident/sess  session manifests, per SESSION -- the LAST turn's "
         "termination; no per-turn store keeps these reasons")
     outside = data.get("stores_outside_root") or []
-    if outside:
+    note = _not_read_note(outside)
+    if note:
         lines.append("")
-        lines.append(
-            "NOT READ: " + ", ".join(outside) + " is outside the state root "
-            "this report reads (a store whose path is fixed at import time). "
-            "The columns it feeds are 0 because nobody looked, not because "
-            "nothing was recorded.")
+        lines.append(note)
 
     error_lines = []
     for name, row in models.items():
