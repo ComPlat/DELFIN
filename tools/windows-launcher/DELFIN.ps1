@@ -1,13 +1,13 @@
 #requires -Version 5.1
 [CmdletBinding()]
-param([ValidateSet('App','Dashboard','Terminal','Claude','Update','Validate')][string]$Mode = 'App', [string]$ProfileId, [int]$LocalPort = 0, [int]$RemotePort = 0, [string]$ConnectionId, [switch]$GuiSmokeTest)
+param([ValidateSet('App','Dashboard','Terminal','Claude','Update','StopDashboard','StopAgents','Validate')][string]$Mode = 'App', [string]$ProfileId, [int]$LocalPort = 0, [int]$RemotePort = 0, [string]$ConnectionId, [switch]$GuiSmokeTest)
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $store = Join-Path $env:LOCALAPPDATA 'DELFIN Launcher'
 $profilesFile = Join-Path $store 'profiles.json'
 
 function Normalize-Profile($value) {
-    $defaults = [ordered]@{ Id=[guid]::NewGuid().ToString(); Name=''; Target=''; Directory=''; Executable=''; Port=0; KeepSession=$false; OpenWorkingTerminal=$false; RememberLogin=$true }
+    $defaults = [ordered]@{ Id=[guid]::NewGuid().ToString(); Name=''; Target=''; Directory=''; Executable=''; Port=0; KeepSession=$true; OpenWorkingTerminal=$false; RememberLogin=$true }
     foreach ($key in @($defaults.Keys)) {
         $property = $value.PSObject.Properties[$key]
         if ($null -ne $property -and $null -ne $property.Value) { $defaults[$key] = $property.Value }
@@ -152,7 +152,7 @@ function Start-Window([string]$kind, [string]$id, [string]$title, [string]$conne
     # Windows PowerShell started on this script, where OpenSSH asks for the
     # password and OTP.
     if ($PSCommandPath.Contains('"')) { throw 'Invalid installation path.' }
-    if (@('Dashboard','Claude','Update') -notcontains $kind) { throw 'Only the dashboard connection, Connect Claude Code and Update are started from the app.' }
+    if (@('Dashboard','Claude','Update','StopDashboard','StopAgents') -notcontains $kind) { throw 'Only the dashboard connection and the app''s server actions are started from the app.' }
     if (-not $connection) { $connection = [guid]::NewGuid().ToString() }
     $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     $arguments = if ($kind -eq 'Dashboard') {
@@ -367,6 +367,62 @@ if ($Mode -eq 'Update') {
         Write-Host $_.Exception.Message -ForegroundColor Red
     } finally {
         if ($work -and (Test-Path -LiteralPath $work)) { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+    [void](Read-Host 'Press Enter to close')
+    return
+}
+function Invoke-ServerRole($p, [string]$role, [string]$stdinText = '') {
+    # One short SSH connection that runs a bootstrap role on the server (the
+    # same login, the same copied scripts as the dashboard); its output, with
+    # a first copy of the scripts when the server has none of this version.
+    $ssh = Join-Path $env:SystemRoot 'System32\OpenSSH\ssh.exe'
+    if (-not (Test-Path $ssh)) { throw 'Windows OpenSSH Client is missing. See README.' }
+    $identity = @()
+    $loginKey = $null
+    if ($p.RememberLogin) { try { $loginKey = Get-LoginKey } catch { $loginKey = $null } }
+    $publicLogin = ''
+    if ($loginKey) { $identity = @('-o','IdentitiesOnly=yes','-i',$loginKey.Key); $publicLogin = $loginKey.Public }
+    $version = Get-ScriptVersion
+    $output = ''
+    for ($attempt = 0; $attempt -lt 2; $attempt++) {
+        $remote = Get-RemoteCommand $p $role '' $publicLogin $version
+        $info = New-Object Diagnostics.ProcessStartInfo
+        $info.FileName = $ssh
+        $info.Arguments = ((@('-T') + @(Get-SSHOptions 'Copy') + $identity + @([string]$p.Target, $remote)) | ForEach-Object { Quote-NativeArgument $_ }) -join ' '
+        $info.UseShellExecute = $false
+        $info.RedirectStandardInput = $true
+        $info.RedirectStandardOutput = $true
+        $info.StandardOutputEncoding = [Text.UTF8Encoding]::new($false)
+        $run = [Diagnostics.Process]::Start($info)
+        if ($stdinText) { $run.StandardInput.WriteLine($stdinText) }
+        $run.StandardInput.Close()
+        $output = $run.StandardOutput.ReadToEnd()
+        $run.WaitForExit()
+        if ($run.ExitCode -eq 10 -and $output -match 'DELFIN_SCRIPTS_MISSING' -and $attempt -eq 0) {
+            Copy-ServerScripts ([string]$p.Target) $identity $version
+            continue
+        }
+        break
+    }
+    return $output
+}
+if ($Mode -eq 'StopDashboard' -or $Mode -eq 'StopAgents') {
+    # "More > Stop the dashboard / Stop all agents": the server's own commands
+    # (delfin-voila stop, delfin-agent stop-all --yes), as the logged-in person.
+    $Host.UI.RawUI.WindowTitle = $(if ($Mode -eq 'StopDashboard') { 'DELFIN - Stop dashboard' } else { 'DELFIN - Stop all agents' })
+    try {
+        $matchingProfiles = @(Read-Profiles | Where-Object { $_.Id -eq $ProfileId })
+        if ($matchingProfiles.Count -ne 1) { throw 'Connection not found.' }
+        $p = $matchingProfiles[0]
+        Check-Profile $p
+        $role = if ($Mode -eq 'StopDashboard') { 'stop-dashboard' } else { 'stop-agents' }
+        Write-Host ('Connecting to ' + $p.Target + ' ...')
+        Write-Host 'If asked: TYPE the password (paste with a right-click, not Ctrl+V).'
+        $output = Invoke-ServerRole $p $role
+        $output -split "`n" | Where-Object { $_.Trim() -and $_ -notmatch '^DELFIN_' } | ForEach-Object { Write-Host $_.TrimEnd() }
+        if ($output -match 'DELFIN_ACTION_DONE') { Write-Host 'Done.' -ForegroundColor Green } else { Write-Host 'The server did not confirm it; read the lines above.' -ForegroundColor Yellow }
+    } catch {
+        Write-Host $_.Exception.Message -ForegroundColor Red
     }
     [void](Read-Host 'Press Enter to close')
     return
@@ -780,245 +836,367 @@ try {
     $form.Text = 'DELFIN - SSH Dashboard'
     $form.ShowInTaskbar = $true
     $form.ShowIcon = $true
-    $form.ClientSize = New-Object Drawing.Size(590,480)
     $form.BackColor = [Drawing.Color]::White
     $form.Font = New-Object Drawing.Font('Segoe UI',9)
     $form.StartPosition = 'CenterScreen'
-    $form.FormBorderStyle = 'FixedDialog'
+    $form.FormBorderStyle = 'FixedSingle'
     $form.MaximizeBox = $false
+    $form.Icon = New-Object Drawing.Icon((Join-Path $PSScriptRoot 'DELFIN.ico'))
+    $tip = New-Object Windows.Forms.ToolTip
+    $tip.AutoPopDelay = 15000
+
+    # -- header: logo, name, Update app ------------------------------------------------------
     $logo = New-Object Windows.Forms.PictureBox
-    $logo.Location = New-Object Drawing.Point(20,10)
-    $logo.Size = New-Object Drawing.Size(85,85)
+    $logo.Location = New-Object Drawing.Point(20,14)
+    $logo.Size = New-Object Drawing.Size(60,60)
     $logo.SizeMode = 'Zoom'
     $logo.Image = [Drawing.Image]::FromFile((Join-Path $PSScriptRoot 'DELFIN_logo.png'))
     $form.Controls.Add($logo)
-    $form.Icon = New-Object Drawing.Icon((Join-Path $PSScriptRoot 'DELFIN.ico'))
     $heading = New-Object Windows.Forms.Label
     $heading.Text = 'DELFIN'
-    $heading.Font = New-Object Drawing.Font('Segoe UI',22,[Drawing.FontStyle]::Bold)
+    $heading.Font = New-Object Drawing.Font('Segoe UI',20,[Drawing.FontStyle]::Bold)
     $heading.ForeColor = [Drawing.Color]::FromArgb(0,80,110)
-    $heading.Location = New-Object Drawing.Point(125,15)
-    # Leaves the header's right end to the Update button: a label as wide as
-    # the window covered half of it.
-    $heading.Size = New-Object Drawing.Size(300,42)
-    $heading.AutoEllipsis = $true
+    $heading.Location = New-Object Drawing.Point(92,14)
+    $heading.Size = New-Object Drawing.Size(300,38)
     $form.Controls.Add($heading)
-    # Update: the app the connected server's DELFIN carries (Mode Update).
-    # Top right, the size of the other buttons, 20 px from the window's edge.
+    $subtitle = New-Object Windows.Forms.Label
+    $subtitle.Text = 'Dashboard and agent on your servers'
+    $subtitle.ForeColor = [Drawing.Color]::FromArgb(84,110,122)
+    $subtitle.Location = New-Object Drawing.Point(95,52)
+    $subtitle.Size = New-Object Drawing.Size(300,20)
+    $form.Controls.Add($subtitle)
+    # Update: the app the selected server's DELFIN carries (Mode Update).
     $updateButton = New-Object Windows.Forms.Button
     $updateButton.Text = 'Update app'
-    $updateButton.Size = New-Object Drawing.Size(120,35)
-    $updateButton.Location = New-Object Drawing.Point(450,18)
-    $updateButton.Anchor = [Windows.Forms.AnchorStyles]::Top -bor [Windows.Forms.AnchorStyles]::Right
+    $updateButton.Size = New-Object Drawing.Size(120,32)
+    $updateButton.Location = New-Object Drawing.Point(460,22)
     $updateButton.UseVisualStyleBackColor = $true
-    $tip = New-Object Windows.Forms.ToolTip
-    $tip.SetToolTip($updateButton, 'Get the newer DELFIN app from the selected server: every file is checked before it is installed. Saved connections stay.')
-    $updateButton.add_Click({
-        try {
-            $id = if ($script:selectedId) { Save-Current } else { '' }
-            Start-Window 'Update' $id 'DELFIN - Update'
-        } catch { [void][Windows.Forms.MessageBox]::Show($_.Exception.Message,'DELFIN') }
-    })
+    $tip.SetToolTip($updateButton, 'Get the newer DELFIN app from the selected server. Every file is checked before it is installed; saved connections stay.')
     $form.Controls.Add($updateButton)
-    $updateButton.BringToFront()
-    $subtitle = New-Object Windows.Forms.Label
-    $subtitle.Text = 'SSH access, dashboard and working terminal'
-    $subtitle.Location = New-Object Drawing.Point(128,65)
-    $subtitle.Size = New-Object Drawing.Size(310,25)
-    $form.Controls.Add($subtitle)
-    $combo = New-Object Windows.Forms.ComboBox
-    $combo.Location = New-Object Drawing.Point(180,120)
-    $combo.Size = New-Object Drawing.Size(385,25)
-    $combo.DropDownStyle = 'DropDownList'
-    $form.Controls.Add($combo)
+
+    # -- the servers: the saved connections, one picked; New adds one ---------------------------
+    $serverGroup = New-Object Windows.Forms.GroupBox
+    $serverGroup.Text = 'Server'
+    $serverGroup.Location = New-Object Drawing.Point(20,86)
+    $serverGroup.Size = New-Object Drawing.Size(560,198)
+    $form.Controls.Add($serverGroup)
+    $addressLabel = New-Object Windows.Forms.Label
+    $addressLabel.Text = 'Connections'
+    $addressLabel.Location = New-Object Drawing.Point(14,28)
+    $addressLabel.Size = New-Object Drawing.Size(130,22)
+    $serverGroup.Controls.Add($addressLabel)
+    $combo = New-Object Windows.Forms.ListBox
+    $combo.Location = New-Object Drawing.Point(150,25)
+    $combo.Size = New-Object Drawing.Size(290,84)
+    $combo.IntegralHeight = $false
+    $combo.DrawMode = 'OwnerDrawFixed'
+    $combo.ItemHeight = 20
+    $tip.SetToolTip($combo, 'Your saved connections (name@server). Double-click connects.')
+    $serverGroup.Controls.Add($combo)
+    $newButton = New-Object Windows.Forms.Button
+    $newButton.Text = 'New...'
+    $newButton.Location = New-Object Drawing.Point(452,24)
+    $newButton.Size = New-Object Drawing.Size(93,28)
+    $newButton.UseVisualStyleBackColor = $true
+    $tip.SetToolTip($newButton, 'Add a connection: name@server (a Pi, a server, a cluster login node).')
+    $serverGroup.Controls.Add($newButton)
+    $removeButton = New-Object Windows.Forms.Button
+    $removeButton.Text = 'Remove'
+    $removeButton.Location = New-Object Drawing.Point(452,58)
+    $removeButton.Size = New-Object Drawing.Size(93,28)
+    $removeButton.UseVisualStyleBackColor = $true
+    $tip.SetToolTip($removeButton, 'Takes the picked connection off this PC. Nothing on the server changes.')
+    $serverGroup.Controls.Add($removeButton)
+    $keepToggle = New-Object Windows.Forms.CheckBox
+    $keepToggle.Text = 'Keep dashboard running after disconnect'
+    $keepToggle.Checked = $true
+    $keepToggle.Location = New-Object Drawing.Point(150,118)
+    $keepToggle.Size = New-Object Drawing.Size(395,22)
+    $tip.SetToolTip($keepToggle, 'The starting value of Keep dashboard in the dashboard (top right); that switch decides from then on.')
+    $serverGroup.Controls.Add($keepToggle)
+    $workingToggle = New-Object Windows.Forms.CheckBox
+    $workingToggle.Text = 'Also open a working shell (Ctrl+B, then N)'
+    $workingToggle.Location = New-Object Drawing.Point(150,144)
+    $workingToggle.Size = New-Object Drawing.Size(395,22)
+    $serverGroup.Controls.Add($workingToggle)
+    $advancedLink = New-Object Windows.Forms.LinkLabel
+    $advancedLink.Text = 'Advanced options'
+    $advancedLink.Location = New-Object Drawing.Point(150,172)
+    $advancedLink.Size = New-Object Drawing.Size(200,20)
+    $serverGroup.Controls.Add($advancedLink)
+
+    # -- advanced options (hidden until asked for) ---------------------------------------------
+    $advancedGroup = New-Object Windows.Forms.GroupBox
+    $advancedGroup.Text = 'Advanced options'
+    $advancedGroup.Location = New-Object Drawing.Point(20,292)
+    $advancedGroup.Size = New-Object Drawing.Size(560,150)
+    $advancedGroup.Visible = $false
+    $form.Controls.Add($advancedGroup)
     $fields = @{}
-    $labels = @('SSH server / user@host','Working directory (optional)','DELFIN location (optional)','Starting port (0=Auto)')
-    $keys = @('Target','Directory','Executable','Port')
-    $advancedControls = @()
-    for ($i=0; $i -lt $keys.Count; $i++) {
+    $keys = @('Directory','Executable','Port')
+    $labels = @('Working directory','DELFIN location','Starting port (0 = auto)')
+    for ($i = 0; $i -lt $keys.Count; $i++) {
         $label = New-Object Windows.Forms.Label
         $label.Text = $labels[$i]
-        $row = if ($i -eq 0) { 160 } else { 285 + $i*40 }
-        $label.Location = New-Object Drawing.Point(15,$row)
-        $label.Size = New-Object Drawing.Size(165,25)
-        $form.Controls.Add($label)
+        $label.Location = New-Object Drawing.Point(14,(28 + $i*30))
+        $label.Size = New-Object Drawing.Size(135,22)
+        $advancedGroup.Controls.Add($label)
         $text = New-Object Windows.Forms.TextBox
-        $text.Location = New-Object Drawing.Point(180,$row)
-        $text.Size = New-Object Drawing.Size(385,25)
+        $text.Location = New-Object Drawing.Point(150,(25 + $i*30))
+        $text.Size = New-Object Drawing.Size(395,24)
         $fields[$keys[$i]] = $text
-        $form.Controls.Add($text)
-        if ($i -gt 0) { $advancedControls += @($label,$text) }
+        $advancedGroup.Controls.Add($text)
     }
     $fields.Port.Text = '0'
-    try { $script:profiles = @(Read-Profiles) } catch { [void][Windows.Forms.MessageBox]::Show('Could not load connections: ' + $_.Exception.Message,'DELFIN'); return }
-    $workingToggle = New-Object Windows.Forms.CheckBox
-    $workingToggle.Text = 'Working shell (Ctrl+B, then N)'
-    $workingToggle.Checked = $false
-    $workingToggle.Location = New-Object Drawing.Point(180,205)
-    $workingToggle.Size = New-Object Drawing.Size(380,25)
-    $form.Controls.Add($workingToggle)
-    $keepToggle = New-Object Windows.Forms.CheckBox
-    $keepToggle.Text = 'Keep dashboard after disconnect'
-    $keepToggle.Location = New-Object Drawing.Point(180,245)
-    $keepToggle.Size = New-Object Drawing.Size(380,25)
-    $form.Controls.Add($keepToggle)
+    $tip.SetToolTip($fields.Directory, 'Optional. Where the dashboard starts on the server; empty: the default.')
+    $tip.SetToolTip($fields.Executable, 'Optional. A DELFIN checkout or Python environment on the server; empty: found by itself.')
     $rememberToggle = New-Object Windows.Forms.CheckBox
     $rememberToggle.Text = 'Remember login on this PC (SSH key)'
     $rememberToggle.Checked = $true
-    $rememberToggle.Location = New-Object Drawing.Point(180,445)
-    $rememberToggle.Size = New-Object Drawing.Size(380,25)
-    $form.Controls.Add($rememberToggle)
-    $advancedControls += @($rememberToggle)
-    $advanced = New-Object Windows.Forms.CheckBox
-    $advanced.Text = 'Advanced settings'
-    $advanced.Location = New-Object Drawing.Point(180,285)
-    $advanced.Size = New-Object Drawing.Size(360,25)
-    $form.Controls.Add($advanced)
+    $rememberToggle.Location = New-Object Drawing.Point(150,117)
+    $rememberToggle.Size = New-Object Drawing.Size(395,22)
+    $advancedGroup.Controls.Add($rememberToggle)
+
+    # -- actions: Connect above Disconnect, the status beside them ------------------------------
+    $connectButton = New-Object Windows.Forms.Button
+    $connectButton.Text = 'Connect'
+    $connectButton.Font = New-Object Drawing.Font('Segoe UI',10,[Drawing.FontStyle]::Bold)
+    $connectButton.Size = New-Object Drawing.Size(200,40)
+    $connectButton.UseVisualStyleBackColor = $true
+    $form.Controls.Add($connectButton)
+    $form.AcceptButton = $connectButton
+    $disconnectButton = New-Object Windows.Forms.Button
+    $disconnectButton.Text = 'Disconnect'
+    $disconnectButton.Size = New-Object Drawing.Size(200,32)
+    $disconnectButton.UseVisualStyleBackColor = $true
+    $form.Controls.Add($disconnectButton)
+    $moreButton = New-Object Windows.Forms.Button
+    $moreButton.Text = ([string][char]0x22EF) + '  More'
+    $moreButton.Size = New-Object Drawing.Size(110,32)
+    $moreButton.UseVisualStyleBackColor = $true
+    $tip.SetToolTip($moreButton, 'Stop the dashboard or all agents on the server, connect Claude Code.')
+    $form.Controls.Add($moreButton)
+    $script:connectionStatus = New-Object Windows.Forms.Label
+    $script:connectionStatus.Size = New-Object Drawing.Size(340,44)
+    $script:connectionStatus.Text = 'Not connected.'
+    $form.Controls.Add($script:connectionStatus)
+    $activeLabel = New-Object Windows.Forms.Label
+    $activeLabel.ForeColor = [Drawing.Color]::FromArgb(84,110,122)
+    $activeLabel.Size = New-Object Drawing.Size(340,20)
+    $form.Controls.Add($activeLabel)
+    $script:notice = ''
+    $script:noticeUntil = [DateTime]::MinValue
+
+    $moreMenu = New-Object Windows.Forms.ContextMenuStrip
+    $stopDashboardItem = $moreMenu.Items.Add('Stop the dashboard on this server')
+    $stopAgentsItem = $moreMenu.Items.Add('Stop all agents on this server')
+    [void]$moreMenu.Items.Add((New-Object Windows.Forms.ToolStripSeparator))
+    $claudeItem = $moreMenu.Items.Add('Connect Claude Code...')
+    $stopDashboardItem.ToolTipText = 'Ends your dashboard there the way Ctrl+C does; agent sessions with Keep session on go on in the agent service.'
+    $stopAgentsItem.ToolTipText = 'The emergency stop: ends every DELFIN agent of yours on that server (dashboards included). Cluster jobs keep running.'
+    $claudeItem.ToolTipText = 'Once per PC: lets Claude Code on this PC use your DELFIN agent there (switch it on first in the dashboard: Settings > Claude Code access).'
+
+    # -- state -----------------------------------------------------------------------------------
+    try { $script:profiles = @(Read-Profiles) } catch { [void][Windows.Forms.MessageBox]::Show('Could not load connections: ' + $_.Exception.Message,'DELFIN'); return }
     $script:selectedId = $null
-    foreach ($p in $script:profiles) { [void]$combo.Items.Add($p.Name) }
-    $combo.add_SelectedIndexChanged({
-        if ($combo.SelectedIndex -ge 0) {
-            $p = $script:profiles[$combo.SelectedIndex]
+    #: An address added with New and not connected yet (saved by Connect).
+    $script:pendingTarget = ''
+    $script:activeShown = ''
+    function Get-Typed { return ([string]$combo.SelectedItem).Trim() }
+    function Find-Profile([string]$target) { return ($script:profiles | Where-Object { [string]$_.Target -eq $target } | Select-Object -First 1) }
+    function Get-Active([string]$id) { return @($script:ownedConnections | Where-Object { -not $_.Worker.HasExited -and ($id -eq '' -or $_.Profile -eq $id) }) }
+    function Fill-Combo([string]$select = '') {
+        $combo.BeginUpdate()
+        $combo.Items.Clear()
+        foreach ($item in $script:profiles) { [void]$combo.Items.Add([string]$item.Target) }
+        if ($script:pendingTarget -and -not $combo.Items.Contains($script:pendingTarget)) { [void]$combo.Items.Add($script:pendingTarget) }
+        $combo.EndUpdate()
+        $index = if ($select) { $combo.Items.IndexOf($select) } else { -1 }
+        if ($index -lt 0 -and $combo.Items.Count -gt 0) { $index = 0 }
+        if ($index -ge 0) { $combo.SelectedIndex = $index }
+    }
+    function Ask-NewTarget {
+        # A small dialog for the address of a new connection; '' when cancelled.
+        Add-Type -AssemblyName Microsoft.VisualBasic
+        $value = [Microsoft.VisualBasic.Interaction]::InputBox('Address of the server, as name@host (for example jan@172.21.39.229):', 'DELFIN - New connection', '')
+        return ([string]$value).Trim()
+    }
+    function Show-Profile {
+        # The saved settings of what is in the field, or a new connection's defaults.
+        $p = Find-Profile (Get-Typed)
+        if ($p) {
             $script:selectedId = $p.Id
-            foreach ($key in $keys) { $fields[$key].Text = [string]$p.$key }
+            $fields.Directory.Text = [string]$p.Directory
+            $fields.Executable.Text = [string]$p.Executable
+            $fields.Port.Text = [string]$p.Port
             $workingToggle.Checked = [bool]$p.OpenWorkingTerminal
             $keepToggle.Checked = [bool]$p.KeepSession
             $rememberToggle.Checked = [bool]$p.RememberLogin
-            $advanced.Checked = [bool]($p.Directory -or $p.Executable -or [int]$p.Port -ne 0)
+        } elseif ($script:selectedId) {
+            $script:selectedId = $null
+            foreach ($key in $keys) { $fields[$key].Text = '' }
+            $fields.Port.Text = '0'
+            $workingToggle.Checked = $false
+            $keepToggle.Checked = $true
+            $rememberToggle.Checked = $true
         }
-    })
-    $note = New-Object Windows.Forms.Label
-    $note.Text = 'Dashboard terminal stays visible. Ctrl+C stops the dashboard. Disconnect respects Keep dashboard.'
-    $note.Location = New-Object Drawing.Point(15,370)
-    $note.Size = New-Object Drawing.Size(555,35)
-    $form.Controls.Add($note)
+        Update-Controls
+    }
     function Save-Current {
-        $id = $script:selectedId
-        if (-not $id) { $id = [guid]::NewGuid().ToString() }
-        $p = [pscustomobject]@{ Id=$id; Name=$fields.Target.Text.Trim(); Target=$fields.Target.Text.Trim(); Directory=$fields.Directory.Text.Trim(); Executable=$fields.Executable.Text.Trim(); Port=[int]$fields.Port.Text; KeepSession=$keepToggle.Checked; OpenWorkingTerminal=$workingToggle.Checked; RememberLogin=$rememberToggle.Checked }
+        $target = Get-Typed
+        $existing = Find-Profile $target
+        $id = if ($existing) { $existing.Id } else { [guid]::NewGuid().ToString() }
+        $port = 0
+        if (-not [int]::TryParse($fields.Port.Text.Trim(), [ref]$port)) { throw 'Starting port: a number (0 = auto).' }
+        $p = [pscustomobject]@{ Id=$id; Name=$target; Target=$target; Directory=$fields.Directory.Text.Trim(); Executable=$fields.Executable.Text.Trim(); Port=$port; KeepSession=$keepToggle.Checked; OpenWorkingTerminal=$workingToggle.Checked; RememberLogin=$rememberToggle.Checked }
         Check-Profile $p
         $script:profiles = @($script:profiles | Where-Object { $_.Id -ne $id }) + @($p)
         [void][IO.Directory]::CreateDirectory($store)
         ConvertTo-Json -InputObject @($script:profiles) | Set-Content -LiteralPath $profilesFile -Encoding UTF8
         $script:selectedId = $id
-        $combo.Items.Clear()
-        foreach ($item in $script:profiles) { [void]$combo.Items.Add($item.Name) }
-        $combo.SelectedIndex = $script:profiles.Count - 1
+        if ($script:pendingTarget -eq $target) { $script:pendingTarget = '' }
+        if (-not $combo.Items.Contains($target)) { [void]$combo.Items.Add($target) }
         return $id
     }
     function Remove-Current {
-        # Takes the selected connection off this PC: its saved entry and an
-        # unused invitation key. Nothing on the server changes; the server's
-        # owner revokes this PC's key there (delfin-launcher-<name>).
-        $id = $script:selectedId
-        if (-not $id) { throw 'Select a saved connection first.' }
-        $p = @($script:profiles | Where-Object { $_.Id -eq $id })[0]
-        $answer = [Windows.Forms.MessageBox]::Show(('Remove the connection ' + $p.Name + ' from this PC?' + [Environment]::NewLine + 'Nothing on the server changes.'), 'DELFIN', [Windows.Forms.MessageBoxButtons]::YesNo, [Windows.Forms.MessageBoxIcon]::Question)
+        # Takes the connection off this PC: its saved entry and an unused
+        # invitation key. Nothing on the server changes; its owner revokes this
+        # PC's key there (delfin-launcher-<name>).
+        $p = Find-Profile (Get-Typed)
+        if (-not $p) {
+            # Added with New but never connected: only the list entry goes.
+            if ($script:pendingTarget -and $script:pendingTarget -eq (Get-Typed)) { $script:pendingTarget = ''; Fill-Combo; Show-Profile; return }
+            throw 'This address is not a saved connection.'
+        }
+        if (@(Get-Active $p.Id).Count) { throw 'Disconnect it first.' }
+        $answer = [Windows.Forms.MessageBox]::Show(('Remove the saved connection ' + $p.Target + ' from this PC?' + [Environment]::NewLine + 'Nothing on the server changes.'), 'DELFIN', [Windows.Forms.MessageBoxButtons]::YesNo, [Windows.Forms.MessageBoxIcon]::Question)
         if ($answer -ne [Windows.Forms.DialogResult]::Yes) { return }
-        $script:profiles = @($script:profiles | Where-Object { $_.Id -ne $id })
+        $script:profiles = @($script:profiles | Where-Object { $_.Id -ne $p.Id })
         [void][IO.Directory]::CreateDirectory($store)
         ConvertTo-Json -InputObject @($script:profiles) | Set-Content -LiteralPath $profilesFile -Encoding UTF8
-        $inviteKey = Join-Path $store ('invite-' + $id + '.key')
+        $inviteKey = Join-Path $store ('invite-' + $p.Id + '.key')
         if (Test-Path -LiteralPath $inviteKey) { Remove-Item -LiteralPath $inviteKey -Force }
         $script:selectedId = $null
-        $combo.Items.Clear()
-        foreach ($item in $script:profiles) { [void]$combo.Items.Add($item.Name) }
-        if ($combo.Items.Count -gt 0) { $combo.SelectedIndex = 0 } else { $combo.SelectedIndex = -1; foreach ($key in $keys) { $fields[$key].Text = '' } }
-        $script:connectionStatus.Text = 'Connection removed from this PC.'
+        Fill-Combo
+        Show-Profile
+        $script:notice = 'Saved connection removed from this PC.'
+        $script:noticeUntil = [DateTime]::UtcNow.AddSeconds(6)
     }
-    $actionButtons = @()
-    foreach ($spec in @(@('New',15),@('Save',115),@('Remove',215),@('Start / Reconnect',315))) {
-        $button = New-Object Windows.Forms.Button
-        $button.Text = $spec[0]
-        $button.Location = New-Object Drawing.Point($spec[1],420)
-        $button.Size = New-Object Drawing.Size($(if ($spec[1] -eq 315) { 250 } else { 95 }),35)
-        if ($spec[0] -eq 'Remove') {
-            $button.add_Click({ try { Remove-Current } catch { [void][Windows.Forms.MessageBox]::Show($_.Exception.Message,'DELFIN') } })
-        } elseif ($spec[0] -eq 'New') {
-            $button.add_Click({ $script:selectedId=$null; $combo.SelectedIndex=-1; foreach ($key in $keys) { $fields[$key].Text='' }; $fields.Port.Text='0'; $advanced.Checked=$false; $workingToggle.Checked=$false; $keepToggle.Checked=$false; $rememberToggle.Checked=$true })
-        } elseif ($spec[0] -eq 'Save') {
-            $button.add_Click({ try { [void](Save-Current) } catch { [void][Windows.Forms.MessageBox]::Show($_.Exception.Message,'DELFIN') } })
-        } else {
-            $button.add_Click({
-                try {
-                    $active = @($script:ownedConnections | Where-Object { -not $_.Worker.HasExited })
-                    if ($active.Count) {
-                        $script:connectionStatus.Text = 'A connection is already active. Use the dashboard browser, or Disconnect first.'
-                        return
-                    }
-                    $id=Save-Current
-                    Start-Window 'Dashboard' $id ('SSH Dashboard - ' + $fields.Target.Text.Trim())
-                } catch { [void][Windows.Forms.MessageBox]::Show($_.Exception.Message,'DELFIN') }
-            })
+    function Confirm-Action([string]$text) {
+        return [Windows.Forms.MessageBox]::Show($text, 'DELFIN', [Windows.Forms.MessageBoxButtons]::OKCancel, [Windows.Forms.MessageBoxIcon]::Warning) -eq [Windows.Forms.DialogResult]::OK
+    }
+    function Run-Guarded([scriptblock]$action) {
+        try { & $action } catch { [void][Windows.Forms.MessageBox]::Show($_.Exception.Message,'DELFIN') }
+        Update-Controls
+    }
+    function Update-Controls {
+        # Each control only when it can do something: Connect for an address
+        # not connected yet, Disconnect for one that is, the server actions
+        # for a valid address.
+        $target = Get-Typed
+        $valid = $target -match '^[A-Za-z0-9_.@:-]+$' -and $target.Contains('@')
+        $p = Find-Profile $target
+        $active = @(if ($p) { Get-Active $p.Id })
+        $stopping = @($active | Where-Object { Test-Path -LiteralPath (Join-Path $store ('connection-' + $_.Connection + '.stop')) })
+        $ready = @($active | Where-Object { Test-Path -LiteralPath (Join-Path $store ('connection-' + $_.Connection + '.browser-ready')) })
+        $connectButton.Enabled = $valid -and $active.Count -eq 0
+        $disconnectButton.Enabled = $active.Count -gt 0 -and $stopping.Count -eq 0
+        $moreButton.Enabled = $valid
+        $stopDashboardItem.Enabled = $valid -and $active.Count -eq 0
+        $stopAgentsItem.Enabled = $valid
+        $claudeItem.Enabled = $valid
+        $removeButton.Enabled = [bool]$target -and $active.Count -eq 0
+        $updateButton.Enabled = $valid
+        foreach ($control in @($keepToggle,$workingToggle,$fields.Directory,$fields.Executable,$fields.Port,$rememberToggle)) { $control.Enabled = $active.Count -eq 0 }
+        $status = if (-not $target) { 'Add a server with New...' }
+                  elseif (-not $valid) { 'An address looks like name@server.' }
+                  elseif ($stopping.Count) { 'Disconnecting...' }
+                  elseif ($ready.Count) { 'Connected: the dashboard is open in your browser.' }
+                  elseif ($active.Count) { 'Connecting... Enter the password or OTP in the SSH window if asked.' }
+                  elseif ($p) { 'Not connected.' } else { 'A new connection: Connect saves it.' }
+        if ([DateTime]::UtcNow -lt $script:noticeUntil) { $status = $script:notice }
+        if ($script:connectionStatus.Text -ne $status) { $script:connectionStatus.Text = $status }
+        $all = @(Get-Active '')
+        $others = @($all | Where-Object { -not $p -or $_.Profile -ne $p.Id })
+        $shown = (@($all | ForEach-Object { [string]$_.Profile }) | Sort-Object) -join ','
+        if ($shown -ne $script:activeShown) { $script:activeShown = $shown; $combo.Invalidate() }
+        $activeLabel.Text = if ($others.Count -eq 1) { '1 other connection is open.' } elseif ($others.Count -gt 1) { "$($others.Count) other connections are open." } else { '' }
+    }
+
+    # -- what the controls do ---------------------------------------------------------------------
+    $combo.add_SelectedIndexChanged({ Show-Profile })
+    $combo.add_DrawItem({
+        param($sender, $e)
+        # Each connection, with a green "connected" beside the open ones.
+        $e.DrawBackground()
+        if ($e.Index -lt 0) { return }
+        $item = [string]$combo.Items[$e.Index]
+        $selected = ($e.State -band [Windows.Forms.DrawItemState]::Selected) -ne 0
+        $color = if ($selected) { [Drawing.SystemColors]::HighlightText } else { [Drawing.SystemColors]::WindowText }
+        $bounds = $e.Bounds
+        [Windows.Forms.TextRenderer]::DrawText($e.Graphics, $item, $combo.Font, (New-Object Drawing.Rectangle(($bounds.X + 4), $bounds.Y, ($bounds.Width - 90), $bounds.Height)), $color, [Windows.Forms.TextFormatFlags]'VerticalCenter, EndEllipsis')
+        $saved = Find-Profile $item
+        if ($saved -and @(Get-Active $saved.Id).Count) {
+            $mark = if ($selected) { $color } else { [Drawing.Color]::FromArgb(46,125,50) }
+            [Windows.Forms.TextRenderer]::DrawText($e.Graphics, ([string][char]0x25CF + ' connected'), $combo.Font, (New-Object Drawing.Rectangle(($bounds.Right - 88), $bounds.Y, 84, $bounds.Height)), $mark, [Windows.Forms.TextFormatFlags]'VerticalCenter, Right')
         }
-        $form.Controls.Add($button)
-        $actionButtons += $button
-    }
-    $connectionButtons = @()
-    foreach ($label in @('Show terminal','Disconnect','Connect Claude Code')) {
-        $control = New-Object Windows.Forms.Button
-        $control.Text = $label
-        $control.Size = New-Object Drawing.Size(160,30)
-        $control.Left = if ($label -eq 'Show terminal') { 15 } elseif ($label -eq 'Disconnect') { 190 } else { 365 }
-        if ($label -eq 'Connect Claude Code') {
-            $control.add_Click({
-                try { $id = Save-Current; Start-Window 'Claude' $id 'DELFIN - Connect Claude Code' } catch { [void][Windows.Forms.MessageBox]::Show($_.Exception.Message,'DELFIN') }
-            })
-        } elseif ($label -eq 'Disconnect') {
-            $control.add_Click({ Disconnect-Owned; $script:connectionStatus.Text = 'Disconnect requested...' })
-        } else {
-            $control.add_Click({
-                $active = @($script:ownedConnections | Where-Object { -not $_.Worker.HasExited })
-                if (-not $active.Count) { $script:connectionStatus.Text = 'No active SSH terminal to show.'; return }
-                # WScript.Shell.AppActivate: the worker's console by process ID,
-                # else by its window title (Windows Terminal hosts it elsewhere).
-                $shell = New-Object -ComObject WScript.Shell
-                $shown = $false
-                foreach ($item in $active) {
-                    if ($shell.AppActivate($item.Worker.Id) -or $shell.AppActivate($item.Title)) { $shown = $true }
-                }
-                $script:notice = if ($shown) { 'Terminal brought to the front. If it is minimized, click it in the taskbar.' } else { 'Windows could not bring the SSH terminal to the front; find it in the taskbar.' }
-                $script:noticeUntil = [DateTime]::UtcNow.AddSeconds(8)
-            })
+        $e.DrawFocusRectangle()
+    })
+    $combo.add_DoubleClick({ if ($connectButton.Enabled) { $connectButton.PerformClick() } })
+    $newButton.add_Click({
+        $target = Ask-NewTarget
+        if (-not $target) { return }
+        if ($target -notmatch '^[A-Za-z0-9_.-]+@[A-Za-z0-9.-]+$') { [void][Windows.Forms.MessageBox]::Show('An address looks like name@server.','DELFIN'); return }
+        if (-not (Find-Profile $target)) { $script:pendingTarget = $target }
+        Fill-Combo $target
+        Show-Profile
+    })
+    $advancedLink.add_LinkClicked({ Show-Advanced (-not $advancedGroup.Visible) })
+    $connectButton.add_Click({ Run-Guarded {
+        $id = Save-Current
+        if (@(Get-Active $id).Count) { return }
+        Start-Window 'Dashboard' $id ('SSH Dashboard - ' + (Get-Typed))
+    } })
+    $disconnectButton.add_Click({ Run-Guarded {
+        $p = Find-Profile (Get-Typed)
+        if ($p) { Disconnect-Owned $p.Id }
+    } })
+    $moreButton.add_Click({ $moreMenu.Show($moreButton, (New-Object Drawing.Point(0, $moreButton.Height))) })
+    $stopDashboardItem.add_Click({ Run-Guarded {
+        if (Confirm-Action ('Stop your dashboard on ' + (Get-Typed) + '?' + [Environment]::NewLine + 'Its windows end; agent sessions with Keep session on go on in the agent service.')) {
+            $id = Save-Current; Start-Window 'StopDashboard' $id 'DELFIN - Stop dashboard'
         }
-        $form.Controls.Add($control)
-        $connectionButtons += $control
+    } })
+    $stopAgentsItem.add_Click({ Run-Guarded {
+        if (Confirm-Action ('Stop ALL your DELFIN agents on ' + (Get-Typed) + '?' + [Environment]::NewLine + 'Every dashboard kernel and agent of yours there ends. Cluster jobs keep running.')) {
+            $id = Save-Current; Start-Window 'StopAgents' $id 'DELFIN - Stop all agents'
+        }
+    } })
+    $claudeItem.add_Click({ Run-Guarded { $id = Save-Current; Start-Window 'Claude' $id 'DELFIN - Connect Claude Code' } })
+    $removeButton.add_Click({ Run-Guarded { Remove-Current } })
+    $updateButton.add_Click({ Run-Guarded { $id = Save-Current; Start-Window 'Update' $id 'DELFIN - Update' } })
+
+    function Show-Advanced([bool]$open) {
+        $advancedGroup.Visible = $open
+        $advancedLink.Text = if ($open) { 'Hide advanced options' } else { 'Advanced options' }
+        $top = if ($open) { 450 } else { 296 }
+        $connectButton.Location = New-Object Drawing.Point(20,$top)
+        $disconnectButton.Location = New-Object Drawing.Point(20,($top + 48))
+        $script:connectionStatus.Location = New-Object Drawing.Point(240,($top + 4))
+        $moreButton.Location = New-Object Drawing.Point(240,($top + 48))
+        $activeLabel.Location = New-Object Drawing.Point(360,($top + 54))
+        $form.ClientSize = New-Object Drawing.Size(600,($top + 100))
     }
-    $script:connectionStatus = New-Object Windows.Forms.Label
-    $script:connectionStatus.Left = 15
-    $script:connectionStatus.Size = New-Object Drawing.Size(555,30)
-    $script:connectionStatus.Text = 'Not connected.'
-    $script:notice = ''
-    $script:noticeUntil = [DateTime]::MinValue
-    $form.Controls.Add($script:connectionStatus)
     $statusTimer = New-Object Windows.Forms.Timer
     $statusTimer.Interval = 500
-    $statusTimer.add_Tick({
-        $active = @($script:ownedConnections | Where-Object { -not $_.Worker.HasExited })
-        if ($active.Count -eq 0) {
-            $script:connectionStatus.Text = if ($script:ownedConnections.Count) { 'Disconnected. Keep ON dashboards can remain on the server.' } else { 'Not connected.' }
-        } else {
-            $stopping = @($active | Where-Object { Test-Path -LiteralPath (Join-Path $store ('connection-' + $_.Connection + '.stop')) })
-            $ready = @($active | Where-Object { Test-Path -LiteralPath (Join-Path $store ('connection-' + $_.Connection + '.browser-ready')) })
-            if ($stopping.Count) { $script:connectionStatus.Text = 'Disconnecting SSH...' }
-            elseif ($ready.Count) { $script:connectionStatus.Text = 'Connected. Dashboard SSH terminal stays open for Ctrl+C.' }
-            else { $script:connectionStatus.Text = 'Connecting. Complete password/OTP in the SSH window.' }
-            if ([DateTime]::UtcNow -lt $script:noticeUntil) { $script:connectionStatus.Text = $script:notice }
-        }
-    })
+    $statusTimer.add_Tick({ Update-Controls })
     $statusTimer.Start()
+    # Closing the app ends its SSH windows; a dashboard kept on a server stays there.
     $form.add_FormClosing({ Disconnect-Owned; $statusTimer.Stop() })
-    function Show-Advanced {
-        foreach ($control in $advancedControls) { $control.Visible = $advanced.Checked }
-        $note.Location = New-Object Drawing.Point(15,$(if ($advanced.Checked) { 490 } else { 325 }))
-        foreach ($button in $actionButtons) { $button.Top = $(if ($advanced.Checked) { 540 } else { 375 }) }
-        foreach ($control in $connectionButtons) { $control.Top = $(if ($advanced.Checked) { 585 } else { 420 }) }
-        $script:connectionStatus.Top = $(if ($advanced.Checked) { 620 } else { 455 })
-        $form.ClientSize = New-Object Drawing.Size(590,$(if ($advanced.Checked) { 665 } else { 500 }))
-    }
-    $advanced.add_CheckedChanged({ Show-Advanced })
-    Show-Advanced
-    if ($combo.Items.Count -gt 0) { $combo.SelectedIndex=0 }
+    Fill-Combo
+    $p0 = Find-Profile (Get-Typed)
+    Show-Advanced ([bool]($p0 -and ($p0.Directory -or $p0.Executable -or [int]$p0.Port -ne 0)))
+    Show-Profile
     if ($GuiSmokeTest) {
         $smokeTimer = New-Object Windows.Forms.Timer
         $smokeTimer.Interval = 500

@@ -325,6 +325,20 @@ if [ "$role" = claude-enroll ]; then
     exec "$python" -c "$no_cwd"'; from delfin.agent.remote_gate import main; raise SystemExit(main())' \
         enroll ${people_person:+--person "$people_person"}
 fi
+if [ "$role" = stop-dashboard ] || [ "$role" = stop-agents ]; then
+    # "More" in the app, as this person (after people mode took on their
+    # home): the dashboard's own stop (Ctrl+C's path), or the emergency stop
+    # of every agent of theirs. Nothing else is run.
+    rc=0
+    if [ "$role" = stop-dashboard ]; then
+        "$python" -c "$no_cwd"'; from delfin.cli_voila import main; raise SystemExit(main())' stop || rc=$?
+    else
+        "$python" -c "$no_cwd"'; from delfin.agent.cli import main; raise SystemExit(main())' \
+            stop-all --yes --reason "the Windows app (More > Stop all agents)" || rc=$?
+    fi
+    [ "$rc" -eq 0 ] && printf 'DELFIN_ACTION_DONE\n'
+    exit "$rc"
+fi
 if [ "$role" = launcher-package ]; then
     # "Update" in the app: where the Windows package this server's DELFIN
     # carries lies. The app copies it with scp (as it copies these scripts)
