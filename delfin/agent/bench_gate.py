@@ -1027,13 +1027,42 @@ def write_record(rep: GateReport, path: Path | str) -> Path:
 # ---------------------------------------------------------------------------
 
 
+def _ref_resolves(ref: str, cwd: Path | str | None = None) -> bool:
+    """Does git name a commit for ``ref`` here? False when nothing answers.
+
+    The same question and the same recipe the measurement asks before it builds
+    a worktree for a side (``bench_ab.resolve_commit``:
+    ``rev-parse --verify --quiet <ref>^{commit}``), run through ``safe_git`` so
+    a repository's own config cannot turn the lookup into a program call.
+    """
+    from . import safe_git
+    try:
+        proc = safe_git.run(["rev-parse", "--verify", "--quiet",
+                             f"{ref}^{{commit}}"],
+                            str(cwd) if cwd is not None else os.getcwd())
+    except Exception:                                          # noqa: BLE001
+        return False
+    if int(getattr(proc, "returncode", 1) or 0) != 0:
+        return False
+    return bool(str(getattr(proc, "stdout", "") or "").strip())
+
+
 def _is_branch_form(args: Any) -> bool:
     """Is this ``bench gate <branch>`` or the older ``bench gate <run.json>``?
 
-    The old code's own question, unchanged: a positional that names an
-    existing file is a run file (cli.py:3514 ``_resolve_run_file``). Only when
-    it is NOT a file can it be a ref. So no existing invocation changes
-    meaning, and a name that is neither answers the old way.
+    A positional naming an EXISTING file is a run file, which is the old
+    code's own question (cli.py ``_resolve_run_file`` checks existence too), so
+    no existing invocation changes meaning.
+
+    For a name that is NO file, the spelling decides nothing -- git does. A
+    positional is a branch form only when a commit answers for it here
+    (:func:`_ref_resolves`), the same check the measurement makes before it
+    builds a worktree. A suffix rule failed this once, and the failure is the
+    reason this is not one: the typo of a run file, ``runs/x.jsoon``, ends in
+    neither ``.json`` nor ``.jsonl``, so it was judged a branch form and the
+    caller was told to re-run with ``--yes`` -- a spend confirmation for a ref
+    that does not exist. The honest answer to that name is "no run file and no
+    ref by that name", which is what the caller now gets.
     """
     if str(getattr(args, "branch", "") or "").strip():
         return True
@@ -1042,9 +1071,7 @@ def _is_branch_form(args: Any) -> bool:
         return False
     if Path(raw).expanduser().exists():
         return False
-    if raw.endswith(".json") or raw.endswith(".jsonl"):
-        return False
-    return True
+    return _ref_resolves(raw)
 
 
 def cli_gate(args: Any) -> int:
