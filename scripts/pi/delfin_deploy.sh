@@ -86,13 +86,46 @@ root_agent_env() {
 # Every person's defaults: from root's /etc/delfin/pi-agent.conf and
 # pi-tabs.conf, never from the agent account's settings. The tab ids are read
 # as text from the deployed dashboard (nothing of the tree is run as root).
+# Under them, root's /etc/delfin/pi-settings.json (the one-account layout's
+# shared defaults, kept by the move): only the keys on BASE_ALLOWED, so a
+# sandbox, isolation, backend or permission setting never comes from there.
 root_settings_defaults() {
     python3 -I - /etc/delfin/pi-agent.conf /etc/delfin/pi-tabs.conf \
-        "$ROOT/src/delfin/dashboard/__init__.py" "$ROOT/settings-defaults.json" <<'EOF'
-import json, os, re, sys
-agent_conf, tabs_conf, dashboard, out_path = sys.argv[1:5]
+        "$ROOT/src/delfin/dashboard/__init__.py" "$ROOT/settings-defaults.json" \
+        /etc/delfin/pi-settings.json <<'EOF'
+import json, os, re, stat, sys
+args = sys.argv[1:]
+agent_conf, tabs_conf, dashboard, out_path = args[:4]
+base_path = args[4] if len(args) > 4 else ""
 keys = ("mode", "provider", "model", "permission_profile", "effort")
-agent = {}
+#: What the kept one-account defaults may give every person.
+BASE_ALLOWED = {
+    "features": None, "docs": ("enabled",), "scheduling": None, "ui": ("tabs",),
+    "runtime": ("backend", "local"),
+    "agent": ("action_repeat_limit", "auto_memory", "auto_verify", "compact_resets_cli",
+              "cost_soft_limit_usd", "departments", "eval_loop", "job_monitor",
+              "max_action_rounds", "max_tokens", "max_tool_rounds", "role_models",
+              "routing", "session_retention_days", "state_retention_days", "subagents",
+              "tui_auto_install"),
+}
+base = {}
+try:
+    info = os.stat(base_path, follow_symlinks=False)
+    if stat.S_ISREG(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o022:
+        raw = json.load(open(base_path, encoding="utf-8"))
+        for section, allowed in BASE_ALLOWED.items():
+            value = raw.get(section) if isinstance(raw, dict) else None
+            if not isinstance(value, dict):
+                continue
+            base[section] = dict(value) if allowed is None else {
+                k: v for k, v in value.items() if k in allowed}
+    else:
+        print(f"warning: {base_path} is not a root-owned plain file: ignored", file=sys.stderr)
+except FileNotFoundError:
+    pass
+except (OSError, ValueError) as exc:
+    print(f"warning: {base_path}: {exc}: ignored", file=sys.stderr)
+agent = dict(base.get("agent", {}))
 if os.path.isfile(agent_conf):
     for line in open(agent_conf, encoding="utf-8"):
         line = line.strip()
@@ -103,7 +136,7 @@ if os.path.isfile(agent_conf):
             agent[key] = value or None
         else:
             print(f"warning: {agent_conf}: unknown key {key!r}", file=sys.stderr)
-out = {"agent": agent}
+out = {**{k: v for k, v in base.items() if k != "agent"}, "agent": agent}
 if os.path.isfile(tabs_conf) and os.path.isfile(dashboard):
     shown = [w for line in open(tabs_conf, encoding="utf-8")
              if not line.lstrip().startswith("#") for w in line.split()]

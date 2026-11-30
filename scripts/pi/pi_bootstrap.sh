@@ -213,12 +213,26 @@ if [[ "$ACCOUNTS" == "1" ]]; then
     # The box's agent and tab defaults for every person: root's files, read
     # by delfin-deploy into settings-defaults.json. Never the agent account's
     # settings: it must not choose a person's permission profile.
+    # The agent box: Code mode, Bypass (the box is the sandbox; the agent's
+    # cage stays), DeepSeek on KIT -- Blablador's DeepSeek is chosen in the tab.
     [[ -f /etc/delfin/pi-agent.conf ]] || printf '%s\n' \
         "# Every person's agent tab defaults (key=value); delfin-deploy writes them into" \
         "# $SHARED_ROOT/settings-defaults.json. mode: solo = Code; permission_profile:" \
         "# ask_all | repo_free | all_free (= Bypass). effort empty = the model's default." \
-        "mode=solo" "provider=kit" "model=kit.glm-5.3-flash" \
-        "permission_profile=ask_all" "effort=" > /etc/delfin/pi-agent.conf
+        "mode=solo" "provider=kit" "model=kit.deepseek-v4-flash" \
+        "permission_profile=all_free" "effort=medium" > /etc/delfin/pi-agent.conf
+    # Moving from the one-account layout: what its people had as their shared
+    # defaults (the agent account's settings file) is kept as root's copy, and
+    # delfin-deploy takes from it only the keys on its allow list -- never a
+    # sandbox, isolation, backend or permission setting.
+    if [[ "$MIGRATE" == 1 && ! -f /etc/delfin/pi-settings.json ]]; then
+        if runuser -u "$AGENT_USER" -- test -f "$AGENT_HOME/.delfin_settings.json"; then
+            runuser -u "$AGENT_USER" -- cat -- "$AGENT_HOME/.delfin_settings.json" > /etc/delfin/pi-settings.json.tmp
+            chmod 644 /etc/delfin/pi-settings.json.tmp
+            mv /etc/delfin/pi-settings.json.tmp /etc/delfin/pi-settings.json
+            echo "==> the one-account defaults kept as /etc/delfin/pi-settings.json (allow-listed at deploy)"
+        fi
+    fi
     [[ -f /etc/delfin/pi-tabs.conf ]] || printf '%s\n' \
         "# Dashboard tabs every person sees (ids; Settings is always shown)." \
         "agent home archive office" > /etc/delfin/pi-tabs.conf
