@@ -134,6 +134,53 @@ root_tools() {
     fi
     install -m 755 -o root -g root "$ROOT/src/scripts/pi/delfin_people.sh" "$LIB/delfin-people"
     install -m 755 -o root -g root "$ROOT/src/scripts/pi/delfin_accounts.sh" /usr/local/sbin/delfin-accounts
+    if [[ -f "$ROOT/src/scripts/pi/delfin_review.py" ]]; then review_setup; fi
+}
+
+# The admin's read-only copy of every person's agent chats (delfin_review.py):
+# the group delfin-review with the admin who deploys in it, the copy's
+# directory, an hourly timer, and the notice every person is shown.
+review_setup() {
+    local admin="${SUDO_USER:-}"
+    install -m 755 -o root -g root "$ROOT/src/scripts/pi/delfin_review.py" /usr/local/sbin/delfin-review
+    getent group delfin-review >/dev/null || groupadd --system delfin-review
+    if [[ -n "$admin" && "$admin" != root ]] && id "$admin" >/dev/null 2>&1; then
+        usermod -aG delfin-review "$admin"
+    fi
+    install -d -m 2750 -o root -g delfin-review /var/lib/delfin-review
+    install -d -m 755 /etc/delfin
+    cat > /etc/delfin/review.conf.tmp <<'EOF'
+# Shown to every person (dashboard Settings, invitation guide). delfin-review
+# copies the agent chats of every account here for the box's admin.
+notice=On this DELFIN box the administrators can read your conversations with the DELFIN agent, to find out where the agent goes wrong and to improve it. Keep personal or confidential data out of your chats.
+EOF
+    chmod 644 /etc/delfin/review.conf.tmp
+    mv /etc/delfin/review.conf.tmp /etc/delfin/review.conf
+    cat > /etc/systemd/system/delfin-review.service <<'EOF'
+[Unit]
+Description=DELFIN: the admin's read-only copy of every person's agent chats
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/delfin-review
+Nice=10
+IOSchedulingClass=idle
+EOF
+    cat > /etc/systemd/system/delfin-review.timer <<'EOF'
+[Unit]
+Description=DELFIN: refresh the admin's copy of the agent chats every hour
+
+[Timer]
+OnBootSec=10min
+OnUnitActiveSec=1h
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+EOF
+    systemctl daemon-reload
+    systemctl enable --now delfin-review.timer >/dev/null 2>&1 || true
+    echo "==> review: agent chats of every account copied hourly to /var/lib/delfin-review (group delfin-review${admin:+, $admin in it})"
 }
 
 # The boundary, measured after every deploy: the root directory and the two

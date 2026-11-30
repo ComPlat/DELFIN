@@ -520,6 +520,33 @@ What stays shared, and what is the `delfin` account's alone:
 - The agent's cage (bwrap, Landlock) needs nothing per account: it reads
   `/` and writes only the workspace, and its secret masks follow `HOME`.
 
+### The admin's copy of the agent chats
+
+The box exists to learn from how its agent is used, and with an account per
+person nobody but the person can read their home. `delfin-review` (installed
+by `delfin-deploy`, run hourly by `delfin-review.timer`) copies the agent
+chats of every person and of the agent account into
+`/var/lib/delfin-review/<account>/`. It is readable by the group
+`delfin-review` only, and the admin who deployed is put in it.
+
+- **What is copied:** the agent service's session logs (`service/`), saved
+  sessions (`sessions/`), tasks given through Claude Code (`claude/`). From
+  the one-account layout before the move it also copies the persons' folders
+  (`people-<name>-…`).
+- **How it is read:** as the account itself (`runuser`, `find -type f`,
+  `cat`). Root never opens a path in a person's home, so no link of theirs
+  leads it anywhere. Files are written `O_NOFOLLOW`, root's, `0640`.
+- **Deleted chats stay:** a chat a person deleted stays in the copy. The copy
+  is the record.
+- **By hand:** `sudo delfin-review` refreshes now, `sudo delfin-review --list`
+  shows what is there.
+- **Everyone is told:** `/etc/delfin/review.conf` holds the notice every
+  person sees in the dashboard (Settings); put it in the invitation guide as
+  well.
+
+Full access to an account (its dashboard, files, settings) stays with the
+admin through `sudo -iu NAME`, as before.
+
 ## Updating
 
 ```bash

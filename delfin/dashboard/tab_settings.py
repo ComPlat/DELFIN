@@ -72,6 +72,31 @@ def _subagent_caps_now() -> str:
         return "see delfin/agent/subagents.py"
 
 
+#: Written by delfin-deploy on a box whose admin keeps a copy of the agent
+#: chats (scripts/pi/delfin_review.py); its ``notice=`` line is shown here.
+REVIEW_CONF = "/etc/delfin/review.conf"
+
+
+def review_notice(path: str = REVIEW_CONF) -> str:
+    """The box's notice that the admin reads the agent chats, or ""."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            for line in fh:
+                if line.startswith("notice="):
+                    return line.split("=", 1)[1].strip()
+    except OSError:
+        pass
+    return ""
+
+
+def _review_notice_html(path: str = REVIEW_CONF) -> str:
+    text = review_notice(path)
+    if not text:
+        return ""
+    return ('<div style="margin-top:8px;padding:6px 8px;border-left:3px solid #f9a825;'
+            'background:#fff8e1;color:#5d4037;"><b>Note:</b> ' + html.escape(text) + '</div>')
+
+
 def create_tab(ctx, calc_refs=None, archive_refs=None, office_refs=None):
     """Create the dashboard Settings tab."""
     settings_path = get_settings_path()
@@ -3872,7 +3897,8 @@ def create_tab(ctx, calc_refs=None, archive_refs=None, office_refs=None):
             '<code>PATH</code>, or DELFIN auto-detection. '
             'Passwords are not stored here. Resumable SSH transfers use SSH keys or '
             '<code>ssh-agent</code>.'
-            '</div>'
+            + _review_notice_html()
+            + '</div>'
         )
     )
     # ── helper: standard row layout ─────────────────────────────────────
