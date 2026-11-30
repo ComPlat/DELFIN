@@ -819,13 +819,24 @@ def subprocess_runner(task: Any, spec: RunSpec) -> SideResult:
     # The gate's list, as a path INSIDE THIS SIDE'S tree. Resolved here rather
     # than baked into the worker text for the reason above: `_suite_file_for_
     # worker()` reads the path the gate package resolved, which is this
-    # process's tree, so its tail is re-rooted at the worktree. A side that
-    # does not carry the file gets "", and the worker then searches the default
-    # pack alone -- which is every tree from before the gate existed.
+    # process's tree, so its tail is re-rooted at the worktree. The tail is
+    # taken from the tree that HOLDS `delfin/` (`parents[2]` from this file),
+    # not from this package's directory: re-rooting at `delfin/agent` drops
+    # those two segments and the worker is handed a path that does not exist,
+    # which is silent -- it just finds no task and refuses. A side that does
+    # not carry the file gets "", and the worker then searches the default pack
+    # alone -- which is every tree from before the gate existed.
     suite_file = _suite_file_for_worker()
     if suite_file:
-        tail = Path(suite_file).relative_to(Path(__file__).resolve().parent)
-        suite_file = str(wt / tail) if (wt / tail).is_file() else ""
+        tree_root = Path(__file__).resolve().parents[2]
+        try:
+            tail = Path(suite_file).resolve().relative_to(tree_root)
+        except ValueError:
+            # A list outside this checkout (an install pointing elsewhere) is
+            # not this side's to read; the worker falls back to one place.
+            suite_file = ""
+        else:
+            suite_file = str(wt / tail) if (wt / tail).is_file() else ""
     import tempfile
     with tempfile.TemporaryDirectory(prefix=f"ab-{spec.side.name}-home-") as h:
         home = Path(h)
