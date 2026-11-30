@@ -9796,9 +9796,9 @@ def create_tab(ctx):
                         _append_system_message(
                             f"⌛ The confirmation for **{tool_name}** expired "
                             f"after {int(waited_s)} s and was NOT approved — "
-                            f"treated as 'user away', not as a refusal, so the "
-                            f"agent may ask again. It is parked in "
-                            f"`/attention`, where you can still act on it."
+                            f"treated as 'user away', not as a refusal. It "
+                            f"stays open above the input, where you can "
+                            f"still allow it."
                         )
                         _set_wait_chip("")
                     except Exception:
@@ -11722,6 +11722,10 @@ def create_tab(ctx):
                 _refresh_subagent_panel()
             except Exception:
                 pass
+            try:
+                state["_refresh_parked"]()
+            except Exception:
+                pass
             # Tasks change without a tool result of this session: a
             # delegate updates them, or another session sharing the list.
             # The suggestions are the same open tasks, so they follow.
@@ -11775,8 +11779,16 @@ def create_tab(ctx):
                  question_row, ask_user_box, plan_accept_btn):
         _req.add_class("delfin-agent-request")
     kit_confirm_container.add_class("delfin-agent-kit-confirm")
+    # What this session asked and nobody answered in time (parked in the
+    # attention inbox): stays here, answerable, until answered or dismissed.
+    from delfin.dashboard import parked_requests as _parked_requests
+    parked_box, _refresh_parked = _parked_requests.build(
+        lambda: str(state.get("active_session_id")
+                    or getattr(state.get("engine"), "session_id", "") or ""),
+        lambda text: _host_send(text))
+    state["_refresh_parked"] = _refresh_parked
     approval_dock = widgets.VBox(
-        [kit_confirm_container, approval_row, action_confirm_row,
+        [parked_box, kit_confirm_container, approval_row, action_confirm_row,
          question_row],
         layout=widgets.Layout(margin="2px 0"))
     approval_dock.add_class("delfin-agent-dock")
