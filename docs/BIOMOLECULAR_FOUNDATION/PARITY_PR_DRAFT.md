@@ -1,6 +1,6 @@
 # Bio foundation: pinned GNINA installation and checked docking runtime
 
-Local proposal only. Do not publish or mark ready without explicit approval.
+Approved for inclusion in existing draft PR #746. No Ready-for-review or merge authorization.
 
 The existing Bio foundation is carried onto main
 `51cce004ddcc305d2bfd2de029cf4425366002b3` in its own worktree. This increment

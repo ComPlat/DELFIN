@@ -124,7 +124,7 @@ vollständige QM-Parität deklarieren. Der Status bleibt bis zur Freigabe Draft.
 
 ## Lokaler Paritätsausbau
 
-Die weitere Arbeit liegt ausschließlich lokal auf `bio/docking-parity-local`,
+Der Paritätsausbau wurde lokal auf `bio/docking-parity-local` vorbereitet,
 basierend auf `origin/main` `51cce004ddcc305d2bfd2de029cf4425366002b3`.
 Der bestehende Bio-Draft wurde darauf übernommen. Neue Änderungen werden erst
 nach ausdrücklicher Freigabe veröffentlicht.
@@ -154,7 +154,8 @@ zentrale Installer GNINA nicht kennt. Im lokalen Paritätsbranch besteht derselb
 Test. Die übrigen Fälle ersetzen Netzwerk und Engine-Prozess, prüfen aber die
 echten Installer-, Reparatur- und Docking-Einstiege.
 
-Der [vorbereitete PR-Text](PARITY_PR_DRAFT.md) bleibt lokal. Veröffentlichung,
-PR-Statuswechsel und Merge erfordern ausdrückliche Freigabe. Dieser Ausbau
+Die Übernahme dieses Ausbaus in Draft #746 wurde ausdrücklich freigegeben.
+Der [PR-Text](PARITY_PR_DRAFT.md) dokumentiert den Umfang. Weitere Veröffentlichungen,
+PR-Statuswechsel und Merge erfordern weiterhin ausdrückliche Freigabe. Dieser Ausbau
 verändert keine der reservierten Schwarm-Funktionen; die mitübernommene frühere
 Bio-Basis ist vom neuen Installer-Inkrement im Commitverlauf getrennt.
