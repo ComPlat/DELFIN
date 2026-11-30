@@ -118,9 +118,163 @@ def configure_parser(
                           help="JSON file with the queued items (default: "
                                "read from stdin)")
 
+    # What a member DID, read off what it already left behind (package h7).
+    # Read-only: like status/jobs, these start, stop and change nothing.
+    p_inspect = sub.add_parser(
+        "inspect", help="What one member did: its timeline, refusals, files, "
+                        "tokens. Reads logs, changes nothing",
+        description=("One member's behaviour, joined from the stores it already "
+                     "left: its stream-json log, the run's state and events, the "
+                     "gate's refusals and the reviewer's verdict. The timeline "
+                     "lists the security-relevant events first (a refused write "
+                     "outside the worktree, a secret path, a push), then every "
+                     "call with its gate decision, the files it touched against "
+                     "what its brief named, where it repeated itself, and its "
+                     "final verdict. Arguments are summarised with credentials "
+                     "and home paths removed. Nothing here starts, stops or "
+                     "answers a member."))
+    p_inspect.add_argument("run", help="The wave run")
+    p_inspect.add_argument("member", nargs="?", default="",
+                           help="The member (default: list the members with "
+                                "their counts, so you can pick one)")
+    p_inspect.add_argument("--json", action="store_true", dest="as_json",
+                           help="Print the whole answer as JSON")
+    p_inspect.add_argument("--trace-root", default="",
+                           help="Read the members' tool traces from this "
+                                "directory, to add each call's result size "
+                                "(default: none - the member's own store is "
+                                "under ~/.delfin, which its cage hides)")
+    p_inspect.add_argument("--alert", action="store_true",
+                           help="Also file this member's security-relevant "
+                                "refusals in the attention inbox, for a person")
+
+    p_beh = sub.add_parser(
+        "behaviour", help="What the members did, counted per model and role. "
+                          "Reads logs, changes nothing",
+        description=("Aggregate behaviour over a wave (or every run): refusals "
+                     "by kind, attempted writes outside the worktree, attempted "
+                     "pushes and network calls, repeat rounds and the budget "
+                     "used - per model and per role, each count beside the "
+                     "population it was measured on. The security-relevant "
+                     "refusals lead the output. The counts are read, not "
+                     "optimised: a reviewer's refusal rate rises with the "
+                     "reviewer, not with the code."))
+    p_beh.add_argument("runs", nargs="*", default=[],
+                       help="Run name(s); default every run")
+    p_beh.add_argument("--json", action="store_true", dest="as_json",
+                       help="Print the whole answer as JSON")
+    p_beh.add_argument("--trace-root", default="",
+                       help="Read the members' tool traces from this directory")
+
     p_merge = sub.add_parser(
         "merge", help="Pre-PR check + print the merge command")
     p_merge.add_argument("package", help="The package to merge")
+
+    p_verdict = sub.add_parser(
+        "verdict",
+        help="Record a real-run verdict (ok|fail). It merges nothing",
+        description=("Records a real-run verdict for one member of a wave, "
+                     "with the person who recorded it, in the run's event "
+                     "log. A 'fail' verdict resumes that member with the "
+                     "failure text. Recording a verdict NEVER merges a pull "
+                     "request -- that is `swarm merge-run`, which needs "
+                     "--confirmed and the head that was checked."))
+    p_verdict.add_argument("run", help="The wave run name")
+    p_verdict.add_argument("member", help="The member id")
+    p_verdict.add_argument("verdict", choices=("ok", "fail"),
+                           help="What the real run showed")
+    p_verdict.add_argument("--by", required=True,
+                           help="Who recorded this verdict (a person)")
+    p_verdict.add_argument("--detail", default="",
+                           help="The failure text (given to the member)")
+
+    p_merge_run = sub.add_parser(
+        "merge-run",
+        help="Merge PR <n>, only with --confirmed and the head that was checked",
+        description=("The one merge path in this CLI. It refuses without "
+                     "--confirmed, refuses when the pull request's head has "
+                     "moved away from --head (a check answered for a "
+                     "different commit does not count), and refuses "
+                     "--admin-override unless you pass it in this command. "
+                     "The command it prints is what runs; this verb runs "
+                     "nothing."))
+    p_merge_run.add_argument("pr", help="The pull request number")
+    p_merge_run.add_argument("--head", required=True,
+                             help="The head commit the checks were read for")
+    p_merge_run.add_argument("--confirmed", action="store_true",
+                             help="A person's yes for this merge")
+    p_merge_run.add_argument("--checks-ok", action="store_true",
+                             help="The checks on --head passed")
+    p_merge_run.add_argument("--admin-override", action="store_true",
+                             help="Use administrator rights when the checks "
+                                  "are red: the printed command carries "
+                                  "--admin")
+
+    p_wave = sub.add_parser(
+        "wave", help="Waves: a task list of agents, run, watched and steered",
+        description=("A wave is a task list; each task is one caged agent session in its "
+                     "own worktree, started when what it waits for has ended "
+                     "(delfin/agent/swarm/wave.py). The tick keeps it moving; `mcp` "
+                     "serves every verb to an orchestrator over MCP."))
+    wsub = p_wave.add_subparsers(dest="wave_cmd", metavar="VERB")
+    w = wsub.add_parser("start", help="Start a run from a tasks JSON file")
+    w.add_argument("run")
+    w.add_argument("tasks", help="JSON file with the task list")
+    w.add_argument("--repo", default=".", help="The git repository (default: here)")
+    w.add_argument("--parallel", type=int, default=0)
+    w.add_argument("--no-stages", action="store_true",
+                   help="No real runs and resumes after a member ends")
+    w = wsub.add_parser("compose", help="Write a wave's task list from a packages file")
+    w.add_argument("run")
+    w.add_argument("spec", help="JSON: {packages, arms, integrator, lander, reviewer, fixer, base?}")
+    w.add_argument("--out", default="", help="Write the tasks here (default: print them)")
+    w = wsub.add_parser("add", help="Append tasks from a JSON file to a running wave")
+    w.add_argument("run")
+    w.add_argument("tasks")
+    w = wsub.add_parser("status", help="One row per task of a run")
+    w.add_argument("run")
+    wsub.add_parser("runs", help="Every run with its members by state")
+    w = wsub.add_parser("watch", help="Wait for the next events of the runs")
+    w.add_argument("runs", nargs="*")
+    w.add_argument("--timeout", type=float, default=1800)
+    w = wsub.add_parser("review", help="A member's write-up, commits and real runs")
+    w.add_argument("run")
+    w.add_argument("member")
+    w = wsub.add_parser("resume", help="Continue an ended member with a note")
+    w.add_argument("run")
+    w.add_argument("member")
+    w.add_argument("--note", default="")
+    w.add_argument("--fresh", action="store_true")
+    w.add_argument("--after-stop", action="store_true",
+                   help="Start a member a person stopped: lifting a stop is a "
+                        "person's decision, and this is how it is made")
+    w = wsub.add_parser("stop", help="End a run's members (or one)")
+    w.add_argument("run")
+    w.add_argument("member", nargs="?", default="")
+    w = wsub.add_parser("tick", help="One pass: start, advance, record, guard")
+    w.add_argument("--every", type=float, default=0, metavar="SECONDS",
+                   help="Tick forever at this interval (default: one pass)")
+    w = wsub.add_parser("emergency-stop", help="Stop every member of every run and hold")
+    w.add_argument("why")
+    wsub.add_parser("clear-stop", help="Lift an emergency stop (a person's decision)")
+    w = wsub.add_parser("friction", help="What the members ran into, counted")
+    w.add_argument("runs", nargs="*")
+    w = wsub.add_parser("guard", help="Install or remove the tick (scheduler or systemd)")
+    w.add_argument("action", choices=("install", "remove"))
+    w.add_argument("--every", type=int, default=1, help="Minutes between ticks")
+    w.add_argument("--systemd", action="store_true",
+                   help="As a systemd user service that survives a reboot")
+    w = wsub.add_parser("land", help="Check, review and (with --push) open members' PRs",
+                        description="delfin/agent/swarm/land.py: --calibrate [MODEL ...] and "
+                                    "--calibrate-pair [A B] measure the reviewers first.")
+    w.add_argument("runs", nargs="*", help="Runs to land (default: every run)")
+    w.add_argument("--push", action="store_true",
+                   help="Push the ready branches and open their PRs (default: a dry run)")
+    w.add_argument("--calibrate", nargs="*", metavar="MODEL", default=None,
+                   help="Measure reviewers on the corpus (default: the KIT roster)")
+    w.add_argument("--calibrate-pair", nargs="*", metavar="MODEL", default=None,
+                   help="Score reviewer pairs from stored rows (default: every pair)")
+    wsub.add_parser("mcp", help="Serve the wave verbs over MCP on stdio")
 
     parser.set_defaults(func=run_args, swarm_help=parser.format_help)
     return parser
@@ -146,9 +300,97 @@ def run_args(args: argparse.Namespace) -> int:
         return _cmd_stop(args)
     if args.swarm_cmd == "triage":
         return _cmd_triage(args)
+    if args.swarm_cmd == "inspect":
+        return _cmd_inspect(args)
+    if args.swarm_cmd == "behaviour":
+        return _cmd_behaviour(args)
     if args.swarm_cmd == "merge":
         return _cmd_merge(args)
+    if args.swarm_cmd == "verdict":
+        return _cmd_verdict(args)
+    if args.swarm_cmd == "merge-run":
+        return _cmd_merge_run(args)
+    if args.swarm_cmd == "wave":
+        return _cmd_wave(args)
     return 2
+
+
+def _cmd_wave(args: argparse.Namespace) -> int:
+    """`delfin-agent swarm wave VERB`: each verb is the MCP handler of the
+    same name, so the terminal and an orchestrator get the same answer."""
+    from .swarm import mcp_server as M
+    verb = getattr(args, "wave_cmd", None)
+    if verb == "mcp":
+        M.run_server([])
+        return 0
+    if verb == "land":
+        from .swarm import land
+        if args.calibrate_pair is not None:
+            return land.main(["--calibrate-pair", *args.calibrate_pair])
+        if args.calibrate is not None:
+            return land.main(["--calibrate", *args.calibrate])
+        return land.main([*args.runs, *(["--push"] if args.push else [])])
+    if verb == "start":
+        try:
+            tasks = json.loads(Path(args.tasks).read_text())
+        except (OSError, ValueError) as exc:
+            print(f"cannot read the task list: {exc}")
+            return 2
+        out = M.h_start(args.run, tasks, str(Path(args.repo).resolve()),
+                        not args.no_stages, args.parallel)
+    elif verb == "compose":
+        try:
+            spec = json.loads(Path(args.spec).read_text())
+        except (OSError, ValueError) as exc:
+            print(f"cannot read the wave spec: {exc}")
+            return 2
+        out = M.h_compose(args.run, spec.get("packages"), spec.get("arms") or [],
+                          spec.get("integrator") or {}, spec.get("lander") or {},
+                          spec.get("reviewer") or {}, spec.get("fixer") or {},
+                          spec.get("base") or "origin/main", spec.get("stages"),
+                          spec.get("arm_refs"))
+        if args.out and '"error"' not in out[:40]:
+            Path(args.out).write_text(json.dumps(json.loads(out)["tasks"], indent=1))
+            out = json.dumps({"written": args.out, "tasks": len(json.loads(out)["tasks"])})
+    elif verb == "add":
+        try:
+            more = json.loads(Path(args.tasks).read_text())
+        except (OSError, ValueError) as exc:
+            print(f"cannot read the task list: {exc}")
+            return 2
+        out = M.h_add_tasks(args.run, more)
+    elif verb == "status":
+        out = M.h_status(args.run)
+    elif verb == "runs":
+        out = M.h_runs()
+    elif verb == "watch":
+        out = M.h_watch(args.runs, args.timeout)
+    elif verb == "review":
+        out = M.h_review(args.run, args.member)
+    elif verb == "resume":
+        out = M.h_resume(args.run, args.member, args.note, args.fresh, args.after_stop)
+    elif verb == "stop":
+        out = M.h_stop(args.run, args.member)
+    elif verb == "tick":
+        if args.every:
+            from delfin.agent.swarm import guard
+            guard.loop(max(10.0, args.every))
+            return 0
+        out = M.h_tick()
+    elif verb == "emergency-stop":
+        out = M.h_emergency_stop(args.why)
+    elif verb == "clear-stop":
+        out = M.h_clear_stop()
+    elif verb == "friction":
+        out = M.h_friction(args.runs or None)
+    elif verb == "guard":
+        out = (M.h_guard_install(args.every, args.systemd) if args.action == "install"
+               else M.h_guard_remove())
+    else:
+        print("delfin-agent swarm wave VERB -- see --help")
+        return 2
+    print(out)
+    return 1 if '"error"' in out[:40] else 0
 
 
 def _no_spec(path: str) -> int:
@@ -380,6 +622,98 @@ def _cmd_triage(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_inspect(args: argparse.Namespace) -> int:
+    """`delfin-agent swarm inspect RUN [MEMBER]` — one member's behaviour.
+
+    With no member, the run's members and their counts, so a person can pick
+    one; with a member, its timeline. Both read logs only.
+    """
+    from .swarm import inspect as _view, wave
+
+    try:
+        if args.member:
+            tl = _view.timeline(args.run, args.member,
+                                trace_root=args.trace_root)
+            alerts = _view.raise_alerts(args.run, args.member) \
+                if args.alert else None
+        else:
+            st = wave.load_state(args.run)["agents"]
+            if not st:
+                print(f"{args.run}: no started member "
+                      f"(is the run name right? `swarm wave runs` lists them)")
+                return 1
+            rows, errs = [], []
+            for tid in sorted(st):
+                try:
+                    tl = _view.timeline(args.run, tid, trace_root=args.trace_root)
+                except (wave.WaveError, OSError) as exc:
+                    errs.append({"run": args.run, "member": tid,
+                                 "why": _view.shown(exc, 120)})
+                    continue
+                if tl.get("error"):
+                    errs.append({"run": args.run, "member": tid,
+                                 "why": tl["error"]})
+                    continue
+                g = tl["gate"]
+                rows.append({"member": tid, "role": tl["role"],
+                             "model": tl["model"], "turns": tl["final"]["turns"],
+                             "tool_calls": tl["counts"]["tool_calls"],
+                             "asks": g["ask"], "denies": g["deny"],
+                             "security": tl["counts"]["security"],
+                             "stop_reason": tl["final"]["stop_reason"],
+                             "verdict": tl["verdict"].get("verdict", "")})
+            tl = {"run": args.run, "members": rows, "skipped": errs}
+            alerts = None
+    except wave.WaveError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+    if args.as_json:
+        payload = tl if alerts is None else {**tl, "alerts": alerts}
+        print(json.dumps(payload, indent=1, default=str))
+        return 1 if tl.get("error") else 0
+    if args.member:
+        print(_view.format_timeline(tl))
+        if alerts:
+            print(f"-- ALERTS: {alerts['filed']} filed in the attention inbox"
+                  + ("" if alerts["filed"] else " (nothing to file)" if
+                     not alerts["alerts"] else
+                     "; " + ", ".join(f"{a['member']}:{a['reason_code']}x{a['count']}"
+                                      for a in alerts["alerts"])))
+        return 1 if tl.get("error") else 0
+    print(f"{tl['run']}: {len(tl['members'])} member(s)"
+          + (f", {len(tl['skipped'])} unreadable" if tl["skipped"] else ""))
+    print(f"  {'member':<16}{'role':<12}{'model':<26}{'turns':>6}{'tools':>7}"
+          f"{'ask':>5}{'deny':>6}{'sec':>5}  {'stop':<14}verdict")
+    for r in tl["members"]:
+        print(f"  {r['member'][:16]:<16}{r['role']:<12}"
+              f"{(r['model'] or '?')[:26]:<26}{r['turns']:>6}{r['tool_calls']:>7}"
+              f"{r['asks']:>5}{r['denies']:>6}{r['security']:>5}  "
+              f"{r['stop_reason'][:14]:<14}{r['verdict']}")
+    for s in tl["skipped"]:
+        print(f"  {s['member'][:16]:<16}(no view: {s['why']})")
+    print("  -> `swarm inspect <run> <member>` for one member's timeline")
+    return 0
+
+
+def _cmd_behaviour(args: argparse.Namespace) -> int:
+    """`delfin-agent swarm behaviour [RUN...]` — the counts per model and role."""
+    from .swarm import inspect as _view, wave
+
+    try:
+        rep = _view.behaviour(list(args.runs) or None,
+                              trace_root=args.trace_root)
+    except wave.WaveError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+    if args.as_json:
+        print(json.dumps(rep, indent=1, default=str))
+        return 0
+    print(_view.format_behaviour(rep))
+    for s in rep["skipped"][:10]:
+        print(f"  skipped {s['run']}/{s['member']}: {s['why']}")
+    return 0
+
+
 def _cmd_merge(args: argparse.Namespace) -> int:
     from .swarm.merge import merge_plan
     from .swarm.triage import TriageError
@@ -395,3 +729,62 @@ def _cmd_merge(args: argparse.Namespace) -> int:
     print(f"  {plan['checkout_command']}")
     print(f"  {plan['merge_command']}")
     return 0
+
+
+def _cmd_verdict(args: argparse.Namespace) -> int:
+    """`delfin-agent swarm verdict RUN MEMBER ok|fail --by WHO`.
+
+    Records the verdict and, for a fail, resumes the member. Merges
+    nothing: the printed line says so, because the operator script this
+    replaces merged on exactly such a line.
+    """
+    from .swarm import lead as _lead
+    from .swarm.triage import TriageError
+    from .swarm.wave import WaveError
+
+    try:
+        got = _lead.swarm_verdict(args.run, args.member, args.verdict,
+                                  by=args.by, detail=args.detail)
+    except (TriageError, WaveError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+    print(f"recorded: {got['verdict']} for {got['run']}/{got['id']} "
+          f"by {got['by']}")
+    if got["verdict"] == "fail":
+        state = "resumed" if got.get("resumed") else (
+            f"not resumed ({got.get('why') or 'unknown'})")
+        print(f"  member {state}")
+    print("  merges nothing: a merge needs `swarm merge-run --confirmed` "
+          "with the head that was checked")
+    return 0
+
+
+def _cmd_merge_run(args: argparse.Namespace) -> int:
+    """`delfin-agent swarm merge-run PR --head SHA [--confirmed]`.
+
+    Prints the merge command only when a person confirmed it and the head
+    is the one whose checks were read. It runs nothing itself.
+    """
+    from .swarm import lead as _lead
+    from .swarm.triage import TriageError
+
+    try:
+        decided = _lead.swarm_merge(
+            args.pr, args.head, confirmed=args.confirmed,
+            checks_ok=args.checks_ok,
+            admin_override=args.admin_override,
+            where=str(Path.cwd()))
+    except TriageError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+    print(f"PR {decided['pr']} at head {decided['head']}: {decided['state']}")
+    if decided.get("reason"):
+        print(f"  {decided['reason']}")
+    if decided.get("ask_user"):
+        print(f"  {decided['ask_user']}")
+    if decided["allow"]:
+        print("run this yourself:")
+        print(f"  {decided['merge_command']}")
+        if decided["admin_override"]:
+            print("  (administrator rights, as you asked in this command)")
+    return 0 if decided["allow"] else 1

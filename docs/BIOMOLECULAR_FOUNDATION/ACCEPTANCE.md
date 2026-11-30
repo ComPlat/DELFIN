@@ -72,8 +72,8 @@ Die zuvor bekannten Fehler bei `orca_th_opi.output_file`, der Kategorie von
 behoben. Die zugehörige Vertrags-/Plattform-/ORCA-Suite besteht mit 98 bestandenen
 und sieben übersprungenen Tests.
 
-`main` ist bis `2e3e2e1d083879fb079aa1ed3591d7db03be23dd` integriert, ohne
-Merge-Konflikte. Der vollständige Snapshot einschließlich Binärdateien wurde
+`main` ist bis `c80dbbff0246c2df10d9063d6b691a3e1ad47277` integriert. Die Merge-Konflikte wurden aufgelöst; die neueren QM-Verträge
+und globalen Viewer-Einstellungen bleiben erhalten. Der vollständige Snapshot einschließlich Binärdateien wurde
 über GitHub übertragen und anhand der Git-Objekthashes geprüft. Der frühere
 Übertragungsblocker ist damit aufgehoben. Die lokale Kopie hält diesen
 Main-Commit als flache Historiengrenze; der veröffentlichte Merge referenziert

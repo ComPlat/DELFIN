@@ -1,6 +1,6 @@
 # Biomolekulares Fundament: Architektur, Betrieb und QM-Parität
 
-Stand: 21. November 2026, Draft PR #746. Dieses Verzeichnis beschreibt das
+Stand: 30. November 2026, Draft PR #746. Dieses Verzeichnis beschreibt das
 Fundament für agentengesteuerte Docking-, MedChem-, Strukturmodellierungs- und
 Simulationsworkflows. Der QM-Teil von DELFIN ist der Maßstab für Betriebsqualität.
 Die vollständige Parität ist noch nicht erreicht.

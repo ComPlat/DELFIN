@@ -155,7 +155,7 @@ def test_a_withheld_definition_is_recorded_in_the_audit_log(tmp_path):
     H.load_hooks(ws)
     # The conftest redirects audit_log's default path into this test's own
     # directory, so this reads the file the refusal was written to.
-    records = audit_log.read_last_n(50, log_path=audit_log._default_log_path())
+    records = audit_log._scan(audit_log._default_log_path())[0][-50:]
     withheld = [r for r in records if r.get("tool") == "workspace_trust"]
     assert withheld, records
     assert withheld[0]["decision"] == "denied"
@@ -177,8 +177,8 @@ def test_the_refusal_is_announced_once_not_per_tool_call(tmp_path):
     WT.reset_announcements()
     for _ in range(5):
         H.load_hooks(ws)
-    records = [r for r in audit_log.read_last_n(
-        200, log_path=audit_log._default_log_path())
+    records = [r for r in audit_log._scan(
+        audit_log._default_log_path())[0][-200:]
         if r.get("tool") == "workspace_trust"]
     assert len(records) == 1, records
 
@@ -496,6 +496,36 @@ def test_every_path_the_loaders_read_is_protected(tmp_path, monkeypatch):
     assert not unprotected, (
         f"a loader reads a file the model may rewrite unconfirmed: "
         f"{sorted(set(unprotected))}")
+
+
+def test_every_path_the_role_spec_loader_reads_is_protected(
+        tmp_path, monkeypatch):
+    """The same containment for the role-spec loader: a spec states a
+    role's lock and tool list, and its hooks file is a command the
+    harness runs. Measured by what ``role_specs.spec_for_role`` opens."""
+    from delfin.agent import role_specs as RS
+    home = tmp_path / "home"
+    specs = home / ".delfin" / "role_specs"
+    specs.mkdir(parents=True)
+    (specs / "clerk.md").write_text("---\nid: clerk\n---\nbody\n",
+                                    encoding="utf-8")
+    (specs / "clerk.hooks.json").write_text('{"hooks": {}}',
+                                            encoding="utf-8")
+    monkeypatch.setenv("DELFIN_STATE", str(home / ".delfin"))
+    RS._CACHE.clear()
+    try:
+        opened = _read_paths(lambda: RS.spec_for_role("clerk"))
+    finally:
+        RS._CACHE.clear()
+    rels = []
+    for path in opened:
+        try:
+            rels.append(str(path.resolve().relative_to(home.resolve())))
+        except (ValueError, OSError):
+            continue
+    assert len(rels) == 2, rels
+    unprotected = [r for r in rels if not _protected(r)]
+    assert not unprotected, unprotected
 
 
 @pytest.mark.parametrize("rel", [

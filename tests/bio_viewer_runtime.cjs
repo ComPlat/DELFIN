@@ -72,3 +72,32 @@ const firstKey = context.keyOf({id: 'same-stage'}, cacheCard);
 attributes['data-mol3d-bio'] = 'box two';
 assert.notEqual(context.keyOf({id: 'same-stage'}, cacheCard), firstKey);
 console.log('PASS: cartoon chains, hidden/toggled waters, binding boxes, exact atom selections, fullscreen state and cache invalidation.');
+
+// Exercise the merge boundary: global viewer settings and Bio controls must
+// both reach the same constructed viewer, not overwrite one another.
+let configured;
+const built = viewer();
+built.addModel = () => {};
+built.zoomTo = () => {};
+built.zoom = () => {};
+context.$3Dmol = {createViewer(stage, config) { configured = config; return built; }};
+context.FALLBACK_STYLE = {stick: {radius: 0.12}};
+context.wireFullscreen = () => {};
+vm.runInNewContext(['lookOf', 'build'].map(extract).join('\n'), context);
+const integratedAttributes = {
+  'data-mol3d': 'fixture structure', 'data-mol3d-fmt': 'pdb',
+  'data-mol3d-style': JSON.stringify({stick: {radius: 0.42}}),
+  'data-mol3d-config': JSON.stringify({backgroundColor: '#123456'}),
+  'data-mol3d-bio': JSON.stringify({chains: ['A'], water_residue_names: ['HOH']})
+};
+const integrated = {
+  getAttribute(name) { return integratedAttributes[name] || ''; },
+  removeAttribute(name) { delete integratedAttributes[name]; },
+  closest() { return null; }, querySelector() { return null; }
+};
+assert.equal(context.build(integrated, {}), true);
+assert.equal(configured.backgroundColor, '#123456');
+assert.ok(built.styles.some(entry => entry.style.stick?.radius === 0.42));
+assert.ok(built.styles.some(entry => entry.selection.chain === 'A' && entry.style.cartoon));
+assert.equal(integrated.__delfinViewer, built);
+console.log('PASS: global viewer configuration and Bio styling survive the main integration.');

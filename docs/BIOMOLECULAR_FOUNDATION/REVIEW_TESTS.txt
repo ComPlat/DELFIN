@@ -45,3 +45,6 @@ tests/test_the_installer_and_the_doctor_find_the_same_orca.py
 tests/test_the_installer_explains_a_blocked_download.py
 tests/test_tool_contracts.py
 tests/test_bio_ligand_parameters.py
+tests/test_the_producer_hint_names_the_general_step_first.py
+tests/test_a_rebuilt_chat_keeps_its_3d_viewers.py
+tests/test_molecule_viewer_settings.py

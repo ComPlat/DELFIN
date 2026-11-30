@@ -835,6 +835,13 @@ _JOB_WAKE_INTERVAL_S = 120.0
 # How often the Background panel re-reads what is running. Local files only.
 _BACKGROUND_REFRESH_S = 10.0
 
+# While a tab "waits" on a held conversation, its OWN bounded timer polls
+# the holder every 10 s (the same period as the Background panel's
+# _BACKGROUND_REFRESH_S — reusing the constant, not the tick: the
+# background tick is wired only when an engine exists, and a refused tab
+# has none). When the lock is gone, the tab opens the conversation itself.
+# One session_lock_holder read per tick, and only while a refusal stands —
+# no cost for any other tab.
 # After Stop, how often the stop is sent again until the turn's thread has
 # ended. One stop can miss: a turn that is still starting clears the flag,
 # and a request blocked on its first byte only notices a closed transport.
@@ -3241,6 +3248,21 @@ def _render_turn_fold_line(duration_s, outcome: str) -> str:
     return f"Stopped after {duration}"
 
 
+def _is_display_result(msg) -> bool:
+    """True for a tool message that is a result drawn for the person.
+
+    A molecule card, an image, a plot or a document preview is appended
+    as its own tool message whose content is one ``delfin-artifact``
+    card (``_append_tool_message(card)``); an ordinary tool step is a
+    call line. The fold keeps the former visible next to the answer.
+    """
+    if msg.get("role") != "tool":
+        return False
+    content = msg.get("content")
+    return (isinstance(content, str)
+            and content.lstrip().startswith('<div class="delfin-artifact'))
+
+
 def _render_transcript(msgs, render_single):
     """Render the transcript, folding finished turns' steps.
 
@@ -3254,7 +3276,10 @@ def _render_transcript(msgs, render_single):
     turn's user message fold behind one native <details>/<summary> line
     ("Worked for 12s"; "Stopped after 40s" for an error or stopped turn,
     which stays unfolded). The ending answer itself stays visible below
-    the fold line. Rejected alternative: rendering the fold inside
+    the fold line, and so does every result drawn for the person (a
+    molecule card, an image, a plot, a document preview:
+    ``_is_display_result``), in its order, between the fold line and
+    the answer. Rejected alternative: rendering the fold inside
     _render_single_msg -- the fold spans several messages, so the grouping
     must see the whole turn.
 
@@ -3291,16 +3316,21 @@ def _render_transcript(msgs, render_single):
             continue
         if j < n and msgs[j].get("turn_fold"):
             fold = msgs[j]["turn_fold"] or {}
-            folded = [render_single(m) for m in msgs[i:j]]
+            folded = [render_single(m) for m in msgs[i:j]
+                      if not _is_display_result(m)]
+            shown = [render_single(m) for m in msgs[i:j]
+                     if _is_display_result(m)]
             line = _render_turn_fold_line(fold.get("duration_s"),
                                           fold.get("outcome"))
             stopped = str(fold.get("outcome") or "").strip().lower() not in (
                 "ok", "success", "done", "")
             attrs = " open" if stopped else ""
-            parts.append(
-                f'<details class="delfin-chat-msg delfin-chat-turn-steps"'
-                f'{attrs}><summary>{_html.escape(line)}</summary>'
-                + "".join(folded) + "</details>")
+            if folded:
+                parts.append(
+                    f'<details class="delfin-chat-msg delfin-chat-turn-steps"'
+                    f'{attrs}><summary>{_html.escape(line)}</summary>'
+                    + "".join(folded) + "</details>")
+            parts.extend(shown)
             parts.append(render_single(msgs[j]))
             i = j + 1
             continue
@@ -3964,6 +3994,29 @@ _AGENT_PAGE_JS = """
             applyBioStyle(viewer, bio, state);
         }
 
+        // The look of a molecule comes from the global viewer settings,
+        // carried on the card (data-mol3d-style, data-mol3d-config); the
+        // inline card and its fullscreen view both read it here, so the
+        // two differ only in size. A style is applied AFTER the model is
+        // added: 3Dmol's setStyle on an empty viewer styles no atoms, and
+        // the model then draws in the library default (thin lines).
+        var FALLBACK_STYLE = {stick: {radius: 0.12}, sphere: {scale: 0.22}};
+        function lookOf(card) {
+            if (!card.__delfinMol3DStyle) {
+                var st = card.getAttribute('data-mol3d-style');
+                if (st) { try { card.__delfinMol3DStyle = JSON.parse(st); } catch (e) {} }
+            }
+            if (!card.__delfinMol3DConfig) {
+                var cf = card.getAttribute('data-mol3d-config');
+                if (cf) { try { card.__delfinMol3DConfig = JSON.parse(cf); } catch (e) {} }
+            }
+            var config = {};
+            var src = card.__delfinMol3DConfig || {backgroundColor: 'white'};
+            for (var k in src) config[k] = src[k];
+            return {style: card.__delfinMol3DStyle || FALLBACK_STYLE,
+                    config: config};
+        }
+
         function build(card, stage) {
             var data = card.getAttribute('data-mol3d') || '';
             var fmt = card.getAttribute('data-mol3d-fmt') || 'xyz';
@@ -3996,12 +4049,13 @@ _AGENT_PAGE_JS = """
                     host.style.setProperty('--delfin-mol3d-h', stageH);
                 }
             }
-            var viewer = $3Dmol.createViewer(stage, {backgroundColor: 'white'});
+            var look = lookOf(card);
+            var viewer = $3Dmol.createViewer(stage, look.config);
             var bioText = card.getAttribute('data-mol3d-bio');
             if (bioText) card.__delfinMol3DBio = JSON.parse(bioText);
             if (fmt === 'cube') {
                 viewer.addModel(data, 'cube');
-                viewer.setStyle({}, {stick: {radius: 0.12}, sphere: {scale: 0.22}});
+                viewer.setStyle({}, look.style);
                 // The same two isosurfaces the Calculations tab draws, so
                 // an orbital looks the same wherever it is opened.
                 viewer.addVolumetricData(data, 'cube',
@@ -4010,7 +4064,7 @@ _AGENT_PAGE_JS = """
                     {isoval: -iso, color: '#b00010', opacity: 0.85});
             } else if (frames > 1) {
                 viewer.addModelsAsFrames(data, fmt);
-                viewer.setStyle({}, {stick: {radius: 0.12}, sphere: {scale: 0.22}});
+                viewer.setStyle({}, look.style);
                 // Stepped by hand instead of auto-animated: the card's
                 // control bar (play, one back, one forward, reset) drives
                 // setFrame so the trajectory can be inspected frame by
@@ -4020,7 +4074,7 @@ _AGENT_PAGE_JS = """
                 wireTrajectory(card, stage, viewer, frames);
             } else {
                 viewer.addModel(data, fmt);
-                viewer.setStyle({}, {stick: {radius: 0.12}, sphere: {scale: 0.22}});
+                viewer.setStyle({}, look.style);
             }
             viewer.zoomTo();
             // zoomTo fits the bounding sphere, which leaves a chain small in
@@ -4034,8 +4088,6 @@ _AGENT_PAGE_JS = """
             // molecule twice.
             card.__delfinMol3DData = data;
             card.__delfinMol3DTitle = label;
-            var st = card.getAttribute('data-mol3d-style');
-            if (st) { try { card.__delfinMol3DStyle = JSON.parse(st); } catch (e) {} }
             card.removeAttribute('data-mol3d');
             card.__delfinViewer = viewer;
             wireBio(card, viewer);
@@ -4130,25 +4182,26 @@ _AGENT_PAGE_JS = """
                 // canvas. Rebuilding from the saved text is cheap and the
                 // trajectory frame index is copied back.
                 var f = viewer.getFrame();
-                var v2 = $3Dmol.createViewer(big,
-                    {backgroundColor: 'white'});
-                v2.setStyle({}, card.__delfinMol3DStyle ||
-                    {stick: {radius: 0.12}, sphere: {scale: 0.22}});
+                var look = lookOf(card);
+                var v2 = $3Dmol.createViewer(big, look.config);
                 fs.appendChild(bar);
                 fs.appendChild(big);
                 document.body.appendChild(fs);
                 var f2 = card.getAttribute('data-mol3d-fmt');
                 if (f2 === 'cube') {
                     v2.addModel(txt, 'cube');
+                    v2.setStyle({}, look.style);
                     v2.addVolumetricData(txt, 'cube',
                         {isoval: iso, color: '#0026ff', opacity: 0.85});
                     v2.addVolumetricData(txt, 'cube',
                         {isoval: -iso, color: '#b00010', opacity: 0.85});
                 } else if (nFrames > 1) {
-                    v2.addModelsAsFrames(txt, 'xyz');
+                    v2.addModelsAsFrames(txt, f2 || 'xyz');
+                    v2.setStyle({}, look.style);
                     v2.setFrame(f);
                 } else {
                     v2.addModel(txt, f2 || 'xyz');
+                    v2.setStyle({}, look.style);
                 }
                 if (card.__delfinMol3DBio) {
                     var bioControls = card.querySelector('.delfin-bio-controls');
@@ -4156,6 +4209,7 @@ _AGENT_PAGE_JS = """
                     wireBio(card, v2, bar);
                 }
                 v2.zoomTo();
+                if (f2 !== 'cube') v2.zoom(1.25);
                 v2.render();
             };
             function closeFs() {
@@ -5028,6 +5082,11 @@ def archive_rows(running, finished, unassigned=()) -> list[tuple[str, str]]:
     appear in none of the session lists; they are still on disk and still
     readable, so they are listed below a separate header row
     (``_ARCHIVE_UNASSIGNED_HEADER``) instead of being unreachable.
+
+    The dashboard tab does not pass ``unassigned``: that list belongs to
+    no session, so showing it in a session's archive showed other
+    conversations' delegates to this one. The parameter and the header row
+    stay for callers that list those records deliberately.
     """
     def _rows(records) -> list[tuple[str, str]]:
         out: list[tuple[str, str]] = []
@@ -5736,7 +5795,9 @@ def _mol3d_card_html(path, name_html: str,
     # The style the user set in the dashboard's viewer settings: the same
     # value the Calculations tab draws with, so a molecule looks identical
     # in the chat card and in the fullscreen lightbox.
-    style_js = molecule_view_style_js(get_viewer_profile()["style"])
+    profile = get_viewer_profile()
+    style_js = molecule_view_style_js(profile["style"])
+    config_js = profile.get("viewer_config_js") or '{"backgroundColor":"white"}'
     # A nav bar under every card: the Fullscreen button (right-aligned) lets
     # any structure/trajectory/orbital fill the viewport, and a trajectory
     # (frames > 1) additionally gets the play / step / reset controls. The
@@ -5789,6 +5850,7 @@ def _mol3d_card_html(path, name_html: str,
         f'data-mol3d-frames="{payload["frames"]}" '
         f'data-mol3d-iso="{payload["iso"]:g}" '
         f'data-mol3d-style="{_html.escape(style_js, quote=True)}" '
+        f'data-mol3d-config="{_html.escape(config_js, quote=True)}" '
         f'data-mol3d-title="{_html.escape(name_html, quote=True)}" '
         f'data-mol3d="{_html.escape(payload["text"], quote=True)}" '
         f'style="margin:6px 0;padding:6px;border:1px solid #e5e7eb;'
@@ -8506,6 +8568,12 @@ def create_tab(ctx):
         "research": "Research agent — literature search, DFT benchmarks, best practices, "
                     "state-of-the-art methods. Web search and code reading; "
                     "read-only: no file changes, no shell commands.",
+        "workflow": "Workflow — runs a calculation through DELFIN's adapters: fills the "
+                    "validated defaults, lints the spec for physical sense, submits it "
+                    "and reports what happened. Sets up OCCUPIER / IMAG / ESD stages, "
+                    "watches and recovers a chain. Where a step would need engine input "
+                    "written by hand it asks you first. The same specialist the coding "
+                    "agent delegates to, chosen directly.",
         # quick / reviewed / tdd / cluster / full were retired with the
         # pipeline modes (see the dropdown below). Their descriptions
         # outlived them here by months: a dictionary nothing looks up,
@@ -8531,7 +8599,8 @@ def create_tab(ctx):
         # remains is what genuinely differs — which folder the session works
         # in, and what it is allowed to reach from there.
         options=[("Dashboard", "dashboard"), ("Code", "solo"),
-                 ("Office", "office"), ("Research", "research")],
+                 ("Office", "office"), ("Research", "research"),
+                 ("Workflow", "workflow")],
         value="dashboard",
         # "Mode:", and not "Workspace:" as it read between 478eb33e and
         # this change. The argument for the rename was that the control
@@ -9826,9 +9895,9 @@ def create_tab(ctx):
                         _append_system_message(
                             f"⌛ The confirmation for **{tool_name}** expired "
                             f"after {int(waited_s)} s and was NOT approved — "
-                            f"treated as 'user away', not as a refusal, so the "
-                            f"agent may ask again. It is parked in "
-                            f"`/attention`, where you can still act on it."
+                            f"treated as 'user away', not as a refusal. It "
+                            f"stays open above the input, where you can "
+                            f"still allow it."
                         )
                         _set_wait_chip("")
                     except Exception:
@@ -9955,10 +10024,15 @@ def create_tab(ctx):
             # No session-start cutoff. Hiding earlier runs was what made a
             # finished delegate "disappear": the saved session was still on
             # disk and nothing in the UI could reach it.
+            # No unassigned fold here. Records written before ownership was
+            # recorded belong to no session, so listing them in this
+            # session's archive showed other conversations' delegates to
+            # this one. They stay on disk and stay loadable by id, and the
+            # store's ``list_finished(unassigned=True)`` is still the way to
+            # list them deliberately.
             archive = archive_rows(
                 read_running(),
-                list_finished(_ARCHIVE_LIMIT, session=_owner),
-                list_finished(_ARCHIVE_LIMIT, unassigned=True))
+                list_finished(_ARCHIVE_LIMIT, session=_owner))
             cur = state.get("_view_agent", "main")
             # The archive ids count as valid views: a selected archive entry
             # must not be reset to Main by the next tick.
@@ -11747,6 +11821,10 @@ def create_tab(ctx):
                 _refresh_subagent_panel()
             except Exception:
                 pass
+            try:
+                state["_refresh_parked"]()
+            except Exception:
+                pass
             # Tasks change without a tool result of this session: a
             # delegate updates them, or another session sharing the list.
             # The suggestions are the same open tasks, so they follow.
@@ -11800,8 +11878,16 @@ def create_tab(ctx):
                  question_row, ask_user_box, plan_accept_btn):
         _req.add_class("delfin-agent-request")
     kit_confirm_container.add_class("delfin-agent-kit-confirm")
+    # What this session asked and nobody answered in time (parked in the
+    # attention inbox): stays here, answerable, until answered or dismissed.
+    from delfin.dashboard import parked_requests as _parked_requests
+    parked_box, _refresh_parked = _parked_requests.build(
+        lambda: str(state.get("active_session_id")
+                    or getattr(state.get("engine"), "session_id", "") or ""),
+        lambda text: _host_send(text))
+    state["_refresh_parked"] = _refresh_parked
     approval_dock = widgets.VBox(
-        [kit_confirm_container, approval_row, action_confirm_row,
+        [parked_box, kit_confirm_container, approval_row, action_confirm_row,
          question_row],
         layout=widgets.Layout(margin="2px 0"))
     approval_dock.add_class("delfin-agent-dock")
@@ -12085,6 +12171,15 @@ def create_tab(ctx):
 
     def _auto_save_session():
         """Save the current session state to disk."""
+        # A tab that is closing must not write: shutdown(save=False) cancels
+        # the timers, but Timer.cancel() cannot stop a callback already
+        # running, and a turn worker finishing after the close saved the
+        # session anyway -- a file nobody is looking at, and a writer lock
+        # left held by this process for the next opener (measured: after a
+        # test tab was closed, its session file appeared AFTER the test
+        # ended, operator green run of pair v3, 2026-11-21).
+        if state.get("_closed"):
+            return
         engine = state["engine"]
         if not engine:
             return
@@ -12227,11 +12322,35 @@ def create_tab(ctx):
             if _holder:
                 _where = (f" on {_holder['host']}" if _holder.get("elsewhere")
                           else "")
+                # The refusal REMEMBERS WHAT it refused. Left with nothing,
+                # the tab held no session and the next line typed started a
+                # brand-new, empty one -- silently, while the person believed
+                # they wrote into the held conversation (seen 17.11.2026).
+                state["_held_refused"] = {
+                    "session_id": session_id,
+                    "pid": _holder.get("pid"),
+                    "host": _holder.get("host"),
+                }
                 _append_system_message(
                     f"This conversation is held by a live session "
                     f"(pid {_holder['pid']}{_where}) and was not opened — two "
                     f"writers would overwrite each other's turns. Close it "
-                    f"there, or start a new session from it.")
+                    f"there, or reply with one of:\n"
+                    f"• \u201cStart a new session from it\u201d — opens a new "
+                    f"session that starts from the held one's history.\n"
+                    f"• \u201cWait\u201d — the tab keeps watching; when the "
+                    f"holder ends, this tab opens the conversation itself.\n"
+                    f"Your text stays in the input box; nothing is sent "
+                    f"until you choose.")
+                # The watch starts WITH the refusal, not only after a
+                # "Wait": if the holder ends while the person is reading,
+                # the tab opens the conversation on its own — the thing
+                # they asked for in the first place. Choosing "Wait" later
+                # just re-arms the same poller (it cancels its
+                # predecessor). The poller checks state["_closed"] before
+                # any write, so a closed tab is never touched.
+                state.setdefault("_held_wait_ticks", 0)
+                _held_wait_rearm()
                 return
         try:
             from delfin.agent.session_store import load_session
@@ -12241,6 +12360,11 @@ def create_tab(ctx):
         if not data:
             _append_system_message(f"Session not found: {session_id[:12]}...")
             return
+        # A session actually opened: any refused state from an earlier try
+        # is obsolete (the same conversation, or the person chose another).
+        # The poller's next tick then finds no refusal and does nothing.
+        state.pop("_held_refused", None)
+        state.pop("_held_wait_ticks", None)
 
         # Restore the saved mode. The multi-agent pipeline modes are retired
         # and "plan" is a permission profile now — map any of them (plus the
@@ -12325,7 +12449,6 @@ def create_tab(ctx):
         state["chat_messages"] = data.get("chat_messages", [])
         state["_cycle_history"] = data.get("cycle_history", [])
         state["_mode_manual_override"] = True
-        state["active_session_id"] = session_id
         try:
             kp = getattr(engine, "kit_permissions", None)
             if kp is not None:
@@ -12484,6 +12607,15 @@ def create_tab(ctx):
         title = data.get("title", "")[:50] or session_id[:12]
         _record_cycle_event("session", "Session restored", title)
         _append_system_message(f"Session restored: {title}")
+        # The tab is "on" this conversation only when the restore is
+        # COMPLETE: chat restored, rendered, and the person told. Setting
+        # active_session_id any earlier opened a window (measured on the
+        # operator's node, green run of pair v4: s4's wait test read the
+        # chat mid-restore and saw it EMPTY) where the tab already claimed
+        # the conversation while the chat was still wiped -- an autosave
+        # tick in that window would have written a half-restored state
+        # under the new id.
+        state["active_session_id"] = session_id
         # The transcript and the model's history are two records in one
         # file. When the second is empty while the first holds turns, the
         # chat shows a conversation the model does not have -- say so, or
@@ -12503,6 +12635,17 @@ def create_tab(ctx):
                 "⚠️ This session was saved without the model's side of the "
                 "conversation: the chat above is shown, but the model starts "
                 "without it. Restate what it needs to know." + _archived)
+
+        # The archive, now that the id it is keyed by has settled. This
+        # session's finished delegates were written under THIS id, and
+        # every other caller of ``_refresh_agent_view_chips`` is a tick that
+        # only runs while something is live -- so a resumed session whose
+        # delegates had all finished showed an empty archive, while /agents
+        # in the same tab listed them (measured on the base tree).
+        try:
+            _refresh_agent_view_chips()
+        except Exception:
+            pass
 
     # -- helpers -----------------------------------------------------------
 
@@ -21399,9 +21542,200 @@ def create_tab(ctx):
 
     # -- main event handlers -----------------------------------------------
 
+    def _held_wait_poll():
+        """A refused tab: poll the holder of the refused conversation. When
+        the holder lets go AND the tab is still open, the conversation
+        opens HERE — no send is needed, and the person's text stays in the
+        input box. One lock read per tick, only while a refusal stands.
+
+        This is its OWN bounded timer, not the Background panel's tick:
+        the background tick lives inside _wire_phase5_callbacks and is
+        only started once an engine is wired — a refused tab has NO
+        engine, so no timer of that kind ever exists (reviewer F6,
+        measured). _held_wait_rearm is the one place that arms this
+        poll; the rearm itself is what a still-held tick calls.
+        The timer stops when the state clears, when the tab closes
+        (state["_closed"], checked BEFORE any write — a timer must never
+        outlive its tab), or after a bounded number of ticks."""
+        _refused = state.get("_held_refused")
+        # Closed tab: no writes, no reads through the store. The timer dies.
+        if state.get("_closed"):
+            return
+        if not _refused:
+            return
+        _sid = str(_refused.get("session_id") or "")
+        if not _sid:
+            state.pop("_held_refused", None)
+            return
+        state["_held_wait_ticks"] = int(state.get("_held_wait_ticks", 0)) + 1
+        if state["_held_wait_ticks"] > 180:      # 180 * 10 s = 30 min, bounded
+            state.pop("_held_refused", None)
+            _append_system_message(
+                "Stopped watching the held conversation after 30 minutes — "
+                "open it again from the session list when it is free.")
+            return
+        try:
+            from delfin.agent.session_store import session_lock_holder
+            _holder = session_lock_holder(_sid)
+        except Exception as exc:
+            # Not a bare pass: a failing poll must be SEEN, or "Wait"
+            # silently never opens the conversation (QS amendment; the
+            # fail-silent class FS1 is fixing this wave). The wait ends,
+            # visibly, and the person opens the session themselves.
+            state.pop("_held_refused", None)
+            state.pop("_held_wait_ticks", None)
+            _append_system_message(
+                f"Stopped waiting on the held conversation: polling the "
+                f"session lock failed ({exc}). Open it again from the "
+                "session list when it is free.")
+            return
+        if _holder:
+            # The holder is still alive: keep the timer, open nothing.
+            _held_wait_rearm()
+            return
+        # The holder is gone, and the tab is open: the refused state is
+        # obsolete before the open, so the open cannot refuse itself
+        # against its own record.
+        # Re-check _closed IMMEDIATELY before the write (operator finding
+        # at 01:00): _shutdown_tab sets _closed and cancels the timer, but
+        # Timer.cancel() cannot stop a callback already running, so a poll
+        # in flight could otherwise reach _load_saved_session after the
+        # tab closed and write a session nobody is looking at
+        # (_SESSIONS_DIR is module-level).
+        state.pop("_held_refused", None)
+        state.pop("_held_wait_ticks", None)
+        if state.get("_closed"):
+            return
+        try:
+            _load_saved_session(_sid)
+        except BaseException as _exc:
+            # See the comment on the success line below; a failed restore is
+            # named, then re-raised (the thread dies either way, but the
+            # person sees why the chat stayed empty).
+            _append_system_message(
+                f"The holder of the held conversation ended and this tab "
+                f"tried to open it by itself, but the restore failed "
+                f"({_exc}). Open it again from the session list.")
+            raise
+        # _load_saved_session replaces the chat history with the restored
+        # conversation, so the earlier "Waiting" line is gone from the
+        # screen. The person must still be able to see WHY this tab opened
+        # by itself: one line after the restore, in the same callback as the
+        # open (a line appended BEFORE the restore was wiped with the
+        # history; and when the restore raises mid-way, between wiping the
+        # chat and its own first system line, the chat would stay EMPTY and
+        # the failure would die unseen inside the Timer thread -- measured
+        # on the operator's node, green run of pair v3). If the restore
+        # failed, the line above says so instead of pretending the
+        # conversation is open.
+        _append_system_message(
+            "The holder ended while this tab was waiting on the held "
+            "conversation — it opened here by itself.")
+
+    def _held_wait_rearm():
+        """Re-arm the refused-tab poller. Runs inside _held_wait_poll and
+        when 'Wait' is chosen; _held_wait_poll itself checks _closed first,
+        so a re-armed timer on a closed tab does nothing and dies. Same
+        self-arming shape as _tick_wait (:14604): cancel the predecessor
+        before starting the next, so ticks cannot pile up."""
+        import threading as _threading_held
+        _prev = state.get("_held_wait_timer")
+        if _prev is not None:
+            try:
+                _prev.cancel()
+            except Exception:
+                pass
+        try:
+            _held = _threading_held.Timer(
+                _BACKGROUND_REFRESH_S, _held_wait_poll)
+            _held.daemon = True
+            _held.start()
+            state["_held_wait_timer"] = _held
+        except Exception as exc:
+            # Not a bare pass: a wait whose timer cannot be armed must be
+            # SEEN (QS amendment, fail-silent class), not silently dead.
+            state.pop("_held_refused", None)
+            state.pop("_held_wait_ticks", None)
+            _append_system_message(
+                f"Cannot keep waiting on the held conversation: the watch "
+                f"timer failed ({exc}). Open it again from the session "
+                "list when it is free.")
+
     def _on_send(button):
         user_text = input_textarea.value.strip()
         if not user_text:
+            return
+        # A refusal is standing (the held conversation was never opened).
+        # The send must NOT mint a new session behind the person's back:
+        # their text stays in the box and one line names the two choices.
+        # The guard sits before EVERY input wipe below (shell path, steer,
+        # queue, ask-answer, cycle-complete, the ordinary send) — it must
+        # stay above all of them, or the box would be wiped with nothing
+        # sent (reviewer R3). Never anchor this with absolute line
+        # numbers: they move with every insertion; name the sites by
+        # order instead.
+        _refused = state.get("_held_refused")
+        _CHOICES = ("Start a new session from it", "Wait")
+        # The choice is its OWN variable, never a rewrite of user_text: what
+        # feeds the user model is the text as typed, and
+        # tests/test_zz_l4_the_user_model_is_a_description.py
+        # (test_only_the_send_button_feeds_the_model) holds that
+        # structurally by rejecting any assignment to user_text before the
+        # send guard. EXACT match of the whole trimmed message,
+        # case-insensitive (user_text was stripped at the top) -- QS
+        # condition 1: a sentence that CONTAINS a choice label must not fire.
+        _choice = ""
+        if _refused:
+            for _label in _CHOICES:
+                if user_text.lower() == _label.lower():
+                    _choice = _label
+                    break
+        if _refused and not _choice:
+            _append_system_message(
+                "This conversation is held by a live session (pid "
+                f"{_refused.get('pid', '?')}) and was not opened. Reply with "
+                "\u201cStart a new session from it\u201d or \u201cWait\u201d "
+                "— your text stays in the input box.")
+            return
+        if _choice == "Start a new session from it":
+            _held_sid = str(_refused.get("session_id") or "")
+            state.pop("_held_refused", None)
+            try:
+                from delfin.agent.session_store import fork_session
+                new_sid = fork_session(_held_sid)
+            except Exception as exc:
+                state["_held_refused"] = _refused
+                _append_system_message(f"Fork failed: {exc}")
+                return
+            if not new_sid:
+                state["_held_refused"] = _refused
+                _append_system_message(
+                    f"Could not fork session '{_held_sid[:12]}...'.")
+                return
+            _refresh_session_dropdown()
+            session_dropdown.value = new_sid
+            _load_saved_session(new_sid)
+            _append_system_message(
+                f"Started a new session from the held one "
+                f"('{_held_sid[:8]}…' → '{new_sid}') with \u201cStart a new "
+                f"session from it\u201d; the held session is unchanged. "
+                "Your text was kept in the input box.")
+            return
+        if _choice == "Wait":
+            # The refused state STAYS: the poller watches the holder and
+            # opens the conversation when it lets go. Nothing is sent; the
+            # text stays in the box.
+            _append_system_message(
+                "Waiting — when the holder of this conversation ends, this "
+                "tab opens it. Your text stays in the input box.")
+            # Its OWN bounded poller, not _background_tick: that tick lives
+            # inside _wire_phase5_callbacks and only exists once an engine
+            # is wired — a refused tab has NO engine, so no timer of that
+            # kind exists (reviewer F6, measured). The poller checks
+            # state["_closed"] before any write, so it cannot outlive the
+            # tab (QS condition 2).
+            state.setdefault("_held_wait_ticks", 0)
+            _held_wait_rearm()
             return
         # `!cmd`: the terminal's shell escape, on this surface too. It
         # runs through the agent's own gate (deny-list, secret scan,
@@ -24658,6 +24992,8 @@ def create_tab(ctx):
         state.pop("_follow_up", None)
         state["_cycle_history"] = []
         state["_mode_manual_override"] = False
+        # A new session: a refusal from the old one no longer applies.
+        state.pop("_held_refused", None)
         _set_active_gate()
         state["message_queue"].clear()
         state["session_start_time"] = None
@@ -25377,6 +25713,16 @@ def create_tab(ctx):
     _update_status()
     _update_button_states()
     _refresh_session_dropdown()
+    # The archive is drawn once here, for the same reason the two lists
+    # above are: it is a read of this session's own records, and every other
+    # caller of ``_refresh_agent_view_chips`` is a tick that only runs once
+    # something is live. Before this, a tab opened on a session whose
+    # delegates had all finished showed an empty archive -- the ordinary
+    # case after a resume -- while ``/agents`` in the same tab listed them.
+    try:
+        _refresh_agent_view_chips()
+    except Exception:
+        pass
 
     # D5: prime the job-state snapshot so the first real transition we
     # observe doesn't get reported as a "first time seen" non-event.
@@ -25848,7 +26194,7 @@ def create_tab(ctx):
         except Exception:
             pass
         for key in ("_job_wake_timer", "_background_timer", "_stale_timer",
-                    "_stale_kill_timer"):
+                    "_stale_kill_timer", "_held_wait_timer"):
             timer = state.get(key)
             try:
                 if timer is not None:

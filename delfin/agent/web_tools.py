@@ -92,7 +92,12 @@ _MAX_QUERY_CHARS = 2000
 def _known_secret_values() -> list[str]:
     """The values of every credential DELFIN holds (file, keyring and
     well-known env), for an exact-match egress check and for scrub_secrets
-    on every tool result. Never raises; short values ignored."""
+    on every tool result. Never raises; short values ignored.
+
+    The single seam for the VALUES: a test that injects a credential
+    replaces this one function. Whether every store could be read is a
+    separate question, :func:`_secret_lookup_complete`.
+    """
     out: list[str] = []
     try:
         from .credentials import _WELL_KNOWN_KEYS, held_secret_values
@@ -108,6 +113,27 @@ def _known_secret_values() -> list[str]:
     return out
 
 
+def _secret_lookup_complete() -> bool:
+    """Whether every credential store could be READ on this machine.
+
+    A separate question from :func:`_known_secret_values`, and
+    deliberately a separate function: an empty value list means "nothing
+    to remove" for a store that is absent and "I could not look" for one
+    that exists and cannot be read, and a caller whose verdict is a
+    security decision has to tell those apart. Keeping it apart also
+    leaves the value lookup as the single seam a test replaces -- one
+    fact, one function.
+
+    Never raises; an exception anywhere in the lookup is itself an
+    incomplete answer.
+    """
+    try:
+        from .credentials import held_secret_values_complete
+        return held_secret_values_complete()[1]
+    except Exception:
+        return False
+
+
 def outbound_secret_reason(text: str) -> Optional[str]:
     """Why ``text`` must not leave the machine (a URL or a search query), or None.
 
@@ -118,6 +144,15 @@ def outbound_secret_reason(text: str) -> Optional[str]:
     shape the output guard redacts (API keys, tokens, private keys,
     password assignments, passwords in URLs), and a query too long to be a
     lookup.
+
+    Also refused: anything at all while a credential store EXISTS and
+    cannot be read. The exact pass is the only one that can catch a key
+    with no shape, so a store it could not read leaves this function
+    unable to say the text is free of credentials -- and this text is
+    leaving the machine, where a wrong answer cannot be taken back. A
+    store that is merely absent is a complete answer and refuses nothing.
+    The reason names the repair, because the state is abnormal and the
+    person can end it.
     """
     raw = str(text or "")
     try:
@@ -127,6 +162,10 @@ def outbound_secret_reason(text: str) -> Optional[str]:
     for secret in _known_secret_values():
         if secret in raw or secret in decoded:
             return "it contains a credential DELFIN holds"
+    if not _secret_lookup_complete():
+        return ("a credential store exists and could not be read, so this "
+                "cannot be checked against the credentials DELFIN holds "
+                "(repair or remove ~/.delfin/credentials.json)")
     try:
         from .output_guard import _redact_secrets
         findings: list = []
@@ -696,7 +735,16 @@ _KEYED_ENGINES = (("google", _google_cse_search), ("brave", _brave_search))
 
 
 def keyed_engines_configured() -> list[str]:
-    """Which keyed engines have a key here, by name."""
+    """Which keyed engines have a key here, by name.
+
+    Restored in the combined tree. Two branches judged this name on the
+    same day and both were right on their own branch: one measured it
+    unreached and deleted it as test-only, the other mounted it in
+    ``_keyed_search`` below. Together the deletion loses -- a production
+    caller exists now, so the name is reached and removing it removes
+    something that is used. Caught by the F821 check over the merged
+    tree, which is the only place the contradiction is visible.
+    """
     out = []
     if _credential("GOOGLE_CSE_API_KEY") and _credential("GOOGLE_CSE_CX"):
         out.append("google")
@@ -708,7 +756,10 @@ def keyed_engines_configured() -> list[str]:
 def _keyed_search(query: str, max_results: int, timeout_s: int) -> tuple[list[dict], str, str]:
     """(hits, source, error) from the first keyed engine that answers."""
     error = ""
+    configured = keyed_engines_configured()
     for name, fn in _KEYED_ENGINES:
+        if name not in configured:
+            continue
         try:
             hits = fn(query, max_results, timeout_s)
         except Exception as exc:
@@ -741,6 +792,16 @@ def web_search(query: str, *, max_results: int = 8,
     keyed_hits, keyed_source, keyed_error = _keyed_search(query, max_results, timeout_s)
     if keyed_hits:
         return {"query": query, "results": keyed_hits, "source": keyed_source}
+    # A configured engine that FAILED is news: the person's key is wrong,
+    # expired or rate-limited, and until now nobody was told. The string
+    # was built here and read by nothing (measured 2026-11-22: the only
+    # mention of ``keyed_error`` in this file was its own assignment), so
+    # a broken key looked exactly like a search with no hits. It is
+    # appended to whatever the fallback reports, and only when the
+    # fallback also fails -- a search that succeeds without the keyed
+    # engine needs no apology.
+    keyed_note = (f" The configured search engine was tried first and "
+                  f"failed: {keyed_error}." if keyed_error else "")
     encoded = urllib.parse.urlencode({"q": query})
     url = f"https://duckduckgo.com/html/?{encoded}"
     err = _check_url(url)
@@ -766,15 +827,15 @@ def web_search(query: str, *, max_results: int = 8,
             status = int(_fetched[2]) if len(_fetched) > 2 else 0
             break
         except urllib.error.HTTPError as exc:
-            return {"error": f"HTTP {exc.code}: {exc.reason}"}
+            return {"error": f"HTTP {exc.code}: {exc.reason}{keyed_note}"}
         except urllib.error.URLError as exc:
             if _is_connection_reset(exc) and _attempts < _RESET_ATTEMPTS:
                 time.sleep(0.5 * _attempts)
                 continue
             suffix = (f" (after {_attempts} attempts)" if _attempts > 1 else "")
-            return {"error": f"network error: {exc.reason}{suffix}"}
+            return {"error": f"network error: {exc.reason}{suffix}{keyed_note}"}
         except Exception as exc:
-            return {"error": f"search failed: {exc}"}
+            return {"error": f"search failed: {exc}{keyed_note}"}
 
     text = body.decode("utf-8", errors="replace")
     # DDG HTML markup: each result is in a <div class="result__body">

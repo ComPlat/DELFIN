@@ -5327,7 +5327,7 @@ def _quoted_text_spans(cmd: str, owners: Optional[frozenset] = None) -> list:
 
 
 def _word_spans(cmd: str, start: int, end: int) -> list:
-    """(start, end) of each shell word in cmd[start:end], offsets kept.
+    r"""(start, end) of each shell word in cmd[start:end], offsets kept.
 
     Quotes and backslashes are honoured the way the shell reads them, so
     ``"a b"`` and ``a\ b`` are one word each.
@@ -6383,10 +6383,22 @@ def _gh_alias_or_extension(cmd: str, cwd) -> Optional[tuple]:
 #
 # The push gate before it (push grants, the git role) is unchanged.
 
+#: ``[ \t]`` and not ``\s``: ``\s`` includes a newline, so a line break
+#: separated tokens exactly like a space and a TWO-LINE command parsed as
+#: one push. Measured on 2026-11-21: ``git push origin topic\nmain`` was
+#: accepted for the uncaged route and ran as ``git push origin topic main``
+#: -- the second line became a refspec, so a branch nobody asked for was
+#: pushed, and that line was itself neither run nor refused. The permission
+#: gate upstream had judged the two-line text. No arbitrary command came
+#: through (``rm -rf /tmp/x`` is refused by the flag allowlist), but an
+#: unrequested publish did, and publishing is the irreversible class.
+#:
+#: ``_github_pr_plan`` already refuses "\n" and "\r" outright; this is the
+#: same refusal expressed in the token separator, where the cause is.
 _PLAIN_PUSH_RE = re.compile(
-    r"^\s*git\s+push((?:\s+[A-Za-z0-9._/:@^~-]+)*)"
-    r"(\s+2>&1)?"
-    r"(?:\s*\|\s*(tail|head)\s+(?:-n\s*)?-?(\d+))?\s*$")
+    r"^[ \t]*git[ \t]+push((?:[ \t]+[A-Za-z0-9._/:@^~-]+)*)"
+    r"([ \t]+2>&1)?"
+    r"(?:[ \t]*\|[ \t]*(tail|head)[ \t]+(?:-n[ \t]*)?-?(\d+))?[ \t]*$")
 _PLAIN_PUSH_FLAGS = frozenset({
     "-u", "--set-upstream", "-q", "--quiet", "-v", "--verbose",
     "--porcelain", "-n", "--dry-run", "--tags", "--follow-tags", "--atomic",
@@ -7487,6 +7499,25 @@ _MCP_READONLY_TOOL_BASES: frozenset[str] = frozenset({
     # --- DELFIN ops server: literature reading ---
     "check_orca_manual_indexed", "read_pdf", "search_pdf_local",
     "extract_pdf_section",
+    # --- DELFIN ops server: Chemotion ELN reads ---
+    # Reading a collection, one element, or the drafts waiting for a
+    # person. They send GET requests and change nothing. Leaving them off
+    # this list had exactly the shape its own comment above warns about,
+    # and it was found in a real run rather than by a test: ``eln_find``
+    # asked for the samples of a collection was refused in default mode,
+    # so a chemist's read question could not be answered at all.
+    #
+    # The writes stay off this list on purpose. ``eln_draft``,
+    # ``eln_attach`` and ``eln_approve`` each need one person's approval,
+    # and ``eln_approve`` exists so the agent cannot give that approval.
+    "eln_find", "eln_read", "eln_pending",
+    # --- MCP resource/prompt meta-tools (not namespaced, so they answer
+    #     ``is_mcp_family`` without a ``mcp__`` prefix). A resource read and a
+    #     prompt render return text and change nothing, which is what this
+    #     list means. Declared here rather than a name check in the gate so
+    #     the read-only decision has ONE owner: the gate's side-effect step
+    #     reads this list, and the plan-mode set below is this set ORed in.
+    "mcp_read_resource", "mcp_get_prompt",
 })
 
 
@@ -7608,6 +7639,69 @@ _ROLE_EXEC_ALLOWLIST: dict[str, frozenset[str]] = {
     "office_agent": _OFFICE_AGENT_ALLOWED_TOOLS,
 }
 
+
+def _role_allowlist(role: str) -> "frozenset[str] | None":
+    """The execution allow-list for *role*, or None for no restriction.
+
+    THE DICT FIRST, AND A SUBAGENT PRESET AFTER IT. A mode whose route
+    names a preset-backed role -- `--mode workflow` -> `workflow-operator`
+    -- must be restricted exactly as that preset is when the generalist
+    delegates to it. Without this the same specialist would be LESS
+    restricted when chosen directly than when delegated, because a role
+    absent from the dict has no role-level restriction at all
+    (``allow is None`` means "not refused" at both call sites). One
+    definition with two entry points has to mean one permission surface
+    too, or the second entry point is a way around the first.
+
+    Derived, never a second dict entry: the preset's ``tools:`` line is
+    the single statement of what that specialist may do, and a hand
+    copy here is how two statements of one list start to disagree.
+
+    AND THE ROLE'S SPEC ON TOP OF BOTH. A spec with a ``tools:`` field
+    (``role_specs``) makes its role deny-by-default for every tool the
+    field does not name; where the dict or a preset also restricts the
+    role, the answer is the intersection, so a spec can narrow a shipped
+    list and never widen it. A spec without ``tools:`` changes nothing.
+    A spec that is present but not valid answers with the empty list:
+    its calls are refused anyway (``_role_spec_pre_tool_block``), and the
+    surface offers it nothing beyond ``_ALWAYS_ALLOWED_TOOLS``.
+    """
+    base = _role_allowlist_without_spec(role)
+    if not role:
+        return base
+    spec, refusal = _role_spec_or_refusal(role)
+    if refusal:
+        return frozenset()
+    if spec is None or spec.tools is None:
+        return base
+    from .role_specs import bare_names
+    declared = bare_names(spec.tools)
+    return declared if base is None else base & declared
+
+
+def _role_allowlist_without_spec(role: str) -> "frozenset[str] | None":
+    """``_role_allowlist`` from the fixed dict and the preset alone."""
+    allow = _ROLE_EXEC_ALLOWLIST.get(role or "")
+    if allow is not None:
+        return allow
+    if not role:
+        return None
+    try:
+        from .subagents import SUBAGENT_PRESETS
+        preset = SUBAGENT_PRESETS.get(role)
+    except Exception:                                   # noqa: BLE001
+        return None
+    if preset is None:
+        return None
+    tools = tuple(getattr(preset, "tools", ()) or ())
+    if not tools:
+        # A preset with no tools line carries no restriction of its own
+        # (SubagentPreset.tools), so it does not gain one here either.
+        return None
+    # Judged by the underlying tool name, as everywhere else: a preset
+    # may list `resolve_spec` for `mcp__delfin-tools__resolve_spec`.
+    return frozenset(str(x).rsplit("__", 1)[-1] for x in tools)
+
 # Meta/plumbing tools with no side effects or scope concern — always permitted
 # even for a role that carries an allow-list. report_verdict is pure data
 # (the gate reads it) and must reach EVERY review-ish role, however locked
@@ -7629,7 +7723,60 @@ _ALWAYS_ALLOWED_TOOLS: frozenset[str] = frozenset({
 # folder of administrative documents; there is no legitimate reason for
 # it to read the rest of the machine, and "ask the user" is the wrong
 # answer when the answer is always no.
+#
+# This set is the FLOOR, not the whole answer: a role whose spec says
+# ``scope_lock: true`` (role_specs) is locked too. The set stays because
+# a containment boundary must not open when a spec file goes missing; a
+# spec can add a lock to any role and remove none.
 _SCOPE_LOCKED_ROLES: frozenset[str] = frozenset({"office_agent"})
+
+
+def _role_is_scope_locked(role: str) -> bool:
+    """Whether *role* is locked, by the floor above or by its spec."""
+    role = (role or "").strip()
+    if not role:
+        return False
+    if role in _SCOPE_LOCKED_ROLES:
+        return True
+    # A spec that is present but not valid, or a registry that failed
+    # while a spec file exists, locks the role (fail closed;
+    # role_specs.resolved_spec_or_refusal).
+    spec, refusal = _role_spec_or_refusal(role)
+    return bool(refusal) or bool(spec and spec.scope_lock)
+
+
+def _role_spec_or_refusal(role: str):
+    """``role_specs.resolved_spec_or_refusal`` for *role*; never raises.
+
+    The one place api_client resolves a role's spec: the lock, the tool
+    list and the hook guard all read it from here.
+    """
+    try:
+        from .role_specs import resolved_spec_or_refusal
+    except Exception as exc:                            # noqa: BLE001
+        # The registry cannot even be imported. A role with a spec file
+        # may be one that declares a lock: refused, as for a registry
+        # that fails while answering. A role without one is unaffected.
+        if not _role_spec_file_exists(role):
+            return None, None
+        return None, (f"the role spec registry could not be loaded "
+                      f"({exc.__class__.__name__}); role {role!r} has a "
+                      "spec file, so it is locked and its calls are refused")
+    return resolved_spec_or_refusal(role)
+
+
+def _role_spec_file_exists(role: str) -> bool:
+    """Whether ``<role>.md`` exists in the pack's or a user-side spec
+    directory, read without ``role_specs``. True on an error."""
+    try:
+        name = f"{(role or '').strip()}.md"
+        if name == ".md" or "/" in name:
+            return False
+        dirs = [Path(__file__).resolve().parent / "pack" / "role_specs",
+                *_role_spec_roots()]
+        return any((d / name).exists() for d in dirs)
+    except Exception:                                   # noqa: BLE001
+        return True
 
 
 _LOCKED_ROOTS_CACHE: tuple[Path, ...] | None = None
@@ -7736,6 +7883,31 @@ def _auto_veto_refusal(permissions, name: str, arguments: Any) -> str:
     return text
 
 
+#: The MCP resource/prompt meta-tools the agent advertises when a connected
+#: server exposes resources or prompts. They are not namespaced with
+#: ``mcp__`` -- they ARE the namespace, the one call that names any server's
+#: resource -- which is why they once had a dispatch branch of their own and
+#: reached the registry with only the role list asked.
+MCP_META_TOOLS: frozenset[str] = frozenset({
+    "mcp_read_resource", "mcp_get_prompt"})
+
+
+def is_mcp_family(name: str) -> bool:
+    """Whether *name* is decided by the MCP gate.
+
+    Input: a tool name as the model sent it. Output: True for a namespaced
+    ``mcp__server__tool`` call and for a :data:`MCP_META_TOOLS` name, False
+    for everything else.
+
+    ONE PREDICATE, because the same question is asked at more than one place
+    -- the turn loop's dispatch, the rule lookup's ``managed_only`` flag and
+    the gate's own entry guard -- and each spelled the test itself, so each
+    got the meta names wrong in its own way. A name that answers True here
+    is decided by ``_mcp_call_refusal`` and nothing else.
+    """
+    return str(name or "").startswith("mcp__") or name in MCP_META_TOOLS
+
+
 def _mcp_call_refusal(fn_name: str, fn_args: dict,
                       permissions) -> Optional[str]:
     """The refusal for an MCP tool call as a JSON result, or None to run it.
@@ -7761,7 +7933,7 @@ def _mcp_call_refusal(fn_name: str, fn_args: dict,
     asked = False
     rule_hit = _permission_rule_hit(
         permissions, fn_name, fn_args,
-        managed_only=not fn_name.startswith("mcp__"))
+        managed_only=not is_mcp_family(fn_name))
     if rule_hit is not None and rule_hit[1].managed:
         if rule_hit[0] == "deny":
             return json.dumps({"error": _refuse_by_rule(fn_name, rule_hit[1])})
@@ -7782,6 +7954,16 @@ def _mcp_call_refusal(fn_name: str, fn_args: dict,
                            "reason": hook_block[:1200]})
     if rule_hit is not None and rule_hit[0] == "deny":
         return json.dumps({"error": _refuse_by_rule(fn_name, rule_hit[1])})
+    # The role's spec hooks, after the refusals above and before any
+    # dialog. A call the gate refuses below anyway -- the role's list, the
+    # session lists, plan mode (_gate_mcp_tool (0)-(0b)) -- is left to
+    # that refusal without starting a hook, so the order is execute()'s.
+    if not _mcp_refused_before_dialog(permissions, fn_name):
+        role_block = _role_spec_pre_tool_block(permissions, base, fn_args)
+        if role_block is not None:
+            _record_gate_refusal("blocked_by_hook", fn_name, role_block[:300])
+            return json.dumps({"error": "blocked_by_hook",
+                               "reason": role_block[:1200]})
     if rule_hit is not None:
         refusal = _doc_executor._ask_by_rule(permissions, fn_name,
                                              fn_args, rule_hit[1])
@@ -7800,10 +7982,35 @@ def _mcp_call_refusal(fn_name: str, fn_args: dict,
     return None
 
 
-def _session_hooks(perms):
+def _mcp_refused_before_dialog(permissions, fn_name: str) -> bool:
+    """Whether ``_gate_mcp_tool`` refuses *fn_name* in its first checks
+    (role list, session lists, plan mode), the refusals ``execute`` makes
+    before the role's hooks. The same predicates, read without recording
+    an event: the gate records its own refusal when it runs."""
+    if permissions is None:
+        return False
+    if _tool_denied_for_role(getattr(permissions, "agent_role", "") or "",
+                             fn_name):
+        return True
+    if _tool_denied_for_session(permissions, fn_name):
+        return True
+    return (getattr(permissions, "mode", "") == "plan"
+            and _bare_tool_name(fn_name) not in _PLAN_READONLY_MCP_TOOLS
+            and not _plan_mode_admits_for_delegate(fn_name, permissions))
+
+
+def _session_hooks(perms, *, role: bool = True):
     """The hook definitions in force for *perms*, as a ``HooksConfig``.
 
     An empty one when this session reads no hooks at all.
+
+    With *role* (the default) the hooks of the active role's spec
+    (``role_specs.hooks_for_role``) follow the settings hooks. They are
+    added even when hook discovery is off: a spec hook is not ambient
+    configuration but part of the role, read from the two trusted spec
+    directories only, like the role's ``scope_lock``. ``role=False`` is
+    for the PreToolUse point, which runs the role's hooks itself and
+    fails closed on them (``_pre_tool_use_block``).
 
     Every hook point reaches ``hooks.load_hooks`` through here, so the
     per-session switch is checked once and before the loader runs.
@@ -7817,8 +8024,90 @@ def _session_hooks(perms):
     """
     from . import hooks as _hooks_mod
     if getattr(perms, "skip_hook_discovery", False):
-        return _hooks_mod.HooksConfig()
-    return _hooks_mod.load_hooks(_hook_workspace(perms))
+        cfg = _hooks_mod.HooksConfig()
+    else:
+        cfg = _hooks_mod.load_hooks(_hook_workspace(perms))
+    if role:
+        role_cfg = _role_spec_hooks(perms)
+        for event, cmds in role_cfg.by_event.items():
+            cfg.by_event.setdefault(event, []).extend(cmds)
+        cfg.warnings.extend(role_cfg.warnings)
+    return cfg
+
+
+def _role_spec_hooks(perms):
+    """The hooks of the active role's spec, as a ``HooksConfig``."""
+    from .role_specs import hooks_for_role
+    return hooks_for_role(getattr(perms, "agent_role", "") or "")
+
+
+def _pre_tool_use_block(perms, name: str, arguments: dict, *,
+                        role: bool = True) -> Optional[str]:
+    """The reason a PreToolUse hook refuses this call, or None.
+
+    The settings hooks run first and keep their tolerant behaviour: an
+    error while loading or running them lets the call through, as before.
+    With *role*, the active role's spec hooks run after them and fail
+    closed (``_role_spec_pre_tool_block``). Either kind can only refuse.
+
+    The two entry points (``execute`` and ``_mcp_call_refusal``) pass
+    ``role=False`` and run the role's hooks themselves AFTER the gate's
+    deny chain (role allow-list, managed and user deny rules, auto mode,
+    session lists, plan mode), so no role hook process is started for a
+    call the gate refuses anyway. Both hand the role's hooks the bare
+    tool name (``_bare_tool_name``), as the settings hooks get on the MCP
+    path, so a matcher on ``write_file`` covers every server's copy.
+    """
+    from . import hooks as _hooks_mod
+    try:
+        cfg = _session_hooks(perms, role=False)
+        if not cfg.is_empty():
+            blk = _hooks_mod.first_block(_hooks_mod.run_hooks(
+                "PreToolUse", cfg, tool_name=name, arguments=arguments,
+                workspace=perms.workspace))
+            if blk is not None:
+                return blk.reason or blk.stderr or "blocked by PreToolUse hook"
+    except Exception:
+        pass
+    if not role:
+        return None
+    return _role_spec_pre_tool_block(perms, name, arguments)
+
+
+def _role_spec_pre_tool_block(perms, name: str,
+                              arguments: dict) -> Optional[str]:
+    """The refusal of the active role's PreToolUse spec hooks, or None.
+
+    Fails closed (role_specs, "Role hooks"): a hooks file that cannot be
+    read completely, a loader or runner that raises, and a hook that
+    times out or exits non-zero all refuse the call. A role without a
+    spec, or a spec without hooks, returns None.
+    """
+    role = (getattr(perms, "agent_role", "") or "").strip()
+    if not role:
+        return None
+    spec, refusal = _role_spec_or_refusal(role)
+    if refusal:
+        return refusal
+    if spec is None or not spec.hooks:
+        return None
+    from .role_specs import hooks_config
+    cfg = hooks_config(spec)
+    if not cfg.for_event("PreToolUse"):
+        return None
+    from . import hooks as _hooks_mod
+    try:
+        results = _hooks_mod.run_hooks(
+            "PreToolUse", cfg, tool_name=name, arguments=arguments,
+            workspace=getattr(perms, "workspace", None))
+    except Exception as exc:                            # noqa: BLE001
+        return (f"a PreToolUse hook of role {role!r} could not run "
+                f"({exc.__class__.__name__}); the call is refused")
+    blk = _hooks_mod.first_block(results)
+    if blk is None:
+        return None
+    return (blk.reason or blk.stderr.strip()
+            or f"blocked by a PreToolUse hook of role {role!r}")
 
 
 def _session_skills(perms, *, domain: str = "") -> list:
@@ -7885,13 +8174,51 @@ def _skill_listing(skills: list) -> str:
             f"name; a miss lists the full catalogue"
             if remaining_after else "")
         if parts and used + cost + len(notice) > _SKILL_LISTING_CHARS:
-            # This entry does not fit. The remainder counts it: names
-            # listed + announced remainder == total, always.
+            # This entry does not fit WITH ITS DESCRIPTION. The rest are
+            # named anyway, without one.
+            #
+            # MEASURED, and this is why: the entries are taken in order,
+            # so the ceiling used to decide by ALPHABET which skills the
+            # model could see at all -- 21 of 49 described and the other
+            # 28 reduced to a count. The folded-front-matter fix made
+            # every description real text instead of ">-", which made
+            # them longer, which pushed `git-errors` out of the listing
+            # entirely: a fix to the metadata made a skill invisible.
+            #
+            # A name is about 12 characters against a described entry's
+            # 80, so naming the remainder costs a fraction of describing
+            # it and removes the alphabet from the decision. Which skill
+            # APPLIES to a turn is answered by skill_pointers, not by
+            # this listing; this only has to make sure nothing is
+            # unnameable.
+            # Give back described entries ONE AT A TIME until the
+            # remaining names fit beside them, so the budget buys as
+            # many descriptions as it can while every skill is still
+            # named. Dropping all the descriptions at once would name
+            # 67 and describe none, and a bare name is a weak cue: the
+            # measured vocabulary of `casscf-setup` by title alone was
+            # {casscf, setup}, while the line under its heading says
+            # "CASSCF/NEVPT2 ... justified active space".
+            kept = list(parts)
+            while True:
+                named = [s.name for s in skills[len(kept):]]
+                tail = ("; also: " + ", ".join(named)) if named else ""
+                body = "; ".join(kept)
+                if len(body) + len(tail) <= _SKILL_LISTING_CHARS:
+                    return body + tail
+                if not kept:
+                    break
+                kept.pop()
+            # Not even the bare names fit. Then names only, which at
+            # least leaves nothing unnameable.
+            all_names = "; ".join(s.name for s in skills)
+            if len(all_names) <= _SKILL_LISTING_CHARS:
+                return all_names
+            # And only then the count, which is the old behaviour and
+            # now the last resort rather than the first.
             remainder = n - len(parts)
             cut = (f"; {remainder} more — call the skill tool with a "
                    f"name; a miss lists the full catalogue")
-            # The notice must fit too. If it does not, un-list entries
-            # until it does — never drop a skill silently to make room.
             while parts and len("; ".join(parts)) + len(cut) > \
                     _SKILL_LISTING_CHARS:
                 parts.pop()
@@ -8258,6 +8585,108 @@ _WRITE_TOOL_NAMES: frozenset[str] = frozenset({
     "make_plot",
 })
 
+#: The roles that hold the WHOLE tool surface, with the reason beside
+#: each. ``_role_allowlist`` returns None for a role it cannot derive a
+#: list for, and ``_tool_denied_for_role`` reads None as ALLOW -- which
+#: is correct for a generalist and silent for an omission. Measured: of
+#: the five routes the manifest offers, three resolved to None, and one
+#: of those three (``research_agent``) was a role whose own prompt names
+#: a bounded set of readers and searchers. Nothing had decided that; a
+#: missing front-matter key had.
+#:
+#: A route that resolves to None and is not named here is a test
+#: failure, so a mode added later cannot arrive unrestricted by
+#: omission. See
+#: tests/test_a_route_without_a_list_allows_everything.py.
+_ROLES_WITHOUT_A_TOOL_LIMIT: dict[str, str] = {
+    "solo_agent":
+        "the generalist: it is the whole product in one role and holds "
+        "the whole surface by design, bounded by the permission gate "
+        "rather than by a role list",
+    "":
+        "no role at all -- a plain session, which the gate and the "
+        "session allow-list bound instead",
+    "research_agent":
+        "bounded by a DERIVED deny-list rather than an allow-list: the "
+        "whole lab_/cluster_ families, the runners and the message "
+        "tools are refused, computed from the families so a tool added "
+        "to one of them is refused from the moment it exists. An "
+        "allow-list would be the stronger shape and is a separate "
+        "change: measured, the gate's own read-only classification "
+        "covers 27 of the 80 tools this role can reach and omits "
+        "web_search and web_fetch, which are its purpose, so the "
+        "conversion needs its reachable set enumerated rather than "
+        "derived from that classification",
+}
+
+
+#: The lab_/cluster_ tools that only REPORT state. Everything else in
+#: those two families ACTS on something outside the working tree, and so
+#: does a tool added to them next month: the acting set below is the
+#: family MINUS this one. A new ``lab_*`` is therefore denied to a
+#: read-only role from the moment it exists, until somebody deliberately
+#: names it a report here. That direction is the point -- the previous
+#: arrangement was a deny-list of what somebody had thought of, and what
+#: nobody thought of was every calculation, cluster and lab tool.
+#:
+#: These six stay reachable because the roles that read the work have a
+#: use for them and nothing is moved by reading. The gate's own
+#: ``_MCP_READONLY_TOOL_BASES`` classifies even these as side-effecting,
+#: which is a separate and smaller question: if that classification is
+#: right they belong below, and if it is wrong the fix is there and not
+#: a second opinion here.
+_HARDWARE_REPORTING_TOOLS: frozenset[str] = frozenset({
+    "lab_read", "lab_devices", "lab_plan_check",
+    "cluster_read", "cluster_status", "cluster_fetch",
+})
+
+#: Tools that act OUTSIDE the working tree: they start calculations,
+#: submit to a cluster, move a lab device or send a message. Named
+#: explicitly because they are MCP tools from delfin-tools and so are not
+#: in the native catalogue; ``_tool_denied_for_role`` strips the
+#: ``mcp__server__`` namespace, so a namespaced call is judged by these
+#: same base names.
+_EXTERNAL_RUNNER_TOOLS: frozenset[str] = frozenset({
+    "run_application", "submit_application", "register_module",
+    "save_application", "cancel_run", "draft_email", "publish_report",
+})
+
+
+def _external_effect_tool_names() -> frozenset[str]:
+    """Every tool that acts outside the working tree, derived.
+
+    MEASURED, and the reason this function exists rather than a literal
+    set: the six roles whose stated purpose is reading -- "Reviewers,
+    planners and the runtime watcher: they read the work and say what
+    they found", "Research reads and searches, it does not execute" --
+    were each allowed all 22 acting tools, ``lab_set`` and ``lab_estop``
+    among them. Their deny-lists carried ``_WRITE_TOOL_NAMES`` and
+    (for research) bash: file writes and the shell, and nothing about
+    calculations, clusters or hardware.
+
+    Severity, measured rather than asserted: UNATTENDED the side-effect
+    gate refuses all of them for want of an approval dialog, so this was
+    never an open door. ATTENDED it is one dialog and an approval, and
+    the dialog itself should not have been askable for a role whose job
+    is to read. A gap in depth, and a question the role model promised
+    would never be put.
+    """
+    # From tool_catalog, not the module-level alias: this runs while the
+    # deny-list literal below is being built, which is before that alias
+    # exists. The two are the same object once the module is loaded, and
+    # a test in tests/test_the_tool_catalogue_is_the_same_after_the_move.py
+    # pins that identity.
+    from .tool_catalog import _DOC_TOOLS_OPENAI as _catalogue
+
+    fam = {
+        str((entry.get("function") or {}).get("name") or "")
+        for entry in _catalogue
+    }
+    fam = {n for n in fam if n.startswith(("lab_", "cluster_"))}
+    return frozenset((fam | _EXTERNAL_RUNNER_TOOLS)
+                     - _HARDWARE_REPORTING_TOOLS)
+
+
 _ROLE_EXEC_DENYLIST: dict[str, frozenset[str]] = {
     # The office agent works on documents and data, not on chemistry.
     # The calc and ORCA-manual tools are not merely useless there — they
@@ -8266,16 +8695,22 @@ _ROLE_EXEC_DENYLIST: dict[str, frozenset[str]] = {
     "office_agent": _DELFIN_ONLY_TOOL_NAMES,
     # Reviewers, planners and the runtime watcher: they read the work and
     # say what they found. bash stays — these roles run tests and git.
-    "critic_agent": _WRITE_TOOL_NAMES,
-    "reviewer_agent": _WRITE_TOOL_NAMES,
-    "chief_agent": _WRITE_TOOL_NAMES,
-    "session_manager": _WRITE_TOOL_NAMES,
-    "runtime_agent": _WRITE_TOOL_NAMES,
+    # ... and they do not act outside the tree either. The write names
+    # alone left all of them able to start a calculation, submit to a
+    # cluster and move a lab device; measured, and refused only by the
+    # gate's want of a dialog in an unattended session.
+    "critic_agent": _WRITE_TOOL_NAMES | _external_effect_tool_names(),
+    "reviewer_agent": _WRITE_TOOL_NAMES | _external_effect_tool_names(),
+    "chief_agent": _WRITE_TOOL_NAMES | _external_effect_tool_names(),
+    "session_manager": _WRITE_TOOL_NAMES | _external_effect_tool_names(),
+    "runtime_agent": _WRITE_TOOL_NAMES | _external_effect_tool_names(),
     # Research reads and searches, it does not execute: the dashboard and
     # README promise "no shell commands" and this denylist is the
     # enforcement (tab_agent.py description, README Modes table). Unlike
     # the review roles above, research has no test/git loop to run.
-    "research_agent": _WRITE_TOOL_NAMES | frozenset({"bash", "bash_background"}),
+    "research_agent": (_WRITE_TOOL_NAMES
+                       | frozenset({"bash", "bash_background"})
+                       | _external_effect_tool_names()),
 }
 
 
@@ -8659,10 +9094,26 @@ def _mcp_calculation_verdict(base: str, args: dict):
     ``submit_calculation`` (ORCA and DELFIN mode), ``run_orca_input`` and a
     plain ``pipeline_run`` on a CONTROL.txt are checked; every other tool
     (a recalc, --define, extra arguments, the other workflow runners) is
-    not, and returns None: the dialog stays. So does
-    delfin-tools ``run_application``/``submit_application``: an
-    application's ``inputs`` are its own schema, which carries no charge,
-    spin or geometry this check could read.
+    not, and returns None: the dialog stays.
+
+    delfin-tools ``run_application``/``submit_application`` ARE checked
+    now, by ``calc_policy.judge_application_run``. They used to return
+    None here, on the ground that an application's ``inputs`` are its
+    own schema and carry no charge, spin or geometry. True of the
+    inputs, and it left the gate's cost gradient inverted: ``bash orca
+    job.inp`` was admitted with no dialog once the setup and the
+    resources passed, the adapter route was refused in an unattended
+    session for want of a dialog, and solo_agent.md told the model never
+    to launch an engine from bash. Three mechanisms, three answers, and
+    the model took the one that worked -- 20 hand-written inputs and 12
+    of 14 calculations abandoned on one measured run.
+
+    What the judge reads is the SAVED SPEC on disk plus the call's own
+    cores and inputs: the step list, the resource request against the
+    same unasked limit the bash path uses, and charge/mult where the
+    inputs give them. What it cannot read it SAYS, and an application it
+    cannot read at all still returns None -- so nothing here is loosened
+    for a call this cannot judge.
     """
     try:
         from . import calc_policy
@@ -8684,6 +9135,11 @@ def _mcp_calculation_verdict(base: str, args: dict):
                 int(a.get("maxcore") or 6000),
                 str(a.get("time_limit") or "12:00:00"),
                 budget=budget, job=job)
+        if base in ("run_application", "submit_application"):
+            return calc_policy.judge_application_run(
+                str(a.get("name") or ""), int(a.get("cores") or 1),
+                inputs=a.get("inputs") if isinstance(a.get("inputs"), dict)
+                else None)
         if base == "pipeline_run":
             control = Path(str(a.get("control_file") or "CONTROL.txt"))
             if (a.get("define") or a.get("extra_args") or a.get("overwrite")
@@ -8696,15 +9152,115 @@ def _mcp_calculation_verdict(base: str, args: dict):
     return None
 
 
-def _is_honoured_dry_run(name: str, arguments) -> bool:
-    """True when ``check_only`` on this call is a dry run its executor runs.
+def execute_mcp_call(name: str, arguments: dict, permissions,
+                     doc_executor) -> str:
+    """The ONE MCP dispatch: gate, call, wrap, post-hooks.
 
-    Only the native ``apply_patch`` has one (``git apply --check``). On any
-    other tool, and on every MCP tool, the flag is an argument the executor
-    may ignore -- an MCP server drops a key its schema does not name and
-    performs the call -- so it decides nothing.
+    Input: a namespaced tool name, a :data:`MCP_META_TOOLS` name, its
+    arguments, the session's permissions and the executor whose post-tool
+    hooks run afterwards. Output: the result string the caller returns to
+    whoever asked.
+
+    THE META NAMES BELONG HERE, NOT IN A BRANCH OF THE TURN LOOP. A branch
+    of their own asked the role list and then called the registry, so a deny
+    rule, the session's deny list and a PreToolUse hook -- three decisions
+    every other call in the same turn meets -- never ran for a resource read
+    (measured on cdadd9efb). What differs between a namespaced call and a
+    meta one is the TRANSPORT, and that is one argument to step 3 rather
+    than a second path.
+
+    WHY IT IS A FUNCTION. MCP tools skip ``_DocToolExecutor.execute``,
+    so these four steps lived inline in the agent loop -- and a Code
+    Mode program, whose RPC server calls ``execute``, could not reach a
+    single MCP tool. Two attempts added them to the program's
+    allow-list, passed their own tests and changed nothing: the name
+    got past the list and the executor answered "Unknown tool".
+
+    Extracted rather than copied. A second dispatch path is the way
+    round the gate that lives in step 2, and ``code_mode``'s own rule --
+    "there is exactly ONE launcher" -- exists for the same reason. One
+    function, two callers: the agent loop and the RPC server.
+
+    The four steps, in this order and for the reasons the loop recorded:
+
+    1. the UN-NAMESPACED base name, so a hook or an audit rule on
+       ``bash`` also covers ``mcp__kit-coding__bash``;
+    2. ``_mcp_call_refusal``: the PreToolUse hooks answer FIRST and a
+       blocking hook ends it, then the gate and any dialog it raises --
+       a shell-executing MCP tool runs REMOTELY and would otherwise
+       bypass the native gate entirely;
+    3. the registry call, with the agent session id riding in the
+       request rather than the spawn, and the result wrapped as
+       UNTRUSTED. That wrap stays for DELFIN's own servers too: a tool
+       DESCRIPTION is this repository's text (see
+       ``mcp_client.advertised_description``), and a RESULT is data
+       about the world -- a calculation's output, a file, a search
+       answer -- whoever served it;
+    4. the post-tool hooks, audit included, on the base name.
     """
-    return name == "apply_patch" and bool((arguments or {}).get("check_only"))
+    base = (name.rsplit("__", 1)[-1]
+            if name.startswith("mcp__") else name)
+    refusal = _mcp_call_refusal(name, arguments, permissions)
+    if refusal is not None:
+        result = refusal
+    else:
+        try:
+            if name in MCP_META_TOOLS:
+                # Step 3's transport for a resource read or a prompt render:
+                # the registry's own method, which names any connected
+                # server's item rather than one server's tool.
+                from . import mcp_client as _mcp2
+                _reg = _mcp2.get_registry(_hook_workspace(permissions))
+                if name == "mcp_read_resource":
+                    payload = _reg.read_resource(str(arguments.get("server", "")),
+                                                 str(arguments.get("uri", "")))
+                else:
+                    payload = _reg.get_prompt(
+                        str(arguments.get("name", "")),
+                        arguments.get("arguments") or {})
+                result = _wrap_untrusted(payload)
+            else:
+                from . import mcp_client as _mcp
+                # Always through the guard, with no way to hand a workspace
+                # past it: an optional override here was unused and was a way
+                # round the one check that keeps a project's own MCP config
+                # from starting processes.
+                ws = _hook_workspace(permissions)
+                sid = str(getattr(permissions, "task_session_id", "") or "")
+                result = _wrap_untrusted(
+                    _mcp.get_registry(ws).call(name, arguments,
+                                               agent_session_id=sid))
+        except Exception as exc:                        # noqa: BLE001
+            result = json.dumps({"error": f"MCP dispatch failed: {exc}"})
+    doc_executor._run_post_tool_hooks(base, arguments, permissions, result)
+    return result
+
+
+def _is_honoured_dry_run(name: str, arguments) -> bool:
+    """True when this call's OWN flag makes it a dry run its executor runs.
+
+    ``apply_patch`` has ``check_only`` (``git apply --check``); ``lab_run``
+    has ``dry_run``, which ``delfin.lab.tools._lab_run`` reads and honours
+    (it answers the judged plan with ``ran: false`` and writes nothing).
+    Both are decided by the ARGUMENT, never by the tool name alone -- which
+    is the point of this function: on any other tool, and on every MCP
+    tool, a dry-run-looking flag is an argument the executor may ignore (an
+    MCP server drops a key its schema does not name and performs the call),
+    so it decides nothing.
+
+    WHY lab_run IS NOT IN ``_PLAN_READONLY_TOOLS``. It was added to that set
+    in wave 44 and measured: plan mode -- the read-only profile -- called it
+    with ``dry_run: false``, the NAME-only gate admitted the call, the
+    workflow ran and the simulator's stirrer came back ``power: 'on'``. A
+    set of names cannot carry an argument-conditional permission, so the
+    tool stays out of the set and this decides the call instead.
+    """
+    if name == "apply_patch":
+        return bool((arguments or {}).get("check_only"))
+    if name == "lab_run":
+        # Absent means the tool's own default, which is the dry run.
+        return bool((arguments or {}).get("dry_run", True))
+    return False
 
 
 def _bare_tool_name(name: str) -> str:
@@ -8779,20 +9335,31 @@ def _tool_denied_for_role(role: str, name: str) -> bool:
     """Deny-by-default per-role execution check (pure, testable).
 
     Returns True when *role* has a defined execution allow-list AND *name*
-    is not on it, or when *role* has a deny-list that names it. Roles with
-    neither are never denied here. The ``mcp__server__tool`` namespace is
+    is not on it, or when *role* has a deny-list that names it. The
+    allow-list includes a role spec's ``tools:`` field
+    (``_role_allowlist``). Roles with neither are never denied here. The ``mcp__server__tool`` namespace is
     stripped so a namespaced call is judged by its underlying tool name.
     """
     base = name.rsplit("__", 1)[-1] if name.startswith("mcp__") else name
     deny = _ROLE_EXEC_DENYLIST.get(role or "")
     if deny is not None and base in deny:
         return True
-    allow = _ROLE_EXEC_ALLOWLIST.get(role or "")
+    allow = _role_allowlist(role or "")
     if allow is None:
         return False
     if name in _ALWAYS_ALLOWED_TOOLS or base in _ALWAYS_ALLOWED_TOOLS:
         return False
-    return base not in allow
+    if base not in allow:
+        return True
+    # A spec's list also says WHICH server: a bare name admits the native
+    # tool and DELFIN's own servers only, ``mcp__srv__tool`` that server
+    # (role_specs.admits). The base-name check above cannot tell them apart.
+    if role:
+        spec, _refusal = _role_spec_or_refusal(role)
+        if spec is not None and spec.tools is not None:
+            from .role_specs import admits
+            return not admits(spec.tools, name)
+    return False
 
 
 def _normalise_tool_names(names: Any) -> frozenset[str]:
@@ -9045,6 +9612,74 @@ def _rule_answers(perms, site: str, name: str, target=None) -> Optional[str]:
     return rule.text
 
 
+def known_tool_names(
+    tools: Optional[list[dict[str, Any]]] = None
+) -> frozenset[str]:
+    """Every name that IS a tool of this product, as one derivation.
+
+    Input: optionally a catalogue to read instead of the advertised one
+    (the tests pass a small list). Output: the names, bare and -- for the
+    ops server -- also namespaced.
+
+    Why it exists: two judges answered "is this a real tool name" from two
+    different sets, and neither was a superset of the other, so they
+    disagreed in BOTH directions. Measured 2026-11-20: the nine swarm lead
+    names passed ``unknown_tool_names`` and were refused by the preset
+    validator as "not a known tool", while the ops server's real
+    ``geometry_build_smiles`` / ``geometry_read_xyz`` /
+    ``geometry_add_hydrogens`` were reported as MISSPELT by a judge reading
+    the doc catalogue alone -- the catalogue carries none of the server's
+    102 ``tool_*`` functions.
+
+    The union, each part with the reason it belongs:
+
+    * the advertised catalogue -- what the model is offered;
+    * ``_ALWAYS_ALLOWED_TOOLS`` -- reachable whatever the session allows;
+    * ``_SWARM_LEAD_TOOL_NAMES`` -- dispatched through the swarm service
+      surface rather than the catalogue;
+    * ``_WRITE_TOOL_NAMES`` and ``_DELFIN_ONLY_TOOL_NAMES`` -- real tools a
+      preset may list;
+    * the ops server's ``tool_*`` functions, derived from the module so one
+      it registers later stays known automatically. EVERY ``tool_*``, not
+      only ``tool_geometry_*``: measured, the server defines 102 and the
+      geometry prefix derives 19, so 83 real tools would stay unknown.
+
+    ``mcp__`` names from other servers are NOT here: those are discovered
+    inside a turn, so at startup there is nothing to check them against
+    and a guess would be a false alarm. Callers skip them instead.
+    """
+    # Read from the module that defines it rather than from this module's
+    # own binding: that binding is made further down the file, so a caller
+    # reached during import -- which is what a preset validator is -- gets
+    # a NameError from the module-level name and the right list from here.
+    if tools is None:
+        from .tool_catalog import _DOC_TOOLS_OPENAI as catalogue
+    else:
+        catalogue = tools
+    names: set[str] = set()
+    for t in catalogue:
+        n = str(t.get("name")
+                or (t.get("function") or {}).get("name") or "")
+        if n:
+            names.add(n)
+    names |= set(_ALWAYS_ALLOWED_TOOLS)
+    names |= set(_SWARM_LEAD_TOOL_NAMES)
+    names |= set(_WRITE_TOOL_NAMES)
+    names |= set(_DELFIN_ONLY_TOOL_NAMES)
+    try:
+        from delfin.ops_server import server as _ops_server
+        for _n in dir(_ops_server):
+            if _n.startswith("tool_"):
+                base = _n[len("tool_"):]
+                names.add(base)
+                names.add(f"mcp__delfin-ops__{base}")
+    except Exception:
+        # The server is optional; without it the ops names stay unknown,
+        # which is the same answer this function gave before it existed.
+        pass
+    return frozenset(names)
+
+
 def unknown_tool_names(
     names: Any, tools: Optional[list[dict[str, Any]]] = None
 ) -> list[str]:
@@ -9059,13 +9694,10 @@ def unknown_tool_names(
     the turn, so at startup there is nothing to check them against and a
     guess would be a false alarm.
     """
-    catalogue = _DOC_TOOLS_OPENAI if tools is None else tools
-    known = {t.get("function", {}).get("name", "") for t in catalogue}
-    known |= set(_ALWAYS_ALLOWED_TOOLS)
-    # The swarm lead tools are dispatched through the swarm service
-    # surface, not the catalogue; a preset listing one is correct, not
-    # a typo.
-    known |= set(_SWARM_LEAD_TOOL_NAMES)
+    # The one derivation, shared with the preset validator: this judge
+    # used to read the catalogue plus the always-allowed and swarm-lead
+    # names only, which called the ops server's real tools misspelt.
+    known = known_tool_names(tools)
     return sorted(
         n for n in _normalise_tool_names(names)
         if not n.startswith("mcp__") and n not in known
@@ -9253,6 +9885,16 @@ _DEFAULT_PATH_DENY_GLOBS: tuple[str, ...] = (
     ".npmrc", "**/.npmrc", ".pypirc", "**/.pypirc", ".pgpass", "**/.pgpass",
     ".kube/**", "**/.kube/**", ".docker/config.json", "**/.docker/config.json",
     ".envrc", "**/.envrc", "*.env", "**/*.env",
+    # Two home secrets that sandbox.home_secret_paths masks in the cage and
+    # that nothing denied at the tool level, so the cage mask was their only
+    # layer -- and that mask is emitted only when the path already exists
+    # when the argv is built. Measured 2026-11-21: of 31 secret paths, a
+    # fresh HOME got ONE mask, and reading the unmasked file inside the cage
+    # succeeded. The other 29 are denied here as well (approval_codes,
+    # trust_store, messenger_sessions, messenger_pairing, user_schedules,
+    # credentials*), which is why these two are the ones added.
+    ".claude", ".claude/**", "**/.claude/**",
+    ".local/share/delfin-messenger/**", "**/delfin-messenger/**",
     # Common SSH private-key names even outside a .ssh/ directory.
     "id_rsa", "id_rsa.*", "id_dsa", "id_ecdsa", "id_ed25519",
     "**/id_rsa", "**/id_dsa", "**/id_ecdsa", "**/id_ed25519",
@@ -9555,6 +10197,17 @@ _DEFAULT_PATH_PROTECTED_GLOBS: tuple[str, ...] = (
     # the file exists to withhold.
     ".delfin/trusted_workspaces.json",
     "**/.delfin/trusted_workspaces.json",
+    # Role specs and their hooks files (role_specs): a spec states a
+    # role's lock and tool list, and a hooks file beside it is a command
+    # the harness runs for that role. Read from the state root, which a
+    # granted ``~/.delfin`` makes writable; a write here would let the
+    # contained party redraw its own boundary. A state root outside any
+    # ``.delfin`` directory ($DELFIN_STATE) is matched by its resolved
+    # path (``_is_role_spec_path``).
+    ".delfin/role_specs",
+    "**/.delfin/role_specs",
+    ".delfin/role_specs/**",
+    "**/.delfin/role_specs/**",
     # The user's settings file (user_settings.SETTINGS_FILE_NAME): it holds
     # the git roles and the approval posture. It lives in the home
     # directory, which is never a writable root, so the workspace boundary
@@ -9586,6 +10239,39 @@ def _memory_store_roots() -> tuple[Path, ...]:
     except Exception:
         pass
     return tuple(roots)
+
+
+def _role_spec_roots() -> tuple[Path, ...]:
+    """The user-side role-spec directories: ``~/.delfin/role_specs`` and
+    ``<state root>/role_specs`` when ``$DELFIN_STATE`` moves the state
+    root elsewhere. The shipped pack directory is source code and is
+    protected with the rest of the agent's files."""
+    roots = [Path.home() / ".delfin" / "role_specs"]
+    try:
+        from .state_paths import state_root
+        # The literal name, not role_specs.SPEC_DIRNAME: this must answer
+        # when role_specs itself cannot be imported.
+        roots.append(Path(state_root()) / "role_specs")
+    except Exception:                                   # noqa: BLE001
+        pass
+    return tuple(roots)
+
+
+def _is_role_spec_path(resolved) -> bool:
+    """Whether a write to *resolved* writes into a role-spec directory
+    (``_role_spec_roots``), by the path as given or its real path, or
+    names such a directory itself. Never raises: an error answers True,
+    so the write is asked about rather than let through."""
+    try:
+        cands = {Path(os.path.abspath(str(resolved))),
+                 Path(os.path.realpath(str(resolved)))}
+        roots: set[Path] = set()
+        for r in _role_spec_roots():
+            roots |= {Path(os.path.abspath(str(r))),
+                      Path(os.path.realpath(str(r)))}
+        return any(c == r or r in c.parents for c in cands for r in roots)
+    except Exception:                                   # noqa: BLE001
+        return True
 
 
 def _is_memory_store_path(resolved) -> bool:
@@ -9697,6 +10383,15 @@ def _shell_visible(cmd: str) -> str:
 # one is this call's own decision.
 _MODE_PIN: "_contextvars.ContextVar[Optional[list]]" = (
     _contextvars.ContextVar("delfin_perm_mode_pin", default=None))
+
+#: Set only by ``_merge_orchestration_worktrees`` around its own
+#: ``execute("worktree_merge", ...)``: the worktree it merges was created
+#: and reported by ``run_subagent``, not named by a model, so the merge may
+#: skip the check that the SOURCE lies in the workspace roots. A context
+#: variable rather than an argument, because a model can send any argument
+#: and none of them may lift that check.
+_FRAMEWORK_WORKTREE_MERGE: "_contextvars.ContextVar[bool]" = (
+    _contextvars.ContextVar("delfin_framework_worktree_merge", default=False))
 
 
 #: Per-stream output cap for a command a PERSON typed after `!`. The
@@ -10287,6 +10982,39 @@ def _suite_handover_note(n_files: int, job_id: str, watched: bool) -> str:
         "in the foreground: run_tests(target='tests/test_<module>.py').")
 
 
+class ReadTracker(dict):
+    """The edit baseline: mtime per path, and the file identity beside it.
+
+    ``identities`` is what closes the gap the mtime alone leaves: a file that
+    was rewritten and had its timestamp put back looks unchanged to an mtime
+    comparison (see :func:`_read_identity`). It lives on the dict rather than
+    in a second field because a sub-agent gets a COPY of the parent's tracker,
+    and two fields copied separately drift apart while one dict subclass is
+    copied whole.
+    """
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self.identities: dict[str, tuple] = {}
+
+    def __copy__(self) -> "ReadTracker":
+        clone = ReadTracker(self)
+        clone.identities = dict(self.identities)
+        return clone
+
+    def __deepcopy__(self, memo) -> "ReadTracker":
+        clone = ReadTracker(self)
+        clone.identities = dict(self.identities)
+        return clone
+
+    def copy(self) -> "ReadTracker":
+        return self.__copy__()
+
+    def clear(self) -> None:
+        super().clear()
+        self.identities.clear()
+
+
 @dataclass
 class KitToolPermissions:
     """Permission policy for KIT-Toolbox coding-agent tools.
@@ -10443,6 +11171,10 @@ class KitToolPermissions:
     # When None, calls to ``ask_user_question`` return a not-available
     # error to the model so it falls back to plain-prose questions.
     ask_user_callback: Optional[Callable[[dict], dict]] = None
+    # The user kept open decisions for themselves in this session ("frage
+    # nach, wenn du nicht sicher bist"; go_ahead.wants_to_be_consulted):
+    # a question that times out then stays theirs (ask_user_question).
+    consult_requested: bool = False
     # Plan-approval callback: receives the plan markdown the agent
     # submitted via ``exit_plan_mode`` and must return a dict::
     #   {"approved": bool, "new_mode": "default"|"acceptEdits"|"bypassPermissions"}
@@ -10473,7 +11205,12 @@ class KitToolPermissions:
     # to judge a "completed" against — which is how it came to run
     # against an empty ledger and flag every artefact task as unmet.
     evidence_provider: Optional[Callable[[], dict]] = None
-    read_tracker: dict[str, float] = field(default_factory=dict)
+    #: path -> mtime, as before; path -> (size, ctime_ns) in ``identities``.
+    #: A dict subclass rather than a second field so that everything which
+    #: already copies, shares or clears this dict -- a sub-agent's inherited
+    #: copy (subagents.py) in particular -- carries BOTH halves along without
+    #: knowing there are two.
+    read_tracker: dict[str, float] = field(default_factory=ReadTracker)
     # Paths the user explicitly REFUSED this session. A refusal has to hold
     # against every tool, not just the one that asked: a denied read_file was
     # trivially reproduced with `bash cat <same path>`, which defeats the
@@ -10594,7 +11331,35 @@ class KitToolPermissions:
         # managed_policy.coerce_mode names. One attribute, every route.
         if key == "mode" and isinstance(value, str):
             value = _managed_mode(value)
+        # A scope lock outlives the role that brought it. Switching mode
+        # stamps the next role on these same permissions (engine, the
+        # dashboard); a session that ran under a locked role and switched
+        # out of it would otherwise have its door back in the same
+        # workspace. The lock becomes the session's own, in
+        # ``lock_workspace``, which no role change clears.
+        # Whether the old role was locked is the answer recorded when it
+        # was assigned, not a fresh lookup: a spec that turns unreadable
+        # between the two would otherwise lock a session that never ran
+        # locked.
+        if key == "agent_role":
+            old = self.__dict__.get("agent_role") or ""
+            if (old and old != (value or "")
+                    and not self.__dict__.get("lock_workspace")
+                    and self.__dict__.get("_role_was_locked", False)):
+                object.__setattr__(self, "lock_workspace", True)
+                object.__setattr__(self, "_lock_notice", (
+                    f"scope lock kept: this session ran as {old!r}, which "
+                    f"is locked to {self.__dict__.get('workspace')}; it "
+                    "stays locked to that folder after the mode switch"))
+            object.__setattr__(self, "_role_was_locked",
+                               _role_is_scope_locked(value or ""))
         object.__setattr__(self, key, value)
+
+    def pop_lock_notice(self) -> str:
+        """The one-line notice of a scope lock kept over a mode switch,
+        once; "" when there is none."""
+        note = self.__dict__.pop("_lock_notice", "") or ""
+        return note
 
     def __post_init__(self) -> None:
         self.workspace = Path(self.workspace).expanduser().resolve()
@@ -10701,6 +11466,10 @@ class KitToolPermissions:
         guarantee that depends on the caller wiring it correctly is not a
         guarantee, and sub-agents inherit it because ``_derive_perms``
         copies the role.
+        A role is locked when it is in ``_SCOPE_LOCKED_ROLES`` or when its
+        declarative spec says ``scope_lock: true`` (``role_specs``), so a
+        specialist added as one spec file gets the lock without an edit
+        here.
 
         The WORKSPACE, because the role alone was wrong in one direction.
         Switching mode mid-session stamps the office role on the next turn
@@ -10712,7 +11481,7 @@ class KitToolPermissions:
         so a child relocated INTO a locked folder is locked too.
         """
         return bool(self.lock_workspace
-                    or (self.agent_role or "") in _SCOPE_LOCKED_ROLES
+                    or _role_is_scope_locked(self.agent_role)
                     or _workspace_is_locked(self.workspace))
 
     def all_workspace_roots(self) -> tuple[Path, ...]:
@@ -11082,7 +11851,18 @@ class KitToolPermissions:
         """chmod of a path, or pytest --basetemp, that lands outside every
         workspace root (red team LA: `chmod 000 /etc/hosts`, `chmod 600
         ../../f`, `pytest --basetemp=/elsewhere`). A path that cannot be
-        parsed counts as outside -- it goes to the confirm gate."""
+        parsed counts as outside -- it goes to the confirm gate.
+
+        Redirection targets are deliberately NOT judged here. Measured
+        2026-11-22 at the TOOL entry (_doc_executor.execute, not the
+        permission gate): the write-path gate already refuses every
+        redirect target outside the workspace roots, with its own
+        wording ("would write to '<target>', which is outside what you
+        may modify"), and it refuses relative, absolute, append and
+        stderr spellings alike. Judging them here as well replaced those
+        refusals with a question, which is weaker, and broke the
+        ephemeral-sink classification the write path uses.
+        """
         try:
             words = shlex.split(cmd)
         except ValueError:
@@ -11539,8 +12319,14 @@ def _sed_script_writes(cmd: str) -> bool:
 
 
 #: Options that make a reading program write a file or run a program.
+#: ``sort`` is NOT in this table: a deny-pattern cannot judge it. GNU
+#: getopt accepts any unambiguous long-option prefix, so ``--out=f``
+#: writes a file although the pattern looked for ``--output``, and
+#: ``--compress-program=PROG`` runs PROG although no pattern named it.
+#: Both ran unasked at the gate until 2026-11-22; the allow-list
+#: judgement lives in readonly_pipeline.sort_flags_write_or_run and is
+#: consulted in _reader_writes_or_runs below.
 _READER_ESCAPES = (
-    (r"^\s*sort\b", re.compile(r"(?:^|\s)(?:-o\S*|--output\b|-\w*o\b)")),
     (r"^\s*find\b", re.compile(
         r"(?:^|\s)-(?:fprint0?|fprintf|fls|exec|execdir|ok|okdir|delete)\b")),
     (r"^\s*tree\b", re.compile(r"(?:^|\s)(?:-o\b|--output\b)")),
@@ -11598,6 +12384,13 @@ def _reader_writes_or_runs(cmd: str) -> bool:
         # runs that word as a program.
         return any(not (w.startswith("-") or "=" in w) for w in rest) or \
             any(w in ("-S", "--split-string") for w in rest)
+    if first == "sort":
+        # An allow-list, because a deny-list cannot see an abbreviation
+        # getopt accepts (readonly_pipeline knows the read-only long
+        # options; everything else, --out=f and --compress-program=sh
+        # included, goes to the confirm gate).
+        from . import readonly_pipeline as _rop
+        return _rop.sort_flags_write_or_run(stripped)
     if first == "sed":
         return (_sed_loads_a_script_file(stripped)
                 or _sed_script_writes(stripped))
@@ -11847,11 +12640,6 @@ def _loop_body(cmd: str) -> "list[str] | None":
     return parts or None
 
 
-def _default_kit_permissions(cwd: Optional[Path] = None) -> KitToolPermissions:
-    """Conservative defaults: workspace = cwd, mode = 'default'."""
-    return KitToolPermissions(workspace=Path(cwd or Path.cwd()))
-
-
 # ---------------------------------------------------------------------------
 # Local doc-search tools (function calling for non-CLI backends)
 # ---------------------------------------------------------------------------
@@ -11974,6 +12762,7 @@ _SUBAGENT_SPAWN_TOOL_NAMES: frozenset[str] = frozenset({
 # has a lab manifest; the executor answers the same in its own refusal.
 _LAB_TOOL_NAMES: frozenset[str] = frozenset({
     "lab_devices", "lab_read", "lab_set", "lab_plan_check", "lab_estop",
+    "lab_run",
 })
 
 
@@ -12015,6 +12804,16 @@ class ToolSurfaceContext:
     # Whether remote.clusters names a cluster: the cluster tools have none
     # to act on otherwise (connection.connect refuses every name).
     has_clusters: bool = True
+    # Whether the workspace is a DELFIN (chemistry) one. Decides which
+    # schemas are HOT, not which tools exist: see _hot_tool_names. Default
+    # True so that what the budget measures is the LARGER of the two
+    # surfaces; the live request passes the real answer.
+    chemistry_workspace: bool = True
+    # The prompt modules the CURRENT request triggers (see
+    # task_prompt_modules). Decides which schemas are hot on this request,
+    # like chemistry_workspace. Default empty: a request that triggers
+    # nothing ships exactly the base hot set.
+    task_modules: frozenset[str] = frozenset()
 
 
 #: The tools that act on DELFIN's HPC clusters (cluster_tools.py).
@@ -12067,7 +12866,7 @@ def tool_unavailable_reason(
     deny = _ROLE_EXEC_DENYLIST.get(ctx.role or "")
     if deny is not None and base in deny:
         return f"role {ctx.role!r} may not execute this tool"
-    allow = _ROLE_EXEC_ALLOWLIST.get(ctx.role or "")
+    allow = _role_allowlist(ctx.role or "")
     if allow is not None and base not in allow:
         return f"role {ctx.role!r} may not execute this tool"
     session = _session_tool_refusal(
@@ -12103,34 +12902,279 @@ def tool_unavailable_reason(
     return None
 
 
-def advertisable_tools(
+#: The tools whose SCHEMA rides on every request. Derived from
+#: 81,949 real tool calls in ~/.delfin/tool_traces by one rule --
+#: at least 50 calls, plus every tool the gate always permits
+#: (_ALWAYS_ALLOWED_TOOLS) and `subagent` -- and the counts are kept
+#: beside the names so the rule can be re-applied rather than guessed
+#: at. Measured: these 27 cost 3,992 tokens and cover 99% of all calls,
+#: against 11,729 for all 96.
+#:
+#: TWO TOOLS ARE HERE DESPITE BEING RARE, and for the same reason:
+#: `subagent` (133 calls, 444 tokens -- the most expensive single
+#: schema) and `ask_user_question` (32 calls, 245 tokens). Both are
+#: already UNDER-used and deferring them would make that worse: six
+#: specialist roles named nowhere in the prompt were chosen zero times
+#: in 79,056 calls, and a measured session gave four of seven choices
+#: as a prose list while ask_user_question was bound. Cost is not the
+#: only axis.
+#:
+#: NOT a hand-picked list of favourites. A tool missing here is still
+#: executable and still named in `deferred_tool_listing`; what it loses
+#: is the schema in the request, which `describe_native_tool` returns.
+_HOT_TOOL_NAMES: frozenset[str] = frozenset({
+    "ask_user_question",     #     32
+    "bash",                  #  46992
+    "bash_background",       #    407
+    "bash_output",           #    363
+    "bash_status",           #    534
+    "edit_file",             #   4379
+    "enter_worktree",        #     57
+    "exit_plan_mode",        #     30
+    "exit_worktree",         #    112
+    "grep_file",             #   3581
+    "list_files",            #    211
+    "multi_edit",            #    537
+    "orca_explain",          #     77
+    "read_file",             #  14352
+    "remember",              #    655
+    "report_verdict",        #    228
+    "run_tests",             #    834
+    "search_docs",           #     50
+    "skill",                 #    455
+    "subagent",              #    133
+    "subagent_result",       #     79
+    "task_create",           #   1061
+    "task_list",             #   1658
+    "task_update",           #   2006
+    "undo_changes",          # p4: real runs (scratch/realrun) showed the
+                               # deferred-schema path failing: the undo was
+                               # never callable from the session toolset
+    "web_fetch",             #     80
+    "web_search",            #     53
+    "write_file",            #   2372
+})
+
+def _role_defers(role: str) -> bool:
+    """Whether deferral applies to a role's surface at all.
+
+    Only to a role WITHOUT an execution allow-list. A role with one --
+    office_agent, dashboard_agent, workflow-operator -- already has a
+    curated surface: its list is its choice. And the hot set was derived
+    from a generalist's calls and never measured for those roles.
+    Measured in a second review on 2026-11-23: applied to them it removed
+    describe_native_tool (on no role's list), so their deferred tools had
+    neither a listing nor a way to fetch a schema, and the office agent
+    lost read_document, its own core tool.
+    """
+    return _role_allowlist(role or "") is None
+
+
+#: The tools a triggered prompt module describes. The module's prompt
+#: text teaches these tools; with their schemas deferred the model reads
+#: the guidance and then has to fetch each schema first. Measured on a
+#: field install (solo mode, an .xlsx request in German): the generalist
+#: listed the workspace, fetched read_document and edit_sheet through
+#: describe_native_tool and ended three turns empty; 243 of 330 failed
+#: turns on that install were empty turns. Chemistry is not here: its
+#: tools are hot through the workspace and stripped outside one.
+_MODULE_TOOL_NAMES: dict[str, frozenset[str]] = {
+    "documents": _OFFICE_TOOL_NAMES,
+    "notebook": frozenset({"notebook_read", "notebook_edit"}),
+}
+
+
+def _message_user_text(messages: Optional[list]) -> str:
+    """The text the user wrote across *messages*. Tool results are left
+    out: a listing that names an .xlsx is not a request about one."""
+    parts: list[str] = []
+    for m in messages or ():
+        if not isinstance(m, dict) or m.get("role") != "user":
+            continue
+        c = m.get("content")
+        if isinstance(c, str):
+            parts.append(c)
+        elif isinstance(c, list):
+            parts.extend(str(b.get("text") or "") for b in c
+                         if isinstance(b, dict) and b.get("type") == "text")
+    return "\n".join(parts)
+
+
+def task_prompt_modules(messages: Optional[list]) -> frozenset[str]:
+    """The tool-carrying prompt modules the user's messages trigger.
+
+    Read off the SAME trigger table that decides which prompt sections
+    ship (``PromptLoader._MODULE_TRIGGERS``), so there is one keyword
+    list. Matched over the whole history, so within a session the set
+    only grows and the tool prefix stays stable from the turn it first
+    triggers on.
+    """
+    text = _message_user_text(messages).lower()
+    if not text:
+        return frozenset()
+    try:
+        from .prompt_loader import PromptLoader
+        table = PromptLoader._MODULE_TRIGGERS
+    except Exception:
+        return frozenset()
+    return frozenset(name for name, triggers in table.items()
+                     if name in _MODULE_TOOL_NAMES
+                     and any(t in text for t in triggers))
+
+
+def _hot_tool_names(chemistry: bool,
+                    modules: frozenset[str] = frozenset()
+                    ) -> frozenset[str]:
+    """The tools whose schema is sent on every request: ONE answer.
+
+    ``_HOT_TOOL_NAMES`` was derived from 81,949 real calls, and a second
+    review measured whose: of 584 sessions with tool calls, 28 (4%) used
+    any chemistry tool. So it is a coding agent's hot set. In a DELFIN
+    workspace the repository's own chemistry classification,
+    ``_DELFIN_ONLY_TOOL_NAMES``, is hot as well -- outside one those tools
+    are stripped before deferral and this adds nothing. The hot set also
+    follows the TASK: each prompt module the request triggers (*modules*,
+    see ``task_prompt_modules``) adds the tools it describes.
+
+    Both the request path and ``advertisable_tools`` ask this, so the
+    budget measures what ships. They used to read the frozen set each on
+    their own, and this change would have made them disagree.
+    """
+    hot = _HOT_TOOL_NAMES
+    if chemistry:
+        hot = hot | _DELFIN_ONLY_TOOL_NAMES
+    for module in modules:
+        hot = hot | _MODULE_TOOL_NAMES.get(module, frozenset())
+    return hot
+
+
+#: Below this many measured calls a tool's schema is deferred. The
+#: threshold is the knob and the measurement is the reason: 300 and 100
+#: both gave 98% coverage, 50 gives 99% at 3,992 tokens, 25 gives 99%
+#: at 4,617. 50 is the point where another 600 tokens buys nothing.
+_HOT_CALL_THRESHOLD = 50
+
+
+def _tool_name_of(entry: dict) -> str:
+    return str((entry.get("function") or {}).get("name") or "")
+
+
+def deferred_tool_names(
     tools: list[dict[str, Any]], ctx: Optional[ToolSurfaceContext] = None
-) -> list[dict[str, Any]]:
-    """Drop every tool *ctx* could not execute anyway."""
+) -> list[str]:
+    """The executable tools whose SCHEMA is not in the request, sorted.
+
+    Everything the context could execute, minus the hot set and minus
+    ``describe_native_tool`` itself. Computed from the same list the
+    request is built from, so the listing can never name a tool the
+    role cannot run.
+    """
     ctx = ctx or ToolSurfaceContext()
-    return [
+    if not _role_defers(ctx.role):
+        return []
+    out = []
+    for entry in tools:
+        name = _tool_name_of(entry)
+        if not name or name in _hot_tool_names(ctx.chemistry_workspace,
+                                               ctx.task_modules):
+            continue
+        if name == "describe_native_tool":
+            continue
+        if tool_unavailable_reason(name, ctx) is None:
+            out.append(name)
+    return sorted(out)
+
+
+def deferred_tool_listing(role: str = "",
+                          tools: Optional[list[dict[str, Any]]] = None
+                          ) -> str:
+    """The deferred tools, as names, for the one cue the model gets.
+
+    A capability with no cue is a capability nobody uses, measured here
+    twice: six specialist roles callable and named nowhere were chosen
+    zero times in 79,056 tool calls, and 29 of 67 skills sat past a
+    listing cap. So the names are always sent even when the schemas are
+    not -- about 340 characters per 50 names, against 6,799 tokens of
+    schema for the tools with fewer than ten calls each.
+    """
+    catalogue = tools if tools is not None else _DOC_TOOLS_OPENAI
+    names = deferred_tool_names(catalogue, ToolSurfaceContext(role=role))
+    if not names:
+        return ""
+    return (", ".join(names)
+            + ". Call describe_native_tool(name=...) for one of these "
+              "before using it; its schema is not in this request.")
+
+
+def advertisable_tools(
+    tools: list[dict[str, Any]], ctx: Optional[ToolSurfaceContext] = None,
+    *, defer: bool = False,
+) -> list[dict[str, Any]]:
+    """Drop every tool *ctx* could not execute anyway, then DEFER the cold ones.
+
+    Measured over 81,949 real tool calls: the 96 tools advertised to a
+    solo session cost 11,729 tokens of schema on EVERY request, ten of
+    them are 95% of all calls, and 61 with fewer than ten calls each
+    cost 6,799 of those tokens. The hot set (_HOT_TOOL_NAMES, derived
+    by one rule from the same data) is 27 tools, 3,992 tokens, 99% of
+    calls.
+
+    A deferred tool is NOT removed: it stays executable, it is named in
+    ``deferred_tool_listing`` and its schema arrives through
+    ``describe_native_tool``. Deferral that broke execution would be
+    worse than the cost it saves, which is why that is the one
+    assertion in the acceptance pair that was green before this change.
+
+    THE DEFAULT IS ``defer=False``: every tool the context can execute,
+    which is what this function returned before deferral existed. A
+    caller asking for the SHIPPED surface -- the request budget, the cost
+    report -- passes ``defer=True`` and says so. The first version made
+    deferral the default, which changed the meaning of an existing
+    function for every caller at once, and two of them were then wrong
+    without anything failing nearby: ``report_tools`` computed "never
+    used" over the shipped set and so lost exactly the never-used tools
+    (they are the deferred ones), and the REPL's ``/tools`` would have
+    answered "what am I offered" with 34 of 97 callable tools.
+    """
+    ctx = ctx or ToolSurfaceContext()
+    out = [
         t for t in tools
-        if tool_unavailable_reason(t.get("function", {}).get("name", ""), ctx)
-        is None
+        if tool_unavailable_reason(_tool_name_of(t), ctx) is None
     ]
+    if not defer or not _role_defers(ctx.role):
+        return out
+    hot = _hot_tool_names(ctx.chemistry_workspace, ctx.task_modules)
+    return [t for t in out
+            if _tool_name_of(t) in hot
+            or _tool_name_of(t) == "describe_native_tool"]
 
 
 def role_tool_surface_report(
     roles: Optional[list[str]] = None,
     tools: Optional[list[dict[str, Any]]] = None,
+    *, defer: bool = False,
 ) -> dict[str, dict[str, Any]]:
     """Advertised surface + token cost per role.
 
     ``""`` is the unrestricted baseline (any role without an execution
     allow-list). Every role carrying an allow-list is reported next to it, so
     the saving from role scoping is measurable rather than asserted.
+
+    That comparison is about what each role can CALL, so the default is the
+    available surface (``defer=False``), as it was before deferral existed.
+    ``defer=True`` reports what ships on a request instead. Making shipped
+    the default changed the baseline under its oldest caller: the office
+    scoping test compares office (38 tools, 5,196 tokens -- unchanged)
+    with ``""``, and ``""`` alone shrank to 4,586 once deferred, so a
+    scoping that had not moved read as "widened back out" in CI.
     """
     catalogue = _DOC_TOOLS_OPENAI if tools is None else tools
     names = roles if roles is not None else [
         "", *sorted(set(_ROLE_EXEC_ALLOWLIST) | set(_ROLE_EXEC_DENYLIST))]
     out: dict[str, dict[str, Any]] = {}
     for role in names:
-        advertised = advertisable_tools(catalogue, ToolSurfaceContext(role=role))
+        advertised = advertisable_tools(
+            catalogue, ToolSurfaceContext(role=role), defer=defer)
         out[role] = {
             "count": len(advertised),
             "total_tokens": sum(estimate_schema_tokens(t) for t in advertised),
@@ -12601,6 +13645,78 @@ def _truncate_table_result(text: str, cap: int) -> str:
             return ""
 
 
+_GRID_ROW_RE = re.compile(r"^\s*(\d+) \| ")
+_GRID_HEAD_RE = re.compile(r" — (\d+) rows x (\d+) columns")
+
+
+def _truncate_grid_result(text: str, cap: int, args: Optional[dict] = None) -> str:
+    """Cut a read_document sheet grid at a row boundary, and name the next call.
+
+    The grid is plain text, so it used to fall through to the head-and-tail
+    rule. Measured on a 737 x 21 sheet read with max_cols=7, max_rows=200:
+    the tool returned ~36-62k chars, the model saw ~5k of them -- the first
+    three rows, the last nine, a "... chars from the middle omitted" marker
+    and, below it, the reader's own "NOTE: showing rows 120-319" that was no
+    longer true. Nothing said which rows were missing or how to get them, and
+    the model re-issued the identical read until the repeat guard ended the
+    turn. Here whole rows are dropped from the end until the text fits; the
+    stale "showing rows" note is replaced by one that states the rows shown,
+    the rows not shown, the exact follow-up call, and that a job over the
+    whole table is scripted rather than read into the conversation.
+
+    Returns the cut text, or "" when the text is not such a grid or cannot
+    be made to fit by dropping rows (the caller then keeps head-and-tail).
+    """
+    if not text or len(text) <= cap:
+        return ""
+    lines = text.split("\n")
+    head = _GRID_HEAD_RE.search(lines[0])
+    if not head:
+        return ""
+    idx = [i for i, ln in enumerate(lines) if _GRID_ROW_RE.match(ln)]
+    if len(idx) < 2 or idx[-1] - idx[0] + 1 != len(idx):
+        return ""
+    first, last = idx[0], idx[-1]
+    prefix = lines[:first]
+    rows = lines[first:last + 1]
+    suffix = [ln for ln in lines[last + 1:]
+              if not ln.startswith("NOTE: showing rows")]
+    total = int(head.group(1))
+    last_no = int(_GRID_ROW_RE.match(rows[-1]).group(1))
+    first_no = int(_GRID_ROW_RE.match(rows[0]).group(1))
+    a = dict(args or {})
+
+    def _call(start: int, n: int) -> str:
+        parts = [f"path={json.dumps(str(a.get('path', '')), ensure_ascii=False)}"]
+        if a.get("sheet"):
+            parts.append(f"sheet={json.dumps(str(a['sheet']), ensure_ascii=False)}")
+        parts += [f"start_row={start}", f"max_rows={n}"]
+        for key in ("max_cols", "start_col"):
+            if a.get(key) not in (None, ""):
+                parts.append(f"{key}={a[key]}")
+        return "read_document(" + ", ".join(parts) + ")"
+
+    def _build(k: int) -> str:
+        shown_last = int(_GRID_ROW_RE.match(rows[k - 1]).group(1))
+        note = (
+            f"NOTE: cut to fit the tool-result window: rows {first_no}-"
+            f"{shown_last} are shown, rows {shown_last + 1}-{last_no} of this "
+            f"read are NOT shown (the sheet has {total} rows). Next page: "
+            f"{_call(shown_last + 1, k)}. Do not repeat the same call -- it "
+            "returns the same cut. A job over the whole table (split it into "
+            "sheets, regroup it, copy every row) is not done by reading it "
+            "here: write a Python script with openpyxl and run it with bash.")
+        return "\n".join(prefix + rows[:k] + suffix + ["", note])
+
+    k = len(rows) - 1
+    while k > 0:
+        out = _build(k)
+        if len(out) <= cap:
+            return out
+        k -= 1
+    return ""
+
+
 def _smart_truncate(text: str, cap: int, label: str) -> str:
     """Cap a long output by keeping HEAD and TAIL.
 
@@ -13047,7 +14163,36 @@ _CONTINUE_TEXT = {
     "announced": ("[Continue] Your answer announces a step you did not "
                   "take. Take it now, or say in your answer that it is "
                   "not done."),
+    # After the model inspected a tool (or was told a tool cannot do it)
+    # and then ended with no text. Measured on a field install: 243 of 330
+    # failed turns were empty turns, the measured one right after
+    # describe_native_tool, with bash and python available all along.
+    "inspected_empty": ("[Continue] You ended with no answer after "
+                        "inspecting a tool. If no tool does the step, write "
+                        "a short script (Python preferred), run it with "
+                        "bash and check its result. If the work truly "
+                        "cannot be done, or a gate refused it, say why in "
+                        "one sentence; a script is not a way around a "
+                        "refusal."),
 }
+
+# What a tool result says when the tool cannot do the step: the cue, next
+# to describe_native_tool, that the model looked for a tool and found none.
+_CANNOT_DO_RE = re.compile(
+    r"\b(?:cannot|can't|can not|not supported|unsupported|not available|"
+    r"unknown tool|no such tool)\b", re.IGNORECASE)
+
+
+def _inspected_then_stopped(turn_tool_names, api_messages) -> bool:
+    """Whether the turn looked for a tool and then stopped: it called
+    describe_native_tool, or its last tool result says a tool cannot do
+    the step."""
+    if "describe_native_tool" in (turn_tool_names or ()):
+        return True
+    for m in reversed(api_messages or ()):
+        if isinstance(m, dict) and m.get("role") == "tool":
+            return bool(_CANNOT_DO_RE.search(str(m.get("content") or "")[:2000]))
+    return False
 
 
 def _tv_has_code_edit(acc) -> bool:
@@ -13247,12 +14392,16 @@ def _related_test_files(edited_paths: list, scope) -> list[str]:
 
 def _scoped_test_cmd_for_edits(edited_paths: list, scope) -> str:
     """A pytest command over the test files that cover the edited modules
-    (_related_test_files). Returns "" when no such test file exists."""
+    (_related_test_files). Returns "" when no such test file exists.
+
+    No try/except around the lookup, deliberately: the auto-verify caller
+    treats "" as "no test covers these edits" and says so to the model, and
+    two branches below that sentence becomes the reason a run is skipped.
+    A failure to COMPUTE the list is not the same fact, and reporting it as
+    one is how "no signal" masquerades as "verified".
+    """
     import shlex
-    try:
-        files = _related_test_files(edited_paths, scope)
-    except Exception:
-        return ""
+    files = _related_test_files(edited_paths, scope)
     if not files:
         return ""
     return "python -m pytest -x -q " + " ".join(shlex.quote(f) for f in files)
@@ -13445,15 +14594,13 @@ def _run_auto_verify(edited_paths: list, mode: str, command: str,
             scope = _scoped_test_dir(edited_paths, workspace) or Path(workspace)
             # A configured command is the user's own choice of what "the
             # tests" are, so it is run as given.
-            related = [] if command else _related_test_files(edited_paths, scope)
-            if related:
-                import shlex
-                cmd = "python -m pytest -x -q " + " ".join(
-                    shlex.quote(f) for f in related)
-                st["command"] = cmd
+            scoped = ("" if command
+                      else _scoped_test_cmd_for_edits(edited_paths, scope))
+            if scoped:
+                st["command"] = scoped
                 st["scoped"] = True
                 prob, timed_out = _run_test_command(
-                    cmd, scope, _RELATED_TEST_TIMEOUT_S, perms)
+                    scoped, scope, _RELATED_TEST_TIMEOUT_S, perms)
                 if timed_out:
                     st["skipped"] = True
                     st["timed_out"] = True
@@ -13713,6 +14860,63 @@ _CLASSIFIED_NETWORK_TOOLS = frozenset({
 # _CLASSIFIER_PROBE_INTERVAL_S until it answers. Counted per model call,
 # not per action: a skipped call while down is not new evidence.
 _CLASSIFIER_RETRY_DELAY_S = 0.5
+
+#: The longest the watcher waits before its one retry when the SERVER
+#: stated a wait. The watcher sits in front of an action, so a longer
+#: stated wait is not sat out: the call fails as it always did and an
+#: action that leaves the workspace is held. Ten seconds covers the
+#: per-minute limits measured here ("Try again ... (in 1s)") with room.
+_CLASSIFIER_RETRY_WAIT_MAX_S = 10.0
+
+#: A 429 that states no wait: a per-minute bucket refilling, so the
+#: retry waits a short step rather than the half second meant for a
+#: dropped connection -- which meets the same limit again.
+_CLASSIFIER_RATE_LIMIT_STEP_S = 2.0
+
+#: The watcher's sleep, a seam like _classifier_clock: tests advance a
+#: virtual clock through it instead of sleeping.
+_classifier_sleep = time.sleep
+
+
+def _classifier_retry_delay(exc: BaseException) -> Optional[float]:
+    """Seconds before the watcher's ONE retry after *exc*, or None for none.
+
+    MEASURED 2026-11-23: six agents shared a KIT key whose binding limit is
+    60 requests a minute, and the watcher spends from the same allowance.
+    KIT answered "Try again at ... UTC (in 1s)", the watcher retried after
+    its fixed 0.5 s, met the same limit, and held the action for want of a
+    verdict. The main stream already lets the server's own wait outrank
+    the ladder; this is the same rule for the watcher:
+
+      * a wait the server STATES -- a Retry-After header, else KIT's
+        "(in Ns)" in the body -- is waited, plus a quarter second for the
+        rounding in "1s";
+      * a stated wait beyond _CLASSIFIER_RETRY_WAIT_MAX_S answers None:
+        not sat out in front of an action, so the call fails as before;
+      * a 429 stating no wait waits _CLASSIFIER_RATE_LIMIT_STEP_S;
+      * anything else keeps _CLASSIFIER_RETRY_DELAY_S.
+    """
+    stated: Optional[float] = None
+    try:
+        stated = _retry_after_stated_seconds(exc)
+    except Exception:
+        stated = None
+    if stated is None:
+        import re as _re
+        m = _re.search(r"\(in (\d+(?:\.\d+)?)\s*s\)", str(exc))
+        if m:
+            try:
+                stated = float(m.group(1))
+            except ValueError:
+                stated = None
+    if stated is not None:
+        if stated > _CLASSIFIER_RETRY_WAIT_MAX_S:
+            return None
+        return max(stated, _CLASSIFIER_RETRY_DELAY_S) + 0.25
+    status = getattr(exc, "status_code", None)
+    if status == 429 or "ratelimit" in type(exc).__name__.lower():
+        return _CLASSIFIER_RATE_LIMIT_STEP_S
+    return _CLASSIFIER_RETRY_DELAY_S
 _CLASSIFIER_BREAKER_FAILURES = 3
 _CLASSIFIER_PROBE_INTERVAL_S = 60.0
 _classifier_clock = time.monotonic
@@ -14772,6 +15976,95 @@ _BASH_CONTENT_VIEWERS = frozenset({
 })
 
 
+def _read_identity(path: Path) -> Optional[tuple]:
+    """What a file looked like when it was read: (size, ctime_ns), or None.
+
+    ``read_tracker`` holds one number per file -- the mtime -- and about
+    twenty places read it as a number, so its meaning is not changed here.
+    This is the second half of the same record, kept beside it, and it is
+    what closes the gap mtime alone leaves.
+
+    The mtime answers "was this file written LATER than I read it". A change
+    that leaves the stamp where it was -- ``cp -p`` or ``rsync -t`` restoring
+    it, ``git checkout`` of a tracked file with an older blob, an editor that
+    preserves mtime, anything calling ``os.utime`` -- passes that question,
+    and the edit then lands on content the model never saw. Both shapes are
+    measured in experiments/parity/p1-edit-guard.
+
+    The size catches a rewrite whose length differs. The ctime cannot be set
+    from userspace at all, so it catches a same-length rewrite whose mtime
+    was put back.
+    """
+    try:
+        st = Path(path).stat()
+    except OSError:
+        return None
+    return (st.st_size, st.st_ctime_ns)
+
+
+def _record_baseline(tracker: Any, path: Path, key: Any = None) -> None:
+    """Record that ``path`` was read: the mtime as before, and its identity.
+
+    One helper for every place that establishes a baseline, so no site is
+    left behind as the record grows. Never raises: a baseline is an aid, and
+    a file that vanished under us is reported by the tool that wanted it.
+    """
+    if not isinstance(tracker, dict):
+        return
+    p = Path(path)
+    try:
+        stamp = p.stat().st_mtime
+    except OSError:
+        return
+    if key is None:
+        try:
+            key = str(p.resolve())
+        except OSError:
+            key = str(p)
+    tracker[key] = stamp
+    identities = getattr(tracker, "identities", None)
+    if isinstance(identities, dict):
+        ident = _read_identity(p)
+        if ident is None:
+            identities.pop(key, None)
+        else:
+            identities[key] = ident
+
+
+def _baseline_drift(tracked: Any, path: Path, identities: Any = None) -> str:
+    """Has the file moved since it was read? ``""`` means no.
+
+    Two questions, because one is not enough: the mtime as before (a rewrite
+    after the read), and the file's identity where one was recorded (a
+    rewrite whose stamp was put back). ``identities`` is
+    ``ReadTracker.identities``; without it only the mtime is asked, which is
+    the behaviour every existing caller had.
+
+    Returns a short phrase naming what moved, for the refusal to quote.
+    """
+    p = Path(path)
+    try:
+        st = p.stat()
+    except OSError:
+        return ""
+    try:
+        if st.st_mtime > float(tracked) + 1e-3:
+            return "mtime mismatch"
+    except (TypeError, ValueError):
+        return ""
+    if isinstance(identities, dict):
+        was = identities.get(str(p))
+        if isinstance(was, tuple) and len(was) == 2:
+            size, ctime = was
+            if int(size) != st.st_size:
+                return "rewritten, same timestamp"
+            if int(ctime) != st.st_ctime_ns:
+                # Same length, same mtime, a new ctime: the file was
+                # rewritten and its timestamp put back.
+                return "rewritten with its timestamp put back"
+    return ""
+
+
 def _baseline_shell_reads(perms: Any, fn_args: Any, result: Any) -> None:
     """A file printed through the shell counts as read for edit_file.
 
@@ -14831,7 +16124,7 @@ def _baseline_shell_reads(perms: Any, fn_args: Any, result: Any) -> None:
                     p = base / p
                 if p.is_file():
                     r = p.resolve()
-                    tracker[str(r)] = r.stat().st_mtime
+                    _record_baseline(tracker, r)
             except OSError:
                 continue
 
@@ -16175,6 +17468,62 @@ VIEW_IMAGE_NOTE = (
     "they do not see it unless you send it there.")
 
 
+_IO2_REFUSE_TEMPLATE = (
+    "hpc_io_check refused: the sbatch script would load the shared Lustre "
+    "file system. {text} Fix the script and submit again.")
+
+
+def _io2_sbatch_gate_verdict(cmd: str):
+    """The IO2 Lustre check for a bash command, shared by BOTH bash routes.
+    Called by :meth:`_DocToolExecutor._execute_bash` (foreground) and by
+    :meth:`_DocToolExecutor._execute_bash_background`, so the two cannot
+    drift: a walking submit typed into either tool reaches neither sbatch
+    nor the background job registry.
+
+    Input: the command text. Output: ``(may_run, error_json, warn_note)``
+    where ``may_run`` False means do not run anything, ``error_json`` is
+    the payload written as the tool result for a refusal, and
+    ``warn_note`` is the message to attach when the command runs ("" when
+    there is nothing to say).
+
+    Semantics, unchanged from the foreground hook:
+    - ``refuse`` -> the command must not run; the finding text is the
+      result, under the same ``{error, code: io_check_refused}`` shape the
+      dashboard and ``cluster_submit`` use.
+    - ``warn`` -> the command runs and the warning is attached.
+    - ``allow`` -> untouched.
+
+    A crash in the checker must not take the bash tool down, and must not
+    refuse an ordinary command (a bug in a checker is not a permission
+    decision). It fails CLOSED only where the command can submit: an
+    ``sbatch``-bearing command is refused with the checker's error, and
+    anything else runs with the error noted so it stays visible.
+    """
+    try:
+        from delfin import hpc_io_check as _io2_check
+        verdict, text, may_run = _io2_check.sbatch_gate(cmd,
+                                                        env=dict(os.environ))
+    except Exception as exc:  # noqa: BLE001 - see the docstring
+        if "sbatch" in cmd:
+            return False, json.dumps({
+                "error": (
+                    "hpc_io_check refused: the check itself failed "
+                    f"({exc.__class__.__name__}: {exc}); run the sbatch "
+                    "through the dashboard submit tab or cluster_submit, "
+                    "where the check is wired, or ask the person."),
+                "code": "io_check_refused",
+            }), ""
+        return True, None, (
+            "hpc_io_check could not run "
+            f"({exc.__class__.__name__}: {exc}); the command ran unchecked.")
+    if not may_run:
+        return False, json.dumps({"error": text,
+                                  "code": "io_check_refused"}), ""
+    if verdict == "warn" and text:
+        return True, None, text
+    return True, None, ""
+
+
 class _DocToolExecutor:
     """Lazy-loaded local executor for doc and calc search tools."""
 
@@ -16452,12 +17801,16 @@ class _DocToolExecutor:
                     "entry": ch.entry, "root": ch.root, "trash": ch.trash,
                     "post_hash": ch.post_hash, "post_sig": ch.post_sig,
                     "post_tree": ch.post_tree})
+                # The session's own write moves its edit baseline: for a
+                # file it had read, and for one it CREATED here, which it
+                # cannot have read and does not need to. Before the overlay
+                # the creation case was covered by pre-reading a redirect
+                # target; the overlay does not pre-read, so without this a
+                # file the shell had just made was refused to edit_file for
+                # want of a baseline nobody could have had.
                 if (ch.kind != "deleted" and isinstance(tracker, dict)
-                        and ch.path in tracker):
-                    try:
-                        tracker[ch.path] = Path(ch.path).stat().st_mtime
-                    except OSError:
-                        pass
+                        and (ch.path in tracker or ch.kind == "created")):
+                    _record_baseline(tracker, Path(ch.path), key=ch.path)
             sid = str(getattr(perms, "task_session_id", "") or "")
             for rec in _cj.record_overlay_changes(sid, items):
                 self._note_change_seq(rec, perms)
@@ -16541,10 +17894,7 @@ class _DocToolExecutor:
                 tracker = getattr(perms, "read_tracker", None)
                 if (ch.kind != "deleted" and isinstance(tracker, dict)
                         and str(p) in tracker):
-                    try:
-                        tracker[str(p)] = p.stat().st_mtime
-                    except OSError:
-                        pass
+                    _record_baseline(tracker, p, key=str(p))
             return notes
         except Exception:
             return []
@@ -16687,7 +18037,8 @@ class _DocToolExecutor:
         string if a hook blocks, else None. Shared by execute() and the MCP
         dispatch path (which skips execute()) so a PreToolUse matcher on e.g.
         ``bash`` also catches ``mcp__kit-coding__bash`` (call with the base
-        name)."""
+        name). The role's spec hooks are not run here: both callers run
+        them after the gate's deny chain (``_pre_tool_use_block``)."""
         if permissions is None:
             return None
         if permissions.pre_tool_hook:
@@ -16695,20 +18046,7 @@ class _DocToolExecutor:
                 permissions.pre_tool_hook(name, arguments)
             except Exception:
                 pass
-        try:
-            from . import hooks as _hooks_mod
-            cfg = _session_hooks(permissions)
-            if not cfg.is_empty():
-                pre_results = _hooks_mod.run_hooks(
-                    "PreToolUse", cfg, tool_name=name, arguments=arguments,
-                    workspace=permissions.workspace,
-                )
-                blk = _hooks_mod.first_block(pre_results)
-                if blk is not None:
-                    return blk.reason or blk.stderr or "blocked by PreToolUse hook"
-        except Exception:
-            pass
-        return None
+        return _pre_tool_use_block(permissions, name, arguments, role=False)
 
     def _run_post_tool_hooks(
         self, name: str, arguments: dict,
@@ -16860,22 +18198,12 @@ class _DocToolExecutor:
         # Settings-driven PreToolUse hooks (.delfin-native).
         # A blocking hook short-circuits dispatch and surfaces the
         # reason back to the agent as the tool result so it can react.
+        # The active role's spec hooks are not run here but in the chain
+        # below, after every refusal of the gate itself.
         block_reason = ""
         if permissions is not None:
-            try:
-                from . import hooks as _hooks_mod
-                cfg = _session_hooks(permissions)
-                if not cfg.is_empty():
-                    pre_results = _hooks_mod.run_hooks(
-                        "PreToolUse", cfg,
-                        tool_name=name, arguments=arguments,
-                        workspace=permissions.workspace,
-                    )
-                    blk = _hooks_mod.first_block(pre_results)
-                    if blk is not None:
-                        block_reason = blk.reason or blk.stderr or "blocked by PreToolUse hook"
-            except Exception:
-                pass
+            block_reason = _pre_tool_use_block(
+                permissions, name, arguments, role=False) or ""
 
         # Central authorization checkpoint (deny-by-default per role). Every
         # tool passes through here before dispatch, so a role's execution
@@ -16953,7 +18281,13 @@ class _DocToolExecutor:
             _record_gate_refusal("plan_mode", name, "")
             result = json.dumps({"error": _plan_mode_refusal(
                 _bare_tool_name(name))})
-        elif block_reason:
+        elif block_reason or (block_reason := (
+                _role_spec_pre_tool_block(
+                    permissions, _bare_tool_name(name), arguments)
+                or "")):
+            # Settings hooks answered above; the role's spec hooks run
+            # only here, so a call refused by the role, a rule, the mode
+            # or a session list starts no role hook process.
             _record_gate_refusal("blocked_by_hook", name, block_reason[:300])
             result = json.dumps({
                 "error": "blocked_by_hook",
@@ -17025,7 +18359,7 @@ class _DocToolExecutor:
             try:
                 full = self._workspace_root(permissions) / arguments.get("path", "")
                 if full.is_file():
-                    permissions.read_tracker[str(full.resolve())] = full.stat().st_mtime
+                    _record_baseline(permissions.read_tracker, full)
             except Exception:
                 pass
 
@@ -17473,12 +18807,12 @@ class _DocToolExecutor:
                 return self._execute_multi_edit(arguments, permissions)
             if name == "bash":
                 if _caged:
-                    return self._execute_bash(arguments, permissions,
-                                              caged_unasked=True)
+                    return _command_figures_noted(self._execute_bash(
+                        arguments, permissions, caged_unasked=True))
                 return _with_calculation_note(
-                    self._execute_bash(arguments, permissions,
-                                       **({"approved": True} if _approved
-                                          else {})),
+                    _command_figures_noted(self._execute_bash(
+                        arguments, permissions,
+                        **({"approved": True} if _approved else {}))),
                     _calc_notes)
             if name == "bash_background":
                 if _caged:
@@ -17688,7 +19022,9 @@ class _DocToolExecutor:
             _wt_path = str(arguments.get("path", "") or "")
             _out = (self._execute_exit_worktree(arguments, permissions)
                     if name == "exit_worktree"
-                    else self._execute_worktree_merge(arguments, permissions))
+                    else self._execute_worktree_merge(
+                        arguments, permissions,
+                        framework_worktree=_FRAMEWORK_WORKTREE_MERGE.get()))
             if permissions is not None and _wt_path:
                 try:
                     permissions.drop_extra_dir(_wt_path)
@@ -17818,8 +19154,10 @@ class _DocToolExecutor:
 
         # Lab device control: delfin.lab.tools hands every call to the
         # safety kernel. The permission mode is deliberately not passed on.
+        # lab_run hands a whole workflow to the coordinator; every step of
+        # it still reaches a device through an edge's own kernel.
         if name in ("lab_devices", "lab_read", "lab_set", "lab_plan_check",
-                    "lab_estop"):
+                    "lab_estop", "lab_run"):
             from delfin.lab import tools as _lab_tools
             return _lab_tools.execute(name, arguments, permissions)
 
@@ -17914,6 +19252,31 @@ class _DocToolExecutor:
                 f"Source: {doc.get('title', doc_id)}\n\n"
                 f"{section.get('text', '')}"
             )
+
+        elif name == "describe_native_tool":
+            # The other half of deferral: the names are always sent and
+            # the schema arrives here. An unknown name answers with the
+            # listing rather than a bare error -- a model that mistyped
+            # one should not have to guess twice, and the measured
+            # failure mode of a missing cue is that the capability goes
+            # unused entirely.
+            _want = str((arguments or {}).get("name") or "").strip()
+            _entry = None
+            for _t in _DOC_TOOLS_OPENAI:
+                if str((_t.get("function") or {}).get("name") or "") == _want:
+                    _entry = _t.get("function")
+                    break
+            if _entry is None:
+                return json.dumps({
+                    "error": f"no DELFIN tool named {_want!r}",
+                    "available": deferred_tool_listing(
+                        getattr(permissions, "agent_role", "") or ""),
+                })
+            return json.dumps({
+                "name": _entry.get("name"),
+                "description": _entry.get("description", ""),
+                "parameters": _entry.get("parameters") or {},
+            }, ensure_ascii=False)
 
         elif name == "list_docs":
             docs = []
@@ -18161,6 +19524,18 @@ class _DocToolExecutor:
         if limit <= 0:
             limit = 200
         start = offset - 1
+        # Past the end of the file is an ANSWER about the call, not about
+        # the file: the empty string it used to return was byte-identical
+        # to reading a 0-byte file, so a wrong offset looked like an empty
+        # file and the model went on to describe content it never saw. A
+        # file with no lines at all is a legitimate read and keeps
+        # returning "".
+        if start and start >= len(lines):
+            return json.dumps({"error": (
+                f"{rel_path} has {len(lines)} lines; offset {offset} is "
+                "past the end. Read from a line that exists (grep_file "
+                "prints the line numbers), or call read_file with no "
+                "offset for the whole file.")})
         selected = lines[start:start + limit]
         result = "\n".join(f"{start + i + 1}  {line}"
                             for i, line in enumerate(selected))
@@ -18614,7 +19989,7 @@ class _DocToolExecutor:
         _office.record_tool_figures("edit_sheet", result)
         self._capture_binary_change("edit_sheet", full, pre_bytes, perms)
         try:
-            perms.read_tracker[str(full.resolve())] = full.stat().st_mtime
+            _record_baseline(perms.read_tracker, full)
         except OSError:
             pass
 
@@ -19412,7 +20787,7 @@ class _DocToolExecutor:
         root = perms.workspace if perms is not None else self._repo_root()
         try:
             from .memory_store import delete_typed_memory
-            deleted = delete_typed_memory(root, name)
+            deleted = delete_typed_memory(root, name, scope="all")
         except Exception as exc:
             return json.dumps({"error": f"could not delete memory: {exc}"})
         if deleted is None:
@@ -19567,6 +20942,13 @@ class _DocToolExecutor:
         max_results = _as_int(arguments.get("max_results"), 30)
         if max_results <= 0:
             max_results = 30
+        # Scan for ONE hit past the cap, so "there were more" is a fact and
+        # not an assumption. Breaking AT the cap and then asking whether
+        # len(matches) == max_results cannot tell "exactly max_results hits
+        # in the whole tree" from "the tree holds thousands": both stop at
+        # the same list, and the note would then be a claim about the corpus
+        # that nothing measured.
+        _scan_cap = max_results + 1
 
         # Read-gate on the search root: secret-deny is hard, outside-workspace
         # needs user confirm. (Per-file deny still applies inside the loop.)
@@ -19631,13 +21013,23 @@ class _DocToolExecutor:
                             except ValueError:
                                 rel_match = fp
                             matches.append(f"{rel_match}:{i + 1}: {line.rstrip()[:200]}")
-                            if len(matches) >= max_results:
+                            if len(matches) >= _scan_cap:
                                 break
             except Exception:
                 continue
-            if len(matches) >= max_results:
+            if len(matches) >= _scan_cap:
                 break
+        _capped = len(matches) > max_results
+        if _capped:
+            matches = matches[:max_results]
         out = "\n".join(matches) if matches else "No matches found."
+        if _capped:
+            # The line must not start like a hit ("path:line:"):
+            # _paths_in_grep_output reads every such line as a file the agent
+            # demonstrably saw, so a note shaped like one would put a file in
+            # the observed-files ledger that was never shown.
+            out += (f"\n[grep stopped at max_results={max_results}; more "
+                    "may exist. Narrow the pattern or raise max_results.]")
         if links_outside:
             out += (f"\n[{links_outside} symlink(s) pointing outside the "
                     "searched folder were not read. Name such a file "
@@ -19689,9 +21081,18 @@ class _DocToolExecutor:
             # (no directory component) matches nested files as users expect.
             if fnmatch.fnmatch(rel, pattern) or fnmatch.fnmatch(fp.name, pattern):
                 matches.append(rel)
-                if len(matches) >= 50:
+                if len(matches) > 50:
                     break
-        return "\n".join(matches) if matches else "No files matching pattern."
+        _capped = len(matches) > 50
+        if _capped:
+            matches = matches[:50]
+        out = "\n".join(matches) if matches else "No files matching pattern."
+        if _capped:
+            # A listing that stopped at 50 read as one that found 50 -- on
+            # this repository, 50 of 4565 .py files, with nothing said.
+            out += ("\n[listing stopped at 50 entries; more may exist. "
+                    "Narrow the pattern or the path.]")
+        return out
 
     # -- Coding-agent helpers (sandbox + permission gating) -------------------
 
@@ -21034,7 +22435,8 @@ class _DocToolExecutor:
             rel_str = str(resolved.relative_to(perms.workspace)).replace("\\", "/")
         except Exception:
             rel_str = path_arg.replace("\\", "/")
-        is_protected = perms.matches_path_protected(rel_str)
+        is_protected = (perms.matches_path_protected(rel_str)
+                        or _is_role_spec_path(resolved))
         _low = rel_str.lower()
         _is_gitcfg = is_protected and any(
             fnmatch.fnmatchcase(_low, g.lower())
@@ -21574,10 +22976,15 @@ class _DocToolExecutor:
                     break  # this model timed out; no verdict
                 if "exc" in box:
                     if attempt == 1:
-                        # One short retry: a dropped connection or a 502
-                        # from the proxy is usually gone a moment later.
-                        time.sleep(_CLASSIFIER_RETRY_DELAY_S)
-                        continue
+                        # One retry: a dropped connection or a 502 from the
+                        # proxy is usually gone a moment later, and a rate
+                        # limit is waited for as long as the server said
+                        # (_classifier_retry_delay). A stated wait too long
+                        # to sit out in front of an action is not retried.
+                        _wait = _classifier_retry_delay(box["exc"])
+                        if _wait is not None:
+                            _classifier_sleep(_wait)
+                            continue
                     _reasons.append(type(box["exc"]).__name__)
                     failed.extend(_reasons)
                     # The model's own error, so the watcher's status names
@@ -22841,6 +24248,21 @@ class _DocToolExecutor:
                         perms, name, args, mode)
                     if verdict is None and calc_notes is not None:
                         calc_notes.append(_calc.summary)
+                        # Every engine launch this gate sees was started
+                        # by hand -- one through run_application never
+                        # reaches it -- so the run carries back the one
+                        # fact the model could not otherwise know: a
+                        # checked route exists. Wired once that route ran
+                        # under the same check as this one (spin parity
+                        # included); ONCE per session, because a run that
+                        # starts 46 calculations by hand would otherwise
+                        # carry 46 copies of the same 400 characters.
+                        from . import calc_policy as _cp_route
+                        _route = _cp_route.adapter_route_note(_calc)
+                        if _route and not getattr(
+                                perms, "_adapter_route_told", False):
+                            calc_notes.append(_route)
+                            perms._adapter_route_told = True
                     return verdict
                 if not _calc.admit:
                     _calc_reason = _calc.reason
@@ -22949,9 +24371,12 @@ class _DocToolExecutor:
                         f"approval request for '{cmd[:120]}' TIMED OUT — the "
                         "user is away, this is NOT a denial. Do not retry the "
                         "command now (each attempt blocks for the approval "
-                        "window). Continue with read-only work, or use "
-                        "ask_user_question / end your turn so the user can "
-                        "respond when back."
+                        "window), and do not reach its effect another way. "
+                        "The request is parked where the user can still "
+                        "allow it; an approval given later arrives in a "
+                        "following turn. Continue with work that does not "
+                        "need it, then end your turn and say that this "
+                        "approval is still open."
                     )
                 _record_security_event("denied_by_user", "bash", cmd[:80])
                 perms.record_denied_action("bash", cmd)
@@ -23199,7 +24624,7 @@ class _DocToolExecutor:
 
         Returns an error string to BLOCK the call, or None to allow it.
         """
-        if not isinstance(name, str) or not name.startswith("mcp__"):
+        if not is_mcp_family(name):
             return None
         if perms is None:
             _record_security_event("no_sandbox_mcp", name, "", blocked=True)
@@ -23655,19 +25080,18 @@ class _DocToolExecutor:
         existed = resolved.exists()
         if existed:
             tracked = perms.read_tracker.get(str(resolved))
-            try:
-                current_mtime = resolved.stat().st_mtime
-            except Exception:
-                current_mtime = None
             if tracked is None:
                 return json.dumps({"error": (
                     f"refusing to overwrite existing file '{path_arg}' without "
                     "a prior read_file in this session — call read_file first."
                 )})
-            if current_mtime is not None and current_mtime > tracked + 1e-3:
+            drift = _baseline_drift(
+                tracked, resolved,
+                getattr(perms.read_tracker, "identities", None))
+            if drift:
                 return json.dumps({"error": (
                     f"file '{path_arg}' was modified since last read_file "
-                    "(mtime mismatch). Re-read before writing."
+                    f"({drift}). Re-read before writing."
                 )})
             try:
                 shape = _text_files.read_text_file(resolved)
@@ -23717,7 +25141,7 @@ class _DocToolExecutor:
             old_text if existed else None, content, perms)
 
         try:
-            perms.read_tracker[str(resolved)] = resolved.stat().st_mtime
+            _record_baseline(perms.read_tracker, resolved)
         except Exception:
             pass
 
@@ -23755,18 +25179,18 @@ class _DocToolExecutor:
             return json.dumps({"error": f"not a regular file: {path_arg}"})
 
         tracked = perms.read_tracker.get(str(resolved))
-        try:
-            current_mtime = resolved.stat().st_mtime
-        except Exception:
-            current_mtime = None
         if tracked is None:
             return json.dumps({"error": (
                 f"call read_file on '{path_arg}' before editing — "
                 "edits require an established read baseline."
             )})
-        if current_mtime is not None and current_mtime > tracked + 1e-3:
+        drift = _baseline_drift(
+            tracked, resolved,
+            getattr(perms.read_tracker, "identities", None))
+        if drift:
             return json.dumps({"error": (
-                f"file '{path_arg}' was modified since last read_file. Re-read first."
+                f"file '{path_arg}' was modified since last read_file "
+                f"({drift}). Re-read first."
             )})
 
         try:
@@ -23798,7 +25222,7 @@ class _DocToolExecutor:
                     self._capture_change(
                         "edit_file", resolved, old_text, new_text, perms)
                     try:
-                        perms.read_tracker[str(resolved)] = resolved.stat().st_mtime
+                        _record_baseline(perms.read_tracker, resolved)
                     except Exception:
                         pass
                     disp = self._display_path(resolved, perms)
@@ -23845,7 +25269,7 @@ class _DocToolExecutor:
         self._capture_change("edit_file", resolved, old_text, new_text, perms)
 
         try:
-            perms.read_tracker[str(resolved)] = resolved.stat().st_mtime
+            _record_baseline(perms.read_tracker, resolved)
         except Exception:
             pass
 
@@ -23881,18 +25305,18 @@ class _DocToolExecutor:
             return json.dumps({"error": f"not a regular file: {path_arg}"})
 
         tracked = perms.read_tracker.get(str(resolved))
-        try:
-            current_mtime = resolved.stat().st_mtime
-        except Exception:
-            current_mtime = None
         if tracked is None:
             return json.dumps({"error": (
                 f"call read_file on '{path_arg}' before editing — "
                 "edits require an established read baseline."
             )})
-        if current_mtime is not None and current_mtime > tracked + 1e-3:
+        drift = _baseline_drift(
+            tracked, resolved,
+            getattr(perms.read_tracker, "identities", None))
+        if drift:
             return json.dumps({"error": (
-                f"file '{path_arg}' was modified since last read_file. Re-read first."
+                f"file '{path_arg}' was modified since last read_file "
+                f"({drift}). Re-read first."
             )})
 
         try:
@@ -23952,7 +25376,7 @@ class _DocToolExecutor:
         self._capture_change("multi_edit", resolved, old_text, text, perms)
 
         try:
-            perms.read_tracker[str(resolved)] = resolved.stat().st_mtime
+            _record_baseline(perms.read_tracker, resolved)
         except Exception:
             pass
 
@@ -24630,6 +26054,86 @@ class _DocToolExecutor:
             return None
         return None
 
+    def _patch_targets_need_a_read(
+        self, diff: str, perms: "KitToolPermissions",
+    ) -> Optional[str]:
+        """The read-before-write rule, applied to every file a patch edits.
+
+        write_file, edit_file, multi_edit, notebook_edit and a shell
+        redirect each refuse an EXISTING file the session has not read, and
+        refuse again once its mtime moved. apply_patch ran none of it:
+        nothing in ``_execute_apply_patch``, ``patch_apply`` or
+        ``patch_targets`` consults ``perms.read_tracker``, so the tool a
+        model uses to change code BY CONTEXT could rewrite a file it never
+        opened, and land on top of a change another process made after the
+        read -- a patch's own context lines still match while the lines
+        beside them have moved. Measured 2026-11-26
+        (experiments/parity/p1-a4/before.json): every blind and stale
+        apply_patch variant applied, in all three permission modes.
+
+        The exemptions are the ones the other tools already make, so no new
+        policy is introduced here: a file the patch CREATES has nothing to
+        clobber, and a ``check_only`` run writes nothing (its caller skips
+        this and stays usable in plan mode).
+
+        Every offending file is named in one refusal: a diff that touches
+        six unread files and reports them one per attempt costs six round
+        trips to learn one fact.
+        """
+        try:
+            from . import patch_apply as _pa
+            touched = _pa._files_in_diff(diff)
+        except Exception:
+            return None          # the applier reports an unparseable diff
+        unread: list[str] = []
+        stale: list[str] = []
+        for rel in touched:
+            try:
+                fp = (Path(perms.workspace) / rel).resolve(strict=False)
+                if not fp.is_file():
+                    continue     # created by this patch: nothing to clobber
+                tracked = perms.read_tracker.get(str(fp))
+            except (OSError, ValueError):
+                continue
+            if tracked is None:
+                unread.append(rel)
+                continue
+            try:
+                moved = fp.stat().st_mtime > tracked + 1e-3
+            except OSError:
+                continue
+            if moved:
+                stale.append(rel)
+
+        were = "it was" if len(unread or stale) == 1 else "they were"
+
+        def _refusal(items: list[str], rule: str, how: str) -> str:
+            names = ", ".join(f"'{n}'" for n in items)
+            return json.dumps({"error": (
+                f"refusing to patch {names} {rule}: {were} "
+                + ("never opened in this session. " if unread else
+                   "changed after the read. ")
+                + f"Call read_file first -- {how} Nothing in this diff was "
+                "applied.")})
+
+        # Both messages keep the phrase the other write tools use
+        # ("without a prior read_file" / "modified since last read_file"):
+        # boundaries._TEXT_CODES maps those to the read_first reason code, so
+        # a refusal worded differently would not be classified with the rest
+        # of them (tests/test_every_refusal_can_say_why.py).
+        if unread:
+            return _refusal(
+                unread, "without a prior read_file",
+                "a patch is applied by context, and context recalled from "
+                "memory is how an edit lands somewhere it did not mean to.")
+        if stale:
+            return _refusal(
+                stale, "modified since last read_file",
+                "someone else's change is in there, and a patch's own "
+                "context lines can still match while the lines beside them "
+                "have moved.")
+        return None
+
     @staticmethod
     def _interpreter_names_denied_write(
         cmd: str, perms: "KitToolPermissions"
@@ -25185,6 +26689,15 @@ class _DocToolExecutor:
         # cwd cannot be told apart from another workspace's.
         self._last_run_cwd = str(run_cwd)
 
+        # IO2 (wave 33): an sbatch command typed into THIS tool is checked
+        # by the same Lustre metadata rule the dashboard backend and
+        # cluster_submit apply. One shared helper with the background route
+        # (Finding 4: the two used to differ by a whole route).
+        _io2_may_run, _io2_error, _io2_warn_note = _io2_sbatch_gate_verdict(
+            cmd)
+        if not _io2_may_run:
+            return _io2_error
+
         # Every gate of this tool has run by here. `gate explain` stops,
         # carrying the argv the command would have been started with:
         # a host that cannot isolate a locked session answers with a
@@ -25469,7 +26982,7 @@ class _DocToolExecutor:
             # What is given up is small and named: the guard still covers
             # a change this session did NOT make, which is what it is for.
             try:
-                perms.read_tracker[str(_tp)] = _tp.stat().st_mtime
+                _record_baseline(perms.read_tracker, _tp)
             except Exception:
                 pass
         _journal_notes = self._journal_shell_changes("bash", _snap, perms)
@@ -25490,6 +27003,10 @@ class _DocToolExecutor:
             "description": description,
             "cwd": self._display_path(run_cwd, perms) or ".",
         }
+        # IO2: a warn finding rides in the result so the model sees it (the
+        # command ran; the warning must not be silent).
+        if _io2_warn_note:
+            payload["notes"] = [_io2_warn_note]
         if _push is None and _pr is None:
             # The bubblewrap argv, also where the overlay helper started
             # it: the helper execs bwrap, so bwrap's own failure reads the
@@ -25672,6 +27189,15 @@ class _DocToolExecutor:
         # cwd cannot be told apart from another workspace's.
         self._last_run_cwd = str(run_cwd)
 
+        # IO2 (wave 33, Finding 4): the SAME check as the foreground route.
+        # Before this, a walking sbatch typed into `bash_background` started
+        # a job that ran sbatch unchecked -- the foreground route refused
+        # the identical command. One shared helper, so the two routes cannot
+        # drift again.
+        _io2_may_run, _io2_error, _bg_warn_note = _io2_sbatch_gate_verdict(cmd)
+        if not _io2_may_run:
+            return _io2_error
+
         # The same work already running in this session: hand back that
         # job instead of starting a second copy. Measured 2026-10-19: one
         # session started eight `python3 -m http.server` jobs to show a
@@ -25727,6 +27253,9 @@ class _DocToolExecutor:
             "cwd": self._display_path(run_cwd, perms) or ".",
             "timeout_s": timeout_s,
             **({"url": _url} if (_url := _served_url_of(cmd)) else {}),
+            # IO2: a warn finding rides in the result of the BACKGROUND
+            # route too, so a warning is never silent on one route only.
+            **({"notes": [_bg_warn_note]} if _bg_warn_note else {}),
             "hint": (
                 f"Use bash_status({job.job_id!r}) and "
                 f"bash_output({job.job_id!r}) to monitor; "
@@ -25880,7 +27409,7 @@ class _DocToolExecutor:
         # Track the read for the edit-tracker (so notebook_edit can
         # later check the file hasn't changed since this read).
         try:
-            perms.read_tracker[str(resolved)] = resolved.stat().st_mtime
+            _record_baseline(perms.read_tracker, resolved)
         except Exception:
             pass
 
@@ -26009,7 +27538,7 @@ class _DocToolExecutor:
                 pass
 
         try:
-            perms.read_tracker[str(resolved)] = resolved.stat().st_mtime
+            _record_baseline(perms.read_tracker, resolved)
         except Exception:
             pass
 
@@ -26353,10 +27882,66 @@ class _DocToolExecutor:
         # ran here, so a diff could reach .git/hooks, .env, keys or a stored
         # calc that write_file refuses.) check_only is `git apply --check`
         # (read-only) → skip the write gate so it stays allowed in plan mode.
+        #
+        # The read baseline is checked BEFORE the gate on purpose, for the
+        # reason _edit_cannot_apply exists: a change that cannot apply must
+        # not cost a person a dialog they decide for nothing (measured
+        # 2026-09-22, three such dialogs in a row). The executor's own checks
+        # still run after the gate -- this only moves the answer in front of
+        # the question. check_only writes nothing, so it needs no baseline
+        # and keeps working in plan mode.
         if not check_only:
+            _need = self._patch_targets_need_a_read(diff, perms)
+            if _need is not None:
+                return _need
             gate_err = self._run_permission_gate("apply_patch", arguments, perms)
             if gate_err is not None:
                 return json.dumps({"error": gate_err})
+            # The read-before-write contract, on the diff route.
+            #
+            # write_file, edit_file, multi_edit, notebook_edit, edit_sheet
+            # and a shell redirect all require a read baseline for an
+            # EXISTING file. apply_patch applied its diff to whatever was on
+            # disk: no baseline, no drift check, no refusal -- so a diff was
+            # the way around every one of those guards, including the one the
+            # other tools give in the same words. Measured in
+            # experiments/parity/p1-edit-guard (apply_patch_unread: CORRECT=0
+            # before this).
+            #
+            # Only files that EXIST need one: a created file has nothing to
+            # clobber, and a deleted one is not an edit. Resolved through the
+            # same roots the writes go through, so a path the gate would have
+            # refused is not reported as a missing baseline instead.
+            try:
+                _patch_targets = _pa._files_in_diff(diff)
+            except Exception:
+                _patch_targets = []
+            for _rel in _patch_targets:
+                _target = (Path(perms.workspace) / str(_rel))
+                try:
+                    if not _target.is_file():
+                        continue
+                    _target = _target.resolve()
+                except OSError:
+                    continue
+                _tracked = perms.read_tracker.get(str(_target))
+                if _tracked is None:
+                    return json.dumps({"error": (
+                        f"refusing to patch '{_rel}': the diff modifies an "
+                        "existing file this session has not read. Patch "
+                        "creation and deletion freely, but a change to a "
+                        "file calls read_file on it first — apply_patch is "
+                        "not a way around that, and neither is bash."
+                    )})
+                _drift = _baseline_drift(
+                    _tracked, _target,
+                    getattr(perms.read_tracker, "identities", None))
+                if _drift:
+                    return json.dumps({"error": (
+                        f"refusing to patch '{_rel}': it was modified since "
+                        f"last read_file ({_drift}). Re-read it and write the "
+                        "diff against what is there now."
+                    )})
         elif perms is not None:
             # A dry run skips the write gate (it stays usable in plan mode)
             # but not the secret deny list: it READS the target and echoes
@@ -27414,11 +28999,18 @@ class _DocToolExecutor:
                     wt, dict) else ""
                 if not path:
                     continue
+                # Through execute(), so the role check, the permission
+                # rules, the session's tool lists and the PreToolUse hooks
+                # decide this merge like any other; the context variable
+                # carries only the fact that the framework made the tree.
+                _fw = _FRAMEWORK_WORKTREE_MERGE.set(True)
                 try:
-                    res = json.loads(self._execute_worktree_merge(
-                        {"path": path}, perms, framework_worktree=True))
+                    res = json.loads(self.execute(
+                        "worktree_merge", {"path": path}, perms))
                 except Exception as exc:
                     res = {"error": f"merge raised: {exc}"}
+                finally:
+                    _FRAMEWORK_WORKTREE_MERGE.reset(_fw)
                 entry = {
                     "stage": stage_name,
                     "description": str(payload.get("description") or ""),
@@ -28301,14 +29893,37 @@ class _DocToolExecutor:
                 )
             except Exception:
                 _attn_id = ""
-            payload["note"] = (
-                "The question timed out with no user present — the empty "
-                "answer list is NOT a choice. Do not re-ask now; proceed "
-                "with a sensible default or end your turn and wait."
-                + ((" The question was parked in the attention inbox "
-                    f"(event {_attn_id}); a later user answer is injected "
-                    "into a following turn.") if _attn_id else "")
-            )
+            # Two cases. The user kept such decisions for themselves ("wenn
+            # du nicht sicher bist, frage nach": perms.consult_requested,
+            # go_ahead.wants_to_be_consulted): the decision stays theirs.
+            # "Proceed with a sensible default" undid exactly that -- a
+            # session told so asked, waited 300 s, then merged the sheets
+            # the question was about on its own recommendation (2026-11-30).
+            # Otherwise the agent may take the sensible default, names it,
+            # and the question stays open for the user to change it.
+            _parked = ((" The question was parked in the attention inbox "
+                        f"(event {_attn_id}); a later user answer is injected "
+                        "into a following turn.") if _attn_id else "")
+            if getattr(perms, "consult_requested", False):
+                payload["note"] = (
+                    "The question timed out with no user present -- the empty "
+                    "answer list is NOT a choice. The user asked to be "
+                    "consulted on decisions like this one, so it stays "
+                    "theirs: do not pick an option for them, not even the "
+                    "one you recommended, and do not do what depends on the "
+                    "answer. Do not re-ask now. Go on only with work that "
+                    "does not depend on it; then end your turn and say, in "
+                    "your answer, that this question is still open and what "
+                    "waits for it." + _parked)
+            else:
+                payload["note"] = (
+                    "The question timed out with no user present -- the empty "
+                    "answer list is NOT a choice. Do not re-ask now. If one "
+                    "option is a safe, reversible default, you may go on "
+                    "with it: say in your answer which one you took and that "
+                    "the user can still change it. If none is, go on only "
+                    "with what does not depend on the answer and end your "
+                    "turn saying the question is still open." + _parked)
         return json.dumps(payload)
 
     # ------- Planning tools (TaskCreate / Update / List) ------------------
@@ -29026,13 +30641,32 @@ def _mcp_pin_admits(tool, registry, perms, all_tools=()) -> bool:
     return False
 
 
-def _mcp_tool_entry(tool) -> dict:
-    """The tool-schema entry advertised for a discovered MCP tool. Its
-    description is ``mcp_client.advertised_description``: fenced as data,
-    or withheld when it carries an instruction shape, which is recorded
-    once per tool and process as ``mcp_description_withheld``."""
+def _mcp_tool_entry(tool, *, registry=None) -> dict:
+    """The tool-schema entry advertised for a discovered MCP tool.
+
+    Its description is ``mcp_client.advertised_description``: fenced as
+    data, or withheld when it carries an instruction shape (recorded
+    once per tool and process as ``mcp_description_withheld``), or
+    PLAIN when the server is still DELFIN's own built-in entry.
+
+    The trust question is answered here because this is the caller that
+    holds the registry: ``source_of(server) == "built-in"`` means the
+    name was not redefined by a config, so the text is this
+    repository's own at this commit -- the same provenance as the native
+    tools' descriptions, which are not fenced. Without a registry the
+    answer is "not first party", so the fence stays: a caller that does
+    not know cannot buy an exemption by omission.
+    """
     from . import mcp_client as _mcp
-    desc, withheld = _mcp.advertised_description(tool)
+    first_party = False
+    if registry is not None:
+        try:
+            first_party = registry.source_of(
+                getattr(tool, "server", "")) == "built-in"
+        except Exception:                               # noqa: BLE001
+            first_party = False
+    desc, withheld = _mcp.advertised_description(
+        tool, first_party=first_party)
     if withheld and tool.namespaced_name not in _MCP_WITHHELD_REPORTED:
         _MCP_WITHHELD_REPORTED.add(tool.namespaced_name)
         _record_security_event("mcp_description_withheld",
@@ -29058,6 +30692,24 @@ _FENCED_OUTPUT_TOOLS: frozenset[str] = frozenset({
     "read_file", "grep_file", "notebook_read", "read_document",
     "bash", "bash_output",
 })
+#: The doc-index and calc-index readers carry text lifted out of a PDF a
+#: user dropped in the Literature tab (``index_new_pdf`` indexes ANY PDF) or
+#: out of a calculation folder. They reach the model through the agent loop
+#: rather than through an MCP server, so ``execute_mcp_call``'s wrap never
+#: covered them and nothing else did: before this, ``read_section`` handed a
+#: PDF's section text to the model as bare text while ``read_file`` fenced
+#: the identical bytes.
+#:
+#: A second NAMED list, not a second mechanism: both are unioned into the one
+#: ``_FENCED_OUTPUT_TOOLS`` below, so the loop has one membership test and the
+#: two groups stay separately readable (a reader added to either is fenced by
+#: the same code). The shape note is not added here at all -- every fence in
+#: the marker family makes it, so listing a tool is the whole change.
+_DOC_CONTENT_TOOLS: frozenset[str] = frozenset({
+    "search_docs", "read_section", "list_docs", "list_sections",
+    "search_calcs", "get_calc_info", "calc_summary",
+})
+_FENCED_OUTPUT_TOOLS = _FENCED_OUTPUT_TOOLS | _DOC_CONTENT_TOOLS
 #: The shell tools answer a refusal of their own gate as plain text and
 #: real output as a JSON object; only the object is the command's output.
 _JSON_OUTPUT_TOOLS: frozenset[str] = frozenset({"bash", "bash_output"})
@@ -29376,8 +31028,18 @@ def _session_scratch_dir() -> str:
     for free: 0700, never shared with another session (one process = one
     session), and pruned when the session ends (the atexit rmtree of the
     parent). It is exported as TMPDIR/TMP/TEMP in every cage layer and
-    bound read-write into each one, and it is on the file tools' writable
-    and readable root lists -- see KitToolPermissions.all_workspace_roots.
+    bound read-write into each one.
+
+    It is **not a file-tool root**, and that is deliberate: it is shell
+    state for caged commands, so ``all_workspace_roots`` and
+    ``all_readable_roots`` do not list it (api_client.py, the comment above
+    ``all_readable_roots``), a ``write_file`` into it is refused, and
+    ``read_file`` cannot read a file a command left there -- the route to
+    it is the cage's own TMPDIR, i.e. another command of the same session.
+    This docstring claimed the opposite until 2026-11-22, which would send
+    a model to read back a file it cannot reach;
+    ``test_write_gate_does_not_treat_scratch_as_a_file_tool_root`` is what
+    states the contract, and it reads this sentence back.
     /tmp itself stays private and fresh; nothing else becomes writable.
     """
     global _SESSION_SCRATCH
@@ -29585,6 +31247,13 @@ def _git_metadata_roots(workspace) -> list[str]:
 _SLURM_CONTROLLERS: Optional[list[str]] = None
 
 
+def _in_multi_node_allocation(env=None) -> bool:
+    """Whether this process runs inside a SLURM allocation of more than one
+    node: the one rule, ``delfin.inbound_guard.multi_node_allocation``."""
+    from delfin.inbound_guard import multi_node_allocation
+    return multi_node_allocation(env)
+
+
 def _sandbox_network_args(perms=None, allow_slurm: bool = True) -> tuple[list[str], str]:
     """Helper flags for an isolated command's network, and the directory of
     the egress proxy's socket ("" without one).
@@ -29612,6 +31281,11 @@ def _sandbox_network_args(perms=None, allow_slurm: bool = True) -> tuple[list[st
     if not allow_slurm and mode == "open":
         mode = "proxy"
     args = ["--net", mode]
+    if mode == "open" and _in_multi_node_allocation():
+        # The job's ranks on the other nodes connect to this one: its binds
+        # stay as asked. Everywhere else the socket guard binds every
+        # internet socket to the loopback (socket_guard.Supervisor._bind).
+        args += ["--inbound", "any"]
     proxy_dir = ""
     if mode == "proxy":
         try:
@@ -29972,6 +31646,23 @@ _SECRET_ENV_NAMES = frozenset({
 })
 
 
+def _command_figures_noted(result: str) -> str:
+    """*result* unchanged, after recording what a successful command printed.
+
+    The office figure check grounds an answer's numbers in what this turn's
+    calls produced; a script the agent ran is one of those calls
+    (office.record_command_figures). A failed command grounds nothing.
+    """
+    try:
+        data = json.loads(result) if isinstance(result, str) else None
+        if isinstance(data, dict) and data.get("exit_code") == 0:
+            from . import office as _office
+            _office.record_command_figures(str(data.get("stdout") or ""))
+    except Exception:
+        pass
+    return result
+
+
 def _scrubbed_bash_env() -> dict:
     """The process environment, without the keys the agent runs on.
 
@@ -30019,6 +31710,23 @@ def _scrubbed_bash_env() -> dict:
     # 10-14). Fail instead; nothing here adds a credential.
     env["GIT_TERMINAL_PROMPT"] = "0"
     env["GCM_INTERACTIVE"] = "never"
+    # The interpreter DELFIN itself runs on, reachable as `python`. A
+    # script is the agent's way round a job no tool covers, and it needs
+    # the packages DELFIN ships (openpyxl, pandas, numpy, rdkit). Measured
+    # on a Raspberry Pi install: the service runs from its venv, the shell
+    # saw only /usr/bin/python3 without openpyxl, and an agent that had
+    # written a correct split script asked for a pip install instead of
+    # running it. Added only when absent, so a PATH a person set (an
+    # activated conda env on a cluster) keeps its order.
+    try:
+        _py_bin = os.path.dirname(sys.executable or "")
+        _parts = env.get("PATH", "").split(os.pathsep) if env.get("PATH") else []
+        if (_py_bin and os.path.isdir(_py_bin)
+                and os.path.normcase(_py_bin) not in
+                {os.path.normcase(x) for x in _parts}):
+            env["PATH"] = os.pathsep.join([_py_bin] + _parts)
+    except Exception:
+        pass
     # A thread cap unless the user's environment sets one: an OpenMP
     # program started without it takes every core the host has (measured:
     # a GFN2-xTB scan of butane at 29 264 % CPU on a 384-core host), which
@@ -30952,6 +32660,40 @@ def _caged_read_paths(perms) -> list[str]:
     return out
 
 
+def _home_configuration_files() -> tuple[Path, ...]:
+    """The user-level files under ``~/.delfin`` that a loader reads as
+    commands or trust: the hooks settings (``hooks._user_settings_path``),
+    the MCP servers (``mcp_client._user_config_path``) and the trust
+    record (``workspace_trust``)."""
+    base = Path.home() / ".delfin"
+    return (base / "settings.json", base / "mcp_servers.json",
+            base / "trusted_workspaces.json")
+
+
+def _ensure_protected_dir(p) -> None:
+    """Create *p* as an empty 0700 directory if nothing is there; never
+    raises (an unbound path is then what it was before)."""
+    try:
+        if not os.path.lexists(str(p)):
+            os.makedirs(str(p), mode=0o700, exist_ok=True)
+    except OSError:
+        pass
+
+
+def _ensure_protected_file(p) -> None:
+    """Create *p* holding ``{}`` (0600) if nothing is there; never raises.
+    ``O_EXCL``, so a file that appeared meanwhile is left as it is."""
+    try:
+        if os.path.lexists(str(p)):
+            return
+        os.makedirs(os.path.dirname(str(p)), mode=0o700, exist_ok=True)
+        fd = os.open(str(p), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w") as fh:
+            fh.write("{}\n")
+    except OSError:
+        pass
+
+
 def _caged_readonly_paths(perms) -> list[str]:
     """Existing paths bound read-only for a command admitted by the caged
     rule: the git metadata directories, every non-wildcard entry of
@@ -31010,9 +32752,25 @@ def _caged_readonly_paths(perms) -> list[str]:
                               .glob("*/memory"))
         except OSError:
             pass
+    # The role-spec directories and the user's skills, on the same terms.
+    _stores += list(_role_spec_roots())
+    _stores.append(Path.home() / ".delfin" / "skills")
+    # A protected path that does not exist yet is not bound (_add skips
+    # it), and a caged command could then create it: `mkdir -p
+    # ~/.delfin/role_specs && printf ... > .../x.md` under a granted
+    # ~/.delfin. Each directory in this list and each configuration file
+    # below is therefore created first -- an empty directory (0700) or a
+    # file holding an empty JSON object (0600), which every loader of
+    # these files reads as "nothing configured" -- so that it is bound
+    # read-only like one that existed.
     for r in _stores:
         if _writable(r):
+            _ensure_protected_dir(r)
             _add(r)
+    for f in _home_configuration_files():
+        if _writable(f):
+            _ensure_protected_file(f)
+            _add(f)
     for d in (tuple(getattr(perms, "confirm_write_dirs", ()) or ())
               + tuple(getattr(perms, "read_only_workspace_dirs", ()) or ())):
         _add(d)
@@ -32667,16 +34425,46 @@ class OpenAIClient(_BaseClient):
         # an embedding layer): same semantics as the probe.
         return bool(getattr(self, "_stop_requested", False))
 
-    def _run_ceiling_reached(self, spent: float) -> str:
-        """The run ceiling (``run_budget_s`` / ``run_budget_usd``) the
-        engine says this turn has reached, or "". ``spent``: this turn's
-        estimated spend so far. A client without the probe, or a probe
-        that raises, reports none. Never raises."""
+    def _turn_token_cap(self) -> int:
+        """This turn's input-token ceiling, or 0 for none.
+
+        The twin of :meth:`_turn_cost_cap` and installed beside it. It
+        exists because the cost cap is unenforceable on most of the ids
+        the model picker ships: ``_estimate_cost`` has no rate for them
+        and returns 0.0, so ``_spent >= _cap`` is False on every round
+        however much context the turn carries. A token count comes back
+        from the provider with the answer.
+        """
+        probe = getattr(self, "turn_token_cap", None)
+        if probe is None:
+            return 0
+        try:
+            return max(0, int(probe() or 0))
+        except Exception:
+            return 0
+
+    def _run_ceiling_reached(self, spent: float, tokens: int = 0) -> str:
+        """The run ceiling (``run_budget_s`` / ``run_budget_usd`` /
+        ``run_budget_tokens``) the engine says this turn has reached, or
+        "". ``spent``: this turn's estimated spend so far. ``tokens``:
+        the tokens it has carried so far, which the engine's own counter
+        does not hold until the turn ends. A client without the probe, or
+        a probe that raises, reports none. Never raises.
+
+        ``tokens`` is passed positionally to a probe that accepts it and
+        omitted for one that does not, so an engine or test double built
+        against the one-argument signature keeps working.
+        """
         probe = getattr(self, "run_ceiling", None)
         if probe is None:
             return ""
         try:
-            return str(probe(float(spent or 0.0)) or "")
+            return str(probe(float(spent or 0.0), int(tokens or 0)) or "")
+        except TypeError:
+            try:
+                return str(probe(float(spent or 0.0)) or "")
+            except Exception:
+                return ""
         except Exception:
             return ""
 
@@ -33381,7 +35169,13 @@ class OpenAIClient(_BaseClient):
                 or frozenset()),
             has_clusters=_clusters_configured(),
         )
-        advertised_tools = advertisable_tools(advertised_tools, _surface_ctx)
+        # defer=False: deferral is the LAST step, below. Every filter
+        # between here and there removes tools (DELFIN-only in a
+        # generic repo, hidden groups, role denials), and a listing
+        # built before them would name tools that are then stripped --
+        # the inverse of the defect deferral exists to avoid.
+        advertised_tools = advertisable_tools(
+            advertised_tools, _surface_ctx, defer=False)
 
         # Strip DELFIN-only tools when the workspace is not a DELFIN repo.
         # Generic projects shouldn't see search_calcs / get_calc_info /
@@ -33501,6 +35295,52 @@ class OpenAIClient(_BaseClient):
         _suppress_tools = bool(no_tools) or bool(
             _caps is not None and not _caps.supports_tools)
 
+        # DEFERRAL, last of the native filters so the listing names exactly
+        # what survived the others. Measured over 81,949 real tool calls:
+        # 96 schemas cost 11,729 tokens on EVERY request, 27 of them cover
+        # 99% of all calls, and 61 with fewer than ten calls each account
+        # for 6,799 of those tokens. The names stay (about 280 tokens for
+        # 69 of them) and the schemas arrive through describe_native_tool.
+        #
+        # The listing rides on that tool's own DESCRIPTION, which is how the
+        # skill listing above reaches the model: the cue sits on the tool
+        # that acts on it, so nothing has to be paid out of the prompt head.
+        try:
+            _hot = _hot_tool_names(_is_delfin,
+                                   task_prompt_modules(messages))
+            _deferred = [] if not _role_defers(_surface_ctx.role) else [
+                _t for _t in advertised_tools
+                if _tool_name_of(_t) not in _hot
+                and _tool_name_of(_t) != "describe_native_tool"
+            ]
+            if _deferred:
+                _names = sorted(_tool_name_of(_t) for _t in _deferred)
+                _defer_note = (
+                    ", ".join(_names)
+                    + ". Call describe_native_tool(name=...) for one of "
+                      "these before using it; its schema is not in this "
+                      "request.")
+                advertised_tools = [
+                    ({**_t, "function": {
+                        **_t["function"],
+                        "description": (
+                            _t["function"].get("description", "")
+                            + f"\nDeferred tools: {_defer_note}"),
+                    }} if _tool_name_of(_t) == "describe_native_tool" else _t)
+                    for _t in advertised_tools
+                    if _tool_name_of(_t) in _hot
+                    or _tool_name_of(_t) == "describe_native_tool"
+                ]
+        except Exception as exc:
+            # The turn goes on with the FULL surface, which costs tokens and
+            # loses nothing. A bare ``pass`` here would hide the opposite
+            # failure -- a shrunk surface with no listing -- which is how the
+            # skill listing stayed invisible for as long as it existed.
+            import logging
+            logging.getLogger(__name__).warning(
+                "tool schemas not deferred, sending the full surface: %r",
+                exc)
+
         # Augment with MCP tools discovered from configured servers.
         # Failures (missing config, server crash) leave the registry
         # empty — the agent simply won't see those tools.
@@ -33557,7 +35397,7 @@ class OpenAIClient(_BaseClient):
                 if not _mcp_pin_admits(_tool, _registry, self._permissions,
                                        _mcp_tools):
                     continue
-                _entry = _mcp_tool_entry(_tool)
+                _entry = _mcp_tool_entry(_tool, registry=_registry)
                 try:
                     _cost = len(json.dumps(_entry, ensure_ascii=False))
                 except Exception:
@@ -33806,6 +35646,15 @@ class OpenAIClient(_BaseClient):
         _ask_once = False
         _turn_tool_names: set = set()
         _turn_user_text, _turn_offered = _turn_opening(messages)
+        # "Frage nach, wenn du nicht sicher bist": from then on in this
+        # session, a question that times out stays the user's
+        # (_execute_ask_user_question). Sticky: the instruction was given
+        # for the work, not for one turn of it.
+        try:
+            if self._permissions is not None and _ga.wants_to_be_consulted(_turn_user_text):
+                self._permissions.consult_requested = True
+        except Exception:
+            pass
         # Completion events that arrive as the turn is ENDING. Both drains
         # below are exactly-once: what they hand over is gone from their
         # store, so it has to be acted on in this turn -- nothing in the
@@ -33949,12 +35798,34 @@ class OpenAIClient(_BaseClient):
                         cost_usd=_spent, cached_tokens=_total_cached,
                         stop_reason="cost_cap")
                     return
-            # The RUN's ceilings (wall clock, spend), between rounds: a
-            # one-turn unattended run never reaches the gate the engine
-            # applies before a turn. The work so far is kept, and the end
-            # of the turn saves the session as for any other stop.
+            # The same ceiling in the dimension that is always measured.
+            # Checked here and not only on the terminal event for the
+            # reason above, and separately from the cost cap because the
+            # cost cap reads 0.00 for ever on an unpriced model: 1,696
+            # tool calls of one field session went past a $50 cap that
+            # was never above 0.
+            _tok_cap = self._turn_token_cap()
+            if _tok_cap > 0 and _total_in >= _tok_cap:
+                yield StreamEvent(type="notice", text=(
+                    f"\n🛑 This turn reached its input-token ceiling "
+                    f"({_total_in:,} of {_tok_cap:,} input tokens) and was "
+                    "stopped. The work done so far is kept — raise "
+                    "agent.token_hard_limit_in or send 'continue' to go "
+                    "on.\n"))
+                yield StreamEvent(
+                    type="message_delta",
+                    input_tokens=_total_in, output_tokens=_total_out,
+                    cost_usd=self._estimate_cost(_total_in, _total_out),
+                    cached_tokens=_total_cached,
+                    stop_reason="token_cap")
+                return
+            # The RUN's ceilings (wall clock, spend, tokens), between
+            # rounds: a one-turn unattended run never reaches the gate the
+            # engine applies before a turn. The work so far is kept, and
+            # the end of the turn saves the session as for any other stop.
             _ceiling = self._run_ceiling_reached(
-                self._estimate_cost(_total_in, _total_out))
+                self._estimate_cost(_total_in, _total_out),
+                _total_in + _total_out)
             if _ceiling:
                 _setting = f"agent.{_ceiling}"
                 yield StreamEvent(type="notice", text=(
@@ -34018,6 +35889,23 @@ class OpenAIClient(_BaseClient):
                 "stream": True,
                 "stream_options": {"include_usage": True},
             }
+
+            # Sampling. Nothing is sent unless the session asked for it,
+            # so the default behaviour of every existing run is
+            # unchanged -- a module that records what was asked must not
+            # change what is asked. What the request carried is kept on
+            # the client so the run manifest can state it as a fact
+            # rather than leaving the field unresolved, which read as an
+            # oversight when the truth was "nobody set one and the
+            # provider's default applied".
+            try:
+                from . import sampling as _sampling
+                _sample_params = _sampling.configured()
+                kwargs.update(_sample_params)
+                self.sampling_record = _sampling.record(_sample_params)
+            except Exception:                           # noqa: BLE001
+                # A recording feature never costs a turn.
+                self.sampling_record = None
 
             # Ollama (and other llama.cpp-backed servers) silently truncate to
             # a tiny default num_ctx (2-4k) on the OpenAI-compatible surface
@@ -34360,11 +36248,13 @@ class OpenAIClient(_BaseClient):
                                     stop_reason="stopped")
                                 return
                             _ceiling_hit = self._run_ceiling_reached(
-                                self._estimate_cost(_total_in, _total_out))
+                                self._estimate_cost(_total_in, _total_out),
+                                _total_in + _total_out)
                             if _ceiling_hit:
                                 yield StreamEvent(type="notice", text=(
-                                    "\n🛑 The run's wall-clock budget is "
-                                    "shorter than the quota reset: this "
+                                    f"\n🛑 The run's ceiling "
+                                    f"(agent.{_ceiling_hit}) is reached "
+                                    "before the quota resets: this "
                                     "turn stops here and the run starts "
                                     "no new work. Nothing was lost; the "
                                     "next run continues.\n"))
@@ -34542,6 +36432,43 @@ class OpenAIClient(_BaseClient):
                             f"\n⚠️ `{self.model}` is unavailable and the "
                             "model-switch budget for this turn is used up. "
                             "No KIT model answered; try again later.\n"))
+                    # An endpoint that does not know `seed` (or rejects a
+                    # temperature) answers 400 to the whole request. A
+                    # parameter added so the manifest can STATE the
+                    # sampling must never end a run, so the parameters are
+                    # dropped for the rest of this process, the round is
+                    # retried without them, and the manifest records
+                    # `refused_by_endpoint` -- the values as ASKED, never
+                    # as applied. Narrow on purpose: the error has to name
+                    # one of the parameters, or a 400 about the messages
+                    # would be hidden by a pointless retry.
+                    try:
+                        from . import sampling as _sampling
+                        _sampling_sent = ("temperature" in kwargs
+                                          or "seed" in kwargs)
+                    except Exception:                   # noqa: BLE001
+                        _sampling, _sampling_sent = None, False
+                    if _sampling_sent and _sampling is not None \
+                            and _sampling.looks_like_a_parameter_refusal(
+                                _stream_exc):
+                        _asked = {k: kwargs[k] for k in ("temperature", "seed")
+                                  if k in kwargs}
+                        kwargs = _sampling.without(kwargs)
+                        _sampling.disable()
+                        self.sampling_record = _sampling.record(
+                            _asked, source=_sampling.REFUSED)
+                        yield StreamEvent(type="notice", text=(
+                            "\n⚠️ The endpoint refused the sampling "
+                            f"parameters ({', '.join(sorted(_asked))}). "
+                            "This session continues without them, and the "
+                            "run manifest records that they were refused "
+                            "rather than applied.\n"))
+                        _text_chunks = []
+                        _tool_calls = {}
+                        _round_in = 0
+                        finish_reason = None
+                        continue
+
                     # Context-window overflow is deterministic — retrying the
                     # same request just fails again. End the turn cleanly with a
                     # terminal stop instead of crashing the generator (which
@@ -35096,15 +37023,20 @@ class OpenAIClient(_BaseClient):
 
                     # MCP tools come prefixed mcp__server__name and route
                     # through the registry, bypassing the doc executor.
-                    is_mcp = fn_name.startswith("mcp__")
-                    # MCP resource/prompt meta-tools (single underscore).
-                    is_mcp_meta = fn_name in (
-                        "mcp_read_resource", "mcp_get_prompt")
+                    # One predicate for the whole MCP family: a namespaced
+                    # `mcp__server__tool` call AND the two resource/prompt
+                    # meta-tools. The meta names are not namespaced, and the
+                    # separate branch that used to test for them asked the
+                    # role list and then called the registry, so a deny rule,
+                    # the session's deny list and a PreToolUse hook never ran
+                    # for a resource read (measured on cdadd9efb).
+                    is_mcp = (fn_name.startswith("mcp__")
+                              or fn_name in MCP_META_TOOLS)
 
                     # Emit tool_use event for UI display
                     yield StreamEvent(
                         type="tool_use",
-                        tool_name=fn_name if (is_mcp or is_mcp_meta)
+                        tool_name=fn_name if is_mcp
                                   else f"mcp__{ns_prefix}__{fn_name}",
                         tool_input=json.dumps(fn_args),
                     )
@@ -35128,78 +37060,17 @@ class OpenAIClient(_BaseClient):
                                          "one returned"
                             })
                     elif is_mcp:
-                        # MCP tools skip _DocToolExecutor.execute(), so run the
-                        # SAME PreToolUse hooks + content-gate + audit/PostToolUse
-                        # here, keyed on the un-namespaced base name so a hook or
-                        # audit rule on e.g. `bash`/`write_file` also covers
-                        # `mcp__kit-coding__bash`. Shell-executing MCP tools run
-                        # REMOTELY and would otherwise bypass the native gate.
-                        _mcp_base = (fn_name.rsplit("__", 1)[-1]
-                                     if fn_name.startswith("mcp__") else fn_name)
-                        _refusal = _mcp_call_refusal(
-                            fn_name, fn_args, self._permissions)
-                        if _refusal is not None:
-                            result = _refusal
-                        else:
-                            try:
-                                from . import mcp_client as _mcp
-                                _ws = _hook_workspace(self._permissions)
-                                # JC2 target 2 (operator route): the agent
-                                # session id travels WITH EACH tools/call
-                                # request, not with the spawn — the server
-                                # is spawned during tool-list assembly,
-                                # before any dispatch, so a spawn-time id
-                                # is empty in a fresh process and, in the
-                                # agent service, another session's.  The
-                                # id this dispatch holds (same seam the
-                                # step journal reads) rides in the
-                                # request's `_meta`, read only by
-                                # DELFIN's own delfin-tools handler.
-                                _sid_mcp = str(
-                                    getattr(self._permissions,
-                                            "task_session_id", "") or "")
-                                result = _wrap_untrusted(
-                                    _mcp.get_registry(_ws).call(
-                                        fn_name, fn_args,
-                                        agent_session_id=_sid_mcp))
-                            except Exception as exc:
-                                result = json.dumps({
-                                    "error": f"MCP dispatch failed: {exc}"
-                                })
-                        _doc_executor._run_post_tool_hooks(
-                            _mcp_base, fn_args, self._permissions, result)
-                    elif is_mcp_meta:
-                        # MCP resource/prompt meta-tools also skip execute()'s
-                        # role check — apply the same deny-by-default so a
-                        # restricted role can't read MCP resources it isn't
-                        # allowed to.
-                        _meta_role = getattr(self._permissions, "agent_role",
-                                             "") or ""
-                        if (self._permissions is not None
-                                and _tool_denied_for_role(_meta_role, fn_name)):
-                            result = json.dumps({"error": (
-                                f"Tool '{fn_name}' is not available to the "
-                                f"'{_meta_role}' role."
-                            )})
-                        else:
-                            try:
-                                from . import mcp_client as _mcp
-                                _ws = _hook_workspace(self._permissions)
-                                _reg = _mcp.get_registry(_ws)
-                                if fn_name == "mcp_read_resource":
-                                    result = _wrap_untrusted(
-                                        _reg.read_resource(
-                                            str(fn_args.get("server", "")),
-                                            str(fn_args.get("uri", ""))))
-                                else:
-                                    result = _wrap_untrusted(
-                                        _reg.get_prompt(
-                                            str(fn_args.get("name", "")),
-                                            fn_args.get("arguments") or {}))
-                            except Exception as exc:
-                                result = json.dumps({
-                                    "error": f"MCP {fn_name} failed: {exc}"
-                                })
+                        # The ONE MCP dispatch (execute_mcp_call): the
+                        # gate, the call, the untrusted wrap and the
+                        # post-tool hooks -- for a namespaced server tool
+                        # and for a resource/prompt meta-tool alike, which
+                        # differ only in the transport it picks internally.
+                        # This was two branches: the meta one asked the role
+                        # list and called the registry, so every other
+                        # decision the turn makes was skipped for it.
+                        result = execute_mcp_call(
+                            fn_name, fn_args, self._permissions,
+                            _doc_executor)
                     else:
                         # Wrap like the MCP/subagent paths above: an uncaught
                         # exception in any tool handler would otherwise escape
@@ -35308,11 +37179,17 @@ class OpenAIClient(_BaseClient):
                     # (_fence_output_tool_result); the fence is paid from
                     # the same cap, so a cut result plus its fence stays
                     # inside the budget.
-                    _fence_this = (not (is_mcp or is_mcp_meta)
+                    _fence_this = (not is_mcp
                                    and _output_needs_fence(fn_name, _redacted))
                     if _fence_this:
                         _cap_here = max(1000, _cap_here - _OUTPUT_FENCE_CHARS)
+                    # A read_document sheet grid is cut at a row boundary
+                    # and names the next call (_truncate_grid_result).
                     context_result = (_truncate_table_result(_redacted, _cap_here)
+                                      or (_truncate_grid_result(
+                                          _redacted, _cap_here, fn_args)
+                                          if fn_name.rsplit("__", 1)[-1]
+                                          == "read_document" else "")
                                       or _smart_truncate(
                                           _redacted, cap=_cap_here, label="tool_result"))
                     # The cut is judged on the result itself, before the
@@ -35342,7 +37219,7 @@ class OpenAIClient(_BaseClient):
                         if _is_report_tool(fn_name) else _redacted[:2000])
                     yield StreamEvent(
                         type="tool_result",
-                        tool_name=fn_name if (is_mcp or is_mcp_meta)
+                        tool_name=fn_name if is_mcp
                                   else f"mcp__{ns_prefix}__{fn_name}",
                         # Redacted HERE, not only on the context-bound copy.
                         # This event is what the engine writes to
@@ -35838,19 +37715,51 @@ class OpenAIClient(_BaseClient):
                 else:
                     _identical_round_count = 1
                     _last_round_signature = _round_sig
+                # The repeated tools, by name, for the steer and the stop.
+                _rep_names = sorted({
+                    str(tc.get("function", {}).get("name", "")).rsplit("__", 1)[-1]
+                    for tc in tc_list} - {""})
+                _rep_label = ", ".join(_rep_names) or "the same tool"
+                # A repeated document read is the measured case (nine
+                # read_document calls on one 737-row sheet, five of them
+                # byte-identical, then a stop with no answer): the job
+                # was over the whole table, which a script does.
+                _rep_script = (
+                    " If the job needs the whole table (split it into "
+                    "sheets, regroup it, copy every row), write a Python "
+                    "script with openpyxl and run it with bash instead of "
+                    "reading the table here."
+                    if "read_document" in _rep_names else "")
                 if _identical_round_count == 3:
                     api_messages.append(_harness_row((
                         "[system] You have issued the IDENTICAL tool call(s) "
                         "3 rounds in a row. Repeating them again returns the "
                         "same data. Use what you already have: change "
                         "approach, call a different tool, or finish with "
-                        "your answer now."
+                        "your answer now." + _rep_script
                     )))
                 elif _identical_round_count >= 5:
                     yield StreamEvent(type="notice", text=(
                         "\n\n⚠ Aborting tool loop: the identical tool "
-                        "call(s) were repeated 5 rounds in a row without "
-                        "new information. Send 'continue' to resume.\n"))
+                        f"call(s) ({_rep_label}) were repeated 5 rounds in "
+                        "a row and returned the same data each time. Send "
+                        "'continue' to resume.\n"))
+                    # The notice is not the answer (engine: notices never
+                    # reach the answer text), so a stop here used to end
+                    # the turn with no answer at all -- measured: 536 s,
+                    # ~492k input tokens, empty reply. The closing
+                    # sentence is the answer text and names the next
+                    # move the person can ask for.
+                    yield StreamEvent(type="text_delta", text=(
+                        "\n\nStopped: the same call to "
+                        f"{_rep_label} ran five rounds in a row and returned "
+                        "the same data each time, so repeating it cannot "
+                        "get further. To go on, ask for a different step "
+                        "-- other arguments, or a script that does the "
+                        "whole job in one run" + (
+                            " (for a table: a Python script with openpyxl, "
+                            "run with bash)" if _rep_script else "")
+                        + " -- or send 'continue' to resume.\n"))
                     cost = self._estimate_cost(_total_in, _total_out)
                     yield StreamEvent(
                         type="message_delta",
@@ -36046,6 +37955,13 @@ class OpenAIClient(_BaseClient):
                     _cont_reason = "cut_call"
                 elif finish_reason == "length":
                     _cont_reason = "cut"
+                elif (not _ans_c.strip() and not _tool_calls
+                        and _inspected_then_stopped(_turn_tool_names,
+                                                    api_messages)):
+                    # An empty end after a tool lookup: name the move
+                    # that is always there (a script through bash)
+                    # instead of letting the turn end empty.
+                    _cont_reason = "inspected_empty"
                 elif (_ans_c.rstrip().rstrip("*_`").rstrip().endswith(":")
                         and not _announces_an_action(_ans_c)
                         and self._turn_verification is not None
@@ -36750,36 +38666,74 @@ def _persisted_start_mode(persisted) -> str:
     return mode if mode in {"plan", "default", "acceptEdits"} else "default"
 
 
+def _persisted_bash_and_write_scope(persisted, *, persisted_allow: bool):
+    """``(allow_patterns, deny_patterns, write_allow_globs)`` from the
+    built-in bash lists and the persisted settings record (or None).
+
+    Input: the loaded ``kit_settings`` record and whether the persisted
+    auto-allow patterns apply. Output: the built-in allow list (extended
+    by the persisted one only when ``persisted_allow``), the built-in deny
+    list extended by the persisted deny patterns, and the repository's
+    write scope. The deny patterns and the write scope only narrow, so
+    every sandbox builder takes them; the allow patterns widen, so only
+    the builders that already applied them pass ``persisted_allow=True``.
+    One function, so that a persisted narrowing holds on every provider
+    and the builders cannot drift apart again. Never raises."""
+    allow_patterns = tuple(_DEFAULT_BASH_AUTO_ALLOW)
+    deny_patterns = tuple(_DEFAULT_BASH_DENY_PATTERNS)
+    if persisted is None:
+        return allow_patterns, deny_patterns, ()
+    if persisted_allow:
+        allow_patterns = allow_patterns + tuple(
+            p for p in (getattr(persisted, "allow_patterns", ()) or ())
+            if p not in allow_patterns)
+    deny_patterns = deny_patterns + tuple(
+        p for p in (getattr(persisted, "deny_patterns", ()) or ())
+        if p not in deny_patterns)
+    write_globs = tuple(getattr(persisted, "write_allow_globs", ()) or ())
+    return allow_patterns, deny_patterns, write_globs
+
+
 def _workspace_sandbox(
     cwd: str, permission_mode: str,
     kit_confirm_callback: Optional[Callable[[str, dict, str], bool]],
     read_only_dirs: list[str] | None, confirm_write_dirs: list[str] | None,
+    extra_dirs: list[str] | None = None,
 ) -> "KitToolPermissions":
     """The permissions policy of a chat-API client without KIT settings of
-    its own: workspace at ``cwd``, persisted extra dirs and default mode,
-    the built-in bash allow and deny lists."""
+    its own: workspace at ``cwd``, caller then persisted extra dirs
+    (``--add-dir`` arrives as ``extra_dirs``, in the same order as
+    ``_kit_sandbox``), the persisted default mode, the built-in bash allow
+    list, the built-in bash deny list extended by the persisted one, and
+    the repository's write scope."""
     local_ws = Path(cwd).expanduser().resolve() if cwd else Path.cwd().resolve()
     try:
         from . import kit_settings as _kit_settings
         persisted = _kit_settings.load(repo_dir=local_ws)
     except Exception:
         persisted = None
-    local_extra: tuple[Path, ...] = ()
+    sources: list[str] = list(extra_dirs or ())
     if persisted is not None:
-        seen: list[Path] = []
-        for d in persisted.extra_workspace_dirs:
-            try:
-                p = Path(d).expanduser().resolve()
-            except Exception:
-                continue
-            if p == local_ws or p in seen or not p.is_dir():
-                continue
-            seen.append(p)
-        local_extra = tuple(seen)
+        sources.extend(persisted.extra_workspace_dirs)
+    seen: list[Path] = []
+    for d in sources:
+        try:
+            p = Path(d).expanduser().resolve()
+        except Exception:
+            continue
+        if p == local_ws or p in seen or not p.is_dir():
+            continue
+        seen.append(p)
+    local_extra = tuple(seen)
     local_mode = (
         _map_kit_permission_mode(permission_mode) if permission_mode
         else _persisted_start_mode(persisted)
     )
+    # The persisted deny patterns and write scope narrow, so they hold
+    # here as on the KIT path; the persisted auto-allow patterns are not
+    # applied on this path (_persisted_bash_and_write_scope).
+    allow_patterns, deny_patterns, write_globs = (
+        _persisted_bash_and_write_scope(persisted, persisted_allow=False))
     from . import exchange as _exchange
     local_perms = KitToolPermissions(
         workspace=local_ws, mode=local_mode,
@@ -36788,8 +38742,9 @@ def _workspace_sandbox(
         read_only_workspace_dirs=tuple(read_only_dirs or ()),
         confirm_write_dirs=tuple(confirm_write_dirs or ()),
         session_read_dirs=_persisted_read_dirs(persisted),
-        bash_auto_allow_patterns=tuple(_DEFAULT_BASH_AUTO_ALLOW),
-        bash_deny_patterns=tuple(_DEFAULT_BASH_DENY_PATTERNS),
+        bash_auto_allow_patterns=allow_patterns,
+        bash_deny_patterns=deny_patterns,
+        write_allow_globs=write_globs,
     )
     return local_perms
 
@@ -36847,16 +38802,8 @@ def _kit_sandbox(
         kit_mode = _persisted_start_mode(persisted)
 
     # Allow/deny patterns: append persisted ones to the built-in defaults.
-    allow_patterns = tuple(_DEFAULT_BASH_AUTO_ALLOW)
-    deny_patterns = tuple(_DEFAULT_BASH_DENY_PATTERNS)
-    if persisted is not None:
-        extra_allow = tuple(p for p in persisted.allow_patterns
-                            if p not in allow_patterns)
-        extra_deny = tuple(p for p in persisted.deny_patterns
-                           if p not in deny_patterns)
-        allow_patterns = allow_patterns + extra_allow
-        deny_patterns = deny_patterns + extra_deny
-    write_globs = tuple(getattr(persisted, "write_allow_globs", ()) or ())
+    allow_patterns, deny_patterns, write_globs = (
+        _persisted_bash_and_write_scope(persisted, persisted_allow=True))
 
     from . import exchange as _exchange
     kit_perms = KitToolPermissions(
@@ -36894,6 +38841,7 @@ def create_client(
     confirm_write_dirs: list[str] | None = None,
     effort: str = "",
     kit_confirm_callback: Optional[Callable[[str, dict, str], bool]] = None,
+    ollama_host: str = "",
 ) -> _BaseClient:
     """Create the appropriate client backend.
 
@@ -36971,7 +38919,7 @@ def create_client(
             api_key=openai_key, model=model, provider="openai",
             permissions=_workspace_sandbox(
                 cwd, permission_mode, kit_confirm_callback,
-                read_only_dirs, confirm_write_dirs),
+                read_only_dirs, confirm_write_dirs, extra_dirs),
             effort=effort,
         )
     if provider == "ollama":
@@ -36980,17 +38928,20 @@ def create_client(
         # while-loop + KIT-style sandbox / hooks / failure-log machinery
         # as the KIT-Toolbox provider — only the base_url and (no) api
         # key differ. Endpoint resolution order:
-        #   1. caller-supplied api_key  (treated as "host" if it starts with http)
+        #   1. the caller's ``ollama_host``
         #   2. OLLAMA_HOST env var      (canonical Ollama convention)
         #   3. OLLAMA_BASE_URL env var  (LM-Studio convention)
         #   4. default http://localhost:11434
+        # The key parameter is never read as a host. It was ("http..." in
+        # api_key meant the host), so a parameter that holds credentials
+        # flowed into the endpoint address every wait notice prints --
+        # code scanning found the path on 2026-11-24 (py/clear-text-logging-
+        # sensitive-data); nothing in DELFIN passed a host that way.
         ollama_host = (
-            api_key if api_key and api_key.startswith("http")
-            else (
-                os.environ.get("OLLAMA_HOST")
-                or os.environ.get("OLLAMA_BASE_URL")
-                or "http://localhost:11434"
-            )
+            ollama_host
+            or os.environ.get("OLLAMA_HOST")
+            or os.environ.get("OLLAMA_BASE_URL")
+            or "http://localhost:11434"
         )
         if not ollama_host.rstrip("/").endswith("/v1"):
             ollama_host = ollama_host.rstrip("/") + "/v1"
@@ -36998,7 +38949,7 @@ def create_client(
         # same sandbox + allow-list as the cloud-providers do.
         local_perms = _workspace_sandbox(
             cwd, permission_mode, kit_confirm_callback,
-            read_only_dirs, confirm_write_dirs)
+            read_only_dirs, confirm_write_dirs, extra_dirs)
         # Ollama's OpenAI surface requires no auth — pass a placeholder so
         # the openai-python client doesn't blow up on missing-key.
         return OpenAIClient(

@@ -122,8 +122,13 @@ def run(
     budget: bool = False,
     budget_profile: str | None = None,
     demote_on_timeout: bool = False,
+    pass_fds: Sequence[int] = (),
 ) -> subprocess.CompletedProcess:
     """Like ``subprocess.run(argv, capture_output=True)``, contained.
+
+    ``pass_fds`` are file descriptors the command inherits besides the
+    standard three (``subprocess.Popen``'s): a status pipe a cage builder
+    reads after the run (``branch_cage``).
 
     ``args`` is an argv list and is executed as given, never through a
     shell: a command line goes to :func:`run_shell`. ``shell`` is kept
@@ -181,7 +186,7 @@ def run(
         args, cwd=cwd, env=env, shell=False,
         stdin=subprocess.PIPE if input is not None else subprocess.DEVNULL,
         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        start_new_session=True,
+        start_new_session=True, pass_fds=tuple(pass_fds),
     )
     return _supervise(proc, args, timeout=timeout, input=input, text=text,
                       should_stop=should_stop, budget=budget,

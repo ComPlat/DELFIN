@@ -1785,6 +1785,45 @@ def read_sheet(
 # Spreadsheets — writing
 # ---------------------------------------------------------------------------
 
+_SHEET_NAME_FORBIDDEN = set('[]:*?/\\')
+
+
+def _sheet_for_write(wb: Any, sheet: Optional[str], *, rows_only: bool,
+                     dry_run: bool = False) -> "tuple[Any, bool]":
+    """The worksheet an edit writes to, and whether it is a new one.
+
+    A name the workbook does not hold is ADDED when the call only appends
+    rows: splitting one table into a sheet per group ("one sheet per
+    collaborator") was otherwise impossible with these tools, and the model
+    gave up without a word. Edits, updates and records still need an
+    existing sheet, because there a missing name is a mistake, not a
+    request. *dry_run* reports the new sheet without adding it.
+    """
+    if not sheet:
+        return wb.active, False
+    if sheet in wb.sheetnames:
+        return wb[sheet], False
+    if not rows_only:
+        raise OfficeError(
+            f"no sheet named {sheet!r} — available: "
+            f"{', '.join(wb.sheetnames)}. To add a sheet, send only "
+            f"append_rows with the new name.")
+    name = str(sheet)
+    bad = sorted(set(name) & _SHEET_NAME_FORBIDDEN)
+    if not name.strip() or len(name) > 31 or bad:
+        raise OfficeError(
+            f"{name!r} cannot be a sheet name: at most 31 characters, not "
+            f"empty, none of [ ] : * ? / \\"
+            + (f" (it has {' '.join(bad)})" if bad else ""))
+    if name.lower() in (n.lower() for n in wb.sheetnames):
+        raise OfficeError(
+            f"a sheet named {name!r} differs only in case from one that "
+            f"exists — available: {', '.join(wb.sheetnames)}")
+    if dry_run:
+        return None, True
+    return wb.create_sheet(title=name), True
+
+
 def plan_sheet_edits(
     path: Any,
     *,
@@ -1811,14 +1850,19 @@ def plan_sheet_edits(
     except Exception as exc:
         raise OfficeError(f"could not open workbook: {exc}") from exc
     try:
-        if sheet:
-            if sheet not in wb.sheetnames:
-                raise OfficeError(
-                    f"no sheet named {sheet!r} — available: "
-                    f"{', '.join(wb.sheetnames)}")
-            ws = wb[sheet]
-        else:
-            ws = wb.active
+        ws, new_sheet = _sheet_for_write(
+            wb, sheet, rows_only=bool(append_rows) and not edits,
+            dry_run=True)
+        if new_sheet:
+            return {
+                "path": str(p),
+                "sheet": str(sheet),
+                "new_sheet": True,
+                "changes": [],
+                "appended_rows": len(append_rows or []),
+                "first_appended_row": 1,
+                "fragile": _fragile_features(wb),
+            }
 
         changes: list[dict] = []
         for edit in edits or []:
@@ -2070,14 +2114,10 @@ def edit_sheet(
         raise OfficeError(f"could not open workbook: {exc}") from exc
 
     try:
-        if sheet:
-            if sheet not in wb.sheetnames:
-                raise OfficeError(
-                    f"no sheet named {sheet!r} — available: "
-                    f"{', '.join(wb.sheetnames)}")
-            ws = wb[sheet]
-        else:
-            ws = wb.active
+        ws, new_sheet = _sheet_for_write(
+            wb, sheet,
+            rows_only=bool(append_rows) and not (edits or updates
+                                                 or append_records))
 
         applied: list[dict] = []
         wrote_formula = False
@@ -2219,9 +2259,13 @@ def edit_sheet(
             if not isinstance(new_row, (list, tuple)):
                 raise OfficeError(
                     f"each appended row must be a list, got {new_row!r}")
+            # An empty new sheet reports max_row 1, yet append writes its
+            # first row to row 1: the row append will use is the count of
+            # rows it has written, so a new sheet starts at 1.
+            _target = (appended + 1 if new_sheet
+                       else int(ws.max_row or 0) + 1)
             if not appended:
-                first_appended = int(ws.max_row or 0) + 1
-            _target = int(ws.max_row or 0) + 1
+                first_appended = _target
             ws.append(list(new_row))
             for _c, _v in enumerate(new_row, start=1):
                 appended_cells.append({
@@ -2276,6 +2320,7 @@ def edit_sheet(
             "appended_rows": appended,
             "first_appended_row": first_appended,
             "verified": not unverified,
+            "new_sheet": new_sheet,
             "notes": notes,
         }
     finally:
@@ -3511,45 +3556,6 @@ def _xfa_values(packets: dict[str, bytes]) -> list[dict]:
     return out[:MAX_XFA_VALUES]
 
 
-def pdf_xfa_data(path: Any) -> dict:
-    """The values stored in an XFA form's dataset, so they can be read.
-
-    Reading is all this offers. Writing the dataset back would mean
-    rewriting an XML the form's own script layer validates, and a form
-    that opens with the right numbers in the wrong places is exactly the
-    outcome a refusal is worth more than.
-    """
-    p = _resolve(path)
-    if document_kind(p) != "pdf":
-        raise OfficeError(f"{p.name} is not a PDF")
-    reader = _pdf_reader(p)
-    if not _has_xfa(reader):
-        raise OfficeError(
-            f"{p.name} is not an XFA form — list its fields instead")
-    packets = _xfa_packets(reader)
-    values = _xfa_values(packets)
-    notes: list[str] = []
-    if not values:
-        notes.append(
-            "the XFA packets carry no filled-in dataset: either the form is "
-            "empty or its data sits in a packet this reader does not "
-            "understand (packets present: "
-            + (", ".join(sorted(packets)) or "none") + ")")
-    if len(values) == MAX_XFA_VALUES:
-        notes.append(
-            f"only the first {MAX_XFA_VALUES} values are listed")
-    notes.append(
-        "these values were read from the form's XML dataset, not from "
-        "AcroForm fields. They cannot be written back here.")
-    return {
-        "path": str(p),
-        "packets": sorted(packets),
-        "dynamic": _is_dynamic_xfa(reader),
-        "values": values,
-        "notes": notes,
-    }
-
-
 # ---------------------------------------------------------------------------
 # Scanned pages
 # ---------------------------------------------------------------------------
@@ -4174,9 +4180,12 @@ def pdf_form_fields(path: Any) -> dict:
     xfa = _has_xfa(reader)
     dynamic = xfa and _is_dynamic_xfa(reader)
     xfa_values: list[dict] = []
+    packet_names: list[str] = []
     if xfa:
         try:
-            xfa_values = _xfa_values(_xfa_packets(reader))
+            packets = _xfa_packets(reader)
+            packet_names = sorted(packets)
+            xfa_values = _xfa_values(packets)
         except Exception:
             xfa_values = []
     if not fields and not xfa_values:
@@ -4209,7 +4218,8 @@ def pdf_form_fields(path: Any) -> dict:
         notes.append(
             "no values could be read from the XFA dataset — the form is "
             "either empty or stores its data in a packet this reader does "
-            "not understand.")
+            "not understand (packets present: "
+            + (", ".join(packet_names) or "none") + ").")
     return {
         "path": str(p),
         "fields": fields,
@@ -4855,6 +4865,72 @@ def _squash(text: str) -> str:
     return re.sub(r"\s+", "", str(text or ""))
 
 
+# ---------------------------------------------------------------------------
+# The block language both writers read
+# ---------------------------------------------------------------------------
+
+#: The kinds of content a block can carry. A block is ONE of them; the two
+#: writers below (create_pdf, create_docx) are documented as taking the same
+#: shape, so this decision is made once and not once per writer.
+_BLOCK_KINDS = ("heading", "paragraph", "table", "page_break")
+
+
+def _block_kind(block: dict, index: int) -> str:
+    """The single kind of content *block* carries, or a refusal naming both.
+
+    Measured on 2026-11-23 through the tool dispatch: a block written as
+    ``{"heading": "Ergebnis", "paragraph": "87 Prozent."}`` -- the shape a
+    model produces from the schema's ``{heading, level} | {paragraph}`` --
+    was written as whichever kind the ``if`` chain tested first and came
+    back ``status: ok``. The sentence was gone and nothing said so, which
+    is the failure this module exists to avoid: a document that looks
+    right and is missing content.
+
+    Refusing is the safe half. Guessing ("the heading, because it comes
+    first") is what the chain already did, silently.
+    """
+    present = [k for k in _BLOCK_KINDS
+               if k in block and (k != "page_break" or block.get("page_break"))]
+    if not present:
+        raise OfficeError(
+            f"block {index}: expected one of heading / paragraph / "
+            f"table / page_break, got keys {sorted(block)}")
+    if len(present) > 1:
+        raise OfficeError(
+            f"block {index} carries {len(present)} kinds at once "
+            f"({', '.join(present)}). A block is ONE of heading / paragraph "
+            f"/ table / page_break -- the others would have been dropped "
+            f"without a word. Split it into one block per kind.")
+    return present[0]
+
+
+def _block_level(block: dict, index: int, *, highest: int) -> int:
+    """The heading level of *block*, clamped to ``0..highest``.
+
+    A level that is not a number used to reach ``int()`` and come back to
+    the model as "could not write the document: invalid literal for int()
+    with base 10: 'zwei'" -- which names neither the block nor the key, so
+    the one thing the model had to change was the one thing not in the
+    message.
+
+    The arithmetic is the one both writers already agreed on and is kept
+    verbatim, ``int(level or 1)`` clamped: a level that was left out, or
+    given as ``null``/``""``/0, is the first heading level, and a NEGATIVE
+    level clamps to 0, which both writers draw as the document title.
+    Changing what any of those means here would have changed the outline
+    depth of every document already built with them.
+    """
+    raw = block.get("level", 1) or 1
+    try:
+        level = int(raw)
+    except (TypeError, ValueError):
+        raise OfficeError(
+            f"block {index}: level {raw!r} is not a number -- a heading "
+            f"level is a whole number, 1 (the highest) to {highest}"
+        ) from None
+    return max(0, min(level, highest))
+
+
 def create_pdf(path: Any, blocks: list[dict]) -> dict:
     """Write a new PDF from the content blocks :func:`create_docx` takes.
 
@@ -4908,15 +4984,16 @@ def create_pdf(path: Any, blocks: list[dict]) -> dict:
     for index, block in enumerate(blocks, start=1):
         if not isinstance(block, dict):
             raise OfficeError(f"block {index} is not an object: {block!r}")
-        if "heading" in block:
-            level = max(0, min(int(block.get("level", 1) or 1), 6))
+        kind = _block_kind(block, index)
+        if kind == "heading":
+            level = _block_level(block, index, highest=6)
             style = (styles["Title"] if level == 0
                      else styles[f"Heading{level}"])
             text = str(block["heading"])
             story.append(Paragraph(_pdf_markup(text), style))
             counts["headings"] += 1
             probe = probe or _text_probe(text)
-        elif "paragraph" in block:
+        elif kind == "paragraph":
             runs = _runs(block["paragraph"])
             if isinstance(block["paragraph"], (str, int, float)):
                 for run in runs:
@@ -4929,7 +5006,7 @@ def create_pdf(path: Any, blocks: list[dict]) -> dict:
             counts["paragraphs"] += 1
             probe = probe or _text_probe(
                 "".join(r["text"] for r in runs))
-        elif "table" in block:
+        elif kind == "table":
             rows = block["table"]
             if not isinstance(rows, list) or not rows or not all(
                     isinstance(r, (list, tuple)) for r in rows):
@@ -4973,12 +5050,8 @@ def create_pdf(path: Any, blocks: list[dict]) -> dict:
                 probe = probe or _text_probe(" ".join(_fmt(v) for v in row))
                 if probe:
                     break
-        elif block.get("page_break"):
+        elif kind == "page_break":
             story.append(PageBreak())
-        else:
-            raise OfficeError(
-                f"block {index}: expected one of heading / paragraph / "
-                f"table / page_break, got keys {sorted(block)}")
 
     try:
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -5339,12 +5412,13 @@ def create_docx(
     for index, block in enumerate(blocks, start=1):
         if not isinstance(block, dict):
             raise OfficeError(f"block {index} is not an object: {block!r}")
-        if "heading" in block:
-            level = max(0, min(int(block.get("level", 1) or 1), 9))
+        kind = _block_kind(block, index)
+        if kind == "heading":
+            level = _block_level(block, index, highest=9)
             doc.add_heading(str(block["heading"]), level=level)
             counts["headings"] += 1
             probe = probe or _text_probe(str(block["heading"]))
-        elif "paragraph" in block:
+        elif kind == "paragraph":
             para = doc.add_paragraph()
             runs = _runs(block["paragraph"])
             # Block-level bold/colour apply to a plain string; a list of
@@ -5360,7 +5434,7 @@ def create_docx(
             counts["paragraphs"] += 1
             probe = probe or _text_probe(
                 "".join(str(r.get("text", "")) for r in runs))
-        elif "table" in block:
+        elif kind == "table":
             rows = block["table"]
             if not isinstance(rows, list) or not rows or not all(
                     isinstance(r, (list, tuple)) for r in rows):
@@ -5390,12 +5464,8 @@ def create_docx(
                     _apply_runs(target, cell_runs)
                     probe = probe or _text_probe(_fmt(value))
             counts["tables"] += 1
-        elif block.get("page_break"):
+        elif kind == "page_break":
             doc.add_page_break()
-        else:
-            raise OfficeError(
-                f"block {index}: expected one of heading / paragraph / "
-                f"table / page_break, got keys {sorted(block)}")
 
     try:
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -6247,6 +6317,41 @@ def record_tool_figures(tool: str, result: Any,
             value = result.get(key)
             if isinstance(value, str) and value:
                 _note_ledger_path(value, scope)
+        with _LEDGER_LOCK:
+            entry = _bucket(scope, create=True)
+            room = MAX_LEDGER_FIGURES - len(entry.figures)
+            if room > 0:
+                entry.figures.extend(found[:room])
+        return found
+    except Exception:
+        return []
+
+
+#: How many numbers one command's output may add to the ledger. A script
+#: that prints a summary prints a handful; a dump of a table would
+#: otherwise fill the ledger with every cell and ground anything.
+MAX_COMMAND_FIGURES = 60
+
+
+def record_command_figures(stdout: str, token: str = "") -> list["ToolFigure"]:
+    """Record the numbers a command that SUCCEEDED printed. Never raises.
+
+    A table job no office tool covers is done by a script, and the script
+    is what counted: measured on a 737-row workbook split by a column, the
+    answer's "192 sheets" and "49 rows without a value" were printed by the
+    agent's own openpyxl script, and the figure check flagged them as
+    numbers no call produced. Only a summary-sized output counts: beyond
+    MAX_COMMAND_FIGURES numbers it is a dump, not a result, and adds
+    nothing.
+    """
+    try:
+        nums = _numbers_in(str(stdout or ""))
+        if not nums or len(nums) > MAX_COMMAND_FIGURES:
+            return []
+        found = [ToolFigure(value=v, kind="count" if float(v).is_integer()
+                            else "cell", label="printed by a command",
+                            tool="bash") for v in nums]
+        scope = _scope(token)
         with _LEDGER_LOCK:
             entry = _bucket(scope, create=True)
             room = MAX_LEDGER_FIGURES - len(entry.figures)

@@ -88,15 +88,17 @@ def test_the_plan_is_a_function_of_its_inputs_only():
     assert cs.plan_digest(a) == cs.plan_digest(b)
 
 
-def test_the_measured_durations_balance_four_shards():
-    """702 s per shard on the 2026-10-15 measurement; a plan that leaves one
-    shard 5 % above the mean wastes what the split was for."""
+def test_the_measured_durations_balance_the_shards_the_matrix_runs():
+    """A plan that leaves one shard 5 % above the mean wastes what the split
+    was for. Asked for the shard count the workflow's matrix runs (six since
+    2026-11-29, when four had grown to 20-26 min against a 30-min limit)."""
+    n = len(_ci_jobs()["test-shard"]["strategy"]["matrix"]["shard"])
     durations = cs.load_durations()
     files = sorted(durations)
-    plan = cs.plan(files, durations, 4)
+    plan = cs.plan(files, durations, n)
     load = [sum(durations[f] for f in files if plan[f] == k)
-            for k in range(1, 5)]
-    assert max(load) <= 1.05 * (sum(load) / 4), load
+            for k in range(1, n + 1)]
+    assert max(load) <= 1.05 * (sum(load) / n), load
 
 
 # --------------------------------------------------------------------------

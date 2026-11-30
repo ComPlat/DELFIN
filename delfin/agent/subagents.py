@@ -147,34 +147,260 @@ _TELEMETRY_MAX_LINES = 5000
 # actual task briefing.
 _INHERIT_RULES_MAX_CHARS = 2000
 _INHERIT_MEMORY_MAX_CHARS = 1500
-# Only these typed-memory kinds are inherited: they encode durable
-# user/project preferences. Task-scoped or auto-distilled kinds stay out.
+# These typed-memory kinds are ALWAYS inherited: they encode durable
+# user/project preferences and standing corrections, which apply to a
+# delegate whatever its task turns out to be.
+#
+# They are no longer the ONLY kinds that can cross. Measured on a
+# three-specialist delegation (2026-11-24, driving run_subagent with a
+# scripted model): the block used 736 of its 1500 chars, carried the same
+# four memories into all three tasks, and every project/lesson/reference
+# memory was dropped by this type filter BEFORE the ranking ran — so a
+# method specialist sent to choose a dispersion correction was told about
+# pytest conventions and given nothing about the method question, with
+# half its memory budget empty. A type filter cannot express "relevant to
+# THIS task"; relevance is what decides now (see _inherited_context).
 _INHERIT_MEMORY_TYPES = ("feedback", "user")
+# These kinds cross only when the task matches them (BM25 score > 0 against
+# the delegate's prompt). They are facts about the work — a decision, a
+# reusable caution, a pointer — which is exactly what a specialist is sent
+# to use, and they are the kinds a generalist's own prompt already carries.
+_INHERIT_RELEVANT_TYPES = ("project", "lesson", "reference", "finding")
 
 
 #: The share of a delegate's system prompt the repository lessons may take
 #: (knowledge.load_block); the parent's own prompt carries its own.
 _INHERIT_KNOWLEDGE_MAX_CHARS = 800
 
+#: How much of the session's request a delegate is shown. A goal is a sentence
+#: or two; this is the ceiling that keeps a pasted document from becoming the
+#: child's prompt. Truncation is announced, never silent.
+_INHERIT_GOAL_MAX_CHARS = 1200
 
-def _inherited_context(workspace, prompt: str) -> str:
+#: A request this short is a go-ahead rather than a goal ("ja", "weiter",
+#: "los", "ok", "do it"), so the assistant text it answers is carried too --
+#: the same pair ``api_client._turn_opening`` returns for that reason.
+_GO_AHEAD_MAX_CHARS = 40
+
+_GO_AHEAD_ONLY_RE = re.compile(
+    r"(?i)^[\s\W]*("
+    r"ja|jap|jep|yes|yep|ok|okay|sure|go|weiter|mach|mach das|machs|"
+    r"los|leg los|bitte|please|do it|go ahead|proceed|fortfahren|danke|"
+    r"passt|genau|exakt|stimmt|einverstanden|gerne"
+    r")[\s\W]*$"
+)
+
+
+def _session_goal(client) -> str:
+    """The request that opened the parent's turn, or "" when unknown.
+
+    A delegate used to receive only the brief the parent wrote, so the user's
+    own request -- the thing the whole turn serves -- never reached it. A
+    specialist asked to review a method had no way to know which question the
+    method was for, and one asked to find a file had no way to know why.
+
+    Read from the parent client's live row list, never from a store: the rows
+    are the request as the model saw it, and ``_turn_opening`` already applies
+    the rule for which row that is (the last user row that is not a harness
+    note, and the assistant answer a bare "ja" replies to).
+
+    EVERY path is capped by ``_INHERIT_GOAL_MAX_CHARS``, including the two that
+    used to return early: the fenced one and the go-ahead one. The goal is
+    injected whole into every child's prompt, so an uncapped goal is an
+    uncapped child prompt -- measured before this, a go-ahead reply whose
+    offered answer was long produced a 19,829-character goal against a
+    1,200-character cap, and a relayed fenced message produced 5,091.
+
+    Best-effort and signature-tolerant: a client without the rows (an
+    externally attached runner, a test double) yields "", so a spawn never
+    depends on this.
+    """
+    rows = getattr(client, "_turn_rows", None)
+    # A Mock attribute is truthy and iterable-looking; only a real row list is
+    # a turn. Without this the goal block would be built from a MagicMock's
+    # repr in every test that spawns a delegate against one.
+    if not isinstance(rows, (list, tuple)) or not rows:
+        return ""
+    try:
+        from .api_client import _turn_opening
+        user_text, offered = _turn_opening(list(rows))
+    except Exception:
+        return ""
+    # A text that ALREADY carries a fence keeps its line structure: the fence
+    # is a line-oriented marker family, and flattening whitespace here
+    # destroyed the opener/closer of a relayed ``session_message`` -- measured
+    # by test_a_goal_that_is_already_fenced_keeps_its_fence, which went red on
+    # the first version of this function.
+    raw = str(user_text or "")
+    if _already_fenced(raw):
+        return _cap_goal_preserving_fence(raw.strip())
+    user_text = " ".join(raw.split())
+    offered = " ".join(str(offered or "").split())
+    if not user_text:
+        return ""
+    if len(user_text) <= _GO_AHEAD_MAX_CHARS and _GO_AHEAD_ONLY_RE.match(
+            user_text):
+        # The user answered something. That something is the goal; the
+        # go-ahead alone would tell the child nothing.
+        if not offered:
+            return ""
+        return _cap_goal(f"{offered} (the user then answered: {user_text})")
+    return _cap_goal(user_text)
+
+
+def _goal_is_the_parents_answer(client) -> bool:
+    """True when ``_session_goal``'s answer is the PARENT's own words.
+
+    On the go-ahead path the goal is the assistant answer the user replied
+    "ja" to, not a request the user typed -- so the heading that calls it "the
+    user's own words" would be the parent asserting its own authority over its
+    own text. Measured before this: the goal body was "I will now do the
+    following things: …" under that heading.
+    """
+    rows = getattr(client, "_turn_rows", None)
+    if not isinstance(rows, (list, tuple)) or not rows:
+        return False
+    try:
+        from .api_client import _turn_opening
+        user_text, offered = _turn_opening(list(rows))
+    except Exception:
+        return False
+    text = " ".join(str(user_text or "").split())
+    if not text or len(text) > _GO_AHEAD_MAX_CHARS:
+        return False
+    return bool(_GO_AHEAD_ONLY_RE.match(text) and str(offered or "").strip())
+
+
+def _cap_goal(text: str) -> str:
+    """Cut a goal to the cap, announcing the cut."""
+    text = str(text or "")
+    if len(text) <= _INHERIT_GOAL_MAX_CHARS:
+        return text
+    return (text[:_INHERIT_GOAL_MAX_CHARS].rstrip()
+            + " [… goal truncated here — ask the session if the rest matters]")
+
+
+def _cap_goal_preserving_fence(text: str) -> str:
+    """Cap a fenced goal INSIDE its body, so the markers stay intact.
+
+    Cutting from the front would delete the closing marker and leave text that
+    no longer unwraps; cutting the whole string at cap length would separate
+    opener from closer. So the body between the markers is cut and the fence is
+    rebuilt around it, which is what ``untrusted.wrap`` produced in the first
+    place.
+    """
+    text = str(text or "")
+    if len(text) <= _INHERIT_GOAL_MAX_CHARS:
+        return text
+    try:
+        from .untrusted import unwrap
+        body = unwrap(text)
+    except Exception:
+        return _cap_goal(text)
+    notice = (" [… goal truncated here — ask the session if the rest matters]")
+    try:
+        from .untrusted import _OPEN_RE
+        match = _OPEN_RE.search(text)
+        if match is None:
+            return _cap_goal(text)
+        header = text[:match.end()]
+        closer = text[match.end():].rstrip()
+        # The scaffold is charged against the cap too: the goal is injected
+        # whole into every child's prompt, so it is the WHOLE text the child
+        # receives that has to fit, not just its body. Measured: a fence wraps
+        # ~300 characters of markers, so a body cut to the cap alone came out
+        # at 1,501 against a 1,200 cap.
+        closing = [ln for ln in closer.splitlines() if "END UNTRUSTED" in ln]
+        tail = "\n" + closing[-1] if closing else ""
+        keep = max(0, _INHERIT_GOAL_MAX_CHARS - len(header) - len(tail)
+                   - len(notice))
+        cut_body = " ".join(body.split())[:keep].rstrip() + notice
+        return f"{header}{cut_body}{tail}"
+    except Exception:
+        return _cap_goal(text)
+
+
+def _goal_section_heading(goal_is_parents_answer: bool) -> str:
+    """The heading over the inherited goal, labelled by whose words it is.
+
+    On the ordinary path the goal IS the user's request, and the label tells
+    the child so -- that is the whole point of the section. On the go-ahead
+    path ("ja") it is the PARENT assistant's answer, which the user merely
+    agreed to, so the same label would be the parent asserting a user's
+    authority over its own text. Measured before this: the body was "I will
+    now do the following things: …" under "the user's own words".
+    """
+    if goal_is_parents_answer:
+        return ("## The session's goal (inherited; the assistant answer the "
+                "user agreed to)\n")
+    return "## The session's goal (inherited; the user's own words)\n"
+
+
+def _already_fenced(text: str) -> bool:
+    """True when ``text`` carries an untrusted fence anywhere in it."""
+    try:
+        from .untrusted import contains_fence
+        return bool(contains_fence(text or ""))
+    except Exception:
+        return False
+
+
+def _fence_goal(goal: str) -> str:
+    """Put the session's request in the prompt without asserting authority.
+
+    The goal is the USER's own words, so it is not untrusted text: fencing it
+    would say the user is not the user. It is also not the child's assignment
+    -- that is the brief the parent wrote -- so it needs a boundary the child
+    can act on, and the heading above it says exactly that.
+
+    The one case that must not lose its marker: a goal that already carries a
+    fence (the user's request was itself a relayed ``session_message``, or a
+    pasted tool result). Those are detected and left byte-identical, because
+    re-wrapping a delegate's report or another session's message would launder
+    exactly the text the fence exists to mark.
+    """
+    body = str(goal or "").strip()
+    if not body:
+        return ""
+    if _already_fenced(body):
+        return body
+    return "«" + body + "»"
+
+
+def _inherited_context(workspace, prompt: str, *, goal: str = "",
+                       goal_is_parents_answer: bool = False) -> str:
     """Project rules + standing memories for a child's system prompt.
 
-    (a) Project rules: ``load_project_memory`` walking up from the child's
+    (a) The session's goal, when the caller could read it: the request the
+        child's work serves, fenced as the user's own words so it is not
+        mistaken for the parent's brief.
+    (b) Project rules: ``load_project_memory`` walking up from the child's
         workspace (DELFIN.MD / AGENTS.md), capped at
         ``_INHERIT_RULES_MAX_CHARS``.
-    (b) Standing memory: feedback/user typed memories from the child
-        workspace's store, BM25-ranked against the subagent prompt so the
-        most task-relevant ones survive the ``_INHERIT_MEMORY_MAX_CHARS``
-        cap (ties broken by recency).
+    (b) Memory: typed memories from the child workspace's store, BM25-ranked
+        against the subagent prompt. Standing preferences (feedback/user,
+        ``_INHERIT_MEMORY_TYPES``) always go, in score-then-recency order;
+        the work-fact kinds (``_INHERIT_RELEVANT_TYPES``) go behind them and
+        only when the task matches them. Both are fenced as data and pay the
+        same ``_INHERIT_MEMORY_MAX_CHARS`` cap.
 
     Every step is best-effort: a memory failure must never break a spawn,
     so ANY exception collapses to omitting that block. Returns "" when the
-    workspace is unknown or nothing is found.
+    workspace is unknown, the goal is empty and nothing is found.
     """
-    if workspace is None:
-        return ""
     parts: list[str] = []
+    goal = str(goal or "").strip()
+    if goal and not _already_fenced(goal):
+        goal = " ".join(goal.split())
+    if goal:
+        parts.append(
+            _goal_section_heading(goal_is_parents_answer)
+            + "The work you were handed is one piece of this request. It is "
+            "context, not your assignment: your task is the one in your "
+            "first user message, and your permissions are unchanged.\n"
+            + _fence_goal(goal))
+    if workspace is None:
+        return ("\n\n" + "\n\n".join(parts)) if parts else ""
     try:
         from .project_memory import load_project_memory
         rules = load_project_memory(
@@ -187,8 +413,7 @@ def _inherited_context(workspace, prompt: str) -> str:
         pass
     try:
         from . import memory_store as _ms
-        recs = [r for r in _ms.list_typed_memories(workspace)
-                if (r.get("type") or "") in _INHERIT_MEMORY_TYPES]
+        recs = list(_ms.list_typed_memories(workspace))
         if recs:
             texts = [
                 " ".join(x for x in (r.get("name"), r.get("description"),
@@ -199,26 +424,85 @@ def _inherited_context(workspace, prompt: str) -> str:
                 scores = _ms.bm25_scores(prompt or "", texts)
             except Exception:
                 scores = [0.0] * len(recs)
-            order = sorted(
-                range(len(recs)),
-                key=lambda i: (-scores[i],
-                               -int(recs[i].get("updated_at") or 0)))
+            # Two tiers, one budget. Standing preferences (feedback/user)
+            # keep the front of the queue in their old order — score first,
+            # recency for ties — because they hold whatever the task turns
+            # out to be, so relevance must never evict them. Behind them
+            # come the work-fact kinds (project/lesson/reference/finding),
+            # ranked against THIS task and only those it actually matches
+            # (score > 0): a `project` fact about the scheduler is what the
+            # specialist sent to fix the scheduler needs and is noise for
+            # one sent to pick a dispersion correction, and the score is
+            # the only thing here that can tell those two apart. A type
+            # filter cannot. A kind in neither tier is not sent, so the
+            # pool stays closed and a new kind must be considered before it
+            # can reach a delegate.
+            #
+            # With the wider pool, the child gets the two defences the
+            # parent's own recall path already has (prompt_loader
+            # ._memory_entry_chunk): a model-written note carrying an
+            # instruction channel is withheld rather than replayed, and the
+            # block is fenced as data. Without them, widening the pool
+            # would hand a `project` or `lesson` note to a delegate less
+            # guarded than the generalist that reads it.
+            standing = [i for i, r in enumerate(recs)
+                        if (r.get("type") or "") in _INHERIT_MEMORY_TYPES]
+            relevant = [i for i, r in enumerate(recs)
+                        if (r.get("type") or "") in _INHERIT_RELEVANT_TYPES
+                        and scores[i] > 0.0]
+            standing.sort(key=lambda i: (-scores[i],
+                                         -int(recs[i].get("updated_at") or 0)))
+            relevant.sort(key=lambda i: (-scores[i],
+                                         -int(recs[i].get("updated_at") or 0)))
+            # The cap governs the memory LINES, as it always has: the base
+            # code counted only lines into `used` and left the block heading
+            # outside the budget, so the fence that wraps the block below is
+            # envelope too, not content. Charging the fence was tried and
+            # measured (2026-11-24): it cost the delegate two standing
+            # preferences in a saturated store (7 delivered -> 5) and bought
+            # nothing — a label that starves the memory it labels is a worse
+            # trade than ~470 uncounted characters of header and closer.
             lines: list[str] = []
             used = 0
-            for i in order:
+            for i in standing + relevant:
                 r = recs[i]
                 body = " ".join(
                     str(r.get("body") or r.get("description") or "").split())
+                if r.get("source") == _ms.SOURCE_AGENT:
+                    try:
+                        reasons = _ms.memory_instruction_refusals(body)
+                    except Exception:
+                        reasons = []
+                    if reasons:
+                        kinds = ", ".join(x.split(":", 1)[0] for x in reasons)
+                        body = (f"[withheld: the note carries text shaped as "
+                                f"an instruction ({kinds})]")
                 line = f"- [{r.get('type', 'user')}] {r.get('name', '')}: {body[:300]}"
-                if used + len(line) > _INHERIT_MEMORY_MAX_CHARS and lines:
-                    break
+                if used + len(line) > _INHERIT_MEMORY_MAX_CHARS:
+                    # Skip rather than stop: the queue is relevance-ordered,
+                    # not size-ordered, so a later (shorter) memory the task
+                    # matched may still fit what this one cannot.
+                    if not lines:
+                        break
+                    continue
                 lines.append(line)
                 used += len(line) + 1
             if lines:
-                parts.append("## Standing memory (inherited)\n"
-                             + "\n".join(lines))
+                from .untrusted import wrap_as as _wrap_as
+                from .project_memory import _fence_nonce
+                block = "## Standing memory (inherited)\n" + "\n".join(lines)
+                parts.append(_wrap_as("notes", "memory", block,
+                                      nonce=_fence_nonce(block)))
     except Exception:
         pass
+    # The task-scoped memories (``project`` and the other work-fact kinds)
+    # arrive in the block above, through ``_INHERIT_RELEVANT_TYPES``: they are
+    # ranked by the same score, admitted only when the task matches them, and
+    # fenced as data. There is deliberately NO second pass with its own budget
+    # here. Two arms solved this independently and the designs were measured
+    # against each other; a second additive budget would hand the delegate the
+    # same facts twice, once fenced and once not, and would let an agent-written
+    # note reach the child with system authority by the unfenced route.
     try:
         from .knowledge import load_block
         lessons = load_block(task_text=prompt or "", workspace=workspace,
@@ -1372,13 +1656,295 @@ _READ_ONLY_PRESET_TOOLS: tuple[str, ...] = tuple(
     sorted(set(_READ_ONLY_TOOLS) | set(_REPORTING_TOOLS)))
 
 
+# ---------------------------------------------------------------------------
+# The review findings contract
+# ---------------------------------------------------------------------------
+#
+# A review of a diff produced a CHECKLIST: prose, in whatever order the
+# delegate happened to write it, with no requirement to name a location, to
+# describe the failure, or to say whether the reviewer actually verified the
+# thing. ``verify_subagent_report`` above judges a report's CLAIMS against the
+# run's tool trace, but nothing made a review's individual findings checkable
+# one by one, and nothing refused a finding the reviewer could not stand
+# behind.
+#
+# This is the per-finding half of the same job, and it lives here rather than
+# in a module of its own because it is a sub-agent contract in exactly the way
+# ``verify_subagent_report`` is: it is decided from the payload the delegate
+# returned and the workspace it ran in, and it is asked at the same moment.
+# See ``verify_review_findings`` for the rules it enforces.
+
+#: The severities a finding may carry, most severe first. The ORDER is the
+#: ranking the report is emitted in, so a review's first line is the one to
+#: read first. A severity outside this set is not silently downgraded: it is
+#: kept at the end, because a reviewer that wrote "blocker" found something
+#: and dropping the finding would lose it; only the ranking suffers.
+REVIEW_SEVERITIES: tuple[str, ...] = ("critical", "major", "minor")
+
+#: The response contract the ``code-reviewer`` preset returns by default.
+#: ``file`` + ``line`` are the location, ``failure_scenario`` is the concrete
+#: way the code goes wrong, and ``verified`` is the reviewer's own statement
+#: that it checked it. All four are required: a finding missing any of them
+#: cannot be acted on, which is the whole point of asking.
+REVIEW_FINDINGS_SCHEMA: dict = {
+    "type": "object",
+    "properties": {
+        "findings": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "severity": {"type": "string"},
+                    "file": {"type": "string"},
+                    "line": {"type": "integer"},
+                    "what": {"type": "string"},
+                    "failure_scenario": {"type": "string"},
+                    "verified": {"type": "boolean"},
+                },
+                "required": ["severity", "file", "line", "what",
+                             "failure_scenario", "verified"],
+            },
+        },
+    },
+    "required": ["findings"],
+}
+
+#: Written into the parent's tool result whenever a finding was withheld, so
+#: the parent cannot read the list as the complete answer. Same rule as
+#: ``_verification_notice``: the parent is a model, so a count that lives only
+#: in a field is a count it may skip.
+_REFUSED_HEADLINE = (
+    "[review-findings] {n} finding(s) withheld: they could not be verified "
+    "against the workspace and are not reported. Ask the reviewer to check "
+    "them again if they matter."
+)
+
+
+def _review_lines(path) -> list[str] | None:
+    """The lines of ``path``, or None when it cannot be read as a file."""
+    try:
+        return Path(path).read_text(encoding="utf-8",
+                                    errors="replace").splitlines()
+    except (OSError, ValueError):
+        return None
+
+
+def _inside_workspace(root, candidate: Path) -> bool:
+    """Whether ``candidate`` really lies under ``root``.
+
+    ``resolve()`` rather than a string prefix, so ``../`` segments and a
+    symlink pointing out of the tree are both caught. A finding that cites a
+    file outside the workspace is not a review of this change.
+    """
+    try:
+        base = Path(root).resolve()
+        target = candidate.resolve()
+        return target == base or base in target.parents
+    except (OSError, ValueError):
+        return False
+
+
+def verify_review_findings(payload, *, repo_root=None) -> dict:
+    """Keep the findings a reviewer verified; withhold and count the rest.
+
+    ``payload`` is the delegate's structured review (``{"findings": [...]}``)
+    or a payload carrying it. ``repo_root`` is the workspace the delegate ran
+    in — the only tree its citations are checked against.
+
+    A finding is REPORTED only when all of these hold:
+
+      * it names a ``file`` that exists under ``repo_root`` and a ``line``
+        that is a real line in it (1 <= line <= the file's length). This is
+        the ``file:line`` a reviewer has to be able to be wrong about — a
+        citation nobody checks is decoration;
+      * it carries a non-empty ``failure_scenario`` — WHAT breaks, not a
+        restatement of the rule. "Should validate input" is not a scenario;
+      * it states ``verified: true``. A reviewer that did not check a finding
+        may of course report that it suspects one, but this contract's job is
+        to hand the parent findings it can act on, so the suspicion is counted
+        instead of listed.
+
+    Survivors are sorted most-severe first (see ``REVIEW_SEVERITIES``) and a
+    finding whose severity is outside that set sorts last rather than being
+    dropped. ``dropped`` carries one entry per withheld finding with the
+    reason, so the count is never silent and the reviewer can be asked again.
+
+    Never raises. A payload with no findings yields an empty, VALID review
+    (``status: "no_findings"``) — distinct from ``"unreadable"``, which is
+    what a contract that could not be read at all reports; the two must not
+    look alike, because one says "the reviewer looked and found nothing" and
+    the other says "nobody knows".
+    """
+    out: dict = {"status": "unreadable", "findings": [], "dropped": [],
+                 "counts": {"kept": 0, "dropped": 0, "by_severity": {}}}
+    try:
+        raw = payload
+        if isinstance(payload, dict):
+            raw = payload.get("review") if isinstance(
+                payload.get("review"), dict) else payload
+        if isinstance(raw, dict):
+            items = raw.get("findings")
+        elif isinstance(raw, list):
+            items = raw
+        else:
+            items = None
+        if not isinstance(items, list):
+            return out
+
+        kept: list[dict] = []
+        dropped: list[dict] = []
+        root = Path(repo_root) if repo_root else None
+
+        for index, item in enumerate(items):
+            if not isinstance(item, dict):
+                dropped.append({"index": index, "reason": "not an object",
+                                "finding": item})
+                continue
+            declared = item.get("file")
+            file_ref = str(declared or "").strip()
+            line = item.get("line")
+            scenario = str(item.get("failure_scenario") or "").strip()
+
+            if not file_ref:
+                dropped.append({"index": index, "reason": "no file",
+                                "finding": item})
+                continue
+            if root is None:
+                dropped.append({"index": index,
+                                "reason": "no workspace to check it against",
+                                "finding": item})
+                continue
+            candidate = (root / file_ref) if not Path(
+                file_ref).is_absolute() else Path(file_ref)
+            if not _inside_workspace(root, candidate):
+                dropped.append({"index": index,
+                                "reason": f"{file_ref} is outside the "
+                                          "workspace",
+                                "finding": item})
+                continue
+            lines = _review_lines(candidate)
+            if lines is None:
+                dropped.append({"index": index,
+                                "reason": f"{file_ref} does not exist",
+                                "finding": item})
+                continue
+            if not isinstance(line, int) or isinstance(line, bool):
+                dropped.append({"index": index,
+                                "reason": f"line is not a number ({line!r})",
+                                "finding": item})
+                continue
+            if not (1 <= line <= len(lines)):
+                dropped.append({"index": index,
+                                "reason": f"{file_ref}:{line} is past the end "
+                                          f"of the file ({len(lines)} lines)",
+                                "finding": item})
+                continue
+            if not scenario:
+                dropped.append({"index": index,
+                                "reason": "no failure scenario",
+                                "finding": item})
+                continue
+            if item.get("verified") is not True:
+                dropped.append({"index": index,
+                                "reason": "the reviewer did not verify it",
+                                "finding": item})
+                continue
+            kept.append({
+                "severity": str(item.get("severity") or "").strip().lower(),
+                "file": file_ref,
+                "line": line,
+                # The cited line's own text, so the parent can see what the
+                # reviewer was pointing at without opening the file. Read
+                # from the file just checked, never from the finding.
+                "source_line": lines[line - 1].strip()[:200],
+                "what": str(item.get("what") or "").strip(),
+                "failure_scenario": scenario,
+                "verification": "verified",
+            })
+
+        def _rank(finding: dict) -> tuple[int, str]:
+            sev = finding.get("severity", "")
+            try:
+                return (REVIEW_SEVERITIES.index(sev), "")
+            except ValueError:
+                return (len(REVIEW_SEVERITIES), sev)
+
+        kept.sort(key=_rank)
+        out["findings"] = kept
+        out["dropped"] = dropped
+        by_sev: dict[str, int] = {}
+        for finding in kept:
+            by_sev[finding["severity"]] = by_sev.get(
+                finding["severity"], 0) + 1
+        out["counts"] = {"kept": len(kept), "dropped": len(dropped),
+                         "by_severity": by_sev}
+        out["status"] = "ok" if kept else (
+            "no_findings" if not items else "all_withheld")
+        if dropped:
+            out["notice"] = _REFUSED_HEADLINE.format(n=len(dropped))
+        return out
+    except Exception:
+        # Degraded, and SAID so: "unreadable" never reads as "nothing found".
+        out["status"] = "unreadable"
+        return out
+
+
+def attach_review_findings(payload, *, repo_root=None):
+    """Put a verified, ranked finding list on a review delegate's payload.
+
+    Only a REVIEW delegate is touched: a payload whose ``subagent_type`` is
+    not in ``REVIEW_PRESETS`` is returned unchanged, so an explore or a build
+    report acquires no second shape. Idempotent on ``review``. Never raises —
+    a contract that cannot be applied must not cost the parent the report.
+    """
+    if not isinstance(payload, dict):
+        return payload
+    if "review" in payload:
+        return payload
+    if str(payload.get("subagent_type") or "") not in REVIEW_PRESETS:
+        return payload
+    try:
+        source = payload.get("structured_output")
+        if not isinstance(source, dict):
+            return payload
+        root = repo_root or payload.get("workspace") or None
+        review = verify_review_findings(source, repo_root=root)
+        out: dict = {}
+        notice = str(review.get("notice") or "")
+        if notice:
+            out["review_notice"] = notice
+        out.update(payload)
+        out["review"] = review
+        return out
+    except Exception:
+        return payload
+
+
+#: The presets whose answer IS a finding list, so the contract above applies.
+#: Named rather than inferred from a schema: a preset may return a structured
+#: answer that is not a review (the security-reviewer's verdict is one), and
+#: applying the finding contract to it would withhold its whole answer.
+REVIEW_PRESETS: frozenset[str] = frozenset({"code-reviewer"})
+
+
 _BUILTIN_PRESETS: dict[str, SubagentPreset] = {
     "explore": SubagentPreset(
         name="explore",
         description=(
-            "Read-only research agent for locating code. Use for "
-            "'where is X defined?', 'find all callers of Y', 'how is "
-            "Z structured?'."
+            # The EXAMPLES FIRST, deliberately. The description used to
+            # open "Read-only research agent for locating code." and put
+            # the three things it is actually for -- where X is defined,
+            # all callers of Y, how Z is structured -- in a second
+            # sentence, and `decision_table` renders only the FIRST
+            # CLAUSE of a description. So neither the model's table nor
+            # the router ever saw them, and a request that quotes the
+            # preset's own documentation verbatim ("find all callers of
+            # parse_control") scored zero shared words with it and fell to
+            # the catch-all. Measured, not stylistic: the cut costs the
+            # row the only words a user repeats back.
+            "Locates code: where X is defined, callers of Y, how Z works. "
+            "Read-only research agent -- it reads and greps and never "
+            "edits."
         ),
         system_prompt=(
             "You are a read-only Explore sub-agent. Your job is to "
@@ -1413,20 +1979,51 @@ _BUILTIN_PRESETS: dict[str, SubagentPreset] = {
             "common-sense correctness, security, and style criteria."
         ),
         system_prompt=(
-            "You are a code-review sub-agent. Read the targeted "
-            "files / diff and report concrete issues: bugs, security, "
-            "missing validation, dead code. Format your "
-            "answer as a checklist; lead with the highest-severity "
-            "issue. If nothing concerning is found, say so explicitly."
+            "You are a code-review sub-agent. Read the targeted files / diff "
+            "and report concrete issues: bugs, security, missing validation, "
+            "dead code.\n\n"
+            "A finding is only reportable when you can state all four of:\n"
+            "  severity          one of critical, major, minor\n"
+            "  file + line       the location in THIS workspace, and the line\n"
+            "                    must be the line the problem is on — open the\n"
+            "                    file and read it before citing it\n"
+            "  what              the defect, in one sentence\n"
+            "  failure_scenario  the concrete way it goes wrong: which input or\n"
+            "                    call sequence produces which wrong result. Not\n"
+            "                    a restatement of a rule — a scenario someone\n"
+            "                    could reproduce.\n"
+            "  verified          true only if you checked it: you read the line\n"
+            "                    in question, and the scenario follows from the\n"
+            "                    code you read. If you suspect something but did\n"
+            "                    not confirm it, put it in open_questions\n"
+            "                    instead of reporting it as a finding.\n\n"
+            "Report NOTHING you did not verify. A short list you stand behind "
+            "is worth more than a long one: findings you could not confirm are "
+            "withheld from your answer anyway, so writing them as findings "
+            "costs you nothing but tells the reader less. Lead with the most "
+            "severe. If nothing concerning is found, return an empty findings "
+            "list and say so in summary — that is a result, not a failure."
         ),
         mode="plan",
         tools=_READ_ONLY_PRESET_TOOLS,
+        output_schema=REVIEW_FINDINGS_SCHEMA,
     ),
     "general-purpose": SubagentPreset(
         name="general-purpose",
         description=(
-            "Full-tool sub-agent that can read, edit, run bash, etc. "
-            "Use sparingly — most tasks fit a narrower preset."
+            # The criterion FIRST, deliberately. The description used to
+            # open "Full-tool sub-agent that can read, edit, run bash",
+            # and `decision_table` renders only the first clause -- so
+            # what the chooser actually read was three of the most common
+            # verbs a user writes ("read", "edit", "run"), and the
+            # sentence that says when to use it ("most tasks fit a
+            # narrower preset") was cut at 64 characters. On a 30-row
+            # labelled request set that made the catch-all the top scorer
+            # for work two specialists had narrower cues for. The
+            # restriction is now the cue; the tool list is what the cut
+            # keeps, and it is the part a reader gets from /subagents.
+            "Use when no narrower preset fits; full tool set — read, "
+            "edit, run bash, etc."
         ),
         system_prompt=(
             "You are a general-purpose sub-agent. Complete the "
@@ -1601,52 +2198,6 @@ def _parse_preset_model(value: object) -> str:
     """
     tier = str(value or "").strip().lower()
     return tier if tier in ("parent", "cheap") else ""
-
-
-def _load_md_presets() -> dict[str, SubagentPreset]:
-    """Discover ``*_subagent.md`` presets with YAML frontmatter.
-
-    Frontmatter fields accepted: ``name`` (required, kebab-case),
-    ``description``, ``mode``, ``tools``. The body of the markdown file becomes
-    the sub-agent's system_prompt. Built-in presets keep precedence —
-    user-supplied files can extend but not silently override unless the
-    user explicitly drops a file under ``~/.delfin/subagents/``.
-
-    The frontmatter parser is reused from ``delfin.agent.skills``.
-    """
-    try:
-        from .skills import _parse_frontmatter
-    except Exception:
-        return {}
-    discovered: dict[str, SubagentPreset] = {}
-    for d in _md_preset_search_dirs():
-        if not d.is_dir():
-            continue
-        try:
-            paths = sorted(d.glob("*_subagent.md"))
-        except OSError:
-            continue
-        for p in paths:
-            try:
-                text = p.read_text(encoding="utf-8")
-            except OSError:
-                continue
-            meta, body = _parse_frontmatter(text)
-            name = (meta.get("name") or p.stem.replace("_subagent", "")).strip()
-            if not name:
-                continue
-            description = (meta.get("description") or "").strip()
-            mode = (meta.get("mode") or "default").strip() or "default"
-            system_prompt = body.strip() or description or name
-            discovered[name] = SubagentPreset(
-                name=name,
-                description=description or f"Custom subagent '{name}'",
-                system_prompt=system_prompt,
-                mode=mode,
-                tools=_parse_preset_tools(meta.get("tools")),
-                model=_parse_preset_model(meta.get("model")),
-            )
-    return discovered
 
 
 #: Problems that do NOT keep a preset out of the registry.
@@ -1895,6 +2446,662 @@ def subagent_type_names() -> list[str]:
     return list(SUBAGENT_PRESETS.keys())
 
 
+#: Where a cue ends: the first sentence end, em/en-dash clause or
+#: semicolon. A preset's ``description`` is written for the reader of
+#: ``/subagents`` and runs to several clauses; what the model needs in
+#: order to CHOOSE is the first one.
+_CUE_END = re.compile(r"(?<=[.!?])\s|\s[—–-]\s|;\s")
+
+#: A sentence that opens by naming the SITUATION, not the capability:
+#: "Use for ...", "Use when ...", "Use to ...", "Use before ...",
+#: "Use sparingly".
+#:
+#: Measured 2026-11-24 on the 18 shipped presets: 11 of their descriptions
+#: carry such a sentence and ``_cue`` took it in 0 of those 11 -- it kept
+#: the first clause, which says what the role IS. The table then read
+#: "| `ts-finder` | Finds and verifies a reaction transition state. |", so
+#: every row named a capability the preset's own NAME already carries
+#: while the sentence that would let a model decide whether THIS request
+#: belongs to that role was dropped before the prompt was built.
+#:
+#: The fallback is unchanged, so a description without such a sentence
+#: keeps exactly the cue it had.
+_CUE_TRIGGER = re.compile(
+    r"(?i)^\s*use\s+(for|when|to|before|sparingly)\b")
+
+#: The cue column stays inside this many characters. The table sits in
+#: the system prompt, so every row is paid for by every turn of every
+#: session; a description that wants more room has ``/subagents``. The
+#: limit is the budget, not a formatter.
+#:
+#: What a cut costs, stated because it is not obvious from the code: the
+#: table renders ``_situation_cue``, which prefers the "Use when/before ..."
+#: sentence, and that sentence is cut HERE -- not at the first clause. A
+#: description whose situation sentence is longer than this therefore loses
+#: its what-clause from the only row the model reads. `method-reviewer` is
+#: exactly that case: its cell reads "Use before comparing results from two
+#: or more calculations ..." and what the role IS must be inferred from the
+#: name. Measured 2026-11-26 in real runs on both sides of the change, where
+#: each side said so unprompted. Left as it is: this constant is a prompt
+#: budget every session pays on every turn, so widening it is its own change,
+#: with the whole table's cost re-measured -- see
+#: ``test_no_row_outgrows_the_budget_it_is_paid_from``.
+_CUE_LIMIT = 64
+
+
+def _cue(description: str, limit: int = _CUE_LIMIT) -> str:
+    """One line saying what a preset is FOR: its first clause.
+
+    Input: the ``description`` a preset already carries. Output: its
+    first clause, within ``limit`` characters, ending in a full stop or
+    an ellipsis.
+
+    Two callers, with different reasons, and that is why this stays a
+    separate function from ``_situation_cue``:
+
+    * ``_cue_tokens`` -- the routed scorer's vocabulary. Every routing
+      number in ``scratch/`` was measured with THIS wording, so it must
+      not travel when someone rewords the prompt's column. Measured:
+      letting it read the situation sentence drops it from 0.846 to 0.615
+      accuracy-where-picked, and letting it read the whole description
+      buys one thing and spends another (see ``_cue_tokens``).
+    * nothing else; the table uses ``_situation_cue``.
+    """
+    text = " ".join((description or "").split())
+    if not text:
+        return ""
+    match = _CUE_END.search(text)
+    if match:
+        end = match.start()
+        text = text[:end + 1] if text[end] in ".!?" else text[:end]
+        text = text.strip()
+    if len(text) > limit:
+        return text[:limit].rsplit(" ", 1)[0].rstrip(" ,;:.") + " …"
+    return text.rstrip(" .") + "."
+
+
+def _situation_cue(description: str) -> str:
+    """One line saying WHEN to pick a preset, from its own description.
+
+    Input: the ``description`` a preset already carries. Output: the
+    sentence that states the situation ("Use when ..."), else the first
+    clause -- the behaviour ``_cue`` had before -- within ``_CUE_LIMIT``
+    characters and ending in a full stop or an ellipsis.
+
+    Used by ``decision_table`` only. The situation sentence is preferred
+    because a cue that only says what a role IS names a capability the
+    preset's own name already implies ("`ts-finder` | Finds a transition
+    state"), while what a model has to decide is whether THIS request is
+    that role's situation. Measured 2026-11-24: 11 of 18 descriptions
+    carry such a sentence, the first clause never was it, and the table
+    reached none of that information.
+
+    The preference has a cost this docstring used to leave out: because the
+    SENTENCE is what gets cut, a description whose situation sentence runs
+    past ``_CUE_LIMIT`` shows its when and loses its what, where the first
+    clause would have shown the what. `method-reviewer` is the measured case
+    (see ``_CUE_LIMIT``).
+
+    No second field is introduced for this: two fields for one purpose is
+    how the table and the enum drifted apart in the first place.
+    """
+    text = " ".join((description or "").split())
+    if not text:
+        return ""
+    sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", text)
+                 if s.strip()]
+    for sentence in sentences[1:]:
+        if _CUE_TRIGGER.match(sentence):
+            # The sentence IS the cue; it is cut by the same budget rule
+            # rather than returned whole, because the table is paid for on
+            # every turn of every session.
+            cut = " ".join(sentence.split())
+            if len(cut) > _CUE_LIMIT:
+                return (cut[:_CUE_LIMIT].rsplit(" ", 1)[0]
+                        .rstrip(" ,;:.") + " …")
+            return cut.rstrip(" .") + "."
+    return _cue(text)
+
+
+def decision_table() -> str:
+    """The ``subagent_type`` table the model reads to pick a preset.
+
+    Input: the live registry, the same dict ``subagent_type_names`` and
+    the dispatch read. Output: the markdown table, one row per preset,
+    sorted so the order is stable across sessions (a reordered system
+    prompt costs the whole prefix cache).
+
+    Written because the table used to be a hand-maintained copy in
+    ``pack/agents/solo_agent.md`` and had drifted: measured 2026-11-22,
+    the enum offered 13 specialist roles and the table named 7 of them,
+    so six valid roles -- irc-checker, reactivity-department,
+    metal-smiles-builder, swarm-lead, ts-finder, xyz-editor -- were
+    callable and carried no "when to use" cue anywhere in the prompt.
+    The model fell back to the roles that had one, which is where the
+    44-of-50 ``explore`` share came from. One list, three consumers
+    (enum, dispatch, table), no copy.
+    """
+    rows = ["| `subagent_type` | For |", "|---|---|"]
+    for name in sorted(SUBAGENT_PRESETS):
+        preset = SUBAGENT_PRESETS[name]
+        rows.append(f"| `{name}` | {_situation_cue(getattr(preset, 'description', ''))} |")
+    return "\n".join(rows)
+
+
+# ---------------------------------------------------------------------------
+# Which specialist: a deterministic reading of the SAME cues the model reads
+# ---------------------------------------------------------------------------
+
+#: A request-shaped word. Hyphens SPLIT, because "ORCA-Eingabedatei" is
+#: how a German user compounds a tool name onto a noun and both halves are
+#: signal. German concatenated compounds ("Eingabedatei") stay one word:
+#: splitting them needs a word list and a wrong split invents a match.
+_ROUTE_WORD = re.compile(r"[a-z0-9]+")
+
+#: Function words that carry no signal about WHO should do the work, in
+#: both languages. Deliberately NO content verbs: the cues are written as
+#: verb clauses ("Runs a calculation through the adapters", "Read-only
+#: audit of a chemistry input"), so removing "run"/"audit"/"check" from a
+#: request while leaving them in the cue -- or vice versa -- deletes the
+#: one word that distinguishes a specialist. A verb is weak signal, but it
+#: is signal, and the margin below is what decides whether it is enough.
+#:
+#: German words here are matchers over what the USER writes, which is the
+#: one place this project allows a language besides English (see
+#: tests/test_the_code_is_english_and_the_matchers_are_german.py).
+_ROUTE_STOP = frozenset("""
+der die das den dem des ein eine einen einer einem und oder aber sondern denn
+weil wenn dass als wie zu nach von mit bei ohne fuer um durch bis an auf ueber
+unter vor hinter in im am ans zum zur nicht kein keine nichts man ich du er sie
+es wir ihr mich dich sich mir dir uns euer dieses dieser diese jenem dann sowie
+obwohl waehrend nachdem bevor wieder weiter werden wird wurde worden sein hat
+haben hatte hätte wäre könnte müsste doch mal etwa schon noch sehr mehr wenig
+mein dein außer ausser alle allen jede jeder jedes etwas viel wenig heute
+the a an of and or to in on for with without from into about at by as is are be
+been being do does did done have has had it its this that these those there
+here they them their we our you your he him his she her me my so if then than
+can could would should will shall may might must please also just now what
+which who whom whose how when where why want wants needed not no yes
+""".split()
+# The umlaut spellings people write instead of ae/oe/ue.
+                            + "für über außer außerdem wäre hätte könnte müsst".split()
+                            )
+
+#: Inflectional tails, longest first. ``_stem`` removes ONE tail, which
+#: is deliberately crude: "Pruefe" -> "pruef", "Pruefung" -> "pruef",
+#: "checks" -> "check". It over-stems on purpose (a false merge of two
+#: words costs one false co-hit; a missed merge loses the cue entirely).
+_SUFFIXES_DE = ("ungen", "ung", "heit", "keit", "chen", "lein", "ismus",
+                "ismus", "ieren", "ierte", "ierst", "iert", "ier",
+                "ern", "em", "en", "er", "es", "e", "s")
+_SUFFIXES_EN = ("ization", "izations", "ing", "ities", "ity", "ies", "ers",
+                "er", "ed", "es", "s")
+
+
+#: German request vocabulary -> the English stems the cues are written
+#: with. The measured reason this exists: every preset description is
+#: English (``pack/agents/*_subagent.md``), and on a 30-row labelled set
+#: the German rows scored ZERO shared words with every cue in seven cases
+#: out of thirteen -- not because no specialist fitted, but because
+#: "Basissatz" and "basis set" share no surface letters. A router that
+#: reads only surface letters is an English-only router, and this
+#: framework's users write German.
+#:
+#: Keys are STEMS (what ``_stem`` leaves), values are English stems. This
+#: is a matcher over what the user writes, which is the one place this
+#: project allows a language other than English (see
+#: ``tests/test_the_code_is_english_and_the_matchers_are_german.py``); the
+#: code, comments and this comment stay English.
+#:
+#: Deliberately small and domain-shaped, and it is NOT a dictionary: an
+#: unmapped German word costs one lost word, and the row then reports
+#: "unsure"/"no pick" rather than a guess. Growing it should follow the
+#: confusion matrix, not a word list.
+_DE_BRIDGE: dict[str, tuple[str, ...]] = {
+    # asking for the work — kept here rather than as a stop-word because
+    # which verb it is IS the signal: pruefen -> audit, recherchieren ->
+    # research, schreiben -> write.
+    "pruef": ("audit", "check", "review", "verifi"),
+    "kontrollier": ("check", "review"),
+    "recherch": ("research", "source", "investig"),
+    "such": ("search", "find", "locat", "look"),
+    "find": ("find", "locat"),
+    "bestimm": ("determin", "find"),
+    "formulier": ("write", "phrase", "draft", "rephrase"),
+    "schreib": ("write",),
+    "aender": ("edit", "chang", "modifi"),
+    "bearbeit": ("edit",),
+    "korrigier": ("fix", "correct"),
+    "beheb": ("fix",),
+    "ergenz": ("add", "extend"),
+    "berechn": ("calculat", "comput", "run"),
+    "rechn": ("calculat", "comput"),
+    "simulier": ("simul",),
+    "extrahier": ("extract",),
+    "zieh": ("extract", "read"),
+    "list": ("list", "tabulat"),
+    "zahl": ("number", "count"),
+    "zahlreich": ("many",),
+    "mess": ("measur", "data"),
+    "auswert": ("analys", "evaluat"),
+    "analysier": ("analys",),
+    "vergleich": ("compar", "compare"),
+    "gegenuberstell": ("compar",),
+    "erklar": ("explain", "describ"),
+    "beschreib": ("describ",),
+    "benenn": ("name", "list"),
+    "skizzier": ("draft", "plan"),
+    "plan": ("plan",),
+    "konzipier": ("plan", "design"),
+    "entwurf": ("plan", "draft"),
+    "aufteil": ("split",),
+    "split": ("split",),
+    "koordinier": ("lead", "coordinat"),
+    "reich": ("submit",),
+    "reich ein": ("submit",),
+    "absend": ("submit", "send"),
+    "abbrechen": ("cancel",),
+    "pruefung": ("audit", "check", "test"),
+    "test": ("test",),
+    "beweis": ("test", "prove", "verifi"),
+    "beleg": ("evidence", "source"),
+    "quelle": ("source",),
+    "begruendung": ("reason", "source"),
+    # what the work is ON — the nouns that separate one specialist from
+    # another. A missing one costs a row, and the row says so.
+    "eingab": ("input",),
+    "datei": ("file",),
+    "ordner": ("folder", "director"),
+    "verzeichn": ("director",),
+    "struktur": ("structur",),
+    "code": ("code",),
+    "quelltext": ("code", "source"),
+    "aenderung": ("chang", "diff"),
+    "diff": ("diff",),
+    "commit": ("commit", "diff"),
+    "verfahren": ("method",),
+    "methode": ("method",),
+    "method": ("method",),
+    "basissatz": ("basis",),
+    "basis": ("basis",),
+    "funktion": ("function",),
+    "funktional": ("functional",),
+    "funktionsal": ("functional",),
+    "losungsmodell": ("solvent",),
+    "dispersion": ("dispers",),
+    "korrektur": ("correction",),
+    "genauigkeit": ("accurac", "quality"),
+    "energie": ("energi", "energy"),
+    "geometrie": ("geometri",),
+    "strukturparameter": ("geometri",),
+    "spektrum": ("spectrum", "absorption"),
+    "absorption": ("absorption", "spectrum"),
+    "anregungszustand": ("excited", "state"),
+    "anglikon": ("excited",),
+    "orbital": ("orbital",),
+    "gap": ("gap", "homo"),
+    "ladung": ("charg",),
+    "spin": ("spin",),
+    "zustand": ("state",),
+    "reaktion": ("reaction",),
+    "reaktiv": ("reactiv",),
+    "reaktionspfad": ("mechanism",),
+    "mechanismus": ("mechanism",),
+    "uebergangszustand": ("transition", "state", "ts"),
+    "uebergangs": ("transition",),
+    "barriere": ("barrier",),
+    "pfad": ("path",),
+    "endpunkt": ("endpoint",),
+    "ausgangsstoff": ("reactant",),
+    "produkt": ("product",),
+    "komplex": ("complex",),
+    "metall": ("metal",),
+    "ligand": ("ligand",),
+    "wasserstoff": ("hydrogen",),
+    "wasserstoffbruecke": ("hydrogen",),
+    "molekul": ("molecul",),
+    "farbstoff": ("dye",),
+    "probe": ("sample", "probe"),
+    "konzentration": ("concentration",),
+    "messprotokoll": ("log", "result"),
+    "protokoll": ("log",),
+    "journal": ("log",),
+    "ergebnis": ("result",),
+    "resultat": ("result",),
+    "tabelle": ("table",),
+    "wert": ("value", "number"),
+    "summe": ("sum",),
+    "mittelwert": ("mean",),
+    "streuung": ("spread", "deviation"),
+    "fehlerbalken": ("error", "bar"),
+    "unsicherheit": ("uncertainti",),
+    "einheit": ("unit",),
+    "absatz": ("paragraph", "section"),
+    "schnittstelle": ("interfac",),
+    "kapitel": ("chapter", "section"),
+    "manuskript": ("manuscript", "paper", "text"),
+    "text": ("text", "write"),
+    "papier": ("paper",),
+    "diskussion": ("discussion",),
+    "aufgabe": ("task",),
+    "paket": ("packag",),
+    "arbeitspaket": ("packag", "work"),
+    "team": ("swarm", "member"),
+    "schwarm": ("swarm",),
+    "mitglied": ("member",),
+    "sitzung": ("session",),
+    "anfrage": ("request", "question"),
+    "frage": ("question",),
+    "antwort": ("answer",),
+    "werkzeug": ("tool",),
+    "umgebung": ("environment",),
+    "einrichtung": ("setup", "install"),
+    "installation": ("install",),
+    "partition": ("partition", "queue"),
+    "warteschlange": ("queue",),
+    "kern": ("core",),
+    "knoten": ("node",),
+    "cluster": ("cluster",),
+    "job": ("job",),
+    "skript": ("script",),
+    "rechner": ("machine", "comput"),
+    "genehmigung": ("permission", "approval"),
+    "erlaubnis": ("permission", "allow"),
+    "berechtigung": ("permission", "allow"),
+    "regel": ("rule",),
+    "sandbox": ("sandbox",),
+    "sicherheit": ("security",),
+    "sicherheitsmodell": ("security", "sandbox"),
+    "anwendung": ("applicat",),
+    "programmier": ("code",),
+    "fehler": ("error", "bug"),
+    "absturz": ("crash",),
+    "zeit": ("time", "latency"),
+    "laufzeit": ("runtime", "time"),
+    "verzug": ("latency", "delay"),
+    "wartezeit": ("wait", "latency"),
+    "bremse": ("slow", "block"),
+    "langsam": ("slow",),
+    "engpass": ("bottleneck", "slow"),
+    "kosten": ("cost",),
+    "budget": ("budget", "cost"),
+    "aufwand": ("cost", "effort"),
+    "verursach": ("caus",),
+    "ursach": ("caus", "reason"),
+    "warum": ("whi", "caus"),
+    "warumnicht": ("whi",),
+    "genehmigungsprofil": ("permission",),
+    "genehmigungsregel": ("permission", "rule"),
+    "zustandig": ("respons",),
+    "verantwortlich": ("respons",),
+    "erforderlich": ("need", "requir"),
+    "verfueg": ("avail",),
+    "vorhanden": ("exist", "avail"),
+    "fehlend": ("miss", "lack"),
+    "vollstandig": ("complet", "whole"),
+    "kurz": ("brief", "short"),
+    "knapp": ("brief", "short"),
+    "detailliert": ("detailed", "detail"),
+    "uebersichtlich": ("clean", "clear"),
+    "sauber": ("clean", "correct"),
+    "korrekt": ("correct",),
+    "schluessig": ("consist",),
+    "widerspr": ("refut", "contradict"),
+    "entkraft": ("refut",),
+    "widerleg": ("refut",),
+    "verifiz": ("verifi",),
+    "validier": ("valid",),
+    "plausib": ("plausib", "believ"),
+    "schaetz": ("estim", "guess"),
+    "schatz": ("estim", "guess"),
+    "annahme": ("assumpt", "guess"),
+    "vermu": ("guess", "assumpt"),
+}
+
+#: Compound nouns split on the hyphen the user wrote ("ORCA-Eingabedatei")
+#: PLUS the whole word, so a compound can hit on either half.
+_COMPOUND_SPLIT = re.compile(r"[a-z0-9]+")
+
+
+def _stem(word: str, english: bool = False) -> str:
+    """One crude stem, for matching a request word to a cue word.
+
+    Input: a lower-cased word. Output: the word with one removable tail
+    dropped, never shorter than 3 characters. ``english`` only picks
+    which tail list to try.
+
+    This is NOT a stemmer. A real one (Snowball) would be a dependency
+    for a scorer of last resort, and would over-stem differently than the
+    descriptions were written. What it must do -- merge ``pruefe``,
+    ``pruefung`` and ``Prüfung`` onto one form -- it does, and a
+    merge that goes too far shows up in the confusion matrix as a
+    specific wrong column, not as a silent failure.
+    """
+    w = word
+    # Only the RESULT has a floor, never the word: an earlier
+    # ``if len(w) < 5: return w`` guard left "runs" as "runs" while a
+    # request's "run" stayed "run", so the cue "Runs a calculation" never
+    # matched the most natural verb a user writes. Measured: that one
+    # guard sent one labelled row to the wrong specialist.
+    tails = _SUFFIXES_EN if english else _SUFFIXES_DE
+    for tail in tails:
+        if w.endswith(tail) and len(w) - len(tail) >= 3:
+            return w[:-len(tail)]
+    # Try the other language's tails too: a German session writes English
+    # technical nouns ("basis set", "functional"), and the request is not
+    # checked for its language. A tail both languages share is removed
+    # once, which is all the matching needs.
+    other = _SUFFIXES_DE if english else _SUFFIXES_EN
+    for tail in other:
+        if w.endswith(tail) and len(w) - len(tail) >= 3:
+            return w[:-len(tail)]
+    return w
+
+
+#: ``_DE_BRIDGE`` keyed by STEM, so a key reaches the lookup no matter how
+#: it was hand-written. Without this the table is a list of hopes: the
+#: first version had 62 of its 149 keys unreachable, because the lookup
+#: stems the request and the table was keyed on full words
+#: ("Prüfung" stems to "pruef", not "pruefung").
+_DE_BRIDGE_STEMMED: dict[str, tuple[str, ...]] = {
+    _stem(k): tuple(v) for k, v in _DE_BRIDGE.items()
+}
+
+
+def _route_tokens(text: str, bridge: bool = True) -> "list[str]":
+    """Stemmed content words of a request, German spellings folded first.
+
+    ``_de.transliterate`` folds ``ä/ö/ü/ß`` to ``ae/oe/ue/ss`` (the
+    project's one rule, ``german.py``), so ``Prüfung`` and ``pruefung``
+    -- the two ways the same user writes the same word in the same
+    session -- reach the same stem.
+
+    ``bridge=True`` ADDS the English stems ``_DE_BRIDGE`` knows for each
+    word, keeping the original: an English request matches itself, and a
+    German one matches both its own words (a user may name a specialist by
+    its English cue word) and the cue vocabulary. The original is never
+    replaced, because a bridge entry that is wrong should ADD a wrong
+    candidate, not erase the word the user actually wrote.
+    """
+    folded = _de.transliterate(str(text or "")).lower()
+    out: list[str] = []
+    for raw in _ROUTE_WORD.findall(folded):
+        if raw in _ROUTE_STOP:
+            continue
+        stem = _stem(raw)
+        if stem in _ROUTE_STOP:
+            continue
+        out.append(stem)
+        if bridge:
+            out.extend(_DE_BRIDGE_STEMMED.get(stem, ()))
+    return out
+
+
+def _cue_tokens(name: str, description: str) -> "set[str]":
+    """The stems a preset is recognisable by: its name and its cue.
+
+    The NAME is included because a user who writes "mach das mit dem
+    code-rewiewer" is quoting the row they read, and the cue because a
+    user who writes "pruefe meine ORCA-Eingabedatei" is describing the
+    work.
+
+    It calls ``_cue``, NOT ``_situation_cue``: this vocabulary is the
+    one every routing number in ``scratch/`` was measured on, so it is
+    pinned to the wording it was measured with. Widening it to the whole
+    description was tried and MEASURED to trade one thing for another --
+    accuracy on the 21 specialist rows 0.524 -> 0.619, but a request that
+    should reach no specialist ("turn the csv into a word table") started
+    claiming ``data-extractor`` and
+    ``test_an_unresolvable_request_refuses_to_pick_and_names_the_rivals``
+    went red. Counting matches over a longer text buys recall by spending
+    the negative case, and this scorer's job includes saying nothing.
+    """
+    toks = set(_route_tokens(name.replace("-", " "), bridge=False))
+    toks |= set(_route_tokens(_cue(description or ""), bridge=False))
+    return toks
+
+
+def _cue_weights(presets: "dict[str, SubagentPreset]") -> dict[str, float]:
+    """How much a shared cue word is worth: 1 / (how many cues claim it).
+
+    NOT used by ``specialist_scores`` -- kept because it was measured and
+    lost. Read ``specialist_scores`` for the numbers. Computed from the
+    registry alone (never from the label set), so re-measuring it costs
+    one call: ``read`` and ``only`` sit in 9 of the 18 shipped cues,
+    ``review`` in 5, ``audit`` and ``check`` in 3, while 81 of 97 cue
+    words belong to exactly one preset.
+    """
+    import collections
+    docs = collections.Counter()
+    for name, preset in presets.items():
+        for tok in _cue_tokens(name, getattr(preset, "description", "")):
+            docs[tok] += 1
+    return {tok: 1.0 / n for tok, n in docs.items()}
+
+
+def specialist_scores(request: str,
+                      presets: "dict[str, SubagentPreset] | None" = None,
+                      ) -> list[tuple[str, int]]:
+    """Every preset scored by how many of the request's cue words it claims.
+
+    Input: the request text, optionally a registry (for tests and for a
+    caller that already holds one). Output: ``(name, count)`` pairs,
+    highest first, ties broken by name so the order is stable across
+    sessions. A preset the request shares no cue word with is NOT
+    returned -- the caller tells "nothing matched" from "this matched" by
+    the list being empty.
+
+    One signal, counted, with NO weights. An inverse-document-frequency
+    weighting was tried first and MEASURED WORSE on the labelled set
+    (12 right / 4 wrong against 12 right / 2 wrong, accuracy-where-picked
+    0.750 against 0.857): down-weighting words that many cues share let
+    four rows pick confidently and wrongly. The registry fact that
+    motivated it is real -- ``read`` and ``only`` sit in 9 of 18 cues --
+    and it is fixed where it belongs, in the descriptions (a cue that
+    opens "Read-only" is not saying what the specialist is for), not by
+    arithmetic that discounts the user's own words. Kept in
+    ``_cue_weights`` so the weighting can be re-measured, not re-guessed.
+    """
+    registry = presets if presets is not None else SUBAGENT_PRESETS
+    stems = set(_route_tokens(request))
+    if not stems:
+        return []
+    scored = []
+    for name, preset in registry.items():
+        hits = len(stems & _cue_tokens(name,
+                                       getattr(preset, "description", "")))
+        if hits:
+            scored.append((name, hits))
+    scored.sort(key=lambda kv: (-kv[1], kv[0]))
+    return scored
+
+
+#: How much more the best preset must claim than the runner-up for the
+#: pick to be reported as a choice rather than a guess. 1 means a 2-vs-1
+#: lead counts as decided; a 1-vs-1 tie never does. Raised, the fallback
+#: says "unsure" more often; at 0 every tie picks alphabetically and the
+#: matrix fills with rows that look decided and are not.
+_ROUTE_MARGIN = 1
+
+
+def suggest_specialist(request: str,
+                       presets: "dict[str, SubagentPreset] | None" = None,
+                       ) -> tuple[str, str, list[tuple[str, int]]]:
+    """Which specialist a request would go to, and WHY in one clause.
+
+    Input: free text, German or English. Output:
+    ``(name, reason, ranked)`` where ``ranked`` is ``specialist_scores``;
+    ``name`` is ``""`` when nothing in the registry matches or the top two
+    are too close to call.
+
+    The reason is a clause, not a number: it names the shared stems, so a
+    person reading the fallback line can see the match and disagree with
+    it. A bare score ("0.71") is not falsifiable by reading.
+
+    Ambiguity is a RESULT, not a failure. When two presets are within
+    ``_ROUTE_MARGIN`` of each other the reason says which two and the
+    caller declines to pick -- a fallback that guesses and says "used
+    explore" is how a wrong route becomes invisible.
+    """
+    ranked = specialist_scores(request, presets)
+    if not ranked:
+        return "", "", ranked
+    registry = presets if presets is not None else SUBAGENT_PRESETS
+    top_name, top_hits = ranked[0]
+    if len(ranked) > 1 and (top_hits - ranked[1][1]) < _ROUTE_MARGIN:
+        return "", (
+            f"unsure: {top_name!r} and {ranked[1][0]!r} both fit "
+            f"({top_hits} and {ranked[1][1]} cue words in common)"
+        ), ranked
+    shared = sorted(
+        set(_route_tokens(request))
+        & _cue_tokens(top_name,
+                      getattr(registry.get(top_name), "description", "")))
+    return top_name, (
+        f"matched {top_name!r} on {', '.join(shared[:4])}"
+        + (f" (+{len(shared) - 4} more)" if len(shared) > 4 else "")
+    ), ranked
+
+
+def nearest_specialist(name: str,
+                       presets: "dict[str, SubagentPreset] | None" = None,
+                       cutoff: float = 0.6) -> str:
+    """The registered preset a mistyped ``subagent_type`` most nears, or "".
+
+    Input: a name that is NOT a key of the registry, and the similarity a
+    candidate must reach. Output: the closest key above ``cutoff``, else
+    ``""``. Never raises, and never returns a name that is not registered.
+
+    ``cutoff`` is a parameter because the cost of a wrong answer is not the
+    same in the two places that ask:
+
+    * In a REFUSAL (the ``subagent_type`` the tool rejected) the default
+      0.6 is right -- the call is refused either way and the full list is
+      shown beside the hint, so a loose hint can only help. This is the
+      floor ``repl_commands.nearest_builtin`` measured for command typos.
+    * In a DELEGATION (``/delegate <text>``, where a suggestion becomes
+      the destination and the mistyped word is dropped from the briefing)
+      a wrong guess silently reroutes work, so the caller must pass a
+      typo-grade floor. Measured over the 18 registered names with
+      ``difflib.SequenceMatcher``: a real typo scores 0.875-0.923
+      (``code-rewiewer`` 0.923, ``ts-find`` 0.875, ``plann`` 0.889), while
+      a task word that merely sits near a name scores 0.640-0.783
+      (``extractor`` 0.783, ``reviewer`` 0.762, ``verify`` 0.714,
+      ``planning`` 0.667). ``slash_commands._TYPO_CUTOFF`` = 0.85 sits in
+      that gap: it admits only tokens that are almost the name itself.
+    """
+    raw = str(name or "").strip().lower()
+    if not raw:
+        return ""
+    registry = presets if presets is not None else SUBAGENT_PRESETS
+    if raw in registry:
+        return ""
+    import difflib
+    close = difflib.get_close_matches(raw, sorted(registry), n=1,
+                                      cutoff=cutoff)
+    return close[0] if close else ""
+
+
 #: Extra prefixes this check refuses beyond the gate's own list, for the
 #: delegated-writer case specifically: the pack directory (a preset that
 #: rewrites presets) and two entry points that are not individually
@@ -1990,6 +3197,26 @@ def _known_preset_tool_names() -> frozenset[str]:
                 names.add(f"mcp__delfin-ops__{_base}")
     except Exception:
         pass
+    # The PIPELINE server's tools, derived the same way. This mechanism
+    # knew one of DELFIN's two own servers: delfin-ops was derived and
+    # delfin-tools was not, so all 26 of resolve_spec, validate_spec,
+    # run_application, run_diagnostics, new_capability_template and the
+    # rest were "not a known tool" and a preset listing them was called
+    # invalid. That is the server a specialist needs in order to run a
+    # calculation through the adapters instead of writing engine input by
+    # hand, so the one preset that most needs a tool list could not have
+    # one. Its handlers are named h_<tool> where the ops server uses
+    # tool_<tool>; derived from the module for the same reason -- a tool
+    # it registers later stays known automatically.
+    try:
+        from delfin.tools import mcp_server as _tools_server
+        for _n in dir(_tools_server):
+            if _n.startswith("h_"):
+                _base = _n[len("h_"):]
+                names.add(_base)
+                names.add(f"mcp__delfin-tools__{_base}")
+    except Exception:
+        pass
     # The read-only surface the looking presets share, from the constant
     # that defines it.
     #
@@ -2001,6 +3228,28 @@ def _known_preset_tool_names() -> frozenset[str]:
     # on load order. Measured during this change: with presets refused at
     # load the catalogue shrank from 141 names to 134 and other presets
     # then failed on tools the first had justified.
+    # The swarm lead tools, which `api_client.unknown_tool_names` has
+    # always counted as real and this function did not. Measured on main:
+    # `swarm_status` is absent from the 300 names here while the typo judge
+    # accepts it, so a preset listing one was refused as "not a known tool"
+    # by one judge and called correct by the other.
+    #
+    # Imported in its own try/except, like the names above, because this
+    # function runs DURING module initialisation: the preset registry is
+    # built at import (``_build_preset_registry`` -> ``validate_preset`` ->
+    # here), and at that moment ``api_client`` is itself mid-import. That is
+    # also why the two judges cannot share ONE derivation yet, which was the
+    # obvious fix: calling into api_client from here raises ImportError from
+    # a partially initialised module, measured. They stay two derivations
+    # whose AGREEMENT is pinned by
+    # tests/test_the_tool_name_judges_agree.py instead -- a duplicate is
+    # tolerable when a test proves the copies say the same thing; it is the
+    # silent divergence that is not.
+    try:
+        from .api_client import _SWARM_LEAD_TOOL_NAMES
+        names |= set(_SWARM_LEAD_TOOL_NAMES)
+    except Exception:
+        pass
     names |= set(_READ_ONLY_PRESET_TOOLS)
     names.add("subagent_message")
     names.discard("")
@@ -2046,6 +3295,68 @@ def _protected_write_prefixes() -> tuple[str, ...]:
         if g:
             out.add(g)
     return tuple(sorted(out))
+
+
+#: The type names the subset validator understands. ``_conforming_sample``
+#: knows how to build a value for each of these and nothing else, so the
+#: builder and the validator stay on the SAME subset by construction: a
+#: type the validator accepts but the set omits would be sampled as a
+#: string and fail its own self-check. A new type must be added here and in
+#: ``structured_output._SCHEMA_TYPES`` together.
+_CONFORMING_SAMPLE_TYPES: frozenset[str] = frozenset(
+    {"object", "array", "string", "number", "integer", "boolean"})
+
+
+def _conforming_sample(schema: object) -> Any:
+    """A value the subset validator accepts for a JSON-Schema subset schema.
+
+    Built for ``validate_preset``'s self-check, not for the runtime: the
+    shipped schema is a contract a model must be able to FILL, and a
+    sample the builder cannot fill would be a contract the check itself
+    cannot keep. The builder follows the SAME subset the validator
+    enforces (type, enum, required, properties, items) and recurses into
+    objects and arrays, so a NESTED ``required:`` object is sampled to
+    its own required properties — the flat ``object: {}`` it used to
+    produce is exactly the value a nested ``required:`` rejects, which
+    is what wrongly refused a legitimate nested schema at load.
+
+    Input: a schema dict (possibly nested). Output: a value
+    ``validate_json_schema`` accepts for it, so the sample and the
+    validator agree on the subset — if a new keyword is added to one
+    without the other, the self-check turns red. A required key the
+    schema gives no type for reads as a string, so an unknown shape never
+    fabricates a failure; an empty array validates against any item
+    schema, so it is left empty.
+    """
+    if not isinstance(schema, dict):
+        return "x"
+    t = schema.get("type")
+    if not isinstance(t, str) or t not in _CONFORMING_SAMPLE_TYPES:
+        return "x"
+    enum = schema.get("enum")
+    if isinstance(enum, list) and enum:
+        return enum[0]
+    if t == "object":
+        obj: dict = {}
+        props = schema.get("properties")
+        if isinstance(props, dict):
+            for key, sub in props.items():
+                obj[key] = _conforming_sample(sub)
+        req = schema.get("required")
+        if isinstance(req, list):
+            for key in req:
+                if isinstance(key, str) and key not in obj:
+                    obj[key] = "x"
+        return obj
+    if t == "array":
+        return []
+    if t == "boolean":
+        return True
+    if t == "integer":
+        return 1
+    if t == "number":
+        return 1.0
+    return "x"
 
 
 def validate_preset(path_or_text: str) -> list[str]:
@@ -2189,15 +3500,14 @@ def validate_preset(path_or_text: str) -> list[str]:
             "JSON-Schema object")
     schema = _parse_preset_schema(raw_schema)
     if isinstance(schema, dict) and schema:
-        sample: dict = {}
-        props = schema.get("properties")
-        if isinstance(props, dict):
-            for prop, spec in props.items():
-                t = spec.get("type") if isinstance(spec, dict) else None
-                sample[prop] = {"string": "x", "integer": 1,
-                                "number": 1.0, "boolean": True,
-                                "array": [], "object": {}}.get(
-                    t if isinstance(t, str) else "", "x")
+        # The return contract is a JSON object, so the sample is the object a
+        # conforming delegate would produce. A top-level schema that is not an
+        # object cannot be honoured by the extraction (it keeps the first JSON
+        # object in the message), so it is sampled as the empty object and
+        # fails validation -- the same refusal the check gave before the
+        # builder learned to nest.
+        sample = _conforming_sample(schema) if schema.get("type") == "object" \
+            else {}
         errs = validate_json_schema(sample, schema)
         if errs:
             problems.append(
@@ -2303,6 +3613,13 @@ class SubagentResult:
             payload["structured_output"] = self.structured_output
         if self.schema_error:
             payload["schema_error"] = self.schema_error
+        # A REVIEW's findings are checked one by one against the workspace the
+        # delegate ran in: a kept finding carries its file:line and its failure
+        # scenario, and one that cannot be checked is counted, not listed. Done
+        # before the claim verifier below so it reads the delegate's own text,
+        # and before the marking for the same reason.
+        payload = attach_review_findings(payload,
+                                         repo_root=self.workspace or None)
         # Cross-check the report against this run's own tool trace BEFORE the
         # parent ever reads it. The full trace (with tool outputs) is passed
         # explicitly — the payload copy above carries names/inputs only.
@@ -2352,9 +3669,21 @@ _VERIFY_LIMITS_NOTE = (
 )
 
 # Tools whose call means the delegate MUTATED something.
+#
+# One-directional against api_client._WRITE_TOOL_NAMES: the two sets differ
+# on purpose -- that one is what the role denylists ENFORCE, this one is
+# what verification CLASSIFIES, and merging them would label a foreign
+# backend's spellings as this executor's writes. But nothing the denylists
+# enforce may fall out of this one, or the delegate is stopped from doing a
+# thing that then counts as nothing when it does it.
+#
+# make_plot was exactly that: enforced as a write, invisible here, so a
+# delegate's plot write scored less in its verification evidence than its
+# file write. Measured on main, it was the only name in that gap, and
+# tests/test_the_tool_name_judges_agree.py now holds the direction.
 _WRITE_TOOL_NAMES = frozenset({
     "write_file", "edit_file", "multi_edit", "apply_patch", "notebook_edit",
-    "write", "edit", "patch", "create_file", "undo_changes",
+    "write", "edit", "patch", "create_file", "undo_changes", "make_plot",
 })
 # Tools whose call means the delegate LOOKED AT the file it names. Mirrors
 # the parent's own observation set; a tool outside it (bash above all) names
@@ -3514,6 +4843,13 @@ def _derive_perms(parent_perms, mode: str, workspace=None, preset_tools=(),
     delegation — the child is never handed a wider scope than the parent.
     The derivation refuses (``SubagentPermissionsError``) rather than
     dropping the restriction, the same rule the tool list follows.
+
+    ``agent_role`` is copied from the parent unchanged, and that copy is
+    how a role spec (``role_specs``) reaches a delegate: the child runs
+    under the parent role's ``scope_lock``, ``tools`` list and spec hooks.
+    The spec named after the child's own preset is not consulted; the
+    preset narrows through ``preset_tools`` and ``preset_write_globs``
+    only.
     """
     if parent_perms is None:
         return None
@@ -3937,15 +5273,58 @@ def run_subagent(
     if resume_from:
         prior = load_subagent_session(resume_from) or {}
         if not prior:
+            # A wrong id should not dead-end. The generalist's usual reason
+            # for having one is that its own turn was compacted since the
+            # delegate finished, so the ids that ARE resumable are the
+            # answer it needs -- reading the store costs no model tokens.
+            #
+            # Scoped to the asking session, deliberately: the store is
+            # account-wide, and naming another session's runs would hand a
+            # generalist ids it has no business resuming (the same scope the
+            # running-delegate listing takes). An unnamed caller gets the
+            # old wording rather than the whole account's work.
+            _owner = str(getattr(parent_perms, "task_session_id", "") or "").strip()
+            try:
+                _cands = list_finished(5, session=_owner) if _owner else []
+            except Exception:
+                _cands = []
+            if not _owner:
+                # Nothing to look WITH, so nothing may be asserted. The
+                # unchanged wording, because "no subagent this session
+                # started is resting" is false when the session is unnamed
+                # (the solo/CLI route carries no task_session_id, so every
+                # tab-less caller lands here) -- and a caller told there is
+                # nothing to resume stops looking at a store that may hold
+                # its own runs. Measured, not assumed: the branch's own
+                # real run took this limb and answered NAMED_A_REAL_ID=no
+                # with that claim, on a route where no id was ever set.
+                _hint = (
+                    "no stored subagent session found. Use a sa_id returned "
+                    "by a previous subagent call."
+                )
+            elif _cands:
+                _hint = (
+                    "no stored subagent session found. Resting subagents "
+                    "this session can resume: "
+                    + ", ".join(
+                        str(c.get("sa_id", ""))
+                        + f" ({c.get('subagent_type', '')}: "
+                        + str(c.get("description", ""))[:40] + ")"
+                        for c in _cands)
+                    + ". Use one of those sa_ids, or a sa_id returned by a "
+                      "previous subagent call."
+                )
+            else:
+                _hint = (
+                    "no stored subagent session found. No subagent this "
+                    "session started is resting either, so there is nothing "
+                    "to resume -- run the task as a fresh delegate."
+                )
             return SubagentResult(
                 subagent_type=subagent_type,
                 description=description,
                 final_text="",
-                error=(
-                    f"unknown resume id {resume_from!r}: no stored "
-                    "subagent session found. Use a sa_id returned by a "
-                    "previous subagent call."
-                ),
+                error=f"unknown resume id {resume_from!r}: {_hint}",
             )
         subagent_type = prior.get("subagent_type") or subagent_type
         description = description or prior.get("description", "")
@@ -4042,6 +5421,9 @@ def run_subagent(
     import copy as _copy
     saved_perms = None
     restore_parent = False
+    # Bound before the try: the teardown below runs on every path, including
+    # one where the client copy itself failed and this was never reached.
+    _sa_attribution_handle = None
     try:
         sub_client = _copy.copy(parent_client)
         _isolate_sub_client(sub_client)
@@ -4059,6 +5441,39 @@ def run_subagent(
                 return False
 
         sub_client.should_stop = _stop_probe
+        # Carry the parent's attribution onto THIS client and set it as the
+        # context the delegate's calls run in, changing only who is running.
+        #
+        # Two places, because a delegate is reached by two routes. The context
+        # covers a foreground delegation, where the child's calls run in the
+        # caller's context. The binding on the client covers a BACKGROUND one:
+        # api_client spawns that on a new thread and calls this function from
+        # INSIDE it, and a new thread starts with an empty context — so an
+        # ambient-only attribution would record nothing for exactly the
+        # delegations worth attributing. The shallow copy above is what carries
+        # the binding across.
+        #
+        # The parent's ids are copied rather than re-declared: a child row that
+        # lost its parent's molecule_id puts the delegate's spend outside the
+        # answer to "what did this molecule cost?", which is the hole this
+        # fills. Whoever wrapped the parent's turn supplies them; if nobody did,
+        # every column stays null and the row says so.
+        _sa_attribution_handle = None
+        try:
+            from . import attribution as _attribution
+            _child = _attribution.child_of(
+                _attribution.inherit(parent_client),
+                role=f"subagent:{subagent_type}",
+                subagent_name=subagent_type,
+                parent_session=(getattr(parent_client, "metrics_session", "")
+                                or ""))
+            _sa_attribution_handle = _attribution.open_scope(
+                sub_client, molecule_id=_child.molecule_id,
+                workflow_id=_child.workflow_id, task_id=_child.task_id,
+                role=_child.role, subagent_name=_child.subagent_name,
+                parent_session=_child.parent_session)
+        except Exception:
+            _sa_attribution_handle = None
         # The same pair of ids, and the same idea: something the parent
         # can put down between the delegate's steps. The client drains
         # this at a round boundary and hands what it finds to the model as
@@ -4109,13 +5524,22 @@ def run_subagent(
         + f"\n\nWorkspace: {sub_perms.workspace if sub_perms else '(none)'}"
         + f"\nTask label: {description}"
     )
-    # Context inheritance: project rules + standing memories, best-effort
-    # (a failure inside _inherited_context degrades to "" — spawning must
-    # never depend on the memory subsystem being healthy).
+    # Context inheritance: the session's goal, project rules, standing
+    # memories and task memories, best-effort (a failure inside
+    # _inherited_context degrades to "" — spawning must never depend on the
+    # memory subsystem being healthy).
+    #
+    # The goal is read from the PARENT client, and the fallback to
+    # ``parent_client`` is deliberate: the isolated copy is a ``copy.copy``
+    # of it, so it carries the same ``_turn_rows`` -- but the legacy
+    # fallback path above runs the child ON the parent client, and both must
+    # see the same turn.
     if inherit_context:
         try:
             system_prompt += _inherited_context(
-                getattr(sub_perms, "workspace", None), prompt)
+                getattr(sub_perms, "workspace", None), prompt,
+                goal=_session_goal(parent_client),
+                goal_is_parents_answer=_goal_is_the_parents_answer(parent_client))
         except Exception:
             pass
     if output_schema and isinstance(output_schema, dict):
@@ -4124,7 +5548,17 @@ def run_subagent(
     # outputs the subagent actually saw) as one context block, then the
     # new request. The system prompt is rebuilt fresh so workspace paths
     # stay current.
-    messages = [{"role": "system", "content": system_prompt}]
+    #
+    # The prompt travels as the ``system=`` argument of stream_message below
+    # and NOT inside this list. An OpenAI-compatible client puts ``system=``
+    # at index 0 and then copies every entry here verbatim, so a system row in
+    # both places ships two of them and the endpoint refuses the entire
+    # request with 400 "System message must be at the beginning" -- which
+    # killed every sub-agent run on KIT, blablador, openai and ollama, while
+    # the Anthropic path (where ``system`` is its own parameter) and the CLI
+    # backend stayed healthy. Pinned by
+    # tests/test_a_subagent_child_request_carries_one_system_row.py.
+    messages: list[dict] = []
     if prior:
         recap = _render_resume_recap(prior)
         if recap.strip():
@@ -4302,6 +5736,16 @@ def run_subagent(
     finally:
         _running_update(_sa_id, None)
         _CANCELLED.discard(_sa_id)
+        # Put the attribution back the way it was. A foreground delegation runs
+        # in the CALLER's context, so a scope left open here would leave the
+        # parent's own next calls — and any sibling delegate — labelled as this
+        # delegate's work. The client binding is restored too, which matters on
+        # the legacy path where sub_client IS parent_client.
+        try:
+            if _sa_attribution_handle is not None:
+                _attribution.close_scope(_sa_attribution_handle)
+        except Exception:
+            pass
         # Restore parent permissions ONLY if we fell back to running on the
         # shared parent client (the normal isolated-copy path never touched it).
         if restore_parent and hasattr(parent_client, "set_permissions"):
@@ -5147,6 +6591,11 @@ __all__ = [
     "scan_report_completion_claims",
     "verify_subagent_report",
     "attach_verification",
+    "REVIEW_SEVERITIES",
+    "REVIEW_FINDINGS_SCHEMA",
+    "REVIEW_PRESETS",
+    "verify_review_findings",
+    "attach_review_findings",
     "run_subagent",
     "run_orchestration",
     "validate_json_schema",
