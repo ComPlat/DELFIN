@@ -978,6 +978,44 @@ def _isolate_shared_ledgers():
         value[:] = before
 
 
+@pytest.fixture(autouse=True)
+def _isolate_the_figure_ledger():
+    """Each test starts with no office figures and no figure scope.
+
+    `office._LEDGERS` holds the figures office tools returned, per scope,
+    and `office._LEDGER_SCOPE` names the scope this thread reads. Both
+    span the process. A test that ran a turn leaves its scope set and its
+    figures behind, and an engine built later without a turn of its own
+    reads them: the ledger is no longer empty, so the money-only reading
+    no longer applies and a plain "25 % faster" is flagged as a figure no
+    tool produced. Measured on CI shard 1 of 6 (2026-11-29):
+    test_the_engine_appends_it_at_its_exit failed behind
+    test_agent_software_build_e2e.py and passed alone.
+
+    Taken from ``sys.modules`` and never imported: a test that never
+    loaded office cannot have written to its ledger. Restored, not
+    discarded, as in `_isolate_shared_ledgers`.
+    """
+    import sys
+
+    office = sys.modules.get("delfin.agent.office")
+    if office is None:
+        yield
+        return
+    with office._LEDGER_LOCK:
+        before = dict(office._LEDGERS)
+        office._LEDGERS.clear()
+    scope = office._LEDGER_SCOPE.set("")
+    yield
+    try:
+        office._LEDGER_SCOPE.reset(scope)
+    except (ValueError, RuntimeError):
+        office._LEDGER_SCOPE.set("")
+    with office._LEDGER_LOCK:
+        office._LEDGERS.clear()
+        office._LEDGERS.update(before)
+
+
 #: The stand-in used when the machine has no xtb. Shipped with the suite,
 #: so "universal" does not mean "whoever runs this installs xtb first".
 _XTB_STUB_DIR = Path(__file__).resolve().parent / "stubs"
