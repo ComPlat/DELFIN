@@ -33,6 +33,15 @@ A caller who wants a sharper gate raises ``--repeats``, never the rule. The
 repeat count is floored at 3 because the package's own pre-registration says
 fewer samples cannot separate a change from noise.
 
+WHAT THIS GATE CANNOT SEE AT n=3, stated because a reader will otherwise
+over-read a PASS. At the floor its power is one shape: a task that passes 3/3
+on main and 0/3 on the branch is caught, and every smaller drop is inside the
+noise and reads PASS by design. So the gate detects a CLEAR break, not a
+regression that costs one attempt in three. That is a deliberate trade (a gate
+that fails on noise is switched off), and the honest reading of PASS is "no
+clear break at this sample size", never "no regression". Raise ``--repeats`` to
+narrow it; the rule itself does not move.
+
 INPUT TOKENS, TOOL CALLS AND WALL TIME are reported per task with their
 population, and a resource that leaves the spread seen on main is marked
 ``WORSE*`` — with an asterisk and OUT of the exit code on purpose. A token
