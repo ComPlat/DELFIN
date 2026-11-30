@@ -321,24 +321,65 @@ def _agent_argv(prompt: str, session: str, mode: str) -> list[str]:
     return argv
 
 
-#: What a task from this door is called in the login-node refusal. Not one
-#: of hpc_guard.LOGIN_NODE_INTERACTIVE: nobody sits at it, it runs for as
-#: long as the task does, and on a shared login node that is the work that
-#: got an account suspended (issue #640). Files and the job list stay
-#: available there; tasks run where a scheduler gave the work a node.
-LOGIN_NODE_WHAT = "agent tasks from Claude Code"
-LOGIN_NODE_HOW = ("connect Claude Code to a machine that is not a cluster "
-                  "login node (a workstation, the agent box), or to a node "
-                  "inside a SLURM job")
+#: A task on a cluster login node: nobody sits at it and it runs for as
+#: long as the task does -- the work kept off shared login nodes (issue
+#: #640, hpc_guard). There it goes to a compute node as a SLURM job
+#: (sbatch, the agent job settings of hpc_guard.job_settings: hpc.agent_*),
+#: and only the door, which waits, stays on the login node. Files and the
+#: job list are light and stay where they are.
+SBATCH = "sbatch"
+SQUEUE = "squeue"
+SCANCEL = "scancel"
+
+
+def _on_login_node() -> bool:
+    from delfin.hpc_guard import on_login_node
+    return on_login_node()
+
+
+def _submit(argv: list[str], folder: Path, jdir: Path, env: dict) -> str:
+    """Submit *argv* as a SLURM job; its id. The command goes into a job
+    script in the job's own folder, every word shell-quoted: the task text
+    is data there as it is in argv."""
+    from delfin.hpc_guard import job_settings
+    import shutil
+    if not shutil.which(SBATCH):
+        raise Refused("this is a cluster login node, and sbatch is not on PATH: "
+                      "tasks cannot be sent to a compute node from here")
+    job = job_settings()
+    script = jdir / "job.sh"
+    fd = os.open(script, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o700)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write("#!/bin/bash\n"
+                 "# DELFIN: a task from Claude Code (delfin.agent.remote_gate)\n"
+                 "exec " + " ".join(shlex.quote(a) for a in argv) + "\n")
+    cmd = [SBATCH, "--parsable", "--job-name=delfin-claude",
+           f"--partition={job['partition']}", f"--time={job['time']}",
+           "--nodes=1", "--ntasks=1", f"--cpus-per-task={int(job['cpus'])}",
+           f"--mem={job['mem']}", f"--chdir={folder}",
+           f"--output={jdir / 'out.jsonl'}", f"--error={jdir / 'err.log'}", str(script)]
+    done = subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=60)
+    slurm_id = (done.stdout or "").strip().split(";")[0]
+    if done.returncode != 0 or not slurm_id.isdigit():
+        raise Refused("the cluster did not take the job: " + (done.stderr or done.stdout or "").strip()[:500])
+    return slurm_id
+
+
+def _slurm_running(slurm_id: str) -> bool:
+    """Queued or running, as squeue says; an unanswered squeue counts as
+    running (better to say "still running" than to call a job ended)."""
+    try:
+        done = subprocess.run([SQUEUE, "-h", "-j", slurm_id, "-o", "%T"],
+                              capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return True
+    if done.returncode != 0:
+        return "Invalid job id" not in (done.stderr or "")
+    return bool(done.stdout.strip())
 
 
 def start_task(prompt: str, session: str = "", mode: str = "") -> dict:
     config = require_enabled()
-    from delfin.hpc_guard import LoginNodeRefused, refuse_on_login_node
-    try:
-        refuse_on_login_node(LOGIN_NODE_WHAT, LOGIN_NODE_HOW)
-    except LoginNodeRefused as exc:
-        raise Refused(str(exc)) from None
     prompt = str(prompt or "").strip()
     if not prompt:
         raise Refused("a task needs some text")
@@ -362,8 +403,13 @@ def start_task(prompt: str, session: str = "", mode: str = "") -> dict:
          "started_at": time.time()}), encoding="utf-8")
     env = dict(os.environ)
     env["DELFIN_REMOTE_CLIENT"] = "claude-code"
+    argv = _agent_argv(prompt, session, mode)
+    if _on_login_node():
+        slurm_id = _submit(argv, folder, jdir, env)
+        (jdir / "slurm").write_text(slurm_id, encoding="utf-8")
+        return {"job_id": job, "slurm_job": slurm_id}
     with open(jdir / "out.jsonl", "wb") as out, open(jdir / "err.log", "wb") as err:
-        proc = subprocess.Popen(_agent_argv(prompt, session, mode), cwd=str(folder),
+        proc = subprocess.Popen(argv, cwd=str(folder),
                                 stdin=subprocess.DEVNULL, stdout=out, stderr=err,
                                 env=env, start_new_session=True, close_fds=True)
     (jdir / "pid").write_text(str(proc.pid), encoding="utf-8")
@@ -396,6 +442,10 @@ def job_status(job: str) -> dict:
         pid = int((jdir / "pid").read_text())
     except (OSError, ValueError):
         pid = 0
+    try:
+        slurm_id = (jdir / "slurm").read_text().strip()
+    except OSError:
+        slurm_id = ""
     result, waiting, last = None, "", ""
     try:
         lines = (jdir / "out.jsonl").read_text(encoding="utf-8", errors="replace").splitlines()
@@ -415,8 +465,13 @@ def job_status(job: str) -> dict:
             waiting = "an approval: answer it in the DELFIN dashboard, terminal or phone"
         elif kind:
             last = kind
-    running = pid > 0 and _alive(pid) and result is None
+    if slurm_id.isdigit():
+        running = result is None and _slurm_running(slurm_id)
+    else:
+        running = pid > 0 and _alive(pid) and result is None
     out: dict[str, Any] = {"job_id": job, "running": running}
+    if slurm_id:
+        out["slurm_job"] = slurm_id
     if result is not None:
         out.update({"done": True, "session_id": result.get("session_id"),
                     "answer": result.get("text") or "", "error": result.get("error") or ""})
@@ -463,6 +518,10 @@ def cancel(job: str) -> dict:
     status = job_status(job)
     if not status.get("running"):
         return {"job_id": job, "stopped": False, "note": "not running"}
+    slurm_id = status.get("slurm_job") or ""
+    if slurm_id:
+        subprocess.run([SCANCEL, slurm_id], capture_output=True, timeout=30)
+        return {"job_id": job, "stopped": True, "slurm_job": slurm_id}
     pid = int((jobs_dir() / job / "pid").read_text())
     try:
         os.killpg(pid, signal.SIGTERM)       # its own session (start_new_session)

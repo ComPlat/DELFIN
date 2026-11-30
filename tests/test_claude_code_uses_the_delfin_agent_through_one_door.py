@@ -282,16 +282,52 @@ def test_the_apps_update_accepts_exactly_the_files_the_package_is_built_from():
 
 # -- a cluster login node -----------------------------------------------------------------------
 
-def test_no_task_runs_on_a_cluster_login_node_but_files_still_move(home, monkeypatch):
+def _fake_slurm(bin_dir: Path, log: Path) -> None:
+    """sbatch runs the job script at once (as a node would), squeue says
+    nothing is queued, scancel is logged."""
+    bin_dir.mkdir()
+    sbatch = (
+        "#!/bin/bash",
+        f'echo "sbatch $*" >> {log}',
+        "for a in \"$@\"; do case $a in --output=*) out=${a#--output=};; "
+        "--error=*) err=${a#--error=};; --chdir=*) dir=${a#--chdir=};; esac; script=$a; done",
+        '(cd "$dir" && bash "$script" > "$out" 2> "$err")',
+        "echo 4711",
+    )
+    (bin_dir / "sbatch").write_text("\n".join(sbatch) + "\n")
+    (bin_dir / "squeue").write_text("#!/bin/bash\nexit 0\n")
+    (bin_dir / "scancel").write_text(f'#!/bin/bash\necho "scancel $*" >> {log}\n')
+    for name in ("sbatch", "squeue", "scancel"):
+        (bin_dir / name).chmod(0o755)
+
+
+def test_on_a_cluster_login_node_a_task_goes_to_a_compute_node(home, tmp_path, monkeypatch):
     """Issue #640: work nobody sits at does not run on a shared login node.
-    A task from this door is such work; files and the job list are light."""
+    There the door submits the task as a SLURM job; only the door waits."""
     _on()
+    log = tmp_path / "slurm.log"
+    _fake_slurm(tmp_path / "bin", log)
+    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}:{os.environ['PATH']}")
     monkeypatch.setattr("delfin.hpc_guard.on_login_node", lambda env=None: True)
-    monkeypatch.delenv("DELFIN_LOGIN_NODE_STRICT", raising=False)
-    started = []
-    monkeypatch.setattr(gate.subprocess, "Popen", lambda *a, **k: started.append(a))
-    with pytest.raises(gate.Refused, match="login node"):
+    fake = ("import json; print(json.dumps({'type':'result','text':'from the node',"
+            "'error':None,'session_id':'s-node'}))")
+    monkeypatch.setattr(gate, "_agent_argv", lambda *a: [sys.executable, "-c", fake, "it's; $(rm -rf ~)"])
+    job = gate.start_task("compute it")
+    assert job["slurm_job"] == "4711"
+    assert not (gate.jobs_dir() / job["job_id"] / "pid").exists()   # nothing started here
+    submitted = log.read_text()
+    assert "--partition=" in submitted and "--job-name=delfin-claude" in submitted
+    script = (gate.jobs_dir() / job["job_id"] / "job.sh").read_text()
+    assert "'it'\"'\"'s; $(rm -rf ~)'" in script            # the text stays data
+    status = gate.job_status(job["job_id"])
+    assert status["done"] is True and status["answer"] == "from the node"
+    assert status["slurm_job"] == "4711"
+
+
+def test_without_sbatch_a_login_node_refuses_the_task(home, tmp_path, monkeypatch):
+    _on()
+    monkeypatch.setenv("PATH", str(tmp_path))               # no sbatch
+    monkeypatch.setattr("delfin.hpc_guard.on_login_node", lambda env=None: True)
+    with pytest.raises(gate.Refused, match="sbatch"):
         gate.start_task("compute it")
-    assert started == []
     assert gate.upload("a.txt", base64.b64encode(b"x").decode())["bytes"] == 1
-    assert gate.list_jobs() == []
