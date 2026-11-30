@@ -392,6 +392,26 @@ Stopping a dashboard is not a blanket cancellation of already submitted SLURM or
 other independent cluster jobs. Use DELFIN's normal job cancellation controls for
 those. Existing agent permissions and cleanup/lifeline behavior remain in effect.
 
+## Connect Claude Code
+
+Claude Code on this PC can use your DELFIN agent on the server like a helper: give it
+tasks, continue its sessions, move files in and out of one working folder. No terminal:
+
+1. In the DELFIN dashboard: **Settings > Claude Code access**, tick *Allow Claude Code
+   to use my DELFIN agent*, choose how far it may go (*Ask before changes* is the
+   default; *Ask nothing* is meant for the agent box), **Save**.
+2. In this app: select the connection, press **Connect Claude Code**. It makes a key on
+   this PC (`%USERPROFILE%\.ssh\delfin_claude_ed25519`), registers its public half
+   through your normal login, and adds the server to Claude Code as `delfin-<host>`.
+3. Start a new Claude Code session; the tools `delfin_task`, `delfin_result`,
+   `delfin_jobs`, `delfin_cancel`, `delfin_files`, `delfin_upload` and
+   `delfin_download` are there.
+
+The key can start nothing but DELFIN's agent door (`delfin.agent.remote_gate`): no
+shell, no terminal, no forwarding. Approvals the agent asks for still come to you in
+the dashboard, terminal or phone. Revoke a PC in the same Settings section. It works
+for one account shared by people and for one Linux account per person alike.
+
 ## Update
 
 Close the app window and SSH terminals. With Keep session off, this stops a

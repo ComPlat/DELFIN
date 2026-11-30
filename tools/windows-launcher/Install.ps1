@@ -9,7 +9,9 @@ param(
     [string]$Programs = [Environment]::GetFolderPath('Programs'),
     [string]$RegistryKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\DELFINLauncher',
     [string]$SshFolder = (Join-Path $env:USERPROFILE '.ssh'),
-    [switch]$CloseRunning
+    [switch]$CloseRunning,
+    # Start the app when done (the app's own Update starts the installer so).
+    [switch]$StartAfter
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -96,6 +98,15 @@ $shortcut.Description = 'DELFIN SSH dashboard and terminal'
 $shortcut.Save()
 [void][IO.Directory]::CreateDirectory($Programs)
 Copy-Item -LiteralPath (Join-Path $Desktop 'DELFIN.lnk') -Destination (Join-Path $Programs 'DELFIN.lnk') -Force
+# "DELFIN Update" in the Start menu, beside the app: takes the newer app the
+# connected server carries (DELFIN.ps1 -Mode Update), checked before it runs.
+$updateShortcut = $shell.CreateShortcut((Join-Path $Programs 'DELFIN Update.lnk'))
+$updateShortcut.TargetPath = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+$updateShortcut.Arguments = '-NoProfile -ExecutionPolicy RemoteSigned -File "' + $app + '" -Mode Update'
+$updateShortcut.WorkingDirectory = $destination
+$updateShortcut.IconLocation = (Join-Path $destination 'DELFIN.ico') + ',0'
+$updateShortcut.Description = 'Update the DELFIN app from the connected server'
+$updateShortcut.Save()
 
 # Windows Settings > Apps > Installed apps. Uninstall there opens the same
 # Uninstall.cmd as a double-click: one question, a result that stays on
@@ -171,4 +182,10 @@ if ($invited) { Write-Host "  Your connection to $invited is set up. Start DELFI
 Write-Host '  Start it: the DELFIN icon on your desktop, or DELFIN in the Start menu.'
 Write-Host '  Taskbar:  right-click DELFIN in Start, then Pin to taskbar (under More on some Windows versions).'
 Write-Host '  Remove:   Windows Settings > Apps > Installed apps > DELFIN SSH Launcher.'
-Write-Host '  Update:   run Install.cmd of a newer version. Saved connections are kept.'
+Write-Host '  Update:   "DELFIN Update" in the Start menu, or Update in the app. Saved connections are kept.'
+if ($StartAfter) {
+    # Through the Start-menu shortcut just written: the one way the app is started.
+    Start-Process -FilePath (Join-Path $Programs 'DELFIN.lnk')
+    Write-Host '  DELFIN is starting again.' -ForegroundColor Green
+    Start-Sleep -Seconds 3
+}

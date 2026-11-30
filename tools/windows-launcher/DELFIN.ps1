@@ -1,6 +1,6 @@
 #requires -Version 5.1
 [CmdletBinding()]
-param([ValidateSet('App','Dashboard','Terminal','Validate')][string]$Mode = 'App', [string]$ProfileId, [int]$LocalPort = 0, [int]$RemotePort = 0, [string]$ConnectionId, [switch]$GuiSmokeTest)
+param([ValidateSet('App','Dashboard','Terminal','Claude','Update','Validate')][string]$Mode = 'App', [string]$ProfileId, [int]$LocalPort = 0, [int]$RemotePort = 0, [string]$ConnectionId, [switch]$GuiSmokeTest)
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $store = Join-Path $env:LOCALAPPDATA 'DELFIN Launcher'
@@ -152,12 +152,13 @@ function Start-Window([string]$kind, [string]$id, [string]$title, [string]$conne
     # Windows PowerShell started on this script, where OpenSSH asks for the
     # password and OTP.
     if ($PSCommandPath.Contains('"')) { throw 'Invalid installation path.' }
-    if ($kind -ne 'Dashboard') { throw 'Only the dashboard connection is started from the app.' }
+    if (@('Dashboard','Claude','Update') -notcontains $kind) { throw 'Only the dashboard connection, Connect Claude Code and Update are started from the app.' }
     if (-not $connection) { $connection = [guid]::NewGuid().ToString() }
     $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-    $arguments = (@('-NoProfile','-ExecutionPolicy','RemoteSigned','-File',$PSCommandPath,'-Mode','Dashboard','-ProfileId',$id,'-ConnectionId',$connection) | ForEach-Object { Quote-NativeArgument $_ }) -join ' '
+    $arguments = (@('-NoProfile','-ExecutionPolicy','RemoteSigned','-File',$PSCommandPath,'-Mode',$kind,'-ProfileId',$id,'-ConnectionId',$connection) | ForEach-Object { Quote-NativeArgument $_ }) -join ' '
     $worker = Start-Process -FilePath $powershell -ArgumentList $arguments -WorkingDirectory $PSScriptRoot -PassThru
-    [void]$script:ownedConnections.Add([pscustomobject]@{ Profile=$id; Connection=$connection; Worker=$worker; Title=$title })
+    # Connect Claude Code is a one-off window, not a connection to watch.
+    if ($kind -eq 'Dashboard') { [void]$script:ownedConnections.Add([pscustomobject]@{ Profile=$id; Connection=$connection; Worker=$worker; Title=$title }) }
 }
 function Invoke-OpenSSH([string]$program, [string[]]$arguments) {
     # One OpenSSH client run in this console (password and host-key prompts
@@ -187,6 +188,250 @@ function Copy-ServerScripts([string]$target, [string[]]$identity, $version) {
 }
 
 if ($Mode -eq 'Validate') { return }
+
+function Get-ClaudeServerName([string]$target) {
+    # The name Claude Code lists this DELFIN agent under: delfin-<host>.
+    $hostPart = ([string]$target -split '@')[-1]
+    $name = [regex]::Replace($hostPart.ToLowerInvariant(), '[^a-z0-9]+', '-').Trim('-')
+    if (-not $name) { $name = 'server' }
+    return 'delfin-' + $name
+}
+function Get-ClaudeKey {
+    # Claude Code's own key for DELFIN: made here, on this PC, never sent
+    # anywhere but its public half. On the server it may start nothing but
+    # DELFIN's agent door (delfin.agent.remote_gate) -- no shell.
+    $folder = Join-Path $env:USERPROFILE '.ssh'
+    $key = Join-Path $folder 'delfin_claude_ed25519'
+    if (-not (Test-Path -LiteralPath $key)) {
+        $keygen = Join-Path $env:SystemRoot 'System32\OpenSSH\ssh-keygen.exe'
+        if (-not (Test-Path -LiteralPath $keygen)) { throw 'Windows OpenSSH (ssh-keygen.exe) is missing. See README.' }
+        [void][IO.Directory]::CreateDirectory($folder)
+        $info = New-Object Diagnostics.ProcessStartInfo
+        $info.FileName = $keygen
+        $info.Arguments = (@('-q','-t','ed25519','-N','','-C',('delfin-claude-' + (Get-PersonName)),'-f',$key) | ForEach-Object { Quote-NativeArgument $_ }) -join ' '
+        $info.UseShellExecute = $false
+        $made = [Diagnostics.Process]::Start($info)
+        $made.WaitForExit()
+        if ($made.ExitCode -ne 0) { throw 'The Claude Code key could not be made.' }
+    }
+    $line = (Get-Content -LiteralPath ($key + '.pub') -Raw).Trim()
+    if ($line -notmatch '^ssh-ed25519 [A-Za-z0-9+/]+={0,2}( [A-Za-z0-9@._-]{1,64})?$') { throw 'The Claude Code key is not a plain ed25519 key.' }
+    return [pscustomobject]@{ Key=$key; Public=$line }
+}
+function Get-ClaudeServerArgs([string]$target, [string]$key) {
+    # How Claude Code reaches the door: ssh without a terminal, no
+    # forwarding, this key only, a known host only, no questions.
+    $ssh = Join-Path $env:SystemRoot 'System32\OpenSSH\ssh.exe'
+    return @($ssh,'-T','-o','BatchMode=yes','-o','StrictHostKeyChecking=yes','-o','IdentitiesOnly=yes','-i',$key,'-o','ClearAllForwardings=yes','-o','ForwardAgent=no','-o','ForwardX11=no','-o','ServerAliveInterval=30',$target)
+}
+#: The files a package may hold: exactly the program's own (Install.ps1's
+#: list, SHA256SUMS.txt, START-HERE.txt). An invitation (invite.json,
+#: invite_key) never comes with an update.
+$script:PackageFiles = @('Install.cmd','Uninstall.cmd','DELFIN.ps1','Install.ps1','Uninstall.ps1','remote_launcher.py','remote_bootstrap.sh','Test-Launcher.ps1','README.md','DELFIN_logo.png','DELFIN.ico','START-HERE.txt','SHA256SUMS.txt')
+function Test-UpdatePackage([string]$zipPath, [string]$into) {
+    # Unpack the package into $into and check it before anything of it runs:
+    # only the known files, under windows-launcher/ only, each one matching
+    # the package's own SHA256SUMS.txt, every listed file present.
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $zip = [IO.Compression.ZipFile]::OpenRead($zipPath)
+    try {
+        $folder = Join-Path $into 'windows-launcher'
+        [void][IO.Directory]::CreateDirectory($folder)
+        foreach ($entry in $zip.Entries) {
+            if ($entry.FullName.EndsWith('/')) { continue }
+            if ($entry.FullName -notmatch '^windows-launcher/([A-Za-z0-9_.-]+)$' -or $script:PackageFiles -notcontains $Matches[1]) {
+                throw ('The update package holds an unexpected file: ' + $entry.FullName)
+            }
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, (Join-Path $folder $Matches[1]), $true)
+        }
+    } finally { $zip.Dispose() }
+    $sums = Join-Path $folder 'SHA256SUMS.txt'
+    if (-not (Test-Path -LiteralPath $sums)) { throw 'The update package has no checksums.' }
+    $listed = @{}
+    foreach ($row in (Get-Content -LiteralPath $sums)) {
+        if ($row -notmatch '^([0-9a-f]{64})  ([A-Za-z0-9_.-]+)$') { throw 'The update checksums are not readable.' }
+        $listed[$Matches[2]] = $Matches[1]
+    }
+    foreach ($file in (Get-ChildItem -LiteralPath $folder -File)) {
+        if ($file.Name -eq 'SHA256SUMS.txt') { continue }
+        if (-not $listed.ContainsKey($file.Name)) { throw ('Not in the checksums: ' + $file.Name) }
+        $hash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($hash -ne $listed[$file.Name]) { throw ('Checksum mismatch: ' + $file.Name) }
+    }
+    foreach ($name in $listed.Keys) {
+        if (-not (Test-Path -LiteralPath (Join-Path $folder $name))) { throw ('Missing from the package: ' + $name) }
+    }
+    foreach ($name in @('DELFIN.ps1','Install.ps1','remote_launcher.py','remote_bootstrap.sh')) {
+        if (-not $listed.ContainsKey($name)) { throw ('The package lacks ' + $name) }
+    }
+    return $folder
+}
+if ($Mode -eq 'Update') {
+    # "Update": the Windows package the connected server's DELFIN carries,
+    # over the same SSH login, checked, then installed by its own Install.ps1
+    # (saved connections kept). Nothing from the internet.
+    $Host.UI.RawUI.WindowTitle = 'DELFIN - Update'
+    $work = $null
+    try {
+        $all = @(Read-Profiles)
+        if ($ProfileId) { $all = @($all | Where-Object { $_.Id -eq $ProfileId }) }
+        if ($all.Count -eq 0) { throw 'No saved connection: connect once, then update.' }
+        $p = $all[0]
+        if ($all.Count -gt 1) {
+            Write-Host 'From which server should DELFIN take the update?'
+            for ($i = 0; $i -lt $all.Count; $i++) { Write-Host ('  ' + ($i + 1) + ') ' + $all[$i].Name) }
+            $pick = Read-Host 'Number'
+            $n = 0
+            if (-not [int]::TryParse($pick, [ref]$n) -or $n -lt 1 -or $n -gt $all.Count) { throw 'No server chosen.' }
+            $p = $all[$n - 1]
+        }
+        Check-Profile $p
+        $ssh = Join-Path $env:SystemRoot 'System32\OpenSSH\ssh.exe'
+        if (-not (Test-Path $ssh)) { throw 'Windows OpenSSH Client is missing. See README.' }
+        $identity = @()
+        $loginKey = $null
+        if ($p.RememberLogin) { try { $loginKey = Get-LoginKey } catch { $loginKey = $null } }
+        $publicLogin = ''
+        if ($loginKey) { $identity = @('-o','IdentitiesOnly=yes','-i',$loginKey.Key); $publicLogin = $loginKey.Public }
+        $version = Get-ScriptVersion
+        Write-Host ('Asking ' + $p.Target + ' for the current DELFIN app...')
+        Write-Host 'If asked: TYPE the password (paste with a right-click, not Ctrl+V).'
+        $output = ''
+        for ($attempt = 0; $attempt -lt 2; $attempt++) {
+            $remote = Get-RemoteCommand $p 'launcher-package' '' $publicLogin $version
+            $info = New-Object Diagnostics.ProcessStartInfo
+            $info.FileName = $ssh
+            $info.Arguments = ((@('-T') + @(Get-SSHOptions 'Copy') + $identity + @([string]$p.Target, $remote)) | ForEach-Object { Quote-NativeArgument $_ }) -join ' '
+            $info.UseShellExecute = $false
+            $info.RedirectStandardOutput = $true
+            $info.StandardOutputEncoding = [Text.UTF8Encoding]::new($false)
+            $run = [Diagnostics.Process]::Start($info)
+            $output = $run.StandardOutput.ReadToEnd()
+            $run.WaitForExit()
+            if ($run.ExitCode -eq 10 -and $output -match 'DELFIN_SCRIPTS_MISSING' -and $attempt -eq 0) {
+                Copy-ServerScripts ([string]$p.Target) $identity $version
+                continue
+            }
+            break
+        }
+        if ($output -notmatch '(?s)DELFIN_PACKAGE_BEGIN\r?\n([A-Za-z0-9+/=]+)\r?\nDELFIN_PACKAGE_END') {
+            throw 'The server sent no DELFIN app package (an older server DELFIN, or none there).'
+        }
+        $work = Join-Path ([IO.Path]::GetTempPath()) ('delfin-update-' + [guid]::NewGuid().ToString())
+        [void][IO.Directory]::CreateDirectory($work)
+        $zipPath = Join-Path $work 'package.zip'
+        [IO.File]::WriteAllBytes($zipPath, [Convert]::FromBase64String($Matches[1]))
+        $folder = Test-UpdatePackage $zipPath (Join-Path $work 'unpacked')
+        Write-Host 'Package checked: every file matches its checksum.' -ForegroundColor Green
+        $installed = Split-Path -Parent $PSCommandPath
+        $changed = @($script:PackageFiles | Where-Object {
+            $new = Join-Path $folder $_
+            $old = Join-Path $installed $_
+            (Test-Path -LiteralPath $new) -and $_ -ne 'SHA256SUMS.txt' -and $_ -ne 'START-HERE.txt' -and (
+                -not (Test-Path -LiteralPath $old) -or
+                (Get-FileHash -LiteralPath $new -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $old -Algorithm SHA256).Hash)
+        })
+        if ($changed.Count -eq 0) {
+            Write-Host 'DELFIN is up to date: the server has the same version.' -ForegroundColor Green
+        } else {
+            Write-Host ('A newer DELFIN app is available (' + $changed.Count + ' file(s) differ: ' + ($changed -join ', ') + ').')
+            Write-Host 'Installing closes DELFIN and its connections; a session kept on the server stays there.'
+            $answer = Read-Host 'Install it now? (y/N)'
+            if ($answer -eq 'y' -or $answer -eq 'Y') {
+                # Its own window: Install.ps1 closes every DELFIN window, this one included.
+                $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+                $installer = Join-Path $folder 'Install.ps1'
+                $arguments = (@('-NoProfile','-ExecutionPolicy','RemoteSigned','-File',$installer,'-CloseRunning','-StartAfter') | ForEach-Object { Quote-NativeArgument $_ }) -join ' '
+                Start-Process -FilePath $powershell -ArgumentList $arguments -WorkingDirectory $folder
+                $work = $null            # the installer still needs the files
+                return
+            }
+            Write-Host 'Not installed.'
+        }
+    } catch {
+        Write-Host $_.Exception.Message -ForegroundColor Red
+    } finally {
+        if ($work -and (Test-Path -LiteralPath $work)) { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+    [void](Read-Host 'Press Enter to close')
+    return
+}
+if ($Mode -eq 'Claude') {
+    # "Connect Claude Code": make this PC's Claude key, register it through
+    # the normal login (the server takes it only when the person switched
+    # Claude Code access on in DELFIN's Settings), then tell Claude Code.
+    $Host.UI.RawUI.WindowTitle = 'DELFIN - Connect Claude Code'
+    try {
+        $matchingProfiles = @(Read-Profiles | Where-Object { $_.Id -eq $ProfileId })
+        if ($matchingProfiles.Count -ne 1) { throw 'Connection not found.' }
+        $p = $matchingProfiles[0]
+        Check-Profile $p
+        $ssh = Join-Path $env:SystemRoot 'System32\OpenSSH\ssh.exe'
+        if (-not (Test-Path $ssh)) { throw 'Windows OpenSSH Client is missing. See README.' }
+        $claudeKey = Get-ClaudeKey
+        $identity = @()
+        $loginKey = $null
+        if ($p.RememberLogin) { try { $loginKey = Get-LoginKey } catch { $loginKey = $null } }
+        $publicLogin = ''
+        if ($loginKey) { $identity = @('-o','IdentitiesOnly=yes','-i',$loginKey.Key); $publicLogin = $loginKey.Public }
+        $version = Get-ScriptVersion
+        Write-Host ('Registering Claude Code with DELFIN on ' + $p.Target)
+        Write-Host 'If asked: TYPE the password (paste with a right-click, not Ctrl+V).'
+        $output = ''
+        for ($attempt = 0; $attempt -lt 2; $attempt++) {
+            $remote = Get-RemoteCommand $p 'claude-enroll' '' $publicLogin $version
+            $info = New-Object Diagnostics.ProcessStartInfo
+            $info.FileName = $ssh
+            $info.Arguments = ((@('-T') + @(Get-SSHOptions 'Copy') + $identity + @([string]$p.Target, $remote)) | ForEach-Object { Quote-NativeArgument $_ }) -join ' '
+            $info.UseShellExecute = $false
+            $info.RedirectStandardInput = $true
+            $info.RedirectStandardOutput = $true
+            $info.StandardOutputEncoding = [Text.UTF8Encoding]::new($false)
+            $run = [Diagnostics.Process]::Start($info)
+            $run.StandardInput.WriteLine($claudeKey.Public)
+            $run.StandardInput.Close()
+            $output = $run.StandardOutput.ReadToEnd()
+            $run.WaitForExit()
+            if ($run.ExitCode -eq 10 -and $output -match 'DELFIN_SCRIPTS_MISSING' -and $attempt -eq 0) {
+                Copy-ServerScripts ([string]$p.Target) $identity $version
+                continue
+            }
+            break
+        }
+        if ($output -notmatch 'DELFIN_CLAUDE_ENROLLED:([a-z0-9_.-]+)') {
+            $output -split "`n" | Where-Object { $_ -match 'DELFIN:' } | ForEach-Object { Write-Host $_.Trim() -ForegroundColor Yellow }
+            throw 'Claude Code was not registered. Switch it on first: DELFIN dashboard > Settings > Claude Code access.'
+        }
+        Write-Host ('Registered on the server for: ' + $Matches[1]) -ForegroundColor Green
+        $name = Get-ClaudeServerName ([string]$p.Target)
+        $serverArgs = Get-ClaudeServerArgs ([string]$p.Target) $claudeKey.Key
+        # Claude Code's command: on PATH (an npm or native install), else the
+        # one the Claude desktop app keeps for its Code tab.
+        $claudeExe = ''
+        $onPath = Get-Command claude -ErrorAction SilentlyContinue
+        if ($onPath) { $claudeExe = $onPath.Source }
+        if (-not $claudeExe) {
+            $bundled = Get-ChildItem -LiteralPath (Join-Path $env:APPDATA 'Claude\claude-code') -Filter 'claude.exe' -Recurse -ErrorAction SilentlyContinue |
+                Sort-Object LastWriteTime -Descending | Select-Object -First 1
+            if ($bundled) { $claudeExe = $bundled.FullName }
+        }
+        if ($claudeExe) {
+            & $claudeExe mcp remove $name -s user *> $null
+            & $claudeExe mcp add $name -s user '--' @serverArgs   # quoted: Windows PowerShell drops a bare --
+            if ($LASTEXITCODE -ne 0) { throw 'Claude Code did not take the entry (claude mcp add).' }
+            Write-Host ("Claude Code knows it now as '" + $name + "'. Start a new Claude Code session to use it.") -ForegroundColor Green
+        } else {
+            $command = 'claude mcp add ' + $name + ' -s user -- ' + (($serverArgs | ForEach-Object { Quote-NativeArgument $_ }) -join ' ')
+            Set-Clipboard -Value $command
+            Write-Host 'Claude Code (the claude command) was not found on this PC.' -ForegroundColor Yellow
+            Write-Host 'The line that adds DELFIN to it is on the clipboard; Claude Code itself can run it for you.'
+        }
+    } catch {
+        Write-Host $_.Exception.Message -ForegroundColor Red
+    }
+    [void](Read-Host 'Press Enter to close')
+    return
+}
 
 if ($Mode -ne 'App') {
     # tmux draws with ANSI control sequences; Windows PowerShell 5.1 and
@@ -538,6 +783,18 @@ try {
     $heading.Location = New-Object Drawing.Point(125,15)
     $heading.Size = New-Object Drawing.Size(400,42)
     $form.Controls.Add($heading)
+    # Update: the app the connected server's DELFIN carries (Mode Update).
+    $updateButton = New-Object Windows.Forms.Button
+    $updateButton.Text = 'Update'
+    $updateButton.Location = New-Object Drawing.Point(480,20)
+    $updateButton.Size = New-Object Drawing.Size(90,28)
+    $updateButton.add_Click({
+        try {
+            $id = if ($script:selectedId) { Save-Current } else { '' }
+            Start-Window 'Update' $id 'DELFIN - Update'
+        } catch { [void][Windows.Forms.MessageBox]::Show($_.Exception.Message,'DELFIN') }
+    })
+    $form.Controls.Add($updateButton)
     $subtitle = New-Object Windows.Forms.Label
     $subtitle.Text = 'SSH access, dashboard and working terminal'
     $subtitle.Location = New-Object Drawing.Point(128,65)
@@ -650,12 +907,16 @@ try {
         $actionButtons += $button
     }
     $connectionButtons = @()
-    foreach ($label in @('Show terminal','Disconnect')) {
+    foreach ($label in @('Show terminal','Disconnect','Connect Claude Code')) {
         $control = New-Object Windows.Forms.Button
         $control.Text = $label
         $control.Size = New-Object Drawing.Size(160,30)
-        $control.Left = if ($label -eq 'Show terminal') { 15 } else { 190 }
-        if ($label -eq 'Disconnect') {
+        $control.Left = if ($label -eq 'Show terminal') { 15 } elseif ($label -eq 'Disconnect') { 190 } else { 365 }
+        if ($label -eq 'Connect Claude Code') {
+            $control.add_Click({
+                try { $id = Save-Current; Start-Window 'Claude' $id 'DELFIN - Connect Claude Code' } catch { [void][Windows.Forms.MessageBox]::Show($_.Exception.Message,'DELFIN') }
+            })
+        } elseif ($label -eq 'Disconnect') {
             $control.add_Click({ Disconnect-Owned; $script:connectionStatus.Text = 'Disconnect requested...' })
         } else {
             $control.add_Click({
