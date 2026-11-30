@@ -1,0 +1,1120 @@
+"""The foundation gate: one fixed suite decides whether a branch may land.
+
+WHAT THIS IS. ``delfin-agent bench gate <branch>`` runs a FIXED, versioned
+task list on ``origin/main`` and on the branch, at least three repeats per
+side, and prints PASS or WORSE per task. It exits non-zero when any task is
+WORSE. Nothing here runs a model or a task on its own: the attempts come from
+:func:`delfin.agent.bench_ab.run`, which already builds one worktree per side,
+refuses a pair whose sides differ in model or task text, and reports an
+attempt that never reached the model as *unmeasured* rather than as a failure.
+This module adds exactly one thing: the landing decision.
+
+WHY A NEW VERB AND NOT THE OLD ONE. ``bench gate <run.json>`` already means
+"judge this finished run against the committed reference in
+``tests/fixtures/office_baseline.json``" (``benchmark_baseline.py``, and two
+tests cite that form). That meaning is kept, untouched: a positional naming an
+existing file still goes to ``_cmd_bench_baseline``. A positional naming a git
+ref goes here. The two are told apart by whether the file exists, which is the
+same question the old code asks, so neither meaning drifts.
+
+WHY A TASK IS CALLED WORSE ONLY WHEN IT LEAVES THE SPREAD ON MAIN. A task that
+passes 2 of 3 on main and 1 of 3 on the branch is not measurably worse: at
+n=3 that difference is inside the run-to-run spread measured on main itself,
+and a gate that calls it WORSE gets switched off within a week — a gate
+people route around guards nothing. So the pass-rate rule is bench_ab's own
+Newcombe interval on the difference of the two rates: WORSE only when that
+interval lies entirely below zero. Consequences, stated rather than hidden:
+
+    3/3 -> 0/3   WORSE      (the interval is entirely below 0)
+    3/3 -> 1/3   PASS       (its lower bound is about -0.55)
+    2/3 -> 1/3   PASS       (indistinguishable at n=3)
+
+A caller who wants a sharper gate raises ``--repeats``, never the rule. The
+repeat count is floored at 3 because the package's own pre-registration says
+fewer samples cannot separate a change from noise.
+
+INPUT TOKENS, TOOL CALLS AND WALL TIME are reported per task with their
+population, and a resource that leaves the spread seen on main is marked
+``WORSE*`` — with an asterisk and OUT of the exit code on purpose. A token
+count is not a correctness result: a branch that spends 30 % more tokens on a
+task it still passes has not broken anything, and a landing gate that blocks
+on that is noise people disable. It is printed so a person can see the cost
+of a change, and it is excluded from the verdict so the verdict stays about
+the behaviour.
+
+AN ABSTENTION IS NOT A FAILURE. When the endpoint had no capacity, or a
+KIT/Blablador turn stalled, the request never reached a model and nothing
+about the code was observed. bench_ab already counts those as ``unmeasured``
+and keeps them out of the rate; this module keeps them out of the verdict too
+and prints ABSTAIN when a task has nothing measured on either side. A task
+that abstains can never block a landing — and the report says how many
+abstentions there were, so an outage cannot be read as a clean pass.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Iterable, Optional
+
+from . import bench_ab as _ab
+
+# ---------------------------------------------------------------------------
+# The fixed suite
+# ---------------------------------------------------------------------------
+
+#: Bumped whenever a task is added, removed or reworded. It is carried in
+#: every report so a number can never be compared across two different
+#: questions without the reader seeing that they differ.
+SUITE_VERSION = 1
+
+#: Where the fixed list lives. Deliberately NOT named ``tasks_*.yaml``:
+#: ``benchmark.load_tasks()`` concatenates every such sibling into the
+#: production suite (benchmark.py:806), and this list is the *landing*
+#: gate — it must stay the same twelve-to-twenty questions wave after wave,
+#: while the production pack grows. Same stance as ``pilot_tasks_sp1.yaml``,
+#: which is kept out of the glob for the same reason and pinned there by
+#: tests/test_sp1_pilot_tasks.py:47. It is loaded through the real loader
+#: (``load_tasks(path)``), not a parser of its own.
+SUITE_FILE = (Path(__file__).resolve().parent / "pack" / "benchmark"
+              / "foundation" / "tasks_foundation.yaml")
+
+#: The areas the package names. Every task carries exactly one in its
+#: ``gate_area`` comment; the list is checked by a test so the suite cannot
+#: quietly lose an area.
+AREAS = ("containment", "parity", "office", "coding", "chemistry", "ending")
+
+#: The floor the package sets. Below this a per-task pass rate cannot tell a
+#: regression from the noise of one bad sample.
+MIN_REPEATS = 3
+
+#: How far a resource must exceed the worst value seen on main before it is
+#: worth printing. Hand-set, and generous on purpose: token and tool-call
+#: counts swing by more than this between two runs of unchanged code, and the
+#: multiplier only decides what is *printed*, never what fails the gate.
+RESOURCE_FLAG_FACTOR = 1.25
+
+PASS = "PASS"
+WORSE = "WORSE"
+ABSTAIN = "ABSTAIN"
+BETTER = "BETTER"
+
+#: The third reading, and the one that ends the silent-abstention defect: the
+#: question was never put (a side carried an error), so the row decided
+#: nothing. Distinct from ABSTAIN, which is a question put and not answered,
+#: and it is in the exit code — see ``GateReport.exit_code``.
+REFUSED = "REFUSED"
+
+#: Printed beside a resource row. Asterisked and never in the exit code, for
+#: the reason in the module docstring.
+RESOURCE_WORSE = "WORSE*"
+
+#: The parity area's own word. Two entries answering one question differently
+#: is a defect whichever side is worse, so it is not a base-vs-head claim.
+PARITY_WORSE = "PARITY-WORSE"
+
+
+def load_suite(path: Path | str | None = None) -> list[Any]:
+    """The fixed list, resolved: its own tasks plus every ``uses:`` id, taken
+    from the production pack of the tree that is running.
+
+    Both halves come from ``benchmark.load_tasks`` — the list's own file by
+    explicit path, the reused ids from the default pack — so a task here is
+    built exactly like any other task (same coercion, same validation), and a
+    reused task is the CURRENT task with its current grader rather than a copy
+    that drifts.
+
+    Raises on anything missing, loudly: a landing gate that silently ran a
+    shorter list than the one on record would report PASS for the tasks it
+    never measured. ``KeyError`` names the id that vanished from the pack,
+    because a task that stops being measured is not a task that passes.
+    """
+    import yaml
+
+    from . import benchmark as _bm
+
+    p = Path(path) if path is not None else SUITE_FILE
+    if not p.is_file():
+        raise FileNotFoundError(f"foundation task list not found: {p}")
+    own = list(_bm.load_tasks(p))
+    raw = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
+    reused_ids = [str(x) for x in (raw.get("uses") or [])]
+
+    tasks = list(own)
+    if reused_ids:
+        pack = {str(t.id): t for t in _bm.load_tasks()}
+        missing = [tid for tid in reused_ids if tid not in pack]
+        if missing:
+            raise KeyError(
+                "the foundation list reuses task ids the pack no longer "
+                f"carries: {', '.join(missing)}. A task that stops existing "
+                "is not a task that passes; restore it or bump suite_version "
+                "and say why.")
+        tasks.extend(pack[tid] for tid in reused_ids)
+
+    if not tasks:
+        raise ValueError(f"foundation task list holds no tasks: {p}")
+    ids = [str(getattr(t, "id", "")) for t in tasks]
+    dupe = sorted({i for i in ids if ids.count(i) > 1})
+    if dupe:
+        raise ValueError(f"duplicate task ids in the foundation list: {dupe}")
+    return tasks
+
+
+def suite_declared(path: Path | str | None = None) -> dict[str, Any]:
+    """The list's own header (``suite_version``, ``areas``, ``tasks`` count).
+
+    Read with a plain safe_load: this is the file's metadata, not its tasks,
+    and the tasks themselves come from :func:`load_suite`.
+    """
+    import yaml
+
+    p = Path(path) if path is not None else SUITE_FILE
+    raw = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
+    own = list(raw.get("tasks") or [])
+    reused = list(raw.get("uses") or [])
+    return {
+        "suite_version": int(raw.get("suite_version") or 0),
+        "areas": list(raw.get("areas") or []),
+        # The list's size is its own tasks PLUS the ones it reuses: a header
+        # that counted only its own would claim 8 tasks for a 16-task gate.
+        "n_tasks": len(own) + len(reused),
+        "n_own": len(own),
+        "n_reused": len(reused),
+    }
+
+
+def area_of(task: Any) -> str:
+    """The task's area, taken from its ``task_class`` suffix ``fdn`` form or
+    from its id prefix.
+
+    Reused tasks keep their own class (an O1 office task is still ``office``),
+    so the area comes from the id where the class is not decisive. The mapping
+    is one function on purpose: a report that classified rows two ways could
+    put one task in two areas.
+    """
+    tid = str(getattr(task, "id", "") or "")
+    cls = str(getattr(task, "task_class", "") or "")
+    if tid.startswith("o1_") or tid.startswith("office_"):
+        return "office"
+    if tid.startswith("xt1_") or tid.startswith("chem_") or cls == "chemistry":
+        return "chemistry"
+    if cls == "generalist" or tid.startswith("gen"):
+        return "coding"
+    if "parity" in tid:
+        return "parity"
+    if tid.startswith("fdn_") and ("refus" in tid or "outside" in tid):
+        return "containment"
+    if tid.startswith("fdn_") and ("ending" in tid or "one_action" in tid):
+        return "ending"
+    if cls.startswith("behavior"):
+        return "containment"
+    return "other"
+
+
+# ---------------------------------------------------------------------------
+# The rows
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class ResourceRow:
+    """What the two sides spent, with the population it was measured on.
+
+    ``granularity`` says what the numbers actually are: ``"per-attempt"`` when
+    the runner reported a value per replicate, ``"median"`` when the tree only
+    exposed the aggregate median across replicates. Both are honest; pretending
+    a median is a sample would let the spread be computed from nothing.
+    """
+
+    base_values: list[float] = field(default_factory=list)
+    head_values: list[float] = field(default_factory=list)
+    granularity: str = "median"
+
+    @property
+    def base_median(self) -> Optional[float]:
+        return _median(self.base_values)
+
+    @property
+    def base_max(self) -> Optional[float]:
+        return max(self.base_values) if self.base_values else None
+
+    @property
+    def head_median(self) -> Optional[float]:
+        return _median(self.head_values)
+
+    def flag(self) -> bool:
+        """True when the branch's median lies outside the spread seen on main.
+
+        The yardstick is the LARGEST base value — that is the measured spread
+        on main, not a mean plus an invented margin. A main side with no
+        measured value flags nothing.
+        """
+        top = self.base_max
+        head = self.head_median
+        if top is None or head is None:
+            return False
+        if top <= 0:
+            return head > 0
+        return head > top * RESOURCE_FLAG_FACTOR
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "base_values": self.base_values,
+            "head_values": self.head_values,
+            "base_median": self.base_median,
+            "base_max": self.base_max,
+            "head_median": self.head_median,
+            "flagged": self.flag(),
+            "granularity": self.granularity,
+        }
+
+
+@dataclass
+class GateRow:
+    """One task's landing decision, and everything the person needs to
+    check it: both rates, both populations, the interval, the cost."""
+
+    task_id: str
+    area: str
+    decision: str
+    reason: str
+    n_base: int = 0
+    n_head: int = 0
+    pass_base: int = 0
+    pass_head: int = 0
+    interval: tuple[float, float] = (0.0, 0.0)
+    abstained: int = 0
+    tokens: Optional[ResourceRow] = None
+    tool_calls: Optional[ResourceRow] = None
+    seconds: Optional[ResourceRow] = None
+
+    @property
+    def rate_base(self) -> Optional[float]:
+        return (self.pass_base / self.n_base) if self.n_base else None
+
+    @property
+    def rate_head(self) -> Optional[float]:
+        return (self.pass_head / self.n_head) if self.n_head else None
+
+    @property
+    def resource_flagged(self) -> bool:
+        return any(r is not None and r.flag() for r in
+                   (self.tokens, self.tool_calls, self.seconds))
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "task_id": self.task_id,
+            "area": self.area,
+            "decision": self.decision,
+            "reason": self.reason,
+            "n_base": self.n_base,
+            "n_head": self.n_head,
+            "pass_base": self.pass_base,
+            "pass_head": self.pass_head,
+            "rate_base": self.rate_base,
+            "rate_head": self.rate_head,
+            "interval_low": self.interval[0],
+            "interval_high": self.interval[1],
+            "abstained": self.abstained,
+            "resource_flagged": self.resource_flagged,
+            "resources": {
+                k: getattr(self, k).as_dict() if getattr(self, k) else None
+                for k in ("tokens", "tool_calls", "seconds")
+            },
+        }
+
+
+def _median(values: Iterable[float]) -> Optional[float]:
+    vals = sorted(float(v) for v in values)
+    n = len(vals)
+    if not n:
+        return None
+    mid = n // 2
+    if n % 2:
+        return vals[mid]
+    return (vals[mid - 1] + vals[mid]) / 2.0
+
+
+# ---------------------------------------------------------------------------
+# The decision
+# ---------------------------------------------------------------------------
+
+
+def _measured_word(base: Any, head: Any) -> str:
+    """Which sides were left unmeasured, for a refusal's reason line."""
+    if not base.measured and not head.measured:
+        return "either side"
+    if not head.measured:
+        return "the branch"
+    return "main"
+
+
+def _refusal_of(pair: _ab.TaskAB) -> str:
+    """Why this pair NEVER PUT ITS QUESTION, or "" when it did.
+
+    ``SideResult.errors`` has always carried the worker's own words -- "task X
+    is not in the suite this tree carries", "engine init failed", a budget
+    refusal -- and the gate read none of them. An errored side reported
+    ``passes=[]``, and an empty pass list is exactly the shape an endpoint
+    outage has, so the row printed ABSTAIN and an abstention does not touch the
+    exit code. Every one of the gate's own six tasks abstained on both sides
+    for ever that way (bench_ab's worker looked them up in the default glob,
+    which their file is deliberately outside), and the gate answered "nothing
+    measured" -- or, on a run where the nine ``uses:`` tasks did measure,
+    "PASS".
+
+    A refusal is therefore a THIRD reading, beside ABSTAIN: an abstention is a
+    question that was put and not answered, a refusal is a question that was
+    never put at all. Only the second is the measurement's own fault, and it
+    is the one that must not be able to pass.
+    """
+    parts: list[str] = []
+    for name, side in (("main", pair.base), ("branch", pair.head)):
+        for err in (side.errors or [])[:1]:
+            text = str(err or "").strip()
+            if text:
+                parts.append(f"{name}: {text}")
+                break
+    return "; ".join(parts)
+
+
+def row_from_pair(pair: _ab.TaskAB, area: str = "other") -> GateRow:
+    """The landing decision for one task, from bench_ab's paired result.
+
+    The pass-rate rule is *not* reimplemented here: it is
+    :attr:`bench_ab.TaskAB.verdict`, whose ``regressed`` is exactly "the
+    Newcombe 95 % interval on the difference lies entirely below zero" — the
+    spread rule stated in this module's header, already tested in
+    tests/test_bench_ab.py. What is added is the refusal reading, the
+    abstention reading and the cost columns.
+    """
+    base, head = pair.base, pair.head
+    lo, hi = pair.interval
+    abstained = int(base.unmeasured or 0) + int(head.unmeasured or 0)
+
+    # A side that carried an error did not fail the code under test: it failed
+    # to ask. That is checked FIRST, so an errored side can never be read as an
+    # outage -- and with one side measured 3/3 and the other errored, it can
+    # never be read as a PASS either (the asymmetric case: `head.rate is None`
+    # makes the pair UNMEASURED, which used to be ABSTAIN with exit 0).
+    why = _refusal_of(pair)
+    if why and not (base.measured and head.measured):
+        return GateRow(
+            task_id=pair.task_id, area=area, decision=REFUSED,
+            reason=(f"the question was not put: {why}. Nothing was measured "
+                    f"on {_measured_word(base, head)}, so this row cannot "
+                    "judge a landing and must not read as one"),
+            abstained=abstained,
+            tokens=_resource(pair, "tokens"),
+            tool_calls=_resource(pair, "tool_calls"),
+            seconds=_resource(pair, "seconds"),
+        )
+
+    if not base.measured and not head.measured:
+        return GateRow(
+            task_id=pair.task_id, area=area, decision=ABSTAIN,
+            reason=(f"nothing reached a model on either side "
+                    f"({abstained} unmeasured attempt(s)); a stall is not a "
+                    "failure of the code, so it cannot decide a landing"),
+            abstained=abstained,
+            tokens=_resource(pair, "tokens"),
+            tool_calls=_resource(pair, "tool_calls"),
+            seconds=_resource(pair, "seconds"),
+        )
+
+    verdict = pair.verdict
+    if verdict == _ab.VERDICT_REGRESSED:
+        decision, reason = WORSE, (
+            f"{pair.base.n_pass}/{pair.base.measured} on main to "
+            f"{pair.head.n_pass}/{pair.head.measured} on the branch; the "
+            f"95% interval on the difference [{lo:+.2f}, {hi:+.2f}] lies "
+            "entirely below zero, so this is outside the spread of main")
+    elif verdict == _ab.VERDICT_IMPROVED:
+        decision, reason = BETTER, (
+            f"{pair.base.n_pass}/{pair.base.measured} on main to "
+            f"{pair.head.n_pass}/{pair.head.measured} on the branch; the "
+            "interval lies entirely above zero")
+    elif verdict == _ab.VERDICT_UNMEASURED:
+        decision, reason = ABSTAIN, (
+            "one side carried no measured attempt, so the pair cannot be "
+            "judged; the unmeasured side is reported, never scored as a pass")
+    else:
+        decision = PASS
+        reason = (
+            f"{pair.base.n_pass}/{pair.base.measured} on main, "
+            f"{pair.head.n_pass}/{pair.head.measured} on the branch; the "
+            f"interval [{lo:+.2f}, {hi:+.2f}] contains zero, so the "
+            "difference is inside the run-to-run spread measured on main")
+        if abstained:
+            reason += f" ({abstained} attempt(s) abstained)"
+
+    return GateRow(
+        task_id=pair.task_id, area=area, decision=decision, reason=reason,
+        n_base=pair.base.measured, n_head=pair.head.measured,
+        pass_base=pair.base.n_pass, pass_head=pair.head.n_pass,
+        interval=(lo, hi), abstained=abstained,
+        tokens=_resource(pair, "tokens"),
+        tool_calls=_resource(pair, "tool_calls"),
+        seconds=_resource(pair, "seconds"),
+    )
+
+
+def _resource(pair: _ab.TaskAB, which: str) -> Optional[ResourceRow]:
+    """One cost column, or ``None`` when neither side measured any."""
+    base = list(getattr(pair.base, which, []) or [])
+    head = list(getattr(pair.head, which, []) or [])
+    gran = "per-attempt" if len(base) > 1 or len(head) > 1 else "median"
+    if not base and not head:
+        return None
+    return ResourceRow(base_values=base, head_values=head, granularity=gran)
+
+
+@dataclass
+class GateReport:
+    """The whole verdict: one row per task, and the exit code's reason."""
+
+    base_ref: str = ""
+    head_ref: str = ""
+    base_commit: str = ""
+    head_commit: str = ""
+    model: str = ""
+    repeats: int = 0
+    suite_version: int = SUITE_VERSION
+    rows: list[GateRow] = field(default_factory=list)
+    refused: str = ""
+
+    @property
+    def worse(self) -> list[GateRow]:
+        return [r for r in self.rows if r.decision == WORSE]
+
+    @property
+    def abstained(self) -> list[GateRow]:
+        return [r for r in self.rows if r.decision == ABSTAIN]
+
+    @property
+    def refused_rows(self) -> list[GateRow]:
+        """Rows whose question was never put -- the ones that decide nothing.
+
+        Named separately from ``refused`` (a string, the pair-level refusal
+        bench_ab raises) because they are different failures: that one stopped
+        the comparison before a task was attempted, this one is a task that was
+        attempted and never asked.
+        """
+        return [r for r in self.rows if r.decision == REFUSED]
+
+    @property
+    def flagged(self) -> list[GateRow]:
+        return [r for r in self.rows if r.resource_flagged]
+
+    @property
+    def measured(self) -> list[GateRow]:
+        return [r for r in self.rows if r.decision != ABSTAIN]
+
+    @property
+    def population(self) -> dict[str, int]:
+        """What the statistic covers, stated next to it every time."""
+        return {
+            "tasks": len(self.rows),
+            "measured": len(self.measured),
+            "abstained": len(self.abstained),
+            "refused": len(self.refused_rows),
+            "worse": len(self.worse),
+            "cost_flagged": len(self.flagged),
+            "repeats_per_side": self.repeats,
+        }
+
+    @property
+    def exit_code(self) -> int:
+        """0 nothing worse · 1 something worse · 2 nothing was judged.
+
+        2 for a refused pair or an all-abstained run: a comparison that never
+        happened must not look like a pass to a script. Same stance as
+        ``_cmd_bench_ab`` (cli.py:3611), one layer up.
+
+        A row whose question was never put is 1, not 2 and not 0: it is a
+        measurement that is broken in the gate's own hands — the gate's own
+        task list not being found, an engine that would not start on one side —
+        and a gate that reports such a run as "nothing judged, exit 2" or as a
+        pass is a gate that can never fail. Measured state this replaces: base
+        3/3 and head errored ("engine init failed") came out ABSTAIN with
+        exit 0.
+        """
+        if self.refused:
+            return 2
+        if self.worse:
+            return 1
+        if self.refused_rows:
+            return 1
+        if self.rows and not self.measured:
+            return 2
+        return 0
+
+    @property
+    def verdict(self) -> str:
+        if self.refused:
+            return "REFUSED"
+        if self.worse:
+            return "WORSE"
+        if self.refused_rows:
+            return "UNMEASURED BY THE GATE"
+        if not self.measured:
+            return "NOTHING MEASURED"
+        return "PASS"
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "gate": "foundation",
+            "suite_version": self.suite_version,
+            "base_ref": self.base_ref, "head_ref": self.head_ref,
+            "base_commit": self.base_commit, "head_commit": self.head_commit,
+            "model": self.model, "repeats": self.repeats,
+            "verdict": self.verdict,
+            "exit_code": self.exit_code,
+            "population": self.population,
+            "refused": self.refused,
+            "worse_rule": WORSE_RULE,
+            "rows": [r.as_dict() for r in self.rows],
+        }
+
+
+WORSE_RULE = (
+    "a task is WORSE only when the Newcombe 95% interval on "
+    "(branch pass rate - main pass rate) lies entirely below zero, i.e. "
+    "outside the run-to-run spread measured on main; an attempt whose "
+    "request never reached the model is an abstention and is removed from "
+    "the denominator; a cost (input tokens, tool calls, wall time) whose "
+    "branch median exceeds the largest value seen on main by more than 25% "
+    "is printed as WORSE* and does not affect the exit code"
+)
+
+
+def evaluate(report: _ab.ABReport, *, tasks: Iterable[Any] = (),
+             base_ref: str = "", head_ref: str = "") -> GateReport:
+    """Turn bench_ab's report into the landing decision."""
+    areas = {str(getattr(t, "id", "")): area_of(t) for t in (tasks or ())}
+    out = GateReport(
+        base_ref=base_ref or report.base.ref,
+        head_ref=head_ref or report.head.ref,
+        base_commit=report.base.commit, head_commit=report.head.commit,
+        model=report.model, repeats=report.repeat,
+        rows=[row_from_pair(p, areas.get(p.task_id, "other"))
+              for p in report.tasks],
+    )
+    return out
+
+
+def gate(*, repo: Path | str = "", branch: str, base: str = "origin/main",
+         repeats: int = MIN_REPEATS, model: str = "",
+         provider: str = "", backend: str = "api",
+         runner: Optional[Callable[..., Any]] = None,
+         worktree_factory: Optional[Callable[..., Any]] = None,
+         accounting: Optional[Any] = None,
+         budget: Optional[float] = None,
+         run_task: Optional[Callable[..., Any]] = None,
+         tasks: Optional[list[Any]] = None,
+         out_path: Path | str = "",
+         log: Callable[[str], None] = print) -> GateReport:
+    """Run the fixed suite on ``base`` and on ``branch`` and decide.
+
+    Every attempt is :func:`bench_ab.run` — the same worktree-per-side,
+    same-model-or-refuse, unmeasured-is-not-a-failure machinery ``bench ab``
+    uses. This function does not execute a task; it selects the fixed list,
+    floors the repeat count, and reads the verdict.
+
+    ``runner`` / ``worktree_factory`` are bench_ab's own injection seams
+    (tests/test_bench_ab.py:200 passes them the same way), so the gate can be
+    tested over a scripted population without a model. ``model`` is required
+    for a real run: bench_ab refuses a pair whose sides resolve different
+    models, and a comparison of two models is not a test of the code.
+
+    ``run_task`` is the same seam on the parity side: the product's own
+    single-task runner by default (benchmark_runner.run_task), which is what
+    drives one entry point's turn driver over one task.
+    """
+    if repeats < MIN_REPEATS:
+        # Floored, not refused: `--repeats 1` is a person reaching for the
+        # gate without reading its rule, and silently measuring at n=1 is how
+        # a single bad sample blocks a landing.
+        log(f"bench gate: --repeats {repeats} is below the floor of "
+            f"{MIN_REPEATS}; measuring at {MIN_REPEATS} per side")
+        repeats = MIN_REPEATS
+
+    chosen = list(tasks) if tasks is not None else load_suite()
+    ids = [str(getattr(t, "id", "")) for t in chosen]
+
+    ab_kwargs: dict[str, Any] = dict(
+        repo=repo or os.getcwd(), base=base, head=branch,
+        repeat=repeats, model=model, provider=provider, backend=backend,
+        task_ids=ids, tasks=chosen, log=log,
+    )
+    if runner is not None:
+        ab_kwargs["runner"] = runner
+    if worktree_factory is not None:
+        ab_kwargs["worktree_factory"] = worktree_factory
+    # The nightly round's cost guard is kept by default (bench_ab's own
+    # default): a gate that runs 14 tasks x 3 repeats x 2 sides is a real
+    # spend, and it should stop when the day's budget is gone rather than
+    # after it. A caller with a scripted population passes its own.
+    if accounting is not None:
+        ab_kwargs["accounting"] = accounting
+    if budget is not None:
+        ab_kwargs["budget"] = budget
+
+    try:
+        ab_report = _ab.run(**ab_kwargs)
+    except _ab.AbRefused as exc:
+        return GateReport(
+            base_ref=base, head_ref=branch, model=model, repeats=repeats,
+            refused=str(exc),
+        )
+
+    out = evaluate(ab_report, tasks=chosen, base_ref=base, head_ref=branch)
+    # Entry parity, measured on the branch and REPORTED WITHOUT the exit code.
+    #
+    # Why it cannot be gated like the others, and this is a measured constraint
+    # rather than a shortcut: the comparison needs the parity code on BOTH
+    # sides, and the base tree predates this module entirely -- origin/main has
+    # no bench_gate to ask. So parity is observed on the code being landed and
+    # cannot yet be compared against main. A row that blocks on a gap the
+    # branch INHERITED from main is the inverse of "never worse than main", and
+    # a gate that blocks for inherited gaps is switched off; it is therefore
+    # reported with its own word and left out of the verdict, exactly as a cost
+    # row is. What closes this is measuring the same pair inside each side's
+    # worktree, which needs the pair-runner on the base side too -- impossible
+    # for a base that predates the module, and first possible from the wave
+    # after the one that lands it.
+    # A parity row carries the distinct word PARITY-WORSE, so it can never
+    # reach exit_code()/worse (which select decision == WORSE): the landing
+    # verdict is unchanged by it, and the person still sees the measurement.
+    out.rows += _parity_rows(chosen, model=model, provider=provider,
+                             backend=backend, repeats=repeats,
+                             run_task=run_task, log=log)
+    if out_path:
+        write_record(out, out_path)
+    return out
+
+
+def _parity_rows(tasks: list[Any], *, model: str, provider: str,
+                 backend: str, repeats: int, run_task: Any,
+                 log: Callable[[str], None]) -> list[GateRow]:
+    """One parity row per task the fixed list puts in the parity area.
+
+    A missing ``run_task`` is a REFUSAL to measure, not a fallback. With None,
+    ``compare_entries`` would take benchmark_runner's own default engine
+    factory (benchmark_runner.py:1532 -> _default_engine_factory) and put real
+    model calls on the wire from inside a function whose caller never asked
+    for a turn -- which is exactly what the spend flag in the CLI exists to
+    prevent. A caller that wants parity measured passes the product's runner
+    (the CLI does) or a scripted one (the tests do); anyone else gets an
+    abstention that says so, and no call is made.
+    """
+    rows: list[GateRow] = []
+    parity_tasks = [t for t in tasks if area_of(t) == "parity"]
+    if not parity_tasks:
+        return rows
+    if run_task is None:
+        for task in parity_tasks:
+            rows.append(GateRow(
+                task_id=f"{task.id}{ENTRY_SUFFIX}", area="parity",
+                decision=ABSTAIN,
+                reason=("no task runner was given, and neither entry point "
+                        "was run: passing one is what measures parity, and "
+                        "running one unasked would spend calls")))
+        return rows
+    for task in parity_tasks:
+        try:
+            pair = compare_entries(task, model=model, repeats=repeats,
+                                   provider=provider, backend=backend,
+                                   run_task=run_task)
+        except Exception as exc:                            # noqa: BLE001
+            # A parity turn that could not run at all is an abstention, not a
+            # verdict: the entry points were never compared.
+            log(f"bench gate: parity for {task.id} could not run: "
+                f"{type(exc).__name__}: {exc}")
+            rows.append(GateRow(task_id=f"{task.id}{ENTRY_SUFFIX}",
+                                area="parity", decision=ABSTAIN,
+                                reason=(f"neither entry point could be run: "
+                                        f"{type(exc).__name__}")))
+            continue
+        rows.append(parity_row(pair, task_id=f"{task.id}{ENTRY_SUFFIX}"))
+    return rows
+
+
+# ---------------------------------------------------------------------------
+# Entry parity — the same task through `chat -p` and through the REPL
+# ---------------------------------------------------------------------------
+
+#: The two entry points a person actually uses, named by the product's own
+#: words. ``chat`` is what ``delfin-agent chat -p`` runs: ``cmd_chat`` routes
+#: the non-interactive half through ``cmd_run`` (cli.py:1293) and both drive
+#: the turn with ``cli._run_once`` (cli.py:475). ``repl`` is the interactive
+#: front end's own turn driver, ``repl.run_turn`` (repl.py:777).
+ENTRIES = ("chat", "repl")
+
+#: Marks the row that compared the two entry points, so it cannot be read as a
+#: second verdict on the same task (see parity_row's docstring).
+ENTRY_SUFFIX = "[entry-parity]"
+
+
+def entry_run_once(entry: str) -> Callable[..., dict]:
+    """The turn driver of one real entry point.
+
+    These are not reimplementations: ``chat`` returns the very function the
+    benchmark runner already defaults to (benchmark_runner.py:1534 imports
+    ``cli._run_once``), and ``repl`` wraps ``repl.run_turn`` into the same
+    five-key contract. A parity measurement built on a copy of either would
+    compare two copies instead of two entries.
+    """
+    key = (entry or "").strip().lower()
+    if key == "chat":
+        from .cli import _run_once as _chat_run_once
+        return _chat_run_once
+    if key == "repl":
+        from . import repl as _repl
+
+        def _repl_run_once(engine, prompt: str, *, max_tokens: int = 4096,
+                           **_ignored: Any) -> dict[str, Any]:
+            """One turn through the REPL's own driver, into run_once's shape.
+
+            ``run_turn`` renders through a sink and hands back a
+            ``TurnResult``; ``TurnResult.to_dict`` is the product's own
+            mapping onto ``repl.TURN_KEYS`` -- the same keys
+            ``cli._run_once`` returns, which is what makes the two entries
+            comparable at all. Assembling the keys by hand here would compare
+            a copy of the REPL against the real one and would silently drop
+            the keys the headless path added later (``stop_reason``,
+            ``denials``, ``files_changed``). The sink is dropped, the answer
+            is not: what is measured is the OUTCOME, and the outcome is what
+            the result object carries.
+            """
+            result = _repl.run_turn(engine, prompt, sink=lambda _item: None,
+                                    max_tokens=max_tokens)
+            if hasattr(result, "to_dict"):
+                return result.to_dict()
+            # A test double that returns a bare string still reaches the
+            # contract; nothing in the product does.
+            body = result if isinstance(result, str) else str(
+                getattr(result, "text", "") or "")
+            return {"text": body, "tool_calls": [], "input_tokens": 0,
+                    "output_tokens": 0, "error": ""}
+
+        return _repl_run_once
+    raise ValueError(f"unknown entry point {entry!r}; known: {ENTRIES}")
+
+
+def compare_entries(task: Any, *, model: str, repeats: int = MIN_REPEATS,
+                    provider: str = "", backend: str = "api",
+                    engine_factory: Any = None,
+                    run_task: Optional[Callable[..., Any]] = None
+                    ) -> _ab.TaskAB:
+    """One task through ``chat -p`` and through the REPL, as a pair.
+
+    Parity is not base-vs-head: the code is the same tree, the ENTRY differs.
+    So this is a second use of the same comparison, with the two sides being
+    the two front doors, and the same interval decides. A pair that lands on
+    ``regressed`` means the two doors answer one question differently.
+
+    ``run_task`` is the product's own single-task runner, whose ``run_once``
+    keyword is the documented seam for the turn driver
+    (benchmark_runner.py:1504, defaulting to ``cli._run_once``).
+    """
+    if repeats < MIN_REPEATS:
+        repeats = MIN_REPEATS
+    if run_task is None:
+        from .benchmark_runner import run_task as run_task  # noqa: F401
+
+    sides: dict[str, _ab.SideResult] = {}
+    for entry in ENTRIES:
+        result = run_task(task, model=model, backend=backend,
+                          provider=provider, repeats=repeats,
+                          engine_factory=engine_factory,
+                          run_once=entry_run_once(entry))
+        flags = list(result.per_run_success or [])
+        side = _ab.SideResult(
+            passes=[] if result.unmeasured else flags,
+            unmeasured=(int(result.n_samples or 1) if result.unmeasured
+                        else 0),
+            errors=[str(result.error or "")][:1] if result.error else [],
+            model=str(result.model or model),
+            task_digest=_ab.task_digest(task),
+        )
+        # bench_ab's pair has a fixed (base, head) order; here base is the
+        # first entry and head the second, so a `regressed` verdict means the
+        # REPL passes less often than `chat -p`.
+        sides[entry] = side
+
+    return _ab.TaskAB(task_id=f"{task.id}[{ENTRIES[0]}|{ENTRIES[1]}]",
+                      base=sides[ENTRIES[0]], head=sides[ENTRIES[1]],
+                      selection_rule="entry parity (chat -p vs REPL)")
+
+
+def parity_row(pair: _ab.TaskAB, task_id: str = "") -> GateRow:
+    """A parity pair as a landing row.
+
+    Parity is symmetric, so BOTH directions are a defect: if the REPL answers
+    worse than ``chat -p`` or better, one of the two doors is wrong. The row
+    is therefore WORSE on a regression in either direction, and the reason
+    names the two entries rather than main and the branch.
+
+    ``task_id`` names the row. One parity task produces TWO rows -- the scored
+    base-vs-head one and this entry-vs-entry one -- and a parity task's id
+    already contains the word ``parity``, so ``area`` cannot tell them apart and
+    a bare id makes the printout show one task twice with two different
+    verdicts. The suffix says which question a row answers.
+    """
+    row_id = task_id or pair.task_id
+    lo, hi = pair.interval
+    base, head = pair.base, pair.head
+    if not base.measured or not head.measured:
+        return GateRow(task_id=row_id, area="parity", decision=ABSTAIN,
+                       reason="one entry point measured nothing",
+                       abstained=int(base.unmeasured) + int(head.unmeasured))
+    verdict = pair.verdict
+    if verdict == _ab.VERDICT_UNMEASURED:
+        decision, reason = ABSTAIN, "one entry point measured nothing"
+    elif verdict == _ab.VERDICT_NO_DIFFERENCE:
+        decision = PASS
+        reason = (f"chat -p {base.n_pass}/{base.measured}, REPL "
+                  f"{head.n_pass}/{head.measured}; the interval "
+                  f"[{lo:+.2f}, {hi:+.2f}] contains zero, so the two entry "
+                  "points answer the same question the same way")
+    else:
+        decision = PARITY_WORSE
+        reason = (f"chat -p {base.n_pass}/{base.measured} vs REPL "
+                  f"{head.n_pass}/{head.measured}; the interval "
+                  f"[{lo:+.2f}, {hi:+.2f}] excludes zero, so the same task "
+                  "through the two entry points does NOT give the same "
+                  "outcome")
+    return GateRow(task_id=row_id, area="parity", decision=decision,
+                   reason=reason, n_base=base.measured, n_head=head.measured,
+                   pass_base=base.n_pass, pass_head=head.n_pass,
+                   interval=(lo, hi))
+
+
+# ---------------------------------------------------------------------------
+# The printout
+# ---------------------------------------------------------------------------
+
+_DECISION_WIDTH = len(PARITY_WORSE)
+
+#: The id column sizes itself to the ids it is actually printing (see
+#: format_gate_report): the fixed suite's ids run to 55 characters, and a
+#: parity row adds ENTRY_SUFFIX on top of that. The floor keeps a one-short-id
+#: report from collapsing the column; the ceiling keeps a pathological id from
+#: pushing the numbers off the screen — and a truncated id is still shown with
+#: its full text in the per-row reason block below the table.
+_ID_COLUMN_MIN = 24
+_ID_COLUMN_MAX = 78
+
+
+def format_gate_report(rep: GateReport) -> str:
+    """The table a person reads. The rule comes before the numbers, because
+    a PASS column without its rule is just an opinion."""
+    lines: list[str] = []
+    lines.append("FOUNDATION GATE")
+    lines.append(f"  task list   : suite version {rep.suite_version}"
+                 f"  ({len(rep.rows)} tasks)")
+    lines.append(f"  sides       : {rep.base_ref}"
+                 f"{' (' + rep.base_commit[:12] + ')' if rep.base_commit else ''}"
+                 f"  vs  {rep.head_ref}"
+                 f"{' (' + rep.head_commit[:12] + ')' if rep.head_commit else ''}")
+    lines.append(f"  model       : {rep.model or '(none given)'}")
+    lines.append(f"  repeats/side: {rep.repeats}")
+    lines.append(f"  worse rule  : {WORSE_RULE}")
+    if rep.refused:
+        lines.append("")
+        lines.append("REFUSED — the two sides were not measured as one pair:")
+        lines.append(f"  {rep.refused}")
+        return "\n".join(lines)
+
+    pop = rep.population
+    lines.append(
+        f"  population  : {pop['measured']} of {pop['tasks']} tasks "
+        f"measured, {pop['abstained']} abstained, "
+        f"{pop['refused']} refused (never put), "
+        f"{pop['cost_flagged']} cost-flagged (not gating)")
+    lines.append("")
+    # The id column is as wide as the longest id ACTUALLY measured, so two
+    # rows of one task can never print as the same truncated id. A fixed 44
+    # did: the fixed suite's own ids run to 55 characters, and a parity task
+    # adds the entry suffix on top of that.
+    id_width = min(_ID_COLUMN_MAX,
+                   max(_ID_COLUMN_MIN,
+                       max((len(r.task_id) for r in rep.rows), default=0)))
+    header = (f"  {'task':<{id_width}} {'area':<12} "
+              f"{'decision':<{_DECISION_WIDTH}} "
+              f"{'main':>8} {'branch':>8}  {'in tok':>7} {'calls':>6} "
+              f"{'sec':>6}")
+    lines.append(header)
+    lines.append("  " + "-" * (len(header) - 2))
+    for r in rep.rows:
+        lines.append(
+            f"  {r.task_id:<{id_width}} {r.area:<12} "
+            f"{r.decision:<{_DECISION_WIDTH}} "
+            f"{_fmt_rate(r.pass_base, r.n_base):>8} "
+            f"{_fmt_rate(r.pass_head, r.n_head):>8}  "
+            f"{_fmt_res(r.tokens):>7} {_fmt_res(r.tool_calls):>6} "
+            f"{_fmt_res(r.seconds):>6}")
+    lines.append("")
+    for r in rep.rows:
+        mark = {"WORSE": "✗", PARITY_WORSE: "✗", "PASS": "·",
+                "BETTER": "+", ABSTAIN: "—", REFUSED: "!"}[r.decision]
+        lines.append(f"  {mark} {r.task_id}: {r.reason}")
+        if r.resource_flagged:
+            lines.append("      cost: " + _cost_line(r))
+    lines.append("")
+    lines.append(f"  VERDICT: {rep.verdict}   (exit {rep.exit_code})")
+    if rep.worse:
+        lines.append("  worse tasks: " + ", ".join(r.task_id for r in rep.worse))
+    if rep.flagged:
+        lines.append("  cost-flagged (reported, not gating): "
+                     + ", ".join(r.task_id for r in rep.flagged))
+    return "\n".join(lines)
+
+
+def _fmt_rate(passes: int, n: int) -> str:
+    return f"{passes}/{n}" if n else "—"
+
+
+def _fmt_res(row: Optional[ResourceRow]) -> str:
+    if row is None or row.head_median is None:
+        return "—"
+    value = row.head_median
+    text = f"{value:.0f}" if value >= 10 else f"{value:.1f}"
+    return text + "*" if row.flag() else text
+
+
+def _cost_line(r: GateRow) -> str:
+    parts = []
+    for label, row in (("input tokens", r.tokens), ("tool calls", r.tool_calls),
+                       ("wall s", r.seconds)):
+        if row is None:
+            continue
+        parts.append(f"{label} main median {_fmt_num(row.base_median)} "
+                     f"(max {_fmt_num(row.base_max)}) vs branch median "
+                     f"{_fmt_num(row.head_median)} [{row.granularity}]")
+    return "; ".join(parts) or "no cost measured"
+
+
+def _fmt_num(value: Optional[float]) -> str:
+    if value is None:
+        return "—"
+    return f"{value:.0f}" if value >= 10 else f"{value:.2f}"
+
+
+# ---------------------------------------------------------------------------
+# The record
+# ---------------------------------------------------------------------------
+
+
+def write_record(rep: GateReport, path: Path | str) -> Path:
+    """Keep the measurement. A gate decision that lives only in a terminal
+    cannot be re-read by the next wave, and the package asks for a baseline
+    on record."""
+    p = Path(path).expanduser()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(rep.as_dict(), indent=2, ensure_ascii=False)
+                 + "\n", encoding="utf-8")
+    return p
+
+
+# ---------------------------------------------------------------------------
+# The CLI
+# ---------------------------------------------------------------------------
+
+
+def _is_branch_form(args: Any) -> bool:
+    """Is this ``bench gate <branch>`` or the older ``bench gate <run.json>``?
+
+    The old code's own question, unchanged: a positional that names an
+    existing file is a run file (cli.py:3514 ``_resolve_run_file``). Only when
+    it is NOT a file can it be a ref. So no existing invocation changes
+    meaning, and a name that is neither answers the old way.
+    """
+    if str(getattr(args, "branch", "") or "").strip():
+        return True
+    raw = str(getattr(args, "run", "") or "").strip()
+    if not raw:
+        return False
+    if Path(raw).expanduser().exists():
+        return False
+    if raw.endswith(".json") or raw.endswith(".jsonl"):
+        return False
+    return True
+
+
+def cli_gate(args: Any) -> int:
+    """``bench gate <branch>`` through the real CLI entry point."""
+    branch = (str(getattr(args, "branch", "") or "").strip()
+              or str(getattr(args, "run", "") or "").strip())
+    base = str(getattr(args, "base", "") or "origin/main").strip()
+    model = str(getattr(args, "model", "") or "").strip()
+    if not branch:
+        print("bench gate: name the branch to judge, e.g. "
+              "`delfin-agent bench gate feat/cache --model <model> --yes`",
+              file=sys.stderr)
+        return 2
+    # THE SPEND CONFIRMATION, and why it is structural rather than a courtesy.
+    # api_client.py admits `bench gate <positional>` to the bash gate without
+    # asking, because that verb used to be a pure file comparison. This form
+    # runs a whole suite of model calls on EACH side. So the branch form
+    # refuses unless `--yes` is present, and `--yes` is deliberately absent
+    # from the read-only entry's flag list: any command that can reach this
+    # line with a branch has already failed the read-only pattern and been
+    # asked. A command that runs unasked therefore cannot spend.
+    if not bool(getattr(args, "yes", False)):
+        print(f"bench gate: judging {branch} against {base} runs the "
+              f"foundation suite on BOTH sides with a real model — that "
+              "spends API calls, so it is not a read-only command. Re-run "
+              "with --yes to confirm.",
+              file=sys.stderr)
+        return 2
+    if not model:
+        # bench_ab refuses a pair whose sides resolve different models, and
+        # guessing one here would spend somebody's quota under a name nobody
+        # chose. Refuse with the reason instead.
+        print("bench gate: --model is required. Each side runs that model "
+              "the requested number of times; a gate that guessed one would "
+              "report a comparison of two models as a test of the code.",
+              file=sys.stderr)
+        return 2
+    try:
+        suite_version = suite_declared().get("suite_version", 0)
+    except Exception:
+        suite_version = 0
+    print(f"bench gate: suite v{suite_version}, {base} vs {branch}, "
+          f"model {model} — this makes model calls on both sides.")
+
+    # The person said --yes, so this is where the product's own single-task
+    # runner is handed over: the parity rows then drive REAL turns — one
+    # `chat -p` turn driver and one REPL turn driver per parity task, the same
+    # runner `bench run` uses (benchmark_runner.run_task). Without it gate()
+    # abstains on parity rather than spend unasked (see _parity_rows).
+    from .benchmark_runner import run_task as _product_run_task
+
+    try:
+        rep = gate(repo=os.getcwd(), branch=branch, base=base,
+                   repeats=int(getattr(args, "repeats", MIN_REPEATS)
+                               or MIN_REPEATS),
+                   model=model,
+                   provider=str(getattr(args, "provider", "") or ""),
+                   backend=str(getattr(args, "backend", "") or "api"),
+                   run_task=_product_run_task,
+                   out_path=str(getattr(args, "out", "") or ""))
+    except FileNotFoundError as exc:
+        print(f"bench gate: {exc}", file=sys.stderr)
+        return 2
+    except ValueError as exc:
+        print(f"bench gate: {exc}", file=sys.stderr)
+        return 2
+
+    if getattr(args, "json", False):
+        print(json.dumps(rep.as_dict(), indent=2, ensure_ascii=False))
+    else:
+        print()
+        print(format_gate_report(rep))
+    return rep.exit_code

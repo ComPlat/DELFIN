@@ -131,6 +131,19 @@ class SideResult:
     task_digest: str = ""
     module_file: str = ""
     worktree: str = ""
+    # What the attempts COST, one entry per attempt that ran: input tokens,
+    # tool calls, wall seconds. Empty by default, so every existing
+    # construction and every existing verdict is unchanged — the pass/fail
+    # arithmetic above never reads them. They exist because a landing gate
+    # reports cost alongside correctness (package b1: per task, pass rate,
+    # input tokens, tool calls and wall time, with the population), and a
+    # median-over-repeats alone cannot say what main's run-to-run spread was:
+    # only the per-attempt values can, and the spread is what a cost flag is
+    # measured against. ``bench_gate`` reads them; nothing here decides with
+    # them.
+    tokens: list[float] = field(default_factory=list)
+    tool_calls: list[float] = field(default_factory=list)
+    seconds: list[float] = field(default_factory=list)
 
     @property
     def measured(self) -> int:
@@ -491,6 +504,33 @@ def make_worktree(repo: Path | str, commit: str, *, parent: Path | str | None = 
 #: is one list and no third place for the two copies of the rule to drift.
 NOT_THE_QUESTION: tuple[str, ...] = ("capability",)
 
+#: Where the landing gate's own fixed task list lives, as a string, so the
+#: worker text can be told where to look a second time. Left EMPTY here and
+#: filled from ``bench_gate`` when that module is importable — see
+#: :func:`_suite_file_for_worker`. It is empty in the base worktree, whose tree
+#: predates the gate entirely, and the worker then searches the default pack
+#: only, exactly as before.
+_GATE_SUITE_FILE = ""
+
+
+def _suite_file_for_worker() -> str:
+    """The foundation list's path, for the worker text: "" when there is none.
+
+    Read from ``bench_gate`` rather than re-derived, because two rules for one
+    location would drift the moment the gate moves the file. Imported lazily
+    and guarded, because the base side of a comparison predates the module and
+    a missing one is not an error — it is a tree with one place to look.
+    """
+    global _GATE_SUITE_FILE
+    try:
+        from . import bench_gate as _bg
+        path = Path(_bg.SUITE_FILE)
+    except Exception:                                          # noqa: BLE001
+        _GATE_SUITE_FILE = ""
+        return ""
+    _GATE_SUITE_FILE = str(path) if path.is_file() else ""
+    return _GATE_SUITE_FILE
+
 #: The program run in a side's worktree. Kept as source, not as a file inside
 #: the tree: the BASE side predates this module, so a helper file committed here
 #: would not exist there -- and a helper that exists on one side only is an
@@ -502,9 +542,11 @@ NOT_THE_QUESTION: tuple[str, ...] = ("capability",)
 _WORKER_SOURCE = r'''
 import json, sys
 NOT_THE_QUESTION = __NOT_THE_QUESTION__
+SUITE_FILE = __SUITE_FILE__
 task_id, model, provider, backend, repeats, out_path = sys.argv[1:7]
 payload = {"error": "", "delfin_file": "", "passes": [], "unmeasured": 0,
-           "n_samples": 0, "task_digest": "", "success": None, "model": ""}
+           "n_samples": 0, "task_digest": "", "success": None, "model": "",
+           "tokens": [], "tool_calls": [], "seconds": []}
 
 
 def digest(task):
@@ -538,7 +580,34 @@ try:
     payload["delfin_file"] = getattr(delfin, "__file__", "") or ""
     from delfin.agent import benchmark as bm
     from delfin.agent import benchmark_runner as br
+    # WHERE THE TASK IS LOOKED UP, and why it is not just `bm.load_tasks()`.
+    #
+    # `load_tasks()` with no argument reads the DEFAULT pack: the packaged
+    # tasks.yaml plus every `tasks_*.yaml` SIBLING. The foundation gate's own
+    # list lives in `pack/benchmark/foundation/tasks_foundation.yaml`, which is
+    # deliberately outside that glob (bench_gate.py's SUITE_FILE comment says
+    # why: the landing gate must stay the same short list while the production
+    # pack grows). So for each of the gate's OWN tasks this worker raised
+    # "is not in the suite this tree carries", reported passes=[] on BOTH
+    # sides, and the gate printed ABSTAIN for its own questions for ever -- a
+    # gate whose questions are never put cannot fail.
+    #
+    # Both places are searched, in a stated order, and the default pack stays
+    # FIRST so a `uses:` id still resolves to the same task object it always
+    # did; the foundation file is the second place, never the only one. The
+    # path is carried in from above (SUITE_FILE) rather than named here,
+    # because this text also runs in the BASE worktree: the base has no
+    # bench_gate module to import, so the constant must arrive as a literal.
+    # A side whose tree carries no such file simply has one place to look.
     task = next((t for t in bm.load_tasks() if t.id == task_id), None)
+    if task is None and SUITE_FILE:
+        try:
+            task = next((t for t in bm.load_tasks(SUITE_FILE)
+                         if t.id == task_id), None)
+        except OSError:
+            # A tree that does not carry the list is a tree that has nothing
+            # to add here; the refusal below still names what was asked.
+            task = None
     if task is None:
         raise RuntimeError(
             "task %r is not in the suite this tree carries" % task_id)
@@ -564,6 +633,25 @@ try:
         payload["passes"] = []
     else:
         payload["passes"] = [bool(x) for x in flags]
+    # The cost of the attempts, per attempt where the tree reports it per
+    # attempt. Read with getattr and defaulted: this source also runs in the
+    # BASE worktree, whose BenchmarkResult may not carry the per-replicate
+    # lists yet, and a side that cannot say what it cost reports nothing
+    # rather than failing the whole comparison.
+    for _key, _attr in (("tokens", "per_run_tokens_total"),
+                        ("tool_calls", "per_run_tool_calls")):
+        try:
+            payload[_key] = [float(x) for x in
+                             (getattr(result, _attr, None) or [])]
+        except (TypeError, ValueError):
+            payload[_key] = []
+    try:
+        # Wall time has no per-replicate list; the aggregate is a median over
+        # the repeats, and it is reported as what it is (bench_gate labels the
+        # column's granularity instead of pretending otherwise).
+        payload["seconds"] = [float(getattr(result, "duration_s", 0.0) or 0.0)]
+    except (TypeError, ValueError):
+        payload["seconds"] = []
     payload["error"] = str(result.error or "")[:400]
 except BaseException as exc:
     payload["error"] = ("%s: %s" % (type(exc).__name__, exc))[:400]
@@ -575,6 +663,29 @@ finally:
 # definition, substituted where the worker is defined rather than kept in two.
 _WORKER_SOURCE = _WORKER_SOURCE.replace(
     "__NOT_THE_QUESTION__", repr(tuple(NOT_THE_QUESTION)))
+# The gate's task list is NOT baked in here: it is resolved per attempt
+# (`subprocess_runner`), because whether that file exists is a property of the
+# SIDE'S tree, not of the process that started the comparison. A base worktree
+# that predates the gate has no such file, and the worker is told "" for it.
+# Kept as a PLACEHOLDER so a caller cannot read the source and mistake one
+# side's path for the rule; `worker_source()` is the one place that fills it.
+_WORKER_SOURCE = _WORKER_SOURCE.replace("__SUITE_FILE__", "{__suite_file__}")
+
+
+def worker_source(suite_file: str = "") -> str:
+    """The worker program, with the gate's task list made ready to run.
+
+    The counterpart of the substitution above, and the ONLY place the
+    placeholder is filled — ``subprocess_runner`` runs what this returns, and a
+    test that executes the worker verbatim goes through it too. Two fill sites
+    would be two copies of the rule, and the copy that drifts is always the one
+    the product does not use.
+
+    ``suite_file`` is a path inside the SIDE'S tree; "" means that tree does
+    not carry the gate's list and the worker searches the default pack alone,
+    which is every tree from before the gate existed.
+    """
+    return _WORKER_SOURCE.replace("{__suite_file__}", repr(str(suite_file)))
 
 
 @dataclass
@@ -705,11 +816,21 @@ def subprocess_runner(task: Any, spec: RunSpec) -> SideResult:
     if spec.side.path is None:
         raise AbRefused(f"side {spec.side.name} has no worktree")
     wt = Path(spec.side.path)
+    # The gate's list, as a path INSIDE THIS SIDE'S tree. Resolved here rather
+    # than baked into the worker text for the reason above: `_suite_file_for_
+    # worker()` reads the path the gate package resolved, which is this
+    # process's tree, so its tail is re-rooted at the worktree. A side that
+    # does not carry the file gets "", and the worker then searches the default
+    # pack alone -- which is every tree from before the gate existed.
+    suite_file = _suite_file_for_worker()
+    if suite_file:
+        tail = Path(suite_file).relative_to(Path(__file__).resolve().parent)
+        suite_file = str(wt / tail) if (wt / tail).is_file() else ""
     import tempfile
     with tempfile.TemporaryDirectory(prefix=f"ab-{spec.side.name}-home-") as h:
         home = Path(h)
         out = home / "attempt.json"
-        cmd = [sys.executable, "-P", "-c", _WORKER_SOURCE,
+        cmd = [sys.executable, "-P", "-c", worker_source(suite_file),
                str(getattr(task, "id", "")), spec.model, spec.provider,
                spec.backend, str(max(1, int(spec.repeat))), str(out)]
         r = subprocess.run(cmd, cwd=str(wt), env=_child_env(
@@ -731,6 +852,17 @@ def subprocess_runner(task: Any, spec: RunSpec) -> SideResult:
             f"side {spec.side.name} imported delfin from {imported}, which is "
             f"not in its worktree {wt} -- the two sides would not be two.")
     passes = [bool(x) for x in (payload.get("passes") or [])]
+
+    def _cost(key: str) -> list[float]:
+        # A side that could not say what it cost (older tree, or the attempt
+        # died before scoring) carries an empty list, and an empty list is
+        # reported as "not measured" rather than as a zero: a zero cost would
+        # make every later branch look more expensive than main.
+        try:
+            return [float(x) for x in (payload.get(key) or [])]
+        except (TypeError, ValueError):
+            return []
+
     return SideResult(
         passes=passes,
         unmeasured=int(payload.get("unmeasured") or 0),
@@ -740,6 +872,9 @@ def subprocess_runner(task: Any, spec: RunSpec) -> SideResult:
         task_digest=str(payload.get("task_digest") or task_digest(task)),
         module_file=imported,
         worktree=str(wt),
+        tokens=_cost("tokens"),
+        tool_calls=_cost("tool_calls"),
+        seconds=_cost("seconds"),
     )
 
 
