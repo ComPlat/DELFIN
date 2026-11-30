@@ -174,6 +174,10 @@ def trajectory_from_run(raw: dict, *, duration_s: float, cost_usd: float = 0.0,
         output_tokens=int(raw.get("output_tokens") or 0),
         error=str(raw.get("error") or ""),
         checkout_root=str(checkout_root or ""),
+        # How the attempt ended, by the engine's own reason. Absent from an
+        # older run_once (and from a test double), which reads as "not
+        # counted" -- see Trajectory.stop_reason.
+        stop_reason=str(raw.get("stop_reason") or ""),
         user_interventions=int(raw.get("user_interventions") or 0),
         channels={str(k): int(v) for k, v in
                   (raw.get("channels") or {}).items()},
