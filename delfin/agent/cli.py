@@ -3464,12 +3464,29 @@ def cmd_bench(args: argparse.Namespace) -> int:
           f"avg-quality {s['avg_quality']:.1f}   "
           f"total ${s['total_cost_usd']:.4f}   "
           f"{s['total_duration_s']:.1f}s")
+    # Said out loud, never folded into the rate: a run that could not
+    # reach the model measured nothing, and a summary that hides that is
+    # how an outage becomes a baseline. Kept directly beside the rate for
+    # the same reason: it is the reader's first question about it.
+    if s.get("n_unmeasured"):
+        print(f"  ⚠️  {s['n_unmeasured']} task(s) NOT MEASURED — the request "
+              f"never reached the model (endpoint unavailable, connection "
+              f"or auth error). Excluded from the rate and the average:")
+        for _tid in s.get("unmeasured_tasks") or []:
+            print(f"       {_tid}")
+        print("     Re-run them before comparing this to anything.")
     # How the attempts ended, beside the rate. A task that looped five
     # rounds on one read and a task that answered nothing both sit in the
     # pass rate as an ordinary failure; these three say which happened.
-    # Printed only when the run reported a stop reason at all: a zero over
-    # a record that counted nothing would read as "nothing looped".
-    if s.get("n_stop_reasons_known"):
+    # The gate covers all three counters, not only the stop reason. Measured
+    # on the shipped printer: a run of silent ends printed NOTHING -- a
+    # silent end is exactly an attempt that reported no stop reason, so
+    # keying the line on n_stop_reasons_known hid the one phenomenon the
+    # counters exist to expose (n_silent_ends was 1, n_stop_reasons_known 0).
+    # A zero is still not printed for a record that measured nothing: the
+    # line appears when any of the three actually counted something.
+    if (s.get("n_stop_reasons_known") or s.get("n_silent_ends")
+            or s.get("n_no_progress_loop") or s.get("n_identical_rounds")):
         print(f"   silent ends {s['n_silent_ends']}   "
               f"no-progress loops {s['n_no_progress_loop']}   "
               f"identical-error loops {s['n_identical_rounds']}   "
@@ -3482,16 +3499,6 @@ def cmd_bench(args: argparse.Namespace) -> int:
               f"({s['pass_at_k_rate']:.0%} >=1 repeat)   "
               f"pass^k  {s['n_pass_pow_k']}/{s['n_tasks']} "
               f"({s['pass_pow_k_rate']:.0%} ALL repeats)")
-    # Said out loud, never folded into the rate: a run that could not
-    # reach the model measured nothing, and a summary that hides that is
-    # how an outage becomes a baseline.
-    if s.get("n_unmeasured"):
-        print(f"  ⚠️  {s['n_unmeasured']} task(s) NOT MEASURED — the request "
-              f"never reached the model (endpoint unavailable, connection "
-              f"or auth error). Excluded from the rate and the average:")
-        for _tid in s.get("unmeasured_tasks") or []:
-            print(f"       {_tid}")
-        print("     Re-run them before comparing this to anything.")
     # The cost side, printed whether or not anything went wrong. The rate
     # above cannot move when an answer grows a third hedge or a guard
     # starts refusing honest work -- these are the only numbers that can,
