@@ -17,6 +17,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from conftest import child_env
 
 NOTEBOOK = Path(__file__).resolve().parents[1] / "delfin" / "notebooks" / "delfin_dashboard.ipynb"
 
@@ -40,6 +41,7 @@ def test_a_closed_neighbour_home_is_no_checkout_and_no_error(tmp_path):
     try:
         code = _search_part() + f"print('searched', [p for p in sys.path if p.startswith({str(tmp_path)!r})])\n"
         done = subprocess.run([sys.executable, "-I", "-c", code], cwd=str(work),
+                              env=child_env(tmp_path),
                               capture_output=True, text=True, timeout=60)
     finally:
         closed.chmod(0o700)
@@ -55,6 +57,7 @@ def test_a_checkout_above_is_still_found(tmp_path):
     work.mkdir(parents=True)
     code = _search_part() + "print(sys.path[0])\n"
     done = subprocess.run([sys.executable, "-I", "-c", code], cwd=str(work),
+                          env=child_env(tmp_path),
                           capture_output=True, text=True, timeout=60)
     assert done.returncode == 0, done.stderr
     assert Path(done.stdout.strip()) == repo
