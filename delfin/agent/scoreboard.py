@@ -262,10 +262,37 @@ def collect(*, since_s: float = DEFAULT_WINDOW_S) -> dict[str, Any]:
         "since_s": float(since_s or DEFAULT_WINDOW_S),
         "generated_s": time.time(),
         "sources": sources,
+        # A store that sits outside the state root the others honour. Empty
+        # when all three agree, which is the normal case. Named rather than
+        # absorbed: on this tree ``agent_metrics._LOG_PATH`` is bound to
+        # ``Path.home()/...`` at import time, so ``DELFIN_STATE`` redirects
+        # the other two stores and leaves that one on the real home. A
+        # report that read 0 rows there and said nothing would print a
+        # confident zero over a store it never looked at.
+        "stores_outside_root": _outside_root(),
         "unreadable_stamps": unreadable_stamps,
         "models": dict(sorted(models.items(),
                               key=lambda kv: (-kv[1]["turns"], kv[0]))),
     }
+
+
+def _outside_root() -> list[str]:
+    """The store paths that are not under ``state_paths.state_root()``."""
+    try:
+        from .state_paths import state_root
+        root = Path(state_root()).resolve()
+    except Exception:
+        return []
+    out = []
+    for label, path in (("agent_metrics.jsonl", _metrics_path()),
+                        ("outcome_history.jsonl", _outcome_path()),
+                        ("session_reports", _manifests_dir())):
+        try:
+            if not str(Path(path).resolve()).startswith(str(root) + "/"):
+                out.append(label)
+        except (OSError, ValueError):
+            continue
+    return out
 
 
 def _manifest_files(base: Path) -> list[Path]:
@@ -336,6 +363,14 @@ def format_table(data: dict[str, Any]) -> str:
         "not the same population)\n"
         "loop/ident/sess  session manifests, per SESSION -- the LAST turn's "
         "termination; no per-turn store keeps these reasons")
+    outside = data.get("stores_outside_root") or []
+    if outside:
+        lines.append("")
+        lines.append(
+            "NOT READ: " + ", ".join(outside) + " is outside the state root "
+            "this report reads (a store whose path is fixed at import time). "
+            "The columns it feeds are 0 because nobody looked, not because "
+            "nothing was recorded.")
 
     error_lines = []
     for name, row in models.items():

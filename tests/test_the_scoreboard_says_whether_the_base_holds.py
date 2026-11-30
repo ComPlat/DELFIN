@@ -336,3 +336,40 @@ def test_a_bad_since_is_refused_and_does_not_report_anything(capsys):
     assert code == 2, out
     assert "cannot parse" in err
     assert "scoreboard (" not in out
+
+
+def test_a_store_the_report_could_not_reach_is_named(_own_state, capsys,
+                                                     monkeypatch):
+    """A zero over a store nobody read is not a measurement of it.
+
+    ``agent_metrics._LOG_PATH`` is bound to the home directory at import
+    time, so ``DELFIN_STATE`` moves the other two stores and leaves this
+    one behind. The test above redirects it explicitly; a real run cannot,
+    and then the metric column is 0 for a reason the reader must be told --
+    otherwise "silent 0" reads as "nothing ended silently", which is the
+    exact confusion this report exists to remove.
+
+    The store is moved outside the root deliberately, so the case is not a
+    hypothetical: it is the shipped behaviour when someone runs under
+    ``DELFIN_STATE``.
+    """
+    from delfin.agent import agent_metrics
+
+    monkeypatch.setattr(
+        agent_metrics, "_LOG_PATH",
+        _own_state.parent / "elsewhere" / "agent_metrics.jsonl")
+    _outcome(_own_state, model="m", verdict="PASS")
+    text = _report(capsys, "scoreboard")
+    assert "NOT READ" in text
+    assert "agent_metrics.jsonl" in text
+    data = json.loads(_report(capsys, "scoreboard", "--json"))
+    assert data["stores_outside_root"] == ["agent_metrics.jsonl"]
+
+
+def test_every_store_inside_the_root_names_nothing(_own_state, capsys):
+    """The control: the normal case must not print the warning."""
+    _outcome(_own_state, model="m", verdict="PASS")
+    text = _report(capsys, "scoreboard")
+    assert "NOT READ" not in text
+    data = json.loads(_report(capsys, "scoreboard", "--json"))
+    assert data["stores_outside_root"] == []
