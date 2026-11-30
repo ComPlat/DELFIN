@@ -798,13 +798,21 @@ try {
     $heading.Font = New-Object Drawing.Font('Segoe UI',22,[Drawing.FontStyle]::Bold)
     $heading.ForeColor = [Drawing.Color]::FromArgb(0,80,110)
     $heading.Location = New-Object Drawing.Point(125,15)
-    $heading.Size = New-Object Drawing.Size(400,42)
+    # Leaves the header's right end to the Update button: a label as wide as
+    # the window covered half of it.
+    $heading.Size = New-Object Drawing.Size(300,42)
+    $heading.AutoEllipsis = $true
     $form.Controls.Add($heading)
     # Update: the app the connected server's DELFIN carries (Mode Update).
+    # Top right, the size of the other buttons, 20 px from the window's edge.
     $updateButton = New-Object Windows.Forms.Button
-    $updateButton.Text = 'Update'
-    $updateButton.Location = New-Object Drawing.Point(480,20)
-    $updateButton.Size = New-Object Drawing.Size(90,28)
+    $updateButton.Text = 'Update app'
+    $updateButton.Size = New-Object Drawing.Size(120,35)
+    $updateButton.Location = New-Object Drawing.Point(450,18)
+    $updateButton.Anchor = [Windows.Forms.AnchorStyles]::Top -bor [Windows.Forms.AnchorStyles]::Right
+    $updateButton.UseVisualStyleBackColor = $true
+    $tip = New-Object Windows.Forms.ToolTip
+    $tip.SetToolTip($updateButton, 'Get the newer DELFIN app from the selected server: every file is checked before it is installed. Saved connections stay.')
     $updateButton.add_Click({
         try {
             $id = if ($script:selectedId) { Save-Current } else { '' }
@@ -812,10 +820,11 @@ try {
         } catch { [void][Windows.Forms.MessageBox]::Show($_.Exception.Message,'DELFIN') }
     })
     $form.Controls.Add($updateButton)
+    $updateButton.BringToFront()
     $subtitle = New-Object Windows.Forms.Label
     $subtitle.Text = 'SSH access, dashboard and working terminal'
     $subtitle.Location = New-Object Drawing.Point(128,65)
-    $subtitle.Size = New-Object Drawing.Size(420,25)
+    $subtitle.Size = New-Object Drawing.Size(310,25)
     $form.Controls.Add($subtitle)
     $combo = New-Object Windows.Forms.ComboBox
     $combo.Location = New-Object Drawing.Point(180,120)
