@@ -179,6 +179,81 @@ class DashboardRelay:
             pass
 
 
+def say(line):
+    """Print to the SSH window, which may be gone already at a disconnect."""
+    try:
+        print(line, flush=True)
+    except (OSError, ValueError):
+        pass
+
+
+def stays_after_disconnect(where, tmux, name, own_tty):
+    """Why a dashboard this connection started with Keep session OFF must
+    still not end with it, or ''.
+
+    The checkbox in the app is the starting value. The dashboard decides
+    afterwards: Keep dashboard switched on there keeps it, and a second
+    connection attached to the same tmux session is still using it.
+    """
+    try:
+        listed = subprocess.run([tmux, 'list-clients', '-t', '=' + name, '-F', '#{client_tty}'],
+                                capture_output=True, text=True, timeout=5)
+        output = getattr(listed, 'stdout', '') if listed.returncode == 0 else ''
+        output = output if isinstance(output, str) else ''
+        others = [tty for tty in output.split() if tty != own_tty]
+    except (OSError, subprocess.SubprocessError):
+        others = []
+    if others:
+        return 'another connection is still attached to it'
+    try:
+        from delfin.dashboard import server_record
+        note = where.dashboard()
+        if note.get('running') is not True or note.get('tmux') != name:
+            return ''
+        server = server_record.running()
+        if not server:
+            return ''
+        kept = [row for row in server_record.kept_dashboards(server, server_record.kernels(server, timeout=3.0))
+                if row.get('state') != 'gone']
+    except Exception:
+        return ''
+    if kept:
+        return 'Keep dashboard is switched on in it (switch it off there, and it ends after its last window closes)'
+    return ''
+
+
+#: How long a dashboard gets to end the way Ctrl+C ends it: its kept agent
+#: sessions move to the agent service before the tmux session goes.
+END_TIMEOUT_S = 30.0
+
+
+def end_dashboard(where, tmux, name):
+    """End the dashboard of tmux session *name* the way Ctrl+C does, then the session.
+
+    A bare kill-session cut the dashboard off mid-way: agent sessions with
+    Keep session on never reached the agent service."""
+    try:
+        note = where.dashboard()
+        pid = int(note.get('pid') or 0) if note.get('running') is True and note.get('tmux') == name else 0
+    except Exception:
+        pid = 0
+    if pid > 1:
+        say('DELFIN: Keep session is off: ending the dashboard this connection started.')
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pid = 0
+        deadline = time.monotonic() + END_TIMEOUT_S
+        while pid and time.monotonic() < deadline:
+            try:
+                if where.dashboard().get('running') is not True:
+                    break
+            except Exception:
+                break
+            time.sleep(0.25)
+    subprocess.run([tmux, 'kill-session', '-t', '=' + name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
 def main():
     from delfin.agent import where
     from delfin.dashboard import session as dashboard_session
@@ -215,6 +290,11 @@ def main():
     if tunnel_path:
         signal.signal(signal.SIGHUP, disconnected)
         signal.signal(signal.SIGTERM, disconnected)
+    own_tty = ''
+    try:
+        own_tty = os.ttyname(0) if os.isatty(0) else ''
+    except OSError:
+        own_tty = ''
     try:
         if created_here:
             port = select_port(preferred)
@@ -229,8 +309,16 @@ def main():
                             'bash -c ' + shlex.quote(command)], check=True)
         run_dashboard_connection(where, dashboard_session, tmux, name, tunnel_path, keep, working, directory, created_here)
     finally:
+        if tunnel_path:
+            # A second hang-up during the cleanup must not cut it in half.
+            signal.signal(signal.SIGHUP, signal.SIG_IGN)
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
         if created_here and not keep:
-            subprocess.run([tmux, 'kill-session', '-t', '=' + name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            why = stays_after_disconnect(where, tmux, name, own_tty)
+            if why:
+                say('DELFIN: The dashboard keeps running: ' + why + '.')
+            else:
+                end_dashboard(where, tmux, name)
         if tunnel_path:
             # Tell Windows cleanup is complete even if an unrelated descendant holds the PTY open.
             print('DELFIN_CONNECTION_CLOSED:' + os.path.basename(os.path.dirname(tunnel_path)), flush=True)
