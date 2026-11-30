@@ -552,51 +552,173 @@ def signers_refusal(wt: Path, base: str) -> str:
     return ""
 
 
-def _harness_secrets() -> list[str]:
-    """The values of every credential this harness holds (``web_tools
-    ._known_secret_values``): the keys a real run or a member could have
-    seen. Never raises, never printed."""
+def _harness_secrets() -> tuple[list[str], bool]:
+    """``(values, complete)``: every credential this harness holds
+    (``web_tools._known_secret_values``) and whether every store could be
+    READ.
+
+    The two are one answer and not two, because the caller's question is a
+    security decision: an empty list means "nothing to find" for a store that
+    is absent and "I could not look" for one that exists and cannot be read,
+    and only ``complete`` tells them apart. Returning the list alone -- what
+    the first version of this check did -- made an unreadable store read as a
+    clean branch, i.e. it failed OPEN on precisely the store whose value no
+    shape check can catch. Never raises, never printed.
+    """
     try:
-        from delfin.agent.web_tools import _known_secret_values
-        return [s for s in _known_secret_values() if isinstance(s, str)]
+        from delfin.agent.web_tools import _known_secret_values, _secret_lookup_complete
+        values = [s for s in _known_secret_values() if isinstance(s, str) and s]
+        return values, bool(_secret_lookup_complete())
     except Exception:
-        return []
+        return [], False
+
+
+def _publication(wt: Path, base: str) -> tuple[str, str]:
+    """``(text, why)``: everything this branch PUBLISHES, for the credential
+    search, or ``("", why)`` when it cannot all be read.
+
+    A branch is not its final tree, it is its history: ``git push`` sends
+    every commit, so a key added in one commit and removed in the next is
+    published in full. The first version of this check read
+    ``git diff base...HEAD`` -- the three-dot form, which is the final tree --
+    and so accepted exactly that branch.
+
+    What is in here, each one a place review measured a key surviving:
+
+    * every commit's patch, read with ``--text`` and ``--no-textconv``: a
+      file marked ``-diff`` in the branch's ``.gitattributes``, and one with a
+      NUL byte, are shown as text instead of "Binary files differ" (measured
+      on a throwaway repository: ``git log -p`` printed neither, ``git log -p
+      --text --no-textconv`` printed both);
+    * the file names of every commit, because a key is also a path;
+    * every author and committer name and address, because a key is also an
+      identity. The configured identity is checked separately by
+      :func:`signers_refusal`; this is about the VALUE being there at all;
+    * every commit message, and ``scratch/PR.md`` -- the body a squash merge
+      publishes.
+
+    Output text never reaches a message or a log: only the caller's refusal
+    sentence does, and it names a place and a form, never a value.
+    """
+    from . import member_files
+    parts: list[str] = []
+    log = git(["log", "--format=commit %H%n%an <%ae>%n%cn <%ce>%n%B",
+               "-p", "--text", "--no-textconv", f"{base}..HEAD"], wt)
+    if log.returncode != 0:
+        # A history the gate could not read is not a clean history. The
+        # three-dot check it replaced failed open here too: an empty string
+        # was searched for keys and found none.
+        return "", ("the branch's history could not be read, so it cannot be shown "
+                    "to carry no key (git log exited "
+                    f"{log.returncode}): {(log.stderr or '').strip()[:160]}")
+    parts.append(log.stdout)
+    try:
+        if member_files.is_regular(wt, "scratch/PR.md"):
+            parts.append("scratch/PR.md\n" + member_files.read_text(wt, "scratch/PR.md",
+                                                                   limit=1 << 20))
+    except OSError as exc:
+        return "", f"scratch/PR.md cannot be read, so the branch cannot be cleared ({exc})"
+    return "\n".join(parts), ""
 
 
 def credential_refusal(wt: Path, base: str, secrets=None) -> str:
     """Why this branch carries a key of the harness, or "".
 
-    Over ``base..HEAD``: the commit messages, the lines the branch ADDS to
-    the tree, and ``scratch/PR.md`` (the text a pull request publishes) are
-    searched for every form of every held key (``realrun.credential_forms``:
-    plain, separated, reversed, rot13, base64, base32, hex). A real run's
-    output is redacted before it reaches the member's tree, and this is the
-    second layer for what reaches a branch by another route -- a member
-    quoting a run's log it saw, a key in an environment dump. The refusal
-    names the place and the form; the value and its encodings are never
-    part of any message, log or record.
+    Over everything the branch publishes (:func:`_publication`): every commit's
+    message, its added lines, its file names and its author and committer, and
+    ``scratch/PR.md``. Each is searched with ``realrun.secret_in`` -- the
+    patterns of every spelling of a held key plus a decoded pass over base64,
+    base32, hex, backslash escapes and one level of compression, from any
+    offset. A real run's output is redacted before it reaches the member's
+    tree, and this is the second layer for what reaches a branch by another
+    route -- a member quoting a run's log it saw, a key in an environment dump.
+
+    Fails CLOSED, in two places, both measured in review of the first version:
+    a credential store that could not be read, and a history git would not
+    read. Either one is a refusal, because "I could not look" must never read
+    as "nothing there".
+
+    The refusal names the place and the form; the value and its encodings are
+    never part of any message, log or record -- and the value is found by the
+    index of the commit, never quoted.
     """
-    from .realrun import credential_forms
-    held = _harness_secrets() if secrets is None else [s for s in secrets if s]
+    from .realrun import secret_in
+    if secrets is None:
+        held, complete = _harness_secrets()
+        if not complete:
+            return ("the credential stores could not all be read, so no branch can be "
+                    "shown to carry no key; fix the store or the branch is not landed")
+    else:
+        held = [s for s in secrets if s]
     if not held:
         return ""
-    places = [("a commit message", git(["log", "--format=%B", f"{base}..HEAD"], wt).stdout)]
-    added = "\n".join(line[1:] for line in git(["diff", "-U0", f"{base}...HEAD"], wt).stdout.splitlines()
-                      if line.startswith("+") and not line.startswith("+++"))
-    places.append(("a line the branch adds", added))
+    text, why = _publication(wt, base)
+    if why:
+        return why
+    for secret in held:
+        form = secret_in(text, secret)
+        if form:
+            where = _publication_place(wt, base, secret)
+            return (f"{where} carries a credential of this harness in {form} form; "
+                    "a key leaves this host in no spelling")
+    return ""
+
+
+def _publication_place(wt: Path, base: str, secret: str) -> str:
+    """Which part of what the branch publishes carries *secret*, or a phrase
+    saying it is somewhere in the history.
+
+    Read per commit, so the refusal can name the commit that ADDED the key --
+    a later commit that removes it does not unpublish it, and the author needs
+    to know which one to rewrite. Says which part, never why it matched.
+    """
+    from .realrun import secret_in
     from . import member_files
+    sha = git(["log", "--format=%H", f"{base}..HEAD"], wt).stdout.split()
+    for one in sha:
+        patch = git(["log", "-1", "--format=%an <%ae>%n%cn <%ce>%n%B",
+                     "-p", "--text", "--no-textconv", one], wt)
+        if patch.returncode != 0:
+            continue
+        for part, body in _publication_parts(patch.stdout):
+            if body and secret_in(body, secret):
+                return f"commit {one[:12]} {part}"
     try:
         if member_files.is_regular(wt, "scratch/PR.md"):
-            places.append(("scratch/PR.md", member_files.read_text(wt, "scratch/PR.md", limit=1 << 20)))
+            if secret_in(member_files.read_text(wt, "scratch/PR.md", limit=1 << 20), secret):
+                return "scratch/PR.md"
     except OSError:
         pass
-    for secret in held:
-        for name, pattern in credential_forms(secret):
-            for place, text in places:
-                if text and pattern.search(text):
-                    return (f"{place} carries a credential of this harness in {name} form; "
-                            "a key leaves this host in no spelling")
-    return ""
+    return "the branch's history"
+
+
+def _publication_parts(patch: str) -> list[tuple[str, str]]:
+    """``(where, text)`` for the four places one commit's output carries.
+
+    Parsed from ONE ``git log -1 --format=... --name-only -p --text
+    --no-textconv`` output, whose layout is fixed and was measured rather than
+    assumed: two identity lines, the message, a blank line, then the names and
+    the patches. Splitting it four ways from the same text is what makes the
+    file-name and identity places cheap; four separate git calls would be
+    four walks of the same history.
+    """
+    lines = patch.splitlines()
+    if len(lines) < 2:
+        return []
+    author, committer = lines[0], lines[1]
+    rest = lines[2:]
+    names, added, message = [], [], []
+    for line in rest:
+        if line.startswith("diff --git "):
+            names.append(line[len("diff --git "):])
+        elif line.startswith("+") and not line.startswith("+++"):
+            added.append(line[1:])
+        elif not names and not added:
+            message.append(line)
+    return [("an author or committer name", author + "\n" + committer),
+            ("a commit message", "\n".join(message)),
+            ("a line the branch adds", "\n".join(added)),
+            ("a file name the branch adds", "\n".join(names))]
 
 
 def _non_public_pattern() -> re.Pattern:
