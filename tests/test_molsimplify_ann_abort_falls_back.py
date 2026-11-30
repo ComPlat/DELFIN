@@ -33,6 +33,7 @@ from __future__ import annotations
 import json
 import os
 import signal
+import subprocess
 import time
 from pathlib import Path
 
@@ -359,8 +360,12 @@ def test_a_wall_budget_bounds_the_build_and_stops_later_geometries(
 
     # The first geometry gets its (budgeted) attempts and is timed out; the
     # second, reached after the budget ran out, is never attempted.
-    assert per_geo["oct"] == "timed out after 1 s"
-    assert per_geo["oct_ann"] == "ANN attempt timed out after 1 s"
+    # The ANN attempt's join bound is the per-attempt cap (1.5 s, the budget
+    # was still full), so it is recorded with the cap and no budget note; the
+    # retry's bound is whatever the budget had left (under 1.5 s), so it is
+    # recorded with that (rounded) bound and named wall budget.
+    assert per_geo["oct"] == "timed out after 1 s (wall budget)"
+    assert per_geo["oct_ann"] == "ANN attempt timed out after 2 s"
     assert per_geo["sq"] == "not started: wall budget used"
     assert frames == []
     # Without the budget the same build would take up to two geometries x two
@@ -464,3 +469,65 @@ def test_a_timed_out_retry_is_recorded_as_timed_out(monkeypatch, tmp_path):
     assert per_geo["oct_ann"] == "ANN attempt timed out after 1 s"
     assert per_geo["oct"] == "timed out after 1 s"
     assert frames == []
+
+
+def test_a_timed_out_budget_attempt_records_the_budget_bound(monkeypatch, tmp_path):
+    """A hung attempt whose join bound the wall budget set (it is smaller than
+    the per-attempt cap) is recorded with that bound and named wall budget --
+    the record says the time that was really spent, not int(DEFAULT_TIMEOUT)."""
+    def fake_child(inputs, timeout=None):
+        return (None, None, True)  # hangs, in every attempt
+
+    monkeypatch.setattr(eb, "DEFAULT_TIMEOUT", 5.0)
+    monkeypatch.setattr(eb, "_molsimplify_child", fake_child)
+    monkeypatch.setattr(eb, "molsimplify_inputs",
+                        lambda spec: [("oct", {"-geometry": "oct"})])
+
+    work = tmp_path / "work"
+    frames, extra = eb._run_molsimplify({"cn": 6}, str(work), {"wall_s": 2.0})
+    per_geo = extra["per_geometry"]
+
+    # The wall_s budget (2 s) is smaller than DEFAULT_TIMEOUT (5 s), so each
+    # attempt's join bound is the budget, not the cap: the record names that
+    # bound (whole seconds) and says the budget set it.
+    assert per_geo["oct"] == "timed out after 2 s (wall budget)"
+    assert per_geo["oct_ann"] == "ANN attempt timed out after 2 s (wall budget)"
+    assert frames == []
+
+
+def test_build_frames_gives_molsimplify_the_wall_budget(monkeypatch, tmp_path):
+    """The outer build_frames route hands molSimplify the wall budget
+    (max(30, timeout - 60)) in the request options it writes, so the build
+    stays inside the interpreter limit.  The subprocess call is faked: it reads
+    the request back and returns a clean result, so no tool is actually run."""
+    timeout = 600.0
+    captured = {}
+
+    class _FakeProc:
+        returncode = 0
+
+        def wait(self, timeout=None):
+            return 0
+
+    def fake_popen(cmd, **kwargs):
+        # cmd is [python, -m, delfin.common.external_builders, key, request, result]
+        req = json.loads(Path(cmd[-2]).read_text())
+        captured["options"] = req["options"]
+        Path(cmd[-1]).write_text(json.dumps({"frames": [], "per_geometry": {}}))
+        return _FakeProc()
+
+    monkeypatch.setattr(subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(eb, "tool_python", lambda tool, environ=None: "/fake/python")
+    monkeypatch.setattr("delfin.common.constructor_inputs.input_for",
+                        lambda tool, smiles, geometries=None:
+                        {"smiles": smiles, "options": {}})
+
+    frames, error = eb.build_frames("molsimplify", "[Co]", timeout=timeout,
+                                    workdir=str(tmp_path))
+
+    assert error is None
+    assert frames == []
+    # The wall budget build_frames gives molSimplify: max(30, timeout - 60).
+    # If 'molsimplify' is dropped from the tuple, or 'wall_s' renamed, the key
+    # is absent and this assertion fails.
+    assert captured["options"]["wall_s"] == max(30.0, timeout - 60.0)
