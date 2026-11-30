@@ -30,6 +30,7 @@ Two things are asserted, in the same order a defect would arrive:
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -102,22 +103,41 @@ def test_the_run_writes_no_store_file(_own_state, capsys):
 
 
 def test_the_run_writes_nothing_outside_the_state_root(_own_state, capsys,
-                                                        tmp_path):
+                                                         tmp_path,
+                                                         monkeypatch):
     """The report does not write next to the code or into the home dir.
 
     ``collect`` reads three stores; the defect this names is a report
     that writes its own scratch next to where it was run (a report cache,
     a plot, a temp file left behind). The working directory is watched
-    as well as the state root.
+    as well as the state root -- and the run is made IN it: a listing of
+    a directory the process never entered can only ever be empty, so the
+    assertion would hold for a report that wrote into whatever directory
+    it did run in.
     """
     cwd = tmp_path / "cwd"
     cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    # The probe below proves the watch can fail before the run is judged by
+    # it: a file written here is found by the same listing the assertion
+    # uses. Without this, an empty result would also be what a broken
+    # listing returns.
+    (cwd / "canary").write_text("x", encoding="utf-8")
+    assert "canary" in [p.name for p in cwd.iterdir()], (
+        "the working-directory listing does not see a file that is there; "
+        "the real assertion below would pass no matter what the report did")
+    (cwd / "canary").unlink()
+
     code, _, _ = _run(capsys, "scoreboard")
     assert code == 0
     produced = sorted(p.name for p in cwd.iterdir())
     assert not produced, (
         "delfin-agent scoreboard wrote into the working directory: "
         + ", ".join(produced))
+    # And the running directory really was the watched one: os.getcwd() after
+    # the call is the same path, so a report that used a relative path wrote
+    # here and nowhere else.
+    assert Path.cwd() == cwd.resolve()
 
 
 def test_the_json_report_is_read_only_and_well_formed(_own_state, capsys):
