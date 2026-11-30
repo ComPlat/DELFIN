@@ -426,9 +426,13 @@ for one account shared by people and for one Linux account per person alike.
 Close the app window and SSH terminals. With Keep session off, this stops a
 new dashboard started by the connection. Enable Keep session before connecting
 if you want it to survive disconnecting; Ctrl+C stops the dashboard regardless.
-Download the new ZIP, extract
-into a new folder, then **double-click `Install.cmd`**. It runs the checks
-and updates the installation. The PowerShell commands above remain available.
+The simplest way: **Update** in the app, or **DELFIN Update** in the Start
+menu. It takes the newer app the connected server carries, checks every file
+against the package's checksums and installs it (see Connect Claude Code
+above for how the server is reached). With a new ZIP instead: extract it
+into a new folder, then **double-click `Update.cmd`** (or `Install.cmd`, which
+does the same). It runs the checks and updates the installation. The
+PowerShell commands above remain available.
 Program files are replaced, saved connections and their IDs are preserved. No uninstall is needed.
 The server installation is updated separately.
 Existing saved checkbox choices are preserved. For an existing connection,

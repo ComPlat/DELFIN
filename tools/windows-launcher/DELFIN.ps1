@@ -231,7 +231,7 @@ function Get-ClaudeServerArgs([string]$target, [string]$key) {
 #: The files a package may hold: exactly the program's own (Install.ps1's
 #: list, SHA256SUMS.txt, START-HERE.txt). An invitation (invite.json,
 #: invite_key) never comes with an update.
-$script:PackageFiles = @('Install.cmd','Uninstall.cmd','DELFIN.ps1','Install.ps1','Uninstall.ps1','remote_launcher.py','remote_bootstrap.sh','Test-Launcher.ps1','README.md','DELFIN_logo.png','DELFIN.ico','START-HERE.txt','SHA256SUMS.txt')
+$script:PackageFiles = @('Install.cmd','Update.cmd','Uninstall.cmd','DELFIN.ps1','Install.ps1','Uninstall.ps1','remote_launcher.py','remote_bootstrap.sh','Test-Launcher.ps1','README.md','DELFIN_logo.png','DELFIN.ico','START-HERE.txt','SHA256SUMS.txt')
 function Test-UpdatePackage([string]$zipPath, [string]$into) {
     # Unpack the package into $into and check it before anything of it runs:
     # only the known files, under windows-launcher/ only, each one matching
