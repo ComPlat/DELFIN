@@ -79,6 +79,12 @@ FORBIDDEN_PREFIXES = tuple(_S.get("land_forbidden_paths") or ("delfin/orca_knowl
 #: digit to be a name.
 HOME_PATH = re.compile(r"/home/(?=[A-Za-z0-9_.-]*[A-Za-z0-9])[A-Za-z0-9_.-]+")
 
+#: Where `bench gate --out` writes the foundation gate's measurement, relative
+#: to the branch it measured. The land stage reads it and reports it as an
+#: advisory line (``_foundation_gate_line``): one path, named once, so the
+#: writer and the reader cannot drift.
+GATE_RECORD = "test-evidence/foundation-gate.json"
+
 
 def sh(args, cwd=None, timeout=1800):
     return subprocess.run(args, cwd=cwd, capture_output=True, text=True, timeout=timeout)
@@ -637,6 +643,56 @@ def trailer_models(wt: Path, base: str) -> list[str]:
     return out[:6]
 
 
+def _foundation_gate_line(wt: Path) -> list[str]:
+    """The foundation gate's recorded verdict, as ONE advisory line.
+
+    This is the gate's first consumer in the product. Until now `bench gate`
+    was a verb a person had to remember: a mechanism mounted in a CLI help
+    text and nowhere else, which is the defect class this repository calls
+    "built and never mounted". The land stage now reports it.
+
+    WHY ADVISORY AND NOT A BLOCKER. The gate spends a real model call on every
+    task on both sides, so it is run deliberately and offline, and its record
+    is what is read here -- the land stage does not run it. A land stage that
+    silently started spending API calls per member would be a worse defect than
+    the one this closes, so a missing record is not a refusal either: a branch
+    whose author never ran the gate still lands on its own evidence, and this
+    line says the gate was not asked. That is the honest report, and it is why
+    the line starts with "foundation gate: not measured" rather than staying
+    silent.
+
+    The record is written by `bench_gate.write_record` under
+    ``test-evidence/foundation-gate.json``; it is read through the same
+    ``member_files`` helper every other harness read of a member's tree uses,
+    because a member can replace a file in its own tree with a link.
+
+    Returns [] when the branch's tree carries no ``bench_gate`` at all (a
+    branch from before the module existed), so the line is not invented for a
+    tree that cannot answer.
+    """
+    from . import member_files
+    if not member_files.is_regular(wt, GATE_RECORD):
+        return ([f"foundation gate: not measured (no {GATE_RECORD} on the "
+                 f"branch; `delfin-agent bench gate <branch> --yes` writes it)"]
+                if member_files.is_regular(wt, "delfin/agent/bench_gate.py")
+                else [])
+    try:
+        body = json.loads(member_files.read_text(wt, GATE_RECORD, limit=1 << 20))
+    except (OSError, ValueError) as exc:
+        # An unreadable record is reported as such: "there is a file and it
+        # does not parse" and "there is no file" are different states, and a
+        # silent [] for the first would read as the second.
+        return [f"foundation gate: record unreadable ({type(exc).__name__})"]
+    verdict = str(body.get("verdict") or "UNKNOWN")
+    pop = body.get("population") or {}
+    return [f"foundation gate: {verdict} (exit {body.get('exit_code', '?')}, "
+            f"suite v{body.get('suite_version', '?')}, "
+            f"{pop.get('measured', '?')}/{pop.get('tasks', '?')} tasks measured, "
+            f"{pop.get('refused', 0)} refused, "
+            f"{body.get('head_ref') or 'branch'} vs "
+            f"{body.get('base_ref') or 'base'}) -- advisory, not a blocker"]
+
+
 def check(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = "") -> tuple[bool, str]:
     if git(["log", "--oneline", f"{base}..HEAD"], wt).stdout.strip() == "":
         return False, f"no commits beyond {base}"
@@ -698,7 +754,8 @@ def check(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = "") 
     why = proof_refusal(wt, base, run=run, tid=tid)
     if why:
         return False, why
-    return True, " | ".join(results + ["every package proved"])
+    return True, " | ".join(results + ["every package proved"]
+                            + _foundation_gate_line(wt))
 
 
 # ---------------------------------------------------------------------------

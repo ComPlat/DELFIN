@@ -1132,6 +1132,22 @@ def _is_branch_form(args: Any) -> bool:
     return _ref_resolves(raw)
 
 
+def _default_out_path() -> Path:
+    """Where the record goes when ``--out`` is not given: the land stage's path.
+
+    Read from ``swarm.land.GATE_RECORD`` -- the module that READS the file --
+    so there is one spelling of it. Falls back to the same literal only when
+    that module cannot be imported, which is a tree without a swarm package and
+    therefore without a land stage to report to.
+    """
+    try:
+        from .swarm import land as _land
+        rel = str(_land.GATE_RECORD)
+    except Exception:                                          # noqa: BLE001
+        rel = "test-evidence/foundation-gate.json"
+    return Path(os.getcwd()) / rel
+
+
 def cli_gate(args: Any) -> int:
     """``bench gate <branch>`` through the real CLI entry point."""
     branch = (str(getattr(args, "branch", "") or "").strip()
@@ -1189,7 +1205,13 @@ def cli_gate(args: Any) -> int:
                    provider=str(getattr(args, "provider", "") or ""),
                    backend=str(getattr(args, "backend", "") or "api"),
                    run_task=_product_run_task,
-                   out_path=str(getattr(args, "out", "") or ""))
+                   # The record is where the land stage looks for it unless
+                   # the person names another path: `--out` was optional and
+                   # defaulted to writing NOTHING, so the one consumer of this
+                   # measurement would have read "not measured" on every branch
+                   # that ran the gate correctly. `land.GATE_RECORD` is imported
+                   # rather than repeated, so writer and reader cannot drift.
+                   out_path=str(getattr(args, "out", "") or _default_out_path()))
     except FileNotFoundError as exc:
         print(f"bench gate: {exc}", file=sys.stderr)
         return 2
