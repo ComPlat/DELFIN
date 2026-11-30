@@ -4685,7 +4685,13 @@ def _agent_workspace_from_launch(launch_cwd: str, fallback) -> "Path":
         return fallback
     p = _P(lc).expanduser()
     for base in [p, *p.parents]:
-        if (base / "delfin" / "__init__.py").exists():
+        # Another account's home on the way up (/home/delfin beside
+        # /home/<person>) cannot be read: not a checkout, not an error.
+        try:
+            found = (base / "delfin" / "__init__.py").is_file()
+        except OSError:
+            found = False
+        if found:
             return base
     return p
 

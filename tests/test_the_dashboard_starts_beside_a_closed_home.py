@@ -58,3 +58,31 @@ def test_a_checkout_above_is_still_found(tmp_path):
                           capture_output=True, text=True, timeout=60)
     assert done.returncode == 0, done.stderr
     assert Path(done.stdout.strip()) == repo
+
+
+@pytest.mark.skipif(os.name == "nt" or getattr(os, "geteuid", lambda: 0)() == 0,
+                    reason="needs POSIX permissions and a non-root user")
+def test_the_agent_and_the_dashboard_skip_a_closed_neighbour_home(tmp_path, monkeypatch):
+    """The same search in three more places: where the agent works
+    (tab_agent: "Engine error: Permission denied: '/home/delfin/__init__.py'"),
+    the dashboard's root, and the agent client's own-repo check."""
+    from delfin.agent import api_client
+    from delfin.dashboard import tab_agent
+    import delfin.dashboard as dashboard
+    home = tmp_path / "home"
+    closed = home / "delfin"
+    closed.mkdir(parents=True)
+    work = home / "anna" / "agent_workspace"
+    work.mkdir(parents=True)
+    closed.chmod(0)
+    try:
+        assert tab_agent._agent_workspace_from_launch(str(work), None) == work
+        monkeypatch.chdir(work)
+        monkeypatch.setitem(sys.modules, "delfin", None)     # not importable: the cwd search runs
+        try:
+            assert dashboard._find_delfin_root() is None
+        finally:
+            monkeypatch.undo()
+        assert api_client._is_delfin_workspace(closed) is False
+    finally:
+        closed.chmod(0o700)

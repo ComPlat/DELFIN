@@ -1334,8 +1334,13 @@ def _find_delfin_root():
     except Exception:
         pass
     # Fallback: legacy cwd-based search (e.g. delfin not importable yet).
+    # A folder of another account on the way up cannot be read: skipped.
     for base in [Path.cwd(), *Path.cwd().parents]:
-        if (base / 'delfin' / '__init__.py').exists():
+        try:
+            found = (base / 'delfin' / '__init__.py').is_file()
+        except OSError:
+            found = False
+        if found:
             return base
     return None
 
