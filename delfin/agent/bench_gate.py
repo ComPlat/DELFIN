@@ -664,7 +664,26 @@ def gate(*, repo: Path | str = "", branch: str, base: str = "origin/main",
     if budget is not None:
         ab_kwargs["budget"] = budget
 
+    parity_rows: list[GateRow] = []
+
+    def _measure_parity(trees: dict[str, Path]) -> None:
+        """Run the parity measurement in the BRANCH's tree, while it exists.
+
+        ``trees`` comes from bench_ab's ``after_sides`` hook: both worktrees,
+        still on disk, after every attempt. Parity is measured against the
+        branch's tree because the runner it drives is IN-PROCESS -- an attempt
+        started from the gate's own checkout imports that checkout's ``delfin``
+        and reports what two front doors did on somebody else's code.
+        A base that does not carry the gate cannot be asked, so there is one
+        tree to measure in, and it is the branch's.
+        """
+        chosen_tree = trees.get("head") or trees.get("base")
+        parity_rows.extend(_parity_rows(
+            chosen, model=model, provider=provider, backend=backend,
+            repeats=repeats, run_task=run_task, log=log, tree=chosen_tree))
+
     try:
+        ab_kwargs["after_sides"] = _measure_parity
         ab_report = _ab.run(**ab_kwargs)
     except _ab.AbRefused as exc:
         return GateReport(
@@ -690,9 +709,12 @@ def gate(*, repo: Path | str = "", branch: str, base: str = "origin/main",
     # A parity row carries the distinct word PARITY-WORSE, so it can never
     # reach exit_code()/worse (which select decision == WORSE): the landing
     # verdict is unchanged by it, and the person still sees the measurement.
-    out.rows += _parity_rows(chosen, model=model, provider=provider,
-                             backend=backend, repeats=repeats,
-                             run_task=run_task, log=log)
+    #
+    # The rows arrive from `_measure_parity`, which runs INSIDE `_ab.run`
+    # (`after_sides`): the branch's worktree is removed by bench_ab's own
+    # `finally`, so a measurement made after `run()` returns would be made in a
+    # directory that no longer exists -- or, worse, silently in the caller's.
+    out.rows += parity_rows
     if out_path:
         write_record(out, out_path)
     return out
@@ -700,7 +722,8 @@ def gate(*, repo: Path | str = "", branch: str, base: str = "origin/main",
 
 def _parity_rows(tasks: list[Any], *, model: str, provider: str,
                  backend: str, repeats: int, run_task: Any,
-                 log: Callable[[str], None]) -> list[GateRow]:
+                 log: Callable[[str], None],
+                 tree: Path | str | None = None) -> list[GateRow]:
     """One parity row per task the fixed list puts in the parity area.
 
     A missing ``run_task`` is a REFUSAL to measure, not a fallback. With None,
@@ -711,6 +734,11 @@ def _parity_rows(tasks: list[Any], *, model: str, provider: str,
     prevent. A caller that wants parity measured passes the product's runner
     (the CLI does) or a scripted one (the tests do); anyone else gets an
     abstention that says so, and no call is made.
+
+    ``tree`` is the branch's worktree and is passed on to ``compare_entries``,
+    which is what makes the row a measurement OF THE BRANCH: the runner it
+    drives is in-process, so without it the attempt would import the checkout
+    the gate was started from and the row would report another tree's answer.
     """
     rows: list[GateRow] = []
     parity_tasks = [t for t in tasks if area_of(t) == "parity"]
@@ -729,7 +757,7 @@ def _parity_rows(tasks: list[Any], *, model: str, provider: str,
         try:
             pair = compare_entries(task, model=model, repeats=repeats,
                                    provider=provider, backend=backend,
-                                   run_task=run_task)
+                                   run_task=run_task, tree=tree)
         except Exception as exc:                            # noqa: BLE001
             # A parity turn that could not run at all is an abstention, not a
             # verdict: the entry points were never compared.
@@ -809,7 +837,8 @@ def entry_run_once(entry: str) -> Callable[..., dict]:
 def compare_entries(task: Any, *, model: str, repeats: int = MIN_REPEATS,
                     provider: str = "", backend: str = "api",
                     engine_factory: Any = None,
-                    run_task: Optional[Callable[..., Any]] = None
+                    run_task: Optional[Callable[..., Any]] = None,
+                    tree: Path | str | None = None
                     ) -> _ab.TaskAB:
     """One task through ``chat -p`` and through the REPL, as a pair.
 
@@ -821,31 +850,60 @@ def compare_entries(task: Any, *, model: str, repeats: int = MIN_REPEATS,
     ``run_task`` is the product's own single-task runner, whose ``run_once``
     keyword is the documented seam for the turn driver
     (benchmark_runner.py:1504, defaulting to ``cli._run_once``).
+
+    ``tree`` is WHERE THE PARITY IS MEASURED, and it is required in practice:
+    the runner is in-process, so without it the attempt imports whatever
+    ``delfin`` the gate process happens to have loaded — the checkout the gate
+    was started from, NOT the branch it is judging. A parity row measured that
+    way says what two front doors did on somebody else's code and is reported
+    against the branch anyway. The gate passes the branch worktree
+    (:func:`_parity_rows`); ``None`` means "the tree this process already
+    imported", which is only correct when the caller IS that tree.
     """
     if repeats < MIN_REPEATS:
         repeats = MIN_REPEATS
     if run_task is None:
         from .benchmark_runner import run_task as run_task  # noqa: F401
 
-    sides: dict[str, _ab.SideResult] = {}
-    for entry in ENTRIES:
-        result = run_task(task, model=model, backend=backend,
-                          provider=provider, repeats=repeats,
-                          engine_factory=engine_factory,
-                          run_once=entry_run_once(entry))
-        flags = list(result.per_run_success or [])
-        side = _ab.SideResult(
-            passes=[] if result.unmeasured else flags,
-            unmeasured=(int(result.n_samples or 1) if result.unmeasured
-                        else 0),
-            errors=[str(result.error or "")][:1] if result.error else [],
-            model=str(result.model or model),
-            task_digest=_ab.task_digest(task),
-        )
-        # bench_ab's pair has a fixed (base, head) order; here base is the
-        # first entry and head the second, so a `regressed` verdict means the
-        # REPL passes less often than `chat -p`.
-        sides[entry] = side
+    # Everything inside this block runs with ``tree`` as the working directory
+    # and first on the import path. Both halves matter: the runner resolves the
+    # task's workspace relative to the CWD, and a fresh `python -c`-style
+    # import of `delfin` would otherwise find the gate's own checkout. The
+    # previous value is restored in a `finally`, so a caller is never left in a
+    # directory it did not choose.
+    directory = Path(tree).expanduser() if tree else None
+    saved_cwd = os.getcwd()
+    saved_path = list(sys.path)
+    try:
+        if directory is not None:
+            if not directory.is_dir():
+                raise ValueError(
+                    f"the tree to measure parity in does not exist: "
+                    f"{directory}")
+            sys.path.insert(0, str(directory))
+            os.chdir(str(directory))
+        sides: dict[str, _ab.SideResult] = {}
+        for entry in ENTRIES:
+            result = run_task(task, model=model, backend=backend,
+                              provider=provider, repeats=repeats,
+                              engine_factory=engine_factory,
+                              run_once=entry_run_once(entry))
+            flags = list(result.per_run_success or [])
+            side = _ab.SideResult(
+                passes=[] if result.unmeasured else flags,
+                unmeasured=(int(result.n_samples or 1) if result.unmeasured
+                            else 0),
+                errors=[str(result.error or "")][:1] if result.error else [],
+                model=str(result.model or model),
+                task_digest=_ab.task_digest(task),
+            )
+            # bench_ab's pair has a fixed (base, head) order; here base is the
+            # first entry and head the second, so a `regressed` verdict means
+            # the REPL passes less often than `chat -p`.
+            sides[entry] = side
+    finally:
+        os.chdir(saved_cwd)
+        sys.path[:] = saved_path
 
     return _ab.TaskAB(task_id=f"{task.id}[{ENTRIES[0]}|{ENTRIES[1]}]",
                       base=sides[ENTRIES[0]], head=sides[ENTRIES[1]],

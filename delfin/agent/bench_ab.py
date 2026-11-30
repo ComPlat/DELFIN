@@ -1080,6 +1080,7 @@ def run(*,
         seed: str = "",
         temperature: str = "",
         log: Callable[[str], None] = print,
+        after_sides: Optional[Callable[[dict[str, Path]], None]] = None,
         ) -> ABReport:
     """Run the paired comparison and return the measurement.
 
@@ -1094,6 +1095,16 @@ def run(*,
     applied per ATTEMPT with the same rule the nightly round uses: the estimate
     joins the day's spend before the attempt starts, and an attempt that would
     push the total past the limit is refused and named.
+
+    ``after_sides`` is called once, with ``{"base": path, "head": path}``, while
+    BOTH worktrees still exist and after every attempt has been made. It exists
+    for the caller that has more to measure in the branch's tree -- the landing
+    gate's entry parity, which runs a real turn and therefore has to read the
+    branch's code rather than the gate's own checkout -- and it is called
+    inside the ``try`` whose ``finally`` removes those trees, because a caller
+    handed a path after the cleanup would be measured on a directory that is
+    gone. An exception it raises is the caller's: it propagates, and the
+    cleanup still happens.
     """
     repo_path = Path(repo or os.getcwd())
     if repeat < 1:
@@ -1252,6 +1263,11 @@ def run(*,
                 selection_rule=rules.get(tid, "")))
 
         _check_pair(report.tasks, model, seed)
+
+        if after_sides is not None:
+            # Inside the try, so the trees are still there: the caller measures
+            # more in them, and the `finally` below removes them either way.
+            after_sides({s.name: Path(s.path) for s in sides if s.path})
     finally:
         from . import worktree as _wt
         # Never remove the repository itself or a directory that CONTAINS it.
