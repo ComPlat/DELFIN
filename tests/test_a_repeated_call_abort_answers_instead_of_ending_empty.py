@@ -225,6 +225,13 @@ def test_the_closing_round_is_sent_with_the_tools_withheld(
     assert any("Tools are NOT available to you now"
                in str((r.get("last_user") or "")) for r in rows), (
         "the tools-less request did not carry the closing prompt")
+    # Exactly ONE such request: the closing round is one ask, not a second
+    # tool loop. The first attempt reused stream_message(no_tools=True),
+    # which ran its own rounds and could trip the same guard again.
+    assert len(rows) == 1, (
+        f"expected one tools-less request, saw {len(rows)}: {rows}")
+    # And the guard is still what ended the turn: five rounds, not twelve.
+    assert len(_result["tool_calls"]) == 5
 
 
 def test_the_models_closing_answer_is_the_turns_answer(
