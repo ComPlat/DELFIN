@@ -326,9 +326,10 @@ if [ "$role" = claude-enroll ]; then
         enroll ${people_person:+--person "$people_person"}
 fi
 if [ "$role" = launcher-package ]; then
-    # "Update" in the app: the Windows package this server's DELFIN carries,
-    # base64 between two markers. The app checks every file against the
-    # package's own checksums before anything of it runs.
+    # "Update" in the app: where the Windows package this server's DELFIN
+    # carries lies. The app copies it with scp (as it copies these scripts)
+    # and checks every file against the package's own checksums before
+    # anything of it runs.
     package=''
     # Beside the checkout the environment imports DELFIN from (a source
     # install: <repo>/tools), the one install.sh set up, or the copy the
@@ -343,9 +344,11 @@ if [ "$role" = launcher-package ]; then
         printf '%s\n' 'DELFIN: This server has no Windows package (tools/delfin-windows-launcher.zip).' >&2
         exit 1
     fi
-    printf 'DELFIN_PACKAGE_BEGIN\n'
-    "$python" -c "$no_cwd"'; import base64; data = open(sys.argv[1], "rb").read(16 * 1024 * 1024 + 1); assert len(data) <= 16 * 1024 * 1024, "package too large"; sys.stdout.write(base64.b64encode(data).decode())' "$package"
-    printf '\nDELFIN_PACKAGE_END\n'
+    package=$(readlink -f -- "$package")
+    case "$package" in
+        *[!A-Za-z0-9._/-]*) printf '%s\n' 'DELFIN: The Windows package lies under a path the app cannot copy.' >&2; exit 1 ;;
+    esac
+    printf 'DELFIN_PACKAGE_PATH:%s\n' "$package"
     exit 0
 fi
 if [ "$role" = terminal ]; then

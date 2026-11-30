@@ -155,7 +155,11 @@ function Start-Window([string]$kind, [string]$id, [string]$title, [string]$conne
     if (@('Dashboard','Claude','Update') -notcontains $kind) { throw 'Only the dashboard connection, Connect Claude Code and Update are started from the app.' }
     if (-not $connection) { $connection = [guid]::NewGuid().ToString() }
     $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-    $arguments = (@('-NoProfile','-ExecutionPolicy','RemoteSigned','-File',$PSCommandPath,'-Mode',$kind,'-ProfileId',$id,'-ConnectionId',$connection) | ForEach-Object { Quote-NativeArgument $_ }) -join ' '
+    $arguments = if ($kind -eq 'Dashboard') {
+        (@('-NoProfile','-ExecutionPolicy','RemoteSigned','-File',$PSCommandPath,'-Mode','Dashboard','-ProfileId',$id,'-ConnectionId',$connection) | ForEach-Object { Quote-NativeArgument $_ }) -join ' '
+    } else {
+        (@('-NoProfile','-ExecutionPolicy','RemoteSigned','-File',$PSCommandPath,'-Mode',$kind,'-ProfileId',$id,'-ConnectionId',$connection) | ForEach-Object { Quote-NativeArgument $_ }) -join ' '
+    }
     $worker = Start-Process -FilePath $powershell -ArgumentList $arguments -WorkingDirectory $PSScriptRoot -PassThru
     # Connect Claude Code is a one-off window, not a connection to watch.
     if ($kind -eq 'Dashboard') { [void]$script:ownedConnections.Add([pscustomobject]@{ Profile=$id; Connection=$connection; Worker=$worker; Title=$title }) }
@@ -314,13 +318,20 @@ if ($Mode -eq 'Update') {
             }
             break
         }
-        if ($output -notmatch '(?s)DELFIN_PACKAGE_BEGIN\r?\n([A-Za-z0-9+/=]+)\r?\nDELFIN_PACKAGE_END') {
-            throw 'The server sent no DELFIN app package (an older server DELFIN, or none there).'
+        if ($output -notmatch 'DELFIN_PACKAGE_PATH:(/[A-Za-z0-9._/-]+/delfin-windows-launcher\.zip)\r?(\n|$)') {
+            throw 'The server named no DELFIN app package (an older server DELFIN, or none there).'
         }
+        $remotePackage = $Matches[1]
         $work = Join-Path ([IO.Path]::GetTempPath()) ('delfin-update-' + [guid]::NewGuid().ToString())
         [void][IO.Directory]::CreateDirectory($work)
         $zipPath = Join-Path $work 'package.zip'
-        [IO.File]::WriteAllBytes($zipPath, [Convert]::FromBase64String($Matches[1]))
+        # Copied as the app copies its server scripts: scp over the same login.
+        function Update-WorkerControls {}
+        $script:disconnectRequested = $false
+        $scp = Join-Path $env:SystemRoot 'System32\OpenSSH\scp.exe'
+        $code = Invoke-OpenSSH $scp (@('-q') + @(Get-SSHOptions 'Copy') + $identity + @(([string]$p.Target + ':' + $remotePackage), $zipPath))
+        if ($code -ne 0 -or -not (Test-Path -LiteralPath $zipPath)) { throw "The package could not be copied from the server (exit code $code)." }
+        if ((Get-Item -LiteralPath $zipPath).Length -gt 16MB) { throw 'The package is larger than any DELFIN app package.' }
         $folder = Test-UpdatePackage $zipPath (Join-Path $work 'unpacked')
         Write-Host 'Package checked: every file matches its checksum.' -ForegroundColor Green
         $installed = Split-Path -Parent $PSCommandPath
