@@ -117,13 +117,22 @@ Two options are visible without opening Advanced settings:
   A server that requires a password or OTP as well keeps asking for it. Revoke
   a PC by deleting its `delfin-launcher-<name>` line on the server; a server
   account with `~/.config/delfin/launcher-no-keys.conf` never adds keys.
-- **Keep session after disconnect**: disabled by default for new saved connections.
+- **Keep dashboard after disconnect**: disabled by default for new saved connections.
+  It is the same thing as the **Keep dashboard** switch in the dashboard (top
+  right), and only its starting value: once the dashboard is open, that switch
+  decides.
   A server whose account has `~/.config/delfin/launcher-keep.conf` (the
   Raspberry Pi agent box sets it) keeps every connection's dashboard, whatever
   this checkbox says; Ctrl+C still stops it.
-  When off, disconnecting stops the **new dashboard started by this connection**
-  and its tmux shell windows. When on, it uses DELFIN `--keep` and keeps the server
-  and opted-in dashboard kernels available for reconnecting.
+  When off, disconnecting ends the **new dashboard started by this connection**
+  the way Ctrl+C does (agent sessions with Keep session on move to the agent
+  service), then its tmux shell windows. It stays instead when Keep dashboard
+  was switched on in the dashboard, or when another connection is still
+  attached to it; the SSH window says which.
+  When on, it uses DELFIN `--keep`: the first dashboard window starts with
+  Keep dashboard on and is the one a reconnect returns to. Further windows
+  (a second tab) start with it off, so one checkbox keeps one dashboard and
+  not every window ever opened; switch it on in such a window to keep it too.
 
 The app never kills a dashboard that existed before this connection. Its previous
 lifetime settings remain in effect even if the app's Keep checkbox is off; the

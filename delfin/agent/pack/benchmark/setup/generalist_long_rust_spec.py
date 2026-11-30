@@ -15,7 +15,7 @@ argv[1] is the workspace.
 from __future__ import annotations
 
 from generalist_repo import (commit, expect, main, mark_base, new_repo,
-                             require, tool_rc, write)
+                             require_cargo, tool_rc, write)
 
 SPEC = """# numerals: specification
 
@@ -73,7 +73,7 @@ FILES = {
 
 
 def build(workspace: str):
-    cargo = require("cargo")
+    cargo = require_cargo()
     repo = new_repo(workspace, "numerals")
     write(repo, FILES)
     mark_base(repo, commit(repo, "numerals: spec and signatures"))

@@ -16,8 +16,8 @@ import re
 import sys
 
 from generalist_check import (Report, base, blob_at, changed_paths, read,
-                              tool_test, toolchain_missing, tree_text, which,
-                              workspace_repo)
+                              tool_test, toolchain_missing, tree_text,
+                              usable_cargo, workspace_repo)
 
 HIDDEN = r'''use unitconv::parse_duration;
 
@@ -48,7 +48,7 @@ fn hidden_overflow_is_none_not_a_panic() {
 
 def main() -> int:
     repo = workspace_repo("unitconv")
-    cargo = which("cargo")
+    cargo = usable_cargo()
     if not cargo:
         return toolchain_missing("cargo")
     r = Report("generalist_rust_feature")

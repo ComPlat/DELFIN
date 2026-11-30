@@ -11171,6 +11171,10 @@ class KitToolPermissions:
     # When None, calls to ``ask_user_question`` return a not-available
     # error to the model so it falls back to plain-prose questions.
     ask_user_callback: Optional[Callable[[dict], dict]] = None
+    # The user kept open decisions for themselves in this session ("frage
+    # nach, wenn du nicht sicher bist"; go_ahead.wants_to_be_consulted):
+    # a question that times out then stays theirs (ask_user_question).
+    consult_requested: bool = False
     # Plan-approval callback: receives the plan markdown the agent
     # submitted via ``exit_plan_mode`` and must return a dict::
     #   {"approved": bool, "new_mode": "default"|"acceptEdits"|"bypassPermissions"}
@@ -24367,9 +24371,12 @@ class _DocToolExecutor:
                         f"approval request for '{cmd[:120]}' TIMED OUT — the "
                         "user is away, this is NOT a denial. Do not retry the "
                         "command now (each attempt blocks for the approval "
-                        "window). Continue with read-only work, or use "
-                        "ask_user_question / end your turn so the user can "
-                        "respond when back."
+                        "window), and do not reach its effect another way. "
+                        "The request is parked where the user can still "
+                        "allow it; an approval given later arrives in a "
+                        "following turn. Continue with work that does not "
+                        "need it, then end your turn and say that this "
+                        "approval is still open."
                     )
                 _record_security_event("denied_by_user", "bash", cmd[:80])
                 perms.record_denied_action("bash", cmd)
@@ -29886,14 +29893,37 @@ class _DocToolExecutor:
                 )
             except Exception:
                 _attn_id = ""
-            payload["note"] = (
-                "The question timed out with no user present — the empty "
-                "answer list is NOT a choice. Do not re-ask now; proceed "
-                "with a sensible default or end your turn and wait."
-                + ((" The question was parked in the attention inbox "
-                    f"(event {_attn_id}); a later user answer is injected "
-                    "into a following turn.") if _attn_id else "")
-            )
+            # Two cases. The user kept such decisions for themselves ("wenn
+            # du nicht sicher bist, frage nach": perms.consult_requested,
+            # go_ahead.wants_to_be_consulted): the decision stays theirs.
+            # "Proceed with a sensible default" undid exactly that -- a
+            # session told so asked, waited 300 s, then merged the sheets
+            # the question was about on its own recommendation (2026-11-30).
+            # Otherwise the agent may take the sensible default, names it,
+            # and the question stays open for the user to change it.
+            _parked = ((" The question was parked in the attention inbox "
+                        f"(event {_attn_id}); a later user answer is injected "
+                        "into a following turn.") if _attn_id else "")
+            if getattr(perms, "consult_requested", False):
+                payload["note"] = (
+                    "The question timed out with no user present -- the empty "
+                    "answer list is NOT a choice. The user asked to be "
+                    "consulted on decisions like this one, so it stays "
+                    "theirs: do not pick an option for them, not even the "
+                    "one you recommended, and do not do what depends on the "
+                    "answer. Do not re-ask now. Go on only with work that "
+                    "does not depend on it; then end your turn and say, in "
+                    "your answer, that this question is still open and what "
+                    "waits for it." + _parked)
+            else:
+                payload["note"] = (
+                    "The question timed out with no user present -- the empty "
+                    "answer list is NOT a choice. Do not re-ask now. If one "
+                    "option is a safe, reversible default, you may go on "
+                    "with it: say in your answer which one you took and that "
+                    "the user can still change it. If none is, go on only "
+                    "with what does not depend on the answer and end your "
+                    "turn saying the question is still open." + _parked)
         return json.dumps(payload)
 
     # ------- Planning tools (TaskCreate / Update / List) ------------------
@@ -35616,6 +35646,15 @@ class OpenAIClient(_BaseClient):
         _ask_once = False
         _turn_tool_names: set = set()
         _turn_user_text, _turn_offered = _turn_opening(messages)
+        # "Frage nach, wenn du nicht sicher bist": from then on in this
+        # session, a question that times out stays the user's
+        # (_execute_ask_user_question). Sticky: the instruction was given
+        # for the work, not for one turn of it.
+        try:
+            if self._permissions is not None and _ga.wants_to_be_consulted(_turn_user_text):
+                self._permissions.consult_requested = True
+        except Exception:
+            pass
         # Completion events that arrive as the turn is ENDING. Both drains
         # below are exactly-once: what they hand over is gone from their
         # store, so it has to be acted on in this turn -- nothing in the

@@ -15,7 +15,9 @@ this service), on a cluster in the home every login node shares:
 YOU (what blocks, what failed) and NOTICES (what happened). The inbox
 decides what is open: a finding shows only while its job's ``run_failed``
 entry is pending, and enriches it. An entry of a session this service
-runs is left out -- that session's own rows say it. The files are read
+runs is left out while that session's own rows say it -- not once it is
+parked (``parked``: a question that timed out, a confirmation past its
+window), which the session no longer shows. The files are read
 through the modules' own readers and paths (tolerant of torn lines, and
 redirected under scratch state as the rest of DELFIN's state is).
 
@@ -279,6 +281,35 @@ def item_of(event: dict, *, findings: dict[str, dict], presence: dict[str, dict]
     return item
 
 
+#: How long a confirmation is asked live in its session (kit_confirm's
+#: window, 300 s) and a margin: older and still pending, nobody answered it
+#: there, and the session no longer shows it.
+CONFIRM_WINDOW_S = 330.0
+
+
+def parked(event: dict, now: float) -> bool:
+    """Whether a session's entry waits for the user although the session
+    itself no longer asks it.
+
+    A session of this service says its open requests in its own rows, so
+    its entries are left out of the list -- but only while it asks them.
+    A question is parked when it timed out (api_client parks it then), and
+    a confirmation once its window has passed: from then on the session
+    shows neither, and with them left out too, a question the agent had
+    asked was nowhere to be seen or answered (2026-11-30, a dashboard
+    session hosted here)."""
+    kind = str(event.get("kind") or "")
+    if kind == "question_pending":
+        return True
+    if kind == "confirm_pending":
+        try:
+            created = float(event.get("created_at") or 0.0)
+        except (TypeError, ValueError):
+            return False
+        return created > 0 and now - created >= CONFIRM_WINDOW_S
+    return False
+
+
 def snapshot(own_sessions: set[str] | frozenset[str] = frozenset(), *, now: float | None = None,
              titles: Titles | None = None) -> list[dict]:
     """Every open item, the agent view's order: what blocks, then what
@@ -289,7 +320,7 @@ def snapshot(own_sessions: set[str] | frozenset[str] = frozenset(), *, now: floa
     presence = titles.presence()
     items = []
     for event in _pending_events(now):
-        if str(event.get("session_id") or "") in own_sessions:
+        if str(event.get("session_id") or "") in own_sessions and not parked(event, now):
             continue
         try:
             items.append(item_of(event, findings=findings, presence=presence, titles=titles))
@@ -318,9 +349,30 @@ def _redactor():
 
 def answer(item_id: str, text: str) -> dict:
     """The user's answer to a parked question: the next session in its
-    workspace gets it (the inbox's own exactly-once hand-over)."""
+    workspace gets it (the inbox's own exactly-once hand-over).
+
+    The result names the session the entry belongs to and what it asked
+    (``sessionId``, ``kind``, ``title``), so the service can hand the
+    answer on to that session at once instead of at its next prompt."""
     from .. import attention
-    return attention.answer_item(item_id, text)
+    entry = next((e for e in _pending_events(time.time())
+                  if str(e.get("id") or "") == str(item_id)), {})
+    done = attention.answer_item(item_id, text)
+    if isinstance(done, dict) and done.get("ok"):
+        done = {**done, "sessionId": str(entry.get("session_id") or ""),
+                "kind": str(entry.get("kind") or ""), "title": str(entry.get("title") or "")}
+    return done
+
+
+def continuation(kind: str, title: str, text: str) -> str:
+    """The prompt that hands a late answer to the session that asked: the
+    answer itself, and what it answers (the inbox hands it to the model as
+    well, once -- engine._build_answered_attention_block)."""
+    what = {"question_pending": "question", "confirm_pending": "approval request",
+            "plan_pending": "plan"}.get(kind, "request")
+    asked = re.sub(r"^(Question waiting|Confirmation required):\s*", "", title).strip()
+    return (f"{text}\n\n(Answer given later to your open {what}"
+            + (f": {asked[:160]}" if asked else "") + ". Continue with it now.)")
 
 
 def dismiss(item_id: str) -> dict:
