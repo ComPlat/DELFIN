@@ -179,7 +179,7 @@ def test_a_branch_without_the_spend_flag_is_refused_and_names_the_spend():
     below would see attempts and no refusal), or the refusal stops naming what
     it is refusing.
     """
-    rc, _out, err = _main(["bench", "gate", "gate-me-branch",
+    rc, _out, err = _main(["bench", "gate", "--branch", "gate-me-branch",
                            "--model", "some-model"])
     assert rc == 2, err
     assert "--yes" in err, err
@@ -189,7 +189,8 @@ def test_a_branch_without_the_spend_flag_is_refused_and_names_the_spend():
 def test_a_branch_with_the_flag_still_refuses_a_model_nobody_chose():
     """RED on main. A guessed model would report a comparison of two models as
     a test of the code; --yes alone must not be enough to spend."""
-    rc, _out, err = _main(["bench", "gate", "gate-me-branch", "--yes"])
+    rc, _out, err = _main(["bench", "gate", "--branch", "gate-me-branch",
+                           "--yes"])
     assert rc == 2, err
     assert "--model" in err, err
 
@@ -219,8 +220,14 @@ def test_a_branch_form_is_routed_to_the_gate_not_the_file_comparison(
                                               interval=(0.0, 0.0))])
 
     monkeypatch.setattr(BG, "gate", fake_gate)
-    rc, out, err = _main(["bench", "gate", "feat/cached-turns", "--yes",
-                          "--model", "kit.qwen", "--repeats", "5"])
+    # `--branch` names the ref explicitly. The POSITIONAL form is tested in
+    # tests/test_a_name_that_is_neither_a_run_file_nor_a_ref_says_so.py, where
+    # the point is that only a name git answers for becomes a branch; here the
+    # subject is the routing once the branch question has been asked, and
+    # `feat/cached-turns` is invented on purpose so this cannot depend on a
+    # branch that happens to exist in this checkout.
+    rc, out, err = _main(["bench", "gate", "--branch", "feat/cached-turns",
+                          "--yes", "--model", "kit.qwen", "--repeats", "5"])
     assert rc == 0, err
     assert seen.get("branch") == "feat/cached-turns", seen
     assert seen.get("base") == "origin/main", seen
@@ -236,7 +243,11 @@ def test_a_worse_task_exits_non_zero_through_the_entry_point(
                          reason="outside the spread of main",
                          n_base=3, n_head=3, pass_base=3, pass_head=0,
                          interval=(-1.0, -0.2))]))
-    rc, out, _err = _main(["bench", "gate", "feat/broken", "--yes",
+    # `--branch`: an invented name is not a ref, and the positional form now
+    # asks git rather than the spelling (item 5). Passing an invented branch
+    # AS A POSITIONAL would test the routing question, which has its own file;
+    # this test is about the exit code the gate's verdict produces.
+    rc, out, _err = _main(["bench", "gate", "--branch", "feat/broken", "--yes",
                            "--model", "kit.qwen"])
     assert rc == 1, (rc, out)
     assert "WORSE" in out and "t_bad" in out, out
