@@ -5962,9 +5962,13 @@ def index_new_pdf(
             build_index,
             get_default_index_path,
             get_default_literature_dir,
+            shared_index_reason,
         )
     except Exception as exc:
         return {"ok": False, "error": f"indexer import failed: {exc}"}
+    refused = shared_index_reason(get_default_index_path())
+    if refused:
+        return {"ok": False, "error": refused}
 
     lit = get_default_literature_dir() or _P.home() / "literature"
     final_doc_id = doc_id or p.stem
