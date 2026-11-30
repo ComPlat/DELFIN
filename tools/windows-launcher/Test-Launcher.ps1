@@ -22,7 +22,7 @@ function Assert-Rejected([scriptblock]$action) {
     Assert-That $rejected 'Unsafe input was accepted.'
 }
 $legacy = Normalize-Profile ([pscustomobject]@{ Id=[guid]::NewGuid().ToString(); Target='alice@login.example.org' })
-Assert-That (-not $legacy.KeepSession -and -not $legacy.OpenWorkingTerminal) 'Legacy connections must get explicit session defaults.'
+Assert-That ($legacy.KeepSession -and -not $legacy.OpenWorkingTerminal) 'Legacy connections must get explicit session defaults (keep on, no working shell).'
 Assert-That ($legacy.Directory -eq '' -and $legacy.Executable -eq '' -and $legacy.Port -eq 0) 'Older connections must receive optional defaults.'
 Check-Profile $legacy
 # Verify PowerShell 5.1 JSON arrays are enumerated into profiles, not normalized as one object.
