@@ -278,3 +278,20 @@ def test_the_apps_update_accepts_exactly_the_files_the_package_is_built_from():
     built = sorted(re.findall(r"'([^']+)'", names) + ["SHA256SUMS.txt"])
     assert accepted == built
     assert "invite_key" not in accepted and "invite.json" not in accepted
+
+
+# -- a cluster login node -----------------------------------------------------------------------
+
+def test_no_task_runs_on_a_cluster_login_node_but_files_still_move(home, monkeypatch):
+    """Issue #640: work nobody sits at does not run on a shared login node.
+    A task from this door is such work; files and the job list are light."""
+    _on()
+    monkeypatch.setattr("delfin.hpc_guard.on_login_node", lambda env=None: True)
+    monkeypatch.delenv("DELFIN_LOGIN_NODE_STRICT", raising=False)
+    started = []
+    monkeypatch.setattr(gate.subprocess, "Popen", lambda *a, **k: started.append(a))
+    with pytest.raises(gate.Refused, match="login node"):
+        gate.start_task("compute it")
+    assert started == []
+    assert gate.upload("a.txt", base64.b64encode(b"x").decode())["bytes"] == 1
+    assert gate.list_jobs() == []

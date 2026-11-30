@@ -321,8 +321,24 @@ def _agent_argv(prompt: str, session: str, mode: str) -> list[str]:
     return argv
 
 
+#: What a task from this door is called in the login-node refusal. Not one
+#: of hpc_guard.LOGIN_NODE_INTERACTIVE: nobody sits at it, it runs for as
+#: long as the task does, and on a shared login node that is the work that
+#: got an account suspended (issue #640). Files and the job list stay
+#: available there; tasks run where a scheduler gave the work a node.
+LOGIN_NODE_WHAT = "agent tasks from Claude Code"
+LOGIN_NODE_HOW = ("connect Claude Code to a machine that is not a cluster "
+                  "login node (a workstation, the agent box), or to a node "
+                  "inside a SLURM job")
+
+
 def start_task(prompt: str, session: str = "", mode: str = "") -> dict:
     config = require_enabled()
+    from delfin.hpc_guard import LoginNodeRefused, refuse_on_login_node
+    try:
+        refuse_on_login_node(LOGIN_NODE_WHAT, LOGIN_NODE_HOW)
+    except LoginNodeRefused as exc:
+        raise Refused(str(exc)) from None
     prompt = str(prompt or "").strip()
     if not prompt:
         raise Refused("a task needs some text")
