@@ -65,22 +65,24 @@ permissions:
 
 jobs:
   test-shard:
-    # The fast suite, split by test file over four runners. In one job it
+    # The fast suite, split by test file over six runners. In one job it
     # ran 27-34 min on 2026-10-13 and 47.7 min of tests on 2026-10-15
     # against a 50-minute limit; three of the five runs on main before that
     # were cancelled at the limit. Each shard collects the whole suite and
     # runs the files .github/ci/ci_shards.py assigns it by measured
-    # duration (702 s of the 2810 s measured on the runner). The required
-    # check is `tests (py3.11)` below, which passes only when the four
-    # together ran every collected test exactly once.
+    # duration. The required check is `tests (py3.11)` below, which passes
+    # only when the six together ran every collected test exactly once.
+    # Four shards (702 s each, measured 2026-10-15) had grown to 20-26 min
+    # by 2026-11-29, and one on main was cancelled at its 30-minute limit
+    # at 98 %; six keep a shard near 15 min.
     #
     # Each shard is its own runner, so no state is shared between them.
     # The plan is a function of the commit alone, so a re-run of one shard
     # runs the same files.
     name: tests (py3.11, shard ${{ matrix.shard }} of ${{ strategy.job-total }})
     runs-on: ubuntu-latest
-    # A shard is a quarter of the suite (about 12 min expected); 30 is
-    # 2.5 times that. The unsharded job needed 60 on 2026-10-15 (#276)
+    # A shard is a sixth of the suite (about 15 min on 2026-11-29); 30 is
+    # twice that. The unsharded job needed 60 on 2026-10-15 (#276)
     # after reaching 100 % at 49.5 min. Each test keeps its own 300 s
     # limit (--timeout below), so a hang still fails at once.
     timeout-minutes: 30
@@ -88,7 +90,7 @@ jobs:
       fail-fast: false
       matrix:
         # The verify step in `test` names the same count.
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5, 6]
 
     steps:
       - name: Checkout
@@ -194,7 +196,7 @@ jobs:
     # The required check. It runs whenever the shards ran, whatever they
     # concluded (a job whose needs failed is otherwise skipped, and a
     # skipped required check counts as passed), and fails unless every
-    # shard succeeded AND their reports prove the split complete: four
+    # shard succeeded AND their reports prove the split complete: six
     # reports for this commit, one collected suite, disjoint files, union
     # equal to the suite, every selected test finished. A missing report
     # is a failure.
@@ -230,7 +232,7 @@ jobs:
         if: ${{ !cancelled() }}
         env:
           SHA: ${{ github.sha }}
-        run: python3 .github/ci/ci_shards.py verify shard-reports --shards 4 --sha "$SHA"
+        run: python3 .github/ci/ci_shards.py verify shard-reports --shards 6 --sha "$SHA"
 
   container:
     # agent.bash_isolation = "container", driven for real. The fast suite
@@ -381,8 +383,8 @@ jobs:
     # construction still hold in the environment the paper data comes from.
     #
     # Not a second leg of `test`. The fast suite measured 47.7 minutes of
-    # tests on 3.11 on 2026-10-15 and runs as four shards (test-shard); a
-    # 3.12 leg would be four more runners on every push. So this job runs the
+    # tests on 3.11 on 2026-10-15 and runs as six shards (test-shard); a
+    # 3.12 leg would be six more runners on every push. So this job runs the
     # part the reference environment is about: the
     # MANTA CLI/dashboard parity, formula (every frame carries the whole
     # SMILES) and isomer-identity tests including their slow cases, and the
@@ -494,9 +496,9 @@ jobs:
     # Sharded like test-shard, by the same plan. As one job it ran the whole
     # fast suite under tracing in a 60-minute limit; the suite alone measured
     # 47.7 min of tests on 2026-10-15 and tracing adds to that, so the job
-    # would end at its limit with no report. A shard is about 12 min of
-    # tests (702 s, ci_shards.py plan); 45 leaves room for the tracing
-    # overhead at up to 2.5x. Each shard writes its coverage data file and
+    # would end at its limit with no report. A shard is a sixth of the
+    # suite (about 15 min of tests on 2026-11-29); 45 leaves room for the
+    # tracing overhead at up to 3x. Each shard writes its coverage data file and
     # its shard report; `coverage` combines them.
     name: coverage (shard ${{ matrix.shard }} of ${{ strategy.job-total }})
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
@@ -506,7 +508,7 @@ jobs:
       fail-fast: false
       matrix:
         # The verify step in `coverage` names the same count.
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5, 6]
 
     steps:
       - name: Checkout
@@ -562,7 +564,7 @@ jobs:
           retention-days: 7
 
   coverage:
-    # One report over the four shards' data. Red when the measurement does
+    # One report over the six shards' data. Red when the measurement does
     # not cover the suite: a shard missing, a test that did not finish, or a
     # failing one (ci_shards.py verify, the check `tests (py3.11)` runs). The
     # report is written first, so a partial figure is still there to read,
@@ -653,4 +655,4 @@ jobs:
           for d in coverage-shards/coverage-shard-*/shard-report; do
             [ -d "$d" ] && cp -r "$d" "shard-reports/$(basename "$(dirname "$d")")"
           done
-          python3 .github/ci/ci_shards.py verify shard-reports --shards 4 --sha "$SHA"
+          python3 .github/ci/ci_shards.py verify shard-reports --shards 6 --sha "$SHA"
