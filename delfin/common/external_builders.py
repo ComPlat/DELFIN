@@ -849,7 +849,10 @@ def _run_molsimplify(spec: dict, work: str, options: dict) -> tuple:
     # The wall budget, when the caller gave one (build_frames gives molSimplify
     # one by default, as it does Molassembler): every attempt joins with the
     # smaller of DEFAULT_TIMEOUT and what is left of the budget, so the build
-    # cannot outgrow the interpreter limit and lose every geometry it built.
+    # cannot outgrow the interpreter limit and lose every geometry it built;
+    # a geometry the loop reaches after the deadline has already passed is
+    # skipped before its first attempt and recorded as 'not started: wall
+    # budget used' -- it is never attempted.
     deadline = (time.time() + float(options["wall_s"])
                 if options.get("wall_s") else None)
     for geo, d in molsimplify_inputs(spec):
@@ -863,21 +866,36 @@ def _run_molsimplify(spec: dict, work: str, options: dict) -> tuple:
 
         def attempt(dd):
             """One child attempt: (exit_code, signal, timed_out, xyz files,
-            error text).  Bounded by DEFAULT_TIMEOUT, or by whatever is left
-            of the wall budget when there is one and less than that."""
+            error text, join bound).  Bounded by DEFAULT_TIMEOUT, or by
+            whatever is left of the wall budget when there is one and less
+            than that; the bound the child actually joined with is returned
+            last, so a record can say the time that was really spent, not
+            just the per-attempt cap."""
             if deadline is not None:
                 # min(DEFAULT_TIMEOUT, time left): the attempt never outlives
                 # the per-attempt cap, and never outlives the budget.
                 left = max(0.0, deadline - time.time())
-                c, s, t = _molsimplify_child(dict(dd), min(DEFAULT_TIMEOUT, left))
+                bound = min(DEFAULT_TIMEOUT, left)
+                c, s, t = _molsimplify_child(dict(dd), bound)
             else:
+                bound = DEFAULT_TIMEOUT
                 c, s, t = _molsimplify_child(dict(dd))
             xs = sorted(glob.glob(os.path.join(rd, "**", name + ".xyz"),
                                   recursive=True))
             err = _molsimplify_child_error(rd)
-            return c, s, t, xs, err
+            return c, s, t, xs, err, bound
 
-        code, sig, timed_out, xyzs, _first_err = attempt(d)
+        def timed_out_text(bound):
+            """The record for a hung attempt: the join bound it actually spent,
+            whole seconds (at least one), and '(wall budget)' when the budget,
+            not the per-attempt cap, set that bound."""
+            secs = max(1, round(bound))
+            text = f"{secs} s"
+            if deadline is not None and bound < DEFAULT_TIMEOUT:
+                text += " (wall budget)"
+            return text
+
+        code, sig, timed_out, xyzs, _first_err, bound = attempt(d)
         if timed_out or sig is not None or code != 0 or not xyzs:
             # A failed attempt, in every form the child can take: the
             # bond-length ANN -- a Keras 2.2 model current Keras cannot
@@ -886,7 +904,7 @@ def _run_molsimplify(spec: dict, work: str, options: dict) -> tuple:
             # crash) that left no structure.  The build itself does not need
             # the ANN, so retry it without.  A non-zero exit with a (partial)
             # xyz is failed too: the xyz is discarded with the rundir.
-            per_geo[geo + "_ann"] = (f"ANN attempt timed out after {int(DEFAULT_TIMEOUT)} s"
+            per_geo[geo + "_ann"] = (f"ANN attempt timed out after {timed_out_text(bound)}"
                                      if timed_out
                                      else f"ANN attempt aborted by signal {sig}"
                                      if sig is not None
@@ -895,7 +913,7 @@ def _run_molsimplify(spec: dict, work: str, options: dict) -> tuple:
                                      else "ANN attempt wrote no structure")
             import shutil
             shutil.rmtree(rd, ignore_errors=True)
-            rcode, rsig, rtimeout, xyzs, rerr = attempt(dict(d, **{"-skipANN": "True"}))
+            rcode, rsig, rtimeout, xyzs, rerr, rbound = attempt(dict(d, **{"-skipANN": "True"}))
             if rtimeout or rsig is not None or rcode != 0 or not xyzs:
                 # The retry failed too.  Record its exit code / signal, and
                 # the exception it passed back through the rundir, if any;
@@ -904,7 +922,7 @@ def _run_molsimplify(spec: dict, work: str, options: dict) -> tuple:
                 # by signal is recorded with that signal: the exception is
                 # what the child tried to say, the signal is how it ended.
                 if rtimeout:
-                    per_geo[geo] = f"timed out after {int(DEFAULT_TIMEOUT)} s"
+                    per_geo[geo] = f"timed out after {timed_out_text(rbound)}"
                 elif rerr is not None:
                     # The exception the child left in its rundir, with how the
                     # attempt ended: by signal, or with its exit code.  An
