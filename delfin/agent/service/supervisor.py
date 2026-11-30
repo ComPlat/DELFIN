@@ -2119,12 +2119,24 @@ class Supervisor:
         await self._refresh_attention(force=stale)
         return {"items": self.attention_items, "version": self.attention_version}
 
-    async def _m_attention_answer(self, _client: Client, params: dict) -> dict:
+    async def _m_attention_answer(self, client: Client, params: dict) -> dict:
         text = str(params["text"]).strip()
         if not text:
             raise _Refusal(protocol.INVALID_PARAMS, "an answer needs some text")
         done = await asyncio.to_thread(attention_feed.answer, str(params["id"]), text)
         await self._refresh_attention(force=True)
+        # The session that asked goes on with it now, if this service runs
+        # it (or keeps it asleep): an answer that only waited for the next
+        # prompt left the work standing until somebody typed one.
+        sid = str(done.get("sessionId") or "") if done.get("ok") else ""
+        if sid and (sid in self.sessions or sid in self.dormant):
+            try:
+                await self._forward(client, "session.prompt", {
+                    "sessionId": sid,
+                    "text": attention_feed.continuation(str(done.get("kind") or ""),
+                                                        str(done.get("title") or ""), text)})
+            except Exception:
+                pass            # answered all the same: the next prompt hands it over
         return {"ok": bool(done.get("ok")), "error": str(done.get("error") or "") or None}
 
     async def _m_attention_dismiss(self, _client: Client, params: dict) -> dict:

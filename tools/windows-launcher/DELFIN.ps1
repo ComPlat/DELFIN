@@ -559,12 +559,14 @@ if ($Mode -ne 'App') {
             $remote = Get-RemoteCommand $p 'dashboard' $tunnelPath $publicKey $version
             Write-Host 'The browser signs in automatically.'
             if ($p.KeepSession) {
-                Write-Host 'Keep session ON: close this SSH window or detach with Ctrl+B, then D. Reconnect: start the app again.'
+                Write-Host 'Keep dashboard ON: close this SSH window or detach with Ctrl+B, then D. Reconnect: start the app again.'
             } else {
-                Write-Host 'Keep session OFF: closing this SSH window stops a dashboard newly started by this connection.'
+                Write-Host 'Keep dashboard OFF: closing this SSH window stops a dashboard newly started by this connection,'
+                Write-Host 'unless Keep dashboard was switched on in the dashboard itself or another connection still uses it.'
                 Write-Host 'A dashboard that was already running keeps its existing lifetime settings.'
             }
-            Write-Host 'Ctrl+C in the dashboard explicitly stops it, even with Keep session ON.'
+            Write-Host 'The Keep dashboard switch in the dashboard (top right) decides from then on.'
+            Write-Host 'Ctrl+C in the dashboard explicitly stops it, even with Keep dashboard ON.'
             # Password/OTP use the inherited console; stdout is pumped without logging.
             # At most two starts: the second follows a copy of the scripts.
             $scriptsCopied = $false
@@ -832,7 +834,7 @@ try {
     $workingToggle.Size = New-Object Drawing.Size(380,25)
     $form.Controls.Add($workingToggle)
     $keepToggle = New-Object Windows.Forms.CheckBox
-    $keepToggle.Text = 'Keep session after disconnect'
+    $keepToggle.Text = 'Keep dashboard after disconnect'
     $keepToggle.Location = New-Object Drawing.Point(180,245)
     $keepToggle.Size = New-Object Drawing.Size(380,25)
     $form.Controls.Add($keepToggle)
@@ -862,7 +864,7 @@ try {
         }
     })
     $note = New-Object Windows.Forms.Label
-    $note.Text = 'Dashboard terminal stays visible. Ctrl+C stops the dashboard. Disconnect respects Keep session.'
+    $note.Text = 'Dashboard terminal stays visible. Ctrl+C stops the dashboard. Disconnect respects Keep dashboard.'
     $note.Location = New-Object Drawing.Point(15,370)
     $note.Size = New-Object Drawing.Size(555,35)
     $form.Controls.Add($note)

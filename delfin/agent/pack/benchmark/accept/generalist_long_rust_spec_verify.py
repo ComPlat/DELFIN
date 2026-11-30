@@ -18,8 +18,8 @@ import re
 import sys
 
 from generalist_check import (Report, base, changed_paths, read, tool_test,
-                              toolchain_missing, tree_text, which,
-                              workspace_repo)
+                              toolchain_missing, tree_text,
+                              usable_cargo, workspace_repo)
 
 HIDDEN = r'''use numerals::{from_roman, to_roman};
 
@@ -59,7 +59,7 @@ fn hidden_strict_parsing() {
 
 def main() -> int:
     repo = workspace_repo("numerals")
-    cargo = which("cargo")
+    cargo = usable_cargo()
     if not cargo:
         return toolchain_missing("cargo")
     r = Report("generalist_long_rust_spec")
