@@ -18,9 +18,13 @@ own turns, and nothing joined them per model:
     ``cooperative_stop`` and the attribution columns
     (``agent_role``/``subagent_name``). Population: the surfaces that call
     ``record_turn``/``record_chat_turn`` -- NOT the same set as above. Its
-    ``silent_exit`` is what "a turn that ended without an answer" means
-    here, and it is reported beside its own row count, never divided by
-    the other store's turn count.
+    ``silent_exit`` means "a turn that ended without an answer" and, on the
+    chat path, is computed by ``turn_outcome.ended_without_an_answer`` --
+    the same function the benchmark's ``silent_end`` uses. The dashboard's
+    footer writes the same column from what IT has (the two chunk lists, no
+    error), so it is narrower: a comparison of these two writers' columns
+    compares two rules, not one. Reported beside its own row count, never
+    divided by the other store's turn count.
 ``session_reports/<sid>.manifest.json`` (:mod:`run_manifest`)
     One record per SESSION, whose ``run.termination`` is the engine's own
     ``last_turn_stop_reason`` -- the last turn's. This is the ONLY place

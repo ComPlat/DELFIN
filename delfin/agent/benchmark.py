@@ -689,9 +689,11 @@ class BenchmarkResult:
     # low quality and a red rubric. These three name the difference, from
     # the attempt's own record, and are 0 for an ordinary finished run.
     #: The turn produced no answer text and called no tool, and no error
-    #: explains it -- the same predicate as ``agent_metrics.silent_exit``
-    #: (``tab_agent``'s writer) so the benchmark and the scoreboard count
-    #: one phenomenon, not two.
+    #: explains it. Derived from ``turn_outcome.ended_without_an_answer``,
+    #: the same function ``agent_metrics.record_chat_turn`` writes
+    #: ``silent_exit`` with, so the benchmark and the scoreboard count one
+    #: phenomenon with one rule. The dashboard's footer cannot use it -- it
+    #: has only the two chunk lists and no error -- and says so there.
     silent_end: bool = False
     #: Whether the attempt ended in the engine's ``no_progress_loop``: the
     #: same tool call (names + arguments) ran five rounds in a row.
@@ -1926,24 +1928,24 @@ def caveat_count(text: str) -> int:
     return sum(body.count(marker) for marker in _CAVEAT_MARKERS)
 
 
-#: How a turn ends when it delivers nothing, in the vocabulary the store
-#: that already counts it uses (``agent_metrics.silent_exit``). Named here
-#: rather than written inline so the benchmark and the scoreboard cannot
-#: drift into two definitions of one phenomenon -- which is how the
-#: outcome log and the metric log came to disagree about the same turn.
+#: How a turn ends when it delivers nothing. The rule itself lives in
+#: ``turn_outcome.ended_without_an_answer``, shared with the per-turn
+#: writer (``agent_metrics.record_chat_turn``) so the benchmark and the
+#: metric log cannot drift into two definitions of one phenomenon -- which
+#: is how the outcome log and the metric log came to disagree about the
+#: same turn. Kept as a name here because the scorer reads it per attempt
+#: and its callers pass keywords.
 def ended_silently(*, text: str, tool_calls: Any, error: str) -> bool:
     """Whether the attempt produced neither an answer nor a tool call.
 
     A run that ERRORED delivered nothing either, but its error says why and
-    ``silent_exit`` excludes it for that reason (agent_metrics counts it on
-    the chat path only when there is no error to report). Counted here the
-    same way, so the number means one thing in both places.
+    the shared rule excludes it for that reason. What it counts, and the
+    one caller in the tree that applies a narrower rule on purpose, are
+    stated in ``turn_outcome.ended_without_an_answer``.
     """
-    if str(error or "").strip():
-        return False
-    if str(text or "").strip():
-        return False
-    return not (tool_calls or [])
+    from .turn_outcome import ended_without_an_answer
+    return ended_without_an_answer(text=text, tool_calls=tool_calls,
+                                   error=error)
 
 
 def _score_rubric_against(
