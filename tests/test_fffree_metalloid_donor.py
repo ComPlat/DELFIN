@@ -47,7 +47,7 @@ from delfin.manta.converter_backend import _fffree_isomers
 #     the 2026.3 SERIES, not "all of 2026". A 2026.9+ environment must pass, so
 #     the marker is conditioned on the 2026.3 series only.
 _RDKIT_2026_3 = (int(rdkit.__version__.split(".")[0]) == 2026
-                 and int(rdkit.__version__.split(".")[1]) <= 3)
+                 and int(rdkit.__version__.split(".")[1]) == 3)
 
 # ATOQUV: Pd(II) coordinated by two o-phenylene-bis(dimethylstibine) chelates (4 Sb).
 ATOQUV_PD = ("[CH3][Sb+]1([CH3])[CH2]C2=CC=CC=C2[CH2][Sb+]([CH3])([CH3])[Pd-2]12"
