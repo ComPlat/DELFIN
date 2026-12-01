@@ -856,6 +856,20 @@ def _run_once(engine, prompt: str, *, max_tokens: int = 4096,
                                 None) is not None,
             tool_calls=tool_calls) or _engine_stop)
 
+    # The engine's own stop reason, BEFORE ``classify`` folds it. The
+    # returned ``stop_reason`` is a verdict (``no_progress_loop`` and
+    # ``consecutive_identical_errors`` both arrive as "error"), which is
+    # right for an exit code and wrong for a measurement: the benchmark's
+    # loop counters ask WHICH loop ended the attempt, and it read the
+    # folded word, so a real loop counted as 0 forever -- only a test
+    # double writing the field by hand could make it rise. Carried on the
+    # ENGINE for the same reason ``_tools_after_last_text`` is: the
+    # returned dict's keys are pinned to ``repl.TURN_KEYS``.
+    try:
+        setattr(engine, "_turn_stop_reason_raw", _engine_stop)
+    except (AttributeError, TypeError):
+        pass
+
     return {
         "text": _text,
         "tool_calls": tool_calls,
@@ -3150,6 +3164,40 @@ def _run_usage_subcommand(args: argparse.Namespace) -> int:
     )
 
 
+def _run_scoreboard_subcommand(args: argparse.Namespace) -> int:
+    """The `scoreboard` subcommand: per model, what the stores recorded.
+
+    Registration and argument parsing live in build_parser(); the report
+    itself lives in scoreboard so it can be tested without a parser.
+    Read-only by construction: it opens three existing local stores and
+    prints counts. No message contents, no model call, no API spend --
+    which is why it stays on whatever node it was typed on.
+    """
+    import time as _time
+
+    from . import round_report as _rpt
+    from . import scoreboard as _sb
+
+    since_s = _sb.DEFAULT_WINDOW_S
+    raw = (getattr(args, "since", "") or "").strip()
+    if raw:
+        try:
+            # The same parser `friction --since` uses: a relative span
+            # (12h / 3d) or an ISO-ish date. A bare date is midnight UTC
+            # there, and re-deriving it here would make two reports of the
+            # same window disagree about where it starts.
+            since_s = max(0.0, _time.time() - _rpt.parse_since(raw))
+        except ValueError as exc:
+            print(f"scoreboard: {exc}", file=sys.stderr)
+            return 2
+    data = _sb.collect(since_s=since_s)
+    if getattr(args, "scoreboard_json", False):
+        print(json.dumps(data, indent=1))
+        return 0
+    print(_sb.format_table(data))
+    return 0
+
+
 def _parse_since(raw: str) -> float | None:
     """Seconds-since-epoch window for a ``--since`` value, or None.
 
@@ -3508,16 +3556,10 @@ def cmd_bench(args: argparse.Namespace) -> int:
           f"avg-quality {s['avg_quality']:.1f}   "
           f"total ${s['total_cost_usd']:.4f}   "
           f"{s['total_duration_s']:.1f}s")
-    # The stricter, alongside readings over the same repeats (empty only
-    # in a no-op run, so guard the keys a summarise_run always now emits).
-    if s.get("n_tasks"):
-        print(f"   pass@k {s['n_pass_at_k']}/{s['n_tasks']} "
-              f"({s['pass_at_k_rate']:.0%} >=1 repeat)   "
-              f"pass^k  {s['n_pass_pow_k']}/{s['n_tasks']} "
-              f"({s['pass_pow_k_rate']:.0%} ALL repeats)")
     # Said out loud, never folded into the rate: a run that could not
     # reach the model measured nothing, and a summary that hides that is
-    # how an outage becomes a baseline.
+    # how an outage becomes a baseline. Kept directly beside the rate for
+    # the same reason: it is the reader's first question about it.
     if s.get("n_unmeasured"):
         print(f"  ⚠️  {s['n_unmeasured']} task(s) NOT MEASURED — the request "
               f"never reached the model (endpoint unavailable, connection "
@@ -3525,6 +3567,30 @@ def cmd_bench(args: argparse.Namespace) -> int:
         for _tid in s.get("unmeasured_tasks") or []:
             print(f"       {_tid}")
         print("     Re-run them before comparing this to anything.")
+    # How the attempts ended, beside the rate. A task that looped five
+    # rounds on one read and a task that answered nothing both sit in the
+    # pass rate as an ordinary failure; these three say which happened.
+    # The gate covers all three counters, not only the stop reason. Measured
+    # on the shipped printer: a run of silent ends printed NOTHING -- a
+    # silent end is exactly an attempt that reported no stop reason, so
+    # keying the line on n_stop_reasons_known hid the one phenomenon the
+    # counters exist to expose (n_silent_ends was 1, n_stop_reasons_known 0).
+    # A zero is still not printed for a record that measured nothing: the
+    # line appears when any of the three actually counted something.
+    if (s.get("n_stop_reasons_known") or s.get("n_silent_ends")
+            or s.get("n_no_progress_loop") or s.get("n_identical_rounds")):
+        print(f"   silent ends {s['n_silent_ends']}   "
+              f"no-progress loops {s['n_no_progress_loop']}   "
+              f"identical-error loops {s['n_identical_rounds']}   "
+              f"(stop reason known on "
+              f"{s['n_stop_reasons_known']}/{s['n_tasks']} task(s))")
+    # The stricter, alongside readings over the same repeats (empty only
+    # in a no-op run, so guard the keys a summarise_run always now emits).
+    if s.get("n_tasks"):
+        print(f"   pass@k {s['n_pass_at_k']}/{s['n_tasks']} "
+              f"({s['pass_at_k_rate']:.0%} >=1 repeat)   "
+              f"pass^k  {s['n_pass_pow_k']}/{s['n_tasks']} "
+              f"({s['pass_pow_k_rate']:.0%} ALL repeats)")
     # The cost side, printed whether or not anything went wrong. The rate
     # above cannot move when an answer grows a third hedge or a guard
     # starts refusing honest work -- these are the only numbers that can,
@@ -6990,6 +7056,26 @@ def build_parser() -> argparse.ArgumentParser:
         help=f"Mark groups below N rows (default: "
              f"{_report_costs.MIN_GROUP_ROWS})")
     usage_p.set_defaults(func=_run_usage_subcommand)
+
+    # scoreboard — whether the base holds: per model, from the three stores
+    # that already exist, the turn count, the failure rate by error_type,
+    # silent ends, the two loop stops and the role the turns ran as. Counts
+    # only, so it never carries a prompt or an answer. Light like `usage`:
+    # it reads local JSONL and prints, so it stays off the login-node rule.
+    sb_p = sub.add_parser(
+        "scoreboard",
+        help="Per model: turns, failures by error_type, silent ends, loop "
+             "stops, and the specialist reached -- counts from the "
+             "existing stores, no model call",
+    )
+    sb_p.add_argument(
+        "--since", default="", metavar="SPAN",
+        help="Window: a span (12h, 3d) or a date (2026-09-18). "
+             "Default: the last 7 days")
+    sb_p.add_argument(
+        "--json", action="store_true", dest="scoreboard_json",
+        help="Print the report as JSON instead of a table")
+    sb_p.set_defaults(func=_run_scoreboard_subcommand)
 
     # approvals — the other side of a supervised headless session
     appr = sub.add_parser(

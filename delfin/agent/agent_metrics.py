@@ -570,6 +570,10 @@ def record_chat_turn(engine, result, *, duration_s: float = 0.0,
         except Exception:
             pass
         rec_mode = str(mode or getattr(engine, "mode", "") or "")
+        # One rule for "the turn delivered nothing", shared with the
+        # benchmark's per-attempt counter: turn_outcome.ended_without_an_answer
+        # says what it counts and what it deliberately does not.
+        from delfin.agent.turn_outcome import ended_without_an_answer
         record_turn(TurnMetrics(
             session_id=str(getattr(engine, "session_id", "") or ""),
             model=model,
@@ -593,9 +597,15 @@ def record_chat_turn(engine, result, *, duration_s: float = 0.0,
             # loosely covers; the field itself predates both writers.
             tool_errors=tool_errors,
             tool_calls=int(len(getattr(result, "tool_calls", None) or [])),
-            silent_exit=bool(
-                not str(getattr(result, "text", "") or "").strip()
-                and not getattr(result, "tool_calls", None)),
+            # The chat path HAS the turn's error, so it applies the full
+            # rule rather than the dashboard's narrower one: a turn that
+            # raised delivered nothing either, and its error says why --
+            # counting it as silence would report an outage as a model that
+            # stopped answering.
+            silent_exit=ended_without_an_answer(
+                text=getattr(result, "text", "") or "",
+                tool_calls=getattr(result, "tool_calls", None),
+                error=getattr(result, "error", "") or ""),
             **delegation,
         ))
     except Exception:
