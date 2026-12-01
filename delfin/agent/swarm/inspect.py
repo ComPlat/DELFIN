@@ -459,6 +459,11 @@ def timeline(run: str, member: str, *, trace_root: Any = "",
         if e.get("type") == "result" and e.get("session_id"):
             session = str(e["session_id"])
             break
+    if not session:
+        # A member killed mid-turn left no result line; the stream's first
+        # line still names its session.
+        session = next((str(e["session_id"]) for e in raw
+                        if e.get("type") == "session" and e.get("session_id")), "")
     sizes = result_sizes(session, root=trace_root)
 
     rows: list[dict] = []
@@ -534,6 +539,8 @@ def timeline(run: str, member: str, *, trace_root: Any = "",
             text.append(str(e.get("text") or ""))
             continue
         flush_text()
+        if t in ("session", "run_info"):
+            continue                    # who ran it, not what it did
         if t == "tool_use":
             close_call()
             args = e.get("input")

@@ -167,3 +167,90 @@ def test_a_bound_or_a_digit_count_is_no_count_claim(text):
 
 def test_a_plain_count_is_still_a_count():
     assert [n for n, _ in verify_guard._count_claims("Ich habe 20 Zeilen geschrieben.")] == [20]
+
+
+@pytest.mark.parametrize("text, count", [
+    # The bound must stand right before the number: a bound elsewhere in the
+    # sentence leaves the count a count.
+    ("Höchstens eine Minute später hatte ich 20 Zeilen geschrieben.", 20),
+    ("Die Datei hat 12 Zeilen, höchstens zwei davon sind leer.", 12),
+    ("I wrote 3 files, at most one of them is new.", 3),
+    ("Es sind 11 Dateien.", 11),
+])
+def test_a_count_next_to_a_bound_word_is_still_a_count(text, count):
+    assert [n for n, _ in verify_guard._count_claims(text)] == [count]
+
+
+# -- every swarm reader takes a real stream, first line to last -----------------
+
+def test_the_swarm_reads_a_real_stream_from_its_first_line_to_its_last(
+        monkeypatch, tmp_path, capsys):
+    """A real `chat -p --output-format stream-json` run, written to a member's
+    log, through every swarm reader: the last result, the real-run summary,
+    the friction records and a member's timeline. The new first line
+    (`session`) and `run_info` are read, not mistaken for work."""
+    from delfin.agent.swarm import friction, inspect as swarm_inspect, realrun, wave
+
+    engine = _StubEngine([("text", "Ich lese die Datei. ", ""),
+                          ("tool", "read_file", '{"path": "a.txt"}'),
+                          ("text", "Sie hat 3 Zeilen.", "")])
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    monkeypatch.setattr(agent_cli, "_build_engine", lambda args: engine)
+    monkeypatch.setattr(agent_cli, "_save_session", lambda e, root, **kw: e.session_id)
+    monkeypatch.setattr(agent_cli, "_resume_or_create", lambda e, args: "")
+    _no_tty(monkeypatch)
+    agent_cli.main(["-p", "do it", "--output-format", "stream-json"])
+    text = capsys.readouterr().out
+    lines = [ln for ln in text.splitlines() if ln.strip()]
+    assert json.loads(lines[0])["type"] == "session"
+    assert json.loads(lines[-1])["type"] == "result"
+
+    root = tmp_path / "waves"
+    (root / "w1").mkdir(parents=True)
+    log = root / "w1" / "m1.log"
+    log.write_text(text, encoding="utf-8")
+    wt = tmp_path / "wt"
+    wt.mkdir()
+    (root / "w1" / "state.json").write_text(json.dumps({"agents": {"m1": {
+        "pid": 1, "branch": "wave/w1/m1", "worktree": str(wt), "log": str(log),
+        "task": {"id": "m1", "model": "m", "brief": "PACKAGE m1"}}}}), encoding="utf-8")
+    monkeypatch.setattr(wave, "settings", lambda: dict(
+        wave._DEFAULTS, waves_root=str(root), min_available_gb=0))
+    monkeypatch.setattr(wave, "root", lambda: root)
+
+    last = wave._last_result(log)
+    assert last["stop_reason"] == "done" and last["session_id"] == "sid-1"
+
+    summary = realrun._summary(text)
+    assert summary["stop"] == "done" and summary["tools"] == 1
+    assert summary["answer"].endswith("Sie hat 3 Zeilen.")
+
+    recs = list(friction.records(lines))
+    assert ("end", "done", "tool_calls=1") in [r[:3] for r in recs]
+    assert not [r for r in recs if r[0] == "stop"]
+
+    view = swarm_inspect.timeline("w1", "m1")
+    assert len(view["turns"]) == 1 and view["turns"][0]["stop_reason"] == "done"
+    kinds = [row["kind"] for row in view["events"]]
+    assert "tool" in kinds
+    assert not [k for k in kinds if k.startswith("other:")], kinds
+
+
+def test_the_swarm_sees_an_empty_turn_as_a_stop_and_not_as_done(
+        monkeypatch, tmp_path, capsys):
+    from delfin.agent.swarm import friction, realrun
+
+    engine = _StubEngine([])
+    engine.last_empty_turn = {"thinking_chars": 4000, "tool_calls": 0}
+    _no_tty(monkeypatch)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.setattr(agent_cli, "_build_engine", lambda args: engine)
+    monkeypatch.setattr(agent_cli, "_save_session", lambda e, root, **kw: e.session_id)
+    monkeypatch.setattr(agent_cli, "_resume_or_create", lambda e, args: "")
+    agent_cli.main(["-p", "do it", "--output-format", "stream-json"])
+    text = capsys.readouterr().out
+    assert realrun._summary(text)["stop"] == "empty"
+    recs = list(friction.records(text.splitlines()))
+    assert ("stop", "empty") in [r[:2] for r in recs]
