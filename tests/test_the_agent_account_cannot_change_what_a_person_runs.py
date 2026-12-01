@@ -193,8 +193,8 @@ def test_the_kept_one_account_defaults_give_only_allow_listed_keys(tmp_path):
                   "sandbox_network": {"mode": "open"}, "commit_coauthor_email": "x@y",
                   "max_action_rounds": 40, "subagents": {"max_wall_s": 3600}, "eval_loop": {"enabled": True}},
         "features": {"remote_archive_enabled": False},
-        "docs": {"enabled": False, "index_path": "/home/delfin/x"},
-        "paths": {"calculations_dir": "/home/delfin/calc"},
+        "docs": {"enabled": False, "index_path": "/home/other/x"},
+        "paths": {"calculations_dir": "/home/other/calc"},
         "ui": {"first_start": {"at": "x"}, "tabs": {"order": ["agent"]}},
     }))
     out = tmp_path / "settings-defaults.json"
