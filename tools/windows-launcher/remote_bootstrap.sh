@@ -14,6 +14,8 @@ keep=${7:-0}
 working=${8:-0}
 person=${9:-}
 login_key=${10:-}
+# Set below only when people mode gives this connection a person's home.
+people_person=''
 # One line, nothing else: grep below checks line by line, so a second line
 # would pass unchecked and land in authorized_keys without the restriction.
 case "$login_key" in *$'\n'*|*$'\r'*) login_key='' ;; esac
@@ -305,10 +307,63 @@ if [ -n "$person" ] && [ -f "$HOME/.config/delfin/launcher-people.conf" ]; then
         fi
     done
     export DELFIN_SETTINGS_DEFAULTS="$shared/.delfin_settings.json"
+    # The account's own home: where its authorized_keys lives (a Claude
+    # Code key is registered there, delfin.agent.remote_gate).
+    export DELFIN_ACCOUNT_HOME="$shared"
     export HOME="$person_home" DELFIN_PERSON="$person" DELFIN_RUNTIME_DIR="$person_home/.run"
     # The dashboard's agent works in its launch folder (DELFIN_LAUNCH_CWD).
     if [ -z "$directory" ]; then cd -- "$person_home/agent_workspace"; fi
     printf 'DELFIN: Person %s (%s)\n' "$person" "$person_home"
+    people_person=$person
+fi
+if [ "$role" = claude-enroll ]; then
+    # "Connect Claude Code" in the app: this PC's Claude key (one line on
+    # stdin) is registered for this person -- only if they switched the
+    # access on in the dashboard (Settings > Claude Code access). The key
+    # can then start nothing but delfin.agent.remote_gate's server.
+    export DELFIN_REPO_PATH="$selected_repo"
+    exec "$python" -c "$no_cwd"'; from delfin.agent.remote_gate import main; raise SystemExit(main())' \
+        enroll ${people_person:+--person "$people_person"}
+fi
+if [ "$role" = stop-dashboard ] || [ "$role" = stop-agents ]; then
+    # "More" in the app, as this person (after people mode took on their
+    # home): the dashboard's own stop (Ctrl+C's path), or the emergency stop
+    # of every agent of theirs. Nothing else is run.
+    rc=0
+    if [ "$role" = stop-dashboard ]; then
+        "$python" -c "$no_cwd"'; from delfin.cli_voila import main; raise SystemExit(main())' stop || rc=$?
+    else
+        "$python" -c "$no_cwd"'; from delfin.agent.cli import main; raise SystemExit(main())' \
+            stop-all --yes --reason "the Windows app (More > Stop all agents)" || rc=$?
+    fi
+    [ "$rc" -eq 0 ] && printf 'DELFIN_ACTION_DONE\n'
+    exit "$rc"
+fi
+if [ "$role" = launcher-package ]; then
+    # "Update" in the app: where the Windows package this server's DELFIN
+    # carries lies. The app copies it with scp (as it copies these scripts)
+    # and checks every file against the package's own checksums before
+    # anything of it runs.
+    package=''
+    # Beside the checkout the environment imports DELFIN from (a source
+    # install: <repo>/tools), the one install.sh set up, or the copy the
+    # Pi's per-person set-up keeps for invitations.
+    source_root=$("$python" -c "$no_cwd"'; import delfin, os; print(os.path.dirname(os.path.dirname(os.path.abspath(delfin.__file__))))' 2>/dev/null || true)
+    for candidate in "${selected_repo:+$selected_repo/tools/delfin-windows-launcher.zip}" \
+                     "${source_root:+$source_root/tools/delfin-windows-launcher.zip}" \
+                     /usr/local/lib/delfin/delfin-windows-launcher.zip; do
+        if [ -n "$candidate" ] && [ -f "$candidate" ]; then package=$candidate; break; fi
+    done
+    if [ -z "$package" ]; then
+        printf '%s\n' 'DELFIN: This server has no Windows package (tools/delfin-windows-launcher.zip).' >&2
+        exit 1
+    fi
+    package=$(readlink -f -- "$package")
+    case "$package" in
+        *[!A-Za-z0-9._/-]*) printf '%s\n' 'DELFIN: The Windows package lies under a path the app cannot copy.' >&2; exit 1 ;;
+    esac
+    printf 'DELFIN_PACKAGE_PATH:%s\n' "$package"
+    exit 0
 fi
 if [ "$role" = terminal ]; then
     # The interactive login shell already loaded startup files and activated the environment.

@@ -75,8 +75,10 @@ foreach ($folder in @($desktopFolders | Where-Object { $_ } | Select-Object -Uni
     if (Test-Path -LiteralPath $launcherShortcut) { Remove-Item -LiteralPath $launcherShortcut -Force }
 }
 if ($Programs) {
-    $startShortcut = Join-Path $Programs 'DELFIN.lnk'
-    if (Test-Path -LiteralPath $startShortcut) { Remove-Item -LiteralPath $startShortcut -Force }
+    foreach ($startName in @('DELFIN.lnk','DELFIN Update.lnk')) {
+        $startShortcut = Join-Path $Programs $startName
+        if (Test-Path -LiteralPath $startShortcut) { Remove-Item -LiteralPath $startShortcut -Force }
+    }
 }
 if (Test-Path -LiteralPath $registry) { Remove-Item -LiteralPath $registry -Recurse -Force }
 Write-Host ''

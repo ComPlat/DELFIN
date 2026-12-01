@@ -65,20 +65,27 @@ control character, and the server answers "Permission denied" for a correct
 password. The app never reads or stores the password itself. Use Ctrl+C there to
 stop the dashboard explicitly, including with Keep ON. The optional working
 terminal is still OFF by default. Keep the DELFIN app open while using the browser.
-**Show terminal** brings the current SSH window to the front (Windows
-`AppActivate`) and reports whether Windows could do so; a minimized window
-flashes in the taskbar, click it there. It operates on the active connection
-even if another saved profile is selected.
-**Disconnect** ends all connections started by this app instance. Closing the
-DELFIN settings app ends all connections started by that instance, including a
-pending login. Keep OFF stops dashboards created by those connections; Keep ON
-leaves the server for reconnecting. Pre-existing dashboards keep their lifetime.
-The status line shows Connecting, Connected, Disconnecting or Disconnected.
+The window lists the saved connections; a connected one is marked
+"● connected". **New...** adds an address (`name@host`: a Pi, a server or a
+cluster login node), **Remove** takes the picked one off this PC (nothing on
+the server changes), and a double-click connects. **Connect** sits above
+**Disconnect**; each control is enabled only when it can act: Connect for a
+connection that is not open, Disconnect for the picked one while it is open,
+Remove only while it is not connected. Several connections can be open at
+the same time, each with its own SSH window; the window says how many others
+are open. **Disconnect** ends the picked connection; closing the app ends all
+connections it started, including a pending login. Keep OFF stops dashboards
+created by those connections; Keep ON (the default) leaves the server for
+reconnecting, and the dashboard's own Keep switch decides from then on.
+Pre-existing dashboards keep their lifetime. The status line shows
+Connecting, Connected, Disconnecting or Not connected.
+**⋯ More** holds what is needed only now and then: *Stop the dashboard on
+this server* (`delfin-voila stop` there), *Stop all agents on this server*
+(`delfin-agent stop-all`, the emergency stop; cluster jobs keep running) and
+*Connect Claude Code...* (once per PC). Both stops ask first.
 Only one settings app instance runs per Windows login; clicking the desktop
-shortcut again brings that existing window forward. The launcher permits only
-one active SSH connection. Repeated Start / Reconnect clicks do not start extra
-connections or dashboards. Open further views inside the DELFIN dashboard in
-your browser. Disconnect before changing the SSH destination.
+shortcut again brings that existing window forward. Connecting a connection
+that is already open does not start another one.
 Closing a browser tab alone does not disconnect SSH. Authentication/startup
 failures remain visible. Enable the optional working terminal to keep the SSH
 window visible and switch tmux windows. Reinstall to update the shortcuts; unpin
@@ -230,14 +237,13 @@ installation procedure in the existing DELFIN environment when necessary.
 4. The installer copies the app into `%LOCALAPPDATA%\DELFIN Launcher`, creates
    the **DELFIN** desktop shortcut, and registers **DELFIN SSH Launcher** under
    Windows Settings → Apps → Installed apps. Administrator rights are not needed.
-5. Open DELFIN and enter **SSH server / user@host**, for example
-   `delfin-cluster` or `alice@login.example.org`. This is the only required field.
-   The connection name is generated automatically.
-6. Click **Start / Reconnect** and complete the SSH login when prompted.
+5. Open DELFIN, click **New...** and enter the server as **user@host**, for
+   example `alice@login.example.org`. This is the only required field.
+6. Click **Connect** and complete the SSH login when prompted.
 
 Saved connections contain no passwords or tokens. They are stored in
-`%LOCALAPPDATA%\DELFIN Launcher\profiles.json`. **New** clears the form for a new
-connection. **Save** saves changes; starting also saves automatically.
+`%LOCALAPPDATA%\DELFIN Launcher\profiles.json`. **Connect** saves the picked
+connection with its options.
 
 ## Optional advanced settings
 
@@ -387,7 +393,7 @@ disconnect. Stopping the server with Ctrl+C ends its kernels.
 | Close the browser | SSH and dashboard remain running; reopen the local URL while connected |
 | Close the SSH window / detach with Ctrl+B, D; Keep off | The dashboard created by this connection and its tmux shell windows are stopped |
 | Close the SSH window / detach; Keep on | The local tunnel ends; tmux dashboard remains on the server |
-| Start / Reconnect again | Authenticate again, rebuild tunnel and return to an eligible live kept kernel |
+| Connect again | Authenticate again, rebuild tunnel and return to an eligible live kept kernel |
 | Ctrl+C in the dashboard view | Explicitly stops that dashboard, regardless of Keep |
 | `exit` in the working shell | Closes that tmux working window; does not end the dashboard window |
 
@@ -401,14 +407,38 @@ Stopping a dashboard is not a blanket cancellation of already submitted SLURM or
 other independent cluster jobs. Use DELFIN's normal job cancellation controls for
 those. Existing agent permissions and cleanup/lifeline behavior remain in effect.
 
+## Connect Claude Code
+
+Claude Code on this PC can use your DELFIN agent on the server like a helper: give it
+tasks, continue its sessions, move files in and out of one working folder. No terminal:
+
+1. In the DELFIN dashboard: **Settings > Claude Code access**, tick *Allow Claude Code
+   to use my DELFIN agent*, choose how far it may go (*Ask before changes* is the
+   default; *Ask nothing* is meant for the agent box), **Save**.
+2. In this app: select the connection, press **Connect Claude Code**. It makes a key on
+   this PC (`%USERPROFILE%\.ssh\delfin_claude_ed25519`), registers its public half
+   through your normal login, and adds the server to Claude Code as `delfin-<host>`.
+3. Start a new Claude Code session; the tools `delfin_task`, `delfin_result`,
+   `delfin_jobs`, `delfin_cancel`, `delfin_files`, `delfin_upload` and
+   `delfin_download` are there.
+
+The key can start nothing but DELFIN's agent door (`delfin.agent.remote_gate`): no
+shell, no terminal, no forwarding. Approvals the agent asks for still come to you in
+the dashboard, terminal or phone. Revoke a PC in the same Settings section. It works
+for one account shared by people and for one Linux account per person alike.
+
 ## Update
 
 Close the app window and SSH terminals. With Keep session off, this stops a
 new dashboard started by the connection. Enable Keep session before connecting
 if you want it to survive disconnecting; Ctrl+C stops the dashboard regardless.
-Download the new ZIP, extract
-into a new folder, then **double-click `Install.cmd`**. It runs the checks
-and updates the installation. The PowerShell commands above remain available.
+The simplest way: **Update** in the app, or **DELFIN Update** in the Start
+menu. It takes the newer app the connected server carries, checks every file
+against the package's checksums and installs it (see Connect Claude Code
+above for how the server is reached). With a new ZIP instead: extract it
+into a new folder, then **double-click `Update.cmd`** (or `Install.cmd`, which
+does the same). It runs the checks and updates the installation. The
+PowerShell commands above remain available.
 Program files are replaced, saved connections and their IDs are preserved. No uninstall is needed.
 The server installation is updated separately.
 Existing saved checkbox choices are preserved. For an existing connection,
