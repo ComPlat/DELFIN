@@ -22,6 +22,7 @@ task's ``after: ["run/tid.final"]`` waits for the third marker.
 from __future__ import annotations
 
 import os
+import subprocess
 import threading
 import time
 from pathlib import Path
@@ -73,6 +74,138 @@ def _in_flight(run: str, tid: str) -> bool:
 
 def _mark(run: str, tid: str, kind: str, text: str = "") -> None:
     (wave.run_dir(run) / f"{tid}.{kind}").write_text(text)
+
+
+#: compose names every integrator ``<pkg>-int``; inspect.py classifies the
+#: same suffix. A member ending with commits is accepted as done whatever
+#: its name; only an integrator gets the empty check, because it is the one
+#: member whose whole product is the branch it leaves behind.
+def _is_integrator(tid: str) -> bool:
+    return tid.endswith("-int")
+
+
+def _arm_commits(run: str, task: dict, state: dict) -> list[dict]:
+    """The integrator's arms (its ``collect`` refs) with how many commits
+    each branch is ahead of its base. Refs of other runs are skipped: their
+    worktrees are not this run's to read."""
+    repo = Path(state.get("repo") or ".")
+    out = []
+    for ref in task.get("collect") or []:
+        orun, _, otid = str(ref).partition("/")
+        if orun != run:
+            continue
+        a = (state.get("agents") or {}).get(otid)
+        if not a:
+            continue
+        base = str((a.get("task") or {}).get("base") or "origin/main")
+        try:
+            n = int(wave._git(repo, "rev-list", "--count", f"{base}..{a['branch']}") or 0)
+        except (subprocess.CalledProcessError, OSError, ValueError):
+            n = 0
+        out.append({"id": otid, "branch": a["branch"], "commits": n})
+    return out
+
+
+def _best_arm(run: str, task: dict, wt: Path, arms: list[dict]) -> dict | None:
+    """The arm to hand on when the integrator ends empty: the one whose own
+    measured report says it should land (its first line), then the one with
+    the most commits. The arms' scratch/ sits collected in the integrator's
+    worktree (``scratch/arms/<tid>/``), read through member_files, never by
+    a bare open."""
+    from . import member_files
+    best = None
+    for arm in arms:
+        if not arm["commits"]:
+            continue
+        report = ""
+        try:
+            report = member_files.read_text(wt, f"scratch/arms/{arm['id']}/PR.md",
+                                            limit=2000)
+        except Exception:
+            pass
+        row = {**arm, "lands": report.lstrip("# \n").lower().startswith(("yes", "land"))
+               or "should land" in report[:400].lower()}
+        key = (row["lands"], row["commits"])
+        if best is None or key > (best["lands"], best["commits"]):
+            best = row
+    if best is None:
+        return None
+    # The tests the arm brings, from its branch's diff against its base.
+    repo = Path((wave.load_state(run).get("repo")) or ".")
+    try:
+        files = wave._git(repo, "diff", "--name-only",
+                          f"{task.get('base') or 'origin/main'}..{best['branch']}").split()
+    except (subprocess.CalledProcessError, OSError):
+        files = []
+    best["tests"] = [f for f in files if f.startswith("tests/")]
+    return best
+
+
+def _integrator_empty(run: str, task: dict, a: dict, wt: Path) -> dict | None:
+    """An integrator whose branch is 0 commits ahead while an arm's branch
+    is ahead is not done (w85, 2026-11-30: 9 of 10 integrators ended empty
+    and the lander landed 1 package of 10; the work of 36 arms was lost).
+    Returns the action the stage took, or None when the ending is accepted.
+
+    First such ending: the integrator is resumed ONCE with a note naming
+    the arms that have commits and where their reports are. Second: the
+    wave records ``integrator-empty`` -- an event, a ``<tid>.integrator_empty``
+    marker, and ``scratch/integrator-empty.md`` in the integrator's
+    worktree, which the lander collects with its ``collect`` -- naming the
+    best arm by its own measured report so the lander can take that arm's
+    branch, with the arm's tests. Never silently."""
+    if not _is_integrator(task["id"]):
+        return None
+    state = wave.load_state(run)
+    repo = Path(state.get("repo") or ".")
+    try:
+        own = int(wave._git(repo, "rev-list", "--count",
+                            f"{task.get('base') or 'origin/main'}..{a['branch']}") or 0)
+    except (subprocess.CalledProcessError, OSError, ValueError):
+        own = 0
+    arms = _arm_commits(run, task, state)
+    ahead = [x for x in arms if x["commits"]]
+    if own or not ahead:
+        return None
+    d = wave.run_dir(run)
+    tid = task["id"]
+    listing = ", ".join(f"{x['id']} ({x['commits']} commit(s), {x['branch']})" for x in ahead)
+    if not (d / f"{tid}.empty_resumed").exists():
+        _mark(run, tid, "empty_resumed", listing + "\n")
+        wave.record(run, "integrator_empty_resume", tid, arms=listing)
+        wave.resume(run, tid,
+                    "Your branch is 0 commits ahead of its base, but the arms you "
+                    f"integrate have commits: {listing}. Their reports and scratch/ "
+                    "are in your scratch/arms/. Turn their work into commits on your "
+                    "branch, or finish scratch/PR.md saying what you kept and why "
+                    "nothing should land.")
+        return {"id": tid, "did": "resumed with empty branch",
+                "why": f"0 commits while its arms have commits: {listing}"}
+    best = _best_arm(run, task, wt, arms)
+    lines = [f"# integrator-empty: {tid}", "",
+             f"The integrator ended twice with 0 commits ahead of its base while "
+             f"its arms had commits: {listing}.",
+             "",
+             "The lander should take the best arm's branch as this package:"]
+    if best:
+        tests = ", ".join(best["tests"]) or "(none named)"
+        lines += ["",
+                  f"- branch: {best['branch']} ({best['commits']} commit(s))",
+                  f"- report: scratch/arms/{best['id']}/PR.md"
+                  + (" (its first line says it should land)" if best["lands"] else ""),
+                  f"- real runs: scratch/arms/{best['id']}/realrun/summary.md",
+                  f"- tests: {tests}"]
+    else:
+        lines += ["", "No arm branch could be read; take none of this package."]
+    from . import member_files
+    member_files.write_text(wt, "scratch/integrator-empty.md", "\n".join(lines) + "\n",
+                            make_dirs=True)
+    _mark(run, tid, "integrator_empty", (best or {}).get("branch", "") + "\n")
+    _mark(run, tid, "final", "ended twice with an empty branch while its arms had "
+                             "commits; recorded as integrator-empty\n")
+    wave.record(run, "integrator_empty", tid,
+                arms=listing, best_arm=(best or {}).get("id", ""))
+    return {"id": tid, "did": "integrator-empty", "why": f"arms with commits: {listing}"}
 
 
 def advance(run: str, busy: set | None = None, *, start_real_run=None) -> list[dict]:
@@ -130,6 +263,15 @@ def advance(run: str, busy: set | None = None, *, start_real_run=None) -> list[d
                                  if not killed else "resumed after being ended from outside",
                                  "n": n + 1})
                 continue
+        # An integrator that ended while its branch is empty is not done
+        # (w85): resumed once, then recorded as integrator-empty and handed
+        # on to the lander with the best arm named. An ending accepted here
+        # is checked for commits, so a real-run flow a later tick takes for
+        # an integrator that came back with commits is untouched.
+        empty = _integrator_empty(run, task, a, wt)
+        if empty:
+            done.append(empty)
+            continue
         if task.get("no_realrun"):
             _mark(run, tid, "final", "ended; no real run asked of it\n")
             done.append({"id": tid, "did": "final", "why": "no real run asked of it"})
