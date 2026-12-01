@@ -199,6 +199,11 @@ check_boundary() {
 
 build_and_finish() {
     local run_tests="${1:-}"
+    # The shared QM tools (pi_install.sh installs xtb and crest there): the
+    # install account's folder in root's directory, as src and .venv are.
+    # Made here too, for a box set up before the folder existed.
+    [[ -L "$ROOT/qm_tools" ]] && rm -f "$ROOT/qm_tools"
+    install -d -m 755 -o "$INSTALLER" -g "$INSTALLER" "$ROOT/qm_tools"
     as_installer bash "$ROOT/src/scripts/pi/pi_install.sh" shared-build
     root_agent_env
     root_settings_defaults

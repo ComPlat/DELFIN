@@ -191,7 +191,7 @@ if [[ "$ACCOUNTS" == "1" ]]; then
     usermod -aG delfin-shared "$INSTALL_USER"
     # Root's directory: the agent cannot add, rename or replace anything in it.
     install -d -m 750 -o root -g delfin-shared "$SHARED_ROOT"
-    for d in src .venv python ms-playwright .install; do
+    for d in src .venv python ms-playwright qm_tools .install; do
         [[ -L "$SHARED_ROOT/$d" ]] && rm -f "$SHARED_ROOT/$d"
         install -d -m 755 -o "$INSTALL_USER" -g "$INSTALL_USER" "$SHARED_ROOT/$d"
     done

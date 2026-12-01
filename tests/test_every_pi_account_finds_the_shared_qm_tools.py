@@ -91,3 +91,14 @@ def test_the_agents_shell_finds_delfins_qm_tools_after_the_persons_own(tmp_path,
     found = subprocess.run(["bash", "-c", "xtb"], env={"PATH": os.pathsep.join(path)},
                            capture_output=True, text=True, timeout=30)
     assert found.stdout.strip() == "shared-xtb"
+
+
+def test_the_install_account_may_write_the_shared_qm_folder():
+    """The shared root is root's: the folder must be made for the install
+    account, in the bootstrap and before every build (an existing box)."""
+    boot = (ROOT / "scripts/pi/pi_bootstrap.sh").read_text(encoding="utf-8")
+    assert "for d in src .venv python ms-playwright qm_tools .install; do" in boot
+    build = DEPLOY[DEPLOY.index("build_and_finish() {"):]
+    build = build[:build.index("\n}\n")]
+    made = build.index('install -d -m 755 -o "$INSTALLER" -g "$INSTALLER" "$ROOT/qm_tools"')
+    assert made < build.index('pi_install.sh" shared-build')
