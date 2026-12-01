@@ -269,10 +269,10 @@ os.replace(tmp, path)
 print("  literature index: own copy, %s documents" % data.get("document_count"))
 '
 
-# The person's own literature index and the terminal's bun, from the agent
-# account, where the person has none or only a link into the agent account
-# (people mode linked both; /home/<agent> is 0700, so a person reads
-# nothing through them). Read as the agent account, written as the person.
+# The person's own literature index (data, its paths rewritten), from the
+# agent account, where the person has none or only a link into the agent
+# account (people mode linked it; /home/<agent> is 0700, so a person reads
+# nothing through it). Read as the agent account, written as the person.
 own_runtime() {
     local name="$1" root="$2" deployer="$3" home dhome py
     [[ -n "$deployer" ]] || return 0
@@ -286,19 +286,36 @@ own_runtime() {
         run_as "$deployer" cat "$dhome/.delfin/doc_index.json" \
             | run_as "$name" "$py" -I -c "$INDEX_PY" "$dhome/delfin/src/" "$root/src/"
     fi
-    if run_as "$deployer" test -d "$dhome/.delfin/tools" \
-        && { run_as "$name" test -L "$home/.delfin/tools" || ! run_as "$name" test -e "$home/.delfin/tools"; }; then
+    # The terminal's bun is NOT copied: nothing the agent account can write
+    # may be executed by a person's account. A link into the agent account
+    # goes; the person's DELFIN installs its own, pinned and checksummed
+    # (delfin/agent/service/tui_setup.py), on first use.
+    if run_as "$name" test -L "$home/.delfin/tools"; then
         run_as "$name" rm -f "$home/.delfin/tools"
-        run_as "$name" mkdir -p -m 700 "$home/.delfin/tools"
-        run_as "$deployer" tar -C "$dhome/.delfin/tools" --exclude=./.setup.lock --exclude=./bun-cache -cf - . \
-            | run_as "$name" tar -C "$home/.delfin/tools" --no-same-owner -xf -
-        echo "  terminal runtime: own copy ($(run_as "$name" ls "$home/.delfin/tools" | tr '\n' ' '))"
+        echo "  terminal runtime: the link into the agent account removed; installed on first use"
     fi
 }
 
-# What adopt leaves in the agent account: its caches, its own checkout and
-# keys, and the two files own_runtime gives each person a copy of.
-ADOPT_SKIP=(.cache .run delfin .local .ssh .gitconfig .tmux.conf .delfin/doc_index.json .delfin/tools)
+# What adopt leaves in the agent account: its own checkout, the index
+# own_runtime rebuilds, the runtime the person installs itself, and every
+# key store. Every other top-level dot entry is left too (adopt_skip):
+# shell startup files, .config (autostart, user units) and the like are
+# code a person's login would run, and the folder they come from was
+# writable by the agent account. Only .delfin and .delfin_settings.json
+# are taken.
+ADOPT_SKIP=(delfin .delfin/doc_index.json .delfin/tools .delfin/credentials.json .delfin/credentials.json.bak .delfin/keyring)
+
+# ADOPT_SKIP plus the top-level dot entries of FOLDER other than .delfin
+# and .delfin_settings.json (listed as the agent account).
+adopt_skip() {
+    local deployer="$1" old="$2" e
+    printf '%s\n' "${ADOPT_SKIP[@]}"
+    run_as "$deployer" find "$old" -mindepth 1 -maxdepth 1 -name '.*' -printf '%f\n' 2>/dev/null \
+        | while IFS= read -r e; do
+            [[ "$e" == .delfin || "$e" == .delfin_settings.json ]] || printf '%s\n' "$e"
+        done
+    run_as "$deployer" find "$old/.delfin" -mindepth 1 -maxdepth 1 -name 'credentials*' -printf '.delfin/%f\n' 2>/dev/null || true
+}
 
 # Run as the person after the copy. argv: old folder, own home, agent home,
 # shared root. Links into the agent account go (they lead nowhere this
@@ -371,9 +388,22 @@ if os.path.isdir(projects):
                     to = os.path.join(dst, rel, n)
                     if not os.path.exists(to):
                         shutil.copy2(os.path.join(d, n), to)
-            # The copy under the old name is one adopt made in this home:
-            # what it held is in the new one now.
-            shutil.rmtree(src)
+            # The copy under the old name goes only when every file of it
+            # is in the new one with the same bytes; otherwise it stays.
+            same = True
+            for d, dirs, names in os.walk(src):
+                rel = os.path.relpath(d, src)
+                for n in names:
+                    a, b = os.path.join(d, n), os.path.join(dst, rel, n)
+                    try:
+                        with open(a, "rb") as fa, open(b, "rb") as fb:
+                            same = same and fa.read() == fb.read()
+                    except OSError:
+                        same = False
+            if same:
+                shutil.rmtree(src)
+            else:
+                print("  project memory %s kept beside %s: some files differ" % (e, os.path.basename(dst)))
         moved += 1
 print("  links into the agent account removed: %d; files with new paths: %d; "
       "project memories moved: %d" % (gone, rewritten, moved))
@@ -392,8 +422,9 @@ adopt() {
     run_as "$deployer" test -d "$old" || die "no folder $old"
     py="$(pyexe "$root")"
     echo "==> $name: what $old holds, into $home"
-    local skip=()
-    for e in "${ADOPT_SKIP[@]}"; do skip+=("--exclude=./$e"); done
+    local skip=() skips=()
+    mapfile -t skips < <(adopt_skip "$deployer" "$old" | sort -u)
+    for e in "${skips[@]}"; do skip+=("--exclude=./$e"); done
     # Read as the agent account, written as the person; nothing in the home
     # is overwritten (a file the person changed since stays theirs).
     run_as "$deployer" tar -C "$old" "${skip[@]}" -cf - . \
@@ -402,7 +433,7 @@ adopt() {
     run_as "$name" "$py" -I -c "$ADOPT_PY" "$old" "$home" "$dhome" "$root"
     own_runtime "$name" "$root" "$deployer"
     local prune=()
-    for e in "${ADOPT_SKIP[@]}"; do prune+=(-path "$old/$e" -o); done
+    for e in "${skips[@]}"; do prune+=(-path "$old/$e" -o); done
     # The project memory is compared under its new name (ADOPT_PY moved it).
     local oslug hslug
     oslug="-$(printf '%s' "${old#/}" | tr / -)"
