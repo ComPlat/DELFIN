@@ -24,6 +24,7 @@ import time
 from pathlib import Path
 
 import pytest
+from conftest import child_env
 
 from delfin.agent import remote_gate as gate
 
@@ -227,7 +228,9 @@ def test_the_door_speaks_mcp_on_stdin_and_stdout(home):
     _on()
     gate.upload("hello.txt", base64.b64encode(b"hi").decode())
     repo = str(Path(__file__).resolve().parents[1])
-    env = {**os.environ, "HOME": str(home), "PYTHONPATH": repo}
+    # The suite's child environment (no credentials, private state), with
+    # the door's own HOME: the test's, where its settings were written.
+    env = {**child_env(home), "HOME": str(home), "PYTHONPATH": repo}
     proc = subprocess.Popen([sys.executable, "-c", gate.NO_CWD + "from delfin.agent.remote_gate import main; raise SystemExit(main())", "serve"],
                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             env=env, cwd=str(home), text=True)
