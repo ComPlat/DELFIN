@@ -58,20 +58,27 @@ class DockingAdapter(StepAdapter):
     def runtime_preflight(self, **kwargs):
         from delfin import qm_runtime
         resolved = qm_runtime.resolve_tool(self.engine)
-        if resolved is None and kwargs.get('_allow_install', False) and self.engine in {'vina', 'gnina'}:
+        if resolved is None and kwargs.get('_allow_install', False) and self.engine in {'vina', 'gnina', 'smina'}:
             import re
-            from delfin.tools.bio.environments import ensure_binary
+            from delfin.tools.bio.environments import ensure_binary, recipe
             pattern = (r'AutoDock Vina v([0-9]+\.[0-9]+\.[0-9]+)' if self.engine == 'vina'
                        else re.escape(self.engine) + r' v?([0-9]+\.[0-9]+\.[0-9]+)(?: .*|)')
             match = re.fullmatch(pattern, kwargs['expected_version'].strip())
-            if not match:
+            item = recipe(self.engine)
+            if item.version_banner:
+                if kwargs['expected_version'].strip() != item.version_banner:
+                    raise ValueError('Automatic installation requires the pinned engine/version banner')
+                version = item.version
+            elif match:
+                version = match.group(1)
+            else:
                 raise ValueError('Automatic installation requires an exact named engine/version banner')
-            path = ensure_binary(self.engine, match.group(1))
+            path = ensure_binary(self.engine, version)
             resolved = qm_runtime.ResolvedTool(self.engine, self.engine, path, 'bio_tools')
         if resolved is None:
             raise ImportError(f"optional engine is not installed: {self.engine}")
         # Managed release bytes must be checked before even asking for --version.
-        if self.engine == 'gnina':
+        if self.engine in {'gnina', 'smina'}:
             from delfin.tools.bio.environments import recipe, root
             from delfin.tools.bio.binary_releases import validate_binary
             if (getattr(resolved, 'source', '') == 'bio_tools'

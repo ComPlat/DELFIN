@@ -22,6 +22,7 @@ abzunehmen.
 | Tool | Standardversion | Prüfungen / zusätzliche Abhängigkeiten |
 | --- | --- | --- |
 | Vina | 1.2.5 | `vina --version` |
+| smina | 2019.10.15 | Offizielles statisches Linux-x86_64-Binary; feste SHA-256, Größe, ELF-Architektur und vollständiges Versionsbanner |
 | GNINA | 1.3.3 | Offizielles CUDA-12.8-Release, Linux x86_64; feste SHA-256, Größe, ELF-Architektur und Versionsbanner |
 | Meeko | 0.7.1 | Import und Version; RDKit, gemmi, scipy; Vorbereitungs-/Exportkommandos |
 | PDBFixer | 1.12 | Import und Version; OpenMM 8.4.0 |
@@ -70,7 +71,7 @@ python -m delfin.installer --repair openmm
 ## Noch fehlende Installationsparität
 
 Nicht jeder Adapter besitzt bereits ein verwaltetes Rezept. Insbesondere sind
-smina und ESMFold nicht durch die obige Rezeptliste abgedeckt.
+ESMFold nicht durch die obige Rezeptliste abgedeckt.
 ESMFold benötigt außerdem lokal bereitgestellte, hashgeprüfte Modellgewichte;
 der Adapter lädt sie nicht selbst herunter. Für weitere Predictor-, Design- und
 MD-Backends fehlen zusätzlich Ausführungsadapter oder vollständig geprüfte
@@ -139,3 +140,34 @@ Falsche Banner führen nach der Prüfung zum Abbruch, nicht zu einem Methodenwec
 
 Hier wurden nur synthetische Download-/Prozessgrenzen getestet. Der echte
 2-GB-Download, CPU-/GPU-Start und ein Referenz-Docking bleiben Cluster-Abnahme.
+
+
+## smina: festes statisches Release
+
+`python -m delfin.installer --install smina` und `run_step('smina_dock', ...)`
+nutzen dasselbe isolierte Rezept. Vorhandene Cluster-Module haben Vorrang;
+Autoinstall-Opt-out, Reparatur mit Ownership und Prüfung vor jeder Ausführung
+entsprechen dem GNINA-Pfad. Andere Versionen werden nicht automatisch geladen.
+
+| Eigenschaft | Fester Wert |
+| --- | --- |
+| Rezeptversion | `2019.10.15` |
+| URL | `https://downloads.sourceforge.net/project/smina/smina.static` |
+| SHA-256 | `ffe5e1e78c947f76b0df8805e2c54383d0bbaf2e827a633b643a708cf682a958` |
+| Größe | 9.853.920 Bytes |
+| Plattform | Linux x86_64 |
+| Erwartetes vollständiges Banner | `Smina Oct 15 2019. Based on AutoDock Vina 1.1.2.` |
+
+Die Prüfsumme stammt von der [offiziellen Downloadseite](https://sourceforge.net/projects/smina/files/smina.static/download),
+die Bytezahl aus dem [Workshop der GNINA-Entwickler](https://gnina.github.io/gnina/rsc_workshop2021/).
+Der Dateiname ist upstream veränderbar; geänderte Bytes werden abgelehnt,
+nicht als Update akzeptiert. Der Datumsname ist keine semantische Versionsnummer:
+der Installer prüft deshalb das vollständige Banner statt einer Teilzeichenfolge.
+
+Dieses ältere Binary ist nicht mit dem aktuellen smina-Quellstand gleichzusetzen.
+Der Maintainer beschreibt einen späteren Fix für die Zufallsinitialisierung von
+OpenBabel bei geladenen Liganden im [Upstream-Fehlerbericht](https://sourceforge.net/p/smina/discussion/help/thread/8010aea28d/).
+Ein gesetzter Docking-Seed allein belegt deshalb für dieses Release keine
+Reproduzierbarkeit sämtlicher Ligandenpräparationen. Download, Host-Kompatibilität,
+Version und wissenschaftliche Referenzfälle bleiben auf dem Cluster abzunehmen.
+Hier wurden nur synthetische Download-/Prozessgrenzen getestet.

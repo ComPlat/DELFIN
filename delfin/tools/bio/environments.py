@@ -34,10 +34,15 @@ class Recipe:
     commands: tuple[str, ...] = ()
     dependencies: tuple[str, ...] = ()
     release: Release | None = None
+    version_banner: str | None = None
 
 
 RECIPES = {
     r.name: r for r in (
+        Recipe('smina', '2019.10.15', commands=('smina',), release=Release(
+            'https://downloads.sourceforge.net/project/smina/smina.static',
+            'ffe5e1e78c947f76b0df8805e2c54383d0bbaf2e827a633b643a708cf682a958', 9853920),
+            version_banner='Smina Oct 15 2019. Based on AutoDock Vina 1.1.2.'),
         Recipe('vina', '1.2.5', commands=('vina',)),
         Recipe('gnina', '1.3.3', commands=('gnina',), release=Release(
             'https://github.com/gnina/gnina/releases/download/v1.3.3/gnina.cuda12.8.static',
@@ -77,7 +82,8 @@ def recipe(name: str, version: str | None = None) -> Recipe:
 def specification(item: Recipe) -> list[str]:
     if item.release:
         from dataclasses import asdict
-        return [item.name + '=' + item.version, json.dumps(asdict(item.release), sort_keys=True)]
+        return [item.name + '=' + item.version, json.dumps(asdict(item.release), sort_keys=True),
+                *([item.version_banner] if item.version_banner else [])]
     return ['python=3.11', item.name + '=' + item.version, *item.dependencies]
 
 
@@ -191,7 +197,9 @@ def check_binary(item: Recipe, binary: str) -> dict:
     done = qm_runtime.run_tool(binary, ['--version'], capture_output=True, timeout=30,
                                track_process=True, allow_install=False)
     banner = ((done.stdout or '') + (done.stderr or '')).strip()
-    if done.returncode or not re.search(r'(?<![0-9.])' + re.escape(item.version) + r'(?![0-9.])', banner):
+    version_matches = (banner == item.version_banner if item.version_banner else
+                       bool(re.search(r'(?<![0-9.])' + re.escape(item.version) + r'(?![0-9.])', banner)))
+    if done.returncode or not version_matches:
         raise ValueError('installed binary version check failed: ' + banner)
     return {'binary': binary, 'version': item.version, 'banner': banner}
 

@@ -198,8 +198,8 @@ TOOLS: Tuple[Tool, ...] = (
 
 from delfin.tools.bio.environments import RECIPES as _BIO_RECIPES
 TOOLS += tuple(Tool(item.name, "bio", item.name, modules=item.modules,
-                    size="2.06 GB pinned Linux x86_64 CUDA 12.8 release" if item.release else "",
-                    notice="GNINA: requires a compatible host NVIDIA driver for GPU use; no driver installation." if item.release else "",
+                    size=f"{item.release.size:,} bytes; pinned {item.release.system} {item.release.machine} release" if item.release else "",
+                    notice="GNINA: requires a compatible host NVIDIA driver for GPU use; no driver installation." if item.name == "gnina" else "",
                     aliases=tuple(command for command in item.commands if command != item.name))
                for item in _BIO_RECIPES.values())
 

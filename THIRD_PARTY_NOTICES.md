@@ -200,6 +200,7 @@ their Corresponding Source or a written offer for it.
 | rxembed | <https://github.com/aligfellow/rxembed> (commit 9c0ba5a6) | MIT | `python -m delfin.installer --install rxembed` (own environment, run as an external program) |
 | Molassembler (scine-molassembler 3.0.1) | <https://github.com/qcscine/molassembler> | BSD-3-Clause | `python -m delfin.installer --install molassembler` (own environment, run as an external program) |
 | MetalloGen | <https://github.com/kyunghoonlee777/MetalloGen> (commit fa26e2ad) | BSD-3-Clause | `python -m delfin.installer --install metallogen` (own environment, run as an external program with ORCA) |
+| smina 2019-10-15 | <https://sourceforge.net/projects/smina/> | GPL-2.0 (upstream project licence; OpenBabel-linked static executable) | `python -m delfin.installer --install smina` (fixed SHA-256; external executable, never bundled) |
 | GNINA 1.3.3 | <https://github.com/gnina/gnina/releases/tag/v1.3.3> | Upstream GPL/Apache licensing; the supplied OpenBabel-linked binary uses the GPL terms (see upstream `LICENSE.GNU` and README) | `python -m delfin.installer --install gnina` (fixed release URL and SHA-256; external executable, never bundled) |
 | ORCA | <https://www.faccts.de/> | proprietary (ORCA EULA) | never downloaded; each user installs a licensed copy |
 
