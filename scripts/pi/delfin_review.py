@@ -66,18 +66,34 @@ CLAUDE_JOBS = ".delfin/claude_jobs"
 WITHHELD_NOTE = b"[delfin-review: this file was not copied: its redaction could not be certified]\n"
 
 #: Run as the account: read one file, print it redacted, or exit 3 when the
-#: redaction is not certified. argv: the file.
+#: redaction is not certified. argv: the file, then any further credential
+#: stores whose values must be removed too (a person's own store in the
+#: one-account layout: the account's HOME names only the shared one).
 SCRUB = r"""
 import sys
+from pathlib import Path
 from delfin.agent.output_guard import scrub_secrets_certified
+from delfin.agent.web_tools import _known_secret_values, _secret_lookup_complete
+from delfin.agent.credentials import _read_store
+if not _secret_lookup_complete():
+    sys.exit(3)
+values = list(_known_secret_values())
+for extra in sys.argv[2:]:
+    store = Path(extra)
+    if not (store.exists() or store.is_symlink()):
+        continue
+    try:
+        values += [v for v in _read_store(store, strict=True).values()
+                   if isinstance(v, str) and v]
+    except Exception:
+        sys.exit(3)
 with open(sys.argv[1], "rb") as fh:
     text = fh.read().decode("utf-8", "replace")
-out, certified = scrub_secrets_certified(text)
+out, certified = scrub_secrets_certified(text, exact_values=values)
 if not certified:
     sys.exit(3)
 sys.stdout.write(out)
 """
-
 
 def conf_value(key: str, path: Path = REVIEW_CONF) -> str:
     try:
@@ -100,8 +116,21 @@ _RUNUSER = next((p for p in ("/usr/sbin/runuser", "/sbin/runuser", "/usr/bin/run
 
 def _runuser(user: str, *argv: str, timeout: float = 120,
              env: dict | None = None) -> subprocess.CompletedProcess:
-    return subprocess.run([_RUNUSER, "-u", user, "--", *argv], capture_output=True,
-                          timeout=timeout, env=env or {"PATH": "/usr/bin:/bin", "LC_ALL": "C"})
+    """*argv* as *user*. On a timeout the whole process group goes: killing
+    runuser alone leaves the account's own child running under root's job."""
+    proc = subprocess.Popen([_RUNUSER, "-u", user, "--", *argv], stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, start_new_session=True,
+                            env=env or {"PATH": "/usr/bin:/bin", "LC_ALL": "C"})
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, 9)
+        except OSError:
+            pass
+        proc.communicate()
+        raise
+    return subprocess.CompletedProcess(proc.args, proc.returncode, out, err)
 
 
 def list_files(user: str, folder: str, pattern: str) -> list[tuple[str, int, float]]:
@@ -140,6 +169,22 @@ def python() -> str:
     return value if _PY.fullmatch(value) else ""
 
 
+def person_stores(home: str, folder: str) -> list[str]:
+    """The credential stores of the person a one-account folder belongs to.
+
+    ``people/<name>/...`` is that person's home inside the agent account:
+    their dashboard writes keys to ``people/<name>/.delfin/credentials.json``
+    and the per-person store sits beside the shared one. The account's own
+    HOME names neither, so without them a person's key would reach the copy
+    in clear. Empty for any other folder."""
+    parts = folder.split("/")
+    if len(parts) < 2 or parts[0] != "people" or not _NAME.fullmatch(parts[1]):
+        return []
+    person = parts[1]
+    return [os.path.join(home, "people", person, ".delfin", "credentials.json"),
+            os.path.join(home, ".delfin", f"credentials.{person}.json")]
+
+
 def read_file(user: str, folder: str, name: str) -> bytes:
     """The file, redacted by *user*'s own process (SCRUB) with *user*'s own
     credentials. NotCertified when that is not certain; never raw text."""
@@ -149,7 +194,7 @@ def read_file(user: str, folder: str, name: str) -> bytes:
     home = pwd.getpwnam(user).pw_dir
     env = {"PATH": "/usr/bin:/bin", "LC_ALL": "C.UTF-8", "HOME": home, "USER": user}
     done = _runuser(user, py, "-I", "-c", SCRUB, os.path.join(home, folder, name),
-                    timeout=300, env=env)
+                    *person_stores(home, folder), timeout=300, env=env)
     if done.returncode == 3:
         raise NotCertified(name)
     if done.returncode != 0:
@@ -318,6 +363,8 @@ def main(argv: list[str] | None = None) -> int:
         try:
             data = show(argv[1])
         except (ValueError, OSError) as exc:
+            # A refused read is logged too: an attempt is part of the record.
+            log_access("show-refused", argv[1])
             print(f"delfin-review: {exc}", file=sys.stderr)
             return 2
         log_access("show", argv[1])

@@ -150,6 +150,34 @@ def test_the_account_redacts_its_own_keys_before_root_sees_a_byte(tmp_path):
     assert "thanks" in done.stdout and "[redacted" in done.stdout
 
 
+def test_a_persons_own_key_in_the_one_account_layout_is_redacted_too(tmp_path):
+    """People mode: the account's HOME names only the shared store, but a
+    person who set a key has their own store in people/<name>/.delfin.
+    read_file hands SCRUB that store as well, so neither key reaches root."""
+    home = tmp_path / "delfin"
+    (home / ".delfin").mkdir(parents=True)
+    shared_key = "Zq8mXw3pLr7tNv2bKc9dHs4fJy6g"
+    (home / ".delfin" / "credentials.json").write_text(json.dumps({"KIT_API_KEY": shared_key}))
+    person = home / "people" / "silvia"
+    (person / ".delfin" / "agent_sessions").mkdir(parents=True)
+    own_key = "Pw4nRt8vLx2cQm6jHk9sDf3gBy7z"
+    (person / ".delfin" / "credentials.json").write_text(json.dumps({"BLABLADOR_API_KEY": own_key}))
+    for store in (home / ".delfin" / "credentials.json", person / ".delfin" / "credentials.json"):
+        os.chmod(store, 0o600)
+    chat = person / ".delfin" / "agent_sessions" / "s.json"
+    chat.write_text(json.dumps({"text": f"keys {shared_key} and {own_key}, thanks"}) + "\n")
+    stores = review.person_stores(str(home), "people/silvia/.delfin/agent_sessions")
+    assert stores and str(person / ".delfin" / "credentials.json") in stores
+    env = {**child_env(tmp_path), "HOME": str(home), "PYTHONPATH": str(ROOT)}
+    done = subprocess.run([sys.executable, "-c", review.SCRUB, str(chat), *stores], env=env,
+                          capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0, done.stderr
+    assert shared_key not in done.stdout and own_key not in done.stdout
+    assert "thanks" in done.stdout
+    assert review.person_stores(str(home), ".delfin/agent_sessions") == []
+    assert review.person_stores(str(home), "people/../etc") == []
+
+
 def test_an_unreadable_key_store_withholds_the_file(tmp_path):
     if os.geteuid() == 0:
         pytest.skip("root reads a 000 file")  # pragma: no cover
@@ -193,9 +221,10 @@ def test_every_read_of_the_copy_is_logged_with_the_admins_login(tmp_path, monkey
     assert capsysbinary.readouterr().out.endswith(b'{"a":1}')
     assert review.main(["--show", "../etc/passwd"]) == 2
     lines = log.read_text().splitlines()
-    assert len(lines) == 2
+    assert len(lines) == 3
     assert lines[0].split()[1:] == ["max", "list", "-"]
     assert lines[1].split()[1:] == ["max", "show", "jan/sessions/s.json"]
+    assert lines[2].split()[1:] == ["max", "show-refused", "../etc/passwd"]
     assert stat.S_IMODE(log.stat().st_mode) == 0o600
 
 
