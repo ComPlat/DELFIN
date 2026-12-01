@@ -847,6 +847,12 @@ def _run_once(engine, prompt: str, *, max_tokens: int = 4096,
             _text = _closing
             if emit is not None:
                 emit({"type": "text", "text": _closing})
+    # A turn with no answer text says so in its stop reason (unless the
+    # token limit already explains it): "[empty turn]" in the text with
+    # stop "done" read as a finished turn to every program.
+    if (not error and _engine_stop in ("", "end_turn")
+            and getattr(engine, "last_empty_turn", None)):
+        _engine_stop = "empty_turn"
     if not error and _engine_stop in ("", "end_turn"):
         _perms = getattr(engine, "kit_permissions", None)
         _engine_stop = (turn_outcome.pending_plan_reason(
@@ -1454,6 +1460,18 @@ def cmd_run(args: argparse.Namespace, *, prepare: Any = None) -> int:
         _emit = {"emit": _render_event}
     else:
         _emit = {"emit": _json_line} if stream_json else {}
+        if stream_json:
+            # The session's id as the stream's first line, so a reader that
+            # follows a long turn knows it before the result line. The same
+            # id is kept by _save_session at the end.
+            if not getattr(engine, "session_id", ""):
+                import uuid as _uuid
+                try:
+                    engine.session_id = str(_uuid.uuid4())
+                except (AttributeError, TypeError):
+                    pass
+            if getattr(engine, "session_id", ""):
+                _json_line({"type": "session", "session_id": str(engine.session_id)})
     # What the terminal and the dashboard send with a turn besides the
     # text: the project instruction files and the per-turn hints. One
     # helper for the three surfaces (turn_context).
@@ -1509,11 +1527,31 @@ def cmd_run(args: argparse.Namespace, *, prepare: Any = None) -> int:
         # reader that does not know the event skips it. The door
         # (remote_gate) reports it, so a caller can show which model
         # answered.
-        _json_line({"type": "run_info",
-                    "provider": str(getattr(engine, "provider", "") or ""),
-                    "model": str(getattr(engine, "model", "") or ""),
-                    "effort": str(getattr(engine, "effort", "") or ""),
-                    "duration_s": round(_time.monotonic() - _t0, 1)})
+        _info = {"type": "run_info",
+                 "provider": str(getattr(engine, "provider", "") or ""),
+                 "model": str(getattr(engine, "model", "") or ""),
+                 "effort": str(getattr(engine, "effort", "") or ""),
+                 "duration_s": round(_time.monotonic() - _t0, 1)}
+        # The model's own answer and what the harness added to it (hints,
+        # the plan-mode sentence, verification caveats), apart: the result's
+        # text keeps both, as the terminal shows them.
+        _model_answer = getattr(engine, "last_model_answer", None)
+        _full = str(out.get("text") or "")
+        if isinstance(_model_answer, str):
+            _model_answer = _model_answer.strip()
+            if _model_answer and _full.startswith(_model_answer):
+                _notes = _full[len(_model_answer):].strip()
+            elif not _model_answer:
+                _notes = _full
+            else:
+                _model_answer, _notes = _full, ""
+            _info["answer"] = _model_answer
+            _info["notes"] = _notes
+        _empty = getattr(engine, "last_empty_turn", None)
+        if isinstance(_empty, dict):
+            _info["empty_turn"] = {k: v for k, v in _empty.items()
+                                   if isinstance(v, (int, float, str, bool))}
+        _json_line(_info)
         _json_line({"type": "result",
                     **{k: out.get(k) for k in sorted(TURN_KEYS)},
                     "session_id": sid})

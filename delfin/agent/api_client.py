@@ -37642,7 +37642,8 @@ class OpenAIClient(_BaseClient):
                     yield StreamEvent(type="notice", text=(
                         "\n\n⚠ Plan mode is on, which is read-only, so "
                         f"{_refused} action{'s' if _refused != 1 else ''} in "
-                        "this turn were refused. Nothing runs until the plan "
+                        f"this turn {'was' if _refused == 1 else 'were'} refused. "
+                        "Nothing runs until the plan "
                         "is approved or you leave plan mode (`/mode solo`, or "
                         "Perms in the dashboard).\n"))
 
