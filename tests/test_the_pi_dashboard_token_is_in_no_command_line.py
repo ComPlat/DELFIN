@@ -7,13 +7,9 @@ process's command line (/proc/<pid>/cmdline), so a token passed as
 """
 from __future__ import annotations
 
-import os
 import re
-import shutil
 import subprocess
 from pathlib import Path
-
-import pytest
 
 from conftest import child_env
 
@@ -35,7 +31,6 @@ def test_the_wrapper_passes_no_token_argument():
     assert "DELFIN_VOILA_TOKEN" in body
 
 
-@pytest.mark.skipif(shutil.which("bash") is None or os.name == "nt", reason="needs a POSIX bash")
 def test_the_server_gets_the_token_and_its_command_line_does_not(tmp_path):
     home = tmp_path / "agent"
     (home / ".delfin").mkdir(parents=True)
