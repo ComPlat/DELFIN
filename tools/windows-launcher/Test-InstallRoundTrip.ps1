@@ -15,7 +15,14 @@ $dest = Join-Path $root 'app'
 $desk = Join-Path $root 'desktop'
 $prog = Join-Path $root 'programs'
 $reg = 'HKCU:\Software\DELFINLauncherTest\' + [guid]::NewGuid().ToString('N')
+$pins = Join-Path $root 'taskbar'
 $paths = @('-Destination',$dest,'-Desktop',$desk,'-Programs',$prog,'-RegistryKey',$reg)
+# Only Install.ps1 takes the taskbar's pin folder (Uninstall.ps1 gets $paths).
+$install = $paths + @('-TaskbarPins',$pins)
+function Get-AppId([string]$link) {
+    $item = (New-Object -ComObject Shell.Application).NameSpace((Split-Path $link)).ParseName((Split-Path $link -Leaf))
+    return [string]$item.ExtendedProperty('System.AppUserModel.ID')
+}
 $fake = $null
 function Invoke-Script([string]$script, [string[]]$arguments) {
     & $powershell -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File $script @arguments | Out-Host
@@ -31,8 +38,22 @@ function Invoke-Uninstall([string]$answer) {
     return $process.ExitCode
 }
 try {
-    # 1. Fresh install.
-    Assert-That ((Invoke-Script (Join-Path $PSScriptRoot 'Install.ps1') $paths) -eq 0) 'install'
+    # 1. Fresh install, with DELFIN pinned to the taskbar by an earlier version
+    # (no app ID yet) and another PowerShell shortcut pinned beside it.
+    [void][IO.Directory]::CreateDirectory($pins)
+    $pinShell = New-Object -ComObject WScript.Shell
+    $pinned = $pinShell.CreateShortcut((Join-Path $pins 'DELFIN.lnk'))
+    $pinned.TargetPath = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+    $pinned.Arguments = '-NoProfile -File "' + (Join-Path $dest 'DELFIN.ps1') + '"'
+    $pinned.Save()
+    $other = $pinShell.CreateShortcut((Join-Path $pins 'Windows PowerShell.lnk'))
+    $other.TargetPath = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+    $other.Save()
+    Assert-That ((Invoke-Script (Join-Path $PSScriptRoot 'Install.ps1') $install) -eq 0) 'install'
+    foreach ($link in @((Join-Path $desk 'DELFIN.lnk'), (Join-Path $prog 'DELFIN.lnk'), (Join-Path $pins 'DELFIN.lnk'))) {
+        Assert-That ((Get-AppId $link) -eq 'DELFIN.SSHDashboard') "taskbar app ID on $link"
+    }
+    Assert-That ((Get-AppId (Join-Path $pins 'Windows PowerShell.lnk')) -eq '') 'another pinned shortcut keeps no app ID of DELFIN'
     foreach ($name in @('DELFIN.ps1','Install.cmd','Uninstall.cmd','Uninstall.ps1','remote_bootstrap.sh','remote_launcher.py','DELFIN.ico')) {
         Assert-That (Test-Path -LiteralPath (Join-Path $dest $name)) "installed file $name"
     }
@@ -48,7 +69,7 @@ try {
     Set-Content -LiteralPath (Join-Path $dest 'profiles.json') -Value '[]' -Encoding UTF8
     Set-Content -LiteralPath (Join-Path $dest 'connection-00000000-0000-0000-0000-000000000000.json') -Value '1' -Encoding ASCII
     Set-Content -LiteralPath (Join-Path $dest 'Starter.cs') -Value '// earlier version' -Encoding ASCII
-    Assert-That ((Invoke-Script (Join-Path $PSScriptRoot 'Install.ps1') $paths) -eq 0) 'update'
+    Assert-That ((Invoke-Script (Join-Path $PSScriptRoot 'Install.ps1') $install) -eq 0) 'update'
     Assert-That (Test-Path -LiteralPath (Join-Path $dest 'profiles.json')) 'an update keeps the saved connections'
     Assert-That (-not (Test-Path -LiteralPath (Join-Path $dest 'Starter.cs'))) 'an update removes files of earlier versions'
     Assert-That (@(Get-ChildItem -LiteralPath $dest -Filter 'connection-*').Count -eq 0) 'an update removes leftovers of ended connections'
@@ -57,9 +78,9 @@ try {
     $fake = Start-Process -FilePath $powershell -ArgumentList @('-NoProfile','-Command',('Start-Sleep 120 # ' + (Join-Path $dest 'DELFIN.ps1'))) -WindowStyle Hidden -PassThru
     Start-Sleep -Seconds 1
     $before = (Get-Item -LiteralPath (Join-Path $dest 'DELFIN.ps1')).LastWriteTimeUtc
-    Assert-That ((Invoke-Script (Join-Path $PSScriptRoot 'Install.ps1') $paths) -ne 0) 'an update does not go on while the app runs and nobody answered'
+    Assert-That ((Invoke-Script (Join-Path $PSScriptRoot 'Install.ps1') $install) -ne 0) 'an update does not go on while the app runs and nobody answered'
     Assert-That (-not $fake.HasExited) 'the running app was left alone'
-    Assert-That ((Invoke-Script (Join-Path $PSScriptRoot 'Install.ps1') ($paths + '-CloseRunning')) -eq 0) 'update after closing the app'
+    Assert-That ((Invoke-Script (Join-Path $PSScriptRoot 'Install.ps1') ($install + '-CloseRunning')) -eq 0) 'update after closing the app'
     Assert-That ($fake.WaitForExit(5000)) 'the app was closed for the update'
     $fake = $null
 
@@ -71,7 +92,7 @@ try {
     Assert-That (-not (Test-Path -LiteralPath $reg)) 'Installed apps entry removed'
 
     # 5. Install again (the connections are still there), then remove everything.
-    Assert-That ((Invoke-Script (Join-Path $PSScriptRoot 'Install.ps1') $paths) -eq 0) 'reinstall'
+    Assert-That ((Invoke-Script (Join-Path $PSScriptRoot 'Install.ps1') $install) -eq 0) 'reinstall'
     Assert-That (Test-Path -LiteralPath (Join-Path $dest 'profiles.json')) 'a reinstall finds the kept connections'
     Assert-That ((Invoke-Uninstall 'N') -eq 0 -and (Test-Path -LiteralPath (Join-Path $dest 'DELFIN.ps1'))) 'N changes nothing'
     Assert-That ((Invoke-Uninstall 'Y') -eq 0) 'uninstall (everything) from inside the installed folder'
@@ -89,7 +110,7 @@ try {
     & $keygen -q -t ed25519 -N '""' -f (Join-Path $package 'invite_key') | Out-Null
     Remove-Item -LiteralPath (Join-Path $package 'invite_key.pub') -Force
     $ssh = Join-Path $root 'ssh'
-    Assert-That ((Invoke-Script (Join-Path $package 'Install.ps1') ($paths + @('-SshFolder',$ssh))) -eq 0) 'install with an invitation'
+    Assert-That ((Invoke-Script (Join-Path $package 'Install.ps1') ($install + @('-SshFolder',$ssh))) -eq 0) 'install with an invitation'
     $saved = @(Get-Content -LiteralPath (Join-Path $dest 'profiles.json') -Raw | ConvertFrom-Json)
     Assert-That ($saved[0].Target -eq 'delfin@192.0.2.10' -and $saved[0].RememberLogin) 'the invitation is the first saved connection, with Remember login'
     Assert-That ((Get-Content -LiteralPath (Join-Path $ssh 'known_hosts')) -contains ('192.0.2.10 ' + $hostKey)) 'the server key is pinned in known_hosts'
@@ -99,7 +120,7 @@ try {
     # KEY FILE"), exactly as ssh does when it logs in with it.
     & $keygen -y -f $kept 2>&1 | Out-Null
     Assert-That ($LASTEXITCODE -eq 0) 'OpenSSH accepts the permissions of the kept invitation key'
-    Assert-That ((Invoke-Script (Join-Path $package 'Install.ps1') ($paths + @('-SshFolder',$ssh))) -eq 0) 'installing the same invitation again'
+    Assert-That ((Invoke-Script (Join-Path $package 'Install.ps1') ($install + @('-SshFolder',$ssh))) -eq 0) 'installing the same invitation again'
     $again = @(Get-Content -LiteralPath (Join-Path $dest 'profiles.json') -Raw | ConvertFrom-Json)
     Assert-That (@($again | Where-Object { $_.Target -eq 'delfin@192.0.2.10' }).Count -eq 1) 'no second connection for the same server'
     Assert-That (@(Get-Content -LiteralPath (Join-Path $ssh 'known_hosts') | Where-Object { $_ -eq ('192.0.2.10 ' + $hostKey) }).Count -eq 1) 'no duplicate known_hosts line'

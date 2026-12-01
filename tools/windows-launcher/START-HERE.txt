@@ -11,7 +11,7 @@ from here to a working agent. Read it top to bottom once.
 GOT A PERSONAL FILE "DELFIN-<your name>.zip" FROM WHOEVER RUNS THE SERVER?
 Then it is three steps and nothing else: extract it, double-click
 Install.cmd (answer y if it asks to unblock), and in DELFIN press
-"Start / Reconnect". No password, no server address to type, no
+"Connect". No password, no server address to type, no
 fingerprint to compare. The file works once: keep it to yourself.
 
 
@@ -86,12 +86,11 @@ again. Do NOT uninstall first - your saved connections would be lost.
 
 Open DELFIN from the desktop.
 
-In the field "SSH server / user@host" enter what you were given, for
-example:
+Click "New..." and enter what you were given, for example:
 
     delfin@192.0.2.10
 
-That is the only field you have to fill in. Click "Start / Reconnect".
+That is the only thing you have to fill in. Click "Connect".
 
 A black window appears and asks for the password. Three things about it:
 
@@ -120,7 +119,7 @@ desktop:
 
 Send that file to whoever runs the server. It is the public half of this
 PC's key - it is not secret and it is not a password. They add it with
-one command, you press "Start / Reconnect" again, and you are in.
+one command, you press "Connect" again, and you are in.
 
 
 -------------------------------------------------------------------
@@ -168,7 +167,7 @@ It runs through the same checks as the agent's own commands.
 -------------------------------------------------------------------
 
 Press "Disconnect" in the DELFIN window. On a machine that keeps
-sessions, yours stays alive and the next "Start / Reconnect" puts you
+sessions, yours stays alive and the next "Connect" puts you
 back into it.
 
 Ctrl+C in the black window is an explicit stop and ends the session even
