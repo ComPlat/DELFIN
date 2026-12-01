@@ -373,7 +373,56 @@ def _resume_or_create(engine, args: argparse.Namespace) -> str:
             print(f"resume: {report.summary()}", file=sys.stderr)
     except Exception:
         pass
+    _note_model_drift(engine, data)
     return data.get("session_id", sid)
+
+
+def _note_model_drift(engine, data: dict) -> str:
+    """Name a resumed session's model when it is not the one in use now.
+
+    Input: the engine the restore just filled and the session record it was
+    restored from. Output: the one line printed (and returned), or ``""``.
+
+    A session keeps the model it was started with, because the model is the
+    client's and the client is built from ``--model`` / the settings file
+    before the restore runs. That is deliberate -- the model is the
+    person's choice, and a resume must not make it for them -- but doing it
+    silently is not: the field case resumed a session on a model the person
+    had already replaced in settings and ran two turns on it before anyone
+    noticed. So the difference is named, with both models and the route
+    that actually switches it, and nothing is changed.
+
+    Silent when the two agree, and silent for a record written before the
+    field existed: inventing a difference is worse than the silence this
+    replaces.
+    """
+    saved = str((data or {}).get("model") or "").strip()
+    if not saved:
+        return ""
+    try:
+        current = str(getattr(engine, "model", "") or "").strip()
+    except Exception:
+        current = ""
+    if not current or current == saved:
+        return ""
+    line = (
+        f"resume: this session ran on '{saved}'; this run uses '{current}' "
+        f"and was NOT switched — the model is your choice (--model {saved} "
+        f"to run the old one again, /model <name> to switch mid-session, or "
+        "the model selector in the dashboard)."
+    )
+    try:
+        print(line, file=sys.stderr)
+    except Exception:
+        pass
+    # Also on the rail the turn reads: the dashboard transcript and the
+    # model both see it on the FIRST turn after the resume, which is where
+    # a person reads the session they just reopened.
+    try:
+        engine.client.push_run_note(line)
+    except Exception:
+        pass
+    return line
 
 
 def _json_line(obj: dict) -> None:
@@ -779,6 +828,25 @@ def _run_once(engine, prompt: str, *, max_tokens: int = 4096,
     # else -- the result object said done and exit 0, so a script driving
     # `chat -p` resumed the run as if the work had been executed.
     _engine_stop = str(getattr(engine, "last_turn_stop_reason", "") or "")
+    # A turn the identical-call guard ended has tool results and, until now,
+    # no answer: the guard's own text is harness speech, and the field case
+    # ended with "[empty turn]" after eight minutes of work. One closing
+    # round with the tools withheld asks the model to say what is done and
+    # what it must ask; when even that comes back empty, a recap written
+    # from the turn's own tool results says it instead. Neither path can
+    # change the stop reason: the guard still ended the turn.
+    if not error and _engine_stop in ("no_progress_loop",
+                                      "consecutive_identical_errors"):
+        try:
+            from . import repeat_stop as _repeat_stop
+            _closing = _repeat_stop.closing_round(engine,
+                                                  stop_reason=_engine_stop)
+        except Exception:
+            _closing = ""
+        if _closing:
+            _text = _closing
+            if emit is not None:
+                emit({"type": "text", "text": _closing})
     if not error and _engine_stop in ("", "end_turn"):
         _perms = getattr(engine, "kit_permissions", None)
         _engine_stop = (turn_outcome.pending_plan_reason(
