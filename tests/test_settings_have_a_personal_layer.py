@@ -350,10 +350,12 @@ def test_the_apply_blocks_leave_a_personal_override_alone(tmp_path, monkeypatch)
     assert us.load_settings(anna)["agent"]["model"] == "kit.mine"
 
 
-def test_a_new_pi_starts_its_agent_asking_before_acting_outside_the_repo():
-    """The shipped Pi default is repo_free: free inside the work folder, a
-    person is asked before anything outside it. Bypass stays a choice each
-    person makes in the agent tab."""
+def test_a_new_pi_starts_its_agent_in_bypass_inside_its_cage():
+    """The shipped Pi default is Code with Bypass (all_free), the box
+    owner's choice; what keeps it safe is the agent's cage, which the
+    install never leaves off: a sandbox set to off is put back to auto.
+    Each person can choose a stricter profile in the agent tab."""
     text = (ROOT / "scripts" / "pi" / "pi_install.sh").read_text()
-    assert '"permission_profile=repo_free"' in text
-    assert '"permission_profile=all_free"' not in text
+    assert '"permission_profile=all_free"' in text
+    assert '"mode=solo"' in text
+    assert "s/^export DELFIN_AGENT_SANDBOX=off$/export DELFIN_AGENT_SANDBOX=auto/" in text

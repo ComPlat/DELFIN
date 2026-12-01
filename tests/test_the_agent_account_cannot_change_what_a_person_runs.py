@@ -168,3 +168,58 @@ def test_the_admin_deploys_the_shared_installation_through_root():
     # ~/delfin (root's shared root in the variant).
     assert "~/delfin/pi_install.sh" not in DEPLOY_PI
     assert "install -D -m 755 -o root -g root \"$HERE/delfin_deploy.sh\" /usr/local/sbin/delfin-deploy" in BOOT
+
+
+def test_the_kept_one_account_defaults_give_only_allow_listed_keys(tmp_path):
+    """Moving from the one-account layout keeps its people's shared defaults
+    (root's /etc/delfin/pi-settings.json): every person finds the tabs,
+    features and agent comfort settings they had. Never a sandbox,
+    isolation, backend or permission setting -- those stay root's
+    pi-agent.conf's, which wins for its keys."""
+    start = DEPLOY.index("root_settings_defaults() {")
+    py = DEPLOY[DEPLOY.index("<<'EOF'\n", start) + len("<<'EOF'\n"):DEPLOY.index("\nEOF\n", start)]
+    # Run as a user in the test: the root-ownership check is the one thing replaced.
+    assert "info.st_uid == 0" in py
+    py = py.replace("info.st_uid == 0", "True")
+    agent_conf = tmp_path / "pi-agent.conf"
+    agent_conf.write_text("mode=solo\nprovider=kit\nmodel=kit.deepseek-v4-flash\npermission_profile=all_free\neffort=medium\n")
+    tabs_conf = tmp_path / "pi-tabs.conf"
+    tabs_conf.write_text("agent home\n")
+    dashboard = tmp_path / "dashboard.py"
+    dashboard.write_text("TABS = [{'id': 'home'}, {'id': 'agent'}, {'id': 'settings'}]\n")
+    base = tmp_path / "pi-settings.json"
+    base.write_text(json.dumps({
+        "agent": {"permission_profile": "ask_all", "bash_isolation": "off", "backend": "cli",
+                  "sandbox_network": {"mode": "open"}, "commit_coauthor_email": "x@y",
+                  "max_action_rounds": 40, "subagents": {"max_wall_s": 3600}, "eval_loop": {"enabled": True}},
+        "features": {"remote_archive_enabled": False},
+        "docs": {"enabled": False, "index_path": "/home/other/x"},
+        "paths": {"calculations_dir": "/home/other/calc"},
+        "ui": {"first_start": {"at": "x"}, "tabs": {"order": ["agent"]}},
+    }))
+    out = tmp_path / "settings-defaults.json"
+    r = subprocess.run(["python3", "-I", "-", str(agent_conf), str(tabs_conf), str(dashboard), str(out), str(base)],
+                       input=py, capture_output=True, text=True, timeout=30, env=child_env(tmp_path))
+    assert r.returncode == 0, r.stderr
+    data = json.loads(out.read_text())
+    agent = data["agent"]
+    assert agent["permission_profile"] == "all_free" and agent["model"] == "kit.deepseek-v4-flash"
+    assert agent["max_action_rounds"] == 40 and agent["subagents"] == {"max_wall_s": 3600}
+    for refused in ("bash_isolation", "backend", "sandbox_network", "commit_coauthor_email"):
+        assert refused not in agent
+    assert data["features"] == {"remote_archive_enabled": False}
+    assert data["docs"] == {"enabled": False}
+    assert "paths" not in data and "first_start" not in data.get("ui", {})
+    # Not root's (here: the check put back): ignored with a warning.
+    plain = DEPLOY[DEPLOY.index("<<'EOF'\n", start) + len("<<'EOF'\n"):DEPLOY.index("\nEOF\n", start)]
+    r = subprocess.run(["python3", "-I", "-", str(agent_conf), str(tabs_conf), str(dashboard), str(out), str(base)],
+                       input=plain, capture_output=True, text=True, timeout=30, env=child_env(tmp_path))
+    assert r.returncode == 0 and "not a root-owned plain file" in r.stderr
+    assert "features" not in json.loads(out.read_text())
+
+
+def test_the_box_defaults_are_code_bypass_and_deepseek():
+    boot = (PI / "pi_bootstrap.sh").read_text(encoding="utf-8")
+    assert '"mode=solo" "provider=kit" "model=kit.deepseek-v4-flash"' in boot
+    assert '"permission_profile=all_free" "effort=medium"' in boot
+    assert "/etc/delfin/pi-settings.json" in boot

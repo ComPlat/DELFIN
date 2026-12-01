@@ -5365,6 +5365,14 @@ def create_tab(ctx, calc_refs=None, archive_refs=None, office_refs=None):
     # ══════════════════════════════════════════════════════════════════════
     # Main accordion
     # ══════════════════════════════════════════════════════════════════════
+    # Claude Code on the person's PC using this DELFIN agent (remote_gate).
+    try:
+        from delfin.dashboard import claude_access as _claude_access
+        claude_section = _claude_access.build()
+    except Exception as exc:
+        claude_section = widgets.HTML(
+            '<span style="color:#c62828;">Claude Code access unavailable: '
+            + str(exc).replace('&', '&amp;').replace('<', '&lt;') + '</span>')
     main_accordion = widgets.Accordion(
         children=[
             workspace_section,
@@ -5377,6 +5385,7 @@ def create_tab(ctx, calc_refs=None, archive_refs=None, office_refs=None):
             developer_section,
             transfer_section,
             diagnosis_section,
+            claude_section,
         ],
     )
     main_accordion.set_title(0, 'Workspace Paths')
@@ -5389,6 +5398,7 @@ def create_tab(ctx, calc_refs=None, archive_refs=None, office_refs=None):
     main_accordion.set_title(7, 'Developer')
     main_accordion.set_title(8, 'SSH Transfer & Remote Archive')
     main_accordion.set_title(9, 'Diagnosis & API key')
+    main_accordion.set_title(10, 'Claude Code access')
     main_accordion.selected_index = None  # all settings sections collapsed by default
 
     # The sections' rows line up: the first label of a row is a column of
