@@ -1,34 +1,36 @@
 #!/usr/bin/python3 -I
-"""delfin-review: the admin's read-only copy of every person's agent chats.
+"""delfin-review: the admin's copy of every person's agent chats, redacted
+and read through a logged command.
 
-With one Linux account per person (DELFIN_PI_ACCOUNTS=1) each home is closed
-(0700): the persons do not see each other, and neither does the agent
-account or the admin. The box is run to learn from how its agent is used,
-so the admin needs the chats -- and only them -- in one place:
+The box is run to learn from how its agent is used. With one Linux account
+per person each home is closed (0700); in the one-account layout the
+persons' folders are the agent account's. Either way the admin needs the
+chats -- and only them -- in one place:
 
-    /var/lib/delfin-review/<account>/<kind>/<file>     root:delfin-review, 0640
+    /var/lib/delfin-review/<account>/<kind>/<file>     root only (0700 / 0600)
 
 Kinds: ``service`` (the agent service's session logs,
 ~/.delfin/agent_service/sessions/*.jsonl), ``sessions`` (saved sessions,
 ~/.delfin/agent_sessions/*.json) and ``claude`` (tasks given through Claude
 Code's door, ~/.delfin/claude_jobs/<id>/{request.json,out.jsonl}). For the
-agent account also the persons' folders of the one-account layout before
-the move (~/people/<name>/...), as ``people-<name>-<kind>``.
+agent account also the persons' folders of the one-account layout
+(~/people/<name>/...), as ``people-<name>-<kind>``.
 
-How it reads: as the account itself (runuser), a plain ``find -type f``
-(no link is followed) and ``cat`` of each listed name. Root never opens a
-path inside a person's home, so a link a person placed there leads root
-nowhere. Names are checked before use; a file over MAX_BYTES is skipped.
-What it writes: only below REVIEW_ROOT, files opened with O_NOFOLLOW, the
-directories root's. A copy is refreshed when size or time changed; a chat a
-person deleted stays in the copy (the copy is the record).
+Redacted before it is written: each file is read AND redacted as the
+account itself (runuser), by DELFIN's certified scrubber
+(output_guard.scrub_secrets_certified) with that account's own credential
+values -- a KIT key has no shape a pattern finds. A file whose redaction
+cannot be certified is not copied; its place holds a note. Root runs no
+code of the account and opens no path in a home: the account's process
+prints the redacted text, root writes it.
 
-Run by delfin-review.timer every hour (installed by delfin-deploy); by hand:
-    sudo delfin-review            refresh now
-    sudo delfin-review --list     what the copy holds, per account
-Read by the members of the group delfin-review (the admin that deploys).
-The notice every person sees (dashboard Settings, the invitation guide)
-lives in /etc/delfin/review.conf.
+Read through this command only, and every read is logged:
+    sudo delfin-review               refresh now (the hourly timer does this)
+    sudo delfin-review --list        what the copy holds, per account
+    sudo delfin-review --show PATH   print one file of the copy
+Each --list and --show is a line in /var/log/delfin-review.log (time, the
+admin's login, what was read). The notice every person sees (dashboard
+Settings, the invitation guide) lives in /etc/delfin/review.conf.
 """
 from __future__ import annotations
 
@@ -44,12 +46,14 @@ from pathlib import Path
 from typing import Callable, Iterable
 
 REVIEW_ROOT = Path("/var/lib/delfin-review")
-GROUP = "delfin-review"
+ACCESS_LOG = Path("/var/log/delfin-review.log")
+REVIEW_CONF = Path("/etc/delfin/review.conf")
 PEOPLE_GROUP = "delfin-people"
 ACCOUNTS_CONF = Path("/etc/delfin/accounts.conf")
 MAX_BYTES = 100 * 1024 * 1024
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,200}")
 _ACCOUNT = re.compile(r"[a-z_][a-z0-9_-]{0,31}")
+_PY = re.compile(r"/[A-Za-z0-9._/-]+/python3?")
 
 #: (kind, folder in the home, file pattern for find -name)
 SOURCES = (
@@ -58,12 +62,39 @@ SOURCES = (
 )
 CLAUDE_JOBS = ".delfin/claude_jobs"
 
+#: What stands in a file's place when its redaction could not be certified.
+WITHHELD_NOTE = b"[delfin-review: this file was not copied: its redaction could not be certified]\n"
+
+#: Run as the account: read one file, print it redacted, or exit 3 when the
+#: redaction is not certified. argv: the file.
+SCRUB = r"""
+import sys
+from delfin.agent.output_guard import scrub_secrets_certified
+with open(sys.argv[1], "rb") as fh:
+    text = fh.read().decode("utf-8", "replace")
+out, certified = scrub_secrets_certified(text)
+if not certified:
+    sys.exit(3)
+sys.stdout.write(out)
+"""
+
+
+def conf_value(key: str, path: Path = REVIEW_CONF) -> str:
+    try:
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if line.startswith(key + "="):
+                return line.split("=", 1)[1].strip()
+    except OSError:
+        pass
+    return ""
+
 
 # -- reading as the account -------------------------------------------------------------------
 
-def _runuser(user: str, *argv: str, timeout: float = 120) -> subprocess.CompletedProcess:
+def _runuser(user: str, *argv: str, timeout: float = 120,
+             env: dict | None = None) -> subprocess.CompletedProcess:
     return subprocess.run(["runuser", "-u", user, "--", *argv], capture_output=True,
-                          timeout=timeout, env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"})
+                          timeout=timeout, env=env or {"PATH": "/usr/bin:/bin", "LC_ALL": "C"})
 
 
 def list_files(user: str, folder: str, pattern: str) -> list[tuple[str, int, float]]:
@@ -91,9 +122,29 @@ def list_dirs(user: str, folder: str) -> list[str]:
     return [n for n in done.stdout.decode("utf-8", "replace").splitlines() if _NAME.fullmatch(n)]
 
 
+class NotCertified(Exception):
+    """The account's redaction of a file did not complete."""
+
+
+def python() -> str:
+    """The DELFIN python that redacts (review.conf ``python=``, written at
+    setup: the shared installation's, or the agent account's own)."""
+    value = conf_value("python")
+    return value if _PY.fullmatch(value) else ""
+
+
 def read_file(user: str, folder: str, name: str) -> bytes:
+    """The file, redacted by *user*'s own process (SCRUB) with *user*'s own
+    credentials. NotCertified when that is not certain; never raw text."""
+    py = python()
+    if not py:
+        raise NotCertified("no DELFIN python in review.conf")
     home = pwd.getpwnam(user).pw_dir
-    done = _runuser(user, "cat", "--", os.path.join(home, folder, name), timeout=300)
+    env = {"PATH": "/usr/bin:/bin", "LC_ALL": "C.UTF-8", "HOME": home, "USER": user}
+    done = _runuser(user, py, "-I", "-c", SCRUB, os.path.join(home, folder, name),
+                    timeout=300, env=env)
+    if done.returncode == 3:
+        raise NotCertified(name)
     if done.returncode != 0:
         raise OSError(done.stderr.decode("utf-8", "replace")[:200])
     return done.stdout
@@ -101,32 +152,33 @@ def read_file(user: str, folder: str, name: str) -> bytes:
 
 # -- writing the copy ------------------------------------------------------------------------
 
-def _dir(path: Path, gid: int) -> None:
-    """A directory of the copy: root's, the review group may enter and read."""
+def _dir(path: Path) -> None:
+    """A directory of the copy: root's alone."""
     path.mkdir(parents=True, exist_ok=True)
     if path.is_symlink():
         raise RuntimeError(f"{path} is a link")
-    os.chown(path, 0, gid)
-    os.chmod(path, 0o2750)
+    os.chown(path, 0, 0)
+    os.chmod(path, 0o700)
 
 
-def _write(path: Path, data: bytes, gid: int) -> None:
+def _write(path: Path, data: bytes, mode: int = 0o600) -> None:
     tmp = path.with_name("." + path.name + ".tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o640)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, mode)
     try:
         view = memoryview(data)
         while view:
             view = view[os.write(fd, view):]
-        os.fchown(fd, 0, gid)
-        os.fchmod(fd, 0o640)
+        os.fchown(fd, 0, 0)
+        os.fchmod(fd, mode)
     finally:
         os.close(fd)
     os.replace(tmp, path)
 
 
-def copy_kind(user: str, folder: str, pattern: str, dest: Path, gid: int, state: dict,
+def copy_kind(user: str, folder: str, pattern: str, dest: Path, state: dict,
               *, lister: Callable = list_files, reader: Callable = read_file) -> int:
-    """Copy *user*'s files of one kind into *dest*; how many were new or changed."""
+    """Copy *user*'s files of one kind into *dest*, redacted; how many were
+    new or changed."""
     changed = 0
     for name, size, mtime in lister(user, folder, pattern):
         if not _NAME.fullmatch(name) or size > MAX_BYTES:
@@ -136,19 +188,23 @@ def copy_kind(user: str, folder: str, pattern: str, dest: Path, gid: int, state:
             continue
         try:
             data = reader(user, folder, name)
+        except NotCertified:
+            data = WITHHELD_NOTE
         except (OSError, subprocess.SubprocessError):
             continue
         if len(data) > MAX_BYTES:
             continue
-        _dir(dest, gid)
-        _write(dest / name, data, gid)
+        _dir(dest)
+        _write(dest / name, data)
         state[key] = [size, mtime]
         changed += 1
     return changed
 
 
 def accounts() -> list[str]:
-    """The persons (members of delfin-people) and the agent account."""
+    """The persons (members of delfin-people) and the agent account: the
+    deploy user of the accounts layout, or review.conf's ``agent=`` (both
+    layouts write it)."""
     names: list[str] = []
     try:
         names += list(grp.getgrnam(PEOPLE_GROUP).gr_mem)
@@ -162,6 +218,7 @@ def accounts() -> list[str]:
                 names.append(line.split("=", 1)[1].strip())
     except OSError:
         pass
+    names.append(conf_value("agent"))
     seen, out = set(), []
     for n in names:
         if _ACCOUNT.fullmatch(n) and n not in seen:
@@ -176,9 +233,8 @@ def accounts() -> list[str]:
 
 def refresh(root: Path = REVIEW_ROOT, *, users: Iterable[str] | None = None,
             lister: Callable = list_files, dir_lister: Callable = list_dirs,
-            reader: Callable = read_file, gid: int | None = None) -> dict:
-    gid = grp.getgrnam(GROUP).gr_gid if gid is None else gid
-    _dir(root, gid)
+            reader: Callable = read_file) -> dict:
+    _dir(root)
     state_file = root / ".state.json"
     try:
         state = json.loads(state_file.read_text())
@@ -188,31 +244,58 @@ def refresh(root: Path = REVIEW_ROOT, *, users: Iterable[str] | None = None,
     for user in (accounts() if users is None else users):
         n = 0
         for kind, folder, pattern in SOURCES:
-            n += copy_kind(user, folder, pattern, root / user / kind, gid, state,
+            n += copy_kind(user, folder, pattern, root / user / kind, state,
                            lister=lister, reader=reader)
         for job in dir_lister(user, CLAUDE_JOBS):
             n += copy_kind(user, f"{CLAUDE_JOBS}/{job}", "*.json*", root / user / "claude" / job,
-                           gid, state, lister=lister, reader=reader)
-        # The one-account layout before the move: the persons' folders.
+                           state, lister=lister, reader=reader)
+        # The one-account layout: the persons' folders in the agent account.
         for person in dir_lister(user, "people"):
             for kind, folder, pattern in SOURCES:
                 n += copy_kind(user, f"people/{person}/{folder}", pattern,
-                               root / user / f"people-{person}-{kind}", gid, state,
+                               root / user / f"people-{person}-{kind}", state,
                                lister=lister, reader=reader)
         summary[user] = n
-    _write(state_file, json.dumps(state).encode(), gid)
+    _write(state_file, json.dumps(state).encode())
     stamp = time.strftime("%Y-%m-%d %H:%M")
-    _write(root / "LAST-REFRESH.txt", (stamp + "\n" + json.dumps(summary) + "\n").encode(), gid)
+    _write(root / "LAST-REFRESH.txt", (stamp + "\n" + json.dumps(summary) + "\n").encode())
     return summary
 
 
 def listing(root: Path = REVIEW_ROOT) -> str:
     lines = []
     for account in sorted(p for p in root.iterdir() if p.is_dir() and not p.is_symlink()):
-        for kind in sorted(k for k in account.iterdir() if k.is_dir()):
-            files = [f for f in kind.rglob("*") if f.is_file()]
+        for kind in sorted(k for k in account.iterdir() if k.is_dir() and not k.is_symlink()):
+            files = [f for f in kind.rglob("*") if f.is_file() and not f.is_symlink()]
             lines.append(f"{account.name:12} {kind.name:28} {len(files):5} files")
     return "\n".join(lines) or "(the copy is empty)"
+
+
+def show(relative: str, root: Path = REVIEW_ROOT) -> bytes:
+    """One file of the copy, by its path below *root*; nothing outside it,
+    no link."""
+    parts = Path(relative).parts
+    if not parts or any(p in ("", ".", "..") or not _NAME.fullmatch(p) for p in parts):
+        raise ValueError("a path inside the copy, as --list names it")
+    path = root.joinpath(*parts)
+    for step in [root.joinpath(*parts[:i + 1]) for i in range(len(parts))]:
+        if step.is_symlink():
+            raise ValueError("a link in the copy")
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    with os.fdopen(fd, "rb") as fh:
+        return fh.read()
+
+
+def log_access(action: str, target: str, log: Path = ACCESS_LOG) -> None:
+    """One line per read of the copy: when, who (the admin's own login, not
+    root), what. Appended, root's alone."""
+    who = os.environ.get("SUDO_USER") or pwd.getpwuid(os.getuid()).pw_name
+    line = f"{time.strftime('%Y-%m-%dT%H:%M:%S%z')} {who} {action} {target}\n"
+    fd = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
+    try:
+        os.write(fd, line.encode("utf-8", "replace"))
+    finally:
+        os.close(fd)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -221,8 +304,21 @@ def main(argv: list[str] | None = None) -> int:
         print("delfin-review: run with sudo", file=sys.stderr)
         return 1
     if argv[:1] == ["--list"]:
+        log_access("list", "-")
         print(listing())
         return 0
+    if argv[:1] == ["--show"] and len(argv) == 2:
+        try:
+            data = show(argv[1])
+        except (ValueError, OSError) as exc:
+            print(f"delfin-review: {exc}", file=sys.stderr)
+            return 2
+        log_access("show", argv[1])
+        sys.stdout.buffer.write(data)
+        return 0
+    if argv:
+        print(__doc__.split("Read through this command only", 1)[1].split("Each --list", 1)[0], file=sys.stderr)
+        return 2
     summary = refresh()
     print("delfin-review: copied " + ", ".join(f"{u} {n}" for u, n in summary.items())
           + f" -> {REVIEW_ROOT}")

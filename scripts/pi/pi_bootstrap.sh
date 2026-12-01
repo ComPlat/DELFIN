@@ -256,6 +256,17 @@ EOF
     fi
 fi
 
+# The admin's redacted, logged copy of the agent chats (delfin_review.py),
+# in both layouts: one account per person redacts with the shared python,
+# the one-account layout with the agent account's own (its people/ folders
+# are the agent's files either way).
+if [[ "$ACCOUNTS" == 1 ]]; then
+    review_python="$SHARED_ROOT/.venv/bin/python"
+else
+    review_python="$AGENT_HOME/delfin/.venv/bin/python"
+fi
+bash "$HERE/delfin_review_setup.sh" "$AGENT_USER" "$review_python"
+
 # The administrator's floor (managed_policy), root-owned so neither the agent
 # nor its user can loosen it: shell commands only ever in the cage (bwrap),
 # and no session on a CLI backend, whose own shell runs outside the cage
