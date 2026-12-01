@@ -3926,6 +3926,11 @@ class AgentEngine:
         # Cleared per turn: a diagnostic left over from an earlier empty
         # turn must not be read as a report about this one.
         self.last_empty_turn = None
+        # The model's own answer of the last turn, before the harness adds
+        # its notes (hints, plan-mode sentence, verification caveats); None
+        # until a turn has run. A reader that wants the answer alone (the
+        # Claude Code door) takes it from here.
+        self.last_model_answer = None
         # The final stop_reason of the last turn, e.g. "length" when the
         # token ceiling cut it. The terminal REPL reads it to continue a
         # stalled turn (see stream_response's message_delta handling).
@@ -5072,6 +5077,9 @@ class AgentEngine:
                     _announced = False
                 if not _announced:
                     self._stall_progress()
+
+        # Everything below appends the harness's notes to the answer.
+        self.last_model_answer = "" if self.last_empty_turn else full_response
 
         # Show-molecule steering: a finished answer that embeds a
         # hand-written 3D viewer (iframe / CDN viewer script) while the turn

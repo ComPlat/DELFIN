@@ -527,6 +527,7 @@ def job_status(job: str) -> dict:
     except OSError:
         slurm_id = ""
     result, info, waiting, last = None, None, "", ""
+    session_seen, tool_calls = "", 0
     try:
         lines = (jdir / "out.jsonl").read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
@@ -543,6 +544,10 @@ def job_status(job: str) -> dict:
             result = event
         elif kind == "run_info":
             info = event
+        elif kind == "session":
+            session_seen = str(event.get("session_id") or "")
+        elif kind == "tool_use":
+            tool_calls += 1
         elif kind in ("permission_request", "approval_request"):
             waiting = "an approval: answer it in the DELFIN dashboard, terminal or phone"
         elif kind:
@@ -552,15 +557,34 @@ def job_status(job: str) -> dict:
     else:
         running = pid > 0 and _alive(pid) and result is None
     out: dict[str, Any] = {"job_id": job, "running": running}
+    if session_seen:
+        out["session_id"] = session_seen
+    out["tool_calls"] = tool_calls
+    try:
+        started = float(json.loads((jdir / "request.json").read_text(encoding="utf-8"))["started_at"])
+        if running:
+            out["elapsed_s"] = round(time.time() - started, 1)
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
     if slurm_id:
         out["slurm_job"] = slurm_id
     if result is not None:
         answer = result.get("text") or ""
-        out.update({"done": True, "session_id": result.get("session_id"),
+        notes = ""
+        if isinstance(info, dict) and isinstance(info.get("answer"), str):
+            # The model's own answer; the harness's notes beside it.
+            answer, notes = info["answer"], str(info.get("notes") or "")
+        out.update({"done": True, "session_id": result.get("session_id") or session_seen,
                     "answer": answer, "error": result.get("error") or ""})
+        if notes:
+            out["notes"] = notes
         # What answered and what it took. A turn that ended without an
         # answer says why (stop_reason: max_tokens, a round limit, ...).
         out.update(run_report(info, result))
+        if result.get("denials"):
+            out["denials"] = result["denials"]
+        if isinstance(info, dict) and isinstance(info.get("empty_turn"), dict):
+            out["empty_turn"] = info["empty_turn"]
         if not answer.strip() and not out["error"]:
             out["why_no_answer"] = out.get("stop_reason") or "the turn ended without text"
     elif not running:
@@ -734,9 +758,12 @@ def serve(person: str = "") -> int:
 
     @mcp.tool()
     def delfin_result(job_id: str, wait_seconds: int = 60) -> str:
-        """How a task stands; once done its answer and session_id, and
-        which provider, model and effort answered, the tokens in and out,
-        the duration and the stop reason (why_no_answer when it gave none)."""
+        """How a task stands. While it runs: elapsed_s, tool_calls so far and
+        its session_id. Once done: the model's answer (DELFIN's own notes
+        apart in notes), session_id, which provider, model and effort
+        answered, the tokens in and out, the duration, the stop reason
+        (max_tokens, empty, refused, ...; why_no_answer when it gave none)
+        and the refused tool calls (denials)."""
         return _answer(wait_for, job_id, wait_seconds)
 
     @mcp.tool()

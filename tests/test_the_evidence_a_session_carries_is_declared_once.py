@@ -357,6 +357,9 @@ _NOT_CARRIED = {
     "_turn_serial", "_turn_id", "_stop_owner_turn",
     # -- the last turn's diagnosis, shown once and cleared next turn ------
     "last_empty_turn",
+    #    The last turn's answer before the harness's notes: read once by the
+    #    headless run that reports it; a resumed session has no such turn.
+    "last_model_answer",
     #    How the last turn ended ("length" = cut at the token ceiling).
     #    Read once, right after that turn, to decide whether to continue
     #    it; a resumed session has no turn that just ended.

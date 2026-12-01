@@ -83,6 +83,15 @@ EXIT_CODES: dict[str, int] = {
     # Exit 11 so a script driving ``chat -p`` can tell "waiting for you"
     # apart from "finished" (it used to read done/exit 0 for both).
     "awaiting_approval": 11,
+    # The backend cut the last response at the output-token limit
+    # (finish_reason "length"). A reasoning model that thinks until the
+    # limit ends here with no answer; it used to read "done".
+    "max_tokens": 12,
+    # The turn produced no answer text at all (engine.last_empty_turn): a
+    # model that answered on its reasoning channel only, or a backend that
+    # ended quietly. It used to read "done", with the harness's own
+    # "[empty turn]" sentence standing in the answer field.
+    "empty": 13,
 }
 STOP_REASONS: tuple[str, ...] = tuple(EXIT_CODES)
 
@@ -149,6 +158,9 @@ _ENGINE_STOP: dict[str, str] = {
     "run_budget_s": "timeout",
     "error": "error",
     "stopped": "error",
+    "length": "max_tokens",
+    "max_tokens": "max_tokens",
+    "empty_turn": "empty",
     "max_context": "error",
     "no_progress_loop": "error",
     "consecutive_identical_errors": "error",

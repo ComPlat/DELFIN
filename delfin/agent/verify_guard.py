@@ -3322,7 +3322,19 @@ _ENGLISH_NON_PLURAL_ENDINGS = ("ss", "us", "is")
 # Words that pass the shape but count no ITEMS: durations, sizes, money,
 # physical units, and the chars/lines vocabulary the truncation markers
 # themselves use. Compared against the last hyphen segment, lower-cased.
+# An UPPER bound in front of the number makes it a limit, not a count:
+# "höchstens 20 Zeilen" (a person's task, echoed) was read as "the answer
+# states 20" and checked against a table of 10 (the Pi, 2026-12-01). A
+# lower bound or an estimate ("mindestens 31 Dateien", "about 30 files")
+# still claims something about how many there are, so it stays a count.
+_COUNT_BOUND_RE = re.compile(
+    r"(?i)(?:\b(?:höchstens|hoechstens|maximal|max\.?|bis\s+zu|"
+    r"up\s+to|at\s+most|no\s+more\s+than|not\s+more\s+than)|[≤<])\s*$")
+
 _COUNT_STOPWORDS = frozenset({
+    # digits of a number, not entries: "(11 Stellen)"
+    "stellen", "nachkommastellen", "dezimalstellen", "ziffern", "digits",
+    "places", "decimals",
     # time
     "sekunden", "minuten", "stunden", "tage", "wochen", "monate", "jahre",
     "millisekunden", "seconds", "minutes", "hours", "days", "weeks",
@@ -3397,6 +3409,8 @@ def _count_claims(text: str) -> list[tuple[int, str]]:
             continue                    # "45 Minuten Videos" counts minutes
         if _is_quoted(body, m.start()):
             continue                    # a rule being cited, not a count
+        if _COUNT_BOUND_RE.search(body[max(0, m.start() - 24):m.start()]):
+            continue                    # "höchstens 20 Zeilen" is a limit
         nxt = _COUNT_NEXT_WORD_RE.match(body, m.end())
         if _is_countable_noun(first):
             claim = m.group(0)
