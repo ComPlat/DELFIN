@@ -191,7 +191,7 @@ def test_a_refused_call_is_an_event_with_a_reason_code(headless, capsys):
     ])
     events = _events(capsys)
     assert _types(events) == [
-        "tool_use", "permission_denied", "tool_use", "text", "result"]
+        "tool_use", "permission_denied", "tool_use", "text", "run_info", "result"]
     denied = next(e for e in events if e["type"] == "permission_denied")
     assert denied["tool"] == "bash"
     assert denied["reason_code"] == "not_allowlisted"
@@ -309,7 +309,7 @@ def test_under_supervised_the_request_is_an_event_a_human_answers(
     events = _events(capsys)
     assert _types(events) == [
         "tool_use", "permission_request", "permission_denied", "text",
-        "result"]
+        "run_info", "result"]
     request = next(e for e in events if e["type"] == "permission_request")
     assert set(request) == TO.PERMISSION_REQUEST_KEYS
     assert request["tool"] == "bash"
