@@ -678,7 +678,7 @@ def test_the_mcp_tools_name_every_handler():
     assert tools == {"wave_compose", "wave_runs", "wave_status", "wave_start", "wave_add_tasks", "wave_watch", "wave_review",
                      "wave_log", "wave_resume", "wave_stop", "wave_tick", "wave_emergency_stop",
                      "wave_clear_stop", "wave_friction", "wave_guard_install", "wave_guard_remove",
-                     "wave_land"}
+                     "wave_land", "wave_land_test"}
     assert os.path.basename(M.__file__) == "mcp_server.py"
 
 

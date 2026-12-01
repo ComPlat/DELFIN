@@ -225,6 +225,21 @@ def h_land(runs: list | None = None, member: str = "", push: bool = False) -> st
     return _answer(land_them)
 
 
+def h_land_test(run: str, member: str, base: str = "origin/main") -> str:
+    """The land stage's test duty for one member: the tests that consume the
+    change, once on the branch and once on the base, compared test by test;
+    the phase's wall-clock seconds recorded into the run's event log."""
+    def duty():
+        from . import land, wave
+        st = wave.load_state(run)
+        a = (st.get("agents") or {}).get(member)
+        if not a:
+            raise wave.WaveError(f"{run}/{member} has no member record")
+        got = land.test_duty(Path(a["worktree"]), base, run=run, tid=member)
+        return {"run": run, "member": member, **got}
+    return _answer(duty)
+
+
 def h_guard_install(every_minutes: int = 1, systemd: bool = False) -> str:
     if systemd:
         return _answer(guard.install_unit, int(every_minutes) * 60)
@@ -354,6 +369,14 @@ def run_server(argv: list[str] | None = None) -> None:
         an independent review by a calibrated pair of another model family; with
         push=true the branch is pushed and its PR opened. Default: a dry run."""
         return h_land(runs, member, push)
+
+    @mcp.tool()
+    def wave_land_test(run: str, member: str, base: str = "origin/main") -> str:
+        """The lander's test duty for one member: the tests that CONSUME the change,
+        once on the branch and once on the base, compared test by test (a failure
+        on both sides is pre-existing). Records the phase's wall-clock seconds in
+        the run's event log. Runs no full suite: the full suite is CI's."""
+        return h_land_test(run, member, base)
 
     @mcp.tool()
     def wave_guard_install(every_minutes: int = 1, systemd: bool = False) -> str:
