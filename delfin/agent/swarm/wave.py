@@ -983,7 +983,64 @@ def status(run: str) -> dict:
                      "stop_reason": res.get("stop_reason"), "error": (res.get("error") or "")[:200],
                      "resumes": a.get("resumes", 0), "marks": marks, "idle_min": idle_min,
                      "provider": t.get("provider"), "model": t.get("model")})
-    return {"run": run, "root": str(run_dir(run)), "members": rows}
+    return {"run": run, "root": str(run_dir(run)), "members": rows,
+            "packages": packages(run)}
+
+
+def packages(run: str) -> list[dict]:
+    """Per package: its arms with commits, its integrator's commits, and the
+    decision the stage reached (w85, 2026-11-30: nine integrators ended
+    empty and the wave reported nothing; a person reading the status could
+    not see which packages carried arm work or what became of it). A
+    package is the pair of its ``<pkg>-a*`` arms and its ``<pkg>-int``
+    integrator; a package with no integrator (arms-only wave) is omitted.
+    The decision names the markers the stage wrote: ``empty_resumed``
+    (resumed once with an empty branch), ``integrator_empty`` (recorded,
+    the lander is told to take the best arm's branch), or ``final``."""
+    d = run_dir(run)
+    try:
+        tasks = json.loads((d / "tasks.json").read_text())
+    except (OSError, ValueError):
+        return []
+    st = load_state(run)
+    repo = Path(st.get("repo") or ".")
+    out: dict[str, dict] = {}
+    for t in tasks:
+        tid = t["id"]
+        pkg, sep, _ = tid.rpartition("-int")
+        if not sep or not pkg:
+            continue
+        out.setdefault(pkg, {"package": pkg, "arms": [],
+                             "integrator": {"id": tid, "commits": None},
+                             "decision": "pending"})
+    for t in tasks:
+        tid = t["id"]
+        a = st["agents"].get(tid)
+        base = str(t.get("base") or "origin/main")
+        if a is None:
+            continue
+        try:
+            n = int(_git(repo, "rev-list", "--count", f"{base}..{a['branch']}") or 0)
+        except (subprocess.CalledProcessError, OSError, ValueError):
+            n = None
+        pkg, sep, _ = tid.rpartition("-int")
+        if sep and pkg:
+            row = out[pkg]
+            row["integrator"]["commits"] = n
+            if (d / f"{tid}.integrator_empty").exists():
+                row["decision"] = "integrator-empty: handed on with the best arm named"
+            elif (d / f"{tid}.empty_resumed").exists() \
+                    and not (d / f"{tid}.final").exists():
+                row["decision"] = "resumed with an empty branch"
+            elif (d / f"{tid}.final").exists():
+                row["decision"] = "final" if n else "final with an empty branch"
+            continue
+        for pkg, row in out.items():
+            if tid.startswith(f"{pkg}-a"):
+                row["arms"].append({"id": tid, "commits": n, "branch": a["branch"]})
+    for row in out.values():
+        row["arms_with_commits"] = sum(1 for x in row["arms"] if x["commits"])
+    return [out[pkg] for pkg in sorted(out)]
 
 
 # -- events ------------------------------------------------------------------------
