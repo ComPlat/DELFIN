@@ -169,7 +169,9 @@ def test_an_unreadable_key_store_withholds_the_file(tmp_path):
 
 def test_reading_happens_as_the_account_and_never_raw():
     src = (ROOT / "scripts/pi/delfin_review.py").read_text()
-    assert '["runuser", "-u", user, "--", *argv]' in src
+    assert '[_RUNUSER, "-u", user, "--", *argv]' in src
+    # By its full path: the child's PATH has no sbin (Debian keeps runuser there).
+    assert review._RUNUSER.startswith("/") and review._RUNUSER.endswith("/runuser")
     assert '"-type", "f"' in src and "os.O_NOFOLLOW" in src
     assert '"cat"' not in src, "a chat is never read without the account's redaction"
     assert "scrub_secrets_certified" in src

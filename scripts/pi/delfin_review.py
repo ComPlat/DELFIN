@@ -91,9 +91,16 @@ def conf_value(key: str, path: Path = REVIEW_CONF) -> str:
 
 # -- reading as the account -------------------------------------------------------------------
 
+#: runuser by its full path: the environment handed to the child has no
+#: sbin in PATH, and runuser lives in /usr/sbin on Debian (measured on the
+#: Pi: "No such file or directory: 'runuser'").
+_RUNUSER = next((p for p in ("/usr/sbin/runuser", "/sbin/runuser", "/usr/bin/runuser")
+                 if os.path.exists(p)), "/usr/sbin/runuser")
+
+
 def _runuser(user: str, *argv: str, timeout: float = 120,
              env: dict | None = None) -> subprocess.CompletedProcess:
-    return subprocess.run(["runuser", "-u", user, "--", *argv], capture_output=True,
+    return subprocess.run([_RUNUSER, "-u", user, "--", *argv], capture_output=True,
                           timeout=timeout, env=env or {"PATH": "/usr/bin:/bin", "LC_ALL": "C"})
 
 
