@@ -13088,6 +13088,44 @@ def deferred_tool_names(
     return sorted(out)
 
 
+#: At most this many tools a session described stay offered at once, the
+#: most recently described first: the schemas cost tokens on every request.
+DESCRIBED_TOOLS_MAX = 8
+
+
+def described_tool_names(messages) -> list[str]:
+    """The tools this conversation fetched with describe_native_tool, most
+    recent first, at most :data:`DESCRIBED_TOOLS_MAX`.
+
+    A deferred tool's schema arrives in a tool RESULT, but the request's
+    ``tools`` array is what a vLLM-served model can call: its chat template
+    renders only the listed tools. A model that described schedule_wakeup
+    therefore could not call it and improvised -- an xtb job, stray files
+    and 23 ``bash true`` calls instead of a one-minute reminder (Hydrogen
+    on the Pi, 2026-12-01). Read from the conversation itself, so a resumed
+    session keeps what it described.
+    """
+    seen: list[str] = []
+    for m in reversed(messages or ()):
+        if not isinstance(m, dict) or m.get("role") != "assistant":
+            continue
+        for call in reversed(m.get("tool_calls") or ()):
+            fn = (call or {}).get("function") or {}
+            if fn.get("name") != "describe_native_tool":
+                continue
+            raw = fn.get("arguments")
+            try:
+                args = json.loads(raw) if isinstance(raw, str) else (raw or {})
+            except (TypeError, ValueError):
+                continue
+            name = str((args or {}).get("name") or "").strip()
+            if name and name not in seen:
+                seen.append(name)
+            if len(seen) >= DESCRIBED_TOOLS_MAX:
+                return seen
+    return seen
+
+
 def deferred_tool_listing(role: str = "",
                           tools: Optional[list[dict[str, Any]]] = None
                           ) -> str:
@@ -35314,6 +35352,10 @@ class OpenAIClient(_BaseClient):
         _suppress_tools = bool(no_tools) or bool(
             _caps is not None and not _caps.supports_tools)
 
+        # Every tool the context may execute, before deferral: a tool the
+        # model describes mid-turn is taken from here for the next round.
+        _undeferred_tools = list(advertised_tools)
+
         # DEFERRAL, last of the native filters so the listing names exactly
         # what survived the others. Measured over 81,949 real tool calls:
         # 96 schemas cost 11,729 tokens on EVERY request, 27 of them cover
@@ -35325,8 +35367,11 @@ class OpenAIClient(_BaseClient):
         # skill listing above reaches the model: the cue sits on the tool
         # that acts on it, so nothing has to be paid out of the prompt head.
         try:
-            _hot = _hot_tool_names(_is_delfin,
-                                   task_prompt_modules(messages))
+            _hot = set(_hot_tool_names(_is_delfin,
+                                       task_prompt_modules(messages)))
+            # A tool the model described is offered from then on: the
+            # schema in a tool result is not a tool it can call.
+            _hot.update(described_tool_names(messages))
             _deferred = [] if not _role_defers(_surface_ctx.role) else [
                 _t for _t in advertised_tools
                 if _tool_name_of(_t) not in _hot
@@ -36014,6 +36059,21 @@ class OpenAIClient(_BaseClient):
             # separately above; tools are orthogonal to it.
             if (has_doc_tools or has_calc_tools or has_coding) \
                     and not _suppress_tools:
+                # A tool described in an earlier round of THIS turn joins the
+                # list now; the turn's first request already has the ones
+                # described in earlier turns (described_tool_names).
+                try:
+                    _offered = {_tool_name_of(_t) for _t in advertised_tools}
+                    for _name in described_tool_names(api_messages):
+                        if _name in _offered:
+                            continue
+                        for _t in _undeferred_tools:
+                            if _tool_name_of(_t) == _name:
+                                advertised_tools = [*advertised_tools, _t]
+                                _offered.add(_name)
+                                break
+                except Exception:
+                    pass
                 kwargs["tools"] = advertised_tools
 
             # Accumulate streamed tool calls (may arrive in chunks)
