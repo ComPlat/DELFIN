@@ -1018,7 +1018,7 @@ try {
     function Ask-NewTarget {
         # A small dialog for the address of a new connection; '' when cancelled.
         Add-Type -AssemblyName Microsoft.VisualBasic
-        $value = [Microsoft.VisualBasic.Interaction]::InputBox('Address of the server, as name@host (for example jan@172.21.39.229):', 'DELFIN - New connection', '')
+        $value = [Microsoft.VisualBasic.Interaction]::InputBox('Address of the server, as name@host (for example jan@pi.example.org):', 'DELFIN - New connection', '')
         return ([string]$value).Trim()
     }
     function Show-Profile {
