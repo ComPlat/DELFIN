@@ -71,3 +71,23 @@ def test_the_door_takes_the_qm_root_from_roots_agent_env(tmp_path, monkeypatch):
     applied = gate.shared_install_env(root)
     assert applied.get("DELFIN_QM_TOOLS_ROOT") == "/opt/delfin/qm_tools"
     assert env["DELFIN_QM_TOOLS_ROOT"] == "/opt/delfin/qm_tools"
+
+
+def test_the_agents_shell_finds_delfins_qm_tools_after_the_persons_own(tmp_path, monkeypatch):
+    """The agent's shell gets DELFIN's QM tool folder at the END of PATH:
+    "xtb" by name works, and a person's own xtb (earlier on PATH) wins."""
+    from delfin.agent import api_client as A
+    qm = tmp_path / "opt-delfin" / "qm_tools"
+    (qm / "bin").mkdir(parents=True)
+    (qm / "bin" / "xtb").write_text("#!/bin/sh\necho shared-xtb\n")
+    (qm / "bin" / "xtb").chmod(0o755)
+    own = tmp_path / "own-bin"
+    own.mkdir()
+    monkeypatch.setenv("DELFIN_QM_TOOLS_ROOT", str(qm))
+    monkeypatch.setenv("PATH", f"{own}:/usr/bin:/bin")
+    path = A._scrubbed_bash_env()["PATH"].split(os.pathsep)
+    assert str(qm / "bin") in path
+    assert path.index(str(own)) < path.index(str(qm / "bin")), "the person's own PATH comes first"
+    found = subprocess.run(["bash", "-c", "xtb"], env={"PATH": os.pathsep.join(path)},
+                           capture_output=True, text=True, timeout=30)
+    assert found.stdout.strip() == "shared-xtb"
