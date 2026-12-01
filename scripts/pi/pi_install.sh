@@ -274,7 +274,15 @@ install_optional_groups() {
             echo "==> optional $g: off (DELFIN_PI_${g^^}=0)"
             continue
         fi
-        [[ "$(group_status "$g")" == "ok" ]] && continue
+        # xtb is "there" only where every account looks: DELFIN's resolver
+        # also falls back to this account's own ~/.delfin/qm_tools, so its
+        # status said ok while the shared copy did not exist (the Pi,
+        # 2026-12-01). The file itself decides.
+        if [[ "$g" == xtb ]]; then
+            [[ -x "$PI_QM_ROOT/bin/xtb" ]] && continue
+        else
+            [[ "$(group_status "$g")" == "ok" ]] && continue
+        fi
         case "$g" in
             xtb) install_xtb_group ;;
             *)   install_pip_group "$g" ;;

@@ -102,3 +102,14 @@ def test_the_install_account_may_write_the_shared_qm_folder():
     build = build[:build.index("\n}\n")]
     made = build.index('install -d -m 755 -o "$INSTALLER" -g "$INSTALLER" "$ROOT/qm_tools"')
     assert made < build.index('pi_install.sh" shared-build')
+
+
+def test_xtb_is_installed_unless_the_file_is_where_everyone_looks():
+    """The status check of the xtb group is the file in PI_QM_ROOT, not
+    DELFIN's resolver: that also finds the install account's own copy, and
+    the shared one was never made."""
+    loop = INSTALL[INSTALL.index("install_optional_groups() {"):]
+    loop = loop[:loop.index("\n}\n")]
+    assert '[[ -x "$PI_QM_ROOT/bin/xtb" ]] && continue' in loop
+    xtb_branch = loop[loop.index('if [[ "$g" == xtb ]]; then'):loop.index("else")]
+    assert "group_status" not in xtb_branch
