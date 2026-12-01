@@ -255,3 +255,14 @@ def test_the_swarm_sees_an_empty_turn_as_a_stop_and_not_as_done(
     assert realrun._summary(text)["stop"] == "empty"
     recs = list(friction.records(text.splitlines()))
     assert ("stop", "empty") in [r[:2] for r in recs]
+
+
+@pytest.mark.parametrize("text, count", [
+    ("Es sind mindestens 31 Dateien im Ordner.", 31),
+    ("I found about 30 files there.", 30),
+    ("Die Tabelle hat über 12 Zeilen.", 12),
+])
+def test_a_lower_bound_or_an_estimate_is_still_a_count(text, count):
+    """Only an UPPER bound is a limit. "mindestens 31 Dateien" claims how
+    many there are, and a truncated listing cannot back it."""
+    assert [n for n, _ in verify_guard._count_claims(text)] == [count]

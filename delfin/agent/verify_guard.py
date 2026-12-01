@@ -3322,14 +3322,14 @@ _ENGLISH_NON_PLURAL_ENDINGS = ("ss", "us", "is")
 # Words that pass the shape but count no ITEMS: durations, sizes, money,
 # physical units, and the chars/lines vocabulary the truncation markers
 # themselves use. Compared against the last hyphen segment, lower-cased.
-# A bound in front of the number makes it a limit, not a count: "höchstens
-# 20 Zeilen" (a person's task, echoed) was read as "the answer states 20"
-# and checked against a table of 10 (the Pi, 2026-12-01).
+# An UPPER bound in front of the number makes it a limit, not a count:
+# "höchstens 20 Zeilen" (a person's task, echoed) was read as "the answer
+# states 20" and checked against a table of 10 (the Pi, 2026-12-01). A
+# lower bound or an estimate ("mindestens 31 Dateien", "about 30 files")
+# still claims something about how many there are, so it stays a count.
 _COUNT_BOUND_RE = re.compile(
-    r"(?i)(?:\b(?:höchstens|hoechstens|maximal|max\.?|bis\s+zu|mindestens|wenigstens|"
-    r"weniger\s+als|mehr\s+als|über|ueber|unter|ca\.?|circa|etwa|rund|"
-    r"up\s+to|at\s+most|at\s+least|no\s+more\s+than|not\s+more\s+than|"
-    r"fewer\s+than|less\s+than|more\s+than|about|around|approximately)|[≤≥<>~])\s*$")
+    r"(?i)(?:\b(?:höchstens|hoechstens|maximal|max\.?|bis\s+zu|"
+    r"up\s+to|at\s+most|no\s+more\s+than|not\s+more\s+than)|[≤<])\s*$")
 
 _COUNT_STOPWORDS = frozenset({
     # digits of a number, not entries: "(11 Stellen)"
