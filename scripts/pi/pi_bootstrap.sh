@@ -425,7 +425,12 @@ source "$HOME/delfin/.venv/bin/activate"
 # 10 min with no window open (resume_server.NEVER_CONNECTED_SECONDS).
 export DELFIN_DASHBOARD_STAY_UP=1
 cd "$HOME/delfin/work"
-exec delfin-voila --ip 127.0.0.1 --port 8866 --no-browser --token "$(cat "$HOME/.delfin/dashboard.token")"
+# The token goes in the environment, not on the command line:
+# /proc/<pid>/cmdline is readable by every account on the box,
+# /proc/<pid>/environ only by this one.
+DELFIN_VOILA_TOKEN="$(cat "$HOME/.delfin/dashboard.token")"
+export DELFIN_VOILA_TOKEN
+exec delfin-voila --ip 127.0.0.1 --port 8866 --no-browser
 EOF
 chmod +x "$HOME/.local/bin/delfin-dashboard"
 EOS
