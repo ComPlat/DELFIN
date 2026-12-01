@@ -375,7 +375,8 @@ def test_the_admin_reads_without_its_password_and_nothing_else(tmp_path):
     rules = sorted(p.name for p in (tmp_path / "etc/sudoers.d").iterdir())
     assert rules == ["97-delfin-review-reader"], rules
     assert "97-delfin-review-reader" > "95-delfin-login-password"
-    rule = (tmp_path / "etc/sudoers.d/97-delfin-review-reader").read_text()
+    # The test moved the system paths into tmp_path; the rule names the real ones.
+    rule = (tmp_path / "etc/sudoers.d/97-delfin-review-reader").read_text().replace(str(tmp_path), "")
     granted = [ln for ln in rule.splitlines() if ln and not ln.startswith("#")]
     assert granted == [
         "Cmnd_Alias DELFIN_REVIEW_READ = /usr/local/sbin/delfin-review --list, "
