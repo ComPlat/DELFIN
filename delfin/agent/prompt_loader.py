@@ -6,7 +6,12 @@ import re
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    # Type-only: `role_specs` imports this module lazily at call time, so a
+    # runtime import here would make the pair circular.
+    from . import role_specs
 
 try:
     from delfin.agent import verify_recipe as _verify_recipe
@@ -2712,9 +2717,58 @@ class PromptLoader:
         return {"route": [spec.id], "description": spec.description}
 
     def available_modes(self) -> list[str]:
-        """Return list of available mode IDs."""
+        """Return list of available mode IDs.
+
+        The manifest's modes, then the ids of any role spec that is a mode in
+        its own right (:meth:`mode_rows`) -- a spec with a body is already
+        selectable through :meth:`load_mode`, so a listing that left it out
+        named fewer modes than the product had. A spec cannot take a manifest
+        mode's name: the manifest owns those, and a spec of the same id is a
+        tightening of the shipped mode, not a second one.
+
+        The shipped list survives any failure of the spec registry: what a
+        person could choose before specs existed must stay choosable when a
+        spec directory cannot be read.
+        """
+        try:
+            return [row.id for row in self.mode_rows()]
+        except Exception:                                 # noqa: BLE001
+            manifest = self.load_lite_manifest()
+            return [m.get("id", "") for m in manifest.get("modes", [])
+                    if m.get("id")]
+
+    def mode_rows(self) -> list["role_specs.ModeRow"]:
+        """Every mode the product has, in the order a listing should show it.
+
+        The one enumeration every view of modes reads: the CLI's ``--mode``
+        help, the service's mode picker (``service.choices``), the REPL's
+        ``/mode``, and both dashboard pickers. Each row carries its source and
+        whether it locks the session, because a person choosing a mode cannot
+        otherwise tell a shipped one from their own spec, nor that choosing it
+        ends the session's reach.
+
+        A spec whose id the manifest already declares is NOT a row of its
+        own: it tightens the shipped mode (``role_specs._merge``), and two
+        picker rows for one choice would be a new way to mislead.
+        """
+        from .role_specs import ModeRow, mode_rows as spec_mode_rows
         manifest = self.load_lite_manifest()
-        return [m.get("id", "") for m in manifest.get("modes", []) if m.get("id")]
+        # A manifest mode carries no source to show: it is the shipped default,
+        # and "solo (pack)" beside it would say nothing a person could act on.
+        rows = [ModeRow(id=str(m.get("id") or ""))
+                for m in manifest.get("modes", []) if m.get("id")]
+        declared = {row.id for row in rows}
+        try:
+            specs = spec_mode_rows()
+        except Exception:                                 # noqa: BLE001
+            # A spec directory that cannot be read lists nothing. The
+            # shipped modes stay offered, which is what a person had before
+            # any spec existed; inventing rows from unreadable files would
+            # put a choice in a picker that `load_mode` then refuses.
+            return rows
+        rows.extend(spec for spec in specs
+                    if spec.selectable and spec.id not in declared)
+        return rows
 
     # -- system prompt composition -----------------------------------------
 
