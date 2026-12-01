@@ -3,7 +3,7 @@
 With an account per person on the Pi, a person's dashboard runs in
 /home/<person>/agent_workspace, and the start cell looks upward for a
 checkout (<dir>/delfin/__init__.py). At /home it asks about
-/home/delfin/__init__.py -- the agent account's home, closed (0700) -- and
+/home/other/__init__.py -- the agent account's home, closed (0700) -- and
 Path.exists() raised PermissionError: "There was an error when executing
 cell [1]" for every person (2026-11-30, first login after the move).
 A folder that cannot be read is no checkout, and the search goes on.
@@ -67,7 +67,7 @@ def test_a_checkout_above_is_still_found(tmp_path):
                     reason="needs POSIX permissions and a non-root user")
 def test_the_agent_and_the_dashboard_skip_a_closed_neighbour_home(tmp_path, monkeypatch):
     """The same search in three more places: where the agent works
-    (tab_agent: "Engine error: Permission denied: '/home/delfin/__init__.py'"),
+    (tab_agent: "Engine error: Permission denied: '/home/other/__init__.py'"),
     the dashboard's root, and the agent client's own-repo check."""
     from delfin.agent import api_client
     from delfin.dashboard import tab_agent
