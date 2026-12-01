@@ -175,7 +175,7 @@ def test_a_plain_count_is_still_a_count():
     ("Höchstens eine Minute später hatte ich 20 Zeilen geschrieben.", 20),
     ("Die Datei hat 12 Zeilen, höchstens zwei davon sind leer.", 12),
     ("The table has 12 rows, at most two of them are empty.", 12),
-    ("There are 7 rows; up to now nothing is missing.", 7),
+    ("Die Datei hat 17 Zeilen; bis zu diesem Punkt fehlt nichts.", 17),
     ("Es sind 11 Dateien.", 11),
 ])
 def test_a_count_next_to_a_bound_word_is_still_a_count(text, count):
