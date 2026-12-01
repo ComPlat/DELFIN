@@ -94,7 +94,8 @@ def test_the_pack_readme_does_not_list_it(mode):
 # What remains is what the picker offers
 # ---------------------------------------------------------------------------
 
-def test_the_four_that_remain_are_the_four_that_are_declared():
+def test_the_four_that_remain_are_the_four_that_are_declared(tmp_path,
+                                                            monkeypatch):
     """Six now: `workflow` was added 2026-11-23 and `lab` after it, and this
     test is why each was added in every place a mode is stated rather than
     only in the manifest. The lesson the file records cuts both ways -- a
@@ -109,8 +110,14 @@ def test_the_four_that_remain_are_the_four_that_are_declared():
     nothing here ships it and nothing here tests it. What this test asserts
     is the manifest and the mode file -- what `available_modes()` reads --
     and the CLI, the delegation route and `--mode lab` all work from that.
+
+    The state root is emptied first, on purpose. `available_modes()` also
+    lists the modes a role spec defines, so without this the assertion would
+    read whoever's `~/.delfin/role_specs` happens to hold and fail on a
+    machine that merely has a specialist -- measuring the host, not DELFIN.
     """
     from delfin.agent.prompt_loader import PromptLoader
+    monkeypatch.setenv("DELFIN_STATE", str(tmp_path / "no_specs_here"))
     modes = PromptLoader(repo_dir=_ROOT / "delfin" / "agent").available_modes()
     assert sorted(modes) == ["dashboard", "lab", "office", "research", "solo",
                              "workflow"]
