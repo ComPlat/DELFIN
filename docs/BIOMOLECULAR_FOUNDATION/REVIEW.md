@@ -159,3 +159,29 @@ Der [PR-Text](PARITY_PR_DRAFT.md) dokumentiert den Umfang. Weitere Veröffentlic
 PR-Statuswechsel und Merge erfordern weiterhin ausdrückliche Freigabe. Dieser Ausbau
 verändert keine der reservierten Schwarm-Funktionen; die mitübernommene frühere
 Bio-Basis ist vom neuen Installer-Inkrement im Commitverlauf getrennt.
+
+
+### CI-Korrektur nach dem veröffentlichten Paritätsausbau
+
+Auf dem veröffentlichten Draft-Stand `9114fe0e` scheiterte CI-Lauf
+`46526561868` im Test `test_the_committed_map_is_what_the_code_renders`:
+Die Bio-Erweiterungen hatten zusätzliche Leser von Konfigurationsschlüsseln
+hinzugefügt, ohne `docs/WORKFLOW_CONNECTIVITY.md` neu zu generieren.
+Lokal auf diesem Stand reproduziert: **1 fehlgeschlagen, 6 bestanden**.
+Dies ist ein Rot-Nachweis auf dem betroffenen Draft, nicht auf unverändertem main.
+
+Aktueller main `5d01d6be99d09ae283c0ae101e68b5a40f628812` wurde konfliktfrei
+übernommen. Anschließend wurde die Übersicht ausschließlich mit
+`python -m delfin.workflow_connectivity` regeneriert. Der bestehende Test blieb
+unverändert und gehört jetzt zur regulären Auswahl in `REVIEW_TESTS.txt`.
+
+Ergebnis auf diesem Stand: **782 bestanden, 8 übersprungen** über 52 Testdateien
+in 106,12 Sekunden, einschließlich aller sieben Konnektivitätsprüfungen.
+Die CI-Lintregeln (`F821,F811,F601,F402,F823`), beide JavaScript-Viewer-Prüfungen
+und `git diff --check` bestehen. Es wurden weder wissenschaftliche Engines noch
+reale Downloads oder Installationen ausgeführt.
+
+Diese CI-Korrektur und die neue Main-Übernahme bleiben lokal bis zur erneuten
+Push-Freigabe. Der veröffentlichte CI-Status wird dadurch noch nicht grün;
+er muss nach Veröffentlichung erneut durch GitHub Actions bestätigt werden.
+Vollständige QM-Parität wird weiterhin nicht behauptet.
