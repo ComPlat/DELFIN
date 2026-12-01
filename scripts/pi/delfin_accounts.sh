@@ -20,6 +20,11 @@ set -euo pipefail
 #        own account)
 #   sudo delfin-accounts invite NAME [--host HOST] [--hours N]
 #        a new invitation (another PC, or the first one expired)
+#   sudo delfin-accounts adopt NAME FOLDER
+#        what NAME had in people mode (~DEPLOY_USER/people/FOLDER) into
+#        their own home: what is missing is copied, links into the agent
+#        account removed, its paths rewritten, the agent's project memory
+#        renamed to the new paths; the folder itself stays
 #   sudo delfin-accounts lock NAME     no login, processes stopped; files kept
 #   sudo delfin-accounts unlock NAME
 #   sudo delfin-accounts remove NAME [--keep-home]
@@ -90,6 +95,9 @@ setup_home() {
     local root="$1" keep="$2"
     umask 077
     mkdir -p "$HOME/.delfin" "$HOME/.config/delfin" "$HOME/.ssh"
+    # What the dashboard's Home tab shows and the agent works in, as the
+    # agent account's home has them: a new person starts where everyone did.
+    mkdir -p "$HOME/agent_workspace" "$HOME/calc" "$HOME/archive" "$HOME/office"
     touch "$HOME/.ssh/authorized_keys"
     chmod 700 "$HOME/.ssh"
     chmod 600 "$HOME/.ssh/authorized_keys"
@@ -236,6 +244,184 @@ invite() {
     echo "  Withdraw it: sudo delfin-accounts lock $name (or a new one replaces nothing: each is used once)."
 }
 
+# The python that runs the small fix-ups as the person: the shared
+# installation's, or the system's before the first deploy.
+pyexe() {
+    local root="$1"
+    if [[ -x "$root/.venv/bin/python" ]]; then printf '%s' "$root/.venv/bin/python"; else command -v python3; fi
+}
+
+# A copy of the agent account's literature index with its paths into the
+# agent account's checkout moved to the shared installation (stdin -> the
+# person's ~/.delfin/doc_index.json). argv: old prefix, new prefix.
+INDEX_PY='
+import json, os, sys
+old, new = sys.argv[1], sys.argv[2]
+home = os.path.expanduser("~")
+data = json.load(sys.stdin)
+text = json.dumps(data).replace(old, new)
+path = os.path.join(home, ".delfin", "doc_index.json")
+tmp = path + ".new"
+with open(tmp, "w", encoding="utf-8") as fh:
+    fh.write(text)
+os.chmod(tmp, 0o600)
+os.replace(tmp, path)
+print("  literature index: own copy, %s documents" % data.get("document_count"))
+'
+
+# The person's own literature index and the terminal's bun, from the agent
+# account, where the person has none or only a link into the agent account
+# (people mode linked both; /home/<agent> is 0700, so a person reads
+# nothing through them). Read as the agent account, written as the person.
+own_runtime() {
+    local name="$1" root="$2" deployer="$3" home dhome py
+    [[ -n "$deployer" ]] || return 0
+    home="$(getent passwd "$name" | cut -d: -f6)"
+    dhome="$(getent passwd "$deployer" | cut -d: -f6)"
+    [[ -n "$dhome" ]] || return 0
+    py="$(pyexe "$root")"
+    if run_as "$deployer" test -f "$dhome/.delfin/doc_index.json" \
+        && { run_as "$name" test -L "$home/.delfin/doc_index.json" || ! run_as "$name" test -e "$home/.delfin/doc_index.json"; }; then
+        run_as "$name" rm -f "$home/.delfin/doc_index.json"
+        run_as "$deployer" cat "$dhome/.delfin/doc_index.json" \
+            | run_as "$name" "$py" -I -c "$INDEX_PY" "$dhome/delfin/src/" "$root/src/"
+    fi
+    if run_as "$deployer" test -d "$dhome/.delfin/tools" \
+        && { run_as "$name" test -L "$home/.delfin/tools" || ! run_as "$name" test -e "$home/.delfin/tools"; }; then
+        run_as "$name" rm -f "$home/.delfin/tools"
+        run_as "$name" mkdir -p -m 700 "$home/.delfin/tools"
+        run_as "$deployer" tar -C "$dhome/.delfin/tools" --exclude=./.setup.lock --exclude=./bun-cache -cf - . \
+            | run_as "$name" tar -C "$home/.delfin/tools" --no-same-owner -xf -
+        echo "  terminal runtime: own copy ($(run_as "$name" ls "$home/.delfin/tools" | tr '\n' ' '))"
+    fi
+}
+
+# What adopt leaves in the agent account: its caches, its own checkout and
+# keys, and the two files own_runtime gives each person a copy of.
+ADOPT_SKIP=(.cache .run delfin .local .ssh .gitconfig .tmux.conf .delfin/doc_index.json .delfin/tools)
+
+# Run as the person after the copy. argv: old folder, own home, agent home,
+# shared root. Links into the agent account go (they lead nowhere this
+# account may read); DELFIN's records get the new paths; the agent's
+# project memory (~/.delfin/projects/<workspace path, / as ->) follows.
+ADOPT_PY='
+import os, re, shutil, sys
+old, home, agent, root = (p.rstrip("/") for p in sys.argv[1:5])
+
+def slug(p):
+    return "-" + p.strip("/").replace("/", "-")
+
+gone = 0
+for d, dirs, files in os.walk(home):
+    if d == os.path.join(home, ".cache"):
+        dirs[:] = []
+        continue
+    for n in list(dirs) + files:
+        p = os.path.join(d, n)
+        if os.path.islink(p):
+            target = os.readlink(p)
+            if target == agent or target.startswith(agent + "/"):
+                os.unlink(p)
+                gone += 1
+    dirs[:] = [x for x in dirs if not os.path.islink(os.path.join(d, x)) and os.path.isdir(os.path.join(d, x))]
+
+pairs = [(re.compile(re.escape(old) + r"(?=[/\"\x27\s]|$)"), home),
+         (re.compile(re.escape(agent + "/delfin/.venv/bin/python")), root + "/.venv/bin/python"),
+         (re.compile(re.escape(agent + "/delfin/src/")), root + "/src/")]
+files = [os.path.join(home, ".delfin_settings.json")]
+for d, dirs, names in os.walk(os.path.join(home, ".delfin")):
+    files += [os.path.join(d, n) for n in names
+              if n.endswith((".json", ".jsonl")) and n != "doc_index.json"]
+rewritten = 0
+for p in files:
+    if os.path.islink(p) or not os.path.isfile(p):
+        continue
+    try:
+        with open(p, encoding="utf-8") as fh:
+            text = fh.read()
+    except (OSError, UnicodeDecodeError):
+        continue
+    new = text
+    for pattern, to in pairs:
+        new = pattern.sub(to, new)
+    if new != text:
+        mode = os.stat(p).st_mode & 0o777
+        tmp = p + ".adopt-new"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write(new)
+        os.chmod(tmp, mode)
+        os.replace(tmp, p)
+        rewritten += 1
+
+moved = 0
+projects = os.path.join(home, ".delfin", "projects")
+if os.path.isdir(projects):
+    o, h = slug(old), slug(home)
+    for e in sorted(os.listdir(projects)):
+        if e != o and not e.startswith(o + "-"):
+            continue
+        src, dst = os.path.join(projects, e), os.path.join(projects, h + e[len(o):])
+        if not os.path.exists(dst):
+            os.rename(src, dst)
+        else:
+            for d, dirs, names in os.walk(src):
+                rel = os.path.relpath(d, src)
+                os.makedirs(os.path.join(dst, rel), exist_ok=True)
+                for n in names:
+                    to = os.path.join(dst, rel, n)
+                    if not os.path.exists(to):
+                        shutil.copy2(os.path.join(d, n), to)
+            # The copy under the old name is one adopt made in this home:
+            # what it held is in the new one now.
+            shutil.rmtree(src)
+        moved += 1
+print("  links into the agent account removed: %d; files with new paths: %d; "
+      "project memories moved: %d" % (gone, rewritten, moved))
+'
+
+adopt() {
+    local name="$1" folder="$2" root deployer dhome home old py e missing
+    require_person "$name"
+    [[ "$folder" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$ ]] || die "FOLDER: the person's folder in people mode (~/people/FOLDER)"
+    root="$(shared_root)"
+    deployer="$(deploy_user)"
+    [[ -n "$deployer" ]] || die "$CONF names no DELFIN_DEPLOY_USER"
+    dhome="$(getent passwd "$deployer" | cut -d: -f6)"
+    home="$(getent passwd "$name" | cut -d: -f6)"
+    old="$dhome/people/$folder"
+    run_as "$deployer" test -d "$old" || die "no folder $old"
+    py="$(pyexe "$root")"
+    echo "==> $name: what $old holds, into $home"
+    local skip=()
+    for e in "${ADOPT_SKIP[@]}"; do skip+=("--exclude=./$e"); done
+    # Read as the agent account, written as the person; nothing in the home
+    # is overwritten (a file the person changed since stays theirs).
+    run_as "$deployer" tar -C "$old" "${skip[@]}" -cf - . \
+        | run_as "$name" tar -C "$home" --keep-old-files --no-same-owner -xf - 2>&1 \
+        | grep -v -e 'File exists' -e 'Exiting with failure' >&2 || true
+    run_as "$name" "$py" -I -c "$ADOPT_PY" "$old" "$home" "$dhome" "$root"
+    own_runtime "$name" "$root" "$deployer"
+    local prune=()
+    for e in "${ADOPT_SKIP[@]}"; do prune+=(-path "$old/$e" -o); done
+    # The project memory is compared under its new name (ADOPT_PY moved it).
+    local oslug hslug
+    oslug="-$(printf '%s' "${old#/}" | tr / -)"
+    hslug="-$(printf '%s' "${home#/}" | tr / -)"
+    missing="$(LC_ALL=C comm -23 \
+        <(run_as "$deployer" find "$old" -xdev \( "${prune[@]}" -false \) -prune -o -type f -printf '%P\n' 2>/dev/null \
+            | awk -v o=".delfin/projects/$oslug" -v h=".delfin/projects/$hslug" \
+                'index($0, o) == 1 { r = substr($0, length(o) + 1); c = substr(r, 1, 1); if (r == "" || c == "-" || c == "/") { print h r; next } } { print }' \
+            | LC_ALL=C sort) \
+        <(run_as "$name" find "$home" -xdev -type f -printf '%P\n' 2>/dev/null | LC_ALL=C sort))"
+    if [[ -n "$missing" ]]; then
+        echo "  not in $home (left in $old):" >&2
+        printf '%s\n' "$missing" | head -20 | sed 's/^/    /' >&2
+    else
+        echo "  everything of $old is in $home"
+    fi
+    echo "  the agent account keeps $old as it was; a running dashboard of $name keeps what it loaded until it is stopped"
+}
+
 add() {
     local name="$1" host="$2" hours="$3" no_invite="$4" root home keep=0 deployer
     valid_name "$name" || die "NAME: a-z, 0-9, _ and -, starting with a letter or _"
@@ -269,6 +455,7 @@ add() {
     fi
     run_as "$name" bash "$SELF" _setup-home "$root" "$keep"
     echo "==> account $name: $home (0700), group $GROUP, no password login"
+    own_runtime "$name" "$root" "$deployer"
     [[ -x "$root/.venv/bin/python" ]] \
         || echo "note: $root/.venv has no python yet: deploy DELFIN (deploy_pi.sh) before $name starts" >&2
     sync_ssh
@@ -346,15 +533,20 @@ cmd="${1:-}"
 case "$cmd" in
     shell-block) shell_block "${1:-}"; exit 0 ;;
     _setup-home) setup_home "${1:?}" "${2:-0}"; exit 0 ;;
-    add|invite|lock|unlock|remove|list) ;;
+    add|invite|adopt|lock|unlock|remove|list) ;;
     *) usage ;;
 esac
-name="" host="" hours="$INVITE_HOURS" no_invite=0 keep_home=0
+name="" host="" hours="$INVITE_HOURS" no_invite=0 keep_home=0 folder=""
 if [[ "$cmd" != list ]]; then
     name="${1:-}"
     [[ $# -gt 0 ]] && shift
     [[ -n "$name" ]] || usage
     valid_name "$name" || die "NAME: a-z, 0-9, _ and -, starting with a letter or _"
+fi
+if [[ "$cmd" == adopt ]]; then
+    folder="${1:-}"
+    [[ $# -gt 0 ]] && shift
+    [[ -n "$folder" ]] || usage
 fi
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -372,6 +564,7 @@ done
 case "$cmd" in
     add) add "$name" "$host" "$hours" "$no_invite" ;;
     invite) invite "$name" "$host" "$hours" ;;
+    adopt) adopt "$name" "$folder" ;;
     lock) lock "$name" ;;
     unlock) unlock "$name" ;;
     remove) remove "$name" "$keep_home" ;;
