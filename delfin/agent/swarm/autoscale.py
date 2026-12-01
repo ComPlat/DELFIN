@@ -1,0 +1,445 @@
+"""The swarm's size, decided from what its members measured.
+
+The number of live members is a person's setting today: ``max_live`` across
+all runs, ``max_parallel`` within one, ``provider_caps`` per endpoint. A host
+with 384 cores, a provider that answers in a second when it is healthy and
+does not answer at all when it is not -- one hand-set number cannot be right
+for both, and the person setting it has no evidence to set it with.
+
+What the members DO have is evidence, and it is already on disk: every turn
+and every request writes a record (``delfin/agent/turn_metrics.py``) with its
+time to the first token, its wall time and its error, attributed to the run
+and the member it served. That is the signal. A one-word probe is not: probes
+to the same endpoint answered in 0.5-1.1 s while the members' real requests
+hung past 600 s ("No byte from the endpoint in 600 s"), because a probe asks a
+cheap question and the members ask expensive ones.
+
+So the tick asks the members, once per ``interval_s``:
+
+  * stalls -- a turn whose first token never arrived within ``slow_s``;
+  * slow answers -- a turn that took ``slow_s`` or more in total;
+  * rate limits -- a turn or request whose error is a 429 / rate limit.
+
+Clean evidence raises the allowance by one step (+4 below 24 live, +8 at or
+above); a single bad interval takes one step down at once. The guard's own
+envelope is the ceiling's ceiling: while the host is outside it the size is
+held, and the guard's stop stays authoritative over everything here.
+
+Every decision is one row in ``<root>/autoscale.jsonl`` and the last few are
+in ``wave status``, with the counts that produced them -- a person must be
+able to see why the swarm is the size it is, and a size nobody can explain is
+worse than the hand-set number it replaced.
+
+Off by default (``agent.swarm.autoscale`` unset): the size is then exactly the
+one a person set, and nothing in this module is consulted except
+:func:`live_cap`, which then returns that number unchanged.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import time
+from pathlib import Path
+
+from . import wave
+
+#: What a bare ``agent.swarm.autoscale: {}`` means. ``min`` is at least 1
+#: because ``max_live`` uses 0 for "no limit": a decided allowance of 0 would
+#: read as no limit at all, which is the opposite of what it says.
+_DEFAULTS = {"min": 1, "max": 100, "interval_s": 300.0,
+             # No more live members per credential than this: a provider's
+             # rate limit is shared over its keys (``agent.swarm.key_pool``).
+             "per_key": 8,
+             # The first-token budget, and at the same time the wall time
+             # past which an answer counts as slow. 120 s is the number the
+             # field report names: past it a member's turn is not merely
+             # thinking.
+             "slow_s": 120.0}
+
+#: A step up or down: smaller below 24 live, so the swarm approaches a small
+#: host's real capacity without overshooting it by a quarter.
+_SMALL_STEP = 4
+_BIG_STEP = 8
+_BIG_FROM = 24
+
+_RATE_LIMIT = re.compile(r"\b429\b|rate.?limit|too many requests|quota",
+                         re.I)
+
+#: How many decisions ``wave status`` shows; the count beside them is over
+#: every row in the audit file.
+SHOWN = 5
+
+
+def _now() -> float:
+    """This decision's idea of now. One seam, as ``guard._now`` is for ages."""
+    return time.time()
+
+
+def config(cfg: dict | None = None) -> dict | None:
+    """The autoscale settings, or ``None`` when it is off.
+
+    Off is the shipped state and the default: ``agent.swarm.autoscale`` is
+    absent, and then every caller behaves as if this module did not exist.
+    A dict -- even an empty one -- turns it on, with the defaults above
+    filled in for whatever it leaves out.
+    """
+    own = (cfg if cfg is not None else wave.settings()).get("autoscale")
+    if not isinstance(own, dict):
+        return None
+    out = dict(_DEFAULTS)
+    for key in _DEFAULTS:
+        if own.get(key) is not None:
+            out[key] = own[key]
+    out["min"] = max(1, int(out["min"]))
+    out["max"] = max(out["min"], int(out["max"]))
+    out["interval_s"] = max(10.0, float(out["interval_s"]))
+    out["per_key"] = max(1, int(out["per_key"]))
+    out["slow_s"] = max(1.0, float(out["slow_s"]))
+    return out
+
+
+# -- where the decisions live ---------------------------------------------------------
+
+def _state_file() -> Path:
+    return wave.root() / ".autoscale.json"
+
+
+def audit_path() -> Path:
+    """The audit file: one row per decision, append-only."""
+    return wave.root() / "autoscale.jsonl"
+
+
+def _load() -> dict:
+    try:
+        got = json.loads(_state_file().read_text())
+        return got if isinstance(got, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _save(st: dict) -> None:
+    p = _state_file()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_name(f"{p.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(st))
+    os.replace(tmp, p)
+
+
+def _append(row: dict) -> None:
+    p = audit_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    with open(p, "a") as fh:
+        fh.write(json.dumps(row) + "\n")
+
+
+def target(cfg: dict | None = None) -> int | None:
+    """The allowance the last decision set, or ``None`` when autoscale is off.
+
+    Read by :func:`live_cap` on every ``wave.start``, which is what makes a
+    decision a size and not a number in a file.
+    """
+    if config(cfg) is None:
+        return None
+    got = _load().get("target")
+    try:
+        return int(got) if got is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def live_cap(cfg: dict | None = None) -> int:
+    """How many members may be live at once: 0 means no limit.
+
+    ``max_live`` (a person's number) and the decided allowance both apply,
+    whichever is smaller; autoscale off returns ``max_live`` unchanged, which
+    is what every caller got before this module existed.
+    """
+    cfg = cfg if cfg is not None else wave.settings()
+    hard = int(cfg.get("max_live") or 0)
+    got = target(cfg)
+    if got is None:
+        return hard
+    return min(hard, got) if hard else got
+
+
+# -- the members' own records ---------------------------------------------------------
+
+def _member_index() -> dict:
+    """``{(run, member): {"provider", "key"}}`` over every run's state.
+
+    The turn records say which run and member they served but not which
+    credential that member ran on; the state does. Joined here rather than
+    passed, so a member that ended during the interval still resolves.
+    """
+    out: dict = {}
+    for run in wave.runs():
+        for tid, a in (wave.load_state(run).get("agents") or {}).items():
+            task = a.get("task") if isinstance(a.get("task"), dict) else {}
+            out[(run, tid)] = {"provider": str(task.get("provider") or ""),
+                               "key": str(a.get("key") or "")}
+    return out
+
+
+def _records(since: float, until: float) -> list[dict]:
+    """Every turn/request record a swarm member wrote in ``(since, until]``.
+
+    Both writers put the same six attribution columns on every row, so a row
+    with no ``subagent_name`` is not a swarm member's and is left out: the
+    tick may share this home with ordinary sessions, and their turns say
+    nothing about the swarm's capacity.
+
+    A file not written since ``since`` cannot hold a row from the window, so
+    the scan is over recently touched files only -- this runs once per
+    ``interval_s``, but a year of sessions is still a lot of files to open.
+    """
+    from delfin.agent import turn_metrics as tm
+    root = Path(getattr(tm, "_DIR"))
+    out: list[dict] = []
+    try:
+        files = list(root.glob("*.jsonl"))
+    except OSError:
+        return out
+    for p in files:
+        try:
+            if p.stat().st_mtime < since - 1.0:
+                continue
+        except OSError:
+            continue
+        try:
+            lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                e = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(e, dict) or not e.get("subagent_name"):
+                continue
+            try:
+                ts = float(e.get("ts") or 0)
+            except (TypeError, ValueError):
+                continue
+            # Strictly after: a record stamped exactly at the previous
+            # interval's boundary was that interval's and must not be
+            # counted again in this one.
+            if since < ts <= until:
+                out.append(e)
+    return out
+
+
+def _kind(entry: dict, slow_ms: float) -> str:
+    """``"stall"``, ``"slow"``, ``"rate_limit"`` or "" for one member record.
+
+    A crash is neither: a turn that raised says nothing about how much of the
+    endpoint there is, and counting it as a stall would shrink the swarm for
+    a bug in the member's own code. A rate-limit error is the exception --
+    it is the endpoint saying how much of itself it will give.
+    """
+    text = str(entry.get("error") or "")
+    if text.strip():
+        return "rate_limit" if _RATE_LIMIT.search(text) else ""
+    ttft = entry.get("ttft_ms", "missing")
+    try:
+        total = int(entry.get("total_ms") or 0)
+    except (TypeError, ValueError):
+        total = 0
+    if ttft is None:
+        # Present-and-None is an instrumented turn whose first token never
+        # came; a MISSING key is a record written before the field existed
+        # and is not judged (the rule ``turn_metrics`` states).
+        return "stall" if total >= slow_ms else ""
+    if total >= slow_ms:
+        return "slow"
+    return ""
+
+
+def _tally(entries: list[dict], index: dict, slow_ms: float) -> tuple[dict, dict, dict]:
+    """Count the three signals overall, per provider and per key."""
+    counts = {"stall": 0, "slow": 0, "rate_limit": 0}
+    by_provider: dict = {}
+    by_key: dict = {}
+    for e in entries:
+        kind = _kind(e, slow_ms)
+        if not kind:
+            continue
+        counts[kind] += 1
+        who = index.get((str(e.get("workflow_id") or ""),
+                         str(e.get("subagent_name") or "")), {})
+        provider = str(e.get("provider") or who.get("provider") or "unknown")
+        key = str(who.get("key") or "")
+        for bucket, name in ((by_provider, provider), (by_key, key)):
+            if not name:
+                continue
+            slot = bucket.setdefault(name, {"stall": 0, "slow": 0, "rate_limit": 0})
+            slot[kind] += 1
+    return counts, by_provider, by_key
+
+
+# -- the ceiling the limits put on the size -------------------------------------------
+
+def _providers(cfg: dict, live: list[dict]) -> set:
+    """Every provider whose limit can bound this swarm's size."""
+    out = {str(k) for k in (cfg.get("provider_caps") or {})}
+    out |= {str(k) for k in (cfg.get("key_pool") or {})}
+    out |= {str(m.get("provider") or "") for m in live}
+    out.discard("")
+    return out
+
+
+def ceiling(cfg: dict | None = None, live: list[dict] | None = None) -> int:
+    """The largest allowance the settings permit, never above ``max``.
+
+    A provider that is bounded at all -- by ``provider_caps`` or by the number
+    of keys in ``key_pool`` times ``per_key`` -- contributes its bound; a
+    provider with neither contributes ``max``, which unbounds the total. So a
+    swarm on one capped provider is bounded by that cap, and a mixed swarm is
+    bounded by the sum of what its providers will give. The per-provider cap
+    itself is enforced where members are started (``wave.start``); this is the
+    total the decision may not exceed.
+    """
+    cfg = cfg if cfg is not None else wave.settings()
+    auto = config(cfg) or dict(_DEFAULTS)
+    top = int(auto["max"])
+    live = wave.live_members() if live is None else list(live)
+    caps = {str(k): int(v) for k, v in (cfg.get("provider_caps") or {}).items()}
+    pool = {str(k): list(v or []) for k, v in (cfg.get("key_pool") or {}).items()}
+    total = 0
+    for prov in _providers(cfg, live):
+        bound = top
+        if prov in caps:
+            bound = min(bound, max(0, int(caps[prov])))
+        keys = [k for k in pool.get(prov, []) if str(k)]
+        if keys:
+            bound = min(bound, len(keys) * int(auto["per_key"]))
+        total += bound
+    if not total:
+        return top
+    return max(int(auto["min"]), min(top, total))
+
+
+# -- the decision ---------------------------------------------------------------------
+
+def _step_size(n: int) -> int:
+    return _BIG_STEP if n >= _BIG_FROM else _SMALL_STEP
+
+
+def step(lim: dict, *, outside: str = "", live: list[dict] | None = None,
+         host: tuple | None = None, now: float | None = None) -> dict:
+    """One decision, at most every ``interval_s``; the tick's call.
+
+    ``lim`` is the guard's limits (its envelope is the ceiling here too),
+    ``outside`` what ``guard.outside_envelope()`` answered this tick, and
+    ``live``/``host`` the member list and host readings it already took, so
+    the decision and the guard read the same numbers in the same pass.
+    """
+    cfg = wave.settings()
+    auto = config(cfg)
+    if auto is None:
+        return {"decision": "off"}
+    now = _now() if now is None else float(now)
+    live = wave.live_members() if live is None else list(live)
+    host = host if host is not None else (None, None, None, None)
+    load1, cores, avail_gb, _total = host
+    st = _load()
+    last = float(st.get("at") or 0)
+    every = float(auto["interval_s"])
+    if last and now - last < every:
+        return {"decision": "waiting", "next_in_s": round(every - (now - last), 1),
+                "target": int(st.get("target") or auto["min"])}
+    lo, top = int(auto["min"]), int(auto["max"])
+    top = min(top, ceiling(cfg, live))
+    since = last if last else now - every
+    entries = _records(since, now)
+    slow_ms = float(auto["slow_s"]) * 1000.0
+    counts, by_provider, by_key = _tally(entries, _member_index(), slow_ms)
+    bad = counts["stall"] + counts["slow"] + counts["rate_limit"]
+    before = st.get("target")
+    decided = int(before) if before is not None else max(lo, min(top, len(live)))
+    clean = int(st.get("clean") or 0)
+
+    if outside:
+        clean = 0
+        decision, why = "hold", f"the host is outside the guard's envelope ({outside})"
+    elif bad:
+        clean = 0
+        decision = "down"
+        decided = max(lo, decided - _step_size(decided))
+        why = (f"{counts['stall']} stall(s), {counts['slow']} slow answer(s), "
+               f"{counts['rate_limit']} rate-limit error(s) in the last "
+               f"{every / 60:.0f} min")
+    elif not entries and live:
+        # No evidence is not good evidence: a swarm whose members write
+        # nothing must not be raised on the strength of the silence.
+        clean = 0
+        decision, why = "hold", (f"{len(live)} live member(s) wrote no turn or "
+                                 f"request record in the last {every / 60:.0f} min")
+    else:
+        clean += 1
+        if clean < 2:
+            decision, why = "hold", "one clean interval; two in a row are needed"
+        elif len(live) < decided:
+            decision, why = "hold", (f"{len(live)} live of {decided} allowed: "
+                                     "the allowance is not in use yet")
+        elif decided >= top:
+            decision, why = "hold", (f"at the ceiling ({top}: "
+                                     f"{'provider caps and key count' if top < int(auto['max']) else 'autoscale max'})")
+        else:
+            new = min(top, decided + _step_size(decided))
+            decision = "up"
+            why = f"two clean intervals: +{new - decided} to {new} (ceiling {top})"
+            decided = new
+
+    row = {"t": round(now, 1), "decision": decision, "why": why,
+           "target_before": before, "target": decided, "min": lo,
+           "ceiling": top, "live": len(live), "clean_streak": clean,
+           "interval_s": every, "records": len(entries),
+           "stalls": counts["stall"], "slow": counts["slow"],
+           "rate_limits": counts["rate_limit"],
+           "by_provider": by_provider, "by_key": by_key,
+           "load1": load1, "cores": cores, "available_gb": avail_gb,
+           "max_load_per_core": lim.get("guard_max_load_per_core")}
+    _append(row)
+    _save({"at": now, "target": decided, "clean": clean, "last": row})
+    return dict(row)
+
+
+def view(cfg: dict | None = None) -> dict:
+    """What ``wave status`` shows: the size, why, and how many decisions.
+
+    ``decisions`` counts every row in the audit file -- not the ones shown --
+    so a report of the swarm's history cannot quietly stop counting at the
+    display cap.
+    """
+    cfg = cfg if cfg is not None else wave.settings()
+    auto = config(cfg)
+    if auto is None:
+        return {"enabled": False}
+    st = _load()
+    rows: list[dict] = []
+    try:
+        for line in audit_path().read_text(errors="replace").splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                got = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(got, dict):
+                rows.append(got)
+    except OSError:
+        pass
+    return {"enabled": True, "target": st.get("target"),
+            "min": int(auto["min"]), "max": int(auto["max"]),
+            "interval_s": float(auto["interval_s"]),
+            "slow_s": float(auto["slow_s"]), "per_key": int(auto["per_key"]),
+            "decisions": len(rows), "recent": rows[-SHOWN:],
+            "last": st.get("last") or (rows[-1] if rows else {})}
+
+
+__all__ = ["audit_path", "ceiling", "config", "live_cap", "step", "target", "view"]
