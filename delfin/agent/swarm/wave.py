@@ -192,17 +192,46 @@ def runs() -> list[str]:
     return [p.name for p in sorted(found, key=lambda p: p.stat().st_mtime, reverse=True)]
 
 
+def priority(run: str) -> int:
+    """The run's priority (default 0): higher starts first when the tick picks
+    a run to spend a free place on. Run-level state, not a task field."""
+    try:
+        value = int(load_state(run).get("priority", 0))
+    except (TypeError, ValueError):
+        value = 0
+    return value
+
+
+def set_priority(run: str, n: int) -> dict:
+    """Set a run's priority to ``n`` (any integer); higher starts first. A
+    person's command, so it is never auto-set while the run is live: it takes
+    effect on the next tick that picks a run."""
+    try:
+        value = int(n)
+    except (TypeError, ValueError):
+        raise WaveError(f"a run priority is an integer (got {n!r})")
+    with _state_lock(run):
+        st = load_state(run)
+        if not st["agents"] and not (run_dir(run) / "tasks.json").exists():
+            raise WaveError(f"run {run} has no task list; start it first")
+        st["priority"] = value
+        _save_state(run, st)
+    record(run, "priority", "", priority=value)
+    return {"run": run, "priority": value}
+
+
 def runs_oldest_first() -> list[str]:
-    """Every run, the one whose first member started earliest first; a run
-    with no member yet comes last. The tick starts members in this order, so
-    a run that is further along gets a free place before a newer one: by the
-    newest state file first, three new runs took every place while an older
-    run's integrators waited behind them (2026-11-25)."""
-    def age(run: str) -> tuple:
+    """Every run, in the order the tick starts members: by priority (higher
+    first) and, within a priority, by age (the one whose first member started
+    earliest first; a run with no member yet comes last). An urgent run a
+    person marks high-priority thus jumps the queue without ever touching the
+    caps -- the order only chooses which ready task gets a free place, the
+    caps gate inside ``start`` as before."""
+    def key(run: str) -> tuple:
         began = [float(a["started"]) for a in load_state(run).get("agents", {}).values()
                  if isinstance(a, dict) and a.get("started")]
-        return (min(began) if began else float("inf"), run)
-    return sorted(runs(), key=age)
+        return (-priority(run), min(began) if began else float("inf"), run)
+    return sorted(runs(), key=key)
 
 
 # -- tasks -----------------------------------------------------------------------
@@ -983,8 +1012,8 @@ def status(run: str) -> dict:
                      "stop_reason": res.get("stop_reason"), "error": (res.get("error") or "")[:200],
                      "resumes": a.get("resumes", 0), "marks": marks, "idle_min": idle_min,
                      "provider": t.get("provider"), "model": t.get("model")})
-    return {"run": run, "root": str(run_dir(run)), "members": rows,
-            "packages": packages(run)}
+    return {"run": run, "root": str(run_dir(run)), "priority": priority(run),
+            "packages": packages(run), "members": rows}
 
 
 def packages(run: str) -> list[dict]:
