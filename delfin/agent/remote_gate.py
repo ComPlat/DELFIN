@@ -86,6 +86,12 @@ _PERSON_RE = re.compile(r"[a-z0-9_][a-z0-9_-]{0,31}")
 _KEY_RE = re.compile(r"ssh-ed25519 [A-Za-z0-9+/]+={0,2}( [A-Za-z0-9@._-]{1,64})?")
 _JOB_RE = re.compile(r"[0-9a-f]{32}")
 _SESSION_RE = re.compile(r"[A-Za-z0-9._-]{1,128}")
+#: A provider as the agent's --provider takes it (claude, kit, blablador, ...).
+_PROVIDER_RE = re.compile(r"[a-z][a-z0-9_-]{0,31}")
+#: Model ids are the provider's own: Blablador's carry spaces and dashes
+#: ("10 - Hydrogen 1.0 - ..."). Printable text of this length; the agent
+#: says whether the provider serves it.
+MAX_MODEL_CHARS = 200
 
 #: ``python -c`` puts the current folder first on sys.path; a plain folder
 #: named "delfin" in a home (an install root) would shadow the package.
@@ -147,7 +153,7 @@ def enter_person(person: str) -> None:
 #: cage and the box's tool settings, as a person's login shell gets them.
 _AGENT_ENV_KEYS = frozenset({
     "DELFIN_AGENT_SANDBOX", "DELFIN_AGENT_SANDBOX_NETWORK", "DELFIN_AGENT_SANDBOX_TIMEOUT",
-    "DELFIN_MCP_ISOLATION", "PLAYWRIGHT_BROWSERS_PATH",
+    "DELFIN_MCP_ISOLATION", "PLAYWRIGHT_BROWSERS_PATH", "DELFIN_QM_TOOLS_ROOT",
 })
 _ENV_LINE_RE = re.compile(r"export ([A-Z_]+)=(\S*)")
 _ENV_VALUE_RE = re.compile(r"[A-Za-z0-9_./:-]*")
@@ -358,11 +364,34 @@ def jobs_dir() -> Path:
     return Path.home() / ".delfin" / "claude_jobs"
 
 
-def _agent_argv(prompt: str, session: str, mode: str) -> list[str]:
+def model_choice(provider: str = "", model: str = "", effort: str = "") -> dict:
+    """The provider, model and effort a task asks for, checked; empty
+    fields keep what the person's Settings say (as in the dashboard)."""
+    from delfin.agent.service.choices import EFFORTS
+    provider = str(provider or "").strip().lower()
+    if provider and not _PROVIDER_RE.fullmatch(provider):
+        raise Refused("invalid provider name")
+    model = str(model or "").strip()
+    if len(model) > MAX_MODEL_CHARS or any(ord(c) < 32 or ord(c) == 127 for c in model):
+        raise Refused("invalid model name")
+    effort = str(effort or "").strip().lower()
+    if effort not in EFFORTS:
+        raise Refused("effort must be one of " + ", ".join(e for e in EFFORTS if e))
+    return {"provider": provider, "model": model, "effort": effort}
+
+
+def _agent_argv(prompt: str, session: str, mode: str,
+                choice: Optional[dict] = None) -> list[str]:
     argv = [sys.executable, "-c",
             NO_CWD + "from delfin.agent.cli import main; raise SystemExit(main())",
             "chat", "--print=" + prompt, "--output-format", "stream-json",
             "--permission-mode", mode, "--supervised"]
+    # One word each, --name=value: a model id that starts with "-" stays a
+    # value, never an option.
+    for key in ("provider", "model", "effort"):
+        value = (choice or {}).get(key) or ""
+        if value:
+            argv.append(f"--{key}={value}")
     if mode == "bypassPermissions":
         argv.append("--unattended")       # what the CLI requires alongside it
     if session:
@@ -427,8 +456,10 @@ def _slurm_running(slurm_id: str) -> bool:
     return bool(done.stdout.strip())
 
 
-def start_task(prompt: str, session: str = "", mode: str = "") -> dict:
+def start_task(prompt: str, session: str = "", mode: str = "",
+               provider: str = "", model: str = "", effort: str = "") -> dict:
     config = require_enabled()
+    choice = model_choice(provider, model, effort)
     prompt = str(prompt or "").strip()
     if not prompt:
         raise Refused("a task needs some text")
@@ -449,10 +480,10 @@ def start_task(prompt: str, session: str = "", mode: str = "") -> dict:
     jdir.mkdir(parents=True, mode=0o700)
     (jdir / "request.json").write_text(json.dumps(
         {"prompt": prompt[:2000], "session": session, "mode": mode,
-         "started_at": time.time()}), encoding="utf-8")
+         **choice, "started_at": time.time()}), encoding="utf-8")
     env = dict(os.environ)
     env["DELFIN_REMOTE_CLIENT"] = "claude-code"
-    argv = _agent_argv(prompt, session, mode)
+    argv = _agent_argv(prompt, session, mode, choice)
     if _on_login_node():
         slurm_id = _submit(argv, folder, jdir, env)
         (jdir / "slurm").write_text(slurm_id, encoding="utf-8")
@@ -495,7 +526,7 @@ def job_status(job: str) -> dict:
         slurm_id = (jdir / "slurm").read_text().strip()
     except OSError:
         slurm_id = ""
-    result, waiting, last = None, "", ""
+    result, info, waiting, last = None, None, "", ""
     try:
         lines = (jdir / "out.jsonl").read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
@@ -510,6 +541,8 @@ def job_status(job: str) -> dict:
         kind = str(event.get("type") or "")
         if kind == "result":
             result = event
+        elif kind == "run_info":
+            info = event
         elif kind in ("permission_request", "approval_request"):
             waiting = "an approval: answer it in the DELFIN dashboard, terminal or phone"
         elif kind:
@@ -522,8 +555,14 @@ def job_status(job: str) -> dict:
     if slurm_id:
         out["slurm_job"] = slurm_id
     if result is not None:
+        answer = result.get("text") or ""
         out.update({"done": True, "session_id": result.get("session_id"),
-                    "answer": result.get("text") or "", "error": result.get("error") or ""})
+                    "answer": answer, "error": result.get("error") or ""})
+        # What answered and what it took. A turn that ended without an
+        # answer says why (stop_reason: max_tokens, a round limit, ...).
+        out.update(run_report(info, result))
+        if not answer.strip() and not out["error"]:
+            out["why_no_answer"] = out.get("stop_reason") or "the turn ended without text"
     elif not running:
         try:
             err = (jdir / "err.log").read_text(encoding="utf-8", errors="replace")[-2000:]
@@ -532,6 +571,22 @@ def job_status(job: str) -> dict:
         out.update({"done": True, "error": err or "the task ended without an answer"})
     else:
         out.update({"done": False, "waiting_for": waiting, "last_event": last})
+    return out
+
+
+def run_report(info: Optional[dict], result: dict) -> dict:
+    """Provider, model, effort, tokens, duration and stop reason of a
+    finished task, from the agent's run_info and result events."""
+    info = info if isinstance(info, dict) else {}
+    out: dict[str, Any] = {}
+    for key in ("provider", "model", "effort", "duration_s"):
+        if info.get(key) not in (None, ""):
+            out[key] = info[key]
+    for key in ("input_tokens", "output_tokens", "stop_reason"):
+        if result.get(key) not in (None, ""):
+            out[key] = result[key]
+    if result.get("model_switches"):
+        out["model_switches"] = result["model_switches"]
     return out
 
 
@@ -663,20 +718,25 @@ def serve(person: str = "") -> int:
 
     @mcp.tool()
     def delfin_task(prompt: str, session_id: str = "", mode: str = "",
-                    wait_seconds: int = 60) -> str:
+                    wait_seconds: int = 60, provider: str = "", model: str = "",
+                    effort: str = "") -> str:
         """Give the DELFIN agent a task. session_id continues an earlier
         session; mode is plan, default or acceptEdits (capped by the person's
-        Settings). Waits up to wait_seconds, then reports; follow a running
-        task with delfin_result."""
+        Settings). provider, model and effort (low, medium, high, xhigh)
+        choose what answers; left empty, the person's Settings decide, as in
+        the dashboard. Waits up to wait_seconds, then reports; follow a
+        running task with delfin_result."""
         try:
-            job = start_task(prompt, session_id, mode)["job_id"]
+            job = start_task(prompt, session_id, mode, provider, model, effort)["job_id"]
             return json.dumps(wait_for(job, wait_seconds), ensure_ascii=False)
         except Refused as exc:
             return json.dumps({"refused": str(exc)}, ensure_ascii=False)
 
     @mcp.tool()
     def delfin_result(job_id: str, wait_seconds: int = 60) -> str:
-        """How a task stands; its answer and session_id once done."""
+        """How a task stands; once done its answer and session_id, and
+        which provider, model and effort answered, the tokens in and out,
+        the duration and the stop reason (why_no_answer when it gave none)."""
         return _answer(wait_for, job_id, wait_seconds)
 
     @mcp.tool()

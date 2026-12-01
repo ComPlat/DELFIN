@@ -195,7 +195,7 @@ def test_a_task_is_run_followed_and_answered(home, monkeypatch):
             "print(json.dumps({'type':'assistant_text','text':'working'}), flush=True); "
             "print(json.dumps({'type':'result','text':'done: 42','error':None,'session_id':'sess-1'}))")
 
-    def argv(prompt, session, mode):
+    def argv(prompt, session, mode, choice=None):
         seen.update(prompt=prompt, mode=mode)
         return [sys.executable, "-c", fake]
     monkeypatch.setattr(gate, "_agent_argv", argv)

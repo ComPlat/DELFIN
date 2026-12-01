@@ -8400,6 +8400,33 @@ def close_open_tabs() -> int:
     return closed
 
 
+def sync_provider_and_model(provider_dropdown, model_dropdown, models_for,
+                            want_provider: str, want_model: str) -> None:
+    """Set a saved session's provider and model on the two selectors.
+
+    The model list follows the provider first (``models_for(provider)``),
+    and the session's own model stays selectable even when the provider
+    no longer lists it. A restore set the provider while the selector
+    still held the previous provider's models; the session's model was
+    then "not an option" and skipped, so a Blablador session ran a KIT
+    model there and every turn ended with HTTP 404 (the Pi, 2026-12-01).
+    The caller suppresses the selectors' observers."""
+    if want_provider and provider_dropdown.value != want_provider:
+        try:
+            valid = {v for _label, v in (provider_dropdown.options or ())}
+        except Exception:
+            valid = set()
+        if want_provider in valid:
+            model_dropdown.options = models_for(want_provider)
+            provider_dropdown.value = want_provider
+    if want_model:
+        options = list(model_dropdown.options or ())
+        if want_model not in {v for _label, v in options}:
+            model_dropdown.options = options + [(want_model, want_model)]
+        if model_dropdown.value != want_model:
+            model_dropdown.value = want_model
+
+
 def create_tab(ctx):
     """Create the DELFIN Agent tab.
 
@@ -8868,6 +8895,25 @@ def create_tab(ctx):
         ),
     }
     _init_models = _PROVIDER_MODELS[_init_provider]
+
+    def _models_for_provider(provider):
+        """The model options of *provider*: its live list when it can be
+        asked (cached as the provider switch caches it), else the fallback.
+        A restore that sets the provider silently needs them too: without
+        them the selector kept the previous provider's models, and a
+        session restored on Blablador ran a KIT model there (HTTP 404,
+        measured on the Pi, 2026-12-01)."""
+        fetched = _fetch_models(provider)
+        if fetched:
+            _PROVIDER_MODELS[provider] = fetched
+        return _PROVIDER_MODELS.get(provider, _PROVIDER_MODELS_FALLBACK.get(
+            provider, _PROVIDER_MODELS_FALLBACK["claude"]))
+
+    def _sync_provider_and_model(want_provider, want_model):
+        """The saved session's provider and model on the selectors, its
+        provider's model list first (sync_provider_and_model)."""
+        sync_provider_and_model(provider_dropdown, model_dropdown,
+                                _models_for_provider, want_provider, want_model)
     _init_default = _PROVIDER_DEFAULTS.get(_init_provider, _init_models[0][1])
     _init_valid = {v for _, v in _init_models}
     model_dropdown = widgets.Dropdown(
@@ -12412,17 +12458,10 @@ def create_tab(ctx):
         # the later block then finds the values already equal.
         state["_controls_sync_internal"] = True
         try:
-            for _key, _widget in (("provider", provider_dropdown),
-                                  ("model", model_dropdown)):
-                _want = str(data.get(_key) or "")
-                if not _want:
-                    continue
-                try:
-                    _valid = {v for _label, v in (_widget.options or ())}
-                except Exception:
-                    _valid = set()
-                if _want in _valid and _widget.value != _want:
-                    _widget.value = _want
+            # ("provider", provider_dropdown) and ("model", model_dropdown):
+            # the model list follows the provider before the model is set.
+            _sync_provider_and_model(str(data.get("provider") or ""),
+                                     str(data.get("model") or ""))
         except Exception:
             pass
         finally:
@@ -12487,21 +12526,11 @@ def create_tab(ctx):
                         perm_dropdown.value = saved_perm
                 except Exception:
                     pass
-            saved_provider = data.get("provider") or ""
-            if saved_provider:
-                try:
-                    if provider_dropdown.value != saved_provider:
-                        provider_dropdown.value = saved_provider
-                except Exception:
-                    pass
-            saved_model = data.get("model") or ""
-            if saved_model:
-                try:
-                    valid_models = {v for _, v in (model_dropdown.options or [])}
-                    if saved_model in valid_models and model_dropdown.value != saved_model:
-                        model_dropdown.value = saved_model
-                except Exception:
-                    pass
+            try:
+                _sync_provider_and_model(str(data.get("provider") or ""),
+                                         str(data.get("model") or ""))
+            except Exception:
+                pass
         finally:
             state["_controls_sync_internal"] = False
         # The suppression above exists so restoring the controls does not
