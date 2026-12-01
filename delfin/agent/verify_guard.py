@@ -806,8 +806,14 @@ class ArithmeticFlag:
 # this project.
 _ARITH_NUM = r"[-+−]?\d+(?:[.,]\d+)?"
 _ARITH_OPERAND = rf"(?:\(\s*{_ARITH_NUM}\s*\)|{_ARITH_NUM})"
+#: At most this many terms after the first. Bounded on purpose: with an
+#: open-ended repeat a long run of "1,1 + 1,1 + ..." made every start
+#: position re-read the rest of the text (measured: 36 kB took 10.7 s on
+#: the scanner that runs on every answer); a sum in a written answer has
+#: a handful of terms.
+_ARITH_MAX_TERMS = 15
 _ARITHMETIC_EQ_RE = re.compile(
-    rf"(?<![\w.])({_ARITH_OPERAND}(?:\s*[+−-]\s*{_ARITH_OPERAND})+)"
+    rf"(?<![\w.])({_ARITH_OPERAND}(?:\s*[+−-]\s*{_ARITH_OPERAND}){{1,{_ARITH_MAX_TERMS}}})"
     rf"\s*=\s*({_ARITH_NUM})")
 _ARITH_FIRST_RE = re.compile(rf"\s*({_ARITH_OPERAND})")
 _ARITH_TERM_RE = re.compile(rf"\s*([+−-])\s*({_ARITH_OPERAND})")

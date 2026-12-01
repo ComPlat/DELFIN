@@ -49,3 +49,14 @@ def test_the_correction_says_what_it_computed_and_lets_a_right_equation_stand():
     assert "can misread" in text
     assert "do not apologise" in text
     assert "do not hold" not in text
+
+
+def test_a_long_run_of_terms_is_scanned_in_linear_time():
+    """The scanner runs on every answer. An open-ended chain made each
+    start position re-read the rest of the text (36 kB: 10.7 s); the
+    bounded chain reads it once."""
+    import time
+    text = "1,1 + " * 6000 + "= 5"
+    start = time.perf_counter()
+    scan_for_wrong_arithmetic(text)
+    assert time.perf_counter() - start < 2.0
