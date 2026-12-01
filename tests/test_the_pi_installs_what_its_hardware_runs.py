@@ -244,11 +244,31 @@ def test_every_missing_group_is_installed_pinned_against_the_venv(tmp_path):
     assert not list(root.glob(".pi-frozen.*")), "the constraints file is removed"
 
 
+def _xtb_in_place(tmp_path: Path) -> None:
+    """xtb counts as there only by its file where every account looks
+    (this harness's HOME: ~/.delfin/qm_tools)."""
+    xtb = tmp_path / ".delfin" / "qm_tools" / "bin" / "xtb"
+    xtb.parent.mkdir(parents=True, exist_ok=True)
+    xtb.write_text("#!/bin/sh\n")
+    xtb.chmod(0o755)
+
+
 def test_a_group_that_is_there_is_left_alone(tmp_path):
     root = _harness(tmp_path, status="ok")
+    _xtb_in_place(tmp_path)
     proc = _run(tmp_path, root, "install_optional_groups")
     assert proc.returncode == 0, proc.stderr
     assert not [c for c in _calls(tmp_path) if c.startswith(("uv pip install", "qm "))]
+
+
+def test_xtb_reported_by_the_resolver_but_missing_in_place_is_installed(tmp_path):
+    """DELFIN's resolver also finds the install account's private copy; the
+    shared copy is what the persons use, so its file decides (the Pi,
+    2026-12-01: status ok, every person "xtb: command not found")."""
+    root = _harness(tmp_path, status="ok")
+    proc = _run(tmp_path, root, "install_optional_groups")
+    assert proc.returncode == 0, proc.stderr
+    assert [c for c in _calls(tmp_path) if c.startswith("qm ")]
 
 
 def test_a_switch_turns_a_group_off(tmp_path):
