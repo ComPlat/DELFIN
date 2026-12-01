@@ -66,8 +66,10 @@ so a block never has to agree with another on a parser:
                     ``delfin.tools.bio.read_pose_set``.
     sequence      — a protein sequence as a FASTA file: one identifier and one
                     sequence per record, the 20 standard amino acids plus X.
-                    Read with ``delfin.tools.bio.read_fasta``.  A DNA or RNA
-                    record is recognised and refused for protein prediction.
+                    Read with ``delfin.tools.bio.read_fasta``. Untyped records
+                    composed only of nucleotide codes are conservatively
+                    refused; an explicit ``molecule=protein`` header preserves
+                    valid proteins whose alphabets overlap.
 """
 
 from __future__ import annotations

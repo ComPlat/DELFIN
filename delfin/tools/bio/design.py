@@ -63,6 +63,8 @@ def backbone_input(path):
                             'residue_name': residue.name})
             for name in ('N', 'CA', 'C', 'O'):
                 atom = next(a for a in residue.atoms if a.name == name)
+                if not math.isfinite(atom.occupancy) or not 0 < atom.occupancy <= 1:
+                    raise ValueError('backbone atom has missing or invalid occupancy')
                 if atom.element != name[0] or not all(math.isfinite(x) and -999.999 <= x <= 9999.999 for x in atom.position):
                     raise ValueError('backbone atom has an invalid element or nonrepresentable PDB coordinates')
                 atoms += 1

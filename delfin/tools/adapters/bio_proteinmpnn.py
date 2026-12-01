@@ -54,6 +54,7 @@ with tempfile.TemporaryDirectory(prefix='delfin-mpnn-',dir='/tmp') as temporary:
         raise ValueError('model weights changed before inference')
     (Path(temporary)/(options['model_name']+'.pt')).write_bytes(data)
     sys.path.insert(0,temporary)
+    sys.modules.pop('protein_mpnn_utils',None)
     args=['--pdb_path',str(Path('backbone.pdb').resolve()),'--out_folder',str(Path('native').resolve()),
           '--path_to_model_weights',temporary,'--model_name',options['model_name'],
           '--pdb_path_chains',' '.join(options['native_designed_chains']),

@@ -14,7 +14,14 @@ from types import SimpleNamespace
 import pytest
 
 from delfin.tools import list_steps, run_step
-from delfin.tools.bio.artifacts import file_hash, validate_artifact
+def file_hash(path):
+    from delfin.tools.bio.artifacts import file_hash as hash_file
+    return hash_file(path)
+
+
+def validate_artifact(path, kind):
+    from delfin.tools.bio.artifacts import validate_artifact as validate
+    return validate(path, kind)
 
 
 def _pdb(path, *, missing=False, gap=False, altloc=False):
@@ -115,7 +122,7 @@ def test_design_results_are_checked_at_run_step(design, tmp_path, mode):
         assert 'negative log probability' in value['score_interpretation']
 
 
-@pytest.mark.parametrize('change', ['source', 'weights', 'missing', 'gap', 'altloc', 'seed', 'batch', 'fixed', 'chain'])
+@pytest.mark.parametrize('change', ['source', 'weights', 'missing', 'gap', 'altloc', 'seed', 'batch', 'fixed', 'chain', 'occupancy'])
 def test_invalid_design_inputs_stop_before_process(design, tmp_path, change):
     if change == 'source':
         source = design.params['source_manifest'].parent / 'protein_mpnn_run.py'
@@ -126,6 +133,9 @@ def test_invalid_design_inputs_stop_before_process(design, tmp_path, change):
         design.params['source_manifest'].write_text(json.dumps(manifest))
     if change == 'weights': design.weights.write_text('changed')
     if change in ('missing', 'gap', 'altloc'): _pdb(design.params['backbone_file'], **{change: True})
+    if change == 'occupancy':
+        pdb = design.params['backbone_file']
+        pdb.write_text(pdb.read_text().replace('  1.00', '  0.00'))
     if change == 'seed': design.params['seed'] = 0
     if change == 'batch': design.params['batch_size'] = 3
     if change == 'fixed': design.params['fixed_positions'] = {'A': [3]}
@@ -234,9 +244,11 @@ def test_worker_honors_device_allocation_and_native_arguments(design, tmp_path, 
     fake_torch = SimpleNamespace(cuda=SimpleNamespace(is_available=lambda: available),
                                  set_num_threads=lambda cores: calls.append(('threads', cores)), get_num_threads=lambda: 2)
     monkeypatch.setitem(sys.modules, 'torch', fake_torch)
+    monkeypatch.setitem(sys.modules, 'protein_mpnn_utils', SimpleNamespace(source='unrelated preloaded version'))
     def native(path, **kwargs):
         assert Path(path).parent.name.startswith('delfin-mpnn-')
         assert kwargs['run_name'] == '__main__'
+        assert 'protein_mpnn_utils' not in sys.modules
         assert os.environ['CUDA_VISIBLE_DEVICES'] == expected
         args = sys.argv[1:]
         assert args[args.index('--seed')+1] == '7'
@@ -323,3 +335,40 @@ def test_changed_weights_block_resume_without_another_engine_run(design, tmp_pat
     with pytest.raises(ValueError, match='changed'):
         execute_plan(plan, tmp_path / 'dag', resume=True)
     assert len(design.calls) == 1
+
+
+def test_multichain_design_and_cofold_export_preserve_chain_identity(design, tmp_path, monkeypatch):
+    design.params.update(designed_chains=['B', 'A'])
+    def worker(script, options, versions, **kwargs):
+        root = kwargs['work_dir']
+        assert options['native_designed_chains'] == ['A', 'B']
+        target = root / 'native/seqs'
+        target.mkdir(parents=True)
+        (target / 'backbone.fa').write_text(
+            ">backbone, score=1.2, global_score=1.3, fixed_chains=[], designed_chains=['A', 'B'], model_name=v_48_020, git_hash=unknown, seed=7\nME/ME\n"
+            ">T=0.1, sample=1, score=0.7, global_score=0.8, seq_recovery=0.3333\nMD/VE\n"
+            ">T=0.1, sample=2, score=0.7, global_score=0.8, seq_recovery=1.0000\nME/ME\n")
+        (root / 'device.json').write_text(json.dumps(dict(requested='cpu', actual='cpu', cores=options['cores'])))
+        return {'distributions': versions}
+    monkeypatch.setattr(design.adapter, 'run_worker', worker)
+    result = run_step('proteinmpnn_design', **design.params, work_dir=tmp_path / 'run')
+    assert result.ok, result.error
+    exported = run_step('bio_design_alphafold3_input', sequences_file=result.artifacts['sequence_set'], sample_id=1,
+                        chains=['B', 'A'], seeds=[9], msa_policy='single_sequence', work_dir=tmp_path / 'export')
+    assert exported.ok, exported.error
+    value = json.loads(exported.artifacts['prediction_input'].read_text())
+    assert [(entry['protein']['id'], entry['protein']['sequence']) for entry in value['sequences']] == [('A', 'VE'), ('B', 'MD')]
+    assert exported.data['chain_mapping'] == {'B': 'A', 'A': 'B'}
+
+
+
+def test_a_missing_backbone_is_reported_through_the_design_step(tmp_path):
+    # This same public-entry regression is runnable on main without importing Bio.
+    result = run_step('proteinmpnn_design', backbone_file=tmp_path / 'missing_backbone.pdb',
+                      source_manifest=tmp_path / 'sources.json', assets_file=tmp_path / 'weights.json',
+                      torch_version='fixture', numpy_version='fixture', device='cpu', designed_chains=['A'],
+                      fixed_positions={}, seed=7, num_sequences=1, batch_size=1, temperature=0.1,
+                      work_dir=tmp_path / 'run')
+    assert not result.ok
+    assert 'missing_backbone.pdb' in result.error
+    assert not (tmp_path / 'run/sequence_set.json').exists()

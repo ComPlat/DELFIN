@@ -18,7 +18,7 @@ wissenschaftlichen Programme, Modell-Downloads oder Cluster-Jobs ausgeführt.
 | Priorität | Arbeit | Konkretes Abnahmekriterium |
 | --- | --- | --- |
 | 1 | Liganden-Parameterzuweisung extern abnehmen | Der implementierte SMIRNOFF-Pfad mit gelieferten Ladungen benötigt echte Referenzläufe; automatische Ladungserzeugung und weitere Kraftfelder bleiben Ausbau |
-| 1 | Installationsabdeckung | Ausführbare Adapter besitzen ein geprüftes Rezept oder dokumentierten externen Bereitstellungsvertrag; keine stillen Downloads |
+| 1 | Installationsabdeckung | Ausführbare Adapter besitzen ein geprüftes Rezept oder dokumentierten externen Bereitstellungsvertrag; keine stillen Downloads. Transitive SHA-256-Locks der Conda-Rezepte sind separat nachzuweisen; Version-Pins allein genügen dafür nicht |
 | 1 | Echte Kernpfade | Vorbereitung → Docking → Validierung → Viewer und Systemaufbau → Dynamik → Analyse auf dem Zielcluster, inklusive kontrollierter Fehler |
 | 1 | Visualisierungsabnahme | Browser/WebGL und Desktop-Exports mit richtigen Posen, Ketten, Einheiten, Konfidenzen und Dateien |
 | 2 | Breitere Rezeptorchemie | Protonierungszustände, Cofaktoren, Metalle, Modifikationen und kovalente Bindungen mit explizitem Erhaltungs-/Änderungsprotokoll |

@@ -1,70 +1,45 @@
-# Bio foundation: pinned GNINA installation and checked docking runtime
+# Biomolecular workflow foundation: managed docking and checked protein design
 
-The preceding GNINA increment was published in draft PR #746. This follow-up
-(pinned smina installation and current main integration) is prepared locally and awaits push approval.
-No Ready-for-review or merge authorization.
+Prepared locally for the existing draft PR #746. New local commits await explicit
+push approval. No Ready-for-review or merge authorization is implied.
 
-The existing Bio foundation is carried onto main
-`5d01d6be99d09ae283c0ae101e68b5a40f628812` in its own worktree. This increment
-closes GNINA's missing central-installer path: a missing GNINA can be provisioned
-through the central installer or the docking execution preflight, while existing
-cluster modules retain priority.
+The foundation makes biomolecular operations composable through DELFIN's shared
+`run_step`, typed DAG, installer, process tracking, artifact validation and resume
+paths. Current main `1f2d3ee5ac6fe67f449944cac3fb5753bf97f4b0` is integrated.
+The catalogue has 55 contracts and 38 execution bindings. These include processing
+and conversion steps; they are not 38 scientifically validated external engines.
 
-GNINA 1.3.3 uses the official Linux x86_64 CUDA 12.8 asset with a fixed URL,
-SHA-256 and exact byte size. Downloaded bytes are checked before any execution.
-Installation is isolated and atomic; repair requires matching ownership and
-preserves the old binary on failure. Managed binaries are checked again before
-the docking version probe. Read-only preflight and the global opt-out do not install.
+The implemented core covers ligand/receptor processing, Vina/GNINA/smina docking,
+pose validation and interaction analysis, restricted OpenMM system preparation
+and dynamics, MDAnalysis statistics, offline visualization, ESMFold inference and
+ProteinMPNN design. Eleven installation recipes are registered. GNINA and smina
+use fixed native-artifact SHA-256 values, sizes and platform checks before
+execution. Existing cluster installations retain priority; repair requires
+matching ownership. ESMFold and ProteinMPNN still require externally provisioned
+runtimes/assets. Full immutable transitive locks for Conda recipes remain an
+installation audit item, not an already established guarantee.
 
-The regression through `delfin.installer.find` and `plan` fails on main because
-GNINA is absent from the installer. On this branch, tests additionally cover
-installation, corruption, architecture, timeout, repair, module priority and the
-public `run_step('gnina_dock', ...)` route using synthetic process boundaries.
+ProteinMPNN checks pinned local upstream code, local asset identities, explicit
+chains/fixed positions, sampling controls, CPU/GPU allocation and native results.
+Seven converters expose selected designs to existing native prediction exporters.
+They do not add seven inference engines. The tested design→ESMFold→model selection
+→viewer path includes semantic output checks and original-chain mapping.
+Explicit protein FASTA headers resolve overlapping nucleotide/amino-acid alphabets
+while retaining invalid-residue and untyped-ambiguity checks.
 
-Validation: **782 passed, 8 skipped** across 52 files, including 21 GNINA
-installer/docking tests. The identical central-installer regression fails on
-unmodified main and passes here. Required lint and both viewer checks pass.
-Detailed results are recorded in REVIEW.md. No scientific engine, real release
-download or installation was run. Actual download, driver compatibility and CPU/GPU
-reference docking remain cluster acceptance. The ESMFold managed installer,
-the remaining execution bindings and other documented parity gaps remain open.
+Validation on the final local implementation: **869 passed, 8 skipped** across
+53 test files, including 55 design/worker/conversion/workflow tests. Required lint,
+both JavaScript viewer checks, generated connectivity-map validation and
+`git diff --check` pass. The public design `run_step` regression fails on unchanged
+main and passes here. The specific typed-FASTA regression fails on the previous
+Bio draft and passes here; main lacks that Bio reader entirely. REVIEW.md records
+the distinctions and evidence. No scientific engine, model-weight download,
+package installation or cluster job was performed for this validation.
 
-Scope is the local installer/docking increment. The swarm's Lander, run-key,
-Slurm/specialist, repeat-loop, binary-write/undo, task-reminder and token-limit
-work is not changed by this increment. Shared installer tests must remain green.
-
-
-The published CI failure was a stale generated `docs/WORKFLOW_CONNECTIVITY.md`,
-reproduced locally on draft head `9114fe0e` (1 failed, 6 passed). Regenerating it
-through `python -m delfin.workflow_connectivity` fixes the existing assertion
-without changing the test or generator. Its seven tests now form part of the
-regular Bio review selection and pass in the full selection above. This failure
-was reproduced on the affected draft, not on unmodified main. GitHub CI must
-rerun after an authorized push; local results do not replace that check.
-
-
-Local follow-up: smina 2019.10.15 now uses the same checksum-verified native
-installer and docking provisioning path as GNINA. The date-style version requires
-its full expected banner. Its official artifact URL, SHA-256, byte size and ELF
-architecture are pinned; managed bytes are checked before probing or docking.
-Installer descriptions report each asset's actual size and reserve the NVIDIA
-notice for GNINA. The 45 focused tests cover both tools, including failed repairs,
-wrong banners and corrupt downloads. Main `f7d352fd` is integrated. Real smina
-download/host compatibility and scientific reproducibility remain cluster checks;
-this older upstream binary is not claimed to include later source fixes.
-
-Latest local validation after the smina increment and main integration:
-**806 passed, 8 skipped** across 52 files; required lint and both viewer checks pass.
-
-
-Local follow-up: ProteinMPNN now has a checked execution binding with pinned
-local upstream source identity, explicit runtime/assets, chain and fixed-position
-selection, controlled sampling/device allocation and native-output validation.
-Seven converters make a selected design available to the existing native
-prediction exporters; they do not implement seven new inference engines.
-The design→ESMFold→model selection→viewer DAG is tested with synthetic inference
-boundaries. Explicit protein FASTA headers resolve ambiguous amino-acid strings
-without admitting invalid residues or silently reclassifying untyped inputs.
-There are now 55 contracts and 38 bindings, leaving 17 catalogue-only backends.
-ProteinMPNN runtime installation, scientific acceptance and the wider documented
-parity gaps remain open. See PROTEIN_DESIGN.md for the provisioning contract.
+Scientific acceptance remains on the cluster: actual installation/runtime
+compatibility, reference docking and MD, model inference, device allocation,
+resume and browser/desktop rendering. Seventeen catalogue backends still lack
+execution bindings, and the documented chemistry, periodic/NPT, QM/MM and recovery
+gaps remain open. This is not a claim of complete QM parity or production
+scientific validation. Details and provisioning contracts are in
+INSTALLATION.md, PROTEIN_DESIGN.md and ACCEPTANCE.md.

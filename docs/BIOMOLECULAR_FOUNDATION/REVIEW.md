@@ -247,3 +247,35 @@ Die genaue Bereitstellung, Einschränkungen, Worker-Prüfung und Cluster-Abnahme
 stehen in [PROTEIN_DESIGN.md](PROTEIN_DESIGN.md). Keine reale Engine oder
 Gewichtsdatei wurde hier ausgeführt oder geladen. Neue Veröffentlichung bleibt
 von einer ausdrücklichen Push-Freigabe abhängig.
+
+
+#### Abschlussprüfung des lokalen Protein-Design-Inkrements
+
+Main `1f2d3ee5ac6fe67f449944cac3fb5753bf97f4b0` ist konfliktfrei integriert.
+Die finale Auswahl aus 53 Testdateien besteht mit **869 bestanden, 8 übersprungen**
+in 104,05 Sekunden. Darin sind 55 ProteinMPNN-/Konverter-/Worker-/DAG-Prüfungen,
+unter anderem Mehrketten-Design mit expliziter Cofolding-Reihenfolge, feste
+Positionen, Residuen- und Kettenmapping, geänderte Quellen/Gewichte, ungültige
+GPU-Zuteilung, fehlende Atombesetzung, native Ergebnisfehler und Resume.
+Die CI-Lintregeln, beide JavaScript-Viewer-Prüfungen und `git diff --check` bestehen.
+Die generierte Konnektivitätsübersicht wurde ebenfalls geprüft.
+
+Der identische Test
+`tests/test_bio_proteinmpnn.py::test_a_missing_backbone_is_reported_through_the_design_step`
+wurde gegen den unveränderten Main-Worktree `1f2d3ee5` ausgeführt: erwarteter
+Fehler am öffentlichen `run_step`, weil `proteinmpnn_design` dort unbekannt ist.
+Im Bio-Branch liefert derselbe Einstieg den geprüften Eingabefehler statt eines
+unbekannten Tools. Die erfolgreichen Ausführungs- und Verbraucherpfade sind durch
+die synthetischen Engine-Grenztests darüber hinaus abgedeckt.
+
+Der FASTA-Rotnachweis auf der vorherigen Bio-Basis `987971dbb` umfasst vier
+konkrete Sequenzen (MD, AAAA, ACGT, XXXX). Ihre ausdrückliche Protein-Kennzeichnung
+wurde dort ignoriert. Hier bleiben sie Proteine; ungekennzeichnete mehrdeutige
+Sequenzen, ungültige Aminosäuren und widersprüchliche Typangaben bleiben Fehler.
+
+Weiter offen sind die 17 nicht angebundenen Katalog-Backends, Runtime-Installer
+für ESMFold/ProteinMPNN, breitere Chemie, Dynamik/Analyse, QM/MM und Recovery.
+Auch transitive, unveränderlich SHA-256-gepinnte Umgebungs-Locks müssen für die
+Conda-basierten Rezepte gesondert nachgewiesen werden: Versions-Solverrezepte
+allein sind kein solcher Nachweis. Die nativen GNINA-/smina-Artefakte haben bereits
+fest eingetragene SHA-256-Werte. Vollständige Parität wird nicht behauptet.

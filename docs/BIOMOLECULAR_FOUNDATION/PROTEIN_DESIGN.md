@@ -59,7 +59,7 @@ unter der [MIT-Lizenz](https://github.com/dauparas/ProteinMPNN/blob/8907e6671bfb
 ## Eingabe und explizite Entscheidungen
 
 - `backbone_file`: ein PDB-/mmCIF-Modell mit kanonischen Proteinresiduen und
-  vollständigen, eindeutigen N/CA/C/O-Atomen. Altlocs, Modifikationen,
+  vollständigen, eindeutigen N/CA/C/O-Atomen mit positiver endlicher Besetzung. Altlocs, Modifikationen,
   Nichtprotein-Komponenten, berichtete fehlende Residuen, Nummerierungslücken
   und Liganden-Verbindungen werden abgelehnt. Auswahl und Vorbereitung sind
   eigene vorgeschaltete Schritte. Eine fehlende Annotation beweist keine
