@@ -64,7 +64,7 @@ _FACTS = {
         ("delfin/config.py", 634, "validate_control_text"),
     ],
     "sp1_benchmark_runner_entry": [
-        ("delfin/agent/benchmark_runner.py", 1498, "run_task"),
+        ("delfin/agent/benchmark_runner.py", 1506, "run_task"),
         ("delfin/agent/benchmark.py", 331, "class Task"),
     ],
     "sp1_pilot_harness": [
@@ -72,7 +72,7 @@ _FACTS = {
         ("delfin/agent/explore_pilot.py", 225, "verify_citations"),
     ],
     "sp1_scoring_result": [
-        ("delfin/agent/benchmark.py", 2023, "score_outcome"),
+        ("delfin/agent/benchmark.py", 2025, "score_outcome"),
         ("delfin/agent/benchmark.py", 554, "BenchmarkResult"),
     ],
     "sp1_pilot_wiring": [
