@@ -167,6 +167,16 @@ root_tools() {
     fi
     install -m 755 -o root -g root "$ROOT/src/scripts/pi/delfin_people.sh" "$LIB/delfin-people"
     install -m 755 -o root -g root "$ROOT/src/scripts/pi/delfin_accounts.sh" /usr/local/sbin/delfin-accounts
+    if [[ -f "$ROOT/src/scripts/pi/delfin_review.py" ]]; then review_setup; fi
+}
+
+# The admin's redacted, logged copy of every account's agent chats
+# (delfin_review.py): its setup is a root tool like delfin-accounts, run
+# with this layout's agent account and the shared installation's python.
+review_setup() {
+    install -m 755 -o root -g root "$ROOT/src/scripts/pi/delfin_review.py" "$LIB/delfin-review.py"
+    install -m 755 -o root -g root "$ROOT/src/scripts/pi/delfin_review_setup.sh" "$LIB/delfin-review-setup"
+    bash "$LIB/delfin-review-setup" "$AGENT" "$ROOT/.venv/bin/python"
 }
 
 # The boundary, measured after every deploy: the root directory and the two

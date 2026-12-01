@@ -477,12 +477,19 @@ if ($Mode -eq 'Claude') {
         $name = Get-ClaudeServerName ([string]$p.Target)
         $serverArgs = Get-ClaudeServerArgs ([string]$p.Target) $claudeKey.Key
         # Claude Code's command: on PATH (an npm or native install), else the
-        # one the Claude desktop app keeps for its Code tab.
+        # one the Claude desktop app keeps for its Code tab: %APPDATA%\Claude
+        # for the installer version, %LOCALAPPDATA%\Claude-Data\claude_<id>
+        # for the Store (MSIX) one, under a version and hash folder that
+        # changes with every update. The newest file wins.
         $claudeExe = ''
         $onPath = Get-Command claude -ErrorAction SilentlyContinue
         if ($onPath) { $claudeExe = $onPath.Source }
         if (-not $claudeExe) {
-            $bundled = Get-ChildItem -LiteralPath (Join-Path $env:APPDATA 'Claude\claude-code') -Filter 'claude.exe' -Recurse -ErrorAction SilentlyContinue |
+            $places = @(Join-Path $env:APPDATA 'Claude\claude-code')
+            $places += @(Get-ChildItem -LiteralPath (Join-Path $env:LOCALAPPDATA 'Claude-Data') -Directory -Filter 'claude_*' -ErrorAction SilentlyContinue |
+                ForEach-Object { Join-Path $_.FullName 'claude-code' })
+            $bundled = $places | Where-Object { Test-Path -LiteralPath $_ } |
+                ForEach-Object { Get-ChildItem -LiteralPath $_ -Filter 'claude.exe' -Recurse -File -ErrorAction SilentlyContinue } |
                 Sort-Object LastWriteTime -Descending | Select-Object -First 1
             if ($bundled) { $claudeExe = $bundled.FullName }
         }
@@ -496,6 +503,7 @@ if ($Mode -eq 'Claude') {
             Set-Clipboard -Value $command
             Write-Host 'Claude Code (the claude command) was not found on this PC.' -ForegroundColor Yellow
             Write-Host 'The line that adds DELFIN to it is on the clipboard; Claude Code itself can run it for you.'
+            Write-Host 'Its tools appear in a NEW Claude Code session; one that is open now does not see them.'
         }
     } catch {
         Write-Host $_.Exception.Message -ForegroundColor Red

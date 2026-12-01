@@ -1504,6 +1504,16 @@ def cmd_run(args: argparse.Namespace, *, prepare: Any = None) -> int:
         # TURN_KEYS rather than from a second list here: that frozenset is
         # what `_run_once` returns and therefore what both formats promise,
         # and two hand-kept lists would drift into two shapes of one answer.
+        # Which provider, model and effort this run used, and how long it
+        # took: its own event, so the result keeps its pinned key set and a
+        # reader that does not know the event skips it. The door
+        # (remote_gate) reports it, so a caller can show which model
+        # answered.
+        _json_line({"type": "run_info",
+                    "provider": str(getattr(engine, "provider", "") or ""),
+                    "model": str(getattr(engine, "model", "") or ""),
+                    "effort": str(getattr(engine, "effort", "") or ""),
+                    "duration_s": round(_time.monotonic() - _t0, 1)})
         _json_line({"type": "result",
                     **{k: out.get(k) for k in sorted(TURN_KEYS)},
                     "session_id": sid})
