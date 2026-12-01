@@ -27,6 +27,8 @@ prints the redacted text, root writes it.
 Read through this command only, and every read is logged:
     sudo delfin-review               refresh now (the hourly timer does this)
     sudo delfin-review --list        what the copy holds, per account
+    sudo delfin-review --list ACCOUNT/KIND
+                                     its files, newest first, as --show takes them
     sudo delfin-review --show PATH   print one file of the copy
 Each --list and --show is a line in /var/log/delfin-review.log (time, the
 admin's login, what was read). The notice every person sees (dashboard
@@ -323,6 +325,32 @@ def listing(root: Path = REVIEW_ROOT) -> str:
     return "\n".join(lines) or "(the copy is empty)"
 
 
+def files_of(relative: str, root: Path = REVIEW_ROOT) -> str:
+    """The files below one folder of the copy (ACCOUNT/KIND, or deeper),
+    newest first, each as the path --show takes; nothing outside the copy,
+    no link."""
+    parts = Path(relative).parts
+    if not parts or any(p in ("", ".", "..") or not _NAME.fullmatch(p) for p in parts):
+        raise ValueError("a folder inside the copy, as --list names it (ACCOUNT/KIND)")
+    folder = root.joinpath(*parts)
+    for step in [root.joinpath(*parts[:i + 1]) for i in range(len(parts))]:
+        if step.is_symlink():
+            raise ValueError("a link in the copy")
+    if not folder.is_dir():
+        raise ValueError("no such folder in the copy")
+    rows = []
+    for f in folder.rglob("*"):
+        if f.is_symlink() or not f.is_file():
+            continue
+        if any(q.is_symlink() for q in f.relative_to(folder).parents if str(q) != "."):
+            continue
+        st = f.stat()
+        rows.append((st.st_mtime, st.st_size, f.relative_to(root).as_posix()))
+    rows.sort(reverse=True)
+    return "\n".join(f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(m))} {s:9} {rel}"
+                     for m, s, rel in rows) or "(no files)"
+
+
 def show(relative: str, root: Path = REVIEW_ROOT) -> bytes:
     """One file of the copy, by its path below *root*; nothing outside it,
     no link."""
@@ -355,9 +383,19 @@ def main(argv: list[str] | None = None) -> int:
     if os.geteuid() != 0:
         print("delfin-review: run with sudo", file=sys.stderr)
         return 1
-    if argv[:1] == ["--list"]:
+    if argv == ["--list"]:
         log_access("list", "-")
         print(listing())
+        return 0
+    if argv[:1] == ["--list"] and len(argv) == 2:
+        try:
+            text = files_of(argv[1])
+        except (ValueError, OSError) as exc:
+            log_access("list-refused", argv[1])
+            print(f"delfin-review: {exc}", file=sys.stderr)
+            return 2
+        log_access("list", argv[1])
+        print(text)
         return 0
     if argv[:1] == ["--show"] and len(argv) == 2:
         try:

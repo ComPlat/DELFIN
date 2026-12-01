@@ -309,3 +309,97 @@ def test_every_person_is_shown_the_notice(tmp_path):
     assert tab_settings.review_notice(str(conf)) == "Admins read the <agent> chats."
     shown = tab_settings._review_notice_html(str(conf))
     assert "Admins read the &lt;agent&gt; chats." in shown
+
+
+def test_the_files_of_one_folder_are_listed_as_show_takes_them(tmp_path, monkeypatch, capsys):
+    """--list names only how many files an account holds; a reviewer needs
+    their names to open one with --show."""
+    root, log = tmp_path / "review", tmp_path / "access.log"
+    _refresh(root, {"jan": {".delfin/agent_sessions": {"a.json": b"{}", "b.json": b'{"x":2}'}}}, ["jan"])
+    monkeypatch.setattr(review, "REVIEW_ROOT", root)
+    monkeypatch.setattr(review.os, "geteuid", lambda: 0)
+    monkeypatch.setenv("SUDO_USER", "max")
+    real_files, real_log = review.files_of, review.log_access
+    monkeypatch.setattr(review, "files_of", lambda rel: real_files(rel, root))
+    monkeypatch.setattr(review, "log_access", lambda action, target: real_log(action, target, log))
+    assert review.main(["--list", "jan/sessions"]) == 0
+    out = capsys.readouterr().out
+    named = [line.split()[-1] for line in out.splitlines()]
+    assert sorted(named) == ["jan/sessions/a.json", "jan/sessions/b.json"]
+    for rel in named:
+        review.show(rel, root)                      # each opens as listed
+    assert review.main(["--list", "../etc"]) == 2
+    assert review.main(["--list", "jan/sessions", "extra"]) == 2
+    lines = log.read_text().splitlines()
+    assert [ln.split()[1:] for ln in lines] == [["max", "list", "jan/sessions"],
+                                               ["max", "list-refused", "../etc"]]
+
+
+def test_listing_a_folder_follows_no_link(tmp_path):
+    root = tmp_path / "review"
+    (root / "jan").mkdir(parents=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "s.json").write_text("x")
+    (root / "jan" / "sessions").symlink_to(outside)
+    with pytest.raises(ValueError):
+        review.files_of("jan/sessions", root)
+
+
+def _setup_text(tmp_path) -> str:
+    text = (ROOT / "scripts/pi/delfin_review_setup.sh").read_text()
+    for old in ("/usr/local/sbin", "/etc/delfin", "/var/lib/delfin-review", "/var/log/delfin-review.log",
+                "/etc/systemd/system", "/etc/sudoers.d"):
+        text = text.replace(old, str(tmp_path) + old)
+    text = text.replace("[[ $EUID -eq 0 ]] ||", ": ||").replace("-o root -g root ", "")
+    text = text.replace("chown -R -P root:root", ": ").replace("chown root:root", ": ")
+    text = text.replace("systemctl", ": systemctl").replace("visudo -cf", "test -f")
+    for d in ("usr/local/sbin", "etc/systemd/system", "var/lib", "var/log"):
+        (tmp_path / d).mkdir(parents=True, exist_ok=True)
+    (tmp_path / "delfin_review.py").write_text((ROOT / "scripts/pi/delfin_review.py").read_text())
+    return text
+
+
+def test_the_admin_reads_without_its_password_and_nothing_else(tmp_path):
+    """The rule names delfin-review's read verbs only, for the admin given,
+    and sorts after the hardening's password rule: sudo takes the last
+    match, and a reader rule before it never applied (the Pi, 2026-12-01)."""
+    me = pwd.getpwuid(os.getuid()).pw_name
+    script = tmp_path / "setup.sh"
+    script.write_text(_setup_text(tmp_path))
+    (tmp_path / "etc/sudoers.d").mkdir(parents=True)
+    (tmp_path / "etc/sudoers.d/40-delfin-review-reader").write_text("old\n")
+    done = subprocess.run(["bash", str(script), "delfin", "/opt/delfin/.venv/bin/python", me],
+                          capture_output=True, text=True, timeout=60, cwd=tmp_path)
+    assert done.returncode == 0, done.stderr
+    rules = sorted(p.name for p in (tmp_path / "etc/sudoers.d").iterdir())
+    assert rules == ["97-delfin-review-reader"], rules
+    assert "97-delfin-review-reader" > "95-delfin-login-password"
+    rule = (tmp_path / "etc/sudoers.d/97-delfin-review-reader").read_text()
+    granted = [ln for ln in rule.splitlines() if ln and not ln.startswith("#")]
+    assert granted == [
+        "Cmnd_Alias DELFIN_REVIEW_READ = /usr/local/sbin/delfin-review --list, "
+        "/usr/local/sbin/delfin-review --list *, /usr/local/sbin/delfin-review --show *, "
+        '/usr/local/sbin/delfin-review ""',
+        f"{me} ALL=(root) NOPASSWD: DELFIN_REVIEW_READ"]
+    assert stat.S_IMODE((tmp_path / "etc/sudoers.d/97-delfin-review-reader").stat().st_mode) == 0o440
+
+
+def test_without_an_admin_no_rule_is_written(tmp_path):
+    script = tmp_path / "setup.sh"
+    script.write_text(_setup_text(tmp_path))
+    for admin in ([], ["root"]):
+        done = subprocess.run(["bash", str(script), "delfin", "/opt/delfin/.venv/bin/python", *admin],
+                              capture_output=True, text=True, timeout=60, cwd=tmp_path)
+        assert done.returncode == 0, done.stderr
+        assert not (tmp_path / "etc/sudoers.d/97-delfin-review-reader").exists()
+    bad = subprocess.run(["bash", str(script), "delfin", "/opt/delfin/.venv/bin/python", "pi; id"],
+                         capture_output=True, text=True, timeout=60, cwd=tmp_path)
+    assert bad.returncode != 0
+
+
+def test_the_deploy_and_the_bootstrap_name_the_admin():
+    deploy = (ROOT / "scripts/pi/delfin_deploy.sh").read_text()
+    assert 'bash "$LIB/delfin-review-setup" "$AGENT" "$ROOT/.venv/bin/python" "${SUDO_USER:-}"' in deploy
+    boot = (ROOT / "scripts/pi/pi_bootstrap.sh").read_text()
+    assert 'bash "$HERE/delfin_review_setup.sh" "$AGENT_USER" "$review_python" "$LOGIN_USER"' in boot
