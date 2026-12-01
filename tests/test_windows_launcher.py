@@ -748,6 +748,13 @@ def _package_names():
     return module.NAMES
 
 
+#: The package's only C#: one marked block in each of these two files, which
+#: gives the app's window and its shortcuts one taskbar app ID (see
+#: test_csharp_is_only_the_taskbar_identity).
+_TASKBAR_BLOCK = r'# BEGIN taskbar identity.*?# END taskbar identity\n'
+_TASKBAR_FILES = ('DELFIN.ps1', 'Install.ps1')
+
+
 def test_the_package_holds_no_compiled_encoded_or_hidden_code():
     import re
     names = _package_names()
@@ -770,9 +777,47 @@ def test_the_package_holds_no_compiled_encoded_or_hidden_code():
     for name in names:
         if not name.endswith(('.ps1', '.cmd')):
             continue
-        text = (_ROOT / name).read_text(encoding='utf-8')
+        text = (_ROOT / name).read_text(encoding='utf-8').replace('\r\n', '\n')
+        if name in _TASKBAR_FILES:
+            text = re.sub(_TASKBAR_BLOCK, '', text, count=1, flags=re.S)
         for pattern, what in forbidden:
             assert not re.search(pattern, text), f'{name}: {what}'
+
+
+def test_csharp_is_only_the_taskbar_identity():
+    """C# in the package is allowed in exactly two marked blocks, and they
+    do one thing: give the app's window and its shortcuts the same taskbar
+    app ID (System.AppUserModel.ID).
+
+    Without it Windows counts the window as powershell.exe: the open app
+    lit up a pinned "Windows PowerShell" and the pinned DELFIN stayed dark.
+    PowerShell has no way to set an app ID without a Win32 call. Inline C#
+    is also what reputation scanners weigh against a script, which is why
+    the rest of the package still refuses it; this pins the exception to
+    the two calls that earn it.
+    """
+    import re
+    allowed = {
+        'DELFIN.ps1': {'SetCurrentProcessExplicitAppUserModelID'},
+        'Install.ps1': {'SHGetPropertyStoreFromParsingName'},
+    }
+    for name in _package_names():
+        if not name.endswith(('.ps1', '.cmd')):
+            continue
+        text = (_ROOT / name).read_text(encoding='utf-8').replace('\r\n', '\n')
+        blocks = re.findall(_TASKBAR_BLOCK, text, flags=re.S)
+        if name not in allowed:
+            assert not blocks, name
+            continue
+        assert len(blocks) == 1, (name, len(blocks))
+        block = blocks[0]
+        imports = re.findall(r'DllImport\("(\w+)\.dll".*?\]\s*(?:public\s+)?static\s+extern\s+\w+\s+(\w+)', block, flags=re.S)
+        assert {dll for dll, _ in imports} == {'shell32'}, (name, imports)
+        assert {fn for _, fn in imports} == allowed[name], (name, imports)
+        for word in ('Process', 'File', 'Registry', 'WebClient', 'Http', 'Socket', 'LoadLibrary',
+                     'VirtualAlloc', 'Assembly', 'Emit', 'Delegate', 'kernel32', 'advapi32', 'user32'):
+            assert not re.search(r'\b' + word, block), (name, word)
+        assert "$taskbarIdentity = 'DELFIN.SSHDashboard'" in block, name
         # Base64 appears only for the browser URL the server reports
         # (Get-BrowserUrl decodes it) and the test URLs Test-Launcher encodes.
         if name != 'Test-Launcher.ps1':

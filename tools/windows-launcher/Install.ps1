@@ -9,6 +9,8 @@ param(
     [string]$Programs = [Environment]::GetFolderPath('Programs'),
     [string]$RegistryKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\DELFINLauncher',
     [string]$SshFolder = (Join-Path $env:USERPROFILE '.ssh'),
+    # Where Windows keeps the taskbar's pinned shortcuts.
+    [string]$TaskbarPins = (Join-Path $env:APPDATA 'Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar'),
     [switch]$CloseRunning,
     # Start the app when done (the app's own Update starts the installer so).
     [switch]$StartAfter
@@ -87,6 +89,56 @@ Get-ChildItem -LiteralPath $destination -Filter 'connection-*' -File -ErrorActio
 # asks for a password.
 $app = Join-Path $destination 'DELFIN.ps1'
 $shell = New-Object -ComObject WScript.Shell
+# BEGIN taskbar identity -- one of the package's two C# blocks (the other is in
+# DELFIN.ps1); tests/test_windows_launcher.py allows C# only inside them.
+# The app's window names itself with this app ID; a shortcut that carries
+# the same ID (System.AppUserModel.ID) is the taskbar button that shows the
+# open app. Without it the open window lit up a pinned "Windows PowerShell"
+# and the pinned DELFIN stayed dark. One shell32 call that opens a shortcut
+# file's properties; nothing else is read or written.
+$taskbarIdentity = 'DELFIN.SSHDashboard'
+try {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+namespace DelfinTaskbar {
+    [StructLayout(LayoutKind.Sequential, Pack = 4)]
+    public struct PropertyKey { public Guid FormatId; public uint PropertyId; }
+    [StructLayout(LayoutKind.Explicit, Size = 16)]
+    public struct PropVariant { [FieldOffset(0)] public ushort VarType; [FieldOffset(8)] public IntPtr Value; }
+    [ComImport, Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IPropertyStore {
+        [PreserveSig] int GetCount(out uint count);
+        [PreserveSig] int GetAt(uint index, out PropertyKey key);
+        [PreserveSig] int GetValue(ref PropertyKey key, out PropVariant value);
+        [PreserveSig] int SetValue(ref PropertyKey key, ref PropVariant value);
+        [PreserveSig] int Commit();
+    }
+    public static class Shortcut {
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode, PreserveSig = false)]
+        static extern void SHGetPropertyStoreFromParsingName(string path, IntPtr bindContext, int flags, ref Guid iid, [MarshalAs(UnmanagedType.Interface)] out IPropertyStore store);
+        public static void SetAppId(string path, string appId) {
+            Guid iid = typeof(IPropertyStore).GUID;
+            IPropertyStore store;
+            SHGetPropertyStoreFromParsingName(path, IntPtr.Zero, 2, ref iid, out store);  // GPS_READWRITE
+            try {
+                PropertyKey key = new PropertyKey { FormatId = new Guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3"), PropertyId = 5 };
+                PropVariant value = new PropVariant { VarType = 31, Value = Marshal.StringToCoTaskMemUni(appId) };  // VT_LPWSTR
+                try {
+                    Marshal.ThrowExceptionForHR(store.SetValue(ref key, ref value));
+                    Marshal.ThrowExceptionForHR(store.Commit());
+                } finally { Marshal.FreeCoTaskMem(value.Value); }
+            } finally { Marshal.ReleaseComObject(store); }
+        }
+    }
+}
+'@
+} catch { }
+function Set-TaskbarIdentity([string]$path) {
+    try { [DelfinTaskbar.Shortcut]::SetAppId($path, $taskbarIdentity) }
+    catch { Write-Host ('  Note: the taskbar will show DELFIN under PowerShell (' + $_.Exception.Message + ').') }
+}
+# END taskbar identity
 [void][IO.Directory]::CreateDirectory($Desktop)
 $shortcut = $shell.CreateShortcut((Join-Path $Desktop 'DELFIN.lnk'))
 $shortcut.TargetPath = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
@@ -96,6 +148,7 @@ $shortcut.WindowStyle = 7
 $shortcut.IconLocation = (Join-Path $destination 'DELFIN.ico') + ',0'
 $shortcut.Description = 'DELFIN SSH dashboard and terminal'
 $shortcut.Save()
+Set-TaskbarIdentity (Join-Path $Desktop 'DELFIN.lnk')
 [void][IO.Directory]::CreateDirectory($Programs)
 Copy-Item -LiteralPath (Join-Path $Desktop 'DELFIN.lnk') -Destination (Join-Path $Programs 'DELFIN.lnk') -Force
 # "DELFIN Update" in the Start menu, beside the app: takes the newer app the
@@ -107,6 +160,15 @@ $updateShortcut.WorkingDirectory = $destination
 $updateShortcut.IconLocation = (Join-Path $destination 'DELFIN.ico') + ',0'
 $updateShortcut.Description = 'Update the DELFIN app from the connected server'
 $updateShortcut.Save()
+# DELFIN pinned to the taskbar earlier: the pin is a copy of the shortcut
+# from before, without the app ID. Only a pin that starts this app.
+$pinned = Join-Path $TaskbarPins 'DELFIN.lnk'
+if (Test-Path -LiteralPath $pinned) {
+    $pin = $shell.CreateShortcut($pinned)
+    if ($pin.TargetPath -like '*\WindowsPowerShell\v1.0\powershell.exe' -and $pin.Arguments.Contains('"' + $app + '"')) {
+        Set-TaskbarIdentity $pinned
+    }
+}
 
 # Windows Settings > Apps > Installed apps. Uninstall there opens the same
 # Uninstall.cmd as a double-click: one question, a result that stays on

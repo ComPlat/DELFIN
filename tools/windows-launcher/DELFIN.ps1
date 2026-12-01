@@ -810,6 +810,21 @@ function Disconnect-Owned([string]$profile = '') {
 }
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
+# BEGIN taskbar identity -- one of the package's two C# blocks (the other is in
+# Install.ps1); tests/test_windows_launcher.py allows C# only inside them.
+# Windows puts a window under the taskbar button of the app ID it carries.
+# Without one this window counts as powershell.exe: a pinned "Windows
+# PowerShell" lit up and the pinned DELFIN did not. One shell32 call that
+# names this process; the shortcuts carry the same ID (Install.ps1).
+$taskbarIdentity = 'DELFIN.SSHDashboard'
+try {
+    Add-Type -Namespace DelfinTaskbar -Name Window -MemberDefinition @'
+[DllImport("shell32.dll", CharSet = CharSet.Unicode, PreserveSig = false)]
+public static extern void SetCurrentProcessExplicitAppUserModelID(string appId);
+'@
+    [DelfinTaskbar.Window]::SetCurrentProcessExplicitAppUserModelID($taskbarIdentity)
+} catch { }
+# END taskbar identity
 if ($GuiSmokeTest) {
     $store = Join-Path $PSScriptRoot 'smoke-state'
     $profilesFile = Join-Path $store 'profiles.json'
