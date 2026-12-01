@@ -8,7 +8,7 @@ sichtbar und werden nicht durch einen grünen Schnittstellentest erledigt.
 ## Abgegrenzter Inhalt
 
 Reviewt werden die typisierten Pläne und Artefakte, 30 Ausführungsbindungen,
-zehn isolierte Installationsrezepte, vorhandene Cluster-Umgebungen, serialisierte
+elf isolierte Installationsrezepte, vorhandene Cluster-Umgebungen, serialisierte
 Ausführung und Wiederaufnahme sowie Processing, Viewer und die dokumentierten
 eingeschränkten Engine-Adapter. Der OpenMM-Pfad unterstützt ff14SB-Protein mit optional einem SMIRNOFF-Liganden,
 Vakuum oder feste orthorhombische TIP3P/PME-Box, CPU/Reference. Die periodische
@@ -111,7 +111,8 @@ Für das ursprünglich gewünschte **vollständige QM-Niveau** bleibt dagegen
 Implementierungsarbeit offen: 18 der 48 Backendverträge haben noch keine
 DAG-Ausführungsbindung. Darunter fallen AlphaFold/ColabFold/Boltz/Chai,
 GROMACS/Amber/NAMD, weitere Docking-/Design-Backends und die Bio-QM/MM-Region.
-smina und ESMFold haben Adapter, aber kein verwaltetes Installationsrezept.
+ESMFold hat einen Adapter, aber noch kein verwaltetes Installationsrezept.
+smina erhält im lokalen Folgeausbau ein SHA-256-gepinntes statisches Rezept (siehe unten).
 GNINA hat jetzt ein gepinntes natives Release-Rezept mit Prüfung vor Ausführung.
 Automatische Ligandenladungen, breitere Rezeptorchemie, NPT/Unwrapping und
 Pro-Knoten-Recovery sind ebenfalls Folgearbeit. Die Katalogzahl darf nicht als
@@ -185,3 +186,31 @@ Diese CI-Korrektur und die neue Main-Übernahme bleiben lokal bis zur erneuten
 Push-Freigabe. Der veröffentlichte CI-Status wird dadurch noch nicht grün;
 er muss nach Veröffentlichung erneut durch GitHub Actions bestätigt werden.
 Vollständige QM-Parität wird weiterhin nicht behauptet.
+
+
+### Lokaler Folgeausbau: smina
+
+Das offizielle statische smina-Binary ist über den zentralen Installer, dessen
+Reparaturfunktion und den öffentlichen Docking-Einstieg angebunden. SHA-256,
+Bytezahl, Architektur und vollständiges Datumsbanner sind fest eingetragen.
+Versions- oder Hashabweichungen werden nicht durch andere Builds ersetzt.
+Der GNINA-Prefix bleibt unverändert; Größenangaben und GPU-Hinweis beziehen
+sich jetzt auf das jeweilige Tool.
+
+Der identische öffentliche Installer-Test für smina scheitert auf unverändertem
+main `51cce004` (Importpfad außerhalb des Bio-Worktrees geprüft) und besteht hier.
+45 gemeinsame GNINA-/smina-Tests bestehen, einschließlich tatsächlichem
+`run_step`, Reparatur, Cluster-Modulvorrang, Opt-out, ungültigen Bytes und falschem
+Versionsbanner. Downloads und Engine-Prozesse sind synthetische Testgrenzen.
+Der neue Main-Stand `f7d352fd9b44330ff888adc128ea5d0fb568afe9` wurde konfliktfrei
+integriert; die dortigen Schwarm-Änderungen wurden unverändert übernommen.
+
+Die lokale Ergänzung wartet auf eine neue Push-Freigabe. Der veröffentlichte
+Draft-Stand `a1207a4d6` hatte zuvor erfolgreiche GitHub-CI; diese Aussage gilt
+nicht automatisch für die neuen lokalen Commits. Die Einschränkungen des alten
+smina-Builds stehen in [INSTALLATION.md](INSTALLATION.md).
+
+Gesamtprüfung nach dieser Main-Übernahme: **806 bestanden, 8 übersprungen**
+über 52 Testdateien in 105,36 Sekunden. CI-Lintregeln, beide Viewer-Prüfungen
+und `git diff --check` bestehen. Der Konnektivitätsgenerator bestätigt die
+bereits aktuelle Übersicht; keine Änderung an `WORKFLOW_CONNECTIVITY.md` nötig.

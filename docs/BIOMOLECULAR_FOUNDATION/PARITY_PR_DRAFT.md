@@ -1,7 +1,7 @@
 # Bio foundation: pinned GNINA installation and checked docking runtime
 
 The preceding GNINA increment was published in draft PR #746. This follow-up
-(main integration and CI correction) is prepared locally and awaits push approval.
+(pinned smina installation and current main integration) is prepared locally and awaits push approval.
 No Ready-for-review or merge authorization.
 
 The existing Bio foundation is carried onto main
@@ -26,7 +26,7 @@ installer/docking tests. The identical central-installer regression fails on
 unmodified main and passes here. Required lint and both viewer checks pass.
 Detailed results are recorded in REVIEW.md. No scientific engine, real release
 download or installation was run. Actual download, driver compatibility and CPU/GPU
-reference docking remain cluster acceptance. smina and ESMFold managed installers,
+reference docking remain cluster acceptance. The ESMFold managed installer,
 the 18 missing execution bindings and other documented parity gaps remain open.
 
 Scope is the local installer/docking increment. The swarm's Lander, run-key,
@@ -41,3 +41,17 @@ without changing the test or generator. Its seven tests now form part of the
 regular Bio review selection and pass in the full selection above. This failure
 was reproduced on the affected draft, not on unmodified main. GitHub CI must
 rerun after an authorized push; local results do not replace that check.
+
+
+Local follow-up: smina 2019.10.15 now uses the same checksum-verified native
+installer and docking provisioning path as GNINA. The date-style version requires
+its full expected banner. Its official artifact URL, SHA-256, byte size and ELF
+architecture are pinned; managed bytes are checked before probing or docking.
+Installer descriptions report each asset's actual size and reserve the NVIDIA
+notice for GNINA. The 45 focused tests cover both tools, including failed repairs,
+wrong banners and corrupt downloads. Main `f7d352fd` is integrated. Real smina
+download/host compatibility and scientific reproducibility remain cluster checks;
+this older upstream binary is not claimed to include later source fixes.
+
+Latest local validation after the smina increment and main integration:
+**806 passed, 8 skipped** across 52 files; required lint and both viewer checks pass.
