@@ -425,14 +425,27 @@ scratch/arms/<pkg>-int/realrun/). Bundle what their reports say should land:
    land, and say so.
 2. Merge the landing branches onto {base} one by one (git merge --no-ff),
    resolving conflicts three-way per hunk -- a merge hunk holds rows
-   nobody touched, so neither union nor intersection is right.
-3. Run the FULL test suite once, serially. Every failure: run it on {base}
-   too (the control). Fix what is yours, record what was already red.
+   nobody touched, so neither union nor intersection is right. A package
+   whose integrator ended empty carries scratch/integrator-empty.md
+   (collected with its scratch/): take the arm branch it names, with the
+   tests it lists, in place of the integrator's empty branch, and say in
+   the report that the package landed from its arm.
+3. Run the land stage's TEST DUTY, not the full suite. The stage provides
+   it as code: `delfin-agent swarm wave land-test {run} zz-land` selects the
+   tests that CONSUME the bundle's change (mechanically from the diff),
+   runs them once on the bundle and once on {base} (the control), and
+   compares test by test -- a failure present on both sides is pre-existing,
+   not yours. Fix what is yours, record what was already red.
+   The FULL test suite is CI's: it runs on the PR this branch becomes, and
+   PR.md says so -- a lander that runs it itself spent hours of the wave's
+   critical path re-running what CI runs anyway (measured on the w85
+   lander, 2026-11-30: hours, over 1000 chunked result files).
 4. Ask for real runs (REAL RUNS below) that cover the wave's centre.
 5. When resumed: finish scratch/PR.md as the pull-request text -- title,
    one row per package (landed or not, commits, measured effect), the
-   full suite numbers with their control, the real-runs table. No account
-   names, home paths, host names or person names in it.
+   test duty's numbers with their control, the real-runs table, and a line
+   saying the full suite is CI's. No account names, home paths, host names
+   or person names in it.
 
 THE LANDING RULES -- each one is a landing that measured its absence:
 

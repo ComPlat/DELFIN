@@ -1,0 +1,377 @@
+"""The lander's test duty is the tests that consume the change, not the suite.
+
+The field case (w85, 2026-11-30): a lander of a ten-package wave ran the
+FULL fast suite itself, in chunks, several times -- hours of the wave's
+critical path, over 1000 result files in its scratch -- while CI runs the
+same suite on the PR anyway. The land stage now provides the duty as code:
+
+* ``land.consuming_tests`` selects the test files that consume the change,
+  mechanically from the diff (the branch's own test files plus every test
+  whose text imports or names a changed product module);
+* ``land.test_duty`` runs them once on the branch and once on the base
+  (a ``git archive``), compares test by test, and records the phase's
+  wall-clock seconds into the run's event log (kind ``land_tests``);
+* ``delfin-agent swarm wave land-test RUN MEMBER`` is the product entry
+  point that reaches both.
+
+Every test drives the product entry point the lander runs --
+``cli_swarm.run_args`` over ``build_parser`` (the route
+``delfin-agent swarm wave land-test`` takes) -- or, for the selection
+rules, the stage function the CLI calls. Each states the input that would
+make it fail. The control case (a pre-existing failure on both sides) is
+what shows the comparison is not a blanket.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from delfin.agent import cli_swarm
+from delfin.agent.cli import build_parser
+from delfin.agent.swarm import land as pr_bot
+from delfin.agent.swarm import wave
+
+RUN, TID = "w96t", "zz-land"
+
+_BASE_TEST = "def test_old():\n    assert True\n"
+#: The branch's own test, green wherever it exists.
+_NEW_TEST = "def test_the_change():\n    assert 1 + 1 == 2\n"
+#: A test that fails on EVERY tree: the pre-existing failure the comparison
+#: must report as the base's, not the branch's.
+_ALWAYS_RED = "def test_pre_existing():\n    assert False, 'red on the base too'\n"
+
+
+def _git(*args, cwd):
+    r = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    return r.stdout
+
+
+def _member_product(*lines: str) -> str:
+    return "".join(line + "\n" for line in lines)
+
+
+@pytest.fixture
+def wave_tree(tmp_path, monkeypatch):
+    """A member worktree on a branch, a run directory, every path redirected.
+
+    The base commit holds ``delfin/agent/swarm/keeper.py`` (no consumer) and
+    ``tests/test_old.py``; the branch changes ``keeper.py``, adds
+    ``tests/test_new.py`` (green) and ``tests/test_pre_existing.py`` (red
+    everywhere) and a consuming test naming the changed module. This is the
+    planted case the proof measures on: exactly one product file with ONE
+    consuming test file plus the branch's own tests -- and everything else
+    of the suite left unselected.
+    """
+    wt = tmp_path / "wt"
+    (wt / "scratch").mkdir(parents=True)
+    (wt / "delfin" / "agent" / "swarm").mkdir(parents=True)
+    (wt / "delfin" / "other").mkdir(parents=True)
+    (wt / "tests").mkdir()
+    env = {"GIT_AUTHOR_NAME": "person", "GIT_AUTHOR_EMAIL": "person@example.org",
+           "GIT_COMMITTER_NAME": "person",
+           "GIT_COMMITTER_EMAIL": "person@example.org",
+           "GIT_CONFIG_GLOBAL": str(tmp_path / "gitconfig"), "HOME": str(tmp_path),
+           "PATH": os.environ["PATH"]}
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+    _git("init", "-q", "-b", "main", cwd=wt)
+    (wt / "scratch" / ".gitignore").write_text("*\n")
+    (wt / "delfin" / "agent" / "swarm" / "__init__.py").write_text("")
+    (wt / "delfin" / "other" / "__init__.py").write_text("")
+    (wt / "delfin" / "agent" / "swarm" / "keeper.py").write_text("VALUE = 1\n")
+    (wt / "delfin" / "other" / "stranger.py").write_text("VALUE = 2\n")
+    (wt / "tests" / "test_old.py").write_text(_BASE_TEST)
+    (wt / "tests" / "test_consumes_keeper.py").write_text(
+        _member_product("from delfin.agent.swarm import keeper",
+                        "def test_consumes():",
+                        "    assert keeper.VALUE == 1"))
+    (wt / "tests" / "test_consumes_stranger.py").write_text(
+        _member_product("from delfin.other import stranger",
+                        "def test_other():",
+                        "    assert stranger.VALUE == 2"))
+    _git("add", "-A", cwd=wt)
+    _git("commit", "-qm", "base", cwd=wt)
+    _git("update-ref", "refs/remotes/origin/main", "HEAD", cwd=wt)
+    # The branch: changes keeper.py, adds its own green test, adds a
+    # pre-existing red test, leaves stranger.py and its consumer alone.
+    (wt / "delfin" / "agent" / "swarm" / "keeper.py").write_text("VALUE = 11\n")
+    (wt / "tests" / "test_new.py").write_text(_NEW_TEST)
+    (wt / "tests" / "test_pre_existing.py").write_text(_ALWAYS_RED)
+    _git("add", "-A", cwd=wt)
+    _git("commit", "-qm", "change keeper", cwd=wt)
+
+    run = tmp_path / RUN
+    run.mkdir()
+    (run / "state.json").write_text(json.dumps({"agents": {TID: {
+        "worktree": str(wt), "branch": f"wave/{RUN}/{TID}",
+        "task": {"id": TID, "base": "origin/main"}}}}))
+    monkeypatch.setattr(wave, "root", lambda: tmp_path)
+    monkeypatch.setattr(wave, "_state_path",
+                        lambda r: run / "state.json")
+    return {"root": tmp_path, "wt": wt, "run": RUN, "tid": TID}
+
+
+def _land_test(wave_tree, capsys, expect_code=None):
+    """The product entry: `delfin-agent swarm wave land-test RUN MEMBER`."""
+    ns = build_parser().parse_args(
+        ["swarm", "wave", "land-test", wave_tree["run"], wave_tree["tid"]])
+    code = cli_swarm.run_args(ns)
+    out = capsys.readouterr().out
+    if expect_code is not None:
+        assert code == expect_code, out
+    return code, out
+
+
+def _junit(path: Path, cases: list[tuple[str, str]]) -> None:
+    """A report where the second element says the outcome: ``fail`` writes a
+    ``<failure>`` child, anything else a plain (green) case."""
+    rows, failures = [], 0
+    for cls, name in cases:
+        if name.endswith("(fail)"):
+            failures += 1
+            rows.append(f'<testcase classname="{cls}" name="{name[:-6]}">'
+                        f"<failure>red</failure></testcase>")
+        else:
+            rows.append(f'<testcase classname="{cls}" name="{name}"/>')
+    path.write_text(f'<testsuite tests="{len(cases)}" failures="{failures}" '
+                    f'errors="0" skipped="0">{"".join(rows)}</testsuite>')
+
+
+# -- the selection ------------------------------------------------------------
+
+
+def test_the_selection_picks_the_changed_module_consumers_and_own_tests(wave_tree):
+    """Red on the base: `consuming_tests` does not exist there. Here it must
+    select the branch's own two test files plus the ONE file that imports
+    keeper -- and NOT the test of the module the branch did not touch."""
+    got, why = pr_bot.consuming_tests(wave_tree["wt"], "origin/main")
+    assert why == "", why
+    assert got == ["tests/test_consumes_keeper.py", "tests/test_new.py",
+                   "tests/test_pre_existing.py"], got
+
+
+def test_a_test_of_an_untouched_module_is_not_selected(wave_tree):
+    """The input that would fail a blanket selector: stranger.py's consumer.
+    Selecting it would be running the suite by another name."""
+    got, _ = pr_bot.consuming_tests(wave_tree["wt"], "origin/main")
+    assert "tests/test_consumes_stranger.py" not in got
+
+
+def test_the_selection_changes_when_the_diff_changes(wave_tree):
+    """A branch that also touches stranger.py must pull its consumer in:
+    the selection follows the diff, not a frozen list."""
+    (wave_tree["wt"] / "delfin" / "other" / "stranger.py").write_text("VALUE = 22\n")
+    _git("add", "-A", cwd=wave_tree["wt"])
+    _git("commit", "-qm", "also change stranger", cwd=wave_tree["wt"])
+    got, _ = pr_bot.consuming_tests(wave_tree["wt"], "origin/main")
+    assert "tests/test_consumes_stranger.py" in got
+
+
+def test_a_branch_that_changes_nothing_selects_nothing(wave_tree):
+    """The empty case: nothing beyond the base says so, it does not guess."""
+    got, why = pr_bot.consuming_tests(wave_tree["wt"], "HEAD")
+    assert got == [] and "changes nothing" in why
+
+
+# -- the duty through the product entry ---------------------------------------
+
+
+def test_the_duty_runs_the_selected_tests_and_compares_with_the_base(
+        wave_tree, capsys, monkeypatch):
+    """Red on the base: `land-test` is refused there as an unknown verb; on
+    the branch it runs the selection on both trees and reports the red that
+    is on BOTH sides as pre-existing, and the branch green."""
+    reports: dict[str, list[tuple[str, str]]] = {}
+
+    def fake_run(cmd, tree, *, env=None, timeout=1800, write=()):
+        side = "base" if "delfin-land-duty-base" in str(
+            [p for p in write] and tree) or "duty-base" in str(tree) else "branch"
+        xml = Path(next(c for c in cmd if c.startswith("--junitxml=")).split("=", 1)[1])
+        reports.setdefault(side, [])
+        # The branch side: every selected test. The base side: the same,
+        # except test_the_change does not exist there (pytest collects it
+        # as an error -- a JUnit error, which the comparison must treat as
+        # a base-side red, so the branch's green is its own).
+        cases = [(f"tests.test_consumes_keeper", "test_consumes"),
+                 ("tests.test_new", "test_the_change"),
+                 ("tests.test_pre_existing", "test_pre_existing")]
+        if side == "base":
+            cases = [(c, n) for c, n in cases if n != "test_the_change"]
+        for c, n in cases:
+            reports[side].append((c, n))
+        _junit(xml, [(f"tests.{c.split('.')[-1]}", n) for c, n in cases])
+        class R:
+            returncode = 0
+            stdout = ""
+            stderr = ""
+        return R()
+
+    monkeypatch.setattr(pr_bot, "run_branch_code", fake_run)
+    code, out = _land_test(wave_tree, capsys, expect_code=0)
+    # The selection ran, not the suite: the reports carry exactly the three
+    # selected files' cases, on both sides.
+    assert set(reports) == {"branch", "base"}, sorted(reports)
+    branch_cases = {n for _, n in reports["branch"]}
+    assert branch_cases == {"test_consumes", "test_the_change",
+                            "test_pre_existing"}
+    assert "3 consuming test file(s)" in out
+    assert "pre-existing" not in out or "pre-existing (red on" not in out
+
+
+def test_a_failure_on_both_sides_is_reported_as_pre_existing(
+        wave_tree, capsys, monkeypatch):
+    """The control case: a red test present on both trees is the base's, and
+    the duty does not refuse the branch for it. Fails on a comparison that
+    treats every branch-side red as the branch's."""
+    calls: list[str] = []
+
+    def fake_run(cmd, tree, *, env=None, timeout=1800, write=()):
+        calls.append(str(tree))
+        xml = Path(next(c for c in cmd if c.startswith("--junitxml=")).split("=", 1)[1])
+        # Red on BOTH trees: the comparison must call it pre-existing.
+        cases = [("tests.test_pre_existing", "test_pre_existing(fail)")]
+        _junit(xml, cases)
+        class R:
+            returncode = 0
+            stdout = ""
+            stderr = ""
+        return R()
+
+    monkeypatch.setattr(pr_bot, "run_branch_code", fake_run)
+    code, out = _land_test(wave_tree, capsys, expect_code=0)
+    assert out.count("pre-existing (red on origin/main too)") == 1, out
+    assert "THIS BRANCH" not in out
+    assert len(calls) == 2, calls  # once on the branch, once on the base
+
+
+def test_a_failure_only_the_branch_has_is_reported_as_the_branchs(
+        wave_tree, capsys, monkeypatch):
+    """The red that the control clears nothing for: branch-only red is the
+    branch's, and the verb exits 1."""
+    def fake_run(cmd, tree, *, env=None, timeout=1800, write=()):
+        xml = Path(next(c for c in cmd if c.startswith("--junitxml=")).split("=", 1)[1])
+        cases = [("tests.test_new", "test_the_change"),
+                 ("tests.test_pre_existing", "test_pre_existing(fail)")]
+        if "duty-base" not in str(tree):
+            cases.append(("tests.test_new", "test_the_branchs_own_break(fail)"))
+        _junit(xml, cases)
+        class R:
+            returncode = 0
+            stdout = ""
+            stderr = ""
+        return R()
+
+    monkeypatch.setattr(pr_bot, "run_branch_code", fake_run)
+    code, out = _land_test(wave_tree, capsys, expect_code=1)
+    assert "THIS BRANCH" in out and "test_the_branchs_own_break" in out
+
+
+def test_the_duty_records_the_wall_clock_in_the_run_events(
+        wave_tree, capsys, monkeypatch):
+    """Item 2: the phase's seconds reach the run's event log, written by the
+    stage (wave.record), not retyped by the lander."""
+    def fake_run(cmd, tree, *, env=None, timeout=1800, write=()):
+        xml = Path(next(c for c in cmd if c.startswith("--junitxml=")).split("=", 1)[1])
+        _junit(xml, [("tests.test_new", "test_the_change")])
+        class R:
+            returncode = 0
+            stdout = ""
+            stderr = ""
+        return R()
+
+    monkeypatch.setattr(pr_bot, "run_branch_code", fake_run)
+    code, out = _land_test(wave_tree, capsys, expect_code=0)
+    events = json.loads((wave_tree["root"] / wave_tree["run"] /
+                         "events.jsonl").read_text().splitlines()[-1])
+    assert events["kind"] == "land_tests"
+    assert isinstance(events["seconds"], (int, float)) and events["seconds"] >= 0
+    assert events["n_tests"] == 3  # the selected FILES, not the suite
+
+
+def test_a_duty_that_cannot_record_the_budget_fails_closed(
+        wave_tree, capsys, monkeypatch):
+    """A wall-clock number that reached no event log is not a measurement:
+    the verb says so and exits 1."""
+    def fake_run(cmd, tree, *, env=None, timeout=1800, write=()):
+        xml = Path(next(c for c in cmd if c.startswith("--junitxml=")).split("=", 1)[1])
+        _junit(xml, [("tests.test_new", "test_the_change")])
+        class R:
+            returncode = 0
+            stdout = ""
+            stderr = ""
+        return R()
+
+    monkeypatch.setattr(pr_bot, "run_branch_code", fake_run)
+    monkeypatch.setattr(wave, "record",
+                        lambda *a, **k: (_ for _ in ()).throw(OSError("no log")))
+    code, out = _land_test(wave_tree, capsys, expect_code=1)
+    assert "did not reach the run's event log" in out
+
+
+def test_a_member_without_a_record_is_refused_by_name(wave_tree, capsys):
+    """`land-test` on a member id that is not in the run's state names it."""
+    ns = build_parser().parse_args(
+        ["swarm", "wave", "land-test", wave_tree["run"], "no-such"])
+    code = cli_swarm.run_args(ns)
+    out = capsys.readouterr()
+    assert code == 1
+    assert "no member record" in out.err
+
+
+# -- the control: existing behaviour, green on BOTH sides ----------------------
+
+
+def test_control_the_land_verb_still_parses_and_routes():
+    """A control that passes on the base and on the branch: the existing
+    `swarm wave land` verb still parses and dispatches. Without it the file
+    could not tell a broken parser from the new duty."""
+    ns = build_parser().parse_args(["swarm", "wave", "land", "some-run"])
+    assert ns.swarm_cmd == "wave" and ns.wave_cmd == "land"
+    assert ns.runs == ["some-run"]
+
+
+# -- the surfaces a person reads ----------------------------------------------
+
+
+def test_the_event_shows_the_test_phase_seconds_to_a_reader():
+    """A wave report that renders the event shows the budget: the seconds,
+    the number of consuming files and the branch's own failures -- so how
+    long landing took is a fact the lead can read, not a number to re-derive."""
+    from delfin.agent.swarm import lead
+    line = lead.format_event({"kind": "wave_land_tests", "run": RUN,
+                              "member": TID, "seconds": 42.5,
+                              "n_tests": 7, "own": 0})
+    assert "test_phase_s=42.5" in line
+    assert "consuming files: 7" in line
+    # And the reader of a different event kind sees none of it.
+    plain = lead.format_event({"kind": "wave_realrun", "run": RUN,
+                               "member": TID, "seconds": 1})
+    assert "test_phase_s" not in plain
+
+
+def test_the_composed_lander_brief_says_the_duty_and_names_the_verb():
+    """The lander's brief carries the duty AS ITS TEXT (what the lander
+    reads), and no longer tells it to run the full suite."""
+    from delfin.agent.swarm import compose
+    spec = {"packages": [{"id": "p1", "title": "t", "body": "b"}],
+            "arms": [{"provider": "a", "model": "m1"}],
+            "integrator": {"provider": "a", "model": "m1"},
+            "lander": {"provider": "a", "model": "m1"},
+            "reviewer": {"provider": "b", "model": "m2"},
+            "fixer": {"provider": "a", "model": "m1"},
+            "base": "origin/main"}
+    tasks = {t["id"]: t for t in compose.compose("w1", spec["packages"], **{
+        k: spec[k] for k in ("arms", "integrator", "lander", "reviewer",
+                             "fixer", "base")})}
+    brief = tasks["zz-land"]["brief"]
+    assert "land-test" in brief, brief[:400]
+    assert "TEST DUTY" in brief
+    assert "FULL test suite once" not in brief
+    assert "full suite is CI's" in brief or "FULL test suite is CI's" in brief

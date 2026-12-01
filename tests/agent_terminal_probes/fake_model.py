@@ -192,6 +192,13 @@ class _Handler(BaseHTTPRequestHandler):
                 fh.write(json.dumps({"last_user": _text_of(
                     _last(messages, "user")), "plan": step,
                     "n_messages": len(messages),
+                    # Whether the request carried a tool surface at all. A
+                    # round asked to ANSWER without tools is otherwise
+                    # indistinguishable in this log from one that could
+                    # have called them again, and "the harness withdrew
+                    # the tools" is a property of the wire, not of the
+                    # messages.
+                    "tools_advertised": bool(body.get("tools")),
                     "tool_result": (_text_of(messages[-1])
                                     if messages and messages[-1].get("role")
                                     == "tool" else None)}) + "\n")

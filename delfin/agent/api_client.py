@@ -9784,12 +9784,15 @@ def _is_delfin_workspace(workspace: Path | str | None) -> bool:
         ws = Path(workspace).expanduser().resolve()
     except Exception:
         return False
-    if not ws.is_dir():
+    try:
+        if not ws.is_dir():
+            return False
+        if (ws / "delfin" / "agent" / "__init__.py").is_file():
+            return True
+        if (ws / "delfin" / "__init__.py").is_file():
+            return True
+    except OSError:                 # a folder this account may not read
         return False
-    if (ws / "delfin" / "agent" / "__init__.py").is_file():
-        return True
-    if (ws / "delfin" / "__init__.py").is_file():
-        return True
     return False
 
 

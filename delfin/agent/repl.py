@@ -987,6 +987,22 @@ def run_turn(engine, prompt: str, *, sink: Callable[[RenderItem], None],
                 full_text = ""
                 _emit(RenderItem("error", text=result.error))
             _stop = str(getattr(engine, "last_turn_stop_reason", "") or "")
+            # The identical-call guard ended this turn: ask the model once
+            # with the tools withheld, and fall back to a recap of the turn's
+            # own tool results. Same rule, same module as the headless turn
+            # (cli._run_once); the guard's text is a notice, which the
+            # terminal shows as harness speech rather than as the answer.
+            if not result.error and _stop in ("no_progress_loop",
+                                             "consecutive_identical_errors"):
+                try:
+                    from . import repeat_stop as _repeat_stop
+                    _closing = _repeat_stop.closing_round(
+                        engine, stop_reason=_stop)
+                except Exception:
+                    _closing = ""
+                if _closing:
+                    full_text = _closing
+                    _emit(RenderItem("text", text=_closing))
             if not result.error and _stop in ("", "end_turn"):
                 # Same rule the headless run applies: a turn that ends with
                 # a plan the person has not answered is not a finished turn.

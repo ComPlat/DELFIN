@@ -211,6 +211,88 @@ def _pytest_run(python: str, tree: Path, tests, *, env=None,
     return True, said
 
 
+def consuming_tests(wt: Path, base: str = "origin/main") -> tuple[list[str], str]:
+    """The test files that CONSUME what the branch changed, mechanically.
+
+    Input: the member's worktree and its base. Output: ``(tests, why)``
+    where ``tests`` are paths of ``tests/*.py`` relative to the worktree,
+    sorted, and ``why`` is "" or one sentence saying what could not be read
+    (then ``tests`` is empty, because a partial duty run would report green
+    on the part it happened to pick).
+
+    The selection is mechanical, from the diff, so a lander cannot talk
+    itself out of it:
+
+    * every test file the branch itself adds or changes, and
+    * every test file whose TEXT imports or names a product file the branch
+      changed -- a changed module's stem (``land`` for
+      ``delfin/agent/swarm/land.py``) and its dotted path
+      (``swarm.land``) are the two spellings a test's import or a name in
+      it can carry; one changed file with no consumer yields the branch's
+      own tests and nothing more.
+
+    This is the lander's whole test duty (with :func:`test_duty`, which
+    runs them): the full fast suite is CI's, and runs on the PR this
+    branch becomes. A lander that runs the suite itself spent hours of the
+    wave's critical path re-running what CI runs anyway (measured on the
+    w85 lander, 2026-11-30: over 1000 chunked result files in its scratch).
+    """
+    import re
+    from . import member_files
+    files = git(["diff", "--name-only", f"{base}...HEAD"], wt).stdout.split()
+    if not files:
+        return [], "the branch changes nothing beyond its base"
+    changed_tests = sorted(f for f in files
+                           if f.startswith("tests/") and f.endswith(".py"))
+    product = [f for f in files
+               if not f.startswith("tests/") and f.endswith(".py")]
+    needles: list[str] = []
+    for f in product:
+        p = Path(f)
+        stem = p.stem
+        if stem == "__init__":
+            stem = p.parent.name
+        # A test consumes a module by IMPORTING it or naming its dotted
+        # path. Those are the only spellings matched: a bare stem word
+        # ("must not land", "to land.") is prose and matched lines in
+        # unrelated suites -- on the w85 diff the loose form selected 110
+        # of 575 files, the suite by another name.
+        rel = f[len("delfin/"):] if f.startswith("delfin/") else f
+        needles.append(re.escape(rel[:-3]))                 # agent/swarm/land
+        parts = [x for x in p.with_suffix("").parts
+                 if x not in ("delfin", "__init__")]
+        for i in range(len(parts) - 1):
+            needles.append(re.escape(".".join(parts[i:])))  # swarm.land
+        parent = ".".join(parts[:-1])
+        if parent:
+            # from delfin.agent.swarm import land
+            needles.append(
+                rf"\bfrom\s+[\w.]*{re.escape(parent)}\s+import\s+[^#\n]*\b{re.escape(stem)}\b")
+        # import delfin.agent.swarm.land / import ... as land
+        needles.append(rf"\bimport\s+[\w.]*\.{re.escape(stem)}\b")
+    if not needles:
+        return changed_tests, ""
+    want = re.compile("|".join(needles))
+    tests: list[str] = []
+    try:
+        listing = git(["ls-files", "tests/"], wt).stdout.split()
+    except Exception as exc:
+        return [], f"the branch's test files cannot be listed ({exc})"
+    for t in listing:
+        if not t.endswith(".py") or t in tests:
+            continue
+        if t in changed_tests:
+            tests.append(t)
+            continue
+        try:
+            text = member_files.read_text(wt, t, limit=1 << 22)
+        except OSError as exc:
+            return [], f"{t} cannot be read to see what it consumes ({exc})"
+        if want.search(text):
+            tests.append(t)
+    return sorted(set(tests)), ""
+
+
 def git(args, cwd, timeout=1800):
     """git on a member's worktree, through ``safe_git``: the worktree is the
     member's to write, and a program its repository configuration named
@@ -507,6 +589,111 @@ def proof_refusal(wt: Path, base: str, *, run: str = "", tid: str = "") -> str:
             from .branch_cage import remove_tree
             remove_tree(base_tree)
     return ""
+
+
+def test_duty(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = "",
+              timeout: int = 7200) -> dict:
+    """The lander's test phase: the CONSUMING tests, both trees, once each.
+
+    The land stage's test duty, as code the land stage provides and the
+    lander calls -- not advice a brief repeats. Steps:
+
+    1. :func:`consuming_tests` selects the test files that consume the
+       branch's change, mechanically from the diff.
+    2. They run ONCE on the branch (caged, JUnit verdict), and ONCE on a
+       ``git archive`` of the base -- the same archive mechanism
+       :func:`proof_refusal` uses for a package's own proof test.
+    3. The two JUnit reports are compared TEST BY TEST: a failure present
+       on both sides is PRE-EXISTING (the base is red there too, so it is
+       not this branch's), and only a failure the branch side alone has is
+       the branch's.
+
+    A full-suite run is deliberately absent: the full fast suite is CI's,
+    and CI runs it on the PR this branch becomes. Recording it here would
+    put the wave's critical path back into re-running what CI runs anyway
+    (the w85 lander measured: hours, >1000 chunked result files).
+
+    Output: ``{"ok", "why", "tests", "seconds", "pre_existing", "own",
+    "recorded"}`` -- ``seconds`` the phase's wall-clock budget, recorded
+    into the run's event log (kind ``land_tests``) so a wave report shows
+    how long landing's test phase took; ``recorded`` says the write
+    happened. Raises :class:`branch_cage.CageUnavailable` when the cage
+    cannot be built: the duty never runs branch code uncaged, and a caller
+    turns that into a refusal exactly as ``check`` does.
+    """
+    import time
+    import tempfile
+    import xml.etree.ElementTree as ET
+    started = time.monotonic()
+    tests, why = consuming_tests(wt, base)
+    if why:
+        return {"ok": False, "why": why, "tests": [], "seconds": 0.0,
+                "pre_existing": [], "own": [], "recorded": False}
+    if not tests:
+        return {"ok": False, "why": ("the branch adds or changes no test, and "
+                                     "no test consumes what it changed"),
+                "tests": [], "seconds": round(time.monotonic() - started, 1),
+                "pre_existing": [], "own": [], "recorded": False}
+
+    def cases(report: Path) -> dict[str, str]:
+        got: dict[str, str] = {}
+        root = ET.parse(report).getroot()
+        for tc in root.iter("testcase"):
+            name = f"{tc.get('classname', '')}.{tc.get('name', '')}"
+            bad = tc.find("failure") is not None or tc.find("error") is not None
+            got[name] = "fail" if bad else "ok"
+        return got
+
+    # Branch side: caged, report outside the tree, read back and removed.
+    report_dir = tempfile.mkdtemp(prefix="delfin-land-duty-")
+    branch_report = Path(report_dir) / "branch.xml"
+    try:
+        run_branch_code([PYCI, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                         f"--junitxml={branch_report}", *tests],
+                        wt, timeout=timeout, write=[report_dir])
+        if not _junit_counts(branch_report)[0]:
+            return {"ok": False,
+                    "why": f"the branch run left no verdict: {_junit_counts(branch_report)[1]}",
+                    "tests": tests, "seconds": round(time.monotonic() - started, 1),
+                    "pre_existing": [], "own": [], "recorded": False}
+        base_tree = tempfile.mkdtemp(prefix="delfin-land-duty-base-")
+        try:
+            _archive_tree(Path(wt), base, Path(base_tree))
+            base_report = Path(report_dir) / "base.xml"
+            run_branch_code([PYCI, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                             f"--junitxml={base_report}", *tests],
+                            base_tree, timeout=timeout, write=[report_dir])
+            if not _junit_counts(base_report)[0]:
+                return {"ok": False,
+                        "why": f"the control run left no verdict: {_junit_counts(base_report)[1]}",
+                        "tests": tests, "seconds": round(time.monotonic() - started, 1),
+                        "pre_existing": [], "own": [], "recorded": False}
+            on_branch, on_base = cases(branch_report), cases(base_report)
+            own = sorted(n for n, s in on_branch.items()
+                         if s == "fail" and on_base.get(n) != "fail")
+            pre_existing = sorted(n for n, s in on_branch.items()
+                                  if s == "fail" and on_base.get(n) == "fail")
+            seconds = round(time.monotonic() - started, 1)
+            recorded = False
+            if run and tid:
+                try:
+                    from . import wave
+                    wave.record(run, "land_tests", tid, seconds=seconds,
+                                n_tests=len(tests), n_cases=len(on_branch),
+                                own=len(own), pre_existing=len(pre_existing))
+                    recorded = True
+                except Exception:
+                    recorded = False
+            return {"ok": not own, "tests": tests, "seconds": seconds,
+                    "pre_existing": pre_existing, "own": own, "recorded": recorded,
+                    "why": (f"{len(own)} failure(s) this branch alone causes: "
+                            f"{', '.join(own[:5])}") if own else ""}
+        finally:
+            from .branch_cage import remove_tree
+            remove_tree(base_tree)
+    finally:
+        from .branch_cage import remove_tree
+        remove_tree(report_dir)
 
 
 def signers_refusal(wt: Path, base: str) -> str:

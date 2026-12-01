@@ -222,6 +222,9 @@ def configure_parser(
     w.add_argument("tasks", help="JSON file with the task list")
     w.add_argument("--repo", default=".", help="The git repository (default: here)")
     w.add_argument("--parallel", type=int, default=0)
+    w.add_argument("--priority", type=int, default=0,
+                   help="Run priority: the tick starts a higher-priority ready "
+                        "run before a lower one (default 0). Order only, never the caps.")
     w.add_argument("--no-stages", action="store_true",
                    help="No real runs and resumes after a member ends")
     w = wsub.add_parser("compose", help="Write a wave's task list from a packages file")
@@ -234,6 +237,9 @@ def configure_parser(
     w = wsub.add_parser("status", help="One row per task of a run")
     w.add_argument("run")
     wsub.add_parser("runs", help="Every run with its members by state")
+    w = wsub.add_parser("priority", help="Set a run's priority (an integer, order only)")
+    w.add_argument("run")
+    w.add_argument("n", type=int)
     w = wsub.add_parser("watch", help="Wait for the next events of the runs")
     w.add_argument("runs", nargs="*")
     w.add_argument("--timeout", type=float, default=1800)
@@ -274,6 +280,13 @@ def configure_parser(
                    help="Measure reviewers on the corpus (default: the KIT roster)")
     w.add_argument("--calibrate-pair", nargs="*", metavar="MODEL", default=None,
                    help="Score reviewer pairs from stored rows (default: every pair)")
+    w = wsub.add_parser("land-test",
+                        help="Run the lander's test duty: the tests that consume "
+                             "the change, branch and base, compared test by test")
+    w.add_argument("run", help="The wave run the member belongs to")
+    w.add_argument("member", help="The member whose worktree is tested")
+    w.add_argument("--base", default="origin/main",
+                   help="The ref the control side runs on (default: origin/main)")
     wsub.add_parser("mcp", help="Serve the wave verbs over MCP on stdio")
 
     parser.set_defaults(func=run_args, swarm_help=parser.format_help)
@@ -330,6 +343,9 @@ def _cmd_wave(args: argparse.Namespace) -> int:
         if args.calibrate is not None:
             return land.main(["--calibrate", *args.calibrate])
         return land.main([*args.runs, *(["--push"] if args.push else [])])
+    if verb == "land-test":
+        from .swarm import land
+        return _cmd_land_test(args, land)
     if verb == "start":
         try:
             tasks = json.loads(Path(args.tasks).read_text())
@@ -337,7 +353,7 @@ def _cmd_wave(args: argparse.Namespace) -> int:
             print(f"cannot read the task list: {exc}")
             return 2
         out = M.h_start(args.run, tasks, str(Path(args.repo).resolve()),
-                        not args.no_stages, args.parallel)
+                        not args.no_stages, args.parallel, args.priority)
     elif verb == "compose":
         try:
             spec = json.loads(Path(args.spec).read_text())
@@ -348,8 +364,10 @@ def _cmd_wave(args: argparse.Namespace) -> int:
                           spec.get("integrator") or {}, spec.get("lander") or {},
                           spec.get("reviewer") or {}, spec.get("fixer") or {},
                           spec.get("base") or "origin/main", spec.get("stages"),
-                          spec.get("arm_refs"))
+                          spec.get("arm_refs"), int(spec.get("priority") or 0))
         if args.out and '"error"' not in out[:40]:
+            # A bare array: ``wave start`` reads it directly. The composed
+            # priority stays in the printed summary for the start call.
             Path(args.out).write_text(json.dumps(json.loads(out)["tasks"], indent=1))
             out = json.dumps({"written": args.out, "tasks": len(json.loads(out)["tasks"])})
     elif verb == "add":
@@ -363,6 +381,8 @@ def _cmd_wave(args: argparse.Namespace) -> int:
         out = M.h_status(args.run)
     elif verb == "runs":
         out = M.h_runs()
+    elif verb == "priority":
+        out = M.h_priority(args.run, args.n)
     elif verb == "watch":
         out = M.h_watch(args.runs, args.timeout)
     elif verb == "review":
@@ -729,6 +749,46 @@ def _cmd_merge(args: argparse.Namespace) -> int:
     print(f"  {plan['checkout_command']}")
     print(f"  {plan['merge_command']}")
     return 0
+
+
+def _cmd_land_test(args: argparse.Namespace, land) -> int:
+    """`delfin-agent swarm wave land-test RUN MEMBER [--base REF]`.
+
+    Runs the land stage's test duty (``land.test_duty``): the tests that
+    consume the member's change, once on the branch and once on the base,
+    compared test by test; the phase's wall-clock seconds go into the run's
+    event log (kind ``land_tests``). Nothing is merged or pushed here.
+    """
+    from .swarm import wave
+    try:
+        st = wave.load_state(args.run)
+    except Exception as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+    a = (st.get("agents") or {}).get(args.member)
+    if not a:
+        print(f"ERROR: {args.run}/{args.member} has no member record",
+              file=sys.stderr)
+        return 1
+    wt = Path(a["worktree"])
+    try:
+        duty = land.test_duty(wt, args.base, run=args.run, tid=args.member)
+    except Exception as exc:
+        print(f"ERROR: the test duty did not run: {exc}", file=sys.stderr)
+        return 1
+    print(f"{args.run}/{args.member}: {len(duty['tests'])} consuming test "
+          f"file(s), {duty['seconds']} s branch+base")
+    if duty["pre_existing"]:
+        print(f"  pre-existing (red on {args.base} too): "
+              f"{', '.join(duty['pre_existing'][:8])}")
+    if duty["own"]:
+        print(f"  THIS BRANCH: {duty['why']}")
+    elif duty["ok"]:
+        print("  green on the branch; the full suite is CI's")
+    if not duty["recorded"]:
+        print("  (the wall-clock record did not reach the run's event log)")
+        return 1
+    return 0 if duty["ok"] else 1
 
 
 def _cmd_verdict(args: argparse.Namespace) -> int:

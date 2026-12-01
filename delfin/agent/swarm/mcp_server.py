@@ -9,6 +9,7 @@ scripts of its own around DELFIN's internals:
   wave_runs, wave_status, wave_review, wave_log      read
   wave_watch                                          wait for the next events
   wave_start, wave_add_tasks, wave_resume, wave_stop  act
+  wave_priority                                      set a run's priority (order only)
   wave_tick                                           one pass now
   wave_emergency_stop, wave_clear_stop                the brake
   wave_friction                                       what the members ran into
@@ -53,7 +54,8 @@ def h_runs() -> str:
             states = {}
             for m in members:
                 states[m["state"]] = states.get(m["state"], 0) + 1
-            out.append({"run": run, "members": len(members), "states": states,
+            out.append({"run": run, "priority": wave.priority(run),
+                        "members": len(members), "states": states,
                         "final": sum("final" in m["marks"] for m in members)})
         return {"root": str(wave.root()), "runs": out,
                 "stopped": guard._flag().read_text().strip() if guard._flag().exists() else ""}
@@ -65,7 +67,7 @@ def h_status(run: str) -> str:
 
 
 def h_start(run: str, tasks: list, repo: str, stages_on: bool = True,
-            parallel: int = 0) -> str:
+            parallel: int = 0, priority: int = 0) -> str:
     def start():
         if guard._flag().exists():
             raise wave.WaveError("the swarm is stopped (EMERGENCY_STOPPED): clear the stop first")
@@ -74,15 +76,26 @@ def h_start(run: str, tasks: list, repo: str, stages_on: bool = True,
             st = wave.load_state(run)
             st["stages"] = bool(stages_on)
             st["driven"] = True
+            try:
+                st["priority"] = int(priority)
+            except (TypeError, ValueError):
+                raise wave.WaveError(f"a run priority is an integer (got {priority!r})")
             wave._save_state(run, st)
         return res
     return _answer(start)
 
 
+def h_priority(run: str, n: int) -> str:
+    return _answer(wave.set_priority, run, n)
+
+
 def h_compose(run: str, packages: list, arms: list, integrator: dict, lander: dict,
               reviewer: dict, fixer: dict, base: str = "origin/main",
-              stages: list | None = None, arm_refs: dict | None = None) -> str:
-    """The whole task list of a wave from its packages; starts nothing."""
+              stages: list | None = None, arm_refs: dict | None = None,
+              priority: int = 0) -> str:
+    """The whole task list of a wave from its packages; starts nothing.
+    ``priority`` (default 0) is the run's intended priority, carried for the
+    start that follows compose."""
     def composed():
         from . import compose
         kw = {"base": base, "arm_refs": arm_refs}
@@ -90,7 +103,7 @@ def h_compose(run: str, packages: list, arms: list, integrator: dict, lander: di
             kw["stages"] = tuple(stages)
         tasks = compose.compose(run, packages, arms=arms, integrator=integrator,
                                 lander=lander, reviewer=reviewer, fixer=fixer, **kw)
-        return {"run": run, "tasks": tasks,
+        return {"run": run, "priority": priority, "tasks": tasks,
                 "summary": [{"id": t["id"], "model": t.get("model"),
                              "after": t.get("after", [])} for t in tasks]}
     return _answer(composed)
@@ -225,6 +238,21 @@ def h_land(runs: list | None = None, member: str = "", push: bool = False) -> st
     return _answer(land_them)
 
 
+def h_land_test(run: str, member: str, base: str = "origin/main") -> str:
+    """The land stage's test duty for one member: the tests that consume the
+    change, once on the branch and once on the base, compared test by test;
+    the phase's wall-clock seconds recorded into the run's event log."""
+    def duty():
+        from . import land, wave
+        st = wave.load_state(run)
+        a = (st.get("agents") or {}).get(member)
+        if not a:
+            raise wave.WaveError(f"{run}/{member} has no member record")
+        got = land.test_duty(Path(a["worktree"]), base, run=run, tid=member)
+        return {"run": run, "member": member, **got}
+    return _answer(duty)
+
+
 def h_guard_install(every_minutes: int = 1, systemd: bool = False) -> str:
     if systemd:
         return _answer(guard.install_unit, int(every_minutes) * 60)
@@ -266,25 +294,35 @@ def run_server(argv: list[str] | None = None) -> None:
 
     @mcp.tool()
     def wave_start(run: str, tasks: list, repo: str, stages: bool = True,
-                   parallel: int = 0) -> str:
+                   parallel: int = 0, priority: int = 0) -> str:
         """Start a wave: tasks = [{"id", "brief", "base"?, "provider"?, "model"?,
         "seconds"?, "turns"?, "after"?, "after_min"?, "after_wait_s"?, "collect"?,
         "attach"?, "hide"?, "no_realrun"?}], repo = the git repository. Starts what is
         ready now; the tick starts the rest as their dependencies end. With stages,
-        every member that ends gets its real runs and a resume to read them."""
-        return h_start(run, tasks, repo, stages, parallel)
+        every member that ends gets its real runs and a resume to read them. priority:
+        an integer (default 0); the tick starts the highest-priority ready run first."""
+        return h_start(run, tasks, repo, stages, parallel, priority)
+
+    @mcp.tool()
+    def wave_priority(run: str, n: int) -> str:
+        """Set a run's priority to an integer (higher starts first when the tick
+        picks a run to spend a free place on). A person's command: it reorders
+        future starts, never touches the caps."""
+        return h_priority(run, n)
 
     @mcp.tool()
     def wave_compose(run: str, packages: list, arms: list, integrator: dict, lander: dict,
                      reviewer: dict, fixer: dict, base: str = "origin/main",
-                     stages: list | None = None, arm_refs: dict | None = None) -> str:
+                     stages: list | None = None, arm_refs: dict | None = None,
+                     priority: int = 0) -> str:
         """The wave as it has been run, as a task list: packages [{id, title, body}];
         arms [{provider, model}, ...] of different families; integrator, lander,
         reviewer (another family than the lander), fixer {provider, model}. Returns the
         tasks for wave_start; starts nothing. arm_refs {pkg: ["run/tid", ...]} reuses arms
-        that already ran. docs/ORCHESTRATING_WAVES.md says how."""
+        that already ran. priority (default 0) is the run's intended start priority.
+        docs/ORCHESTRATING_WAVES.md says how."""
         return h_compose(run, packages, arms, integrator, lander, reviewer, fixer, base, stages,
-                         arm_refs)
+                         arm_refs, priority)
 
     @mcp.tool()
     def wave_add_tasks(run: str, tasks: list) -> str:
@@ -354,6 +392,14 @@ def run_server(argv: list[str] | None = None) -> None:
         an independent review by a calibrated pair of another model family; with
         push=true the branch is pushed and its PR opened. Default: a dry run."""
         return h_land(runs, member, push)
+
+    @mcp.tool()
+    def wave_land_test(run: str, member: str, base: str = "origin/main") -> str:
+        """The lander's test duty for one member: the tests that CONSUME the change,
+        once on the branch and once on the base, compared test by test (a failure
+        on both sides is pre-existing). Records the phase's wall-clock seconds in
+        the run's event log. Runs no full suite: the full suite is CI's."""
+        return h_land_test(run, member, base)
 
     @mcp.tool()
     def wave_guard_install(every_minutes: int = 1, systemd: bool = False) -> str:
