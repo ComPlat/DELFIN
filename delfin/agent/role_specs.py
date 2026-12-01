@@ -643,3 +643,191 @@ def hooks_for_role(role_id: str):
     non-empty (``api_client._role_spec_pre_tool_block``).
     """
     return hooks_config(spec_for_role(role_id))
+
+
+#: At most this many spec-defined modes one listing may name. A listing that
+#: grows without bound pushes the shipped modes off the screen and the help
+#: off a terminal page, so the rest are counted and reported rather than
+#: dropped silently. ``tests/test_a_spec_defined_mode_is_listed_wherever_modes_are_listed.py``
+#: places more specs than this and asserts the remainder line is true.
+MODE_LIST_MAX = 12
+
+
+@dataclass(frozen=True)
+class ModeRow:
+    """One spec-defined mode, as every listing shows it.
+
+    ``selectable`` is what makes a row a CHOICE rather than a note: a spec
+    without a body has no prompt, so ``PromptLoader.load_mode`` refuses it,
+    and a picker that offered it would offer a choice that cannot be taken.
+    ``/roles`` still lists it, marked ``not a mode``, because its guarantees
+    are real and in force for a session that names the role another way.
+    """
+
+    id: str
+    #: "pack", "user", "pack+user" -- which directory the spec was read from.
+    source: str = ""
+    scope_lock: bool = False
+    selectable: bool = True
+    description: str = ""
+    #: True for a row that came from a spec file rather than the manifest.
+    #: A listing shows the two groups differently -- the shipped modes are the
+    #: fixed head, the spec modes the part that grows -- and needs to say which
+    #: is which without guessing from the source string ("pack" is both a
+    #: shipped spec and a shipped manifest mode).
+    from_spec: bool = False
+
+    @property
+    def detail(self) -> str:
+        """The one line a picker shows beside the name.
+
+        What the mode is for, then the two facts that change what choosing it
+        does. The source is not decoration: a user spec is editable by the
+        person who wrote it and a pack spec is shipped to everyone, so where it
+        came from decides whether they can change it; the lock decides whether
+        choosing it keeps the session inside one folder. The description is
+        clipped to a picker's width, as the model picker clips the description
+        it puts in the same field, since a spec's author writes that line and
+        its length is theirs to choose.
+        """
+        desc = " ".join(self.description.split())[:60]
+        return " · ".join(([desc] if desc else []) + self._parts())
+
+    @property
+    def token(self) -> str:
+        """The same information as one word: ``solo(user,locked)``.
+
+        The CLI's ``--mode`` help needs it this way. argparse re-wraps its
+        help text at the terminal width, so anything with a space inside can
+        be broken across two lines and read as two modes; one word cannot.
+        """
+        parts = self._parts()
+        return f"{self.id}({','.join(parts)})" if parts else self.id
+
+    def _parts(self) -> list[str]:
+        return [part for part in (self.source,
+                                  "locked" if self.scope_lock else "") if part]
+
+
+def _spec_source(spec: RoleSpec) -> str:
+    """Which of the two spec directories *spec*'s files came from.
+
+    The state root is tested first and by containment, not by a substring of
+    the path: a state root may sit under the pack directory (a temporary tree
+    in a test, an unpacked checkout in the field), and a test for the word
+    "pack" would then call the person's own spec a shipped one.
+    """
+    from .state_paths import state_root
+    try:
+        pack_root = _PACK_SPEC_DIR.parent.resolve()
+        user_root = state_root().resolve()
+    except Exception:                                     # noqa: BLE001
+        return ""
+    from_pack = from_user = False
+    for raw in spec.sources:
+        try:
+            path = Path(raw).resolve()
+        except Exception:                                 # noqa: BLE001
+            continue
+        if user_root in path.parents:
+            from_user = True
+        elif pack_root in path.parents:
+            from_pack = True
+    if from_pack and from_user:
+        return "pack+user"
+    if from_pack:
+        return "pack"
+    if from_user:
+        return "user"
+    return ""
+
+
+def mode_rows() -> list[ModeRow]:
+    """Every spec-defined mode, sorted by id, for the places modes are listed.
+
+    A spec is a mode when it has a body -- the same condition
+    ``PromptLoader.load_mode`` applies through ``_spec_mode``, so a row here
+    is a mode there. It is read from ``list_specs()`` rather than guessed
+    from the file, so a spec whose guarantees could not be parsed (and is
+    therefore locked and refused) is still listed as the locked thing it is,
+    instead of vanishing from the picker while remaining selectable.
+    """
+    rows: list[ModeRow] = []
+    try:
+        specs = list_specs()
+    except Exception:                                     # noqa: BLE001
+        # A registry that cannot be read lists nothing: the shipped modes
+        # stay listed by every caller, and inventing rows from unreadable
+        # files would put a choice here that the loader then refuses.
+        return rows
+    for spec in specs:
+        errors = tuple(spec.errors) + tuple(spec.hook_errors)
+        rows.append(ModeRow(
+            id=spec.id,
+            source=_spec_source(spec),
+            scope_lock=bool(spec.scope_lock) or bool(errors),
+            # A body is the prompt, and an unparsable spec is refused by name
+            # (`_spec_mode` raises on `errors`): either way the name cannot be
+            # chosen, so it must not sit in a picker as if it could.
+            selectable=bool(spec.prompt) and not spec.errors,
+            description=spec.description,
+            from_spec=True,
+        ))
+    return rows
+
+
+def all_mode_rows() -> list[ModeRow]:
+    """Every mode the product has -- the manifest's, then the specs'.
+
+    The one call every listing of modes makes. It lives here rather than in
+    each view because the views drifted: the CLI help, the REPL's ``/mode``,
+    the service's picker and the dashboard's dropdown each carried their own
+    list, and a specialist added as one spec file appeared in none of them
+    while remaining selectable with ``--mode <id>``.
+    """
+    from .prompt_loader import PromptLoader
+    return PromptLoader().mode_rows()
+
+
+def cap_mode_rows(rows: list[ModeRow],
+                  limit: int = MODE_LIST_MAX) -> tuple[list[ModeRow], int]:
+    """The rows a listing may name, and how many it had to leave out.
+
+    Rows that cannot be chosen (``selectable``) are never listed: a name in a
+    picker has to be a name ``load_mode`` accepts, and a spec without a body is
+    not. The cap then falls on the SPEC rows only -- the shipped modes are six
+    and every view must keep all of them, while a directory of specialists can
+    hold dozens. Which ones were left out is reported as a count, because a
+    listing that shows twelve of fifteen and says nothing reads as a complete
+    list: the same silent truncation this repository already refuses for tables.
+    """
+    if limit < 0:
+        limit = 0
+    rows = [r for r in rows if r.selectable]
+    shipped = [r for r in rows if not r.from_spec]
+    specs = [r for r in rows if r.from_spec]
+    return shipped + specs[:limit], max(0, len(specs) - limit)
+
+
+def spec_mode_help(rows: Optional[list[ModeRow]] = None,
+                   limit: int = MODE_LIST_MAX) -> str:
+    """The words that tell a person which modes exist.
+
+    One implementation because every view of this drifted on its own: the CLI
+    help, the REPL's ``/mode`` and the two dashboard pickers each carried their
+    own list, and a mode declared at one hop stayed missing at the next. The
+    shipped modes come first, then every spec-defined one that fits, each with
+    its source and its lock, and the number left out after that -- so the list
+    a person reads matches the list ``load_mode`` accepts, and says when it
+    cannot show all of it.
+
+    The rows are asked for when not given, from the same enumeration
+    ``load_mode`` reads.
+    """
+    kept, hidden = cap_mode_rows(
+        all_mode_rows() if rows is None else rows, limit)
+    parts = [row.token if row.from_spec else row.id for row in kept]
+    if hidden:
+        parts.append(f"+{hidden} more")
+    return " / ".join(parts) if parts else "no modes"
+
