@@ -520,6 +520,37 @@ What stays shared, and what is the `delfin` account's alone:
 - The agent's cage (bwrap, Landlock) needs nothing per account: it reads
   `/` and writes only the workspace, and its secret masks follow `HOME`.
 
+### The admin's copy of the agent chats
+
+The box exists to learn from how its agent is used, and with an account per
+person nobody but the person can read their home. `delfin-review` copies the
+agent chats of every person and of the agent account into
+`/var/lib/delfin-review/<account>/`, hourly (`delfin-review.timer`). It is
+set up in both layouts: `pi_bootstrap.sh` runs `delfin_review_setup.sh` with
+the agent account and its DELFIN python, and `delfin-deploy` runs it again on
+every deploy of the accounts layout.
+
+- **What is copied:** the agent service's session logs (`service/`), saved
+  sessions (`sessions/`), tasks given through Claude Code (`claude/`), and
+  the persons' folders of the one-account layout (`people-<name>-...`).
+- **Redacted first, by the account itself:** each file is read and redacted
+  as its account (`runuser`), by DELFIN's certified scrubber with that
+  account's own stored keys, so a KIT key without a recognisable shape goes
+  too. A file whose redaction cannot be certified is not copied; a note
+  stands in its place. Root runs no code of the account and opens no path in
+  a home; it writes what the account printed, `O_NOFOLLOW`.
+- **Root's alone, read through one logged command:** the copy is `0700` /
+  `0600`. `sudo delfin-review --list` shows what is there, `sudo delfin-review
+  --show ACCOUNT/KIND/FILE` prints one file; each is a line in
+  `/var/log/delfin-review.log` (time, the admin's login, what was read).
+- **Deleted chats stay:** a chat a person deleted stays in the copy. The copy
+  is the record.
+- **Everyone is told:** `/etc/delfin/review.conf` holds the notice every
+  person sees in the dashboard (Settings) and in the invitation guide.
+
+Full access to an account (its dashboard, files, settings) stays with the
+admin through `sudo -iu NAME`, as before.
+
 ## Updating
 
 ```bash
