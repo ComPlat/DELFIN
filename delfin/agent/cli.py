@@ -3260,6 +3260,16 @@ def cmd_bench(args: argparse.Namespace) -> int:
         return 0
 
     if action in ("gate", "set-baseline"):
+        # `bench gate` carries two questions, told apart by what the positional
+        # is. A file that exists is the older one — judge this finished run
+        # against the committed reference — and goes to _cmd_bench_baseline
+        # unchanged. A git ref is the newer one: run the FIXED foundation suite
+        # on main and on the branch and answer PASS or WORSE per task. The
+        # distinction is the old code's own question (`_resolve_run_file`
+        # checks existence too), so no existing invocation changes meaning.
+        from . import bench_gate as _bgate
+        if action == "gate" and _bgate._is_branch_form(args):
+            return _bgate.cli_gate(args)
         return _cmd_bench_baseline(args, action)
 
     if action == "audit":
@@ -6641,6 +6651,34 @@ def build_parser() -> argparse.ArgumentParser:
                             help="Reference file (default: the committed one)")
     bench_gate.add_argument("--runs-dir", default="", dest="runs_dir")
     bench_gate.add_argument("--json", action="store_true")
+    # The branch form (package b1). Deliberately NOT added to
+    # ``_AGENT_READ_ONLY_SUBCOMMANDS`` in api_client.py: that entry admits a
+    # bare positional, so `bench gate <branch>` alone would reach the bash gate
+    # already classified read-only — and this form spends API calls on BOTH
+    # sides. The rule is structural rather than a second list to keep in step:
+    # the branch form refuses until `--yes` is present, and `--yes` is not in
+    # that entry's alternation, so every command that can actually reach the
+    # spending path fails the read-only pattern and goes to the dialog. The
+    # never-worse counterpart is asserted in
+    # tests/test_the_foundation_gate_asks_before_it_spends.py: a run-file
+    # positional stays read-only.
+    bench_gate.add_argument(
+        "--branch", default="", dest="branch",
+        help="Judge this branch against --base by running the fixed "
+             "foundation suite on both sides")
+    bench_gate.add_argument(
+        "--base", default="origin/main",
+        help="The side a branch must not fall behind (default: origin/main)")
+    bench_gate.add_argument(
+        "--repeats", type=int, default=3,
+        help="Samples per side for every task (floor 3; default 3)")
+    bench_gate.add_argument(
+        "--out", default="",
+        help="Write the measurement to this JSON file")
+    bench_gate.add_argument(
+        "--yes", action="store_true",
+        help="Confirm the spend. Required with a branch: each side runs the "
+             "whole suite on a real model")
     bench_gate.set_defaults(bench_action="gate")
 
     bench_rebase = bench_sub.add_parser(
