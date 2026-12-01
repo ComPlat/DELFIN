@@ -202,6 +202,7 @@ their Corresponding Source or a written offer for it.
 | MetalloGen | <https://github.com/kyunghoonlee777/MetalloGen> (commit fa26e2ad) | BSD-3-Clause | `python -m delfin.installer --install metallogen` (own environment, run as an external program with ORCA) |
 | smina 2019-10-15 | <https://sourceforge.net/projects/smina/> | GPL-2.0 (upstream project licence; OpenBabel-linked static executable) | `python -m delfin.installer --install smina` (fixed SHA-256; external executable, never bundled) |
 | GNINA 1.3.3 | <https://github.com/gnina/gnina/releases/tag/v1.3.3> | Upstream GPL/Apache licensing; the supplied OpenBabel-linked binary uses the GPL terms (see upstream `LICENSE.GNU` and README) | `python -m delfin.installer --install gnina` (fixed release URL and SHA-256; external executable, never bundled) |
+| ProteinMPNN (commit 8907e667) | <https://github.com/dauparas/ProteinMPNN/tree/8907e6671bfbfc92303b5f79c4b5e6ce47cdef57> | MIT | Externally supplied local scripts and model assets; script hashes checked before execution, never bundled or implicitly downloaded |
 | ORCA | <https://www.faccts.de/> | proprietary (ORCA EULA) | never downloaded; each user installs a licensed copy |
 
 A compiled terminal window (`tui/scripts/build-binary.ts`, `bun build --compile`)

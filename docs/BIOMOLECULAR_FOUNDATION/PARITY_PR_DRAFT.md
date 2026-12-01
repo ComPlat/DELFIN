@@ -27,7 +27,7 @@ unmodified main and passes here. Required lint and both viewer checks pass.
 Detailed results are recorded in REVIEW.md. No scientific engine, real release
 download or installation was run. Actual download, driver compatibility and CPU/GPU
 reference docking remain cluster acceptance. The ESMFold managed installer,
-the 18 missing execution bindings and other documented parity gaps remain open.
+the remaining execution bindings and other documented parity gaps remain open.
 
 Scope is the local installer/docking increment. The swarm's Lander, run-key,
 Slurm/specialist, repeat-loop, binary-write/undo, task-reminder and token-limit
@@ -55,3 +55,16 @@ this older upstream binary is not claimed to include later source fixes.
 
 Latest local validation after the smina increment and main integration:
 **806 passed, 8 skipped** across 52 files; required lint and both viewer checks pass.
+
+
+Local follow-up: ProteinMPNN now has a checked execution binding with pinned
+local upstream source identity, explicit runtime/assets, chain and fixed-position
+selection, controlled sampling/device allocation and native-output validation.
+Seven converters make a selected design available to the existing native
+prediction exporters; they do not implement seven new inference engines.
+The design→ESMFold→model selection→viewer DAG is tested with synthetic inference
+boundaries. Explicit protein FASTA headers resolve ambiguous amino-acid strings
+without admitting invalid residues or silently reclassifying untyped inputs.
+There are now 55 contracts and 38 bindings, leaving 17 catalogue-only backends.
+ProteinMPNN runtime installation, scientific acceptance and the wider documented
+parity gaps remain open. See PROTEIN_DESIGN.md for the provisioning contract.

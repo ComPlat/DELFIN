@@ -179,6 +179,14 @@ BACKENDS = tuple(
     _backend("box_from_ligand", "processing", {"ligand": "ligand"}, {"site": "binding_box"},
              ("3D ligand in receptor coordinate frame",), _GH + "ComPlat/DELFIN", "Heavy-atom bounding box plus padding in angstrom"),
 )
+from delfin.tools.bio.prediction_inputs import EXPORTERS
+BACKENDS += tuple(
+    _backend('design_to_' + engine, 'conversion', {'sequences': 'sequence_set'}, {'request': engine + '_input'},
+             ('explicit sample and chain selection', 'prediction seed and MSA policy'),
+             _GH + 'ComPlat/DELFIN', 'Export a checked designed sequence into native prediction input; no inference')
+    for engine in EXPORTERS
+)
+
 _INDEX = {backend.id: backend for backend in BACKENDS}
 PORT_TYPES = frozenset(kind for b in BACKENDS for _, kind in (*b.inputs, *b.outputs))
 

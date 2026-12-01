@@ -50,3 +50,4 @@ tests/test_a_rebuilt_chat_keeps_its_3d_viewers.py
 tests/test_molecule_viewer_settings.py
 tests/test_bio_docking_installation.py
 tests/test_the_control_connectivity_map_is_current.py
+tests/test_bio_proteinmpnn.py

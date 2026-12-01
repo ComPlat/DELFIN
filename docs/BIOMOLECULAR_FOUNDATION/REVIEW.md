@@ -7,7 +7,7 @@ sichtbar und werden nicht durch einen grünen Schnittstellentest erledigt.
 
 ## Abgegrenzter Inhalt
 
-Reviewt werden die typisierten Pläne und Artefakte, 30 Ausführungsbindungen,
+Reviewt werden die typisierten Pläne und Artefakte, 38 Ausführungsbindungen,
 elf isolierte Installationsrezepte, vorhandene Cluster-Umgebungen, serialisierte
 Ausführung und Wiederaufnahme sowie Processing, Viewer und die dokumentierten
 eingeschränkten Engine-Adapter. Der OpenMM-Pfad unterstützt ff14SB-Protein mit optional einem SMIRNOFF-Liganden,
@@ -219,3 +219,31 @@ Der öffentliche smina-Installer-Test wurde zusätzlich unverändert gegen den
 eigenen, sauberen Main-Worktree `f7d352fd` wiederholt: erwarteter Fehler
 „smina has no central installer entry“. Damit liegt der Rot-Nachweis auch
 für die jetzt integrierte Main-Basis vor.
+
+
+### Lokaler Folgeausbau: ProteinMPNN und Design-Weitergabe
+
+Der Katalog enthält jetzt 55 Verträge mit 38 Bindungen: gegenüber dem vorherigen
+Stand eine neue Engine-Anbindung und sieben Konverter für Design→Prediction.
+17 Backendverträge haben weiterhin keine Ausführungsbindung. Die zusätzlichen
+Konverter starten keine Predictor-Engines. ProteinMPNN benötigt eine extern
+bereitgestellte Python-Umgebung; ein verwalteter Installer fehlt weiterhin.
+
+Der neue Adapter prüft fest gepinnte lokale Upstream-Quellen, lokale Assets,
+Backbone-/Residuenmapping, Kettenwahl, fixe Positionen, Batch-/Seed-Parameter und
+alle nativen Ergebnisse. Der öffentliche Registrierungs-Einstieg scheitert auf
+unverändertem main `f7d352fd` und besteht auf dem lokalen Branch.
+Der echte DAG durch Design, ESMFold-Eingabeexport, ESMFold, Modellauswahl und
+Viewer wird mit ersetzten Inferenzprozessen geprüft.
+
+Dabei wurde eine bestehende FASTA-Mehrdeutigkeit sichtbar: gültige Proteine wie
+MD teilen ihre Buchstaben mit DNA-Ambiguitätscodes. Explizite Protein-Header lösen
+diese Mehrdeutigkeit; die Aminosäureprüfung bleibt bestehen. Der Regressionstest
+scheitert auf der unveränderten vorherigen Bio-Basis `987971dbb` und besteht hier.
+Auf main fehlt die gesamte Bio-Leseschicht; ein dortiger Importfehler wird nicht
+als Nachweis dieses spezifischen FASTA-Fehlers ausgegeben.
+
+Die genaue Bereitstellung, Einschränkungen, Worker-Prüfung und Cluster-Abnahme
+stehen in [PROTEIN_DESIGN.md](PROTEIN_DESIGN.md). Keine reale Engine oder
+Gewichtsdatei wurde hier ausgeführt oder geladen. Neue Veröffentlichung bleibt
+von einer ausdrücklichen Push-Freigabe abhängig.

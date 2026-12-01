@@ -109,7 +109,8 @@ def build_prediction_input(backend: str, request: dict) -> dict:
         if backend == "esmfold" and policy != "single_sequence":
             raise ValueError("ESMFold uses single_sequence")
         filename = "input.fasta"
-        content = "".join(f">{e['id']}\n{e['sequence']}\n" for e in entities)
+        annotation = " molecule=protein" if backend == "esmfold" else ""
+        content = "".join(f">{e['id']}{annotation}\n{e['sequence']}\n" for e in entities)
         dialect = "protein-fasta"
         notes.append("FASTA does not encode model preset or MSA policy; runner must apply the manifest")
     return {"filename": filename, "content": content.rstrip() + "\n",

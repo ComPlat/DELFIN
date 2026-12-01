@@ -21,6 +21,7 @@ class Binding:
 
 
 BINDINGS = {
+    "proteinmpnn": Binding("proteinmpnn_design", {"backbone": "backbone_file"}, {"sequences": "sequence_set"}),
     "ligand_parameterize": Binding("bio_ligand_parameterize", {"ligand": "ligand_file"}, {"parameters": "ligand_parameters"}),
     "parameterize_complex": Binding("bio_openmm_complex_parameterize", {"complex": "structure_file", "parameters": "ligand_parameters_file"}, {"system": "simulation_system"}),
     "mdanalysis": Binding("bio_mdanalysis", {"trajectory": "trajectory_file", "system": "system_file"}, {"report": "trajectory_report"}),
@@ -52,6 +53,13 @@ BINDINGS = {
     "visualize": Binding("bio_visualize", {"structure": "structure_file"}, {"view": "html_view", "manifest": "view_manifest"}),
     "visualize_poses": Binding("bio_visualize", {"structure": "structure_file", "poses": "poses_file", "site": "site_file"}, {"view": "html_view", "manifest": "view_manifest"}),
 }
+
+from delfin.tools.bio.prediction_inputs import EXPORTERS
+BINDINGS.update({
+    'design_to_' + engine: Binding('bio_design_' + engine + '_input', {'sequences': 'sequences_file'}, {'request': 'prediction_input'})
+    for engine in EXPORTERS
+})
+
 
 
 def _implementation_hash(adapter) -> str:

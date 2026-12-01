@@ -1,7 +1,7 @@
 # Werkzeuge, Processing und Visualisierung
 
-Der aktuelle Katalog enthält 48 Verträge und 30 Ausführungsbindungen. Die Zahlen
-beschreiben Software-Schnittstellen, nicht 30 wissenschaftlich validierte Engines.
+Der aktuelle Katalog enthält 55 Verträge und 38 Ausführungsbindungen. Die Zahlen
+beschreiben Software-Schnittstellen, nicht 38 wissenschaftlich validierte Engines.
 Die Laufzeitabfrage des Katalogs ist maßgeblich; Grenzen einzelner Adapter sind
 in der [Workflow-Referenz](../BIOMOLECULAR_WORKFLOWS.md) beschrieben.
 
@@ -16,6 +16,7 @@ in der [Workflow-Referenz](../BIOMOLECULAR_WORKFLOWS.md) beschrieben.
 | Qualitäts-/Kontaktanalyse | PoseBusters, PLIP, ProLIF, Pose-RMSD | Fehlerhafte Posen bleiben sichtbar; ProLIF benötigt passende Graphen/H-Atome und Mapping |
 | MedChem-Daten | Exakter Assay-Join mit Zuständen, Einheiten, Bedingungen, Zensierung, Replikaten | Kein stilles Vermischen von IC50, Ki, Docking-Score oder inkompatiblen Einheiten |
 | Vorhersage | ESMFold-v1-Adapter; Import, Konfidenz und Modellauswahl | Einzelprotein und lokale Gewichte; keine allgemeine Cofolding-Unterstützung |
+| Protein-Design | ProteinMPNN mit lokal geprüften Quellen/Gewichten; Sample-/Kettenwahl und sieben Prediction-Eingabeexporter | Kein Runtime-Autoinstaller; kanonischer vollständiger Backbone, explizite fixe Positionen, keine Symmetrie-/PSSM-Restriktionen; [Details](PROTEIN_DESIGN.md) |
 | Systemaufbau | ff14SB-Protein mit optional einem SMIRNOFF-Liganden in Vakuum oder TIP3P/Na+/K+/Cl- mit PME | Explizite SDF-Ladungen und lokales OFFXML; orthorhombische Box |
 | Dynamik | Begrenzte Minimierung und LangevinMiddle-Dynamik, Checkpoint-Fortsetzung | CPU/Reference, feste Box, kein NPT; kein wissenschaftlicher Äquilibrierungsnachweis |
 | Trajektorien | MDAnalysis-basierte Ausrichtung, RMSD/RMSF und Trägheitsradius | Explizite Atomauswahl/Gewichtung; periodisch nur bestätigtes `as_stored`, kein Unwrapping |
@@ -57,7 +58,7 @@ AlphaFold 2/Multimer/3, ColabFold, Boltz-2, Chai-1 und RoseTTAFold All-Atom habe
 Planungs-/Eingabeabdeckung, aber noch keinen vollständigen ausführbaren Pfad in
 dieser Schicht. Native Eingabeexporte starten keine Modelle. Dasselbe gilt je nach
 Backend für Molscrub, DiffDock, HADDOCK3, Glide, GOLD, GROMACS, Amber, NAMD,
-RFdiffusion, ProteinMPNN und die Bio-QM/MM-Regionskonstruktion.
+RFdiffusion und die Bio-QM/MM-Regionskonstruktion.
 
 Diese Bereiche brauchen jeweils eigene, versionsgebundene Adapter und
 Abnahmekriterien. Eine generische Shell-Kommando-Vorlage ersetzt keine Integration.

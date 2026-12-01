@@ -18,13 +18,12 @@ Semantics, and the three decisions that keep this reader honest:
   valid FASTA codes but not in this alphabet, and are refused like any other
   letter, with the position named.  Lowercase letters are read uppercase,
   which is what the format means by them.
-* **DNA and RNA records are recognised and refused by name.**  ``A`` ``C``
-  ``G`` ``T`` (and ``U``) are valid letters in both alphabets; a record made
-  only of them is a nucleic-acid record, and feeding one to a protein
-  predictor produces a plausible nonsense.  The refusal says DNA or RNA, not
-  "bad letter", so the caller can point at the right file.  The first letter
-  outside the DNA/RNA alphabet decides: a protein with one ``X`` is a protein
-  with an unknown residue, never DNA.
+* **Untyped records containing only nucleotide/ambiguity letters are refused
+  conservatively.** Protein and nucleotide alphabets overlap, so composition
+  cannot prove the molecule type. A header token ``molecule=protein`` explicitly
+  identifies a protein, including short designs such as MD or poly-alanine;
+  it still requires the 20 standard amino acids plus X. Conflicting or other
+  molecule declarations are refused for this protein reader.
 
 Whitespace, blank lines and ``;``-comment lines are ignored, which is what
 the format allows.  A record without a ``>`` header is refused: an
@@ -46,9 +45,8 @@ STANDARD_AMINO_ACIDS = frozenset(
 
 _ALPHABET = frozenset("ACDEFGHIKLMNPQRSTVWYX")
 
-#: The DNA alphabet (plus ``U`` for RNA).  A record made only of these
-#: letters is recognised as a nucleic-acid record and refused for protein
-#: prediction.
+#: Nucleotide/IUPAC ambiguity alphabet (plus U for RNA). Untyped records
+#: made only of these letters require explicit protein identity.
 DNA_ALPHABET = frozenset("ACGTURYKMSWBDHVN")
 
 _PATHLIKE = Union[str, "Path"]
@@ -75,34 +73,26 @@ class SequenceRecord:
 
 
 def _judge_record(record_id: str, letters: str, source: str) -> None:
-    """Refuse a record whose sequence is not a protein sequence.
-
-    A bad letter is refused with the position named.  DNA and RNA are decided
-    by composition, not by single letters: ``A`` ``C`` ``G`` ``T`` are also
-    the amino acids alanine, cysteine, glycine and threonine, so no single
-    letter proves a nucleic-acid record.  A record whose every letter (the
-    unknown code ``X`` aside) is drawn from the four DNA bases plus ``U`` is
-    recognised as a nucleic-acid record and refused by name — a protein long
-    enough to predict a structure from is never spelled in alanine, cysteine,
-    glycine, threonine and unknowns alone.
-    """
+    """Check explicit molecule identity, or conservatively reject ambiguity."""
+    declarations = [word.split('=', 1)[1] for word in record_id.split()[1:] if word.startswith('molecule=')]
+    if declarations and declarations != ['protein']:
+        raise StructureFormatError(f"{source}: record '{record_id}' has a non-protein or conflicting molecule declaration")
+    explicit = declarations == ['protein']
+    if not letters:
+        raise StructureFormatError(f"{source}: record '{record_id}' contains no sequence letters")
+    if not explicit and all(letter.upper() in DNA_ALPHABET or letter.upper() == 'X' for letter in letters):
+        raise StructureFormatError(
+            f"{source}: record '{record_id}' is ambiguous with DNA or RNA; "
+            "protein input requires an explicit molecule=protein header when alphabets overlap"
+        )
     for position, letter in enumerate(letters, start=1):
-        upper = letter.upper()
-        # ``U`` is judged by composition, not per letter: it is the one-letter
-        # code of selenocysteine in a protein and of uracil in RNA.
-        if upper not in _ALPHABET and upper != "U":
+        if letter.upper() not in _ALPHABET:
             raise StructureFormatError(
                 f"{source}: record '{record_id}' position {position}: "
                 f"'{letter}' is not a standard amino acid or X — the 20 "
-                "standard amino acids plus X are the alphabet a protein "
-                "prediction reads"
+                "standard amino acids plus X are the alphabet a protein prediction reads"
             )
-    dna = DNA_ALPHABET
-    if all(letter.upper() in dna or letter.upper() == "X" for letter in letters):
-        raise StructureFormatError(
-            f"{source}: record '{record_id}' is a DNA or RNA sequence, not a "
-            "protein — a protein structure prediction cannot be run on it"
-        )
+
 
 
 def parse_fasta(text: str, *, source_name: str = "") -> Tuple[SequenceRecord, ...]:

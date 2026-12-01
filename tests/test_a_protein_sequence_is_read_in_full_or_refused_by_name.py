@@ -154,3 +154,16 @@ def test_the_sequence_port_is_declared_in_the_capability_vocabulary():
 def test_a_prediction_block_declares_it_consumes_sequence():
     contract = describe("structure_prediction_engine")
     assert "sequence" in contract.consumes
+
+
+@pytest.mark.parametrize('sequence', ['MD', 'AAAA', 'ACGT', 'XXXX'])
+def test_an_explicit_protein_record_is_not_guessed_to_be_dna(tmp_path, sequence):
+    path = _write(tmp_path, '>designed molecule=protein\n' + sequence + '\n')
+    assert read_fasta(path)[0].sequence == sequence
+
+
+@pytest.mark.parametrize('header,sequence', [('molecule=dna', 'ME'), ('molecule=protein molecule=dna', 'ME'),
+                                            ('molecule=protein', 'MEU'), ('molecule=protein', '')])
+def test_a_type_annotation_does_not_hide_invalid_records(header, sequence):
+    with pytest.raises(StructureFormatError):
+        parse_fasta('>record ' + header + '\n' + sequence + '\n')

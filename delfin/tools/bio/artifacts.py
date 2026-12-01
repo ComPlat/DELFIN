@@ -71,6 +71,9 @@ def validate_artifact(path: Path, kind: str) -> dict:
     elif kind == "assay_table":
         from delfin.tools.bio.assays import validate_assays
         details["measurements"] = len(validate_assays(read_json(path)))
+    elif kind == "sequence_set":
+        from delfin.tools.bio.design import validate_sequence_set
+        details["designs"] = len(validate_sequence_set(path)["designs"])
     elif kind == "ligand_parameters":
         from delfin.tools.bio.ligand_parameters import validate_ligand_parameters
         details.update(validate_ligand_parameters(path))

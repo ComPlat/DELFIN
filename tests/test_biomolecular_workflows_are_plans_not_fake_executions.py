@@ -104,7 +104,7 @@ def test_boltz_and_chai_get_their_own_dialects():
                                           ("colabfold", "single_sequence"), ("esmfold", "single_sequence")])
 def test_protein_exporters_write_fasta_and_record_runner_requirements(backend, policy):
     result = build_prediction_input(backend, request(policy=policy))
-    assert result["content"] == ">A\nMKWVTFISLL\n"
+    assert result["content"] == (">A molecule=protein\nMKWVTFISLL\n" if backend == "esmfold" else ">A\nMKWVTFISLL\n")
     assert not result["execution_performed"]
 
 
