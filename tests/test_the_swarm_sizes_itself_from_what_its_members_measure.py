@@ -119,11 +119,18 @@ def swarm(tmp_path, monkeypatch):
                      slice=f"delfin-test-{os.getpid()}.slice")
 
     def settings(**kw):
-        own.update(kw)
+        own.update(kw)                 # the one dict both readers see
         monkeypatch.setattr(wave, "settings", lambda: dict(own))
         return own
 
     settings()
+    # The guard's envelope is read through `user_settings`, not through
+    # `wave.settings`: patching only one of the two would leave the case
+    # judging this machine's real envelope while its docstring named a number
+    # the test chose (rule 6).
+    import delfin.user_settings as _us
+    monkeypatch.setattr(_us, "load_settings",
+                        lambda: {"agent": {"swarm": dict(own)}})
     monkeypatch.setattr(guard, "os", _ReadingOs(guard.os, host))
     # /proc/meminfo is faked at the file, not only at the reader: the base
     # reads the file directly, and a test that faked only the reader would
