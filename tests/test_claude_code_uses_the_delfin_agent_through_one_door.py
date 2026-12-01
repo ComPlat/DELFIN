@@ -334,3 +334,51 @@ def test_without_sbatch_a_login_node_refuses_the_task(home, tmp_path, monkeypatc
     with pytest.raises(gate.Refused, match="sbatch"):
         gate.start_task("compute it")
     assert gate.upload("a.txt", base64.b64encode(b"x").decode())["bytes"] == 1
+
+
+# -- the shared installation's settings, without a login shell ---------------------------------
+
+def _shared_root(tmp_path):
+    root = tmp_path / "opt-delfin"
+    root.mkdir()
+    (root / "agent.env").write_text(
+        "# root's\n"
+        "export DELFIN_AGENT_SANDBOX=auto\n"
+        "export DELFIN_MCP_ISOLATION=builtin\n"
+        "export PLAYWRIGHT_BROWSERS_PATH=/opt/delfin/ms-playwright\n"
+        "export LD_PRELOAD=/tmp/evil.so\n"
+        "export DELFIN_AGENT_SANDBOX_NETWORK=$(id)\n", encoding="utf-8")
+    (root / "settings-defaults.json").write_text("{}", encoding="utf-8")
+    return root
+
+
+def test_the_door_takes_the_cage_and_the_defaults_from_roots_files(tmp_path, monkeypatch):
+    """sshd runs the door outside the person's interactive shell, where the
+    box's agent.env and defaults are set: the door sets them itself, the
+    listed keys only, a plain value only, and what is set already wins."""
+    root = _shared_root(tmp_path)
+    env = {k: v for k, v in os.environ.items() if k not in (
+        "DELFIN_MCP_ISOLATION", "PLAYWRIGHT_BROWSERS_PATH", "LD_PRELOAD",
+        "DELFIN_AGENT_SANDBOX_NETWORK", "DELFIN_SETTINGS_DEFAULTS")}
+    env["DELFIN_AGENT_SANDBOX"] = "bwrap"
+    monkeypatch.setattr(os, "environ", env)     # the door writes os.environ: a private copy
+    monkeypatch.setattr(gate, "_root_file", lambda path: True)
+    applied = gate.shared_install_env(root)
+    assert applied == {"DELFIN_MCP_ISOLATION": "builtin",
+                       "PLAYWRIGHT_BROWSERS_PATH": "/opt/delfin/ms-playwright",
+                       "DELFIN_SETTINGS_DEFAULTS": str(root / "settings-defaults.json")}
+    assert os.environ["DELFIN_AGENT_SANDBOX"] == "bwrap"
+    assert "LD_PRELOAD" not in os.environ
+    assert "DELFIN_AGENT_SANDBOX_NETWORK" not in os.environ
+
+
+@pytest.mark.skipif(os.name == "nt" or getattr(os, "geteuid", lambda: 0)() == 0,
+                    reason="needs POSIX ownership and a non-root user")
+def test_files_that_are_not_roots_set_nothing(tmp_path, monkeypatch):
+    """A venv of the person's own (their files, not root's) gives the door
+    nothing: only a root-owned installation speaks for the box."""
+    root = _shared_root(tmp_path)
+    monkeypatch.setattr(os, "environ", {k: v for k, v in os.environ.items() if k not in (
+        "DELFIN_MCP_ISOLATION", "DELFIN_SETTINGS_DEFAULTS", "PLAYWRIGHT_BROWSERS_PATH")})
+    assert gate.shared_install_env(root) == {}
+    assert "DELFIN_SETTINGS_DEFAULTS" not in os.environ
