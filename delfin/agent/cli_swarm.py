@@ -274,6 +274,13 @@ def configure_parser(
                    help="Measure reviewers on the corpus (default: the KIT roster)")
     w.add_argument("--calibrate-pair", nargs="*", metavar="MODEL", default=None,
                    help="Score reviewer pairs from stored rows (default: every pair)")
+    w = wsub.add_parser("land-test",
+                        help="Run the lander's test duty: the tests that consume "
+                             "the change, branch and base, compared test by test")
+    w.add_argument("run", help="The wave run the member belongs to")
+    w.add_argument("member", help="The member whose worktree is tested")
+    w.add_argument("--base", default="origin/main",
+                   help="The ref the control side runs on (default: origin/main)")
     wsub.add_parser("mcp", help="Serve the wave verbs over MCP on stdio")
 
     parser.set_defaults(func=run_args, swarm_help=parser.format_help)
@@ -330,6 +337,9 @@ def _cmd_wave(args: argparse.Namespace) -> int:
         if args.calibrate is not None:
             return land.main(["--calibrate", *args.calibrate])
         return land.main([*args.runs, *(["--push"] if args.push else [])])
+    if verb == "land-test":
+        from .swarm import land
+        return _cmd_land_test(args, land)
     if verb == "start":
         try:
             tasks = json.loads(Path(args.tasks).read_text())
@@ -729,6 +739,46 @@ def _cmd_merge(args: argparse.Namespace) -> int:
     print(f"  {plan['checkout_command']}")
     print(f"  {plan['merge_command']}")
     return 0
+
+
+def _cmd_land_test(args: argparse.Namespace, land) -> int:
+    """`delfin-agent swarm wave land-test RUN MEMBER [--base REF]`.
+
+    Runs the land stage's test duty (``land.test_duty``): the tests that
+    consume the member's change, once on the branch and once on the base,
+    compared test by test; the phase's wall-clock seconds go into the run's
+    event log (kind ``land_tests``). Nothing is merged or pushed here.
+    """
+    from .swarm import wave
+    try:
+        st = wave.load_state(args.run)
+    except Exception as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+    a = (st.get("agents") or {}).get(args.member)
+    if not a:
+        print(f"ERROR: {args.run}/{args.member} has no member record",
+              file=sys.stderr)
+        return 1
+    wt = Path(a["worktree"])
+    try:
+        duty = land.test_duty(wt, args.base, run=args.run, tid=args.member)
+    except Exception as exc:
+        print(f"ERROR: the test duty did not run: {exc}", file=sys.stderr)
+        return 1
+    print(f"{args.run}/{args.member}: {len(duty['tests'])} consuming test "
+          f"file(s), {duty['seconds']} s branch+base")
+    if duty["pre_existing"]:
+        print(f"  pre-existing (red on {args.base} too): "
+              f"{', '.join(duty['pre_existing'][:8])}")
+    if duty["own"]:
+        print(f"  THIS BRANCH: {duty['why']}")
+    elif duty["ok"]:
+        print("  green on the branch; the full suite is CI's")
+    if not duty["recorded"]:
+        print("  (the wall-clock record did not reach the run's event log)")
+        return 1
+    return 0 if duty["ok"] else 1
 
 
 def _cmd_verdict(args: argparse.Namespace) -> int:
