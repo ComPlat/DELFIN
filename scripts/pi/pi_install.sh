@@ -207,6 +207,16 @@ group_specs() {
 PI_XTB_SPEC="xtb==6.7.1"
 PI_CREST_SPEC="crest==3.0.2"
 PI_QM_ROOT="$HOME/.delfin/qm_tools"
+# The shared layout: one copy for every account, beside the browsers
+# ($ROOT/ms-playwright), named in root's agent.env (delfin-deploy). In the
+# install account's own home it was invisible to every person: their agent
+# answered "xtb: command not found" while this deploy's smoke test, run as
+# the install account, said ok (the Pi, 2026-12-01). Exported so the status
+# check and the smoke test look where the persons look.
+if [[ "$SHARED" == "1" ]]; then
+    PI_QM_ROOT="$ROOT/qm_tools"
+    export DELFIN_QM_TOOLS_ROOT="$PI_QM_ROOT"
+fi
 PI_GROUPS="pyscf openmm torch xtb"
 
 group_enabled() {

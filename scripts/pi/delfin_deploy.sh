@@ -76,6 +76,11 @@ root_agent_env() {
     grep -q '^export DELFIN_MCP_ISOLATION=' "$f" || printf '%s\n' \
         "# DELFIN's own MCP servers run in bwrap, seeing only their folders." \
         "export DELFIN_MCP_ISOLATION=builtin" >> "$f"
+    # The QM tools (xtb, crest) of the shared installation, for every account
+    # (pi_install.sh installs them there in the shared layout).
+    grep -q '^export DELFIN_QM_TOOLS_ROOT=' "$f" || printf '%s\n' \
+        "# One copy of the QM tools for every account (shared installation)." \
+        "export DELFIN_QM_TOOLS_ROOT=$ROOT/qm_tools" >> "$f"
     grep -q '^export PLAYWRIGHT_BROWSERS_PATH=' "$f" || printf '%s\n' \
         "# One Chromium for every account (shared installation)." \
         "export PLAYWRIGHT_BROWSERS_PATH=$ROOT/ms-playwright" >> "$f"

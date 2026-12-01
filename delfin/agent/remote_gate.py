@@ -153,7 +153,7 @@ def enter_person(person: str) -> None:
 #: cage and the box's tool settings, as a person's login shell gets them.
 _AGENT_ENV_KEYS = frozenset({
     "DELFIN_AGENT_SANDBOX", "DELFIN_AGENT_SANDBOX_NETWORK", "DELFIN_AGENT_SANDBOX_TIMEOUT",
-    "DELFIN_MCP_ISOLATION", "PLAYWRIGHT_BROWSERS_PATH",
+    "DELFIN_MCP_ISOLATION", "PLAYWRIGHT_BROWSERS_PATH", "DELFIN_QM_TOOLS_ROOT",
 })
 _ENV_LINE_RE = re.compile(r"export ([A-Z_]+)=(\S*)")
 _ENV_VALUE_RE = re.compile(r"[A-Za-z0-9_./:-]*")

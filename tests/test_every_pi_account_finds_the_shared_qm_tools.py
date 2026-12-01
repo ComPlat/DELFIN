@@ -1,0 +1,73 @@
+"""Every account of a shared Pi installation finds the QM tools.
+
+Measured on the Pi on 2026-12-01: xtb and crest were installed into the
+install account's own ~/.delfin/qm_tools (0700). Every person's agent
+answered "xtb: command not found", while the deploy's smoke test, run as
+the install account, reported xtb ok. In the one-account layout the
+install account and the working account were the same, so it never showed.
+
+One copy for everyone, as the browsers already are: pi_install.sh installs
+into $ROOT/qm_tools in the shared layout and its own status check and
+smoke test look there; delfin-deploy names it in root's agent.env, which
+every person's login shell loads; the Claude Code door takes it too.
+"""
+from __future__ import annotations
+
+import os
+import subprocess
+from pathlib import Path
+
+from conftest import child_env
+
+ROOT = Path(__file__).resolve().parents[1]
+INSTALL = (ROOT / "scripts/pi/pi_install.sh").read_text(encoding="utf-8")
+DEPLOY = (ROOT / "scripts/pi/delfin_deploy.sh").read_text(encoding="utf-8")
+
+
+def _qm_root_lines() -> str:
+    """The lines of pi_install.sh that decide the layout and the QM root."""
+    start = INSTALL.index("SHARED=0\n")
+    shared = INSTALL[start:INSTALL.index("\n", INSTALL.index('case "$ROOT/" in', start)) + 1]
+    qm = INSTALL[INSTALL.index('PI_QM_ROOT="$HOME/.delfin/qm_tools"'):]
+    qm = qm[:qm.index("\nfi\n") + 4]
+    return shared + qm
+
+
+def _run(tmp_path, root: Path, home: Path) -> str:
+    script = f'ROOT={root}\n' + _qm_root_lines() + 'echo "root=$PI_QM_ROOT env=${DELFIN_QM_TOOLS_ROOT:-}"\n'
+    env = {**child_env(tmp_path), "HOME": str(home)}
+    return subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True,
+                          timeout=30, check=True).stdout.strip()
+
+
+def test_the_shared_layout_installs_and_checks_one_copy_for_everyone(tmp_path):
+    home, shared = tmp_path / "var-lib-delfin-install", tmp_path / "opt-delfin"
+    home.mkdir()
+    shared.mkdir()
+    assert _run(tmp_path, shared, home) == f"root={shared}/qm_tools env={shared}/qm_tools"
+
+
+def test_the_one_account_layout_keeps_its_own_copy(tmp_path):
+    home = tmp_path / "home-delfin"
+    (home / "delfin").mkdir(parents=True)
+    assert _run(tmp_path, home / "delfin", home) == f"root={home}/.delfin/qm_tools env="
+
+
+def test_the_deploy_names_the_shared_copy_in_roots_agent_env():
+    body = DEPLOY[DEPLOY.index("root_agent_env() {"):]
+    body = body[:body.index("\n}\n")]
+    assert "export DELFIN_QM_TOOLS_ROOT=$ROOT/qm_tools" in body
+    assert "grep -q '^export DELFIN_QM_TOOLS_ROOT=' \"$f\"" in body
+
+
+def test_the_door_takes_the_qm_root_from_roots_agent_env(tmp_path, monkeypatch):
+    from delfin.agent import remote_gate as gate
+    root = tmp_path / "opt-delfin"
+    root.mkdir()
+    (root / "agent.env").write_text("export DELFIN_QM_TOOLS_ROOT=/opt/delfin/qm_tools\n")
+    monkeypatch.setattr(gate, "_root_file", lambda path: True)
+    env = {k: v for k, v in os.environ.items() if k != "DELFIN_QM_TOOLS_ROOT"}
+    monkeypatch.setattr(gate.os, "environ", env)
+    applied = gate.shared_install_env(root)
+    assert applied.get("DELFIN_QM_TOOLS_ROOT") == "/opt/delfin/qm_tools"
+    assert env["DELFIN_QM_TOOLS_ROOT"] == "/opt/delfin/qm_tools"
