@@ -425,7 +425,11 @@ scratch/arms/<pkg>-int/realrun/). Bundle what their reports say should land:
    land, and say so.
 2. Merge the landing branches onto {base} one by one (git merge --no-ff),
    resolving conflicts three-way per hunk -- a merge hunk holds rows
-   nobody touched, so neither union nor intersection is right.
+   nobody touched, so neither union nor intersection is right. A package
+   whose integrator ended empty carries scratch/integrator-empty.md
+   (collected with its scratch/): take the arm branch it names, with the
+   tests it lists, in place of the integrator's empty branch, and say in
+   the report that the package landed from its arm.
 3. Run the land stage's TEST DUTY, not the full suite. The stage provides
    it as code: `delfin-agent swarm wave land-test {run} zz-land` selects the
    tests that CONSUME the bundle's change (mechanically from the diff),
