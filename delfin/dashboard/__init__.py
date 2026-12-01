@@ -43,6 +43,43 @@ from delfin.quota import home_usage
 from delfin.user_settings import load_remote_archive_enabled, load_settings
 
 
+def agent_tab_with_session_list(ctx, sessions=None, single=None):
+    """The Agent tab: the session list (``agent_sessions.create_tab``), or,
+    when that fails to build, the single agent tab (``tab_agent.create_tab``)
+    under a note that says so and why.
+
+    Without the note a failing list left the tab without its sessions
+    sidebar and nobody could tell why (a PermissionError from another
+    account's home on a box with one account per person, 2026-12-01).
+    The full traceback goes to the dashboard's terminal."""
+    import ipywidgets as widgets
+
+    try:
+        if sessions is None:
+            from . import agent_sessions
+            sessions = agent_sessions.create_tab
+        return sessions(ctx)[0]
+    except Exception as exc:
+        import traceback
+        print("[delfin] the agent's session list could not be built; "
+              "the single agent tab is shown instead:", file=sys.stderr)
+        traceback.print_exc()
+        reason = f"{type(exc).__name__}: {exc}"
+        if len(reason) > 400:
+            reason = reason[:400] + "..."
+        if single is None:
+            from . import tab_agent as _tab_agent
+            single = _tab_agent.create_tab
+        note = widgets.HTML(
+            '<div class="delfin-agent-fallback-note" style="border-left:3px solid #d97706;'
+            'padding:6px 10px;margin:0 0 6px 0;">'
+            '<b>The session list could not be built</b>, so the sessions sidebar is '
+            'missing and this is the single agent tab. Reason: <code>'
+            + html.escape(reason) + '</code>. The full error is in the terminal '
+            'that runs this dashboard.</div>')
+        return widgets.VBox([note, single(ctx)[0]])
+
+
 def create_dashboard(backend='auto', calc_dir=None, orca_base=None):
     """Create and display the full DELFIN Dashboard.
 
@@ -378,11 +415,7 @@ def create_dashboard(backend='auto', calc_dir=None, orca_base=None):
         """The DELFIN Agent tab: the session list, or the single agent tab
         when the list itself fails to build."""
         def build():
-            try:
-                from . import agent_sessions
-                return agent_sessions.create_tab(ctx)[0]
-            except Exception:
-                return tab_agent.create_tab(ctx)[0]
+            return agent_tab_with_session_list(ctx)
         return build
 
     def _deferred_tools_tab():
