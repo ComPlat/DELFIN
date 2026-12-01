@@ -46,6 +46,20 @@ _KERNEL_ONLY_MODES = frozenset({"dashboard"})
 _MODE_LABELS = {"dashboard": "Dashboard", "solo": "Code", "office": "Office",
                 "research": "Research"}
 
+
+def mode_label(value: str, detail: str = "") -> str:
+    """A mode as the picker names it, with what its spec adds.
+
+    A shipped mode keeps its word ("solo" reads "Code"); a specialist somebody
+    defined in a role spec has no word of its own, and showing the bare id
+    alone would hide the two things that differ about it: where its spec came
+    from, and that choosing it keeps the session inside one folder.
+    """
+    label = _MODE_LABELS.get(str(value or ""), str(value or ""))
+    detail = str(detail or "").strip()
+    return f"{label} ({detail})" if detail else label
+
+
 #: The provider's name, as the full chat's Provider picker says it.
 _PROVIDER_LABELS = {"kit": "KIT Toolbox", "claude": "Anthropic", "anthropic": "Anthropic",
                     "openai": "OpenAI"}
@@ -62,9 +76,25 @@ def _model_label(value: str) -> str:
     return str(value or "")
 
 
-def _label(what: str, value: str) -> str:
+def picker_options(got: dict, what: str) -> list[tuple[str, str]]:
+    """The rows a picker shows for one ``session.choices`` answer.
+
+    The label carries what the answer's ``detail`` says -- for a mode defined
+    by a role spec, the directory its spec came from and whether it locks the
+    session -- because the bare id alone cannot tell a person what choosing it
+    does. A view that shows the value only would render a specialist exactly
+    like a shipped mode.
+    """
+    return [(_label(what, str(c.get("value") or ""),
+                    str(c.get("detail") or "")),
+             str(c.get("value") or ""))
+            for c in (got or {}).get("choices") or []
+            if c.get("value") or what == "effort"]
+
+
+def _label(what: str, value: str, detail: str = "") -> str:
     if what == "mode":
-        return _MODE_LABELS.get(value, value)
+        return mode_label(value, detail)
     if what == "model":
         return _model_label(value)
     if what == "effort":
@@ -746,8 +776,7 @@ def build_live_tab(client: LS.LiveClient, sid: str, *, attached: Optional[dict] 
                 got = client.choices(sid, what)
             except Exception:
                 continue
-            options = [(_label(what, str(c.get("value") or "")), str(c.get("value") or ""))
-                       for c in got.get("choices") or [] if c.get("value") or what == "effort"]
+            options = picker_options(got, what)
             if what == "mode":
                 # Dashboard mode drives a dashboard's own tabs, which a
                 # session in the agent service does not have: not offered.
