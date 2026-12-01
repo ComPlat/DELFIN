@@ -113,3 +113,12 @@ def test_xtb_is_installed_unless_the_file_is_where_everyone_looks():
     assert '[[ -x "$PI_QM_ROOT/bin/xtb" ]] && continue' in loop
     xtb_branch = loop[loop.index('if [[ "$g" == xtb ]]; then'):loop.index("else")]
     assert "group_status" not in xtb_branch
+
+
+def test_the_shared_qm_tools_are_writable_by_the_install_account_alone():
+    """Every account runs xtb from the shared folder; conda leaves its files
+    group-writable, so the install step takes group and other write away."""
+    src = (ROOT / "scripts" / "pi" / "pi_install.sh").read_text()
+    body = src[src.index("install_xtb_group() {"):]
+    body = body[:body.index("\n}\n")]
+    assert 'chmod -R go-w "$PI_QM_ROOT"' in body

@@ -257,6 +257,9 @@ install_xtb_group() {
             ln -sfn "$PI_QM_ROOT/.mamba_env/xtb/bin/$b" "$PI_QM_ROOT/bin/$b"
         fi
     done
+    # Every account runs these binaries: no one but the install account may
+    # change them. conda leaves its files group-writable (0775/0664).
+    [[ -d "$PI_QM_ROOT" ]] && chmod -R go-w "$PI_QM_ROOT"
     [[ -x "$PI_QM_ROOT/bin/xtb" ]] && echo "==> optional xtb: $PI_XTB_SPEC $PI_CREST_SPEC (+ tblite, dftd4)"
     return 0
 }
