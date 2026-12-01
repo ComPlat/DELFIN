@@ -181,7 +181,7 @@ elseif ((Test-Path -LiteralPath $inviteFile) -and (Test-Path -LiteralPath $invit
 
 Write-Host ''
 Write-Host 'DELFIN is installed.' -ForegroundColor Green
-if ($invited) { Write-Host "  Your connection to $invited is set up. Start DELFIN and press Start / Reconnect: no password is needed." -ForegroundColor Green }
+if ($invited) { Write-Host "  Your connection to $invited is set up. Start DELFIN and press Connect: no password is needed." -ForegroundColor Green }
 Write-Host '  Start it: the DELFIN icon on your desktop, or DELFIN in the Start menu.'
 Write-Host '  Taskbar:  right-click DELFIN in Start, then Pin to taskbar (under More on some Windows versions).'
 Write-Host '  Remove:   Windows Settings > Apps > Installed apps > DELFIN SSH Launcher.'
