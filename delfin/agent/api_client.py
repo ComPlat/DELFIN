@@ -31730,6 +31730,22 @@ def _scrubbed_bash_env() -> dict:
             env["PATH"] = os.pathsep.join([_py_bin] + _parts)
     except Exception:
         pass
+    # DELFIN's own QM tools (xtb, crest, ...; qm_runtime, the same folders
+    # DELFIN's calculation code resolves them from), reachable by name.
+    # Measured on the Pi's shared installation, 2026-12-01: DELFIN's
+    # workflows found xtb, the agent's shell answered "xtb: command not
+    # found". Appended, and only folders that exist and are not on PATH
+    # yet: a person's own xtb (a module, a conda env) keeps precedence.
+    try:
+        from ..qm_runtime import iter_qm_tools_bin_dirs as _qm_bins
+        _parts = env.get("PATH", "").split(os.pathsep) if env.get("PATH") else []
+        _have = {os.path.normcase(x) for x in _parts}
+        _add = [str(d) for d in _qm_bins()
+                if os.path.isdir(d) and os.path.normcase(str(d)) not in _have]
+        if _add:
+            env["PATH"] = os.pathsep.join(_parts + _add)
+    except Exception:
+        pass
     # A thread cap unless the user's environment sets one: an OpenMP
     # program started without it takes every core the host has (measured:
     # a GFN2-xTB scan of butane at 29 264 % CPU on a 384-core host), which

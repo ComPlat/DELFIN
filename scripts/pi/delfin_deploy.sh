@@ -76,6 +76,11 @@ root_agent_env() {
     grep -q '^export DELFIN_MCP_ISOLATION=' "$f" || printf '%s\n' \
         "# DELFIN's own MCP servers run in bwrap, seeing only their folders." \
         "export DELFIN_MCP_ISOLATION=builtin" >> "$f"
+    # The QM tools (xtb, crest) of the shared installation, for every account
+    # (pi_install.sh installs them there in the shared layout).
+    grep -q '^export DELFIN_QM_TOOLS_ROOT=' "$f" || printf '%s\n' \
+        "# One copy of the QM tools for every account (shared installation)." \
+        "export DELFIN_QM_TOOLS_ROOT=$ROOT/qm_tools" >> "$f"
     grep -q '^export PLAYWRIGHT_BROWSERS_PATH=' "$f" || printf '%s\n' \
         "# One Chromium for every account (shared installation)." \
         "export PLAYWRIGHT_BROWSERS_PATH=$ROOT/ms-playwright" >> "$f"
@@ -194,6 +199,11 @@ check_boundary() {
 
 build_and_finish() {
     local run_tests="${1:-}"
+    # The shared QM tools (pi_install.sh installs xtb and crest there): the
+    # install account's folder in root's directory, as src and .venv are.
+    # Made here too, for a box set up before the folder existed.
+    [[ -L "$ROOT/qm_tools" ]] && rm -f "$ROOT/qm_tools"
+    install -d -m 755 -o "$INSTALLER" -g "$INSTALLER" "$ROOT/qm_tools"
     as_installer bash "$ROOT/src/scripts/pi/pi_install.sh" shared-build
     root_agent_env
     root_settings_defaults
