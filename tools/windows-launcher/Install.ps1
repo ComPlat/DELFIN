@@ -130,7 +130,10 @@ foreach ($entry in @{ NoModify=1; NoRepair=1; EstimatedSize=$sizeKb }.GetEnumera
 $invited = $null
 $inviteFile = Join-Path $PSScriptRoot 'invite.json'
 $inviteKey = Join-Path $PSScriptRoot 'invite_key'
-if ((Test-Path -LiteralPath $inviteFile) -and (Test-Path -LiteralPath $inviteKey)) {
+# Update.cmd sets DELFIN_SKIP_INVITATION: the PC is set up already, and an
+# invitation that was used once would only be offered to the server again.
+if ($env:DELFIN_SKIP_INVITATION -eq '1' -and (Test-Path -LiteralPath $inviteFile)) { Write-Host '  Update: the invitation in this package is left alone (this PC is set up already).' }
+elseif ((Test-Path -LiteralPath $inviteFile) -and (Test-Path -LiteralPath $inviteKey)) {
     $invite = Get-Content -LiteralPath $inviteFile -Raw | ConvertFrom-Json
     $target = [string]$invite.target
     if ($target -notmatch '^[a-z_][a-z0-9_-]{0,31}@[A-Za-z0-9][A-Za-z0-9.-]{0,200}$') { throw 'The invitation names no valid server.' }
