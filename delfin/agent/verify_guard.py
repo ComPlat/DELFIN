@@ -794,15 +794,46 @@ class ArithmeticFlag:
             f"Recompute or state the numbers as unverified.")
 
 
-# An equation of two decimal numbers joined by + or -, then a result:
-# "0.031522 - 0.087844 = -0.056322". Unicode minus is accepted (the
-# scanner's own _QTY_NUM class does the same). The second operand may be
-# parenthesised -- "E(S1) - (-1705.219605)" is how answers write a
-# difference of negative energies, the commonest form in this project.
+# An equation of decimal numbers joined by + or -, then a result:
+# "0.031522 - 0.087844 = -0.056322", "96 + 18.14085054 + 15.99491462 =
+# 130.13576516". The WHOLE chain is read: a scanner that knew only two
+# operands matched the last two terms of a three-term sum and reported a
+# correct molar mass as wrong (Hydrogen on the Pi, 2026-12-01: it read
+# "18.14085054 + 15.99491462 = 130.13576516" out of the line above).
+# Unicode minus is accepted (the scanner's own _QTY_NUM class does the
+# same). An operand may be parenthesised -- "E(S1) - (-1705.219605)" is how
+# answers write a difference of negative energies, the commonest form in
+# this project.
+_ARITH_NUM = r"[-+−]?\d+(?:[.,]\d+)?"
+_ARITH_OPERAND = rf"(?:\(\s*{_ARITH_NUM}\s*\)|{_ARITH_NUM})"
 _ARITHMETIC_EQ_RE = re.compile(
-    r"(?<![\w.])([-+−]?\d+(?:[.,]\d+)?)\s*([+−-])\s*(?:\(\s*"
-    r"([-+−]?\d+(?:[.,]\d+)?)\s*\)|([-+−]?\d+(?:[.,]\d+)?))"
-    r"\s*=\s*([-+−]?\d+(?:[.,]\d+)?)")
+    rf"(?<![\w.])({_ARITH_OPERAND}(?:\s*[+−-]\s*{_ARITH_OPERAND})+)"
+    rf"\s*=\s*({_ARITH_NUM})")
+_ARITH_FIRST_RE = re.compile(rf"\s*({_ARITH_OPERAND})")
+_ARITH_TERM_RE = re.compile(rf"\s*([+−-])\s*({_ARITH_OPERAND})")
+#: Signs that make the matched chain part of a larger expression the
+#: scanner does not evaluate ("2 × 48 + 18 = 114", "= 3.5 · 2"): there it
+#: stays silent rather than check a fragment.
+_ARITH_BEFORE = frozenset("+-−*/×·÷^0123456789")
+_ARITH_AFTER_RE = re.compile(r"\s*[*/×·÷^]")
+
+
+def _arith_chain(chain: str) -> tuple[list[str], list[str]] | None:
+    """The operands and operators of a matched chain, in order; None when
+    it does not read cleanly."""
+    first = _ARITH_FIRST_RE.match(chain)
+    if not first:
+        return None
+    operands, ops = [first.group(1)], []
+    pos = first.end()
+    while pos < len(chain):
+        term = _ARITH_TERM_RE.match(chain, pos)
+        if not term:
+            return None
+        ops.append(term.group(1))
+        operands.append(term.group(2))
+        pos = term.end()
+    return [o.strip("() ").replace(" ", "") for o in operands], ops
 
 
 def _read_decimal(token: str) -> float | None:
@@ -865,14 +896,23 @@ def scan_for_wrong_arithmetic(text: str, max_flags: int = 6
         scrubbed = _strip_non_claim_regions(text)
         seen: set[str] = set()
         for m in _ARITHMETIC_EQ_RE.finditer(scrubbed):
-            a_raw, op, b_paren, b_bare, c_raw = m.groups()
-            b_raw = b_paren if b_paren is not None else b_bare
-            a = _read_decimal(a_raw)
-            b = _read_decimal(b_raw)
-            c = _read_decimal(c_raw)
-            if a is None or b is None or c is None:
+            chain, c_raw = m.groups()
+            before = scrubbed[:m.start()].rstrip()
+            if before and before[-1] in _ARITH_BEFORE:
                 continue
-            actual = (a + b) if op == "+" else (a - b)
+            if _ARITH_AFTER_RE.match(scrubbed, m.end()):
+                continue
+            parsed = _arith_chain(chain)
+            if parsed is None:
+                continue
+            operands, ops = parsed
+            values = [_read_decimal(o) for o in operands]
+            c = _read_decimal(c_raw)
+            if c is None or any(v is None for v in values):
+                continue
+            actual = values[0]
+            for op, value in zip(ops, values[1:]):
+                actual = actual + value if op == "+" else actual - value
             tolerance = max(abs(actual) * 1e-4, 5e-3)
             if abs(actual - c) <= tolerance:
                 continue
@@ -1971,11 +2011,18 @@ def arithmetic_feedback(flags: list[ArithmeticFlag]) -> str:
     itself carries its operands, so no source read can ground it --
     only recomputation or an explicit unverified statement fixes it.
     The wording says so."""
-    eqs = ", ".join(f"'{f.equation}'" for f in flags)
+    def computed(value) -> str:
+        try:
+            return f"{float(value):.10g}"
+        except (TypeError, ValueError):
+            return str(value)
+    eqs = "; ".join(f"'{f.equation}' (it computed {computed(f.actual)})" for f in flags)
     return (
-        f"The following equations do not hold: {eqs}. The operands "
-        "give a different value -- recompute from the sources you "
-        "read, or state the numbers as unverified."
+        f"An automatic check read these equations as not adding up: {eqs}. "
+        "The check can misread an equation. Recompute each one yourself. "
+        "If it is right, keep it and say in one short sentence that you "
+        "recomputed it -- do not apologise for an error you did not make. "
+        "If it is wrong, correct it, or state the numbers as unverified."
     )
 
 
