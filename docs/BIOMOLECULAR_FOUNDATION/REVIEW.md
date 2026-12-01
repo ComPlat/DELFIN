@@ -214,3 +214,8 @@ Gesamtprüfung nach dieser Main-Übernahme: **806 bestanden, 8 übersprungen**
 über 52 Testdateien in 105,36 Sekunden. CI-Lintregeln, beide Viewer-Prüfungen
 und `git diff --check` bestehen. Der Konnektivitätsgenerator bestätigt die
 bereits aktuelle Übersicht; keine Änderung an `WORKFLOW_CONNECTIVITY.md` nötig.
+
+Der öffentliche smina-Installer-Test wurde zusätzlich unverändert gegen den
+eigenen, sauberen Main-Worktree `f7d352fd` wiederholt: erwarteter Fehler
+„smina has no central installer entry“. Damit liegt der Rot-Nachweis auch
+für die jetzt integrierte Main-Basis vor.
