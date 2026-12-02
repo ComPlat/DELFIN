@@ -7,6 +7,7 @@ Usage::
 """
 
 import base64
+from . import output_guard
 import contextlib
 import fcntl
 import importlib
@@ -80,6 +81,35 @@ def agent_tab_with_session_list(ctx, sessions=None, single=None):
         return widgets.VBox([note, single(ctx)[0]])
 
 
+def _init_output_window(build):
+    """Open the init-cell Output window around the dashboard build.
+
+    While ``create_dashboard`` executes, a background thread of any tab
+    may run a widget write. If that write reaches an ipywidgets Output
+    through the msg_id context protocol it joins the hook list nbclient
+    keyed by THIS cell's message, and the interleaved enter/exit pops
+    the cell's own hook -- the field's "exception at the server",
+    nondeterministic by nature. The window tells every guarded Output
+    (output_guard.guarded_output -- the only Output factory in this
+    package) to defer a non-init thread's write until the cell is done;
+    the init thread's own writes are untouched. end_init runs on every
+    exit path, including an exception, so a failed build never leaves
+    the window open and the deferred writes never lost.
+    """
+    import functools
+
+    @functools.wraps(build)
+    def guarded(*args, **kwargs):
+        from . import output_guard
+        output_guard.begin_init()
+        try:
+            return build(*args, **kwargs)
+        finally:
+            output_guard.end_init()
+    return guarded
+
+
+@_init_output_window
 def create_dashboard(backend='auto', calc_dir=None, orca_base=None):
     """Create and display the full DELFIN Dashboard.
 
@@ -270,7 +300,7 @@ def create_dashboard(backend='auto', calc_dir=None, orca_base=None):
         only_goat_template_path = None
 
     # -- shared widgets ----------------------------------------------------
-    js_output = widgets.Output()
+    js_output = output_guard.guarded_output()
     busy_indicator = widgets.HTML(value='')
     busy_css = create_busy_css()
 
