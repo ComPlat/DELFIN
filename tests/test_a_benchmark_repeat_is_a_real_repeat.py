@@ -502,12 +502,16 @@ def test_the_run_record_states_whether_the_cache_was_off(litellm,
     monkeypatch.chdir(ws)
     monkeypatch.setattr(br, "_default_engine_factory",
                         _real_engine_at(litellm))
-    monkeypatch.setattr(bm, "load_tasks", lambda: [_task("answer")])
     monkeypatch.setattr(br, "_RUN_LOCK_DIR", tmp_path / "locks")
     runs = tmp_path / "runs"
     monkeypatch.setattr(bm, "_DEFAULT_RUNS_DIR", runs)
+    # A PACKAGED task, not a patched task set: load_tasks, select_tasks
+    # and score_outcome all run over the suite's real data. The fake's
+    # answer will not match the task's signals -- the row scoring FAIL is
+    # beside the point; the row must still state the cache state.
     rc_code = agent_cli.main(["bench", "run", "--model", "fake-model",
-                              "--provider", "kit", "--task", "p5_repeat"])
+                              "--provider", "kit",
+                              "--task", "dash_nav_calc_typo"])
     run_files = list(runs.glob("*.jsonl"))
     assert run_files, (f"rc={rc_code} out={capsys.readouterr().out}")
     rows = []
