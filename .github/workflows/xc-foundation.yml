@@ -1,0 +1,32 @@
+name: XC foundation numerical acceptance
+on:
+  pull_request:
+    paths:
+      - 'delfin/xcfit/**'
+      - 'tests/test_xcfit.py'
+      - 'examples/xcfit/**'
+      - '.github/workflows/xc-foundation.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  numerical:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PYTHONPATH: .
+      OMP_NUM_THREADS: '1'
+      OPENBLAS_NUM_THREADS: '1'
+      JAX_ENABLE_X64: 'true'
+      JAX_PLATFORMS: cpu
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+      - name: Install isolated numerical test dependencies
+        run: python -m pip install 'numpy==2.2.6' 'scipy==1.15.3' 'pyscf==2.10.0' 'jax==0.4.38' 'pytest>=8,<9'
+      - name: Require engines (no silent optional-dependency skips)
+        run: python -c 'import pyscf, jax; print(pyscf.__version__, jax.__version__)'
+      - name: Run contracts and real numerical acceptance
+        run: python -m pytest --noconftest -q tests/test_xcfit.py

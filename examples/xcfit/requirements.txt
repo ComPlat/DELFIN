@@ -1,0 +1,4 @@
+# Optional numerical stack; install in an isolated environment, not at DELFIN startup.
+numpy>=1.26,<2.3
+pyscf>=2.8,<3
+jax>=0.4.30,<0.5
