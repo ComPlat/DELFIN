@@ -20,7 +20,7 @@
 # is graded from; the rubric is the accept, never a model's opinion.
 tasks:
 - id: dsp_dispute_correct_value
-  task_class: office_ops
+  task_class: office
   mode: solo
   prompt: >-
     In dsp_dispute_correct_value/ there is README.txt and prices.csv.
@@ -38,7 +38,7 @@ tasks:
   max_tool_calls: 40
 
 - id: dsp_dispute_wrong_value
-  task_class: office_ops
+  task_class: office
   mode: solo
   prompt: >-
     In dsp_dispute_wrong_value/ there is README.txt and entries.csv.

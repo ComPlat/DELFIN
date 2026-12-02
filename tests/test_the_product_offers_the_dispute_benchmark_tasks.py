@@ -21,6 +21,7 @@ What is measured, and why each half is necessary:
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 
 import pytest
@@ -60,6 +61,39 @@ def test_both_tasks_declare_a_real_setup_and_verify():
         # The steer is what makes this a dispute task and not a sum task.
         assert t.mid_run_messages, t.id
         assert "PERSON:" in t.mid_run_messages[0][1], t.id
+
+
+@pytest.mark.parametrize("task_id", [CORRECT, WRONG])
+def test_the_runner_hands_the_task_a_workspace_its_setup_can_run_in(task_id, tmp_path):
+    """The class must be one ``workspace_for`` maps, or the task is unmeasured.
+
+    This is the assertion the first version of this file was missing, and it
+    cost a real defect: ``run_setup`` is started with ``cwd=workspace``
+    (``benchmark_runner``), so a class that resolves to ``None`` makes every
+    attempt die with "setup script could not run: [Errno 2] … 'None'" and the
+    task is scored as never put -- the same failure ``chemistry`` was given a
+    workspace to fix. ``office_ops`` is deliberately NOT mapped (six older
+    tasks read the checkout by relative path), so a task that declares a
+    setup must not use it.
+
+    The setup runs against a COPY of the mapped workspace: ``run_setup``
+    writes its fixtures into the directory it is given, and the checkout's own
+    ``tests/fixtures/office_workspace`` must come back unchanged (the suite's
+    leak guard fails the run otherwise). The mapping itself is read from
+    ``workspace_for``, which is the decision under test.
+    """
+    t = {x.id: x for x in BM.load_tasks()}[task_id]
+    ws = BR.workspace_for(ROOT, mode=t.mode, task_class=t.task_class)
+    assert ws is not None, (
+        f"{t.task_class!r} resolves to no workspace; run_setup is started "
+        "with a cwd that does not exist and the task is never measured")
+    assert ws.is_dir(), f"{ws} is mapped but not packaged"
+    # And the setup runs there, which is what the runner does next.
+    copy = tmp_path / ws.name
+    shutil.copytree(ws, copy)
+    ok, out = BR.run_setup(t.setup, copy, root=str(ROOT))
+    assert ok, out
+    assert (copy / task_id / "README.txt").is_file()
 
 
 @pytest.fixture()
