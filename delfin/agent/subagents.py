@@ -2903,8 +2903,19 @@ def _stem(word: str, english: bool = False) -> str:
 #: first version had 62 of its 149 keys unreachable, because the lookup
 #: stems the request and the table was keyed on full words
 #: ("Prüfung" stems to "pruef", not "pruefung").
+#:
+#: The VALUES are stemmed too, and for the same reason -- a mistake that
+#: survived in the keys only. A cue token is always a stem (``_cue_tokens``
+#: runs ``_route_tokens``), so a value that is not its own stem can never
+#: match one: ``"tabelle" -> ("table",)`` added "table" beside the cue's
+#: "tabl", and 43 of the 190 values ended in a position no cue could reach.
+#: Measured 2026-12-02 on wave/w62/s3-a4: stemming them raised the labelled
+#: set from 11 to 13 correct of 30 with no new wrong pick and no negative
+#: control (``turn the csv into a word table`` among five) changing its
+#: answer. ``test_a_bridge_value_is_a_stem_a_cue_can_hold`` pins it.
 _DE_BRIDGE_STEMMED: dict[str, tuple[str, ...]] = {
-    _stem(k): tuple(v) for k, v in _DE_BRIDGE.items()
+    _stem(k): tuple(_stem(v.lower()) for v in v_list)
+    for k, v_list in _DE_BRIDGE.items()
 }
 
 
@@ -3359,6 +3370,58 @@ def _conforming_sample(schema: object) -> Any:
     return "x"
 
 
+def _preset_ids_available_without_the_global() -> "set[str]":
+    """Every preset id that WILL exist once the registry is built.
+
+    ``may_delegate_to`` used to be checked against ``SUBAGENT_PRESETS``, the
+    module global. That global is filled at the END of this module
+    (``reload_subagent_presets`` runs after ``validate_preset`` is defined),
+    so while ``_build_preset_registry`` runs it is still EMPTY -- and every
+    ``may_delegate_to`` target was reported unknown. Measured 2026-12-02 on
+    wave/w62/s3-a4: the shipped ``reactivity-department`` preset has
+    recorded ``may_delegate_to: 'ts-finder' is not a known preset`` on every
+    process start since it landed, because the check ran before the ids it
+    compares against existed. The same check, run after any reload, returns
+    no problems at all -- the defect is the ORDER, not the preset.
+
+    So the ids are derived from what the build reads, not from the build's
+    output: the built-ins, the pack's shipped ids, and the ids a user file
+    declares. That is the same three sources the builder itself walks, so a
+    preset that will be live validates as live.
+
+    Never raises: a directory or file that cannot be read contributes
+    nothing (the file's own validation reports the read failure).
+    """
+    ids: set[str] = set(_BUILTIN_PRESETS)
+    try:
+        dirs = list(_md_preset_search_dirs())
+    except Exception:                                   # noqa: BLE001
+        return ids
+    try:
+        from .skills import _parse_frontmatter
+    except Exception:                                   # noqa: BLE001
+        _parse_frontmatter = None
+    for d in dirs:
+        try:
+            paths = sorted(Path(d).glob("*_subagent.md"))
+        except OSError:
+            continue
+        for p in paths:
+            stem = p.stem.replace("_subagent", "")
+            if stem and not stem.startswith("_"):
+                ids.add(stem)
+            if _parse_frontmatter is None:
+                continue
+            try:
+                meta, _body = _parse_frontmatter(p.read_text(encoding="utf-8"))
+            except (OSError, Exception):                # noqa: BLE001
+                continue
+            declared = (meta.get("name") or "").strip()
+            if declared:
+                ids.add(declared)
+    return ids
+
+
 def validate_preset(path_or_text: str) -> list[str]:
     """Check one preset definition; return its problems (empty = valid).
 
@@ -3485,8 +3548,18 @@ def validate_preset(path_or_text: str) -> list[str]:
             "does not write presets for safety-frame files")
 
     # may_delegate_to: only known presets.
+    #
+    # The ids a build will produce, UNION the live registry. The union is
+    # not belt-and-braces: during `_build_preset_registry` the live registry
+    # is whatever was loaded before this call (empty on the import build),
+    # and this function has no way to see the entries the loop has not
+    # reached yet. Reading the sources closes that gap once; the live
+    # registry still covers a preset dropped in at runtime and validated
+    # afterwards through `list_subagents`/the builder.
+    known_targets = _preset_ids_available_without_the_global() | set(
+        SUBAGENT_PRESETS)
     for target in _parse_preset_names(meta.get("may_delegate_to")):
-        if target not in SUBAGENT_PRESETS:
+        if target not in known_targets:
             problems.append(
                 f"may_delegate_to: {target!r} is not a known preset")
 
