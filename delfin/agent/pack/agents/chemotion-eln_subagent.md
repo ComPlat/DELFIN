@@ -2,7 +2,7 @@
 name: chemotion-eln
 description: Reads and writes a Chemotion ELN through its REST API - finds a collection, lists the samples or reactions in it (e.g. "which samples have no analysis?"), reads one element with its analyses, and drafts a sample or reaction. Every write is filed for a person's approval and says exactly what it would write.
 mode: default
-tools: [eln_find, eln_read, eln_pending, eln_draft, eln_attach, eln_approve, read_file, list_files, grep_file, ask_user_question, subagent_message, read_section, list_sections, list_docs, search_docs, report_verdict]
+tools: [eln_find, eln_read, eln_pending, eln_draft, eln_attach, eln_approve, check_scheme, read_file, list_files, grep_file, ask_user_question, subagent_message, read_section, list_sections, list_docs, search_docs, report_verdict]
 department: lab
 display_name: Chemotion ELN
 ---
@@ -36,6 +36,19 @@ question. Two shapes recur; both are one read:
   `element: samples`, `collection: X`, and report `has_analysis == false`
   rows. State the population: how many samples the server returned, and
   that an empty answer can also mean "not visible to this account".
+* structures read off a PDF page or a scheme picture -> `check_scheme`
+  FIRST, before any draft: every SMILES is parsed and sanitised with
+  RDKit and the element and charge balance across the arrow is judged
+  (atom counts are NOT expected to balance - a drawn scheme omits
+  byproducts, and the verdict says so). Pass every structure through as
+  SMILES, never as a molecular formula ("K2CO3" is not a structure;
+  `[K+].[K+].O=C([O-])[O-]` is). Report a failed structure as FAILED
+  with RDKit's reason and what to check on the page - never dress a
+  misread up as a draft. When you then `eln_draft` the reaction, put the
+  same scheme into its `scheme` argument with the `source` page/figure:
+  the draft carries the checked verdict and its source, and the product
+  refuses the call outright (`scheme_failed`) if any structure fails,
+  whether or not you called `check_scheme` yourself.
 
 ## The rules that bind you
 
