@@ -765,7 +765,8 @@ def start(run: str, tasks: list[dict], repo: str | Path, *, parallel: int | None
                 live[m["provider"]] = live.get(m["provider"], 0) + 1
             pick = next((t for t in queue if ready(t)
                          and live.get(str(t.get("provider") or ""), 0)
-                         < caps.get(str(t.get("provider") or ""), 10 ** 6)), None)
+                         < caps.get(str(t.get("provider") or ""), 10 ** 6)
+                         and not held_by_mass_failure(str(t.get("model") or ""))), None)
             if pick is not None:
                 with _state_lock(run):
                     st = load_state(run)
@@ -825,6 +826,28 @@ def _last_result(log: Path) -> dict:
             except ValueError:
                 return {}
     return {}
+
+
+def held_by_mass_failure(model: str) -> str | None:
+    """Why this model may take no new member (``mass-failure`` /
+    through any door -- the tick, the CLI, an orchestrator -- refuses the
+    same model the tick saw failing (2026-12-01: a model answered the same
+    HTTP 400 to 36 members and the queue kept starting them). A model with
+    no name is never held."""
+    if not model:
+        return None
+    from . import guard
+    return guard.held(model)
+
+
+def _model_holds_for_status() -> dict:
+    """The tick's model holds, as ``wave status`` shows them: one line per
+    model -- kind, reason, members -- never one per member."""
+    from . import guard
+    holds = guard.model_holds()
+    return {m: {"kind": h.get("kind"), "reason": h.get("reason"),
+                "members": h.get("members", [])}
+            for m, h in holds.items()}
 
 
 def resume(run: str, tid: str, note: str = "", *, fresh: bool = False,
@@ -1004,7 +1027,12 @@ def status(run: str) -> dict:
         except OSError:
             idle_min = None
         res = _last_result(log)
+        # An endpoint-failed hold outranks "ended": a member whose session
+        # died on a 4xx/5xx and whose resumes are spent is not finished work
+        # -- the state says so, with the error text beside it.
+        epf = (d / f"{tid}.endpoint_failed").exists()
         state = ("stopped" if held else
+                 "endpoint-failed" if epf else
                  "running" if alive(a["pid"]) else "ended")
         rows.append({"id": tid, "state": state,
                      "pid": a["pid"], "branch": a["branch"], "commits": commits, "dirty": dirty,
@@ -1013,7 +1041,8 @@ def status(run: str) -> dict:
                      "resumes": a.get("resumes", 0), "marks": marks, "idle_min": idle_min,
                      "provider": t.get("provider"), "model": t.get("model")})
     return {"run": run, "root": str(run_dir(run)), "priority": priority(run),
-            "packages": packages(run), "members": rows}
+            "packages": packages(run), "members": rows,
+            "model_holds": _model_holds_for_status()}
 
 
 def packages(run: str) -> list[dict]:
