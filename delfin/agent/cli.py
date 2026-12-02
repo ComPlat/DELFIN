@@ -212,7 +212,12 @@ def _build_engine(args: argparse.Namespace):
     # replayed text as model progress. measuring=False is the whole
     # difference from the benchmark factory, which marks its engines.
     from . import response_cache as _rc
-    _rc.install(engine.client, measuring=False)
+    # An engine that carries no API client (a CLI backend, or a stand-in in a
+    # test) has no request exit to wrap: install() returns for it, and the
+    # attribute is read without raising. A session's engine always has one.
+    _client = getattr(engine, "client", None)
+    if _client is not None:
+        _rc.install(_client, measuring=False)
     _exit_when_no_model(args, engine, backend, provider, model)
     _apply_run_budget(engine, args)
     _apply_tool_surface(engine, args)
