@@ -1193,9 +1193,14 @@ def _run_task_once(
     # Whether the endpoint's response cache was off for this attempt.
     # Read from the client the attempt actually used, not asserted from
     # configuration: a client that never got the wrapper (a stand-in
-    # engine), a non-LiteLLM endpoint, or an endpoint that refused the
-    # field all honestly record False here, and the row must not claim a
-    # freshness the requests did not have.
+    # A probe-less engine (a CLI backend engine), a non-LiteLLM endpoint,
+    # or an endpoint that refused the field all honestly record False here,
+    # and the row must not claim a freshness the requests did not have.
+    # The guard is load-bearing, not defensive: stand-in engines in
+    # tests (and a CLI-backend engine) have no .client at all, and
+    # removing the except turns 11 such runs into AttributeErrors
+    # (measured 2026-12-02). The cause it hides is exactly that missing
+    # attribute, and False is its honest answer.
     try:
         _crec = getattr(engine.client, "cache_record", None) or {}
         traj.cache_disabled = bool(_crec.get("cache_disabled"))
