@@ -1,7 +1,6 @@
 """3D molecule visualisation helpers using py3Dmol."""
 
 import hashlib
-from . import output_guard
 import json
 from html import escape as html_escape
 
@@ -7827,6 +7826,12 @@ def render_fukui_panel(workdir, output_widget=None):
     from pathlib import Path as _Path
 
     import ipywidgets as widgets
+
+    # Imported here, not at module scope: this module is also loaded by path
+    # (tests/test_molecule_viewer_settings.py), where a package-relative
+    # import has no parent and fails at collection. Same reason _json and
+    # widgets are local.
+    from . import output_guard
 
     workdir = _Path(workdir)
     try:
