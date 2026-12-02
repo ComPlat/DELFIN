@@ -356,7 +356,7 @@ def advance(run: str, busy: set | None = None, *, start_real_run=None) -> list[d
                 # the next pass asks again instead of finalizing unasked.
                 (d / f"{tid}.asked").unlink(missing_ok=True)
                 raise
-            if not got.get("resumed"):
+            if isinstance(got, dict) and not got.get("resumed"):
                 # A resume queued for room did not happen either: the marker
                 # would have told the next pass the member was asked, and it
                 # would have marked final a member nobody asked. Undo it and
