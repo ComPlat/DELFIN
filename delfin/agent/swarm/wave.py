@@ -767,6 +767,15 @@ def start(run: str, tasks: list[dict], repo: str | Path, *, parallel: int | None
                          and live.get(str(t.get("provider") or ""), 0)
                          < caps.get(str(t.get("provider") or ""), 10 ** 6)
                          and not held_by_mass_failure(str(t.get("model") or ""))), None)
+            ready_now = [t for t in queue if ready(t)]
+            if pick is None and wait and ready_now and all(
+                    held_by_mass_failure(str(t.get("model") or ""))
+                    for t in ready_now):
+                # Every task still waiting is on a held model: no future
+                # tick will launch them either, so spinning here forever
+                # (wait=True) would hang the caller. Return: the held ids
+                # are in "waiting", which is the honest answer.
+                break
             if pick is not None:
                 with _state_lock(run):
                     st = load_state(run)
@@ -873,6 +882,16 @@ def resume(run: str, tid: str, note: str = "", *, fresh: bool = False,
         return {"run": run, "id": tid, "resumed": False, "why": "still running"}
     if stopped_by_a_person(run, tid) and not after_stop:
         return {"run": run, "id": tid, "resumed": False, "why": "stopped by a person"}
+    # A resume IS the way out of an endpoint-failed hold: whoever resumes a
+    # held member (a person through `wave resume`, after_stop=True being
+    # their declaration) says the model answers again. The marker must go --
+    # stages.advance skips held members before any of its paths, so one
+    # that stayed would leave the member invisible to ask, real-run and
+    # final forever.
+    try:
+        (run_dir(run) / f"{tid}.endpoint_failed").unlink()
+    except FileNotFoundError:
+        pass
     cfg = settings()
     while wait_for_room and not _room(cfg)[0]:
         time.sleep(poll_s)

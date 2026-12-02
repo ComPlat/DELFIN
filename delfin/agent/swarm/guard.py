@@ -569,6 +569,12 @@ def _endpoint_failures(now: float) -> list[dict]:
             res = wave._last_result(Path(a["log"]))
             if res.get("stop_reason") != "error":
                 continue
+            # A member that made tool calls before its error DID get answers
+            # from the model: it is not the field case (the first request
+            # dying) and its normal stage flow owns it. Only a member that
+            # never received a single answer counts here.
+            if res.get("tool_calls"):
+                continue
             task = a.get("task") or {}
             try:
                 at = Path(a["log"]).stat().st_mtime
@@ -603,6 +609,11 @@ def _holds(state: dict, now: float, lim: dict | None = None) -> dict:
     # -- mass failures ---------------------------------------------------
     groups: dict = {}
     for f in fails:
+        if now - f["at"] > MASS_FAILURE_WINDOW_S:
+            # "within one hour" is part of the fact: a run archived last
+            # month whose last line was still the error must not re-raise
+            # the alarm and re-block the model on every tick, forever.
+            continue
         groups.setdefault((f["model"], f["norm"]), []).append(f)
     for (model, norm), rows in groups.items():
         if len(rows) < 2:
@@ -620,8 +631,19 @@ def _holds(state: dict, now: float, lim: dict | None = None) -> dict:
         wave.record(rows[0]["run"], "mass_failure",
                     model=model, members=members,
                     message=(rows[0]["error"] or "")[:200], n=len(rows))
+        # Tell a person through the channel they actually watch: the tick's
+        # attention notice lands in the inbox the dashboard's /attention
+        # shows. The events.jsonl line the field case already had behind it
+        # is what nobody read for days. One notice per outage, not per tick.
+        _attention("session_state", f"Swarm mass failure on {model}: {members[0]} (+{len(members) - 1})",
+                   f"{len(members)} members ended on the same endpoint error "
+                   f"within the hour: {(rows[0]['error'] or '')[:160]}. "
+                   f"No new member starts on {model} while the hold stands. "
+                   f"Members: {', '.join(members[:12])}")
     # -- unhealthy models --------------------------------------------------
     for model in sorted({f["model"] for f in fails} | {m for m in holds}):
+        if not any(f["model"] == model for f in fails):
+            continue        # a hold whose failing run is gone: nothing to age
         last_ok, waiting = None, []
         for run in wave.runs():
             try:
@@ -641,6 +663,11 @@ def _holds(state: dict, now: float, lim: dict | None = None) -> dict:
                 elif wave.alive(a["pid"]) or not (wave.run_dir(run) / f"{tid}.final").exists():
                     waiting.append(f"{run}/{tid}")
         if last_ok is not None or not waiting:
+            continue
+        if holds.get(model, {}).get("kind") == "mass-failure":
+            # The same outage seen twice: mass-failure is the stronger
+            # finding (it names the message and blocks starts with an
+            # expiry); an unhealthy verdict must not silently replace it.
             continue
         # The window: the model gets ``model_unhealthy_min`` from the OLDEST
         # member's error -- a first failure is an outage's beginning, not its

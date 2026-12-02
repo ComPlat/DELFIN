@@ -291,13 +291,18 @@ def advance(run: str, busy: set | None = None, *, start_real_run=None) -> list[d
                                  "n": n + 1})
                 continue
             if not killed:
-                # The error resumes are spent: an endpoint error is held,
-                # never final (see _endpoint_failed). A member killed from
-                # outside is still a stage matter (the "asked"/final flow
-                # below owns it) -- only an error result names a bad end.
-                why = f"ended on an endpoint error ({(res.get('error') or '')[:200]})"
-                done.append(_endpoint_failed(run, tid, why))
-                continue
+                # The error resumes are spent. An endpoint error is held,
+                # never final (see _endpoint_failed) -- but only the field
+                # case: a member that never received a single answer (no
+                # tool call was made; the first request died). A member
+                # that worked and then lost the endpoint is a stage matter
+                # still (the ask/realrun/final flow below owns it), and a
+                # member killed from outside never comes here at all.
+                if not res.get("tool_calls"):
+                    why = (f"ended on an endpoint error "
+                           f"({(res.get('error') or '')[:200]})")
+                    done.append(_endpoint_failed(run, tid, why))
+                    continue
         # An integrator that ended while its branch is empty is not done
         # (w85): resumed once, then recorded as integrator-empty and handed
         # on to the lander with the best arm named. An ending accepted here
