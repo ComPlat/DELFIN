@@ -270,30 +270,59 @@ def test_the_specialist_lists_the_checker_and_says_to_use_it_first():
 # 4. The gate decision, both directions
 # ---------------------------------------------------------------------------
 
-def test_the_gate_admits_the_checker_exactly_when_told_it_is_read_only():
-    """check_scheme must be callable in default mode once the gate knows
-    it reads; until then it must NOT slip through unclassified.
+@pytest.mark.xfail(
+    strict=True,
+    reason=(
+        "known gap, with its fix in scratch/api_client.patch: the gate's "
+        "read-only allowlist lives in the agent's own safety layer, which "
+        "this branch may not write. Until a person applies that patch, a "
+        "default-mode agent is refused a tool that only reads. Strict: "
+        "applying the patch turns this into an XPASS failure, which forces "
+        "the marker's removal instead of leaving a stale gap on record."),
+)
+def test_the_gate_admits_the_checker_in_default_mode():
+    """A chemist's "is this scheme sound?" must be answerable in default mode.
 
-    Falsifying input: an MCP tool answering ``None`` (allowed) in a
-    head-less default session while NOT on ``_MCP_READONLY_TOOL_BASES``
-    -- the deny-by-default hole this repository already fixed once.
-    The allowlist itself lives in the agent's safety layer, so the
-    membership is asserted against the gate's own list, and the pairing
-    (listed <-> admitted, unlisted <-> refused) is what is tested here.
+    Falsifying input: a default-mode permission profile asking for
+    ``check_scheme``. The tool parses and balances SMILES with RDKit and
+    files, writes and sends nothing, so the gate must answer ``None``
+    (allowed). A refusal here is the red-herring shape ``eln_find`` had
+    before it was classified: the prompt advertises a read the product
+    then refuses.
+
+    This asserted the documented outcome, not the current state -- the
+    earlier version branched on set membership and so passed whether or
+    not the tool was admitted, which is no test at all. Red on the base
+    (no such tool is registered there at all), and red here until the
+    patch lands: the gap is named rather than hidden.
     """
-    from delfin.agent.api_client import (
-        _MCP_READONLY_TOOL_BASES, KitToolPermissions, _doc_executor)
+    from delfin.agent.api_client import KitToolPermissions, _doc_executor
+
     perms = KitToolPermissions(workspace=Path("."), mode="default")
     decision = _doc_executor._gate_mcp_tool(
         "mcp__delfin-ops__check_scheme",
         {"scheme": json.dumps(VALID_SCHEME)}, perms)
-    if "check_scheme" in _MCP_READONLY_TOOL_BASES:
-        assert decision is None, (
-            "listed read-only but the gate still refused it -- the "
-            "red-herring shape eln_find had")
-    else:
-        assert decision is not None and "not a read-only tool" in decision, (
-            "an unclassified MCP tool passed the deny-by-default gate")
+    assert decision is None, (
+        "a read-only tool was refused in default mode, so the advertised "
+        f"check cannot be made: {decision}")
+
+
+def test_the_write_the_check_exists_to_guard_stays_per_approval():
+    """The control: admitting the checker must not admit the writer.
+
+    Falsifying input: ``eln_draft`` in default mode. It builds a draft, so
+    it must still be refused there -- if both were admitted, the patch that
+    admits the checker would have widened the gate past its purpose.
+    """
+    from delfin.agent.api_client import KitToolPermissions, _doc_executor
+
+    perms = KitToolPermissions(workspace=Path("."), mode="default")
+    decision = _doc_executor._gate_mcp_tool(
+        "mcp__delfin-ops__eln_draft",
+        {"element": "reaction", "name": "t", "collection_id": 3}, perms)
+    assert decision is not None, (
+        "eln_draft is admitted in default mode; a write needs one person's "
+        "approval, so this would be the gate widening past its purpose")
 
 
 # ---------------------------------------------------------------------------
