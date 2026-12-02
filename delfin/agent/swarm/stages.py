@@ -37,6 +37,26 @@ MAX_PARALLEL_RUNS = 6
 ERROR_RESUME_AFTER_S = 900
 MAX_ERROR_RESUMES = 3
 
+#: The error-text marker a member's stage writes when its error resumes are
+#: spent: the member is held as ``endpoint-failed``, never final -- a member
+#: that never answered is not its task's result (2026-12-01: every member on
+#: one model died at its first request with the same HTTP 400 and 24 members
+#: were marked FINAL with zero work; their packages landed empty).
+
+
+def _endpoint_failed(run: str, tid: str, why: str) -> dict:
+    """Hold a member that ended on an endpoint error with its resumes spent.
+
+    Writes ``<tid>.endpoint_failed`` carrying the error text, records one
+    event, and returns the stage action. Nothing here marks the member
+    final: ``stages.advance`` skips a member with this marker the way it
+    skips a stopped one, and ``wave.status`` reports it as
+    ``endpoint-failed`` -- a person sees the held member and its error
+    instead of a final row that looks like finished work."""
+    _mark(run, tid, "endpoint_failed", why + "\n")
+    wave.record(run, "member_endpoint_failed", tid, error=why[:200])
+    return {"id": tid, "did": "held as endpoint-failed", "why": why[:120]}
+
 _READ_YOUR_RUNS = """
 Your real runs are done: scratch/realrun/summary.md, and one log per probe
 and side in scratch/realrun/. They were made outside your cage, on your
@@ -228,6 +248,13 @@ def advance(run: str, busy: set | None = None, *, start_real_run=None) -> list[d
         a = st["agents"].get(tid)
         if a is None or wave.alive(a["pid"]) or tid in busy or _in_flight(run, tid):
             continue
+        # A member held as endpoint-failed is not a stage matter any more:
+        # its ending is said (see _endpoint_failed) and only a person's
+        # clear (removing the marker, `wave resume`) goes on from it.
+        if (d / f"{tid}.endpoint_failed").exists():
+            done.append({"id": tid, "did": "held as endpoint-failed",
+                         "why": "ended on an endpoint error with its resumes spent"})
+            continue
         # A person stopped this member: hold it, and say so. Every step below
         # is a restart or a mark that a later stage's `after` reads as an
         # ending, and a stop is neither.
@@ -263,6 +290,19 @@ def advance(run: str, busy: set | None = None, *, start_real_run=None) -> list[d
                                  if not killed else "resumed after being ended from outside",
                                  "n": n + 1})
                 continue
+            if not killed:
+                # The error resumes are spent. An endpoint error is held,
+                # never final (see _endpoint_failed) -- but only the field
+                # case: a member that never received a single answer (no
+                # tool call was made; the first request died). A member
+                # that worked and then lost the endpoint is a stage matter
+                # still (the ask/realrun/final flow below owns it), and a
+                # member killed from outside never comes here at all.
+                if not res.get("tool_calls"):
+                    why = (f"ended on an endpoint error "
+                           f"({(res.get('error') or '')[:200]})")
+                    done.append(_endpoint_failed(run, tid, why))
+                    continue
         # An integrator that ended while its branch is empty is not done
         # (w85): resumed once, then recorded as integrator-empty and handed
         # on to the lander with the best arm named. An ending accepted here
