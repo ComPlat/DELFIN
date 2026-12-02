@@ -36,6 +36,19 @@ MAX_PARALLEL_RUNS = 6
 #: the member's result (2026-11-24: Blablador answered 503 for two models).
 ERROR_RESUME_AFTER_S = 900
 MAX_ERROR_RESUMES = 3
+#: The stage's own beat (``serve``'s default ``every_s``, the tick's
+#: interval). A resume the stage performs waits for room at most this long,
+#: then gives up with a WaitTimeout the tick or serve answers with: a stage
+#: that could not get room used to wait forever inside one tick, so the run
+#: stopped being anyone's business (the field case, 2026-12-01).
+STAGE_RESUME_WAIT_S = 60.0
+
+
+def _stage_wait_s() -> float:
+    """The room-wait budget for a resume the stage performs, capped by
+    ``agent.swarm.wait_max_s``."""
+    return min(STAGE_RESUME_WAIT_S,
+               float(wave.settings().get("wait_max_s", 3600.0)))
 
 _READ_YOUR_RUNS = """
 Your real runs are done: scratch/realrun/summary.md, and one log per probe
@@ -173,12 +186,18 @@ def _integrator_empty(run: str, task: dict, a: dict, wt: Path) -> dict | None:
     if not (d / f"{tid}.empty_resumed").exists():
         _mark(run, tid, "empty_resumed", listing + "\n")
         wave.record(run, "integrator_empty_resume", tid, arms=listing)
-        wave.resume(run, tid,
-                    "Your branch is 0 commits ahead of its base, but the arms you "
-                    f"integrate have commits: {listing}. Their reports and scratch/ "
-                    "are in your scratch/arms/. Turn their work into commits on your "
-                    "branch, or finish scratch/PR.md saying what you kept and why "
-                    "nothing should land.")
+        try:
+            wave.resume(run, tid,
+                        "Your branch is 0 commits ahead of its base, but the arms you "
+                        f"integrate have commits: {listing}. Their reports and scratch/ "
+                        "are in your scratch/arms/. Turn their work into commits on your "
+                        "branch, or finish scratch/PR.md saying what you kept and why "
+                        "nothing should land.", wait_max_s=_stage_wait_s())
+        except wave.WaitTimeout:
+            # The room did not come: undo the marker so the next pass tries
+            # again, and let the bounded wait's answer reach the caller.
+            (d / f"{tid}.empty_resumed").unlink(missing_ok=True)
+            raise
         return {"id": tid, "did": "resumed with empty branch",
                 "why": f"0 commits while its arms have commits: {listing}"}
     best = _best_arm(run, task, wt, arms)
@@ -257,8 +276,12 @@ def advance(run: str, busy: set | None = None, *, start_real_run=None) -> list[d
                     counter.write_text(str(n + 1))
                     why = ("was ended from outside (no result line)" if killed else
                            f"ended on an endpoint error ({(res.get('error') or '')[:200]})")
-                    wave.resume(run, tid, f"Your session {why}; nothing you did caused it. "
-                                "Continue where you stopped.")
+                    try:
+                        wave.resume(run, tid, f"Your session {why}; nothing you did caused it. "
+                                    "Continue where you stopped.", wait_max_s=_stage_wait_s())
+                    except wave.WaitTimeout:
+                        counter.write_text(str(n))     # the resume did not happen
+                        raise
                     done.append({"id": tid, "did": "resumed after an endpoint error"
                                  if not killed else "resumed after being ended from outside",
                                  "n": n + 1})
@@ -286,7 +309,13 @@ def advance(run: str, busy: set | None = None, *, start_real_run=None) -> list[d
             done.append({"id": tid, "did": "real run"})
         elif not (d / f"{tid}.asked").exists():
             _mark(run, tid, "asked")
-            wave.resume(run, tid, _ASK_FOR_RUNS)
+            try:
+                wave.resume(run, tid, _ASK_FOR_RUNS, wait_max_s=_stage_wait_s())
+            except wave.WaitTimeout:
+                # Without the resume the ask never happened; undo the mark so
+                # the next pass asks again instead of finalizing unasked.
+                (d / f"{tid}.asked").unlink(missing_ok=True)
+                raise
             done.append({"id": tid, "did": "asked for a real run"})
         else:
             _mark(run, tid, "final", "ended twice without asking for a real run\n")
@@ -320,7 +349,7 @@ def _real_run_then_resume(run: str, tid: str, busy: set) -> None:
             if n >= 2:
                 _mark(run, tid, "final", "its real-run request could not be run twice\n")
                 return
-        wave.resume(run, tid, note)
+        wave.resume(run, tid, note, wait_max_s=_stage_wait_s())
     finally:
         running.unlink(missing_ok=True)
         busy.discard(tid)
@@ -330,9 +359,19 @@ def _start_real_run(run: str, tid: str, busy: set) -> None:
     threading.Thread(target=_real_run_then_resume, args=(run, tid, busy), daemon=False).start()
 
 
-def serve(run: str, *, every_s: float = 60.0, until_final: bool = True) -> int:
-    """Advance the run every ``every_s`` until every task is final."""
+def serve(run: str, *, every_s: float = 60.0, until_final: bool = True,
+          max_s: float | None = None) -> int:
+    """Advance the run every ``every_s`` until every task is final.
+
+    The serving itself is bounded by ``agent.swarm.wait_max_s`` (override
+    with ``max_s``): a member stuck in a chain that never reaches final
+    used to keep this loop alive forever. At the deadline it says so and
+    returns 1 -- a stopped server, not a silent one (the field case,
+    2026-12-01)."""
     busy: set = set()
+    budget = (float(wave.settings().get("wait_max_s", 3600.0))
+              if max_s is None else float(max_s))
+    deadline = time.monotonic() + max(0.0, budget)
     while True:
         try:
             advance(run, busy)
@@ -342,4 +381,8 @@ def serve(run: str, *, every_s: float = 60.0, until_final: bool = True) -> int:
         if until_final and st["members"] and all("final" in m["marks"] for m in st["members"]) \
                 and not busy:
             return 0
-        time.sleep(every_s)
+        if time.monotonic() >= deadline:
+            print(f"serve {run}: not every member is final after {budget:.0f}s "
+                  f"(agent.swarm.wait_max_s); giving up", flush=True)
+            return 1
+        time.sleep(min(every_s, max(0.0, deadline - time.monotonic())))
