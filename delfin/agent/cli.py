@@ -205,6 +205,14 @@ def _build_engine(args: argparse.Namespace):
         # CLIClient refuses to exist without its program.
         _exit_when_no_model(args, None, backend, provider, model)
         raise
+    # A NORMAL SESSION keeps the endpoint's response cache -- a resumed
+    # identical request may legitimately be served from it -- but it
+    # still gets the replay NAMING: when a retry re-sends a request
+    # already answered, the run record says so instead of booking the
+    # replayed text as model progress. measuring=False is the whole
+    # difference from the benchmark factory, which marks its engines.
+    from . import response_cache as _rc
+    _rc.install(engine.client, measuring=False)
     _exit_when_no_model(args, engine, backend, provider, model)
     _apply_run_budget(engine, args)
     _apply_tool_surface(engine, args)
@@ -1315,6 +1323,14 @@ def _end_session(engine, sid: str, repo: Path, *, task: str, failed: bool,
                 # default applied" instead of leaving the field
                 # unresolved -- which read as an oversight.
                 "sampling": getattr(client, "sampling_record", None),
+                # What the endpoint's response cache was asked to do for
+                # this run, and whether any retry replayed an answered
+                # request. Both are the client's own facts, read where
+                # sampling is read; absent (None) on a client that never
+                # carried the wrapper, which is itself the truth.
+                "response_cache": getattr(client, "cache_record", None),
+                "identical_retry": getattr(
+                    client, "identical_retry_record", None),
                 "temperature": getattr(engine_, "temperature", None)
                 or getattr(client, "temperature", None),
                 "seed": getattr(engine_, "seed", None)
