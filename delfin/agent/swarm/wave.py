@@ -96,6 +96,16 @@ _DEFAULTS = {
     "min_available_frac": 0.10,
     "seconds": 5400,
     "turns": 60,
+    # The ceiling on every wait inside the swarm: a room-gate, a queue that
+    # never frees, the job's hold on its member windows. A field case
+    # (2026-12-01): a helper loop polled a file that never came for 19
+    # hours. No wait may run longer than this without saying so and giving
+    # up; 0 means the loop keeps its own bound and the ceiling is off.
+    "wait_max_s": 3600.0,
+    # How long one job may hold after its members were started, waiting for
+    # their windows to die; job.run_in_job ends the session at the deadline
+    # rather than burning the rest of the SLURM wall time.
+    "job_hold_max_s": 604800.0,
     # A checkout of its own the members run DELFIN from (PYTHONPATH), so a
     # member never runs the tree someone is editing -- with an editable
     # install the installed DELFIN IS a working tree. "" runs the installed
@@ -106,6 +116,15 @@ _DEFAULTS = {
 
 class WaveError(ValueError):
     """A wave request cannot be served, with the reason in prose."""
+
+
+class WaitTimeout(WaveError):
+    """A bounded wait gave up: the condition it waited for did not come in
+    ``agent.swarm.wait_max_s`` seconds. A WaveError, so every caller that
+    already answers a refused wave request answers this the same way; its
+    text names the setting and the member, so the give-up is in the answer,
+    the run's events and the tick's line -- never silence (the field case,
+    2026-12-01: a wait nobody bounded logged in every minute for 19 hours)."""
 
 
 # -- settings and places ----------------------------------------------------------
@@ -421,14 +440,17 @@ def _room(cfg: dict) -> tuple[bool, str]:
     return True, ""
 
 
-def caps_room(provider: str, cfg: dict | None = None) -> tuple[bool, str]:
-    """Whether one more member of ``provider`` fits under the same caps the
-    tick's ``start`` honours: the provider's own ``provider_caps`` entry
-    (an uncapped provider is unbounded), ``max_live`` across every run, and
-    then the host's own room. The resume path asks the same question before
-    it launches a member again, so a burst of endings cannot relaunch
-    everyone at once on one key (2026-12-01: three Blablador members ran on
-    a cap of two because only ``start`` looked)."""
+def policy_cap(provider: str, cfg: dict | None = None) -> tuple[bool, str]:
+    """Whether one more member of ``provider`` fits under the CONFIGURED
+    caps alone: the provider's own ``provider_caps`` entry (an uncapped
+    provider is unbounded) and ``max_live`` across every run.
+
+    These two are policy: they say how much may run at once, they do not
+    lift on their own, and a resume that has to wait for them belongs in
+    the queue where it is ordered and sent to a person's attention rather
+    than in a sleep loop. The host's own room is a different question --
+    see ``caps_room``.
+    """
     cfg = cfg or settings()
     live = live_members()
     cap = int((cfg.get("provider_caps") or {}).get(provider, 10 ** 6))
@@ -438,6 +460,21 @@ def caps_room(provider: str, cfg: dict | None = None) -> tuple[bool, str]:
     max_live = int(cfg.get("max_live") or 0)
     if max_live and len(live) >= max_live:
         return False, f"max_live {max_live} reached ({len(live)} live)"
+    return True, ""
+
+
+def caps_room(provider: str, cfg: dict | None = None) -> tuple[bool, str]:
+    """Whether one more member of ``provider`` fits under the same caps the
+    tick's ``start`` honours: the provider's own ``provider_caps`` entry
+    (an uncapped provider is unbounded), ``max_live`` across every run, and
+    then the host's own room. The resume path asks the same question before
+    it launches a member again, so a burst of endings cannot relaunch
+    everyone at once on one key (2026-12-01: three Blablador members ran on
+    a cap of two because only ``start`` looked)."""
+    cfg = cfg or settings()
+    ok, why = policy_cap(provider, cfg)
+    if not ok:
+        return ok, why
     return _room(cfg)
 
 
@@ -912,6 +949,14 @@ def start(run: str, tasks: list[dict], repo: str | Path, *, parallel: int | None
     parallel = int(parallel or st.get("parallel") or cfg["max_parallel"])
     max_live = int(cfg.get("max_live") or 0)
     started: list[str] = []
+    # With ``wait`` the loop sleeps until a queued task can start; a task
+    # whose ``after`` never ends kept it sleeping forever (the field case,
+    # 2026-12-01). The wait is bounded: after ``agent.swarm.wait_max_s``
+    # without starting anything the start returns what it started and
+    # records every task still waiting. A launch resets the deadline, so a
+    # start that keeps making progress is not cut off.
+    wait_max = float(cfg.get("wait_max_s", 3600.0))
+    wait_deadline = time.monotonic() + max(0.0, wait_max)
     while True:
         st = load_state(run)
         queue = [t for t in tasks if t["id"] not in st["agents"]]
@@ -959,7 +1004,15 @@ def start(run: str, tasks: list[dict], repo: str | Path, *, parallel: int | None
                 break
             continue
         if not launched:
-            time.sleep(poll_s)
+            left = wait_deadline - time.monotonic()
+            if left <= 0.0:
+                for t in tasks:
+                    if t["id"] not in load_state(run)["agents"]:
+                        record(run, "start_wait_timeout", t["id"], wait_max_s=wait_max)
+                break
+            time.sleep(min(poll_s, left))
+        else:
+            wait_deadline = time.monotonic() + max(0.0, wait_max)
     st = load_state(run)
     out = {"run": run, "started": started,
            "waiting": [t["id"] for t in tasks if t["id"] not in st["agents"]]}
@@ -1030,7 +1083,8 @@ def _model_holds_for_status() -> dict:
 
 def resume(run: str, tid: str, note: str = "", *, fresh: bool = False,
            wait_for_room: bool = True, poll_s: float = 60.0,
-           after_stop: bool = False, ignore_caps: bool = False) -> dict:
+            after_stop: bool = False, ignore_caps: bool = False,
+            wait_max_s: float | None = None) -> dict:
     """Continue member ``tid``'s session in its worktree, with ``note`` (the
     orchestrator's review, or what the stage found) ahead of its task. A
     member still running is not resumed. ``fresh`` starts a new session
@@ -1071,15 +1125,41 @@ def resume(run: str, tid: str, note: str = "", *, fresh: bool = False,
     cfg = settings()
     if not ignore_caps:
         provider = str((a.get("task") or {}).get("provider") or "")
-        ok, why = caps_room(provider, cfg)
+        ok, why = policy_cap(provider, cfg)
         if not ok:
-            # A resume with no room under the caps is queued, whatever the
-            # caller is: a stage inside the tick must not sit in a sleep
-            # loop over a cap the next ending may not lift for hours.
+            # A resume with no room under a CONFIGURED cap is queued, whatever
+            # the caller is: a stage inside the tick must not sit in a sleep
+            # loop over a cap the next ending may not lift for hours. The
+            # host's own room is waited for below instead -- it is not a
+            # policy the queue can order against, it clears on its own.
             return _queue_resume(run, tid, note=note, fresh=fresh,
                                  after_stop=after_stop, why=why)
-    while wait_for_room and not _room(cfg)[0]:
-        time.sleep(poll_s)
+    if wait_for_room:
+        # The room-gate wait is bounded: the field case was a poll loop that
+        # never gave up (2026-12-01). The sleep is clamped to the time left
+        # so the deadline is checked, not overslept; on give-up the run
+        # records the event, the state names the member, and the caller
+        # gets a WaitTimeout it can answer with.
+        budget = (float(cfg.get("wait_max_s", 3600.0)) if wait_max_s is None
+                  else float(wait_max_s))
+        deadline = time.monotonic() + max(0.0, budget)
+        while not _room(cfg)[0]:
+            left = deadline - time.monotonic()
+            if left <= 0.0:
+                gave_up = (f"no room for {run}/{tid} for {budget:.0f}s "
+                           f"(agent.swarm.wait_max_s); not resumed")
+                record(run, "resume_wait_timeout", tid, wait_max_s=budget)
+                with _state_lock(run):
+                    st2 = load_state(run)
+                    st2.setdefault("resume_wait", {})[tid] = {
+                        "at": time.time(), "give_up": gave_up}
+                    _save_state(run, st2)
+                raise WaitTimeout(gave_up)
+            time.sleep(min(poll_s, left))
+        with _state_lock(run):                       # a past give-up is lifted
+            st2 = load_state(run)
+            if st2.get("resume_wait", {}).pop(tid, None) is not None:
+                _save_state(run, st2)
     return _launch_resume(run, tid, note=note, fresh=fresh, after_stop=after_stop)
 
 
