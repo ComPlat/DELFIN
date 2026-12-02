@@ -5403,9 +5403,57 @@ def _print_session_load(watch_seconds: float) -> None:
         _time.sleep(watch_seconds)
 
 
+def _run_sessions_audit(args: argparse.Namespace) -> int:
+    """``sessions audit``: the behaviour watcher, read-only.
+
+    With ``--folder`` audits that folder (a delfin-review copy root, a
+    service-log dir, or a plain store tree); without it, this account's
+    own stores. Exit 0 when the audit ran (findings or none), 2 when a
+    named folder does not exist. Nothing is written and nothing leaves
+    the machine. Imported here, not at module scope: cli.py defers what
+    only one subcommand needs.
+    """
+    from . import session_audit as _audit
+
+    folder = str(getattr(args, "folder", "") or "")
+    if folder:
+        p = Path(folder).expanduser()
+        if not p.is_dir():
+            print(f"sessions audit: no such folder: {folder}",
+                  file=sys.stderr)
+            return 2
+        stores = [p]
+    else:
+        stores = list(_audit.default_stores())
+    since = float(getattr(args, "since_hours", 0.0) or 0.0)
+    report = _audit.empty_report()
+    for store in stores:
+        one = _audit.audit_folder(store, since_hours=since)
+        report["sessions"] += one["sessions"]
+        report["findings"].extend(one["findings"])
+        report["notes"].extend(one["notes"])
+        for rule, n in one["counts"].items():
+            report["counts"][rule] += n
+    if getattr(args, "audit_json", False):
+        print(json.dumps(report, ensure_ascii=False))
+        return 0
+    if not stores:
+        print("sessions audit: no session stores found here yet.")
+        return 0
+    for line in _audit.format_lines(report):
+        print(line)
+    return 0
+
+
 def cmd_sessions(args: argparse.Namespace) -> int:
     """What ran here before, as a table that says how to come back."""
     from . import cli_resume as _cr
+
+    # The audit verb reads the behaviour of the saved sessions instead
+    # of listing them; it branches first so the listing below is exactly
+    # what it was.
+    if getattr(args, "sessions_action", None) == "audit":
+        return _run_sessions_audit(args)
 
     watch = getattr(args, "watch", None)
     if getattr(args, "load", False) or watch:
@@ -7573,6 +7621,27 @@ def build_parser() -> argparse.ArgumentParser:
     sessions_p.add_argument("--watch", type=int, default=None, metavar="SECONDS",
                             help="With --load: repeat every SECONDS "
                                  "(Ctrl-C to stop)")
+    # audit — the behaviour watcher over the records that exist already.
+    # An optional verb, so a bare `sessions` keeps listing (dest None
+    # when no verb is given). Read-only; stdout only.
+    sess_sub = sessions_p.add_subparsers(dest="sessions_action",
+                                         required=False)
+    sess_audit = sess_sub.add_parser(
+        "audit",
+        help="Read-only: one line per behaviour finding in the saved "
+             "sessions (a tool described but never called, no-op shell "
+             "runs, a turn that ground without answering, ...)")
+    sess_audit.add_argument(
+        "--since", type=float, default=0.0, metavar="HOURS", dest="since_hours",
+        help="Only findings whose record is younger than HOURS "
+             "(default: all)")
+    sess_audit.add_argument(
+        "--folder", default="", metavar="PATH",
+        help="Audit this folder's session stores instead of this "
+             "account's own (e.g. a delfin-review copy root)")
+    sess_audit.add_argument(
+        "--json", action="store_true", dest="audit_json",
+        help="Print the report as JSON instead of lines")
     sessions_p.set_defaults(func=cmd_sessions)
 
     # trace — one run read as a trace (OT1): text timeline from the
