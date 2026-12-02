@@ -17,6 +17,7 @@ hours, the computed wall time).  Defaults are left out of the command, as a user
 out, so the panel never changes what the command line does.
 """
 from __future__ import annotations
+from . import output_guard
 
 import datetime
 import html
@@ -338,7 +339,7 @@ def create_construction_batch_panel(ctx, batch_text_widget) -> widgets.Accordion
                              layout=widgets.Layout(width="100px"))
     status_html = widgets.HTML("")
     command = widgets.HTML("")
-    out = widgets.Output(layout=widgets.Layout(max_height="320px", overflow_y="auto"))
+    out = output_guard.guarded_output(layout=widgets.Layout(max_height="320px", overflow_y="auto"))
     last_tool = {"tool": "manta"}
 
     def _cb_count():
