@@ -334,8 +334,18 @@ def _tick(start_tasks: bool) -> dict:
                                         + "; ".join(loud[:3]))
         _save(st)
         return did
+    # Queued resumes launch before and between the runs' start loops: a
+    # resume waiting for room under the caps is the end of an existing
+    # member's work and outranks a fresh start of a queued task for the
+    # same place; otherwise the freed place went to the next run's start
+    # loop and the queued resume waited behind a younger task (2026-12-01).
+    did["resumes"] = []
     for run in wave.runs_oldest_first():
         rd: dict = {}
+        try:
+            did["resumes"] += wave.drain_resumes()
+        except Exception as exc:                  # a drain that cannot run is said
+            did["resumes"].append({"error": f"{type(exc).__name__}: {str(exc)[:160]}"})
         state = wave.load_state(run)
         # Only a run started through this interface (wave_start sets it) is
         # driven: the root may hold runs another tool started, and their
