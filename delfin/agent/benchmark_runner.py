@@ -344,7 +344,16 @@ def _default_engine_factory(model: str, backend: str, provider: str,
     # existed runs exactly as it did.
     if permission_mode:
         kwargs["permission_mode"] = permission_mode
-    return AgentEngine(**kwargs)
+    engine = AgentEngine(**kwargs)
+    # A benchmark engine MEASURES: its repeats are identical requests by
+    # construction, and the endpoint's response cache replays them
+    # (measured 2026-12-01: 19.6 s, then 0.12 s and 0.25 s with the SAME
+    # text). Marking the client is what makes every request it sends
+    # carry the no-cache field for LiteLLM endpoints; the record it
+    # leaves behind is what _run_task_once reads into the result.
+    from . import response_cache as _rc
+    _rc.install(engine.client, measuring=True)
+    return engine
 
 
 # Memories a fixture starts with. One directory per workspace under
@@ -1181,6 +1190,22 @@ def _run_task_once(
     traj.workspace = _ws_seen
     traj.verify_ok = verify_ok
     traj.verify_output = verify_output
+    # Whether the endpoint's response cache was off for this attempt.
+    # Read from the client the attempt actually used, not asserted from
+    # configuration: a client that never got the wrapper (a stand-in
+    # A probe-less engine (a CLI backend engine), a non-LiteLLM endpoint,
+    # or an endpoint that refused the field all honestly record False here,
+    # and the row must not claim a freshness the requests did not have.
+    # The guard is load-bearing, not defensive: stand-in engines in
+    # tests (and a CLI-backend engine) have no .client at all, and
+    # removing the except turns 11 such runs into AttributeErrors
+    # (measured 2026-12-02). The cause it hides is exactly that missing
+    # attribute, and False is its honest answer.
+    try:
+        _crec = getattr(engine.client, "cache_record", None) or {}
+        traj.cache_disabled = bool(_crec.get("cache_disabled"))
+    except Exception:                                   # noqa: BLE001
+        traj.cache_disabled = False
     return score_outcome(
         task, traj, model=model, profile_name=profile_name, ts=clock(),
     )

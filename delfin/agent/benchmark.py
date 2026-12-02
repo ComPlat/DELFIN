@@ -529,6 +529,12 @@ class Trajectory:
     # the scorer resolves a run's cwd and an edit's path against it to
     # decide whether the run touched the edited file. "" = not known.
     workspace: str = ""
+    #: Whether the endpoint's response cache was OFF for this attempt's
+    #: requests. A repeat whose requests were served from a cache is not
+    #: a repeat (measured 2026-12-01: three identical asks answered one
+    #: replayed text), and a score built from replays is not a score, so
+    #: the record carries the fact next to the number it conditions.
+    cache_disabled: bool = False
 
     def as_string(self) -> str:
         parts = [self.text]
@@ -585,6 +591,11 @@ class BenchmarkResult:
     # lowers a baseline permanently and silently, and the next real
     # regression then passes under it.
     unmeasured: bool = False
+    #: Whether the endpoint's response cache was off for this result's
+    #: requests (an aggregate: every replicate measured fresh). A pass^k
+    #: or a variance computed from repeats the endpoint replayed is not
+    #: a measurement, so a reader of this row can see whether it is.
+    cache_disabled: bool = False
     # --- replicate-aware fields (N=1 → trivially the only sample) ---
     n_samples: int = 1
     quality_stdev: float = 0.0
@@ -2214,6 +2225,7 @@ def score_outcome(
         budget_violations=budget_violations,
         error=traj.error,
         unmeasured=unmeasured,
+        cache_disabled=bool(traj.cache_disabled),
         text_excerpt=excerpt,
         signal_evidence=signal_evidence,
         value_report=value_report,
@@ -2638,6 +2650,10 @@ def aggregate_replicates(
                   for k in sorted({k for r in results
                                    for k in (r.channels or {})})},
         unmeasured=all_unmeasured,
+        # An aggregate says the cache was off only when EVERY replicate
+        # measured fresh: one repeat served from the cache and the whole
+        # pass^k row is conditioned by a replay.
+        cache_disabled=all(bool(r.cache_disabled) for r in results),
         verify_quality=(None if not _vq_seen
                         else int(round(_median([float(q) for q in _vq_seen])))),
         per_run_verify_quality=_vq_runs,
