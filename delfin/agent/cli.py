@@ -5980,22 +5980,12 @@ def cmd_quality(args: argparse.Namespace) -> int:
         print(_q.render_report(snap))
         return 0
     # diff
-    base_rev, head_rev = args.base, args.head
     try:
-        base_tree = _q.export_rev(root, base_rev)
-        head_tree = _q.export_rev(root, head_rev)
+        print(_q.diff_revs_text(root, args.base, args.head,
+                                coverage_json=cov, bench_history_root=bh))
     except ValueError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
-    head_snap = _q.snapshot(head_tree, coverage_json=cov,
-                            bench_history_root=bh, read_bench=False)
-    base_snap = _q.snapshot(base_tree, coverage_json=cov,
-                            bench_history_root=bh, read_bench=False)
-    diff = _q.diff_snapshots(base_snap, head_snap, base_rev, head_rev)
-    rows, note = _q.bench_verdict(base_rev, head_rev, root, bh)
-    text = _q.render_diff(diff, bench_rows=rows, bench_note=note)
-    extra = _q.touched_coverage_lines(root, base_rev, head_rev, head_snap)
-    print(text + "\n\n## coverage of touched files\n" + "\n".join(extra))
     return 0
 
 

@@ -301,6 +301,29 @@ def touched_coverage_lines(repo: "Path | str", base_rev: str, head_rev: str,
     return out
 
 
+def diff_revs_text(repo: "Path | str", base_rev: str, head_rev: str, *,
+                   coverage_json: "Path | str | None" = None,
+                   bench_history_root: "Path | str | None" = None) -> str:
+    """The rendered BASE->HEAD quality diff of one repository.
+
+    Both sides come from ``git archive`` of the named revisions, never the
+    working tree: uncommitted files must not read as either side. Used by
+    the ``quality diff`` command AND by the lander when it opens a PR --
+    one mechanism, one text.
+    """
+    base_tree = export_rev(repo, base_rev)
+    head_tree = export_rev(repo, head_rev)
+    b = snapshot(base_tree, coverage_json=coverage_json,
+                 bench_history_root=bench_history_root, read_bench=False)
+    h = snapshot(head_tree, coverage_json=coverage_json,
+                 bench_history_root=bench_history_root, read_bench=False)
+    d = diff_snapshots(b, h, base_rev, head_rev)
+    rows, note = bench_verdict(base_rev, head_rev, repo, bench_history_root)
+    text = render_diff(d, bench_rows=rows, bench_note=note)
+    extra = touched_coverage_lines(repo, base_rev, head_rev, h)
+    return text + "\n\n## coverage of touched files\n" + "\n".join(extra)
+
+
 def _clip(names: list[str], cap: int = DISPLAY_CAP) -> str:
     if not names:
         return "(none)"

@@ -2530,6 +2530,23 @@ def land(runs=None, *, dry_run: bool = True, only=None, log=print) -> list[dict]
             if push.returncode != 0:
                 done("error", f"push failed: {push.stderr.strip()[:200]}")
                 continue
+            # The reviewer gets the quality diff with the PR: reachability,
+            # dead names, touched-file coverage and the benchmark delta
+            # between the base and this branch -- the same text
+            # ``delfin-agent quality diff`` prints (one mechanism,
+            # delfin/agent/quality.diff_revs_text). Both sides are git
+            # archives, so the member's uncommitted files are in neither.
+            # An attachment that cannot be produced never blocks a landing:
+            # the log says so and the PR opens without the section.
+            try:
+                from ..quality import diff_revs_text
+                qd = diff_revs_text(wt, str(base), "HEAD")
+                member_files.write_text(wt, "scratch/QUALITY_DIFF.md",
+                                        qd + "\n")
+                body = body + "\n\n---\n\n## quality diff\n\n" + qd
+            except Exception as exc:
+                log(f"{run}/{tid}: quality diff not attached "
+                    f"({type(exc).__name__}: {str(exc)[:160]})")
             # The body goes to gh from a file of the harness's own (0600,
             # outside the worktree, removed afterwards): gh follows links,
             # and a file in the member's tree is the member's to swap.
