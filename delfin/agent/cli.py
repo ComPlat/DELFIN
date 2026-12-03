@@ -4345,6 +4345,43 @@ def cmd_skills(args: argparse.Namespace) -> int:
         return 0
 
     name = getattr(args, "name", "")
+    if action == "propose-from":
+        # The person's own command: mark entries, get a PENDING proposal.
+        # skill_from_memory -> skill_proposals.propose is the store's own
+        # strict path; nothing here accepts anything.
+        from .skill_from_memory import propose_from_entries
+        try:
+            out = propose_from_entries(
+                getattr(args, "as_name", "") or "",
+                getattr(args, "entries", None) or [],
+                workspace=getattr(args, "workspace", "") or ".",
+                source="person",
+                reason=getattr(args, "reason", "") or "")
+        except ValueError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 2
+        print(f"proposal '{out['proposed']}' created ({out['status']}) "
+              f"from {len(out['evidence'])} entries: "
+              + ", ".join(f"{e['kind']}:{e['ref']}" for e in out["evidence"]))
+        for f_ in out["findings"]:
+            print(f"  safety finding: {f_}")
+        print(out["note"])
+        return 0
+
+    if action == "note":
+        from .skill_from_memory import leave_entry_note
+        try:
+            out = leave_entry_note(
+                getattr(args, "workspace", "") or ".",
+                getattr(args, "entry", "") or "",
+                getattr(args, "text", "") or "")
+        except ValueError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 2
+        print(f"noted: task #{out['task_id']} — {out['subject']}")
+        print(out["note"])
+        return 0
+
     if action == "show":
         p = sp.get_proposal(name)
         if p is None:
@@ -7074,6 +7111,26 @@ def build_parser() -> argparse.ArgumentParser:
     sk_sub = sk.add_subparsers(dest="skills_action", required=False)
     sk_sub.add_parser("proposals",
                       help="What is waiting (the default)")
+    sk_pf = sk_sub.add_parser(
+        "propose-from",
+        help="Turn memory/lesson entries the person marks into a PENDING "
+             "skill proposal quoting them as evidence")
+    sk_pf.add_argument("entries", nargs="+",
+                       help="Memory entry name(s), or a lesson id (number)")
+    sk_pf.add_argument("--as", dest="as_name", required=True,
+                       help="Skill name for the proposal")
+    sk_pf.add_argument("--workspace", default="",
+                       help="Workspace whose stores to read (default: .)")
+    sk_pf.add_argument("--reason", default="",
+                       help="Why, in the person's words (shown in review)")
+    sk_nt = sk_sub.add_parser(
+        "note",
+        help="Leave the agent a note on one entry; it arrives as a "
+             "pending task in the next session here")
+    sk_nt.add_argument("entry", help="Memory entry name, or lesson id")
+    sk_nt.add_argument("text", help="What the agent should do")
+    sk_nt.add_argument("--workspace", default="",
+                       help="Workspace whose stores to read (default: .)")
     sk_show = sk_sub.add_parser(
         "show", help="Full preview of one proposal: text, evidence, "
                      "safety findings")

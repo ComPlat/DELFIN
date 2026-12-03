@@ -1074,6 +1074,60 @@ def _forget(ctx, args: str) -> CommandResult:
     return CommandResult(output=f"deleted {name} → {path}")
 
 
+def _skillify(ctx, args: str) -> CommandResult:
+    """/skillify <entry> [more entries] --as <skill-name>
+
+    Turn one or more marked memory/lesson entries into a PENDING skill
+    proposal through skill_proposals' own strict write path. Nothing is
+    installed here: the proposal waits in the review panel for the
+    person's accept (the same gate every proposal passes).
+    """
+    from .skill_from_memory import propose_from_entries
+    head, sep, tail = args.partition("--as")
+    refs = head.split()
+    if not sep or not tail.strip():
+        return CommandResult(output=(
+            "usage: /skillify <entry> [more entries] --as <skill-name>  "
+            "(see /memories; a lesson is its number)"))
+    try:
+        out = propose_from_entries(tail.strip(), refs,
+                                   workspace=ctx.workspace, source="person")
+    except ValueError as exc:
+        return CommandResult(output=str(exc))
+    ev = ", ".join(f"{e['kind']}:{e['ref']}" for e in out["evidence"])
+    line = (f"proposal '{out['proposed']}' created ({out['status']}) from "
+            f"{len(out['evidence'])} entr{'y' if len(out['evidence']) == 1 else 'ies'} "
+            f"[{ev}] — nothing installed until you accept it "
+            "(delfin-agent skills proposals)")
+    if out["findings"]:
+        line += (" — the safety check BLOCKED it: "
+                 + "; ".join(out["findings"]))
+    return CommandResult(output=line)
+
+
+def _note(ctx, args: str) -> CommandResult:
+    """/note <entry> <text> — a note to the agent on one memory entry.
+
+    Filed as a pending task in the workspace task store; the agent's next
+    session in this workspace sees it as open work.
+    """
+    from .skill_from_memory import leave_entry_note
+    parts = args.split(maxsplit=1)
+    if len(parts) < 2 or not parts[1].strip():
+        return CommandResult(output=(
+            "usage: /note <entry> <what the agent should do>  "
+            "(see /memories; a lesson is its number)"))
+    try:
+        out = leave_entry_note(ctx.workspace, parts[0], parts[1],
+                               session_id=str(getattr(ctx, "session_id",
+                                                      "") or ""))
+    except ValueError as exc:
+        return CommandResult(output=str(exc))
+    return CommandResult(output=(
+        f"noted: task #{out['task_id']} — {out['subject']}  "
+        "The agent picks this up as open work in its next session here."))
+
+
 def _undo(ctx, _args: str) -> CommandResult:
     """Drop the last turn from the context.
 
@@ -2383,6 +2437,10 @@ BUILTINS: dict[str, ReplCommand] = {
         ReplCommand("/memories", "history", "Stored memories", _memories, True),
         ReplCommand("/forget", "history", "Delete one memory by name",
                     _forget, True),
+        ReplCommand("/skillify", "history", "Turn memory/lesson entries "
+                    "into a skill proposal for review", _skillify, True),
+        ReplCommand("/note", "history", "Leave the agent a note on a "
+                    "memory entry (it arrives as a task)", _note, True),
         ReplCommand("/plans", "history", "Saved plans", _plans, True),
         ReplCommand("/memory", "history", "Every memory layer: private, "
                     "swarm, project, global", _layered("memory"), True),

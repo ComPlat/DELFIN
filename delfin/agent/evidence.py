@@ -18,6 +18,11 @@ Kinds (contract of the wave):
   ``backend_base.JobInfo``); a bare id without a listing is rejected.
 * ``recipe`` -- a verify_recipe check step exists for the workspace
   (:func:`delfin.agent.verify_recipe.discover`).
+* ``memory`` -- a memory entry of that name still exists in the person's
+  own stores (:mod:`delfin.agent.memory_store`); what
+  :mod:`delfin.agent.skill_from_memory` files as evidence.
+* ``lesson`` -- a private lesson with that numeric id still exists
+  (:mod:`delfin.agent.knowledge_private`).
 
 Staleness: a test-evidence ledger entry that carries a
 :mod:`delfin.agent.evidence_freshness` fingerprint is judged against
@@ -41,7 +46,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
-_KINDS = ("test", "calc", "job", "recipe")
+_KINDS = ("test", "calc", "job", "recipe", "memory", "lesson")
 
 
 def _kind_of(evidence: Any) -> str:
@@ -210,6 +215,52 @@ def _verify_recipe_kind(workspace: Optional[Path]) -> tuple[bool, str]:
 
 
 # ---------------------------------------------------------------------------
+# memory- and lesson-kind (an entry of the person's own store)
+# ---------------------------------------------------------------------------
+
+def _verify_memory(ref: str, workspace: Optional[Path]) -> tuple[bool, str]:
+    """The entry a proposal was made from still exists in the person's store.
+
+    A memory-derived skill is reviewed against the memory it quotes; once
+    that memory is gone the proposal's evidence cannot be re-read by the
+    person accepting it, so the entry verifying IS the check.
+    """
+    try:
+        from .memory_store import list_typed_memories
+    except Exception:
+        return False, "memory evidence: memory store unavailable"
+    wanted = str(ref).strip().lower()
+    if not wanted:
+        return False, "memory evidence: no entry name given"
+    try:
+        recs = list_typed_memories(workspace or Path.cwd(), scope="all")
+    except Exception as exc:
+        return False, f"memory evidence: store unreadable: {exc}"
+    for rec in recs:
+        name = str(rec.get("name", "")).lower()
+        fname = str(rec.get("file", "")).lower()
+        if name == wanted or fname == wanted or fname == wanted + ".md":
+            return True, (f"memory entry '{rec.get('name')}' is still in "
+                          f"the person's {rec.get('scope')} store")
+    return False, (f"memory evidence: no memory entry named '{ref}' "
+                   "in the person's stores")
+
+
+def _verify_lesson(ref: str) -> tuple[bool, str]:
+    try:
+        from . import knowledge_private
+    except Exception:
+        return False, "lesson evidence: private lesson store unavailable"
+    if not str(ref).strip().isdigit():
+        return False, (f"lesson evidence: ref '{ref}' is not a lesson id "
+                       "(a number)")
+    les = knowledge_private.get(str(ref).strip())
+    if les is None:
+        return False, f"lesson evidence: no private lesson {ref}"
+    return True, f"private lesson {les.id} '{les.title[:60]}' still exists"
+
+
+# ---------------------------------------------------------------------------
 # public entry point
 # ---------------------------------------------------------------------------
 
@@ -247,6 +298,10 @@ def verify_evidence(evidence: Any, *,
             return _verify_calc(ref)
         if kind == "job":
             return _verify_job(ref, list_jobs)
+        if kind == "memory":
+            return _verify_memory(ref, ws)
+        if kind == "lesson":
+            return _verify_lesson(ref)
         return _verify_recipe_kind(ws)
     except Exception as exc:                    # a check must never crash
         return False, f"evidence check failed: {exc}"

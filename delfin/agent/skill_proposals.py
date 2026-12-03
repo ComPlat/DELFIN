@@ -45,8 +45,8 @@ _STATUS_REJECTED = "rejected"
 class Evidence:
     """The proof a proposal rests on. No evidence, no proposal."""
 
-    kind: str  # "test" | "calc" | "job" | "recipe"
-    ref: str   # test node id, calc folder, job id, ...
+    kind: str  # "test" | "calc" | "job" | "recipe" | "memory" | "lesson"
+    ref: str   # test node id, calc folder, job id, memory name, lesson id, ...
     detail: str = ""
     verified_at: str = ""
     # The ledger entries (command, exit code, tree fingerprint) of the
