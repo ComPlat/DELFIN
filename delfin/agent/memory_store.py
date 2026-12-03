@@ -905,6 +905,8 @@ def filter_wrong_from_index(index_text: str, memory_dir: Path) -> str:
             target.relative_to(Path(memory_dir).resolve())
             text = target.read_text(encoding="utf-8", errors="replace")
         except (OSError, ValueError):
+            # No verdict to read: not wrong-marked, so the pointer stays.
+            kept.append(line)
             continue
         meta, _ = _parse_frontmatter(text)
         if str(meta.get("wrong", "")).strip().lower() == "true":
