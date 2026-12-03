@@ -384,6 +384,24 @@ def _encode_like(
         return out.encode("utf-8", errors="replace"), False
 
 
+def _held_pre_image(target: Path) -> bytes:
+    """The pre-image the write path still holds for ``target``, or ``b""``.
+
+    ``text_files`` keeps the bytes behind the ``TextFile`` it handed the
+    writer until the write lands, because THAT is the last moment at which
+    the file's original bytes are knowable: the convention read back after
+    the write belongs to the new content. Asking there is what makes an
+    undo byte-exact for every writer without threading a new argument
+    through each call site. A caller that did not go through the module
+    gets ``b""`` and the historical re-encode below.
+    """
+    try:
+        from . import text_files as _tf
+        return _tf.pre_write_bytes(target) or b""
+    except Exception:
+        return b""
+
+
 def record_change(
     session_id: Any,
     *,
@@ -391,6 +409,7 @@ def record_change(
     path: Any,
     old_text: Optional[str],
     new_text: Optional[str],
+    pre_bytes: Optional[bytes] = None,
 ) -> Optional[dict]:
     """Capture one file change: store the full pre-image + a journal line.
 
@@ -403,6 +422,20 @@ def record_change(
     the write path it observes. ``dropped`` names the entries whose
     pre-image this record pushed out of the per-session cap; it is empty
     in the ordinary case.
+
+    ``pre_bytes`` — the pre-image EXACTLY as it was on disk, when the
+    caller still has it. Without it this function has to re-encode the
+    normalised ``old_text`` in the convention of the file that exists
+    NOW, and the file's convention is not necessarily the one it had
+    before: a writer whose new text does not fit the old encoding
+    rewrites the file as UTF-8 (``write_text_file`` says so), and a
+    container replaced by text loses it entirely. Both were measured as
+    a corrupt undo: an `.xlsx` written over with text came back as UTF-8
+    text of the same size, openpyxl raised "Bad magic number for central
+    directory", and a cp1252 `.txt` came back with every non-ASCII byte
+    doubled. Given ``pre_bytes`` the stored pre-image is byte-exact and
+    the ``encoding``/``newline``/``bom`` recorded are the ones that
+    reproduce it.
     """
     try:
         target = Path(str(path))
@@ -424,8 +457,28 @@ def record_change(
             post_bytes: Optional[bytes] = target.read_bytes()
         except OSError:
             post_bytes = None
-        encoding, newline, bom = _convention_of(post_bytes)
-        pre_bytes, exact = _encode_like(pre_text, encoding, newline, bom)
+        if pre_bytes is not None and not created:
+            # The caller held the pre-image as it was: store THOSE bytes.
+            # Re-encoding the text in the convention read back from the
+            # written file is how a cp1252 file came back as UTF-8 (every
+            # accented byte doubled) and how a replaced .xlsx came back as
+            # text. The convention recorded is the one that reproduces the
+            # bytes, which is what the restore needs.
+            pre_bytes = bytes(pre_bytes)
+            exact = True
+            encoding, newline, bom = _convention_of(pre_bytes)
+        else:
+            held = _held_pre_image(target) if not created else b""
+            if held:
+                # The writer went through text_files, which still holds the
+                # bytes it read a moment ago: the exact pre-image, without
+                # every call site having to pass it down.
+                pre_bytes = held
+                exact = True
+                encoding, newline, bom = _convention_of(pre_bytes)
+            else:
+                encoding, newline, bom = _convention_of(post_bytes)
+                pre_bytes, exact = _encode_like(pre_text, encoding, newline, bom)
 
         if post_bytes is not None:
             post_hash = sha256_bytes(post_bytes)

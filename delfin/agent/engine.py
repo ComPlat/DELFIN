@@ -404,6 +404,21 @@ def _content_parts(content) -> list:
     return [{"type": "text", "text": text}] if text else []
 
 
+def is_continue_request(text: str) -> bool:
+    """Whether the message is the notice's own recommended action.
+
+    The truncation notice (api_client, finish_reason == "length") and the
+    engine's empty-turn notices both tell the user to send 'continue' to
+    resume. The re-attach keys on exactly that word, so a genuine new
+    question ("hm?", "why did it fail?") never picks up a held task it
+    did not ask for. Case and surrounding whitespace are the user's, not
+    the meaning: accepted bare, rejected with anything appended — a
+    sentence that happens to start with "continue" is a new instruction
+    and must not silently resume a held turn.
+    """
+    return str(text).strip().lower() == "continue"
+
+
 def _merge_user_rows(older: dict, newer: dict) -> dict:
     """One user row holding ``older`` then ``newer``, both intact.
 
@@ -784,6 +799,14 @@ class AgentEngine:
         # text (see the empty-turn branch in stream_response); None after
         # any turn that answered.
         self.last_empty_turn: dict | None = None
+        # The user row the empty turn took back, held so the notices'
+        # recommended action ("send 'continue' to resume") can find it:
+        # without the hold, "continue" arrives as the FIRST message and
+        # the original task is gone (Pi session a2104cf08, 72 min
+        # without a task). Cleared when it is re-attached, and after any
+        # turn that answers — a held task must not leak into a later,
+        # unrelated turn.
+        self._held_unanswered_row: dict | None = None
         self._lock = threading.Lock()
         # Claim-grounding guard state (see _enforce_claim_grounding).
         # _claim_guard_active is the reentrancy latch: True only while the
@@ -3704,6 +3727,17 @@ class AgentEngine:
         # has to be captured here.
         self._turn_is_bare_greeting = self.is_bare_greeting(user_message)
 
+        # The notices told the user to send 'continue' to resume; the
+        # held row from the empty turn is what "resume" means. Put it
+        # back in front of the continuation so the request carries the
+        # original task, then let _sanitize_messages merge the two user
+        # rows into one (both intact) — strict chat templates get their
+        # alternation, and the model gets the question it is resuming.
+        if (is_continue_request(user_message)
+                and self._held_unanswered_row is not None):
+            self.messages.append(self._held_unanswered_row)
+            self._held_unanswered_row = None
+
         _row = self._build_user_message(user_message, images)
         if _harness_turn:
             _row[HARNESS_KEY] = True
@@ -4801,6 +4835,10 @@ class AgentEngine:
             if _turn_rows_kept:
                 self.messages.extend(_turn_rows_kept)
             self.messages.append({"role": "assistant", "content": full_response})
+            # The turn ANSWED: any row held for a re-attach is stale now —
+            # a held task must not leak into a later turn
+            # it was never asked about.
+            self._held_unanswered_row = None
 
             # Context usage tracking (Feature 4)
             self._record_context_usage(full_response)
@@ -4885,7 +4923,12 @@ class AgentEngine:
             # message back out, and say what was observed instead of
             # returning "" for the caller to interpret as an answer.
             _empty_turn = True
-            self._take_back_turn_row()
+            if self._take_back_turn_row():
+                # Hold the row so "continue" — the action the notices
+                # recommend — can re-attach it on the next send; without
+                # the hold the continuation arrives as the FIRST message
+                # and the task is gone (Pi session a2104cf08).
+                self._held_unanswered_row = _row
             _empty_elapsed = _time.monotonic() - _turn_t0
             if _sanitised_to_nothing:
                 full_response = (
@@ -4894,7 +4937,7 @@ class AgentEngine:
                     f"reasoning or tool-call markup, so nothing was left "
                     f"after cleaning — {_turn_tool_calls} tool call(s), "
                     f"{_empty_elapsed:.1f}s. Nothing was added to the "
-                    f"history, so your message is unchanged: send it again. "
+                    f"history: send 'continue' to resume it. "
                     f"This is a formatting fault at the serving layer, not "
                     f"a model that had nothing to say."
                 )
@@ -4904,7 +4947,7 @@ class AgentEngine:
                     f"answer text — {_thinking_chars} characters of "
                     f"reasoning, {_turn_tool_calls} tool call(s), "
                     f"{_empty_elapsed:.1f}s. Nothing was added to the "
-                    f"history, so your message is unchanged: send it again, "
+                                    f"history: send 'continue' to resume it, "
                     f"or switch model if this repeats (a model that answers "
                     f"on the reasoning channel only produces exactly this)."
                 )

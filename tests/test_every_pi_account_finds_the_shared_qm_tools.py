@@ -110,7 +110,7 @@ def test_xtb_is_installed_unless_the_file_is_where_everyone_looks():
     the shared one was never made."""
     loop = INSTALL[INSTALL.index("install_optional_groups() {"):]
     loop = loop[:loop.index("\n}\n")]
-    assert '[[ -x "$PI_QM_ROOT/bin/xtb" ]] && continue' in loop
+    assert '[[ -x "$PI_QM_ROOT/bin/xtb" ]] && ! qm_outdated && continue' in loop
     xtb_branch = loop[loop.index('if [[ "$g" == xtb ]]; then'):loop.index("else")]
     assert "group_status" not in xtb_branch
 

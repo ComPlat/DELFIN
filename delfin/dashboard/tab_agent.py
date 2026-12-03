@@ -1,6 +1,7 @@
 """DELFIN Agent tab: AI-powered chat assistant in the dashboard."""
 
 from __future__ import annotations
+from . import output_guard
 
 import html as _html
 import os
@@ -10326,7 +10327,7 @@ def create_tab(ctx):
     context_bar_html = widgets.HTML(value="")
 
     # Keyboard shortcuts: dedicated Output widget (never cleared by scroll)
-    _enter_js_output = widgets.Output()
+    _enter_js_output = output_guard.guarded_output()
     with _enter_js_output:
         from IPython.display import display as _ipyd, Javascript as _JS
         _ipyd(_JS(_VISIBLE_LOOKUP_JS + _AGENT_PAGE_JS))
