@@ -5958,6 +5958,47 @@ def _metrics_summary_line(row: dict) -> str:
     )
 
 
+def cmd_quality(args: argparse.Namespace) -> int:
+    """One read-only report: reachable / dead / measured-better.
+
+    ``report`` scans one tree; ``diff BASE HEAD`` extracts both revisions
+    with ``git archive`` (the working tree's uncommitted files must not
+    leak into a BASE side) and names what improved and what regressed.
+    The scan itself is :mod:`delfin.agent.quality`, which consumes the
+    same ``commit_metrics`` instrument the caller ratchet measures with.
+    """
+    from pathlib import Path as _P
+
+    from . import quality as _q
+
+    root = _P(getattr(args, "root", "") or ".").resolve()
+    cov = getattr(args, "coverage", "") or None
+    bh = getattr(args, "bench_history", "") or None
+    action = getattr(args, "quality_action", "report")
+    if action == "report":
+        snap = _q.snapshot(root, coverage_json=cov, bench_history_root=bh)
+        print(_q.render_report(snap))
+        return 0
+    # diff
+    base_rev, head_rev = args.base, args.head
+    try:
+        base_tree = _q.export_rev(root, base_rev)
+        head_tree = _q.export_rev(root, head_rev)
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    head_snap = _q.snapshot(head_tree, coverage_json=cov,
+                            bench_history_root=bh, read_bench=False)
+    base_snap = _q.snapshot(base_tree, coverage_json=cov,
+                            bench_history_root=bh, read_bench=False)
+    diff = _q.diff_snapshots(base_snap, head_snap, base_rev, head_rev)
+    rows, note = _q.bench_verdict(base_rev, head_rev, root, bh)
+    text = _q.render_diff(diff, bench_rows=rows, bench_note=note)
+    extra = _q.touched_coverage_lines(root, base_rev, head_rev, head_snap)
+    print(text + "\n\n## coverage of touched files\n" + "\n".join(extra))
+    return 0
+
+
 def cmd_report(args: argparse.Namespace) -> int:
     """What one agent session actually did: tools, files, commands,
     tests, denials, cost. `--json` prints the SessionReport itself,
@@ -7361,6 +7402,37 @@ def build_parser() -> argparse.ArgumentParser:
                         help="Print the SessionReport as JSON instead of "
                              "the terminal rendering")
     report.set_defaults(func=cmd_report)
+
+    # quality — one read-only report: reachable / dead / measured-better
+    qual = sub.add_parser(
+        "quality",
+        help="Reachability, dead-code candidates, measured coverage and the "
+             "last benchmark per model (read only); 'diff BASE HEAD' says "
+             "what got better and what got worse between two revisions",
+    )
+    qual_sub = qual.add_subparsers(dest="quality_action", required=False)
+    q_rep = qual_sub.add_parser("report", help="Scan one tree")
+    q_rep.add_argument("--root", default="",
+                       help="Tree to scan (default: the current directory)")
+    q_rep.add_argument("--coverage", default="",
+                       help="coverage.py JSON report; without it the "
+                            "coverage section says 'not measured'")
+    q_rep.add_argument("--bench-history", default="",
+                       help="Benchmark history root (default: the setting)")
+    q_rep.set_defaults(func=cmd_quality, quality_action="report")
+    q_diff = qual_sub.add_parser(
+        "diff", help="Same report for two revisions, with better/worse named")
+    q_diff.add_argument("base", help="Base revision (commit, tag, HEAD~3)")
+    q_diff.add_argument("head", help="Head revision")
+    q_diff.add_argument("--root", default="",
+                        help="Repository to read (default: current directory)")
+    q_diff.add_argument("--coverage", default="",
+                        help="coverage.py JSON report for the touched files")
+    q_diff.add_argument("--bench-history", default="",
+                        help="Benchmark history root (default: the setting)")
+    q_diff.set_defaults(func=cmd_quality, quality_action="diff")
+    qual.set_defaults(func=cmd_quality, quality_action="report",
+                      base="", head="")
 
     # prompt-size — where the tokens of the system prompt live
     psize = sub.add_parser(
