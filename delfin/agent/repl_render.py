@@ -800,7 +800,22 @@ def tool_result_line(name: str, output: str, *, meta: dict | None = None,
             return "\n".join(
                 [theme.dim(h) for h in head]
                 + [theme.dim(f"      … {more}+ more lines, cut for display "
-                             "(ctrl+o shows what was kept)")])
+                               "(ctrl+o shows what was kept)")])
+
+    if output.lstrip().startswith("{") and "\n" not in output.strip():
+        # A one-line JSON envelope whose packaging neither unwrap could
+        # recover -- the head slice destroyed the middle, so the line the
+        # reader sees is no longer valid JSON and the payload inside it
+        # is gone. Only the SHELL-envelope shape (it names a carrying
+        # field) reaches this branch: JSON that carries no output-like
+        # field is data, not packaging, and a lone flag is not a payload --
+        # both keep the count-and-tail behaviour above. Showing the
+        # destroyed packaging would name fields the answer is not in
+        # ("exit_code", "elapsed_s"); say what happened instead.
+        if any(f'"{field}"' in output for field in _CARRYING_FIELDS):
+            return ("  ⎿ " + theme.red(
+                "result packaging cut for display — payload not shown "
+                "here; /trace has the full result"))
 
     lines = len(output.rstrip("\n").splitlines())
     exact = "chars" in meta and int(meta.get("chars") or 0) >= len(output)
