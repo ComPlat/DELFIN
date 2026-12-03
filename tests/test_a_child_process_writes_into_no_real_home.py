@@ -106,6 +106,9 @@ _CHILD_WINDOW = 800
 #: Files allowed to start DELFIN children without child_env, each with
 #: the reason its children cannot reach the real user state.
 _CHILD_ENV_EXEMPT: dict[str, str] = {
+    "test_a_side_that_errored_is_refused_not_abstained.py":
+        "its children run under bench_ab._child_env: a private HOME and "
+        "DELFIN_SCRATCH_STATE, no parent credentials",
     # This file's own control starts a bare child on purpose, with the
     # raw environment: it is the measured leak itself, read-only.
     "test_a_child_process_writes_into_no_real_home.py":
