@@ -11,17 +11,21 @@ reviewer landing a branch had to run three things and remember all three
 numbers. This is one read-only scan of all of them, plus the same scan at
 two git revisions with what got better and what got worse named.
 
-This module is a CONSUMER of the existing instrument, never a second copy:
-the definitions, mention counting (ledger-excluded, tokenised, dotted
-dispatch) and baseline reading all come from :mod:`commit_metrics`, so the
-report and the ratchet cannot drift on what "reachable" means.
+This module is a CONSUMER of the existing instrument, never a second copy.
+The scan itself -- definitions, mention counting (ledger-excluded,
+tokenised, dotted dispatch), the baseline, the ``_MIN_DEFINITIONS`` floor,
+``newly_unreachable`` and ``stale_in_baseline`` -- is
+``commit_metrics.reachability``, called with ``detail=`` so the rows this
+report NAMES are the rows that scan counted. There is one instrument, so
+the report and the ratchet cannot drift on what "reachable" means, and a
+root too small to be that population is refused by the same floor instead
+of being reported as a clean bill of health.
 
 What a line of the report means:
 
 * ``reached``  -- a product file other than the ``def`` line itself names
-  the callable. The entry shown is the FIRST MENTION (file:line), which is
-  a reference, not a proof of a call path: proving the call is the gate's
-  real-run probe's job, not this report's.
+  the callable. That entry is a reference, not a proof of a call path:
+  proving the call is the gate's real-run probe's job, not this report's.
 * ``test-only`` -- the suite names it, the product does not.
 * ``dead (nowhere)`` -- nothing anywhere names it: dead-code candidate.
 
@@ -29,20 +33,26 @@ Names the ledger has accepted are separated from NEW unreached names: a
 seen-and-accepted name and a fresh orphan are different findings.
 
 Coverage and benchmark are printed from measured artifacts or the report
-says "not measured" -- it never prints a number it did not read. The fast
-CI suite runs no coverage (``.github/workflows/ci.yml`` puts coverage on
-the nightly schedule), so the default coverage line is exactly that
-sentence; ``--coverage coverage.json`` (coverage.py's JSON report) turns it
-into per-file percentages and names the files at 0 %.
+says "not measured: <why>" -- it never prints a number it did not read.
+``--coverage`` takes the nightly CI's ``coverage.xml`` (Cobertura) as well
+as coverage.py's ``coverage.json``; a file that was named but cannot be
+read is "not measured" AND a non-zero exit, because a flag the operator
+passed and silence about it is the trap this report exists to avoid.
+
+Revisions are RESOLVED before they are compared. ``commit_metrics``
+matches a kept benchmark round by commit prefix, so passing it a symbolic
+revision (``origin/main``, ``HEAD``, a branch called ``dead``) matched
+nothing -- or, worse, a round whose commit merely starts with the same
+hex letters. Every revision this module compares is first turned into the
+full commit SHA by ``git rev-parse --verify rev^{commit}``.
 
 The scan is root-parameterized on purpose: the same product code answers
 the question for a fixture repository in a test and for this checkout, so
-the instrument is validated on inputs whose true answer is known (the
-fixture plants one unreached function and one dead helper and the report
-must name both) instead of only on the one tree whose truth nobody wrote
-down. The fixture mirrors the product layout (``delfin/agent/...``,
-``tests/``, ``tests/fixtures/unmounted_capabilities.txt``) because that is
-the population the instrument is defined on.
+the instrument is validated on inputs whose true answer is known. The
+fixture mirrors the product layout (``delfin/agent/...``, ``tests/``,
+``tests/fixtures/unmounted_capabilities.txt``) AND its size, because the
+``_MIN_DEFINITIONS`` floor is part of the instrument: a tree that is not
+the population is refused, not measured.
 """
 
 from __future__ import annotations
@@ -50,6 +60,7 @@ from __future__ import annotations
 import json
 import tarfile
 import tempfile
+import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
@@ -64,17 +75,24 @@ DISPLAY_CAP = 40
 
 _LEDGER = "tests/fixtures/unmounted_capabilities.txt"
 
+#: Wall-clock bound on one git read of the scanned repository. The lander
+#: runs this after every push, so a repository that makes git hang must not
+#: hold a landing: ``git archive`` of this tree measured ~1 s, and 120 s is
+#: two orders of magnitude above that.
+GIT_TIMEOUT_S = 120
+
 
 @dataclass
 class Snapshot:
     """One scan of one tree: definitions, who names them, what was read."""
 
     root: str = ""
+    #: The ``commit_metrics.reachability`` row -- the counts AND the ceiling
+    #: rule, so the report cannot disagree with the ratchet.
+    reach: dict[str, Any] = field(default_factory=dict)
     defs: dict[str, tuple[str, int]] = field(default_factory=dict)
     #: name -> mention count in the product trees (own def line excluded)
     product_hits: dict[str, int] = field(default_factory=dict)
-    #: name -> first "file:line" mentioning it in the product trees
-    first_entry: dict[str, str] = field(default_factory=dict)
     #: name -> mention count under tests/ (own def line NOT excluded, the
     #: ratchet's rule)
     test_hits: dict[str, int] = field(default_factory=dict)
@@ -82,21 +100,31 @@ class Snapshot:
     ledger: dict[str, str] = field(default_factory=dict)
     coverage: "dict[str, float] | None" = None
     coverage_note: str = ""
+    #: True when ``--coverage`` was given: an unreadable one is then an
+    #: error to exit non-zero on, not the same as passing no flag.
+    coverage_given: bool = False
     #: model -> {"round_id", "pass_rate", "passed", "n", "commit"}
     bench: dict[str, dict] = field(default_factory=dict)
     bench_note: str = ""
+    #: The store the bench numbers were read from (or asked for), so the
+    #: report says which history its numbers are about.
+    history_root: str = ""
+    #: False when the root was refused by the instrument's own floor.
+    measured: bool = False
+    error: str = ""
 
-    # -- classification ----------------------------------------------------
+    # -- classification (read off the one instrument's row) -----------------
     def unreached(self) -> list[str]:
-        return sorted(n for n in self.defs if self.product_hits.get(n, 0) == 0)
+        return list(self.reach.get("unmounted_names") or [])
 
     def unreached_new(self) -> list[str]:
         """Unreached AND not in the ledger: fresh orphans, the ratchet's
         catch. Names the ledger accepted are NOT called new here."""
-        return sorted(n for n in self.unreached() if n not in self.ledger)
+        return list(self.reach.get("newly_unreachable") or [])
 
     def unreached_ledger(self) -> list[str]:
-        return sorted(n for n in self.unreached() if n in self.ledger)
+        new = set(self.unreached_new())
+        return [n for n in self.unreached() if n not in new]
 
     def dead_nowhere(self) -> list[str]:
         """Nothing anywhere names them (product, suite, dotted spellings)."""
@@ -104,34 +132,90 @@ class Snapshot:
                       if self.test_hits.get(n, 0) == 0)
 
     def reached(self) -> list[str]:
-        return sorted(n for n in self.defs if self.product_hits.get(n, 0))
+        unreached = set(self.unreached())
+        return sorted(n for n in self.defs if n not in unreached)
 
 
-def _coverage_from_json(path: Path) -> "tuple[dict[str, float], str]":
-    """``{file: percent_covered}`` from a coverage.py JSON report."""
+def _coverage_from_xml(text: str) -> "tuple[dict[str, float], str]":
+    """``{file: percent}`` from the nightly CI's Cobertura ``coverage.xml``.
+
+    ``.github/workflows/ci.yml`` writes ``coverage.xml`` (``coverage xml``)
+    and keeps it as the ``coverage`` artifact; that artifact is the real
+    measured number this half is supposed to be fed by, so the reader takes
+    it as well as coverage.py's own JSON.
+    """
     try:
-        data = json.loads(path.read_text(errors="replace"))
-    except (OSError, json.JSONDecodeError) as exc:
-        return {}, f"coverage file unreadable ({exc.__class__.__name__})"
+        root = ET.fromstring(text)
+    except ET.ParseError as exc:
+        return {}, f"coverage XML unreadable ({exc})"
+    out: dict[str, float] = {}
+    for cls in root.iter("class"):
+        name = cls.get("filename") or ""
+        rate = cls.get("line-rate")
+        if not name or rate is None:
+            continue
+        try:
+            out[name] = float(rate) * 100.0
+        except ValueError:
+            continue
+    return out, ("" if out else "coverage XML lists no files")
+
+
+def _coverage_from_json(path: Path) -> "tuple[dict[str, float] | None, str]":
+    """``{file: percent_covered}`` from coverage.py's JSON report.
+
+    ``None`` plus the reason when the file was named but cannot be read: a
+    caller must be able to tell "measured zero" from "not measured", and
+    the difference decides the exit code.
+    """
+    try:
+        text = path.read_text(errors="replace")
+    except OSError as exc:
+        return None, (f"coverage file unreadable ({exc.__class__.__name__}: "
+                      f"{exc})")
+    stripped = text.lstrip()
+    if stripped.startswith("<"):
+        return _coverage_from_xml(text)
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError as exc:
+        return None, f"coverage file is neither JSON nor XML ({exc})"
     files = data.get("files")
     if not isinstance(files, dict):
-        return {}, "coverage JSON has no 'files' block"
+        return None, "coverage JSON has no 'files' block"
     out: dict[str, float] = {}
     for name, info in files.items():
         try:
             out[str(name)] = float(info["summary"]["percent_covered"])
         except (KeyError, TypeError, ValueError):
             continue
-    return out, ("" if out else "coverage JSON lists no files")
+    if not out:
+        return None, "coverage JSON lists no files"
+    return out, ""
 
 
-def _bench_last_per_model(history_root: "Path | str | None"
+def _bench_last_per_model(history_root: "Path | str | None",
+                          store: "str | None" = None
                           ) -> "tuple[dict[str, dict], str]":
-    """Latest graded round per model, from the kept benchmark history."""
+    """Latest graded round per model, from the kept benchmark history.
+
+    *store* receives the resolved root, so the report can say which history
+    its numbers came from. A root that does not exist is "not measured: no
+    history at <path>" -- an empty reading, not a 0 % rate.
+    """
     try:
         from . import bench_history
-        rounds = bench_history.load(history_root)
+        base = Path(history_root).expanduser() if history_root else Path(
+            bench_history.root())
     except Exception as exc:                    # root refused / store broken
+        return {}, f"benchmark history unreadable ({exc.__class__.__name__})"
+    if store is not None:
+        store.append(str(base))
+    if not base.is_dir():
+        return {}, f"not measured: no history at {base}"
+    try:
+        rounds = bench_history.load(base)
+    except Exception as exc:                    # store broken mid-read
         return {}, f"benchmark history unreadable ({exc.__class__.__name__})"
     out: dict[str, dict] = {}
     for rnd in rounds:                          # load() is oldest-first
@@ -152,52 +236,95 @@ def snapshot(root: "Path | str", *,
              read_bench: bool = True) -> Snapshot:
     """Full quality snapshot of the tree at *root* (read-only).
 
-    Every number comes from ``commit_metrics`` -- the same instrument the
-    ratchet test uses -- so a report line and a ratchet failure about the
-    same tree cannot disagree.
+    Every number comes from ``commit_metrics.reachability`` -- the same
+    instrument the ratchet measures with, called with ``detail=`` so the
+    names listed are the names counted -- so a report line and a ratchet
+    failure about the same tree cannot disagree.
     """
     from . import commit_metrics
 
     root = Path(root)
-    snap = Snapshot(root=str(root))
-    snap.defs = commit_metrics.definitions(root)
-    ledger_path = root / _LEDGER
-    snap.ledger = (commit_metrics.read_baseline(ledger_path)
-                   if ledger_path.is_file() else {})
-    snap.product_hits = commit_metrics.mentions(
-        root / "delfin", snap.defs, skip_own_definition=True,
-        skip_paths=[ledger_path], repo_root=root,
-        first_hits=snap.first_entry)
-    suite = root / "tests"
-    snap.test_hits = (commit_metrics.mentions(
-        suite, snap.defs, skip_own_definition=False,
-        skip_paths=[ledger_path], repo_root=root)
-        if suite.is_dir() else {n: 0 for n in snap.defs})
+    snap = Snapshot(root=str(root), coverage_given=coverage_json is not None)
+    detail: dict[str, Any] = {}
+    snap.reach = commit_metrics.reachability(root, detail=detail)
+    snap.measured = snap.reach.get("unmounted") is not None
+    snap.error = str(snap.reach.get("error") or "")
+    snap.defs = detail.get("defs", {})
+    snap.product_hits = detail.get("in_product", {})
+    snap.test_hits = detail.get("in_suite", {})
+    snap.ledger = detail.get("baseline", {})
     if coverage_json is not None:
         snap.coverage, snap.coverage_note = _coverage_from_json(
             Path(coverage_json))
     else:
         snap.coverage_note = (
-            "coverage not measured: the fast CI suite runs none (coverage "
-            "is nightly); pass --coverage <coverage.py json> to measure it")
+            "not measured: no --coverage file was given (the fast CI suite "
+            "runs none; coverage is nightly). Pass --coverage coverage.xml "
+            "from the nightly artifact, or a coverage.py JSON report")
     if read_bench:
-        snap.bench, snap.bench_note = _bench_last_per_model(bench_history_root)
+        store: list[str] = []
+        snap.bench, snap.bench_note = _bench_last_per_model(
+            bench_history_root, store)
+        snap.history_root = store[0] if store else ""
     return snap
 
 
-def export_rev(repo: "Path | str", rev: str) -> Path:
-    """Extract revision *rev* of *repo* into a fresh temp tree (read-only).
+def resolve_commit(repo: "Path | str", rev: str) -> str:
+    """The full commit SHA *rev* names, or ``ValueError``.
+
+    Every comparison below needs it: ``commit_metrics`` matches a kept
+    benchmark round by commit PREFIX, so a symbolic revision matched no
+    round ("kept rounds: 0") and a branch whose name looks like hex matched
+    an unrelated one. Resolving first makes both questions ask about the
+    commit a person meant.
+    """
+    proc = safe_git.run(["rev-parse", "--verify", "--quiet",
+                         f"{rev}^{{commit}}"], str(repo), timeout=60)
+    sha = (proc.stdout or "").strip()
+    if proc.returncode != 0 or not sha:
+        detail = (proc.stderr or "").strip()[:200]
+        raise ValueError(f"cannot resolve {rev!r} to a commit in {repo}"
+                         + (f": {detail}" if detail else ""))
+    return sha
+
+
+def merge_base(repo: "Path | str", base_rev: str, head_rev: str) -> str:
+    """The commit both revisions diverged from, or ``ValueError``.
+
+    The diff's BASE side must be the merge base, not the base branch's tip:
+    measured against current main, a branch showed "callables removed: 136"
+    -- every callable main gained since the fork, reported as this branch's
+    removal -- and 0 against the commit it actually forked from.
+    """
+    proc = safe_git.run(["merge-base", base_rev, head_rev], str(repo),
+                        timeout=60)
+    sha = (proc.stdout or "").strip()
+    if proc.returncode != 0 or not sha:
+        detail = (proc.stderr or "").strip()[:200]
+        raise ValueError(f"no merge base between {base_rev!r} and "
+                         f"{head_rev!r}" + (f": {detail}" if detail else ""))
+    return sha
+
+
+def export_rev(repo: "Path | str", rev: str, dest: "Path | str") -> Path:
+    """Extract revision *rev* of *repo* into *dest* (read-only).
 
     ``git archive`` so the tree holds exactly what the commit holds: the
     working tree's uncommitted files must not leak into a BASE side.
+
+    *dest* is the caller's: the extraction is a whole checkout (118 MB for
+    this tree), so whoever asked for it decides when it goes. The only
+    product caller is :func:`diff_revs_text`, which owns both sides in one
+    ``TemporaryDirectory`` -- a bare ``mkdtemp`` here left two such trees
+    behind on every landing.
     """
-    repo = Path(repo)
-    tmp = Path(tempfile.mkdtemp(prefix="delfin-quality-"))
+    dest = Path(dest)
+    dest.mkdir(parents=True, exist_ok=True)
     # Through safe_git, like every other git read in delfin/: the repository
     # this scans is one DELFIN does not control, and a plain subprocess would
     # run whatever its configuration and attributes name.
     proc = safe_git.run(["archive", "--format=tar", rev], str(repo),
-                        text=False, timeout=300)
+                        text=False, timeout=GIT_TIMEOUT_S)
     if proc.returncode != 0:
         raise ValueError(
             "git archive " + rev + " failed: "
@@ -205,10 +332,10 @@ def export_rev(repo: "Path | str", rev: str) -> Path:
     import io
     with tarfile.open(fileobj=io.BytesIO(proc.stdout)) as tar:
         try:
-            tar.extractall(tmp, filter="data")
+            tar.extractall(dest, filter="data")
         except TypeError:                       # older tarfile: no filter kw
-            tar.extractall(tmp)
-    return tmp
+            tar.extractall(dest)
+    return dest
 
 
 @dataclass
@@ -217,27 +344,49 @@ class DiffResult:
     head: str = ""
     improved: list[str] = field(default_factory=list)    # unreached -> reached
     regressed: list[str] = field(default_factory=list)   # reached -> unreached
+    #: dead at BASE and not dead at HEAD -- the name was deleted, or it
+    #: gained the reference that made it live. Both are the same finding to
+    #: a reader: this branch left one fewer dead name behind.
     dead_removed: list[str] = field(default_factory=list)
     dead_added: list[str] = field(default_factory=list)
     defined_added: list[str] = field(default_factory=list)
     defined_removed: list[str] = field(default_factory=list)
     bench: list[dict[str, Any]] = field(default_factory=list)
+    #: Per side: did the scan read a population at all? A side whose tree
+    #: has no ``delfin/agent`` is NOT a clean diff, it is unmeasured.
+    base_measured: bool = True
+    head_measured: bool = True
+    base_found: int = 0
+    head_found: int = 0
+    base_error: str = ""
+    head_error: str = ""
+
+    @property
+    def measured(self) -> bool:
+        return self.base_measured and self.head_measured
 
 
 def diff_snapshots(a: Snapshot, b: Snapshot,
                    a_label: str = "BASE", b_label: str = "HEAD") -> DiffResult:
     """Name-level better/worse between two snapshots (pure, no re-scan)."""
-    d = DiffResult(base=a_label, head=b_label)
+    d = DiffResult(base=a_label, head=b_label,
+                   base_measured=a.measured, head_measured=b.measured,
+                   base_found=len(a.defs), head_found=len(b.defs),
+                   base_error=a.error, head_error=b.error)
+    if not d.measured:
+        return d
+    a_dead = set(a.dead_nowhere())
+    b_dead = set(b.dead_nowhere())
     for name in sorted(set(a.defs) | set(b.defs)):
         was, now = name in a.defs, name in b.defs
         if was and not now:
             d.defined_removed.append(name)
-            if name in a.dead_nowhere():
+            if name in a_dead:
                 d.dead_removed.append(name)
             continue
         if now and not was:
             d.defined_added.append(name)
-            if name in b.dead_nowhere():
+            if name in b_dead:
                 d.dead_added.append(name)
             continue
         a_re = a.product_hits.get(name, 0) > 0
@@ -246,6 +395,14 @@ def diff_snapshots(a: Snapshot, b: Snapshot,
             d.improved.append(name)
         elif a_re and not b_re:
             d.regressed.append(name)
+        # A dead name that gained SOME reference (the suite, a string, a
+        # dotted dispatch) is no longer a dead candidate even while the
+        # product still does not reach it. Counting only deletions left
+        # exactly that improvement unreported.
+        if name in a_dead and name not in b_dead:
+            d.dead_removed.append(name)
+        elif name in b_dead and name not in a_dead:
+            d.dead_added.append(name)
     return d
 
 
@@ -254,15 +411,22 @@ def bench_verdict(base_rev: str, head_rev: str, repo: "Path | str",
                   ) -> "tuple[list[dict], str]":
     """The benchmark's own better/worse verdict between two commits.
 
-    Delegates to ``commit_metrics.compare_quality``: rounds must be
-    comparable on seed mode / task-set / model, and only a Newcombe
-    interval excluding zero is called better or worse. Empty list plus a
-    reason when no rounds exist for either side -- never a 0% claim.
+    Both revisions are resolved to commits first (see :func:`resolve_commit`):
+    ``commit_metrics.compare_quality`` matches kept rounds by commit prefix,
+    so a symbolic revision silently found none. It otherwise delegates:
+    rounds must be comparable on seed mode / task-set / model, and only a
+    Newcombe interval excluding zero is called better or worse. Empty list
+    plus a reason when no rounds exist for either side -- never a 0 % claim.
     """
     from . import commit_metrics
     try:
+        base_sha = resolve_commit(repo, base_rev)
+        head_sha = resolve_commit(repo, head_rev)
+    except ValueError as exc:
+        return [], f"not measured: {exc}"
+    try:
         rows = commit_metrics.compare_quality(
-            base_rev, head_rev,
+            base_sha, head_sha,
             Path(history_root) if history_root else None)
     except Exception as exc:
         return [], f"benchmark comparison unreadable ({exc.__class__.__name__})"
@@ -275,18 +439,22 @@ def bench_verdict(base_rev: str, head_rev: str, repo: "Path | str",
 
 def touched_coverage_lines(repo: "Path | str", base_rev: str, head_rev: str,
                            snap_head: Snapshot) -> list[str]:
-    """Per-file coverage of the files BASE..HEAD touched (HEAD-side scan).
+    """Per-file coverage of the files BASE...HEAD touched (HEAD-side scan).
+
+    Three-dot, so the list is what THIS branch changed relative to where it
+    forked -- with the merge base as *base_rev* the two spellings agree, and
+    the three-dot form keeps it right if a caller passes a branch tip.
 
     The diff's coverage question is "did the touched files run in the fast
-    suite"; only a measured coverage JSON can answer it, so without one the
-    honest line is the note, not a number.
+    suite"; only a measured coverage artifact can answer it, so without one
+    the honest line is the note, not a number.
     """
     # safe_git.run is text by default, so stdout/stderr are str here.
-    proc = safe_git.run(["diff", "--name-only", base_rev, head_rev], str(repo),
-                        timeout=300)
+    proc = safe_git.run(["diff", "--name-only", f"{base_rev}...{head_rev}"],
+                        str(repo), timeout=GIT_TIMEOUT_S)
     if proc.returncode != 0:
         return ["  coverage of touched files: git diff failed ("
-                + proc.stderr[:120] + ")"]
+                + (proc.stderr or "")[:120] + ")"]
     touched = [f for f in proc.stdout.splitlines()
                if f.endswith(".py")]
     if not touched:
@@ -304,27 +472,59 @@ def touched_coverage_lines(repo: "Path | str", base_rev: str, head_rev: str,
     return out
 
 
+def _unmeasured_side(rev: str, found: int, error: str) -> str:
+    """The one honest sentence for a side the scan refused."""
+    hint = f"found {found}" if found else "found none"
+    return (f"  not measured: no module-level callables under delfin/agent "
+            f"at {rev} ({hint}; the scan is defined on that population)")
+
+
 def diff_revs_text(repo: "Path | str", base_rev: str, head_rev: str, *,
                    coverage_json: "Path | str | None" = None,
-                   bench_history_root: "Path | str | None" = None) -> str:
+                   bench_history_root: "Path | str | None" = None
+                   ) -> "tuple[str, bool]":
     """The rendered BASE->HEAD quality diff of one repository.
 
     Both sides come from ``git archive`` of the named revisions, never the
     working tree: uncommitted files must not read as either side. Used by
-    the ``quality diff`` command AND by the lander when it opens a PR --
+    ``delfin-agent metrics diff`` AND by the lander when it opens a PR --
     one mechanism, one text.
+
+    The BASE side is the MERGE BASE of the two revisions, and both sides are
+    resolved to commits first (see :func:`merge_base` and
+    :func:`resolve_commit`).
+
+    Both extractions live in ONE ``TemporaryDirectory`` this function owns
+    and removes on every path, including the raising ones: each is a full
+    tree (118 MB here), the lander runs this after every push, and a
+    ``mkdtemp`` that nobody removed filled the shared ``/tmp`` two trees at
+    a time.
+
+    Returns ``(text, measured)``. ``measured`` is False when either side was
+    not a population the scan could read, or when a ``--coverage`` file was
+    given and could not be read: the text then says what was not measured
+    and the command must not exit 0.
     """
-    base_tree = export_rev(repo, base_rev)
-    head_tree = export_rev(repo, head_rev)
-    b = snapshot(base_tree, coverage_json=coverage_json,
-                 bench_history_root=bench_history_root, read_bench=False)
-    h = snapshot(head_tree, coverage_json=coverage_json,
-                 bench_history_root=bench_history_root, read_bench=False)
-    d = diff_snapshots(b, h, base_rev, head_rev)
-    rows, note = bench_verdict(base_rev, head_rev, repo, bench_history_root)
-    text = render_diff(d, bench_rows=rows, bench_note=note)
-    extra = touched_coverage_lines(repo, base_rev, head_rev, h)
-    return text + "\n\n## coverage of touched files\n" + "\n".join(extra)
+    base_sha = resolve_commit(repo, base_rev)
+    head_sha = resolve_commit(repo, head_rev)
+    base_side = merge_base(repo, base_sha, head_sha)
+    with tempfile.TemporaryDirectory(prefix="delfin-quality-") as tmp:
+        tmp_path = Path(tmp)
+        base_tree = export_rev(repo, base_side, tmp_path / "base")
+        head_tree = export_rev(repo, head_sha, tmp_path / "head")
+        b = snapshot(base_tree, coverage_json=coverage_json,
+                     bench_history_root=bench_history_root, read_bench=False)
+        h = snapshot(head_tree, coverage_json=coverage_json,
+                     bench_history_root=bench_history_root, read_bench=False)
+        d = diff_snapshots(b, h, f"{base_rev} (merge base {base_side[:9]})",
+                           head_rev)
+        rows, note = bench_verdict(base_sha, head_sha, repo,
+                                   bench_history_root)
+        text = render_diff(d, bench_rows=rows, bench_note=note)
+        extra = touched_coverage_lines(repo, base_side, head_sha, h)
+    measured = d.measured and not (h.coverage_given and h.coverage is None)
+    return (text + "\n\n## coverage of touched files\n" + "\n".join(extra),
+            measured)
 
 
 def _clip(names: list[str], cap: int = DISPLAY_CAP) -> str:
@@ -340,28 +540,34 @@ def _clip(names: list[str], cap: int = DISPLAY_CAP) -> str:
 def render_report(snap: Snapshot, *, label: str = "",
                   cap: int = DISPLAY_CAP) -> str:
     t = snap.test_hits
-    ur_new = snap.unreached_new()
-    ur_led = snap.unreached_ledger()
     lines = [f"# quality report{' ' + label if label else ''} "
              f"(root: {snap.root})"]
-    if not snap.defs:
-        # The ratchet's own lesson: a scan that read nothing must not
-        # report "nothing unreachable" -- an empty root is not measured,
-        # it is a broken root.
-        lines.append("ERROR: the scan found NO module-level callables under "
-                     f"{snap.root} -- this root was not measured, and the "
-                     "counts below are not counts of zero")
+    if not snap.measured:
+        # The ratchet's own lesson, now the instrument's own floor: a root
+        # that does not hold the population was NOT measured, and printing
+        # zeros for it would read as a clean bill of health.
+        lines.append("not measured: " + (snap.error or "the scan was refused"))
+        lines.append(f"module-level callables found: {len(snap.defs)}")
+        return "\n".join(lines)
+    ur_new = snap.unreached_new()
+    ur_led = snap.unreached_ledger()
     lines.append(f"module-level callables defined: {len(snap.defs)}")
-    lines.append(f"reached from product code: {len(snap.reached())}")
-    lines.append(f"unreached by product code: {len(ur_new) + len(ur_led)} "
+    lines.append(f"unreached by product code: {len(snap.unreached())} "
                  f"(new/orphan {len(ur_new)}, accepted in ledger "
-                 f"{len(ur_led)})")
+                 f"{len(ur_led)}; ceiling {snap.reach.get('ceiling')}, "
+                 f"within ceiling "
+                 f"{'yes' if snap.reach.get('within_ceiling') else 'no'})")
+    lines.append(f"reached from product code: {len(snap.reached())}")
     lines.append(f"dead-code candidates (nothing anywhere names them): "
                  f"{len(snap.dead_nowhere())}")
+    stale = snap.reach.get("stale_in_baseline") or []
+    if stale:
+        lines.append(f"ledger names that are now reached ({len(stale)}): "
+                     + _clip(list(stale), cap))
     lines.append("")
     lines.append(f"## unreached, NOT in the ledger ({len(ur_new)})")
     for n in ur_new[:cap]:
-        f, ln = snap.defs[n]
+        f, ln = snap.defs.get(n, ("?", 0))
         tier = "dead (nothing names it)" if t.get(n, 0) == 0 else "test-only"
         lines.append(f"  {n}  {f}:{ln}  [{tier}]")
     if len(ur_new) > cap:
@@ -382,7 +588,11 @@ def render_report(snap: Snapshot, *, label: str = "",
         if snap.coverage_note:
             lines.append(f"  note: {snap.coverage_note}")
     lines.append("")
-    lines.append("## benchmark, last graded round per model")
+    lines.append("## benchmark, last graded round per model "
+                 "(global history: every kept round of this store, whatever "
+                 "workspace ran it)")
+    if snap.history_root:
+        lines.append(f"  history: {snap.history_root}")
     if not snap.bench:
         lines.append(f"  {snap.bench_note or 'no graded rounds kept'}")
     for model, r in sorted(snap.bench.items()):
@@ -396,23 +606,36 @@ def render_diff(diff: DiffResult, *, cap: int = DISPLAY_CAP,
                 bench_rows: "Optional[list[dict]]" = None,
                 bench_note: str = "") -> str:
     lines = [f"# quality diff {diff.base} -> {diff.head}"]
-    lines.append(f"improved (unreached -> reached): {len(diff.improved)}")
-    lines.append("  " + _clip(diff.improved, cap))
-    lines.append(f"regressed (reached -> unreached): {len(diff.regressed)}")
-    lines.append("  " + _clip(diff.regressed, cap))
-    lines.append(f"dead names removed: {len(diff.dead_removed)}  |  "
-                 f"new dead names: {len(diff.dead_added)}")
-    if diff.dead_added:
-        lines.append("  new dead: " + _clip(diff.dead_added, cap))
-    lines.append(f"callables removed: {len(diff.defined_removed)}  |  "
-                 f"added: {len(diff.defined_added)}")
+    if not diff.measured:
+        # An unmeasured side is not a clean diff. Printing "callables
+        # removed: 0 | added: 0" for a tree the scan never read is the
+        # same trap as "0 unreachable" for an empty root.
+        if not diff.base_measured:
+            lines.append(_unmeasured_side(diff.base, diff.base_found,
+                                          diff.base_error))
+        if not diff.head_measured:
+            lines.append(_unmeasured_side(diff.head, diff.head_found,
+                                          diff.head_error))
+    else:
+        lines.append(f"improved (unreached -> reached): {len(diff.improved)}")
+        lines.append("  " + _clip(diff.improved, cap))
+        lines.append(f"regressed (reached -> unreached): {len(diff.regressed)}")
+        lines.append("  " + _clip(diff.regressed, cap))
+        lines.append(f"dead names removed: {len(diff.dead_removed)}  |  "
+                     f"new dead names: {len(diff.dead_added)}")
+        if diff.dead_added:
+            lines.append("  new dead: " + _clip(diff.dead_added, cap))
+        lines.append(f"callables removed: {len(diff.defined_removed)}  |  "
+                     f"added: {len(diff.defined_added)}")
     lines.append("")
-    lines.append("## benchmark delta")
+    lines.append("## benchmark delta (global history: rounds kept for these "
+                 "commits, whatever workspace ran them)")
     if bench_rows:
         for r in bench_rows:
             lines.append(
                 f"  {r.get('number')}: {r.get('verdict')}"
                 + (f" ({r.get('reason')})" if r.get("reason") else ""))
     else:
-        lines.append(f"  not measured: {bench_note or 'no rounds kept for either commit'}")
+        lines.append("  not measured: "
+                     + (bench_note or "no rounds kept for either commit"))
     return "\n".join(lines)

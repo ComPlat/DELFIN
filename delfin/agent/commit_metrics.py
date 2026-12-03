@@ -124,19 +124,13 @@ def definitions(tree_root: Path, definition_root: Optional[Path] = None
 
 def mentions(tree_root: Path, defs: dict, *, skip_own_definition: bool,
              skip_paths: Iterable[Path] = (),
-             repo_root: Optional[Path] = None,
-             first_hits: Optional[dict] = None) -> dict[str, int]:
+             repo_root: Optional[Path] = None) -> dict[str, int]:
     """How often each name is mentioned under *tree_root*.
 
     Python files are tokenised, so a name in a comment does not count while a
     name in a string literal does -- that is name-based dispatch, which is a
     real reference. Everything else readable as text is scanned for words,
     which is how a module named from YAML is found.
-
-    *first_hits*, when a dict is passed, is filled with the FIRST mention of
-    each name as ``"relpath:line"`` -- the entry point a quality report
-    shows. It records a reference, not a proof of a call path. Default
-    ``None``: existing callers see the same counts and pay nothing extra.
 
     *repo_root* is what ``defs``' paths are relative to, and it defaults to
     *tree_root*. It has to be passed when the scan covers a SUBTREE -- the
@@ -178,27 +172,16 @@ def mentions(tree_root: Path, defs: dict, *, skip_own_definition: bool,
                                 and tok.start[0] == defs[name][1]):
                             continue
                         hits[name] += 1
-                        if (first_hits is not None
-                                and name not in first_hits):
-                            first_hits[name] = f"{rel}:{tok.start[0]}"
                     elif tok.type == tokenize.STRING:
                         for word in _WORD.findall(tok.string):
                             if word in hits:
                                 hits[word] += 1
-                                if (first_hits is not None
-                                        and word not in first_hits):
-                                    first_hits[word] = (
-                                        f"{rel}:{tok.start[0]}")
                 continue
             except (tokenize.TokenError, IndentationError, SyntaxError):
                 pass        # unparseable: fall through to the word scan
         for word in _WORD.findall(text):
             if word in hits:
                 hits[word] += 1
-                if first_hits is not None and word not in first_hits:
-                    idx = text.find(word)
-                    first_hits[word] = (
-                        f"{rel}:{text.count(chr(10), 0, idx) + 1}")
     count_dotted_dispatch(tree_root, hits, skip_paths=skip)
     return hits
 
@@ -244,12 +227,19 @@ def read_baseline(path: Path) -> dict[str, str]:
     return rows
 
 
-def reachability(tree_root: Path) -> dict[str, Any]:
+def reachability(tree_root: Path, *, detail: Optional[dict] = None
+                 ) -> dict[str, Any]:
     """The unmounted capabilities, their tiers, and the ratchet's ceiling.
 
     Reported as counts over a STATED population: module-level callables under
     the ratchet's ``_SCAN_DIRS``. A count from another root answers another question and
     is not quoted against the 86 ceiling.
+
+    *detail*, when a dict is passed, is filled with the scan itself
+    (``defs``, ``in_product``, ``in_suite``, ``baseline``) so a caller that
+    has to NAME the rows -- the quality report does -- does not walk the
+    same tree a second time and cannot disagree with these numbers. A root
+    below the floor fills nothing: that scan did not happen.
     """
     tree_root = Path(tree_root)
     defs = definitions(tree_root)
@@ -292,6 +282,9 @@ def reachability(tree_root: Path) -> dict[str, Any]:
         tiers["test-only" if in_suite.get(name) else "nowhere"] += 1
     newly = sorted(n for n in unmounted if n not in baseline)
     stale = sorted(n for n in baseline if n not in unmounted)
+    if detail is not None:
+        detail.update(defs=defs, in_product=in_product, in_suite=in_suite,
+                      baseline=baseline)
     return {
         "population": "module-level callables under " + ", ".join(_SCAN_DIRS[:2]),
         "callables_defined": len(defs),

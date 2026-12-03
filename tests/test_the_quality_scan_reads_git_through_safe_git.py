@@ -14,6 +14,7 @@ went through safe_git but lost its output would fail as well.
 from __future__ import annotations
 
 import subprocess
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -84,9 +85,13 @@ def observed(monkeypatch):
 def test_export_rev_reads_the_revision_through_safe_git(repo, observed):
     """``export_rev`` returns the commit's tree AND used safe_git to get it."""
     calls, plain = observed
-    tree = quality.export_rev(repo, "HEAD")
-    assert (tree / "delfin" / "app.py").read_text().count("def ") == 2, \
-        "the extracted tree is not the HEAD revision"
+    # The destination is the CALLER's: the extraction is a whole checkout,
+    # so the caller decides when it goes (``diff_revs_text`` owns both in
+    # one TemporaryDirectory). The test's own tmp dir is that caller.
+    with tempfile.TemporaryDirectory() as room:
+        tree = quality.export_rev(repo, "HEAD", Path(room) / "head")
+        assert (tree / "delfin" / "app.py").read_text().count("def ") == 2, \
+            "the extracted tree is not the HEAD revision"
     assert any(c[:1] == ["archive"] for c in calls), \
         f"export_rev never called safe_git.run: {calls}"
     assert not plain, f"export_rev ran git outside safe_git: {plain}"

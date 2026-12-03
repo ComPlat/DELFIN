@@ -94,6 +94,11 @@ LEDGER = "test-only\trun\tdelfin/agent/entry.py:4\n"
 
 PACKING = "[build-system]\nrequires = []\n"
 
+#: The instrument's floor is part of it: a root with fewer module-level
+#: callables than this is refused rather than measured. The fixture has to
+#: clear it to be the population the report is defined on.
+FILLER_N = 320
+
 
 def _git(repo: Path, *args: str) -> str:
     proc = subprocess.run(
@@ -102,6 +107,22 @@ def _git(repo: Path, *args: str) -> str:
         cwd=repo, capture_output=True, text=True)
     assert proc.returncode == 0, proc.stderr
     return proc.stdout.strip()
+
+
+def _filler_source(n: int = FILLER_N) -> str:
+    """Module-level callables that reach each other through one dispatch
+    dict -- the population the instrument is defined on."""
+    out = ['"""fixture filler: reached through one dispatch dict"""', ""]
+    for i in range(n):
+        out.append(f"def reached_{i}():")
+        out.append(f"    return {i}")
+        out.append("")
+    out.append("DISPATCH = {")
+    for i in range(n):
+        out.append(f'    "reached_{i}": reached_{i},')
+    out.append("}")
+    out.append("")
+    return "\n".join(out)
 
 
 @pytest.fixture()
@@ -113,6 +134,12 @@ def fixture_repo(tmp_path: Path) -> Path:
     (repo / "delfin" / "agent" / "__init__.py").write_text("")
     (repo / "delfin" / "agent" / "app.py").write_text(APP_A)
     (repo / "delfin" / "agent" / "entry.py").write_text(ENTRY_A)
+    # The instrument refuses a root below `commit_metrics._MIN_DEFINITIONS`,
+    # and that floor is part of what the report must keep (a root too small
+    # to be the population is NOT measured, never "zero unreachable"). So
+    # the fixture is the population: the filler's callables are reached
+    # through one dispatch dict, exactly as the product names its own.
+    (repo / "delfin" / "agent" / "filler.py").write_text(_filler_source())
     (repo / "tests" / "test_app.py").write_text(SUITE)
     (repo / "tests" / "fixtures" / "unmounted_capabilities.txt").write_text(
         LEDGER)
@@ -160,12 +187,14 @@ def test_report_names_the_planted_orphan_and_the_planted_dead_name(
     # the state whose ground truth this test asserts.
     _git(fixture_repo, "checkout", _base(fixture_repo), "--",
          "delfin/agent/entry.py")
-    rc, out, err = _main(["quality", "report", "--root", str(fixture_repo),
+    rc, out, err = _main(["metrics", "report", "--root", str(fixture_repo),
                           "--bench-history", str(bh)], capsys)
     assert rc == 0, err
-    assert "module-level callables defined: 4" in out, out
-    assert "unreached by product code: 3 (new/orphan 2, accepted in ledger 1)" \
-        in out, out
+    # The 4 the fixture plants plus the filler: the population the
+    # instrument is defined on, so these are read as counts, not refused.
+    assert f"module-level callables defined: {FILLER_N + 4}" in out, out
+    assert "unreached by product code: 3 " in out, out
+    assert "new/orphan 2, accepted in ledger 1" in out, out
     assert "dead-code candidates (nothing anywhere names them): 1" in out, out
     # The orphan row, with its file:line and its measured tier.
     assert "never_reached_entry" in out and "delfin/agent/app.py" in out
@@ -193,6 +222,7 @@ def test_report_reads_a_coverage_json_it_is_given(tmp_path, capsys):
     naming the files at 0% -- the fast-suite blind spot made visible."""
     repo = tmp_path / "covproj"
     (repo / "delfin" / "agent").mkdir(parents=True)
+    (repo / "delfin" / "agent" / "filler.py").write_text(_filler_source())
     (repo / "delfin" / "agent" / "m.py").write_text(
         "def used():\n    return 1\n\n\ndef other():\n    return 2\n")
     (repo / "delfin" / "agent" / "never_tested.py").write_text(
@@ -206,7 +236,7 @@ def test_report_reads_a_coverage_json_it_is_given(tmp_path, capsys):
     }}))
     bh = tmp_path / "emptybench"
     bh.mkdir()
-    rc, out, err = _main(["quality", "report", "--root", str(repo),
+    rc, out, err = _main(["metrics", "report", "--root", str(repo),
                           "--coverage", str(cov),
                           "--bench-history", str(bh)], capsys)
     assert rc == 0, err
@@ -222,12 +252,13 @@ def test_report_on_an_empty_root_says_not_measured(tmp_path, capsys):
     empty.mkdir()
     bh = tmp_path / "emptybench"
     bh.mkdir()
-    rc, out, err = _main(["quality", "report", "--root", str(empty),
+    rc, out, err = _main(["metrics", "report", "--root", str(empty),
                           "--bench-history", str(bh)], capsys)
-    assert rc == 0, err
+    # A root that was never opened exits NON-ZERO: zero would read as a
+    # measured tree with nothing to report.
+    assert rc != 0, out
     assert "not measured" in out, out
-    assert "reached from product code: 0" not in out.split(
-        "ERROR")[0] or "ERROR" in out, out
+    assert "reached from product code" not in out, out
 
 
 def test_more_rows_than_the_display_cap_still_report_the_true_count(
@@ -237,12 +268,13 @@ def test_more_rows_than_the_display_cap_still_report_the_true_count(
     (+5 more)."""
     repo = tmp_path / "many"
     (repo / "delfin" / "agent").mkdir(parents=True)
+    (repo / "delfin" / "agent" / "filler.py").write_text(_filler_source())
     body = "\n".join(f"def orphan_{i}():\n    return {i}\n"
                      for i in range(45))
     (repo / "delfin" / "agent" / "many.py").write_text(body)
     bh = tmp_path / "emptybench"
     bh.mkdir()
-    rc, out, err = _main(["quality", "report", "--root", str(repo),
+    rc, out, err = _main(["metrics", "report", "--root", str(repo),
                           "--bench-history", str(bh)], capsys)
     assert rc == 0, err
     assert "unreached by product code: 45" in out, out
@@ -260,7 +292,7 @@ def test_diff_over_two_commits_names_the_improvement(fixture_repo,
     benchmark delta from thin air."""
     bh = tmp_path / "emptybench"
     bh.mkdir()
-    rc, out, err = _main(["quality", "diff", _base(fixture_repo),
+    rc, out, err = _main(["metrics", "diff", _base(fixture_repo),
                           _head(fixture_repo), "--root", str(fixture_repo),
                           "--bench-history", str(bh)], capsys)
     assert rc == 0, err
@@ -281,7 +313,7 @@ def test_diff_with_no_change_between_commits_names_nothing(fixture_repo,
     bh = tmp_path / "emptybench"
     bh.mkdir()
     h = _head(fixture_repo)
-    rc, out, err = _main(["quality", "diff", h, h,
+    rc, out, err = _main(["metrics", "diff", h, h,
                           "--root", str(fixture_repo),
                           "--bench-history", str(bh)], capsys)
     assert rc == 0, err
