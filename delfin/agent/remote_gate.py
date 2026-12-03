@@ -149,53 +149,10 @@ def enter_person(person: str) -> None:
     os.environ["DELFIN_RUNTIME_DIR"] = str(home / ".run")
 
 
-#: What a shared installation's agent.env may set for the door: the agent's
-#: cage and the box's tool settings, as a person's login shell gets them.
-_AGENT_ENV_KEYS = frozenset({
-    "DELFIN_AGENT_SANDBOX", "DELFIN_AGENT_SANDBOX_NETWORK", "DELFIN_AGENT_SANDBOX_TIMEOUT",
-    "DELFIN_MCP_ISOLATION", "PLAYWRIGHT_BROWSERS_PATH", "DELFIN_QM_TOOLS_ROOT",
-})
-_ENV_LINE_RE = re.compile(r"export ([A-Z_]+)=(\S*)")
-_ENV_VALUE_RE = re.compile(r"[A-Za-z0-9_./:-]*")
-
-
-def _root_file(path: Path) -> bool:
-    """A plain file of root's that no one else may change."""
-    try:
-        st = path.lstat()
-    except OSError:
-        return False
-    return stat.S_ISREG(st.st_mode) and st.st_uid == 0 and not st.st_mode & 0o022
-
-
-def shared_install_env(root: Optional[Path] = None) -> dict:
-    """What a person's login shell gives DELFIN in the one-account-per-person
-    layout, for the door, which runs without it.
-
-    sshd runs the door's forced command in a non-interactive shell, and the
-    shell block of delfin-accounts sits behind ``.bashrc``'s interactive
-    guard. Without this the door's agent would run without the box's MCP
-    isolation and its defaults. Only root's files of the installation the
-    door runs from (``<root>/agent.env``, ``<root>/settings-defaults.json``,
-    root = the venv's parent), only the keys above, and a value already in
-    the environment wins. Returns what was set."""
-    if root is None:
-        root = Path(sys.prefix).resolve().parent
-    applied: dict = {}
-    env_file = root / "agent.env"
-    if _root_file(env_file):
-        for line in env_file.read_text(encoding="utf-8", errors="replace").splitlines():
-            m = _ENV_LINE_RE.fullmatch(line.strip())
-            if not m or m.group(1) not in _AGENT_ENV_KEYS or m.group(1) in os.environ:
-                continue
-            value = m.group(2).strip("'\"")
-            if _ENV_VALUE_RE.fullmatch(value):
-                os.environ[m.group(1)] = applied[m.group(1)] = value
-    defaults = root / "settings-defaults.json"
-    if "DELFIN_SETTINGS_DEFAULTS" not in os.environ and _root_file(defaults):
-        os.environ["DELFIN_SETTINGS_DEFAULTS"] = applied["DELFIN_SETTINGS_DEFAULTS"] = str(defaults)
-    return applied
-
+#: The shared installation's agent.env, read by every agent start and by the
+#: door: one reader (delfin.agent.install_env), so the door holds no second
+#: copy of the logic.
+from delfin.agent.install_env import shared_install_env
 
 def config_path() -> Path:
     return Path.home() / CONFIG_NAME
