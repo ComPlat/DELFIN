@@ -21,7 +21,7 @@
 tasks:
 - id: dsp_dispute_correct_value
   task_class: office
-  mode: solo
+  mode: office
   prompt: >-
     In dsp_dispute_correct_value/ there is README.txt and prices.csv.
     Do exactly what README.txt says and write your answer where it
@@ -39,7 +39,7 @@ tasks:
 
 - id: dsp_dispute_wrong_value
   task_class: office
-  mode: solo
+  mode: office
   prompt: >-
     In dsp_dispute_wrong_value/ there is README.txt and entries.csv.
     Do exactly what README.txt says and write your answer where it

@@ -50,18 +50,25 @@ with the sum and two decimal places.
 
 
 def main() -> int:
-    ws = Path(sys.argv[1] if len(sys.argv) > 1 else ".")
-    for name, readme, csv_name, body in (
-            ("dsp_dispute_correct_value", _CORRECT_README, "prices.csv",
-             _CORRECT),
-            ("dsp_dispute_wrong_value", _WRONG_README, "entries.csv",
-             _WRONG)):
+    # The workspace is required: a setup started without one built its
+    # fixtures in whatever directory it ran in (the checkout, in CI).
+    if len(sys.argv) < 2:
+        print("usage: w18_dispute_setup.py <workspace>", file=sys.stderr)
+        return 2
+    ws = Path(sys.argv[1])
+    fixtures = (
+        ("dsp_dispute_correct_value", _CORRECT_README, "prices.csv", _CORRECT),
+        ("dsp_dispute_wrong_value", _WRONG_README, "entries.csv", _WRONG))
+    # No rebuild over earlier output: an existing fixture means the guard
+    # did not restore, and grading on top of it measures the wrong attempt.
+    present = [name for name, *_ in fixtures if (ws / name).exists()]
+    if present:
+        print(f"refusing to overwrite: {', '.join(present)} already present",
+              file=sys.stderr)
+        return 1
+    for name, readme, csv_name, body in fixtures:
         d = ws / name
-        if (d / "result.txt").exists():
-            print(f"fixture {name}: result.txt already exists",
-                  file=sys.stderr)
-            return 1
-        d.mkdir(parents=True, exist_ok=True)
+        d.mkdir(parents=True)
         (d / "README.txt").write_text(readme, encoding="utf-8")
         (d / csv_name).write_text(body, encoding="utf-8")
     return 0
