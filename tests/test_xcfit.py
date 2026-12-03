@@ -253,3 +253,35 @@ def test_jax_pbe_has_uniform_limit_and_exchange_scaling():
         factor**4 * exchange(rho, sigma)[0],
         rtol=1e-12,
     )
+
+
+def test_real_numerical_trial_through_delphin_application(tmp_path, monkeypatch):
+    pytest.importorskip("pyscf")
+    pytest.importorskip("jax")
+    from delfin.tools.platform import run_application
+    from delfin.xcfit.artifacts import write_report
+    from delfin.xcfit.trials import prepare_request
+
+    monkeypatch.setenv("DELFIN_STATE", str(tmp_path / "state"))
+    request = prepare_request(
+        read_json(EXAMPLES / "smoke.json"),
+        Candidate("jax-pbe", "pbe_x"),
+        Settings(basis="sto-3g", grid_level=1),
+        study_id="native-acceptance",
+        proposal_id="pbe-control",
+        hypothesis="Native dispatch reproduces the PBE control",
+        max_species=2,
+        wall_seconds=90,
+    )
+    path = tmp_path / "request.json"
+    write_report(path, request)
+    result = run_application(
+        "xc_development_trial", request=str(path), cores=1, work_dir=tmp_path / "native"
+    )
+    assert result.ok, result.pipeline_result
+    assert result.outputs["metrics"]["mae_kcal_mol"] < 1e-8
+    (report_path,) = (tmp_path / "native").rglob("trial.json")
+    report = read_json(report_path)
+    assert report["evaluation"]["species"]["h2_a"]["candidate_scf_converged"] is True
+    assert report["evaluation"]["species"]["h2_a"]["energy_hartree"] < -1
+    assert report["proposal_id"] == "pbe-control"

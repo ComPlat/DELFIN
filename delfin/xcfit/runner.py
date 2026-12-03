@@ -7,7 +7,6 @@ import platform
 import time
 from dataclasses import asdict
 from importlib.metadata import PackageNotFoundError, version
-from pathlib import Path
 
 from .schema import HARTREE_TO_KCAL_MOL, Candidate, digest, validate_dataset
 
@@ -94,15 +93,9 @@ def run(
                 "wall_seconds": time.perf_counter() - species_start,
             }
     rows, metrics = score(reactions, results)
-    packages = {}
-    for name in ("delfin-complat", "numpy", "scipy", "pyscf", "jax", "jaxlib"):
-        try:
-            packages[name] = version(name)
-        except PackageNotFoundError:
-            packages[name] = None
-    implementation = digest(
-        {p.name: p.read_text() for p in sorted(Path(__file__).parent.glob("*.py"))}
-    )
+    from .trials import implementation_digest
+
+    implementation = implementation_digest()
     protocol = {
         "implementation_sha256": implementation,
         "candidate": candidate.record(),
@@ -126,16 +119,26 @@ def run(
             "species_failed": sum(r["status"] != "ok" for r in results.values()),
             "timing_scope": "CPU, setup and JAX compilation included; frozen includes reference SCF",
         },
-        "environment": {
-            "python": platform.python_version(),
-            "platform": platform.platform(),
-            "processor": platform.processor(),
-            "packages": packages,
-        },
+        "environment": environment_record(),
         "limitations": [
             "No dispersion correction",
             "No WTMAD-2 claim",
             "No GPU backend",
             "Frozen-density results do not establish self-consistent accuracy",
         ],
+    }
+
+
+def environment_record():
+    packages = {}
+    for name in ("delfin-complat", "numpy", "scipy", "pyscf", "jax", "jaxlib"):
+        try:
+            packages[name] = version(name)
+        except PackageNotFoundError:
+            packages[name] = None
+    return {
+        "python": platform.python_version(),
+        "platform": platform.platform(),
+        "processor": platform.processor(),
+        "packages": packages,
     }

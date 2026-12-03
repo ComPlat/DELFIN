@@ -6,6 +6,10 @@ better functional. A successful scientific result must improve the accuracy/cost
 tradeoff against strong baselines on independent data, while remaining stable in
 self-consistent calculations.
 
+For DELFIN swarm/framework integration, use the native application and fixed
+trial requests documented in [the architecture](xc_method_development_architecture.md).
+The standalone CLI below remains useful for small evaluator diagnostics.
+
 ## What runs now
 
 - Strict, versioned JSON candidates and reaction datasets; no generated Python or

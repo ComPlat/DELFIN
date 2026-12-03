@@ -32,7 +32,13 @@ def pareto_frontier(reports):
         key = digest(
             {
                 k: report[k]
-                for k in ("settings", "dataset_sha256", "split", "environment")
+                for k in (
+                    "settings",
+                    "dataset_sha256",
+                    "split",
+                    "environment",
+                    "implementation_sha256",
+                )
             }
         )
         if comparison is not None and key != comparison:
