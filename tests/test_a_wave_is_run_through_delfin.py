@@ -730,7 +730,12 @@ def test_a_composed_wave_runs_through_the_tick(waves):
     for t in tasks:
         t["brief"] = "prmd"
     M.h_start("r20", tasks, str(waves["repo"]))
-    assert sorted(wave.load_state("r20")["agents"]) == ["p-a1", "p-a2"]
+    # The arms start first. On a slow runner both stand-ins can end while
+    # the start loop still runs, and then the integrator rightly starts in
+    # the same call (main CI, 2026-12-03); what must never start yet is a
+    # later stage.
+    started = set(wave.load_state("r20")["agents"])
+    assert {"p-a1", "p-a2"} <= started <= {"p-a1", "p-a2", "p-int"}, started
     _wait_ended("r20", "p-a1"), _wait_ended("r20", "p-a2")
     guard.tick()
     assert "p-int" in wave.load_state("r20")["agents"]
