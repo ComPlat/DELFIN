@@ -984,6 +984,20 @@ class PromptLoader:
                 pass
             entries.append((title, rel, body))
 
+        # A wrong-marked entry must also lose its POINTER line: the index
+        # chunk is injected into the prompt beside the bodies, so leaving
+        # "[Title](file.md) — hook" up would leak the very claim the
+        # person marked wrong, and _fit_memory_index below must rank the
+        # pointers against the files that actually qualified.
+        try:
+            from .memory_store import filter_wrong_from_index as _fwfi
+            index_text = _fwfi(index_text, base)
+        except Exception:
+            # A gate that cannot run must not degrade to "recall
+            # everything" — but an unreadable store cannot yield verdicts
+            # either; the per-file check above already withheld bodies.
+            pass
+
         # One subject, one fact: collapse notes that restate the same subject
         # with different values BEFORE anything competes for the budget. Order
         # matters here -- measured on the corpus's s02 task ("Which virtualenv

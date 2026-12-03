@@ -294,21 +294,24 @@ def edit_entry(store: str, entry_id, new_text: str, *,
             if rec["file"] == entry_id:
                 if rec.get("wrong"):
                     # A wrong-marked memory is withheld from prompts; a
-                    # merge-write through the store could quietly bring
-                    # the flagged body back into one. The person has to
-                    # clear the verdict first (mark wrong again = False).
+                    # rewording could quietly bring the flagged claim back
+                    # into one. The person clears the verdict first.
                     return {"ok": False, "old": "",
                             "reason": "marked wrong — clear the verdict first"}
                 old = rec["body"]
-                # The typed write path re-serialises frontmatter
-                # (provenance, anchors, domain) and refreshes the MEMORY.md
-                # pointer — the merge branch updates in place, so no second
-                # writer exists and the recall index stays in step.
-                ms.save_typed_memory(new_text, repo_root=workspace or ".",
-                                     title=rec["name"],
-                                     memory_type=rec["type"],
-                                     scope=rec["scope"],
-                                     source=rec["source"])
+                # The store's own in-place edit (never dedup, never a
+                # second file): the entry keeps its name, created_at and
+                # source while body, description and index hook follow the
+                # person's new wording.
+                try:
+                    updated = ms.edit_typed_memory(
+                        workspace or ".", entry_id, new_text,
+                        scope=rec["scope"], source=rec["source"])
+                except ms.MemoryRefused as exc:
+                    return {"ok": False, "old": "",
+                            "reason": f"store refused: {exc}"}
+                if updated is None:
+                    return {"ok": False, "old": ""}
                 _journal(session_id, rec["path"], old,
                          _read_text(rec["path"]))
                 _audit(store, "edit", entry_id, old, who)
@@ -399,7 +402,10 @@ def _restore_memory_index_line(revert_result: dict) -> None:
         p = Path(path_str)
         if p.parent.name != "memory" or p.name == "MEMORY.md":
             continue
+        index = p.parent / "MEMORY.md"
         try:
+            if p.name in index.read_text(encoding="utf-8"):
+                continue   # undo of an EDIT: the pointer never left
             meta, body = ms._parse_frontmatter(
                 p.read_text(encoding="utf-8"))
         except OSError:
@@ -434,10 +440,20 @@ def mark_wrong(store: str, entry_id, *, who: str = "person",
         # field through parse/compose/atomic-write and refreshes
         # updated_at — the tab does not serialise memory files itself.
         ms = _memory_store()
+        old_text = ""
+        target_path = ""
+        for rec in ms.list_typed_memories(workspace or ".", scope="all"):
+            if rec["file"] == entry_id:
+                target_path = rec["path"]
+                old_text = _read_text(target_path)
+                break
         rec = ms.set_memory_wrong(workspace or ".", entry_id,
                                   wrong=True, scope="all")
         if rec is None:
             return {"ok": False}
+        new_text = _read_text(target_path) if target_path else ""
+        if new_text and new_text != old_text:
+            _journal(session_id, target_path, old_text, new_text)
         _audit(store, "mark_wrong", entry_id, "wrong=false", who)
         return {"ok": True}
     if store == "knowledge":
