@@ -185,6 +185,28 @@ def test_a_result_cut_for_display_says_so_and_shows_its_head(chat):
         + "\n".join(session.visible()[-4:]))
 
 
+def test_a_failing_command_never_prints_its_envelope(chat):
+    """Whatever the command did, the box it arrived in stays off screen.
+
+    Measured before the fix: `seq 1 400` on a host whose cage refuses it
+    draws `{"exit_code": 126, "elapsed_s": …}` -- and on a host where it
+    runs, `seq 1 400` draws the same envelope for its stdout. Both are
+    packaging. On the fixed renderer the row is the command's own words:
+    `refused: …` where the command did not run, `1 2 3 …` where it did.
+
+    This holds on any host: it asserts the envelope is gone and the row
+    says SOMETHING the command or the gate actually said, so it is not a
+    skip and it is not a claim about this machine's cage.
+    """
+    session = chat(args=BYPASS)
+    assert session.turn("do-bash seq 1 400") == "idle"
+    rows = [r.strip() for r in _result_rows(session)]
+    text = "\n".join(rows)
+    assert '"exit_code"' not in text, text
+    assert any(r and not r.startswith("⏺") and "lines," not in r
+               for r in rows), f"the row says nothing:\n{text}"
+
+
 # ---------------------------------------------------------------------------
 # Slash commands
 # ---------------------------------------------------------------------------
