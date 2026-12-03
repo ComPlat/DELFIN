@@ -43,6 +43,7 @@ from __future__ import annotations
 import contextlib
 import fnmatch
 import json
+import math
 import os
 import re
 import shutil
@@ -537,11 +538,16 @@ def _queue_drop(entry: dict, why: str) -> None:
 
 def drain_resumes() -> list[dict]:
     """Launch queued resumes, in the queue's order, while the caps have
-    room; the first entry without room stops the drain, so a later one
-    never jumps it. An entry whose member started again meanwhile, or whose
-    stop a person still holds, is dropped rather than launched. The tick
-    runs this once per pass, so a resume that had to wait ends when a
-    member ends -- not when its own caller happens to retry."""
+    room. An entry whose PROVIDER is at its cap is skipped, not a stop: the
+    later entry of a provider with room launches this tick (one provider's
+    cap blocked the whole queue's drain before the 2026-12-03 review). A
+    global no-room (max_live, the host) still stops the drain, so entries
+    behind the head never jump it for the same place. An entry whose member
+    started again meanwhile, whose stop a person still holds, or whose
+    launch raises is dropped rather than kept -- a broken entry kept at the
+    head stopped every later resume forever (review S6). The tick runs this
+    once per pass, so a resume that had to wait ends when a member ends --
+    not when its own caller happens to retry."""
     out = []
     for entry in resume_queue():
         run, tid = str(entry.get("run") or ""), str(entry.get("id") or "")
@@ -561,12 +567,58 @@ def drain_resumes() -> list[dict]:
         provider = str((a.get("task") or {}).get("provider") or "")
         ok, why = caps_room(provider)
         if not ok:
-            break
-        res = _launch_resume(run, tid, note=str(entry.get("note") or ""),
-                             fresh=bool(entry.get("fresh")),
-                             after_stop=bool(entry.get("after_stop")))
+            # A provider at ITS OWN cap is a per-provider fact: skip the
+            # entry, the later entry of a provider with room still launches
+            # this tick (2026-12-03 review, S1: one capped provider's queue
+            # blocked every other provider's drain). max_live or the host's
+            # room is a global place the next entry would jump the head for
+            # -- those stop the drain, so the order behind the head holds.
+            cfg_now = settings()
+            cap = int((cfg_now.get("provider_caps") or {}).get(provider, 10 ** 6))
+            if sum(1 for m in live_members()
+                   if m["provider"] == provider) >= cap:
+                continue        # only this provider is full
+            break               # max_live or the host: a global place
+        try:
+            res = _launch_resume(run, tid, note=str(entry.get("note") or ""),
+                                 fresh=bool(entry.get("fresh")),
+                                 after_stop=bool(entry.get("after_stop")))
+        except (WaveError, OSError) as exc:
+            # A launch that cannot run (its worktree is gone, its state is
+            # broken) is not fixed by the next tick: drop the entry with the
+            # reason so it says where it went and stops holding the head.
+            _queue_drop(entry, f"launch failed: {type(exc).__name__}: {str(exc)[:160]}")
+            record(run, "resume_launch_failed", tid, error=str(exc)[:200])
+            continue
         _queue_drop(entry, "launched")
         out.append(res)
+    return out
+
+
+def resume_queued(run: str, tid: str) -> bool:
+    """Whether ``run/tid`` sits on the resume queue waiting for room. The
+    stage asks this before it holds a member as endpoint-failed or reports
+    it held: a resume a person already asked for is on its way, and re-
+    writing the marker behind it makes the member invisible to every later
+    stage path the moment the queue's launch clears it (2026-12-03 review,
+    probe B)."""
+    return any(str(e.get("run") or "") == run and str(e.get("id") or "") == tid
+               for e in resume_queue())
+
+
+def _queue_providers() -> set:
+    """The providers that have a resume waiting on the queue. A queued
+    resume holds a claim on the next free place OF ITS PROVIDER -- not on
+    every provider's (2026-12-03 review, probe C: one capped provider's
+    queued resume blocked fresh starts on every other provider)."""
+    out: set = set()
+    for e in resume_queue():
+        run, tid = str(e.get("run") or ""), str(e.get("id") or "")
+        try:
+            a = load_state(run)["agents"].get(tid)
+        except WaveError:
+            a = None
+        out.add(str(((a or {}).get("task") or {}).get("provider") or ""))
     return out
 
 
@@ -616,6 +668,19 @@ def _launch_resume(run: str, tid: str, *, note: str = "", fresh: bool = False,
         info["resumes"] = int(cur.get("resumes", 0)) + 1
         st["agents"][tid] = info
         _save_state(run, st)
+    # A resume IS the end of an endpoint-failed hold: the session is running
+    # again, so the marker goes WITH the launch -- the one path that starts a
+    # session again, reached from a person's verb, a queued resume's drain,
+    # and every stage restart. Clearing it earlier (in resume(), before the
+    # caps check) left a queued member marker-less while the next tick's
+    # stage re-held it, and the drain's launch never removed the re-written
+    # marker: the member ran on and stayed "held as endpoint-failed" to
+    # every later tick, invisible to ask, real-run and final forever
+    # (2026-12-03 review, probe B).
+    try:
+        (run_dir(run) / f"{tid}.endpoint_failed").unlink()
+    except FileNotFoundError:
+        pass
     record(run, "resumed", tid, note=note[:400])
     return {"run": run, "id": tid, "resumed": True, "pid": info["pid"], "session": sid[:8]}
 
@@ -956,7 +1021,9 @@ def start(run: str, tasks: list[dict], repo: str | Path, *, parallel: int | None
     # records every task still waiting. A launch resets the deadline, so a
     # start that keeps making progress is not cut off.
     wait_max = float(cfg.get("wait_max_s", 3600.0))
-    wait_deadline = time.monotonic() + max(0.0, wait_max)
+    if wait_max <= 0.0:                   # documented "ceiling off" (S4)
+        wait_max = math.inf
+    wait_deadline = time.monotonic() + wait_max
     while True:
         st = load_state(run)
         queue = [t for t in tasks if t["id"] not in st["agents"]]
@@ -965,13 +1032,18 @@ def start(run: str, tasks: list[dict], repo: str | Path, *, parallel: int | None
         running = [a for a in st["agents"].values() if alive(a["pid"])]
         launched = False
         everyone = live_members()
-        # A queued resume holds a claim on the next free place: a fresh
-        # start of a queued task does not take the last place from a member
-        # whose work is being continued (2026-12-01). The drain in the tick
-        # launches the head when the place is there; a start loop in a
-        # process without the tick lock waits instead of racing it.
-        if resume_queue():
-            break
+        # A queued resume holds a claim on the next free place OF ITS
+        # PROVIDER: a fresh start of a queued task on that provider does not
+        # take the last place from a member whose work is being continued
+        # (2026-12-01). It is no claim on another provider's places -- one
+        # capped provider's queued resume used to block starts on every
+        # provider (2026-12-03 review, S1). The drain in the tick launches
+        # the head when the place is there; a start loop in a process
+        # without the tick lock waits instead of racing it.
+        queued_for = _queue_providers()
+        if queued_for:
+            queue = [t for t in queue
+                     if str(t.get("provider") or "") not in queued_for]
         if (len(running) < parallel and (not max_live or len(everyone) < max_live)
                 and _room(cfg)[0]):
             live = {}
@@ -1114,10 +1186,14 @@ def resume(run: str, tid: str, note: str = "", *, fresh: bool = False,
         return {"run": run, "id": tid, "resumed": False, "why": "stopped by a person"}
     # A resume IS the way out of an endpoint-failed hold: whoever resumes a
     # held member (a person through `wave resume`, after_stop=True being
-    # their declaration) says the model answers again. The marker must go --
-    # stages.advance skips held members before any of its paths, so one
-    # that stayed would leave the member invisible to ask, real-run and
-    # final forever.
+    # their declaration) says the model answers again. The marker goes here,
+    # at the request, AND again in _launch_resume with the actual launch: a
+    # resume that lands on the queue clears it now (the member is on its way
+    # back), and the launch-side unlink catches any marker the stage wrote
+    # while the entry waited -- stages.advance is told not to, but the
+    # guarantee belongs at the launch itself (2026-12-03 review, probe B:
+    # the marker the drain left behind made the member "held as
+    # endpoint-failed" to every later tick, invisible forever).
     try:
         (run_dir(run) / f"{tid}.endpoint_failed").unlink()
     except FileNotFoundError:
@@ -1142,7 +1218,12 @@ def resume(run: str, tid: str, note: str = "", *, fresh: bool = False,
         # gets a WaitTimeout it can answer with.
         budget = (float(cfg.get("wait_max_s", 3600.0)) if wait_max_s is None
                   else float(wait_max_s))
-        deadline = time.monotonic() + max(0.0, budget)
+        # ``wait_max_s <= 0`` is the documented "ceiling off" (the _DEFAULTS
+        # note): without this a ceiling of 0 made every wait give up at once
+        # (2026-12-03 review, S4).
+        if budget <= 0.0:
+            budget = math.inf
+        deadline = time.monotonic() + budget
         while not _room(cfg)[0]:
             left = deadline - time.monotonic()
             if left <= 0.0:

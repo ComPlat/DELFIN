@@ -230,7 +230,14 @@ def test_the_queue_drains_one_place_at_a_time(waves, monkeypatch):
             _task("c", "prov", brief="sleep:60")])
     _wait_ended("r", "b")
     _one_cap(waves, monkeypatch, "prov", 1)
-    got = json.loads(M.h_resume("r", "a", "first"))
+    # a's note carries sleep:60: the stand-in sleeps on any sleep:N word in
+    # the brief it is handed, and a resume places its note into the session's
+    # brief -- so the relaunched a KEEPS the one place while b asks. The old
+    # test resumed a into its old 0.02 s brief: the relaunched session usually
+    # ended before the second tick looked, b launched legally, and the test
+    # went red on machine speed, not on behaviour (2026-12-03 review, S3:
+    # 1-3 of 3 runs red).
+    got = json.loads(M.h_resume("r", "a", "sleep:60 first"))
     assert got["queued"], got
 
     # The last live member ends on a person's stop (it is not the member
@@ -241,9 +248,17 @@ def test_the_queue_drains_one_place_at_a_time(waves, monkeypatch):
     assert [(e["run"], e["id"]) for e in launched] == [("r", "a")], did.get("resumes")
     assert len(_live("r")) == 1, _live("r")
 
-    # The second resume waits: its provider is at the cap again.
-    got2 = json.loads(M.h_resume("r", "b", "second"))
+    # The second resume waits: its provider is at the cap again. The note
+    # carries sleep:60 -- the stand-in sleeps on any sleep:N word in its
+    # brief (the resume hands the note to the session), so the relaunched a
+    # KEEPS the one place while b asks. The old test let a resume into its
+    # old 0.02 s brief: the relaunched session usually ended before the
+    # second tick looked, b launched legally, and the test went red on
+    # machine speed, not on behaviour (2026-12-03 review, S3: 1-3 of 3
+    # runs red).
+    got2 = json.loads(M.h_resume("r", "b", "sleep:60 second"))
     assert got2["queued"], got2
+    assert wave.resume_queued("r", "b"), wave.resume_queue()
     did2 = json.loads(M.h_tick())
     assert [e for e in did2.get("resumes", []) if e.get("resumed")] == [], \
         did2.get("resumes")

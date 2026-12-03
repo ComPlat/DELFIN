@@ -21,7 +21,10 @@ task's ``after: ["run/tid.final"]`` waits for the third marker.
 """
 from __future__ import annotations
 
+import json
+import math
 import os
+import re
 import subprocess
 import threading
 import time
@@ -46,15 +49,66 @@ STAGE_RESUME_WAIT_S = 60.0
 
 def _stage_wait_s() -> float:
     """The room-wait budget for a resume the stage performs, capped by
-    ``agent.swarm.wait_max_s``."""
-    return min(STAGE_RESUME_WAIT_S,
-               float(wave.settings().get("wait_max_s", 3600.0)))
+    ``agent.swarm.wait_max_s``. A ceiling of ``<= 0`` is the documented
+    "ceiling off" (the wave._DEFAULTS note, review S4): the stage then keeps
+    its own beat instead of giving every wait up at once."""
+    ceiling = float(wave.settings().get("wait_max_s", 3600.0))
+    if ceiling <= 0.0:
+        return STAGE_RESUME_WAIT_S
+    return min(STAGE_RESUME_WAIT_S, ceiling)
 
 #: The error-text marker a member's stage writes when its error resumes are
 #: spent: the member is held as ``endpoint-failed``, never final -- a member
 #: that never answered is not its task's result (2026-12-01: every member on
 #: one model died at its first request with the same HTTP 400 and 24 members
 #: were marked FINAL with zero work; their packages landed empty).
+
+
+#: The furthest reset the stage will wait for on a quota error's own word:
+#: the quotas that state a reset are hourly or daily, so a reset further
+#: out than a day and an hour is a clock skew or a stale proxy answer and
+#: is not trusted -- the flat ``ERROR_RESUME_AFTER_S`` applies instead
+#: (the same clamp rule ``api_client._quota_429_reset`` uses for hourly).
+_QUOTA_RESET_WAIT_MAX_S = 25 * 3600.0
+
+_QUOTA_RESET_ABS_RE = re.compile(
+    r"quota.{0,80}?resets at\s+(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2})?)"
+    r"(?:\s*utc)?", re.IGNORECASE)
+_QUOTA_RESET_REL_RE = re.compile(r"quota.{0,80}?resets in\s+(\d+)\s*s",
+                                 re.IGNORECASE)
+
+
+def _quota_reset_wait_s(error: str, log_age_s: float) -> float | None:
+    """Seconds to stay quiet for a quota error that names its own reset
+    (``429 ... quota ... resets at 2026-12-03 08:00 UTC`` / ``resets in
+    1800 s``), or None when the error states none. The flat 15 min was the
+    field finding (2026-12-03 review, S2): a daily quota that resets in six
+    hours was retried every 15 minutes, burning all three error resumes
+    inside the outage and holding the member as endpoint-failed for a
+    capacity the endpoint had promised to return. Relative seconds count
+    from the member's ending (the error answered then); an absolute stamp
+    is read as UTC. A stated reset beyond a day and an hour is not trusted.
+    """
+    t = (error or "")
+    m = _QUOTA_RESET_ABS_RE.search(t)
+    if m:
+        import datetime
+        stamp = m.group(1)
+        fmt = ("%Y-%m-%d %H:%M" if len(stamp) == 16 else "%Y-%m-%d %H:%M:%S")
+        try:
+            dt = datetime.datetime.strptime(stamp, fmt).replace(
+                tzinfo=datetime.timezone.utc)
+        except ValueError:
+            return None
+        wait = dt.timestamp() - time.time()
+    else:
+        m = _QUOTA_RESET_REL_RE.search(t)
+        if not m:
+            return None
+        wait = int(m.group(1)) - log_age_s
+    if wait > _QUOTA_RESET_WAIT_MAX_S:
+        return None
+    return max(0.0, wait)
 
 
 def _endpoint_failed(run: str, tid: str, why: str) -> dict:
@@ -271,8 +325,13 @@ def advance(run: str, busy: set | None = None, *, start_real_run=None) -> list[d
         # its ending is said (see _endpoint_failed) and only a person's
         # clear (removing the marker, `wave resume`) goes on from it.
         if (d / f"{tid}.endpoint_failed").exists():
-            done.append({"id": tid, "did": "held as endpoint-failed",
-                         "why": "ended on an endpoint error with its resumes spent"})
+            row = {"id": tid, "did": "held as endpoint-failed",
+                   "why": "ended on an endpoint error with its resumes spent"}
+            if wave.resume_queued(run, tid):
+                # Say it where a person reads: the way out is already asked
+                # for and waits on the caps (review B2).
+                row["why"] += "; a resume is queued for room"
+            done.append(row)
             continue
         # A person stopped this member: hold it, and say so. Every step below
         # is a restart or a mark that a later stage's `after` reads as an
@@ -299,19 +358,61 @@ def advance(run: str, busy: set | None = None, *, start_real_run=None) -> list[d
             except OSError:
                 quiet_s = 0.0
             if n < MAX_ERROR_RESUMES:
-                if quiet_s >= ERROR_RESUME_AFTER_S:
+                if not killed:
+                    # The tick holds this member's model (mass failure or
+                    # unhealthy): an error resume now would meet the same
+                    # endpoint that just refused, and it would spend one of
+                    # three error resumes on the outage, not the member
+                    # (2026-12-03 review, S2 / probe D). Skip WITHOUT
+                    # touching the counter; the hold expires on its own.
+                    from . import guard            # lazy: guard imports stages
+                    kind = guard.held(str((task.get("model") or "")))
+                    if kind:
+                        done.append({"id": tid, "did": "held",
+                                     "why": f"model is under the {kind} hold: "
+                                            "error resume not attempted"})
+                        continue
+                # A quota error that names its own reset (review S2): the
+                # reset seconds remaining, or None when the error states
+                # none. Until the endpoint's stated reset has passed, the
+                # resume holds -- the flat 15 min used to fire retries every
+                # quarter-hour into a quota the endpoint promised to return
+                # only hours later, spending all three error resumes inside
+                # the outage.
+                q = _quota_reset_wait_s(str(res.get("error") or ""), quiet_s)
+                if quiet_s >= ERROR_RESUME_AFTER_S and (q is None or q <= 0.0):
                     counter.write_text(str(n + 1))
                     why = ("was ended from outside (no result line)" if killed else
                            f"ended on an endpoint error ({(res.get('error') or '')[:200]})")
                     try:
-                        wave.resume(run, tid, f"Your session {why}; nothing you did caused it. "
+                        got = wave.resume(run, tid, f"Your session {why}; nothing you did caused it. "
                                     "Continue where you stopped.", wait_max_s=_stage_wait_s())
                     except wave.WaitTimeout:
                         counter.write_text(str(n))     # the resume did not happen
                         raise
+                    if isinstance(got, dict) and not got.get("resumed"):
+                        # A resume the caps queued (or that was declined) did
+                        # not happen either: the counter would spend one of
+                        # three error resumes on a place the queue holds, and
+                        # the tick's drain launches the queued resume without
+                        # it (2026-12-03 review, S5 -- the ask path already
+                        # checks this, the error path did not). The ask
+                        # path's isinstance guard carries over: a resume that
+                        # answers without a dict performed.
+                        counter.write_text(str(n))
+                        done.append({"id": tid, "did": "error resume queued",
+                                     "why": str(got.get("why") or "")})
+                        continue
                     done.append({"id": tid, "did": "resumed after an endpoint error"
                                  if not killed else "resumed after being ended from outside",
                                  "n": n + 1})
+                    continue
+                if q is not None and q > 0.0:
+                    # The endpoint named its own reset: wait until then
+                    # (review S2) instead of burning retries every 15 min.
+                    done.append({"id": tid, "did": "held for the quota reset",
+                                 "why": f"the error names its reset; next resume "
+                                        f"in {q:.0f}s"})
                 continue
             if not killed:
                 # The error resumes are spent. An endpoint error is held,
@@ -322,6 +423,19 @@ def advance(run: str, busy: set | None = None, *, start_real_run=None) -> list[d
                 # still (the ask/realrun/final flow below owns it), and a
                 # member killed from outside never comes here at all.
                 if not res.get("tool_calls"):
+                    if wave.resume_queued(run, tid):
+                        # A resume is already asked for and waits on the
+                        # caps: do NOT write the hold marker behind it. The
+                        # request cleared it, and re-writing it here survived
+                        # the drain's launch only because the launch-side
+                        # unlink did not exist yet -- with it, the marker
+                        # would still flicker for one tick per drain. The
+                        # member is on its way; say so and leave it (review
+                        # B2).
+                        done.append({"id": tid, "did": "error resume queued",
+                                     "why": "its endpoint-error resumes are spent; "
+                                            "a resume waits on the caps"})
+                        continue
                     why = (f"ended on an endpoint error "
                            f"({(res.get('error') or '')[:200]})")
                     done.append(_endpoint_failed(run, tid, why))
@@ -341,6 +455,37 @@ def advance(run: str, busy: set | None = None, *, start_real_run=None) -> list[d
         elif (d / f"{tid}.realrun").exists():
             _mark(run, tid, "final", "after its real run\n")
             done.append({"id": tid, "did": "final", "why": "after its real run"})
+        elif (d / f"{tid}.realrun_read_pending").exists():
+            # The probes ran, but the resume that lets the member READ them
+            # had no room when it was asked (review B3). Delivery is retried
+            # here: either this resume carries the note, or the queue's
+            # drain already launched it (the member's resume count grew past
+            # the pending record). Once the note reached a session the
+            # realrun marker stands again and the normal flow (step 2)
+            # marks final at that session's ending -- never on the strength
+            # of the run alone while the member never saw it.
+            pending: dict = {}
+            try:
+                pending = json.loads((d / f"{tid}.realrun_read_pending").read_text())
+            except (OSError, ValueError):
+                pass
+            delivered = int(a.get("resumes") or 0) > int(pending.get("resumes") or 0)
+            if not delivered:
+                try:
+                    got = wave.resume(run, tid, _READ_YOUR_RUNS,
+                                      wait_max_s=_stage_wait_s())
+                except wave.WaitTimeout:
+                    done.append({"id": tid, "did": "real run read wait",
+                                 "why": "no room for the read-resume; final deferred"})
+                    continue
+                if not got.get("resumed"):
+                    done.append({"id": tid, "did": "real run read queued",
+                                 "why": str(got.get("why") or "")})
+                    continue
+            (d / f"{tid}.realrun_read_pending").unlink(missing_ok=True)
+            _mark(run, tid, "realrun", str(pending.get("rc", "0")))
+            done.append({"id": tid, "did": "real run read delivered",
+                         "why": "the note reached the member; final at its ending"})
         elif wave._member_file(wt, "scratch/realrun.json"):
             busy.add(tid)
             # Written before the run starts, so no other tick can start it twice.
@@ -398,7 +543,33 @@ def _real_run_then_resume(run: str, tid: str, busy: set) -> None:
             if n >= 2:
                 _mark(run, tid, "final", "its real-run request could not be run twice\n")
                 return
-        wave.resume(run, tid, note, wait_max_s=_stage_wait_s())
+        try:
+            got = wave.resume(run, tid, note, wait_max_s=_stage_wait_s())
+        except wave.WaitTimeout:
+            got = {"resumed": False, "why": "wait_max_s"}
+        if isinstance(got, dict) and not got.get("resumed"):
+            # The member's real runs are done, but the resume that would let
+            # it READ them never happened (no room: a WaitTimeout, or the
+            # caps queued it and the drain may still launch it). Keep the
+            # real-run result (rerunning the probes would cost another real
+            # run), remove the ``<tid>.realrun`` marker that makes it final,
+            # and record what is owed: the next advance retries the delivery
+            # and the member only goes final once the note reached a
+            # session. Before the fix the marker stayed and the next
+            # advance marked the member final "after its real run" --
+            # without its verdict ever reaching the model that ran the
+            # probes (2026-12-03 review, B3).
+            (wave.run_dir(run) / f"{tid}.realrun").unlink(missing_ok=True)
+            try:
+                n_res = int(wave.load_state(run)["agents"].get(tid, {})
+                            .get("resumes", 0))
+            except (wave.WaveError, ValueError):
+                n_res = 0
+            (wave.run_dir(run) / f"{tid}.realrun_read_pending").write_text(
+                json.dumps({"rc": rc, "resumes": n_res}))
+            wave.record(run, "realrun_read_wait", tid,
+                        why=f"read-resume did not happen ({str(got.get('why') or '')[:160]}); "
+                            "final deferred")
     finally:
         running.unlink(missing_ok=True)
         busy.discard(tid)
@@ -420,7 +591,9 @@ def serve(run: str, *, every_s: float = 60.0, until_final: bool = True,
     busy: set = set()
     budget = (float(wave.settings().get("wait_max_s", 3600.0))
               if max_s is None else float(max_s))
-    deadline = time.monotonic() + max(0.0, budget)
+    if budget <= 0.0:                     # documented "ceiling off" (S4)
+        budget = math.inf
+    deadline = time.monotonic() + budget
     while True:
         try:
             advance(run, busy)
