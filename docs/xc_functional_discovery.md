@@ -25,12 +25,14 @@ The standalone CLI below remains useful for small evaluator diagnostics.
 - Failure accounting, implementation/dataset/candidate/settings fingerprints, software versions,
   explicit train/validation/test labels, and exclusive JSON output publication.
 
-There is no GPU, dispersion, geometry optimization, force/Hessian support,
+There is no dispersion, geometry optimization, nuclear force/Hessian support,
 GMTKN55 importer, WTMAD-2 implementation, optimizer, persistent density cache,
 LLM agent, or PySR integration yet. Baseline Libxc calculations support RKS/UKS;
-the custom JAX template currently supports closed-shell RKS and first derivatives
-only. The prototype uses an ordinary full PySCF SCF; density fitting is not yet a
-configurable acceleration. This draft is not a production electronic-structure
+the custom JAX template supports closed-shell RKS and first/second density derivatives.
+Density fitting, explicit SCF strategies/fallbacks, repeated nested timing and
+process-parallel species evaluation are configurable. The optional GPU4PySCF
+path supports Libxc DIIS; custom JAX families remain CPU-only. GPU parity requires
+validation on suitable hardware. This draft is not a production electronic-structure
 method.
 
 ## Quick start
@@ -121,7 +123,7 @@ both at least as accurate and at least as fast, and strictly better in one).
 Single-run timings are noisy and order-dependent. Repeat and randomize order;
 measure warm XC throughput, total SCF runtime, peak memory and failure rate
 separately before making speedup claims. Do not rank frozen and SCF timings together.
-The current template is fixed and tiny; a future symbolic registry must also
+The PBE control is fixed and tiny; reviewed family plugins must also
 record expression size, parameters, expensive operators and generated-code cost.
 
 ## Numerical acceptance and next milestones
@@ -156,3 +158,21 @@ References for the design: [SyFES](https://arxiv.org/abs/2203.02540),
 [PySCF custom XC](https://pyscf.org/pyscf_api_docs/pyscf.dft.html),
 [GMTKN55](https://www.chemie.uni-bonn.de/grimme/de/software/gmtkn/gmtkn55),
 [Skala timing protocol](https://microsoft.github.io/skala/benchmarks/index.html).
+
+## Execution contract
+
+The full numerical settings are accepted by `python -m delfin.xcfit --help` and
+`python -m delfin.xcfit.screen --help`; `prepare --settings` reads the same fields
+from JSON. For bounded parallel **candidate** execution, use
+`xc_development_batch` from [the architecture](xc_method_development_architecture.md).
+The diagnostic `screen` CLI remains sequential across candidates. Setting
+`workers` parallelizes its species, not the candidate list. Native trial execution
+provides the process-tree RSS/wall watchdog; the direct diagnostic CLI does not.
+
+`solver=newton` or `fallback=newton` requires second density derivatives.
+`stability=true` performs internal stability analysis and rejects unstable results.
+`density_fit=true` enables PySCF density fitting; `auxbasis` can pin its auxiliary
+basis. These choices change the measurement protocol and must match between
+candidate and baseline. `warmup_runs=1,repeats=3` is a useful measurement setup,
+not a claim of statistical significance. Reports retain raw measurements and all
+SCF attempts. Throughput and per-species latency are reported separately.

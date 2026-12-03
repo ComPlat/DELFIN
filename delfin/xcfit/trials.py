@@ -24,10 +24,13 @@ from .schema import (
 
 def implementation_digest():
     root = Path(__file__).parent
-    sources = {p.name: p.read_text() for p in sorted(root.glob("*.py"))}
+    sources = {
+        str(p.relative_to(root)): p.read_text() for p in sorted(root.rglob("*.py"))
+    }
     adapter = root.parent / "tools" / "adapters" / "xc_evaluate.py"
-    if adapter.is_file():
-        sources["tools/adapters/xc_evaluate.py"] = adapter.read_text()
+    for adapter in (adapter, adapter.with_name("xc_batch.py")):
+        if adapter.is_file():
+            sources[f"tools/adapters/{adapter.name}"] = adapter.read_text()
     return digest(sources)
 
 
@@ -66,8 +69,13 @@ def validate_request(request):
         raise ValueError("parents must contain candidate SHA256 identifiers")
     Candidate.parse(request["candidate"])
     fields(request["settings"], tuple(asdict(Settings())))
-    Settings(**request["settings"])
+    settings = Settings(**request["settings"])
     dataset = validate_dataset(request["dataset"])
+    from .families import validate_execution
+
+    validate_execution(
+        Candidate.parse(request["candidate"]), settings, dataset["species"].values()
+    )
     if request["split"] not in ("train", "validation"):
         raise ValueError("Agent-facing trials cannot access the test split")
     if any(r["split"] != request["split"] for r in dataset["reactions"]):

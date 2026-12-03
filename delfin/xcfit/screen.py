@@ -10,8 +10,9 @@ import argparse
 from pathlib import Path
 
 from .artifacts import write_report
+from .cli_settings import add_settings, settings_from_args
 from .runner import run
-from .schema import Candidate, Settings, digest, read_json, validate_dataset
+from .schema import Candidate, digest, read_json, validate_dataset
 
 
 def pareto_frontier(reports):
@@ -115,15 +116,13 @@ def main(argv=None):
     parser.add_argument(
         "--split", choices=("train", "validation"), default="validation"
     )
-    parser.add_argument("--mode", choices=("scf", "frozen"), default="scf")
-    parser.add_argument("--basis", default="def2-svp")
-    parser.add_argument("--threads", type=int, default=1)
+    add_settings(parser)
     args = parser.parse_args(argv)
     try:
         summary = screen(
             read_json(args.dataset),
             [Candidate.parse(read_json(p)) for p in args.candidates],
-            Settings(basis=args.basis, threads=args.threads, mode=args.mode),
+            settings_from_args(args),
             args.output_dir,
             args.split,
         )

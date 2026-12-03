@@ -6,8 +6,9 @@ import argparse
 from pathlib import Path
 
 from .artifacts import write_report
+from .cli_settings import add_settings, settings_from_args
 from .runner import run
-from .schema import Candidate, Settings, read_json, validate_dataset
+from .schema import Candidate, read_json, validate_dataset
 
 
 def main(argv=None):
@@ -22,26 +23,12 @@ def main(argv=None):
         "--split", choices=("train", "validation", "test"), default="validation"
     )
     parser.add_argument("--final-test", action="store_true")
-    parser.add_argument("--mode", choices=("scf", "frozen"), default="scf")
-    parser.add_argument("--basis", default="def2-svp")
-    parser.add_argument("--grid-level", type=int, default=3)
-    parser.add_argument("--conv-tol", type=float, default=1e-9)
-    parser.add_argument("--max-cycle", type=int, default=100)
-    parser.add_argument("--threads", type=int, default=1)
-    parser.add_argument("--reference-xc", default="PBE")
+    add_settings(parser)
     args = parser.parse_args(argv)
     try:
         dataset = validate_dataset(read_json(args.dataset))
         candidate = Candidate.parse(read_json(args.candidate))
-        settings = Settings(
-            basis=args.basis,
-            grid_level=args.grid_level,
-            conv_tol=args.conv_tol,
-            max_cycle=args.max_cycle,
-            threads=args.threads,
-            mode=args.mode,
-            reference_xc=args.reference_xc,
-        )
+        settings = settings_from_args(args)
         if args.validate_only:
             print(
                 "Valid schema; no quantum calculation or physical validation performed."

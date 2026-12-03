@@ -7,15 +7,16 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from subprocess import run as _run_child
 
 from delfin.tools._base import StepAdapter
 from delfin.tools._registry import register
 from delfin.tools._spec import DataKeySpec, ParamSpec
 from delfin.tools._types import ErrorKind, StepResult, StepStatus
 from delfin.xcfit.artifacts import write_report
+from delfin.xcfit.process import ResourceExceeded
+from delfin.xcfit.process import run_child as _run_child
 from delfin.xcfit.runner import environment_record
-from delfin.xcfit.schema import Candidate, digest, read_json
+from delfin.xcfit.schema import Candidate, digest, integer, read_json
 from delfin.xcfit.trials import (
     candidate_digest,
     implementation_digest,
@@ -37,6 +38,12 @@ class XCEvaluate(StepAdapter):
             "path",
             required=True,
             description="Prepared trial JSON with selected data, candidate, settings, lineage and limits",
+        ),
+        ParamSpec(
+            "cpu_ids",
+            "list",
+            default=[],
+            description="CPU IDs assigned inside the DELFIN allocation",
         ),
     )
     data_keys = (
@@ -76,16 +83,33 @@ class XCEvaluate(StepAdapter):
             raise ValueError("request path is required")
 
     def execute(self, work_dir, *, geometry=None, cores=1, **kwargs):
+        integer(cores, "cores", 1)
         start = time.monotonic()
         request = validate_request(read_json(Path(kwargs["request"]).resolve()))
         if request["implementation_sha256"] != implementation_digest():
             raise ValueError(
                 "Evaluator changed since request preparation; prepare a new experiment"
             )
-        if request["settings"]["threads"] > cores:
+        if request["settings"]["threads"] * request["settings"]["workers"] > cores:
             raise ValueError(
                 "Requested threads exceed the DELFIN step's allocated cores"
             )
+        if kwargs.get("maxcore") is not None and request["settings"][
+            "memory_mb"
+        ] > cores * float(kwargs["maxcore"]):
+            raise ValueError("Requested memory exceeds DELFIN allocation")
+        cpu_ids = kwargs.get("cpu_ids", [])
+        if cpu_ids:
+            if not isinstance(cpu_ids, list) or any(
+                type(c) is not int or c < 0 for c in cpu_ids
+            ):
+                raise ValueError("cpu_ids must be a list of CPU indices")
+            if len(set(cpu_ids)) != len(cpu_ids) or len(cpu_ids) < cores:
+                raise ValueError("CPU affinity does not cover allocated cores")
+            if hasattr(os, "sched_getaffinity") and not set(
+                cpu_ids
+            ) <= os.sched_getaffinity(0):
+                raise ValueError("CPU IDs are outside the process allocation")
         trial_id = digest(request)
         environment = environment_record()
         trial_dir = work_dir / "xc_trial"
@@ -125,6 +149,10 @@ class XCEvaluate(StepAdapter):
             )
             # Preserve the package location for an uninstalled repository checkout.
             package_root = str(Path(__file__).resolve().parents[3])
+            if cpu_ids:
+                env["DELFIN_XCFIT_CPU_IDS"] = ",".join(map(str, cpu_ids))
+            else:
+                env.pop("DELFIN_XCFIT_CPU_IDS", None)
             env["PYTHONPATH"] = os.pathsep.join([package_root, *sys.path])
             error, kind, report = None, ErrorKind.NONE, None
             try:
@@ -142,6 +170,9 @@ class XCEvaluate(StepAdapter):
                         stdout=log,
                         stderr=subprocess.STDOUT,
                         timeout=request["budget"]["wall_seconds"],
+                        memory_mb=request["settings"]["memory_mb"],
+                        workers=request["settings"]["workers"],
+                        threads=request["settings"]["threads"],
                         check=False,
                     )
                 if report_path.is_file():
@@ -160,7 +191,7 @@ class XCEvaluate(StepAdapter):
                     "Trial exceeded its wall-time budget; worker terminated",
                     ErrorKind.TIMEOUT,
                 )
-            except OSError as exc:
+            except (OSError, ResourceExceeded) as exc:
                 error, kind = str(exc), ErrorKind.TOOL_FAILED
             envelope = {
                 "schema_version": 1,
@@ -201,6 +232,7 @@ class XCEvaluate(StepAdapter):
                 "json_report": result_path,
                 "request": trial_dir / "request.json",
                 "worker_log": trial_dir / "worker.log",
+                "species_reports": trial_dir / "species",
             },
             error=envelope["error"],
             error_kind=ErrorKind(envelope["error_kind"]),

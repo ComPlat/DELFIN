@@ -60,6 +60,7 @@ def test_prepare_entry_point_removes_unselected_population(tmp_path):
 
     dataset = read_json(EXAMPLES / "smoke.json")
     dataset["species"]["secret"] = copy.deepcopy(dataset["species"]["h2_a"])
+    dataset["species"]["secret"]["atoms"][1][3] += 0.2
     dataset["reactions"].append(
         {
             "id": "test-only",

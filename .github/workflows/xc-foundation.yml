@@ -33,4 +33,4 @@ jobs:
       - name: Require engines (no silent optional-dependency skips)
         run: python -c 'import pyscf, jax; print(pyscf.__version__, jax.__version__)'
       - name: Run contracts and real numerical acceptance
-        run: python -m pytest --noconftest -q tests/test_xcfit.py tests/test_xcfit_framework.py
+        run: python -m pytest --noconftest -q tests/test_xcfit.py tests/test_xcfit_framework.py tests/test_xcfit_execution.py

@@ -16,7 +16,7 @@ not performance claims about DELFIN.
 | [GradDFT Functional](https://github.com/XanaduAI/GradDFT/blob/main/grad_dft/functional.py) | The functional contract separates coefficients, energy-density ingredients, differentiable/non-differentiable ingredients and derivative contributions. | Keep numerical ingredients and derivative capabilities explicit. The initial PBE template is a control; future symbolic/meta-GGA forms need declared descriptors, spin/derivative support and independent parity tests. |
 | [QCArchive datasets](https://docs.qcarchive.molssi.org/user_guide/datasets/basics.html) | Entries, computation specifications and records are distinct; a dataset references the resulting records. | A proposal is not a calculation or a score. Bind immutable inputs to a concrete trial and keep failed records. Do not equate an LLM's suggestion with a measured result. |
 | [AiiDA caching](https://aiida.readthedocs.io/projects/aiida-core/en/stable/topics/provenance/caching.html) | Reuse is tied to process/input hashes and provenance, with failed/invalid results excluded from valid cache sources. | Same path is insufficient for reuse. Check request content, evaluator revision and software environment. Interrupted trials remain visible. No AiiDA service is added. |
-| [Skala timing protocol](https://microsoft.github.io/skala/benchmarks/index.html) | Measures XC evaluation, quadrature, J/K construction and whole SCF separately, distinguishes CPU/GPU and startup/first-evaluation overhead. | Track accuracy, runtime and complexity separately. Current end-to-end cold CPU timing is exploratory; future warm-kernel measurements must be a separate protocol, not quietly substituted into a speed claim. |
+| [Skala timing protocol](https://microsoft.github.io/skala/benchmarks/index.html) | Measures XC evaluation, quadrature, J/K construction and whole SCF separately, distinguishes CPU/GPU and startup/first-evaluation overhead. | Track accuracy, runtime and complexity separately. Record nested XC/quadrature/J-K/SCF timers, fresh-SCF warmups and repeated samples separately from batch throughput. Timings remain exploratory until repeated on controlled hardware. |
 
 ## Use the framework's actual interfaces
 
@@ -100,12 +100,32 @@ reuse. This avoids returning a stale score after a request file changes.
 
 ## Resource and scientific boundaries
 
-The request bounds distinct species and child wall time. The step checks requested
-threads against allocated DELFIN cores and passes thread limits to the CPU worker.
-PySCF/JAX are imported only in the numerical worker, whose process is terminated
-on timeout. These are **per-trial** limits, not a global budget for a swarm.
-The existing swarm/session and job limits must bound total concurrent work. No
-GPU-memory scheduler or cluster-wide accounting is claimed here.
+The request bounds distinct species, child wall time, process workers, threads,
+and total trial RSS. `workers * threads` must fit the DELFIN core allocation;
+`memory_mb` must fit an injected `cores * maxcore` allocation when one is present.
+PySCF's per-worker working-memory hint is separate from the RSS ceiling.
+The existing `delfin.agent.process_budget.BudgetGuard` watches the whole worker
+process group on Linux. Memory/process/CPU breaches and wall timeout terminate
+the entire group, including spawned molecule workers. RSS sampling is every
+0.1 seconds and is conservative about shared pages; it is not an instantaneous
+kernel-enforced memory limit. Use scheduler/cgroup limits for that.
+
+`xc_development_batch` admits a finite list through native `run_application`
+calls under shared CPU/RAM limits. Concurrent trials receive disjoint CPU affinity
+IDs. Each trial can independently distribute molecules over spawned processes;
+BLAS/OpenMP thread counts and worker affinity bound nested CPU parallelism. The
+batch serializes trials targeting the same GPU device index. There is one GPU
+worker per trial. Devices are indices within the inherited CUDA allocation.
+This bounds **one allocation/batch**, not unrelated concurrent batches or users.
+Cluster allocation, global accounting, cancellation and job dispatch stay with
+DELFIN's existing platform/runtime and the scheduler. No new daemon is added.
+GPU VRAM is not an RSS budget: GPU allocations must be exclusive/sized by the
+external scheduler. GPU4PySCF OOM remains a recorded failed trial.
+
+Individual species results are published atomically under `xc_trial/species/`
+as they complete. A timeout does not erase those records. Completion order does
+not change aggregation order. Candidate scores require all relevant species;
+failed or incomplete repetitions never become a successful score.
 
 The hash detects evaluator changes between preparation and execution. This is a
 reproducibility check, not an adversarial security boundary: editing both the
@@ -115,13 +135,50 @@ reviews changes to that contract as changes to the instrument, then reruns both
 control and candidate. No numerical improvement is comparable across changed
 instruments unless explicitly designed as a separate experiment.
 
-The initial template intentionally has only two exchange parameters and no exact
-exchange. It establishes the derivative/evaluation path. The foundation must later
-support other compact forms via a reviewed contract, not assume all future
-methods have the PBE form. Future descriptors should declare required ingredients,
-spin support, derivative orders, mathematical constraints, expression size,
-parameter count and expensive operations. These are not implemented as a generic
-symbolic plugin interface yet.
+The initial template intentionally has two exchange parameters and no exact
+exchange. It establishes the derivative/evaluation path, not a new functional.
+Reviewed Python modules under `delfin/xcfit/families/` export a `Family` descriptor:
+required ingredients/units, restricted/unrestricted support, derivative order,
+backend support, mathematical conditions, parameter names, cost metadata,
+parameter validator and XC callback factory. A candidate JSON selects a family
+and supplies `parameters`; it cannot import arbitrary modules or execute code.
+The original `pbe_x` mu/kappa representation remains supported. All family source
+files enter the implementation digest and are discovered in spawned workers.
+Adding a family is an integrator-reviewed source change, followed by independent
+parity, derivative and constraint tests; metadata alone proves no physics.
+
+The PBE control supplies first and second density derivatives (JAX float64),
+including the GGA Hessian expected by PySCF. Kernel compilation is cached per
+parameter tuple within a process. Custom families declare which derivative orders
+are available: Newton/stability require order two. Libxc's derivative availability
+is checked when selecting Newton. Analytic density derivatives are not nuclear
+forces or nuclear Hessians.
+
+`Settings` specifies DIIS/EDIIS/ADIIS/Newton, initial guess, gradient and energy
+tolerances, damping, level shift, optional density fitting/auxiliary basis, and
+an optional ADIIS or Newton fallback. The policy makes at most two attempts;
+the fallback reuses the failed attempt's density when available. It never loosens
+tolerances. Iteration histories and both attempts remain in the report. Optional
+internal stability analysis rejects unstable solutions rather than presenting
+convergence as proof of the ground state. It does not search all spin states or
+perform external stability analysis. The GPU path supports Libxc DIIS only in
+this draft; unsupported custom-XC/GPU or solver combinations fail preflight.
+
+`warmup_runs` and `repeats` create fresh SCF objects/grids from the same declared
+initial guess. They reuse process/JIT caches, never the previous sample's density.
+All warmups and samples must converge and agree in energy. Per-species summaries
+report median/min/max; raw samples contain nested inclusive XC, quadrature,
+J/K, effective-potential, SCF and optional stability measurements. Do not add
+nested timers. GPU instrumentation synchronizes and adds overhead. Total trial
+wall time includes preparation, all samples and process-pool overhead; batch
+throughput is a different metric from isolated kernel latency. There are no
+hardcoded speedup thresholds or claims based on one smoke molecule.
+
+Cross-split checks use both IDs and a rotation/translation/permutation-invariant
+labeled-distance fingerprint (rounded to 1e-6 Angstrom). Optional species `group`
+labels prevent related conformers/reactions from crossing splits. Importers must
+assign these chemical groups: the distance fingerprint is a conservative overlap
+check, not a complete molecular graph or reaction-family classifier.
 
 ## Prepare and execute through the native platform
 
@@ -178,5 +235,36 @@ Libxc/finite-difference and SCF parity tests.
 
 Still separate future work: real benchmark curation, stronger physical acceptance,
 spin-polarized custom exchange, D4, meta-GGA/symbolic families, PySR/LLM proposal
-loops, parameter optimizers, density caching and GPU/native compiled kernels.
+loops, parameter optimizers, persistent density caching, custom-XC GPU/native compiled kernels and verified GPU parity.
 The current scope ends at a usable and testable method-development foundation.
+
+## Parallel execution example
+
+Prepare requests using `--settings examples/xcfit/parallel-settings.json` (adjust
+threads/workers/memory to the allocation). Write a JSON list of absolute request
+paths to `requests.json`. Then use the registered application:
+
+```python
+from pathlib import Path
+from delfin.tools.platform import run_application
+result = run_application(
+    "xc_development_batch", requests=str(Path("requests.json").resolve()),
+    cores=8, memory_mb=16384, max_parallel=2,
+    work_dir=Path("batch-output"),
+)
+assert result.ok, result.outputs
+```
+
+This reserves at most eight cores and 16 GiB across this batch. The example
+settings use two molecule workers with two threads each and 8 GiB per trial.
+For a cluster CPU allocation, submit the same application through existing
+`platform.submit_application`, with matching `cores`, `maxcore`, `backend` and
+wall time. The generic submit API does not request GPUs: acquire a GPU allocation
+through the site's existing scheduler configuration before using the GPU backend.
+Do not launch a separate batch per agent and assume the limits are shared.
+
+The solver choices follow [PySCF SCF](https://pyscf.org/user/scf.html);
+the optional backend follows [GPU4PySCF](https://pyscf.org/user/gpu.html).
+The November 2026 [agent-guided discovery preprint](https://arxiv.org/abs/2611.13329)
+also separates proposal/fitting from self-consistent and external validation;
+its scientific claims are not acceptance evidence for DELFIN.

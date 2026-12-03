@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 HARTREE_TO_KCAL_MOL = 627.5094740631
@@ -74,33 +74,45 @@ class Candidate:
     xc: str = "PBE"
     mu: float = 0.2195149727645171
     kappa: float = 0.804
+    parameters: dict = field(default_factory=dict)
 
     @classmethod
     def parse(cls, data):
-        fields(data, ("schema_version", "name", "family"), ("xc", "mu", "kappa"))
+        fields(
+            data,
+            ("schema_version", "name", "family"),
+            ("xc", "mu", "kappa", "parameters"),
+        )
         version(data)
         name = label(data["name"], "name")
-        family = data["family"]
+        family = label(data["family"], "family")
         if family == "libxc":
-            if "mu" in data or "kappa" in data:
+            if any(k in data for k in ("mu", "kappa", "parameters")):
                 raise ValueError("libxc candidates cannot carry PBE parameters")
             return cls(name, family, xc=label(data.get("xc", "PBE"), "xc"))
         if family == "pbe_x":
-            if "xc" in data:
+            if "xc" in data or "parameters" in data:
                 raise ValueError("pbe_x uses fixed Libxc PBE correlation")
             mu = number(data.get("mu", cls.mu), "mu", positive=True)
             kappa = number(data.get("kappa", cls.kappa), "kappa", positive=True)
             if mu > 1 or kappa > 0.804:
                 raise ValueError("Draft search bounds: 0 < mu <= 1, 0 < kappa <= 0.804")
             return cls(name, family, mu=mu, kappa=kappa)
-        raise ValueError(f"Unsupported family: {family}")
+        from .families import get_family
+
+        if any(k in data for k in ("xc", "mu", "kappa")):
+            raise ValueError("Plugin families use only parameters")
+        spec = get_family(family)
+        return cls(name, family, parameters=spec.validate(data.get("parameters", {})))
 
     def record(self):
         record = {"schema_version": 1, "name": self.name, "family": self.family}
         if self.family == "libxc":
             record["xc"] = self.xc
-        else:
+        elif self.family == "pbe_x":
             record.update(mu=self.mu, kappa=self.kappa)
+        else:
+            record["parameters"] = self.parameters
         return record
 
 
@@ -113,6 +125,21 @@ class Settings:
     threads: int = 1
     mode: str = "scf"
     reference_xc: str = "PBE"
+    workers: int = 1
+    memory_mb: int = 4096  # total trial RSS budget, not per worker
+    backend: str = "cpu"
+    gpu_device: int = 0  # index within CUDA_VISIBLE_DEVICES
+    solver: str = "diis"
+    fallback: str = "none"
+    init_guess: str = "minao"
+    conv_tol_grad: float = 1e-5
+    damping: float = 0.0
+    level_shift: float = 0.0
+    density_fit: bool = False
+    auxbasis: str | None = None
+    stability: bool = False
+    warmup_runs: int = 0
+    repeats: int = 1
 
     def __post_init__(self):
         label(self.basis, "basis")
@@ -123,6 +150,38 @@ class Settings:
         number(self.conv_tol, "conv_tol", positive=True)
         integer(self.max_cycle, "max_cycle", 1)
         integer(self.threads, "threads", 1)
+        for name in ("workers", "memory_mb", "repeats"):
+            integer(getattr(self, name), name, 1)
+        integer(self.warmup_runs, "warmup_runs", 0)
+        integer(self.gpu_device, "gpu_device", 0)
+        if self.workers > 64 or self.repeats > 20 or self.warmup_runs > 5:
+            raise ValueError("Limits: workers <= 64, repeats <= 20, warmup_runs <= 5")
+        if self.backend not in ("cpu", "gpu"):
+            raise ValueError("backend must be cpu or gpu")
+        if self.backend == "gpu" and self.workers != 1:
+            raise ValueError(
+                "One GPU worker per trial; parallelize trials across devices"
+            )
+        if self.solver not in ("diis", "ediis", "adiis", "newton"):
+            raise ValueError("Unknown SCF solver")
+        if self.fallback not in ("none", "adiis", "newton"):
+            raise ValueError("Unknown SCF fallback")
+        if self.fallback == self.solver:
+            raise ValueError("Fallback must differ from primary solver")
+        if self.init_guess not in ("minao", "atom", "huckel", "1e", "vsap"):
+            raise ValueError("Unsupported initial guess")
+        number(self.conv_tol_grad, "conv_tol_grad", positive=True)
+        if not 0 <= number(self.damping, "damping") < 1:
+            raise ValueError("damping must be in [0, 1)")
+        if number(self.level_shift, "level_shift") < 0:
+            raise ValueError("level_shift must be nonnegative")
+        for name in ("density_fit", "stability"):
+            if type(getattr(self, name)) is not bool:
+                raise ValueError(f"{name} must be boolean")
+        if self.auxbasis is not None:
+            label(self.auxbasis, "auxbasis")
+            if not self.density_fit:
+                raise ValueError("auxbasis requires density_fit")
         if self.mode not in ("scf", "frozen"):
             raise ValueError("mode must be scf or frozen")
 
@@ -136,7 +195,9 @@ def validate_dataset(data):
         raise ValueError("species must be a nonempty mapping")
     for key, item in data["species"].items():
         label(key, "species ID")
-        fields(item, ("atoms", "charge", "spin"))
+        fields(item, ("atoms", "charge", "spin"), ("group",))
+        if "group" in item:
+            label(item["group"], "species group")
         integer(item["charge"], "charge")
         integer(item["spin"], "spin = N_alpha - N_beta", 0)
         if not isinstance(item["atoms"], list) or not item["atoms"]:
@@ -153,6 +214,8 @@ def validate_dataset(data):
         raise ValueError("reactions must be a nonempty list")
     seen = set()
     species_splits = {}
+    structure_splits = {}
+    group_splits = {}
     for reaction in data["reactions"]:
         fields(
             reaction, ("id", "subset", "split", "stoichiometry", "reference_kcal_mol")
@@ -177,4 +240,35 @@ def validate_dataset(data):
             previous = species_splits.setdefault(key, split)
             if previous != split:
                 raise ValueError(f"Species {key} leaks across splits")
+            identity = structure_digest(data["species"][key])
+            if structure_splits.setdefault(identity, split) != split:
+                raise ValueError(
+                    f"Structure {key} leaks across splits (including renamed copies)"
+                )
+            group = data["species"][key].get("group")
+            if group is not None and group_splits.setdefault(group, split) != split:
+                raise ValueError(f"Chemical group {group} leaks across splits")
     return data
+
+
+def structure_digest(species):
+    """Permutation/rotation/translation-invariant distance fingerprint at 1e-6 A.
+
+    A conservative overlap detector, not a chemical graph/isomer identifier.
+    Importers must additionally group related conformers/reaction families.
+    """
+    atoms = species["atoms"]
+    environments = []
+    for atom in atoms:
+        neighbors = sorted(
+            (other[0].capitalize(), round(math.dist(atom[1:], other[1:]), 6))
+            for other in atoms
+        )
+        environments.append((atom[0].capitalize(), neighbors))
+    return digest(
+        {
+            "charge": species["charge"],
+            "spin": species["spin"],
+            "environments": sorted(environments),
+        }
+    )

@@ -59,7 +59,13 @@ def score(reactions, results):
 
 
 def run(
-    dataset, candidate, settings, split="validation", final_test=False, evaluator=None
+    dataset,
+    candidate,
+    settings,
+    split="validation",
+    final_test=False,
+    evaluator=None,
+    progress=None,
 ):
     validate_dataset(dataset)
     Candidate.parse(candidate.record())
@@ -70,28 +76,19 @@ def run(
     reactions = [r for r in dataset["reactions"] if r["split"] == split]
     if not reactions:
         raise ValueError(f"No reactions in split {split}")
-    if evaluator is None:
-        from .engine import evaluate_species
+    from .families import capabilities, validate_execution
+    from .parallel import evaluate_all
 
-        evaluator = evaluate_species
     needed = sorted({key for r in reactions for key in r["stoichiometry"]})
-    results = {}
+    validate_execution(candidate, settings, [dataset["species"][k] for k in needed])
     start = time.perf_counter()
-    for key in needed:
-        species_start = time.perf_counter()
-        try:
-            result = evaluator(dataset["species"][key], candidate, settings)
-            if result.get("status") != "ok" or not math.isfinite(
-                result["energy_hartree"]
-            ):
-                raise ValueError("Evaluator returned an invalid energy result")
-            results[key] = result
-        except Exception as exc:
-            results[key] = {
-                "status": "failed",
-                "error": f"{type(exc).__name__}: {exc}",
-                "wall_seconds": time.perf_counter() - species_start,
-            }
+    results = evaluate_all(
+        {k: dataset["species"][k] for k in needed},
+        candidate,
+        settings,
+        evaluator=evaluator,
+        progress=progress,
+    )
     rows, metrics = score(reactions, results)
     from .trials import implementation_digest
 
@@ -107,6 +104,7 @@ def run(
         "schema_version": 1,
         "protocol_sha256": digest(protocol),
         **protocol,
+        "family_capabilities": capabilities(candidate),
         "dataset_name": dataset["name"],
         "dataset_source": dataset["source"],
         "status": "complete" if metrics is not None else "failed",
@@ -117,13 +115,26 @@ def run(
             "wall_seconds": time.perf_counter() - start,
             "species_requested": len(needed),
             "species_failed": sum(r["status"] != "ok" for r in results.values()),
-            "timing_scope": "CPU, setup and JAX compilation included; frozen includes reference SCF",
+            "timing_scope": "Trial throughput includes setup, process pool and all warmups/repeats; per-species samples report nested XC/SCF timings",
+            "workers": settings.workers,
+            "threads_per_worker": settings.threads,
+            "requested_memory_mb": settings.memory_mb,
+            "species_per_second": len(needed) / max(time.perf_counter() - start, 1e-12),
         },
-        "environment": environment_record(),
+        "environment": {
+            **environment_record(),
+            "backend_details": list(
+                {
+                    digest(r["backend_info"]): r["backend_info"]
+                    for r in results.values()
+                    if "backend_info" in r
+                }.values()
+            ),
+        },
         "limitations": [
             "No dispersion correction",
             "No WTMAD-2 claim",
-            "No GPU backend",
+            "GPU supports Libxc DIIS only; custom JAX families require CPU",
             "Frozen-density results do not establish self-consistent accuracy",
         ],
     }
@@ -131,12 +142,43 @@ def run(
 
 def environment_record():
     packages = {}
-    for name in ("delfin-complat", "numpy", "scipy", "pyscf", "jax", "jaxlib"):
+    for name in (
+        "delfin-complat",
+        "numpy",
+        "scipy",
+        "pyscf",
+        "jax",
+        "jaxlib",
+        "gpu4pyscf",
+        "gpu4pyscf-cuda12x",
+        "gpu4pyscf-cuda11x",
+        "cupy-cuda12x",
+        "cupy-cuda11x",
+    ):
         try:
             packages[name] = version(name)
         except PackageNotFoundError:
             packages[name] = None
+    import os
+
+    cpu_model = platform.processor()
+    try:
+        from pathlib import Path
+
+        cpu_model = next(
+            line.split(":", 1)[1].strip()
+            for line in Path("/proc/cpuinfo").read_text().splitlines()
+            if line.startswith("model name")
+        )
+    except (OSError, StopIteration):
+        pass
     return {
+        "hostname": platform.node(),
+        "cpu_model": cpu_model,
+        "cpu_affinity": sorted(os.sched_getaffinity(0))
+        if hasattr(os, "sched_getaffinity")
+        else None,
+        "cuda_visible_devices": os.environ.get("CUDA_VISIBLE_DEVICES"),
         "python": platform.python_version(),
         "platform": platform.platform(),
         "processor": platform.processor(),

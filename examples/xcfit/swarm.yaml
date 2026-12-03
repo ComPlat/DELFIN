@@ -31,8 +31,8 @@ packages:
       reviewer: true
     permission_mode: acceptEdits
     task: >-
-      Specify a compact expression/parameter contract for future semilocal
-      functional families. Keep candidate identity separate from display name,
+      Extend the reviewed Family plugin contract under delfin/xcfit/families
+      for compact semilocal functional families. Keep candidate identity separate from display name,
       proposer and evaluator identity. Include required descriptors, units,
       exact constraints, derivative orders, spin support and expression cost.
       Start with the existing PBE reproduction as control. Deliver a bounded
@@ -51,7 +51,7 @@ packages:
       Establish independent acceptance for the native xc_development_trial
       application: baseline parity, finite-difference derivatives, spin and
       vacuum limits, grid/SCF stability, interrupted runs, duplicate dispatch
-      and repeat timing. Pre-register numerical thresholds with provenance.
+      and repeat timing, parallel resource admission and process-tree cleanup. Pre-register numerical thresholds with provenance.
       Separate formula evaluation from total SCF runtime and first-call JIT.
       Report all failures and unsupported cases. Tests and evidence only;
       do not change functional forms or thresholds to obtain better scores.

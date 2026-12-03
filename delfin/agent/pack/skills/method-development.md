@@ -42,6 +42,14 @@ The current numerical fixture reproduces PBE. It is not a discovered improvement
    is not a measured runtime improvement. No merge or scientific claim follows
    merely from a reviewer approving a branch.
 
-Current boundaries: CPU; custom PBE exchange is closed-shell GGA with first
-derivatives; no D4, meta-GGA, full GMTKN55 importer, PySR/LLM search or GPU parity.
+For parallel evaluation use `xc_development_batch` with one shared allocation.
+Budget workers times threads, trial RSS, warmups/repeats and fallback attempts.
+Do not launch unrelated batches assuming their limits are globally shared.
+Preserve raw timing, solver histories and partial species reports on failure.
+Declare family ingredients, spin, derivative order, cost and conditions in a
+reviewed `Family` plugin; proposals cannot alter the fixed evaluator.
+
+Current boundaries: custom PBE exchange is closed-shell GGA with first/second
+density derivatives; optional Libxc GPU DIIS needs hardware parity validation.
+No D4, meta-GGA template, full GMTKN55 importer or PySR/LLM search.
 These are extension points to build and validate, not capabilities to promise.
