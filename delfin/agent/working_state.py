@@ -452,21 +452,32 @@ def build_working_state_block(
 #: Environment spelling of the candidate switch (default off).
 CANDIDATE_ENV = "DELFIN_COMPACTION_CANDIDATE"
 
+#: Dotted spelling, the one ``bench ab --switch`` declares and the one a
+#: person writes in ``agent.compaction.candidate=1``. The bench arm sets
+#: the environment to EXACTLY the key it is given, so the reader has to
+#: accept the dotted spelling as well: without this the on-arm of a
+#: same-commit pair would be a no-op and the pair would measure nothing.
+CANDIDATE_SWITCH = "agent.compaction.candidate"
+
 
 def _candidate_on() -> bool:
     """Whether the compaction candidate switch is on.
 
-    Reads ``DELFIN_COMPACTION_CANDIDATE`` first, then the user settings'
+    Reads ``DELFIN_COMPACTION_CANDIDATE``, then the dotted spelling the
+    bench arm sets (``agent.compaction.candidate``), then the user settings'
     ``agent`` block (``compaction_candidate``), the same two places the
     context-window cap reads. Anything truthy-looking ("1", "on", "true")
     turns it on; unset, empty or "0" leaves it off, which is the default
     and the shape every caller on main has always seen.
     """
     raw = ""
-    try:
-        raw = str(os.environ.get(CANDIDATE_ENV, "") or "").strip().lower()
-    except Exception:
-        raw = ""
+    for name in (CANDIDATE_ENV, CANDIDATE_SWITCH):
+        try:
+            raw = str(os.environ.get(name, "") or "").strip().lower()
+        except Exception:
+            raw = ""
+        if raw:
+            break
     if not raw:
         try:
             from delfin import user_settings

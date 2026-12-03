@@ -702,6 +702,11 @@ class RunSpec:
     seed: str = ""
     temperature: str = ""
     timeout_s: float = 3600.0
+    #: The declared axis of a same-commit pair (``bench ab --switch``):
+    #: environment keys the worker's env carries on BOTH sides, so the
+    #: two arms differ in the switch and in nothing else. Empty on the
+    #: default route, whose axis is the commit itself.
+    switch: dict[str, str] = field(default_factory=dict)
 
 
 def task_digest(task: Any) -> str:
@@ -748,7 +753,7 @@ DEFAULT_KEY_PROVIDER = "claude"
 
 def _child_env(worktree: Path, home: Path, seed: str,
                temperature: str, *, parent: Optional[dict] = None,
-               provider: str = "") -> dict[str, str]:
+               provider: str = "", switch: Optional[dict] = None) -> dict[str, str]:
     """The environment a side's worker runs in.
 
     ``PYTHONPATH`` first on the import path and the SIDE'S OWN tree opening it:
@@ -793,6 +798,17 @@ def _child_env(worktree: Path, home: Path, seed: str,
         env["DELFIN_SAMPLING_SEED"] = str(seed)
     if temperature:
         env["DELFIN_SAMPLING_TEMPERATURE"] = str(temperature)
+    # The declared axis of a same-commit pair: the switch keys ride the
+    # worker env on BOTH sides, so the arms differ in the switch and in
+    # nothing else. Set LAST, never overwritten by anything above. An
+    # EMPTY value means the off-arm: the key is left out entirely, so the
+    # off side's environment is the one it has always had (a key set to
+    # "" is not the same environment as a key that is absent, and the
+    # byte-identity check compares the output of exactly that).
+    for key, value in (switch or {}).items():
+        if str(value) == "":
+            continue
+        env[key] = str(value)
     return env
 
 
@@ -845,7 +861,8 @@ def subprocess_runner(task: Any, spec: RunSpec) -> SideResult:
                str(getattr(task, "id", "")), spec.model, spec.provider,
                spec.backend, str(max(1, int(spec.repeat))), str(out)]
         r = subprocess.run(cmd, cwd=str(wt), env=_child_env(
-            wt, home, spec.seed, spec.temperature, provider=spec.provider),
+            wt, home, spec.seed, spec.temperature, provider=spec.provider,
+            switch=spec.switch),
             capture_output=True, text=True, timeout=spec.timeout_s)
         payload: dict[str, Any] = {}
         try:
@@ -911,6 +928,9 @@ class ABReport:
     unmatched_tags: list[str] = field(default_factory=list)
     unmatched_files: list[str] = field(default_factory=list)
     selection: str = ""
+    #: The declared axis of a same-commit pair (``bench ab --switch``).
+    #: Empty on the default route, whose axis is the commit itself.
+    switch: dict[str, str] = field(default_factory=dict)
 
     @property
     def n_no_difference(self) -> int:
@@ -937,6 +957,7 @@ class ABReport:
             "model": self.model,
             "seed": self.seed,
             "temperature": self.temperature,
+            "switch": dict(self.switch),
             "same_commit": self.base.commit == self.head.commit,
             "interval_method": INTERVAL_METHOD,
             "interval_why": INTERVAL_WHY,
@@ -974,6 +995,10 @@ def format_report(rep: ABReport) -> str:
         lines.append("  NOTE: both sides are the SAME COMMIT — this measures "
                      "sampling noise alone, and any difference reported here "
                      "is a false positive by construction.")
+    if rep.switch:
+        axis = ", ".join(f"{k}={v}" for k, v in sorted(rep.switch.items()))
+        lines.append(f"  declared axis: switch {axis} — same commit, the "
+                     "sides differ in the switch and in nothing else")
     lines.append(f"  model {rep.model or '<unset>'} · repeat {rep.repeat} per "
                  f"task per side · seed {rep.seed or '<provider default>'}"
                  f"{' · temperature ' + rep.temperature if rep.temperature else ''}")
@@ -1079,6 +1104,7 @@ def run(*,
         worktree_parent: Path | str | None = None,
         seed: str = "",
         temperature: str = "",
+        switch: dict[str, str] | None = None,
         log: Callable[[str], None] = print,
         after_sides: Optional[Callable[[dict[str, Path]], None]] = None,
         ) -> ABReport:
@@ -1132,6 +1158,26 @@ def run(*,
     budget = float(budget)
     runner = runner or subprocess_runner
     factory = worktree_factory or make_worktree
+    # The declared axis, when the pair is one switch on vs off on the SAME
+    # commit: ``switch`` rides the RunSpec into _child_env, so each side's
+    # worker carries exactly these keys and the sides differ in the switch
+    # and in nothing else — the one-instrument rule holds and the axis is
+    # named in the report. A key or value left empty is not a declared
+    # axis: refused as a pair.
+    switch = {str(k): str(v) for k, v in (switch or {}).items()}
+    for key, value in switch.items():
+        if not key.strip() or not value.strip():
+            raise AbRefused(
+                f"--switch needs KEY=VALUE (got {key!r}={value!r}); an empty "
+                "key or value is not a declared axis")
+    # ONE axis. A same-commit pair with two switches would confound them:
+    # a difference could not be attributed to either, and the one-instrument
+    # rule this form exists to keep would be broken silently.
+    if len(switch) > 1:
+        raise AbRefused(
+            f"--switch declares {len(switch)} axes "
+            f"({', '.join(sorted(switch))}); a pair compares ONE switch, so "
+            "run one pair per switch")
 
     # --- task selection ---------------------------------------------------
     from . import benchmark as bm
@@ -1205,7 +1251,8 @@ def run(*,
                       budget_limit=budget,
                       unmatched_tags=sorted(set(unmatched_tags)),
                       unmatched_files=sorted(set(unmatched_files)),
-                      selection="; ".join(selection_parts))
+                      selection="; ".join(selection_parts),
+                      switch=switch)
 
     opened: list[Any] = []
     try:
@@ -1241,9 +1288,20 @@ def run(*,
                     continue
                 accounting.charge(est)
                 spent += est
+                # The axis is OFF on the base side and at its declared
+                # value on the head side. Handing both sides the same dict
+                # (the earlier shape) made the pair differ in NOTHING while
+                # still reporting a "declared axis" -- the defect rule 5
+                # names: a flag that cannot fail. With no switch the dict is
+                # empty on both sides and the pair is the commit pair it
+                # has always been.
+                side_switch = ({k: v for k, v in switch.items()}
+                               if side.name == "head" else
+                               {k: "" for k in switch})
                 spec = RunSpec(repo=repo_path, side=side, repeat=repeat,
                                model=model, provider=provider, backend=backend,
-                               seed=seed, temperature=temperature)
+                               seed=seed, temperature=temperature,
+                               switch=side_switch)
                 try:
                     pairs[tid][side.name] = runner(task, spec)
                 except AbRefused:
@@ -1300,6 +1358,20 @@ def _cmd_options_from_args(args: Any) -> dict[str, Any]:
             out.extend(p.strip() for p in str(item).split(",") if p.strip())
         return out
 
+    def _switch(name: str) -> dict[str, str]:
+        """`--switch KEY=VALUE` (repeatable) as one dict; a row without
+        '=' is refused by run()'s own gate, so the parsing here only
+        splits."""
+        out: dict[str, str] = {}
+        for raw in getattr(args, name, None) or []:
+            for item in str(raw).split(","):
+                item = item.strip()
+                if not item:
+                    continue
+                key, _, value = item.partition("=")
+                out[key.strip()] = value.strip()
+        return out
+
     return {
         "base": getattr(args, "base", "") or "origin/main",
         "head": getattr(args, "head", "") or "HEAD",
@@ -1313,4 +1385,5 @@ def _cmd_options_from_args(args: Any) -> dict[str, Any]:
         "budget": getattr(args, "budget", None),
         "seed": getattr(args, "seed", "") or "",
         "temperature": getattr(args, "temperature", "") or "",
+        "switch": _switch("ab_switch"),
     }
