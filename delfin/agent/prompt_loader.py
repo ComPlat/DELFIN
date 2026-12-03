@@ -961,6 +961,19 @@ class PromptLoader:
                         continue
                 except Exception:
                     continue
+            # A memory the person marked wrong in the Memory tab stays
+            # in the store (visible there, with the marker) but never
+            # reaches a prompt: the wrong flag is the recall-side
+            # consumer of that mark, in the same defence-in-depth shape
+            # as the domain check above — an index pointer alone must not
+            # be able to smuggle a wrong memory past the gate.
+            try:
+                from .memory_store import _parse_frontmatter as _pf
+                _meta, _ = _pf(body)
+                if str(_meta.get("wrong", "")).strip().lower() == "true":
+                    continue
+            except Exception:
+                pass
             # Also resolve wiki-links *inside* the body so the recursive
             # references the user wrote in memory_X.md don't stay as raw
             # "[[Y]]" tokens in the agent's prompt.
