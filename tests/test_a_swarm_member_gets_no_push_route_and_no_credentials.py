@@ -18,8 +18,13 @@ import subprocess
 
 from delfin.agent import api_client as A
 from delfin.agent.swarm import wave
-from tests.test_a_push_over_https_uses_the_gh_login_outside_the_cage import repo  # noqa: F401
-from tests.test_a_wave_is_run_through_delfin import _task, waves  # noqa: F401
+from tests import test_a_push_over_https_uses_the_gh_login_outside_the_cage as _push
+from tests import test_a_wave_is_run_through_delfin as _wave
+
+# The two fixtures, reused under their own names so pytest finds them.
+repo = _push.repo
+waves = _wave.waves
+_task = _wave._task
 
 
 def test_a_member_never_takes_the_push_route_outside_the_cage(repo, monkeypatch):
