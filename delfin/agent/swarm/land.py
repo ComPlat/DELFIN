@@ -843,11 +843,12 @@ def credential_refusal(wt: Path, base: str, secrets=None) -> str:
     if why:
         return why
     for secret in held:
-        form = secret_in(text, secret)
-        if form:
+        if secret_in(text, secret):
             where = _publication_place(wt, base, secret)
-            return (f"{where} carries a credential of this harness in {form} form; "
-                    "a key leaves this host in no spelling")
+            # Which spelling matched is not said: the refusal is logged and
+            # shown, and nothing derived from the key's value goes into it.
+            return (f"{where} carries a credential of this harness (plain or "
+                    "encoded); a key leaves this host in no spelling")
     return ""
 
 
