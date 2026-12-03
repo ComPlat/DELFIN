@@ -28,6 +28,7 @@ import sys
 
 import pytest
 
+from conftest import child_env
 from delfin.agent import subagents as SA
 from delfin.agent.prompt_loader import PromptLoader
 
@@ -83,18 +84,26 @@ def test_the_preset_body_is_the_one_its_file_declares():
             f"(first 120 chars: {body[:120]!r})")
 
 
-def test_prompt_size_answers_for_a_specialist_whose_file_is_named_otherwise():
+def test_prompt_size_answers_for_a_specialist_whose_file_is_named_otherwise(
+        tmp_path):
     """The product entry a person uses, on the exact id that was refused.
 
     Driven through ``cli.main`` in a subprocess so the assertion is about
     what the command prints, not about a function it calls. FALSIFIED by the
     pre-fix behaviour: exit 2 and ``ERROR: unknown role``.
+
+    The child gets ``conftest.child_env(tmp_path)``, the suite's one helper
+    for this: it inherits none of the suite's in-memory redirects, so without
+    it the child resolves its ``~/.delfin`` sinks against the real home. The
+    repository-wide guard in
+    tests/test_a_child_process_writes_into_no_real_home.py failed this file
+    for exactly that on the landing bundle.
     """
     proc = subprocess.run(
         [sys.executable, "-m", "delfin.agent.cli",
          "prompt-size", "--role", "metal-smiles-builder"],
         cwd=str(REPO), capture_output=True, text=True, timeout=300,
-        env={**_clean_env(), "PYTHONPATH": str(REPO)},
+        env={**child_env(tmp_path), "PYTHONPATH": str(REPO)},
     )
     out = proc.stdout + proc.stderr
     assert proc.returncode == 0, (
@@ -102,11 +111,6 @@ def test_prompt_size_answers_for_a_specialist_whose_file_is_named_otherwise():
         f"{out[-800:]}")
     assert "role=metal-smiles-builder" in out, out[-800:]
     assert "unknown role" not in out, out[-800:]
-
-
-def _clean_env() -> dict[str, str]:
-    import os
-    return {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
 
 
 # ---------------------------------------------------------------------------
