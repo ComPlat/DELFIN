@@ -468,4 +468,9 @@ known ones by role and any other as given, marked.
 `PROTOCOL_VERSION` is an integer and must match exactly. Adding an optional
 field or a new event type does not change it; a client ignores fields and
 event types it does not know. Renaming or removing a field, or changing the
-meaning of one, does change it.
+meaning of one, does change it. The rule is enforced by
+`tests/test_the_protocol_schema_is_pinned_and_a_breaking_change_bumps_the_version.py`,
+which compares `protocol.json_schema()` against the committed golden
+`tests/fixtures/protocol_v1.schema.json` and refuses any drift other than an
+added optional field, an added event type, or a raised `PROTOCOL_VERSION`
+with a new golden.
