@@ -36,7 +36,7 @@ import stat
 import unicodedata
 from pathlib import Path
 
-__all__ = ["export_bundle", "import_bundle"]
+__all__ = ["export_bundle", "import_bundle", "publish_package"]
 
 #: An import reads at most this many bytes; larger bundles are refused.
 DEFAULT_MAX_BUNDLE_BYTES = 1_048_576  # 1 MiB
@@ -370,3 +370,214 @@ def import_bundle(path: str | os.PathLike, *, source: str = "shared") -> dict:
             "author": author,
             "reason": "; ".join(proposal.findings) if proposal.findings
             else None}
+
+
+# --------------------------------------------------------------------------
+# publishing to the shared skills pack (a PR-ready package)
+# --------------------------------------------------------------------------
+
+#: What a published package declares it writes. ``none`` runs read-only;
+#: ``eln-write`` goes through Chemotion, whose exact-request approval is
+#: unchanged by publishing (the declaration is provenance for the human
+#: reviewer, never a permission). An unknown word is refused: a package
+#: that cannot say what it writes must not look trusted.
+_KNOWN_WRITES = ("none", "files", "calc", "eln-write")
+
+#: The licence every published package carries, matching the REUSE bulk
+#: annotation over the whole repository.
+_PACKAGE_SPDX = "LGPL-3.0-or-later"
+_PACKAGE_COPYRIGHT = "DELFIN contributors (see the git history)"
+
+
+def _personal_data_reason(text: str, field: str) -> str:
+    """Block reason from the repository's personal-data rules, or "".
+
+    These are the rules ``tests/test_no_personal_data_is_committed.py``
+    enforces over the tracked tree. They used to live only there, so a
+    skill naming a site node or a colleague passed the export scrub (no
+    path shape) and failed days later, in review. A package bound for the
+    public repo has to pass them at the border instead.
+    """
+    from . import personal_data
+    hits = personal_data.findings(text)
+    if not hits:
+        return ""
+    parts = "; ".join(f"{rule}: {snippet[:60]!r}" for rule, snippet in
+                      sorted(set(hits))[:5])
+    return (f"field {field!r} carries personal or site data "
+            f"({parts}) — the repository's public-data rules refuse it")
+
+
+def _writes_declaration(text: str) -> str:
+    """The skill's ``writes:`` front-matter value, or "none".
+
+    A skill without the field declares nothing, which means read-only;
+    a value outside ``_KNOWN_WRITES`` raises — silence about what an
+    automation writes is exactly what a reviewer cannot audit.
+    """
+    from .skills import _parse_frontmatter
+    meta, _ = _parse_frontmatter(text)
+    declared = (meta.get("writes") or "none").strip()
+    if declared not in _KNOWN_WRITES:
+        raise ValueError(
+            f"writes: {declared!r} is not one of {', '.join(_KNOWN_WRITES)}"
+            " — a shared automation must declare what it writes")
+    return declared
+
+
+def _ensure_frontmatter(text: str, name: str, writes: str) -> str:
+    """The skill text with name, description and writes guaranteed in the
+    front matter; the body is never changed.
+
+    ``_load_one`` takes the name from the front matter (folder-style:
+    the parent dir), the description from front matter or first heading;
+    the loader accepts both, but the review panel and the skill pointer
+    list work off the front matter, so a published package always
+    carries the three fields explicitly.
+    """
+    from .skills import _first_heading, _parse_frontmatter
+    meta, body = _parse_frontmatter(text)
+    description = (meta.get("description") or "").strip()
+    if not description:
+        # The loader derives the description from the first heading when
+        # the front matter has none; the published package carries it
+        # explicitly so the review panel and the generated load test see
+        # the same text the loader would compute.
+        description = _first_heading(body)
+    lines = ["---", f"name: {name}"]
+    if description:
+        lines.append(f"description: {description}")
+    lines.append(f"writes: {writes}")
+    if meta.get("domains"):
+        lines.append(f"domains: {meta['domains']}")
+    lines.append("---")
+    return "\n".join(lines) + "\n" + body
+
+
+def _generated_load_test(name: str) -> str:
+    """The test file that ships inside the package.
+
+    It drives the real loader: ``skills._load_one`` on the package's own
+    SKILL.md (reached relative to the test file, at its final place in
+    the repo), and ``discover_skills`` finding the name once the pack
+    holds it. Red before the package files are placed, green after: the
+    reviewer sees the automation actually load, not just exist.
+    """
+    slug = name.replace("-", "_")
+    return f'''"""The shared automation "{name}" loads through the real skill loader."""
+from pathlib import Path
+
+from delfin.agent import skills
+
+_PACK = (Path(__file__).resolve().parents[1]
+         / "delfin" / "agent" / "pack" / "skills" / "{name}" / "SKILL.md")
+
+
+def test_the_package_skill_file_loads():
+    sk = skills._load_one(_PACK)
+    assert sk is not None, f"loader rejected {{_PACK}}"
+    assert sk.name == "{name}"
+    assert sk.description, "a shared skill needs a description"
+
+
+def test_the_loader_lists_the_shared_automation():
+    names = {{s.name for s in skills.discover_skills()}}
+    assert "{name}" in names, "the pack does not load the published skill"
+'''
+
+
+def publish_package(name: str, target_dir: str | os.PathLike, *,
+                    author: str = "") -> dict:
+    """Turn one ACCEPTED personal skill into a PR-ready repo package.
+
+    Input: the name of a live ``~/.delfin/skills/<name>/SKILL.md`` and a
+    target folder (a checkout of the DELFIN repo, or a staging folder).
+    Output, all under ``target_dir``: ``skills/<name>/SKILL.md`` (the
+    automation, front matter ensured, ``writes:`` declaration),
+    ``tests/test_shared_skill_<slug>_loads.py`` (drives the real loader),
+    ``PACKAGE.json`` (SPDX licence, sha256 of the skill text, author
+    label, writes declaration). Nothing is merged, pushed, or installed:
+    the files go to a human PR like any other contribution.
+
+    Gates, ALL before anything is written, each naming field and line:
+    the export scrub (machine paths, user@host, job ids, control chars,
+    skill_safety commands and secrets), the repository's personal-data
+    rules (site nodes, site IPs, institutional mails, non-stand-in
+    homes, colleague names), and the writes declaration. A package that
+    trips any gate leaves the target folder exactly as it found it.
+    """
+    name = _check_name((name or "").strip(), "publish")
+    skill_dir = _skills_root() / name
+    text_path = skill_dir / "SKILL.md"
+    if not text_path.is_file():
+        raise ValueError(
+            f"skill {name!r} is not an accepted skill: no live "
+            f"~/.delfin/skills/{name}/SKILL.md")
+    text = text_path.read_text(encoding="utf-8")
+
+    # The writes declaration is parsed before the scrub so a malformed
+    # one refuses without echoing skill text into the error.
+    writes = _writes_declaration(text)
+
+    version = ""
+    meta_path = skill_dir / "proposal.json"
+    if meta_path.is_file():
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            version = str(meta.get("base_version") or "")
+        except (OSError, ValueError, TypeError):
+            version = ""
+
+    payload = _payload(name, text, version, (author or "").strip())
+    # Everything export refuses, publish refuses too -- it is a stricter
+    # superset, never a looser border.
+    reason = _scrub_leaving(payload)
+    if not reason:
+        for field in ("text", "author"):
+            reason = _personal_data_reason(str(payload.get(field) or ""),
+                                           field)
+            if reason:
+                break
+    if reason:
+        raise ValueError(f"publish of {name!r} blocked: {reason}")
+
+    ensured = _ensure_frontmatter(text, name, writes)
+    # The rebuilt front matter must pass the same gates as the body it
+    # came from (it only shrinks toward the meta, but the description
+    # line is assembled, so it is scanned, not trusted).
+    reason = (_export_scrub(ensured, field="packaged text")
+              or _personal_data_reason(ensured, "packaged text"))
+    if reason:
+        raise ValueError(f"publish of {name!r} blocked: {reason}")
+
+    out = Path(target_dir)
+    skill_out = out / "skills" / name / "SKILL.md"
+    test_out = out / "tests" / (
+        "test_shared_skill_" + name.replace("-", "_") + "_loads.py")
+    manifest_out = out / "PACKAGE.json"
+    for p in (skill_out, test_out, manifest_out):
+        if p.exists() or p.is_symlink():
+            raise ValueError(
+                f"publish refuses to overwrite an existing file: {p}")
+
+    manifest = {
+        "name": name,
+        "sha256": _sha_of(_payload(name, ensured, version,
+                                   (author or "").strip())),
+        "version": version,
+        "author": (author or "").strip(),
+        "writes": writes,
+        "spdx_license": _PACKAGE_SPDX,
+        "copyright": _PACKAGE_COPYRIGHT,
+        "note": ("PR-ready package. Never auto-merged: the files go "
+                 "through the same review path as any change."
+                 + (" ELN writes keep their exact-request approval."
+                    if writes == "eln-write" else "")),
+    }
+    for p, body in ((skill_out, ensured), (test_out, _generated_load_test(name)),
+                    (manifest_out, json.dumps(manifest, indent=2,
+                                              ensure_ascii=False) + "\n")):
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(body, encoding="utf-8")
+    return {"status": "ok", "name": name, "writes": writes,
+            "files": [str(skill_out), str(test_out), str(manifest_out)]}
