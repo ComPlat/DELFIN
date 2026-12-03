@@ -14776,14 +14776,22 @@ def _effective_call_signature(name: str, arguments: str) -> str:
     dropped = _COSMETIC_ARG_FIELDS.get(bare, set())
     effective = {k: v for k, v in args.items() if k not in dropped}
     if bare in ("bash", "bash_background") and "command" in args:
-        # The command, whitespace-normalised: that is the whole of what
-        # the call does; the rest of its arguments were cosmetic.
-        effective = {"command": " ".join(str(args["command"]).split())}
+        # The command, whitespace-normalised, and WHERE it runs: the same
+        # grep in five conformer directories is five different actions (the
+        # schema tells the model to pass cwd instead of cd), and merging
+        # them stopped ordinary multi-directory work (retrospective review
+        # of #983, measured end to end).
+        effective = {"command": " ".join(str(args["command"]).split()),
+                     "cwd": str(args.get("cwd") or "")}
     try:
         payload = json.dumps(effective, sort_keys=True, default=str)
     except Exception:
         payload = str(effective)
-    return f"{bare}|{payload[:400]}"
+    # The whole payload, hashed: a 400-character cut made two writes to
+    # different paths with a shared long header the same call.
+    import hashlib as _hashlib
+    digest = _hashlib.sha256(payload.encode("utf-8", "surrogateescape")).hexdigest()
+    return f"{bare}|{digest}"
 
 
 def _noop_shell_command(command: str) -> bool:
