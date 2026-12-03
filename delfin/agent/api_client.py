@@ -14561,7 +14561,10 @@ def _run_test_command(command: str, workspace, timeout: float,
         return "", False
     try:
         argv = _bash_isolation_argv(command, str(workspace), perms)
-        r = subprocess.run(argv, cwd=str(workspace),
+        # Without the provider keys, as every other command the agent runs:
+        # a test in the workspace is code the model may have written, and
+        # its output comes back into the conversation.
+        r = subprocess.run(argv, cwd=str(workspace), env=_scrubbed_bash_env(),
                            capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
         return "", True
