@@ -120,7 +120,11 @@ def test_publish_in_plan_mode_is_rejected_and_writes_nothing(box):
 def test_a_home_path_is_refused_by_publish_as_by_export(box):
     """Control on both sides: export already refused this."""
     _, ws, skill, call = box
-    body = CLEAN + "\nResults are under /home/ro" + "salind/calcs.\n"
+    # Spelled like the scanner's own fixture (its line 105): the runtime
+    # string is a real absolute home path -- which both actions must
+    # refuse -- while no single line of this file spells a named home
+    # path, the rule this package ships applies to its own tests too.
+    body = CLEAN + "\nResults are under /home/" + "alice/calcs.\n"
     skill("pick-functional", body)
     assert "blocked" in call({"action": "export", "name": "pick-functional",
                               "target_dir": "shared"})
