@@ -234,7 +234,18 @@ def render_footer_line(engine, render=None) -> str:
             tokens=tokens, cost_usd=cost,
         )
         line = (render or render_status_line)(ctx_obj)
-        return line or ""
+        if line:
+            return line
+        if engine is not None and has_custom_status_line(ws):
+            # render_status_line contracts to return "" when the user's
+            # own statusLine command fails or its workspace vanished
+            # (pinned contract; the TUI relies on it too). Passing that
+            # blank through showed the same silent vanishing the footer
+            # exists to end — but here a line IS configured, so the
+            # blank is a display of a failure, not an absence.
+            return ("(status line unavailable: the configured statusLine "
+                    "produced no output)")
+        return ""
     except Exception as exc:
         return f"(status line unavailable: {type(exc).__name__}: {exc})"
 

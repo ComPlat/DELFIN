@@ -73,11 +73,15 @@ def test_a_failing_configured_command_names_itself():
 def test_a_configured_command_with_a_vanished_workspace_names_itself():
     """The phase4e test pins render_status_line itself not to raise here;
     the footer still must not blank — the workspace the line was meant
-    to describe is gone, which is exactly what a reader needs to know."""
+    to describe is gone, which is exactly what a reader needs to know.
+    The engine's workspace must be the vanished directory: with no
+    workspace the command runs fine and a line is genuinely produced."""
     with tempfile.TemporaryDirectory() as d:
         home = _home_with_statusline(d, {"command": "echo CUSTOM"})
         with m.patch.object(SL.Path, "home", classmethod(lambda cls: home)):
             eng = _Engine()
+            eng.kit_permissions = SimpleNamespace(
+                mode="default", workspace=Path(d) / "gone")
             out = SL.render_footer_line(eng)
         assert "status line unavailable" in out, (
             f"{out!r} — a configured line whose run failed rendered blank")
