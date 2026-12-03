@@ -642,6 +642,10 @@ def register() -> None:
 # Self-registration, the same pattern as tab_application / tab_help: the
 # dashboard's startup discovery (tab_registry._BUILTIN_DYNAMIC_TABS)
 # imports this module, and the import itself puts the tab in the registry.
+# The except swallows one thing only: a register_tab() clash that must not
+# break the whole dashboard at import time. The cost is a silently absent
+# tab; tests/test_memory_tab_lists_every_store.py pins the startup call, so
+# that failure is a red test, not a silent loss.
 try:
     register()
 except Exception:  # pragma: no cover
