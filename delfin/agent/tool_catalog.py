@@ -2302,13 +2302,15 @@ _DOC_TOOLS_OPENAI: list[dict[str, Any]] = [
             "description": (
                 "Share a skill as a file: export (name, target_dir) writes "
                 "an accepted skill; import (path) stores a bundle as a "
-                "proposal. Never active until a human accepts."
+                "proposal; publish (name, target_dir) builds a PR-ready "
+                "repo package (gated on the repo's personal-data rules). "
+                "Never active until a human accepts."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
                     "action": {"type": "string",
-                               "enum": ["export", "import"]},
+                               "enum": ["export", "import", "publish"]},
                     "name": {"type": "string"},
                     "target_dir": {"type": "string"},
                     "path": {"type": "string"},

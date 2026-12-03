@@ -73,7 +73,10 @@ def test_the_tool_is_offered_to_the_model():
 
 
 def test_an_unknown_action_is_an_error_not_a_guess(box):
-    assert "needs action" in box[3]("skill_share", {"action": "publish"})
+    # "publish" became a real action later; the point of this test is
+    # that an action the tool does not have is refused, never guessed
+    # at — so it now plants a word that is not one.
+    assert "needs action" in box[3]("skill_share", {"action": "teleport"})
 
 
 def test_a_chemistry_skill_exports_into_the_workspace(box, monkeypatch, tmp_path):
