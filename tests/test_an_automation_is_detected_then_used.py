@@ -305,3 +305,34 @@ def test_list_on_a_fresh_state_root_says_none_are_stored(home, capsys):
     code = agent_cli.main(["automations", "list"])
     assert code == 0, f"listing an empty store must succeed, got {code}"
     assert "no automations stored" in capsys.readouterr().out
+
+
+def test_a_re_propose_keeps_the_sessions_it_was_learned_from(home, capsys):
+    """Re-proposing appends provenance; it does not replace it.
+
+    ``propose``'s own docstring promises that a re-propose of the same name
+    "bumps the version and appends to the provenance, never overwriting".
+    A person re-proposing a refined process would otherwise lose the
+    session ids the automation was first learned from — the record a later
+    reader follows to go and read the real runs.
+    """
+    _record_session("s1", SEQ)
+    _record_session("s2", SEQ)
+    assert agent_cli.main(
+        ["automations", "propose", "auto-eln-review", "s1", "s2"]) == 0
+    first = am.get_automation("auto-eln-review")
+    assert first is not None
+    assert first.provenance == ["s1", "s2"], first.provenance
+
+    # A second, refined proposal of the SAME name, detected from a later
+    # pair of sessions that shares one id with the first (the CLI requires
+    # two). The first session must not be lost to the re-propose.
+    _record_session("s3", SEQ)
+    assert agent_cli.main(
+        ["automations", "propose", "auto-eln-review", "s2", "s3"]) == 0
+    again = am.get_automation("auto-eln-review")
+    assert again is not None
+    assert again.version == 2, f"the version did not bump: {again.version}"
+    assert again.provenance == ["s1", "s2", "s3"], (
+        "the re-propose dropped the sessions it was first learned from: "
+        f"{again.provenance}")

@@ -290,6 +290,21 @@ if __name__ == "__main__":
 '''
 
 
+def _read_provenance(path: Path) -> list[str]:
+    """The session ids recorded in ``path``, or ``[]`` when there are none.
+
+    Read the same tolerant way ``get_automation`` reads the file: a
+    missing, unreadable or malformed ``provenance.json`` is an automation
+    with no provenance yet, not an error.
+    """
+    try:
+        meta = json.loads((path / "provenance.json").read_text(
+            encoding="utf-8"))
+        return [str(s) for s in (meta.get("sessions") or [])]
+    except (OSError, ValueError, TypeError, AttributeError):
+        return []
+
+
 def propose(name: str, sequence: str, sessions: list[str], *,
     root: "Path | str" = "") -> Automation:
     """Write one automation: script, skill, replay test, provenance.
@@ -312,7 +327,13 @@ def propose(name: str, sequence: str, sessions: list[str], *,
         except ValueError:
             prior = 0
     version = prior + 1
-    provenance = list(sessions)
+    # Append, do not replace: a re-propose keeps every session the
+    # automation was learned from, in the order they were first seen. The
+    # old list is read the same tolerant way ``get_automation`` reads it.
+    provenance = _read_provenance(path)
+    for sid in sessions:
+        if sid not in provenance:
+            provenance.append(sid)
     (path / "script.py").write_text(_write_script(name, sequence, provenance),
         encoding="utf-8")
     (path / "SKILL.md").write_text(_write_skill(name, sequence, path),
