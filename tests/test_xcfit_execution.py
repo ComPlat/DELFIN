@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -194,10 +195,15 @@ def test_timeout_terminates_descendants(tmp_path):
     # A killed orphan can briefly remain a zombie awaiting init's reap.
     import psutil
 
-    assert (
-        not psutil.pid_exists(pid)
-        or psutil.Process(pid).status() == psutil.STATUS_ZOMBIE
-    )
+    deadline = time.monotonic() + 2
+    while True:
+        try:
+            if psutil.Process(pid).status() == psutil.STATUS_ZOMBIE:
+                break
+        except psutil.NoSuchProcess:
+            break  # init can reap between the existence and status checks
+        assert time.monotonic() < deadline, "descendant survived process-group timeout"
+        time.sleep(0.01)
 
 
 def test_native_guard_enforces_memory_budget():

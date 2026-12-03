@@ -111,6 +111,7 @@ def prepare_request(
 ):
     """Snapshot exactly one development split; never export held-out test data."""
     validate_dataset(dataset)
+    candidate = Candidate.parse(candidate.record())
     if split not in ("train", "validation"):
         raise ValueError("Agent-facing trials cannot access the test split")
     reactions = [r for r in dataset["reactions"] if r["split"] == split]

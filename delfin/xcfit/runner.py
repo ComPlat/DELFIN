@@ -68,7 +68,7 @@ def run(
     progress=None,
 ):
     validate_dataset(dataset)
-    Candidate.parse(candidate.record())
+    candidate = Candidate.parse(candidate.record())
     if split not in ("train", "validation", "test"):
         raise ValueError("Unknown split")
     if split == "test" and not final_test:

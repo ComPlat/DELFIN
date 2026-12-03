@@ -44,6 +44,8 @@ def _mean_field(mol, candidate, settings):
     # Leave room for interpreter/JAX and the parent; RSS guard enforces the
     # total, whereas PySCF's max_memory is a working-memory hint only.
     mf.max_memory = max(1, settings.memory_mb * 0.7 / settings.workers)
+    if getattr(mf, "with_df", None) is not None:
+        mf.with_df.max_memory = mf.max_memory
     return mf
 
 
