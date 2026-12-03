@@ -353,9 +353,18 @@ def get_automation(name: str) -> Automation | None:
 
 
 def list_automations() -> list[Automation]:
-    """Every stored automation, sorted by name (the dashboard listing)."""
+    """Every stored automation, sorted by name (the dashboard listing).
+
+    A store that was never written reads as empty, the way
+    ``get_automation`` reads a name that was never stored. The directory is
+    created on first propose, so listing before that is the ordinary
+    first-use case of a fresh install, not an error.
+    """
+    root = _automations_dir()
+    if not root.is_dir():
+        return []
     out: list[Automation] = []
-    for child in sorted(_automations_dir().iterdir()):
+    for child in sorted(root.iterdir()):
         if child.is_dir():
             a = get_automation(child.name)
             if a is not None:

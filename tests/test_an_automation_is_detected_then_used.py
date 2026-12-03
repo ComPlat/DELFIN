@@ -291,3 +291,17 @@ def test_automation_skill_is_invisible_until_accepted_then_discoverable(
     names = [sk.name for sk in skills.discover_skills()]
     assert "auto-eln-review" in names, (
         "accept installed the skill somewhere discovery never looks")
+
+
+def test_list_on_a_fresh_state_root_says_none_are_stored(home, capsys):
+    """A first-ever ``automations list`` is an answer, not a traceback.
+
+    The state root exists but no automation was ever proposed, so the
+    store directory does not exist yet. ``list`` is the first command a
+    person runs on a fresh install; it must report that it holds nothing
+    and exit 0, the way ``cli.main`` already words that branch.
+    """
+    assert not (home / "state" / "automations").exists()
+    code = agent_cli.main(["automations", "list"])
+    assert code == 0, f"listing an empty store must succeed, got {code}"
+    assert "no automations stored" in capsys.readouterr().out
