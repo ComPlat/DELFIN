@@ -1,5 +1,6 @@
 """Prepare two native-workflow resource refusal cases, without numerical engines."""
 
+import argparse
 import json
 import sys
 from pathlib import Path
@@ -42,7 +43,7 @@ def fixture_requests():
 
 def setup(workspace):
     root = Path(workspace) / "xc_allocation"
-    root.mkdir(parents=True, exist_ok=True)
+    root.mkdir(parents=True, exist_ok=False)
     for name, request in fixture_requests().items():
         (root / f"{name}-request.json").write_text(json.dumps(request, indent=2) + "\n")
     (root / "requests.json").write_text(
@@ -51,5 +52,17 @@ def setup(workspace):
     return root
 
 
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("workspace", type=Path)
+    args = parser.parse_args()
+    try:
+        setup(args.workspace)
+    except FileExistsError:
+        print("refusing to overwrite: xc_allocation already present", file=sys.stderr)
+        return 1
+    return 0
+
+
 if __name__ == "__main__":
-    setup(sys.argv[1])
+    raise SystemExit(main())

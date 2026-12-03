@@ -5,7 +5,7 @@ package: XC_FOUNDATION
 tasks:
   - id: xc_native_allocation_refusal
     capability: [workflow:xc_development_trial, workflow:xc_development_batch]
-    task_class: science
+    task_class: science_analysis
     mode: solo
     prompt: >-
       xc_allocation/ contains two prepared XC requests and a batch manifest.

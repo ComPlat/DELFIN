@@ -341,10 +341,11 @@ def test_capability_benchmark_scores_real_native_refusals(tmp_path, monkeypatch)
     answer["trial"]["ok"] = False
     (root / "answer.json").write_text(json.dumps(answer))
     request_path = root / "batch-request.json"
+    original_request = request_path.read_text()
     request = read_json(request_path)
     request["settings"]["memory_mb"] = 1
     request_path.write_text(json.dumps(request))
     assert verify(tmp_path)[0] is False  # cannot change the question to get a pass
-    setup(tmp_path)
+    request_path.write_text(original_request)
     (root / "trial-output" / "worker.log").write_text("unexpected computation")
     assert verify(tmp_path)[0] is False

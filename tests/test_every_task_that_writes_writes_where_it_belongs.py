@@ -465,8 +465,10 @@ def test_the_counts_still_match_what_was_measured():
     # of the classes workspace_for deliberately does NOT map, so every attempt
     # would have ended "setup script could not run" and been scored as never
     # put -- measured, not assumed.
+    # science 63 -> 64: XC allocation refusal prepares requests in its own
+    # guarded science workspace; it runs no numerical engine.
     assert counts == {"office": 28, "office_solo": 12, "behavior": 18,
-                      "generic_project": 24, "science": 63,
+                      "generic_project": 24, "science": 64,
                       "chemistry": 33, "generalist": 26, "other": 108}, counts
 
 
