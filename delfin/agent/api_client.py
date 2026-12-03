@@ -14722,6 +14722,92 @@ def _error_signature(result: str) -> str:
     return _VOLATILE_ERROR_FIELDS.sub('"…"', core)
 
 
+#: Arguments that say how a call is PRESENTED, not what it does. Dropped
+#: before two rounds of calls are compared, so a model that rewords the
+#: audit line (or nudges the timeout) does not reset the repeated-call
+#: counter every round. Measured field case, 2026-12-01: a turn issued
+#: ``bash true`` 23 times with a different ``description`` each round --
+#: the counter saw 23 different calls and the guard never fired.
+#: bash/bash_background carry ``description`` and ``timeout_s`` (their
+#: schema makes ``description`` REQUIRED); ``task_create``/``task_update``
+#: carry ``description``/``active_form``; ``subagent`` carries
+#: ``description``; ``ask_user_question`` carries ``description``; and
+#: ``watch_job`` carries ``description``. Everything else is compared
+#: whole.
+_COSMETIC_ARG_FIELDS = {
+    "bash": {"description", "timeout_s"},
+    "bash_background": {"description", "timeout_s"},
+    "task_create": {"description", "active_form"},
+    "task_update": {"description", "active_form"},
+    "subagent": {"description"},
+    "ask_user_question": {"description"},
+    "watch_job": {"description"},
+}
+
+
+def _effective_call_signature(name: str, arguments: str) -> str:
+    """What makes two rounds of calls THE SAME action, ignoring cosmetics.
+
+    The no-net-progress check compared the raw ``arguments`` string. The
+    bash schema makes ``description`` a REQUIRED argument, so two calls
+    that run the same command but word the audit line differently looked
+    different and reset the counter. The cosmetic fields are dropped (or
+    replaced, for the shell tools, by the whitespace-normalised command
+    that IS the action), and what is left is compared.
+    """
+    bare = name.rsplit("__", 1)[-1]
+    try:
+        args = json.loads(arguments)
+    except Exception:
+        args = None
+    if not isinstance(args, dict):
+        # Not parseable: keep the raw text -- the error detector upstream
+        # already refuses such calls, and guessing a shape here would
+        # merge genuinely different calls.
+        return f"{bare}:{arguments}"
+    dropped = _COSMETIC_ARG_FIELDS.get(bare, set())
+    effective = {k: v for k, v in args.items() if k not in dropped}
+    if bare in ("bash", "bash_background") and "command" in args:
+        # The command, whitespace-normalised: that is the whole of what
+        # the call does; the rest of its arguments were cosmetic.
+        effective = {"command": " ".join(str(args["command"]).split())}
+    try:
+        payload = json.dumps(effective, sort_keys=True, default=str)
+    except Exception:
+        payload = str(effective)
+    return f"{bare}|{payload[:400]}"
+
+
+def _noop_shell_command(command: str) -> bool:
+    """True for a shell command that does nothing and returns nothing new.
+
+    ``true``, ``:``, an ``echo``/``printf`` whose output nobody uses (no
+    redirect into a file, not a pipeline stage feeding another command),
+    and a ``sleep`` under one second are successes whose result carries no
+    information: three rounds of them is the same degenerate loop the
+    repeated-call guard exists for, whichever cosmetic wording wraps them.
+    """
+    cmd = " ".join(str(command or "").strip().split())
+    if not cmd or cmd in ("true", ":"):
+        return True
+    # One simple command only: a pipeline, a redirect into a file, a
+    # command list, or a substitution makes the call do something.
+    if any(t in cmd for t in ("|", ">", "<", ";", "&", "`", "$(")):
+        return False
+    first, _, rest = cmd.partition(" ")
+    if first in ("echo", "printf"):
+        # Literal output and nothing else (no substitution, no redirect --
+        # those were refused above): the result says nothing the model did
+        # not already know, so a round of it is a no-op.
+        return True
+    if first == "sleep":
+        try:
+            return float(rest) < 1.0
+        except ValueError:
+            return False
+    return False
+
+
 def _cached_tokens_of(usage) -> int:
     """Prompt tokens served from the endpoint's prefix cache, read defensively
     from the OpenAI/vLLM ``usage.prompt_tokens_details.cached_tokens`` field.
@@ -35669,6 +35755,12 @@ class OpenAIClient(_BaseClient):
         _recent_error_signatures: list[str] = []
         _last_round_signature: str = ""
         _identical_round_count = 0
+        # Consecutive all-no-op shell rounds (true / : / literal echo or
+        # printf / sleep < 1 s): successes that carry no information, so
+        # they are a degenerate loop the argument signature cannot see.
+        # Steer at 3, stop at 6 -- the stop reason is the one the closing
+        # round already consumes.
+        _noop_round_count = 0
         _consecutive_failure_count = 0
         # g1: degenerate-TEST-loop state, beside the no-progress (identical
         # tool-call) counter, which a model that edits a different character
@@ -37786,7 +37878,9 @@ class OpenAIClient(_BaseClient):
                 # abort cleanly instead of bleeding to the round cap.
                 try:
                     _round_sig = "|".join(sorted(
-                        f"{tc['function']['name']}:{tc['function']['arguments']}"
+                        _effective_call_signature(
+                            tc["function"]["name"],
+                            tc["function"]["arguments"])
                         for tc in tc_list))
                 except Exception:
                     _round_sig = ""
@@ -37795,6 +37889,31 @@ class OpenAIClient(_BaseClient):
                 else:
                     _identical_round_count = 1
                     _last_round_signature = _round_sig
+                # All-no-op rounds: a shell round where every command does
+                # nothing (true, :, a literal echo/printf, a sub-second
+                # sleep) succeeds and carries no information, so it is the
+                # same degenerate loop whichever wording wraps it -- and a
+                # model alternating between such commands also dodges the
+                # fixed signature above. Counted beside it, with the same
+                # steer/stop shape the identical-call check uses.
+                def _is_noop_call(tc) -> bool:
+                    _bare = str(tc["function"]["name"]).rsplit("__", 1)[-1]
+                    if _bare not in ("bash", "bash_background"):
+                        return False
+                    try:
+                        _args = json.loads(tc["function"]["arguments"])
+                    except Exception:
+                        return False
+                    if not isinstance(_args, dict):
+                        return False
+                    return _noop_shell_command(str(_args.get("command") or ""))
+
+                _noop_round = bool(tc_list) and all(
+                    _is_noop_call(tc) for tc in tc_list)
+                if _noop_round:
+                    _noop_round_count += 1
+                else:
+                    _noop_round_count = 0
                 # The repeated tools, by name, for the steer and the stop.
                 _rep_names = sorted({
                     str(tc.get("function", {}).get("name", "")).rsplit("__", 1)[-1]
@@ -37840,6 +37959,53 @@ class OpenAIClient(_BaseClient):
                             " (for a table: a Python script with openpyxl, "
                             "run with bash)" if _rep_script else "")
                         + " -- or send 'continue' to resume.\n"))
+                    cost = self._estimate_cost(_total_in, _total_out)
+                    yield StreamEvent(
+                        type="message_delta",
+                        input_tokens=_total_in,
+                        output_tokens=_total_out,
+                        cost_usd=cost,
+                        cached_tokens=_total_cached,
+                        stop_reason="no_progress_loop",
+                    )
+                    return
+
+                # The no-op round loop, with its own steer and stop: three
+                # rounds of shell commands that do nothing draw the steer
+                # (naming the commands, so the model sees what it is doing);
+                # six end the turn on the stop reason the closing round
+                # already consumes.
+                if _noop_round_count == 3:
+                    _noop_cmds = set()
+                    for tc in tc_list:
+                        if str(tc["function"]["name"]).rsplit("__", 1)[-1] \
+                                not in ("bash", "bash_background"):
+                            continue
+                        try:
+                            _a = json.loads(tc["function"]["arguments"])
+                        except Exception:
+                            continue
+                        if isinstance(_a, dict) and _a.get("command"):
+                            _noop_cmds.add(
+                                " ".join(str(_a["command"]).split())[:40])
+                    api_messages.append(_harness_row((
+                        "[system] The last 3 rounds only ran shell commands "
+                        f"that do nothing ({', '.join(_noop_cmds) or 'no-ops'}): "
+                        "their results carry no information and repeating "
+                        "them cannot get further. Change approach, call a "
+                        "different tool, or finish with your answer now."
+                    )))
+                elif _noop_round_count >= 6:
+                    yield StreamEvent(type="notice", text=(
+                        "\n\n⚠ Aborting tool loop: shell commands that do "
+                        f"nothing ({_rep_label}) ran {6} rounds in a row. "
+                        "Send 'continue' to resume.\n"))
+                    yield StreamEvent(type="text_delta", text=(
+                        "\n\nStopped: the last rounds ran only shell commands "
+                        "that do nothing, so repeating them cannot get "
+                        "further. To go on, ask for a different step -- other "
+                        "arguments, a script that does the whole job in one "
+                        "run, or send 'continue' to resume.\n"))
                     cost = self._estimate_cost(_total_in, _total_out)
                     yield StreamEvent(
                         type="message_delta",
