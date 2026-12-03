@@ -1319,6 +1319,28 @@ def kit_best_model(base_url: str = "", api_key: str = "",
     return KIT_BEST_MODEL
 
 
+def best_model(provider: str, served=()) -> str:
+    """The model a session of ``provider`` starts on when nobody chose one.
+
+    The first entry of the provider's measured ranking
+    (:data:`MODEL_PREFERENCE_BY_PROVIDER`) that ``served`` lists; with no
+    ``served`` given, the roster this process last read from the provider's
+    ``/models``. When neither lists a ranked entry, the ranking's head: a
+    known good name beats the alphabetically first id of a listing, which
+    for Blablador was a model nobody had measured (2026-12-03). Empty for a
+    provider without a ranking (Claude, OpenAI, Ollama keep their own
+    defaults).
+    """
+    ranking = MODEL_PREFERENCE_BY_PROVIDER.get(provider, ())
+    if not ranking:
+        return ""
+    listed = set(served or ())
+    if not listed:
+        base = {"kit": _KIT_BASE_URL, "blablador": _BLABLADOR_BASE_URL}.get(provider, "")
+        listed = kit_models_served(base) if base else set()
+    return next((m for m in ranking if m in listed), ranking[0])
+
+
 def kit_recommendation(model: str, caps: "ModelCapabilities",
                        base_url: str = "", api_key: str = "") -> str:
     """Warn-and-redirect string for a KIT model not worth the agent.

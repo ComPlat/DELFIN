@@ -39215,6 +39215,11 @@ def create_client(
     _refused = _mp.backend_refusal(backend, provider)
     if _refused:
         raise BackendRefused(_refused)
+    if provider in ("kit", "blablador") and not model:
+        # No model named: the measured best the endpoint serves, never the
+        # OpenAI client's own default, which neither endpoint runs.
+        from .model_capabilities import best_model as _best_model
+        model = _best_model(provider)
     if provider == "kit":
         from .credentials import load_credential as _load_cred
         from .model_capabilities import _KIT_BASE_URL as _kit_base_url

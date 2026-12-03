@@ -8620,12 +8620,41 @@ def create_tab(ctx):
             ("Mistral Small 3 24B", "mistral-small:24b"),
         ],
     }
+    # Blablador's ids are server-side aliases that move, so nothing is
+    # shipped as its list; when the live fetch fails the measured ranking is
+    # what the selector offers -- not the Claude list, which a Blablador key
+    # cannot run.
+    try:
+        from delfin.agent.model_capabilities import (
+            MODEL_PREFERENCE_BY_PROVIDER as _ranked)
+        _PROVIDER_MODELS_FALLBACK["blablador"] = [
+            (m, m) for m in _ranked["blablador"]]
+    except Exception:
+        pass
     _PROVIDER_DEFAULTS = {"claude": "sonnet", "openai": "gpt-5.4",
                           "kit": "kit.glm-5.3-flash",
                           "ollama": "qwen3-coder:32b"}
     _PROVIDER_CHEAP = {"claude": "haiku", "openai": "gpt-5.4-mini",
                        "kit": "kit.deepseek-v4-flash",
                        "ollama": "qwen2.5-coder:7b"}
+
+    def _default_model(provider, models):
+        """The model the selector shows when the person has not chosen one.
+
+        KIT and Blablador start on the best entry of the measured ranking
+        their listing serves (model_capabilities.best_model); a person who
+        does not know the models must not land on whichever id sorts first
+        (for Blablador that was an unmeasured model, 2026-12-03)."""
+        valid = [v for _, v in models]
+        try:
+            from delfin.agent.model_capabilities import best_model
+            best = best_model(provider, valid)
+        except Exception:
+            best = ""
+        if best in valid:
+            return best
+        fixed = _PROVIDER_DEFAULTS.get(provider, "")
+        return fixed if fixed in valid else valid[0]
 
     # Skip patterns: models that should not appear in the dropdown.
     # Embedding models can't generate chat completions — they'd error
@@ -8747,6 +8776,12 @@ def create_tab(ctx):
                 0 if x[1].startswith("azure.") else 1 if x[1].startswith("kit.") else 2,
                 x[1],
             ))
+            # The measured best goes on top and says so: the list is long
+            # and its names do not tell a newcomer which one to take.
+            best = _default_model(provider, result) if result else ""
+            if best and provider in ("kit", "blablador"):
+                result = ([(f"{lbl} (recommended)", mid) for lbl, mid in result if mid == best]
+                          + [(lbl, mid) for lbl, mid in result if mid != best])
             return result if result else None
         except Exception:
             return None
@@ -8816,11 +8851,9 @@ def create_tab(ctx):
         provider's model list first (sync_provider_and_model)."""
         sync_provider_and_model(provider_dropdown, model_dropdown,
                                 _models_for_provider, want_provider, want_model)
-    _init_default = _PROVIDER_DEFAULTS.get(_init_provider, _init_models[0][1])
-    _init_valid = {v for _, v in _init_models}
     model_dropdown = widgets.Dropdown(
         options=_init_models,
-        value=_init_default if _init_default in _init_valid else _init_models[0][1],
+        value=_default_model(_init_provider, _init_models),
         description="Model:",
         layout=widgets.Layout(width="170px"),
         style={"description_width": "45px"},
@@ -8923,13 +8956,7 @@ def create_tab(ctx):
                     _PROVIDER_MODELS[_saved_provider] = _restored_fetched
             _restored_models = _PROVIDER_MODELS[_saved_provider]
             model_dropdown.options = _restored_models
-            _restored_default = _PROVIDER_DEFAULTS.get(
-                _saved_provider, _restored_models[0][1])
-            _restored_valid = {v for _, v in _restored_models}
-            model_dropdown.value = (
-                _restored_default if _restored_default in _restored_valid
-                else _restored_models[0][1]
-            )
+            model_dropdown.value = _default_model(_saved_provider, _restored_models)
         _saved_model = _saved.get("model", "")
         _valid_models = {v for _, v in model_dropdown.options}
         if _saved_model in _valid_models:
@@ -25105,18 +25132,7 @@ def create_tab(ctx):
         # provider switch leaked one.
         _drop_engine()   # kills the old client before the selector moves
         model_dropdown.options = models
-        default = _PROVIDER_DEFAULTS.get(provider, models[0][1])
-        valid_values = {v for _, v in models}
-        if default not in valid_values and provider == "kit":
-            # The default is not served (a roster change): the best KIT
-            # model that is, by the same ranking the agent falls back on.
-            try:
-                from delfin.agent.model_capabilities import _KIT_PREFERENCE
-                default = next((m for m in _KIT_PREFERENCE
-                                if m in valid_values), default)
-            except Exception:
-                pass
-        model_dropdown.value = default if default in valid_values else models[0][1]
+        model_dropdown.value = _default_model(provider, models)
         # The panel stays. Switching the provider does not change who has
         # to approve a document write or a read outside the roots, and
         # hiding the dialog here was what made those actions impossible
