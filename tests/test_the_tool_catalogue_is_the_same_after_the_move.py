@@ -77,15 +77,23 @@ from delfin.agent import api_client
 # RE-TAKEN 2026-11-27 on the merged tree, one cause: the subagent tool's
 # resume_id sentence was reworded (wave 58). Measured: estimate
 # 12,170 -> 12,167, report total 12,080 -> 12,077; COUNT and names unmoved.
+#
+# RE-TAKEN 2026-12-03 on this branch, one cause: skill_share gains the
+# `publish` action (package a2). Measured on this tree: estimate
+# 12,167 -> 12,179, report total 12,077 -> 12,088, both digests with them;
+# COUNT (98) and the name order did not move -- an enum entry and a
+# compressed description inside one tool's schema change CONTENT, not the
+# roster. The sibling ratchet tests/test_tool_schema_budget.py moved with
+# the same measurement on the same branch.
 PINNED_COUNT = 98
 PINNED_NAMES_SHA256 = (
     "7903960c5ec64ec468cbd81d93b4d3b4be10d1823ab2a4d7a18547fd5dfc449f")
 PINNED_BLOB_SHA256 = (
-    "c1437b7a83210e47b4a639e2d776dcd92942735d5fd32ed96cd1a3ab9340c519")
-PINNED_ESTIMATE = 12167
+    "283ad3e77d131139d8a9c520ee31feca01fd6693088962fe2fd2d5fac5575105")
+PINNED_ESTIMATE = 12179
 PINNED_REPORT_SHA256 = (
-    "ade091e769307f1562e5a0315d1006e11631e4f7f2691fe4386b6be6eebd0356")
-PINNED_REPORT_TOTAL_TOKENS = 12077
+    "65aa81483f3ee51081d2f7c9130ba2282091d02e3f77cf820744d86ea80d9c57")
+PINNED_REPORT_TOTAL_TOKENS = 12088
 
 
 def _names_sha256() -> str:
