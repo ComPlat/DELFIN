@@ -6424,7 +6424,15 @@ def _git_out(cwd, *args: str) -> Optional[str]:
 
 def _github_push_plan(cmd: str, run_cwd) -> Optional[dict]:
     """How to run ``cmd`` as a push to GitHub outside the process cage, or
-    None when it is not exactly such a push (then it runs in the cage)."""
+    None when it is not exactly such a push (then it runs in the cage).
+
+    Never for a swarm member (``DELFIN_SWARM_RUN`` set by wave._launch): a
+    member's work reaches GitHub only through the land stage, and this
+    route runs OUTSIDE the cage with the person's credential helper -- a
+    remote the member added with ``git remote add`` would otherwise be a
+    push past the dead push URL its worktree is given."""
+    if os.environ.get("DELFIN_SWARM_RUN"):
+        return None
     match = _PLAIN_PUSH_RE.match(cmd or "")
     if not match:
         return None

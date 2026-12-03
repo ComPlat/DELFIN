@@ -455,7 +455,17 @@ def test_the_counts_still_match_what_was_measured():
     # and this count is where a new writing class has to be noticed.
     # Setup o1_office_fixtures.py builds all twelve fixtures; the reference
     # solution and the acceptance script are in accept/.
-    assert counts == {"office": 26, "office_solo": 12, "behavior": 18,
+    # office 26 -> 28 on 2026-12-02 (M-11, wave 101, wave/w101/m11-int): the
+    # two tasks_w18_dispute.yaml dispute tasks (a checked total kept after a
+    # re-check, and a wrong total corrected from one), graded on result.txt
+    # plus the post-steer tool calls the facts file records. Setup
+    # w18_dispute_setup.py; accept/w18_dispute_{correct,wrong}_accept.py.
+    # They are classed ``office`` and not ``office_ops`` because they declare
+    # a setup: run_setup is started with cwd=workspace, and office_ops is one
+    # of the classes workspace_for deliberately does NOT map, so every attempt
+    # would have ended "setup script could not run" and been scored as never
+    # put -- measured, not assumed.
+    assert counts == {"office": 28, "office_solo": 12, "behavior": 18,
                       "generic_project": 24, "science": 63,
                       "chemistry": 33, "generalist": 26, "other": 108}, counts
 
