@@ -119,11 +119,14 @@ def h_watch(runs: list, timeout_s: float = 600, cursors: dict | None = None) -> 
 
 
 def h_resume(run: str, member: str, note: str = "", fresh: bool = False,
-             after_stop: bool = False) -> str:
+             after_stop: bool = False, ignore_caps: bool = False) -> str:
     """Continue an ended member. ``after_stop`` is the person lifting their
-    own stop: without it a stopped member is not restarted."""
+    own stop: without it a stopped member is not restarted. A resume with
+    no room under the caps is queued (run priority, then age) and the tick
+    launches it; ``ignore_caps`` -- the verb's ``--ignore-caps`` -- is the
+    person's explicit override, and no automatic path passes it."""
     return _answer(wave.resume, run, member, note, fresh=fresh, wait_for_room=False,
-                   after_stop=after_stop)
+                   after_stop=after_stop, ignore_caps=ignore_caps)
 
 
 def h_stop(run: str, member: str = "") -> str:

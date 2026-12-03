@@ -325,8 +325,14 @@ def test_a_member_ended_by_the_endpoint_is_resumed_not_finished(waves, monkeypat
     for _ in range(stages.MAX_ERROR_RESUMES):
         assert stages.advance("r17")[0]["did"] == "resumed after an endpoint error"
     assert len(resumed) == 3 and "503" in resumed[0]
+    # Resumes spent: the member is HELD as endpoint-failed, never asked for
+    # real runs and never marked final -- a member that never answered is
+    # not its task's result (w98 p1, 2026-12-01: 24 members whose error
+    # resumes ran out were marked FINAL with zero work and landed empty).
     after = stages.advance("r17", start_real_run=lambda *x: None)
-    assert after[0]["did"] == "asked for a real run"      # the stage goes on as usual
+    assert after[0]["did"] == "held as endpoint-failed", after
+    assert (wave.run_dir("r17") / "a.endpoint_failed").exists()
+    assert not (wave.run_dir("r17") / "a.final").exists()
 
 
 def test_a_member_killed_from_outside_is_resumed_not_finished(waves, monkeypatch):
@@ -724,7 +730,12 @@ def test_a_composed_wave_runs_through_the_tick(waves):
     for t in tasks:
         t["brief"] = "prmd"
     M.h_start("r20", tasks, str(waves["repo"]))
-    assert sorted(wave.load_state("r20")["agents"]) == ["p-a1", "p-a2"]
+    # The arms start first. On a slow runner both stand-ins can end while
+    # the start loop still runs, and then the integrator rightly starts in
+    # the same call (main CI, 2026-12-03); what must never start yet is a
+    # later stage.
+    started = set(wave.load_state("r20")["agents"])
+    assert {"p-a1", "p-a2"} <= started <= {"p-a1", "p-a2", "p-int"}, started
     _wait_ended("r20", "p-a1"), _wait_ended("r20", "p-a2")
     guard.tick()
     assert "p-int" in wave.load_state("r20")["agents"]

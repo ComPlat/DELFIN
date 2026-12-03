@@ -910,8 +910,25 @@ def run_in_job(spec_file: Path | str, repo: Path | str, *,
     progress["phase"] = "running"
     _save()
     names = {m["name"] for m in members}
+    # The hold waits for every member window to die; a tmux that never
+    # reports them dead used to burn the job's whole wall time doing
+    # nothing (the field case, 2026-12-01). It is bounded by
+    # agent.swarm.job_hold_max_s: at the deadline the session is ended, the
+    # give-up is said, and the job exits nonzero so the record says so.
+    hold_max = 604800.0
+    try:
+        hold_max = float((((_user_settings() or {}).get("agent") or {})
+                          .get("swarm") or {}).get("job_hold_max_s") or hold_max)
+    except (TypeError, ValueError, AttributeError):
+        pass
+    hold_deadline = time.monotonic() + max(0.0, hold_max)
+    gave_up = False
+    alive: list[str] = []
     while True:
         sleep(poll_s)
+        if time.monotonic() >= hold_deadline:
+            gave_up = True
+            break
         out = tmux("list-windows", "-t", session, "-F",
                    "#{window_name} #{pane_dead}", env=tenv)
         if out.returncode != 0:
@@ -922,6 +939,13 @@ def run_in_job(spec_file: Path | str, repo: Path | str, *,
         if not alive:
             break
     tmux("kill-session", "-t", session, env=tenv)
+    if gave_up:
+        progress["phase"] = "hold_timeout"
+        _save()
+        say(f"swarm job {job}: members still alive after {hold_max:.0f}s "
+            f"(agent.swarm.job_hold_max_s); the session was ended, "
+            f"{len(alive)} member window(s) were still up")
+        return 1
     progress["phase"] = "ended"
     _save()
     say(f"swarm job {job}: every member session has ended")
