@@ -676,19 +676,21 @@ def _launch_resume(run: str, tid: str, *, note: str = "", fresh: bool = False,
         info["resumes"] = int(cur.get("resumes", 0)) + 1
         st["agents"][tid] = info
         _save_state(run, st)
-    # A resume IS the end of an endpoint-failed hold: the session is running
-    # again, so the marker goes WITH the launch -- the one path that starts a
-    # session again, reached from a person's verb, a queued resume's drain,
-    # and every stage restart. Clearing it earlier (in resume(), before the
-    # caps check) left a queued member marker-less while the next tick's
-    # stage re-held it, and the drain's launch never removed the re-written
-    # marker: the member ran on and stayed "held as endpoint-failed" to
-    # every later tick, invisible to ask, real-run and final forever
-    # (2026-12-03 review, probe B).
-    try:
-        (run_dir(run) / f"{tid}.endpoint_failed").unlink()
-    except FileNotFoundError:
-        pass
+    # A resume IS the end of a hold: the endpoint-failed one, or the
+    # no-deliverable one (a member that ended empty/max_tokens twice without
+    # its report, swarm/stages): the session is running again, so the marker
+    # goes WITH the launch -- the one path that starts a session again,
+    # reached from a person's verb, a queued resume's drain, and every stage
+    # restart. Clearing it earlier (in resume(), before the caps check) left
+    # a queued member marker-less while the next tick's stage re-held it, and
+    # the drain's launch never removed the re-written marker: the member ran
+    # on and stayed "held as endpoint-failed" to every later tick, invisible
+    # to ask, real-run and final forever (2026-12-03 review, probe B).
+    for _hold in ("endpoint_failed", "no_deliverable"):
+        try:
+            (run_dir(run) / f"{tid}.{_hold}").unlink()
+        except FileNotFoundError:
+            pass
     record(run, "resumed", tid, note=note[:400])
     return {"run": run, "id": tid, "resumed": True, "pid": info["pid"], "session": sid[:8]}
 
@@ -1211,20 +1213,23 @@ def resume(run: str, tid: str, note: str = "", *, fresh: bool = False,
         return {"run": run, "id": tid, "resumed": False, "why": "still running"}
     if stopped_by_a_person(run, tid) and not after_stop:
         return {"run": run, "id": tid, "resumed": False, "why": "stopped by a person"}
-    # A resume IS the way out of an endpoint-failed hold: whoever resumes a
-    # held member (a person through `wave resume`, after_stop=True being
-    # their declaration) says the model answers again. The marker goes here,
-    # at the request, AND again in _launch_resume with the actual launch: a
-    # resume that lands on the queue clears it now (the member is on its way
-    # back), and the launch-side unlink catches any marker the stage wrote
-    # while the entry waited -- stages.advance is told not to, but the
-    # guarantee belongs at the launch itself (2026-12-03 review, probe B:
-    # the marker the drain left behind made the member "held as
-    # endpoint-failed" to every later tick, invisible forever).
-    try:
-        (run_dir(run) / f"{tid}.endpoint_failed").unlink()
-    except FileNotFoundError:
-        pass
+    # A resume IS the way out of a hold: the endpoint-failed one, or the
+    # no-deliverable one (a member that ended empty/max_tokens twice without
+    # its report, swarm/stages). Whoever resumes a held member (a person
+    # through `wave resume`, after_stop=True being their declaration) says
+    # there is work to go on with. The marker goes here, at the request, AND
+    # again in _launch_resume with the actual launch: a resume that lands on
+    # the queue clears it now (the member is on its way back), and the
+    # launch-side unlink catches any marker the stage wrote while the entry
+    # waited -- stages.advance is told not to, but the guarantee belongs at
+    # the launch itself (2026-12-03 review, probe B: the marker the drain
+    # left behind made the member "held as endpoint-failed" to every later
+    # tick, invisible forever).
+    for _hold in ("endpoint_failed", "no_deliverable"):
+        try:
+            (run_dir(run) / f"{tid}.{_hold}").unlink()
+        except FileNotFoundError:
+            pass
     cfg = settings()
     if not ignore_caps:
         provider = str((a.get("task") or {}).get("provider") or "")
@@ -1388,10 +1393,15 @@ def status(run: str) -> dict:
         res = _last_result(log)
         # An endpoint-failed hold outranks "ended": a member whose session
         # died on a 4xx/5xx and whose resumes are spent is not finished work
-        # -- the state says so, with the error text beside it.
+        # -- the state says so, with the error text beside it. A
+        # no-deliverable hold (ended empty/max_tokens twice without its
+        # report, swarm/stages) says the same about a session that answered
+        # nothing: visible, never counted done.
         epf = (d / f"{tid}.endpoint_failed").exists()
+        nd = (d / f"{tid}.no_deliverable").exists()
         state = ("stopped" if held else
                  "endpoint-failed" if epf else
+                 "no-deliverable" if nd else
                  "running" if alive(a["pid"]) else "ended")
         rows.append({"id": tid, "state": state,
                      "pid": a["pid"], "branch": a["branch"], "commits": commits, "dirty": dirty,
