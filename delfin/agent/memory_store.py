@@ -882,6 +882,37 @@ def filter_memory_index(
     return "\n".join(kept)
 
 
+def filter_wrong_from_index(index_text: str, memory_dir: Path) -> str:
+    """Drop MEMORY.md pointer lines whose target the person marked wrong.
+
+    The index is injected into the prompt beside the bodies, and every
+    pointer line carries a one-line hook, so withholding only the body of
+    a wrong-marked memory would still put its subject and claim into the
+    prompt through the index. This is the same defence-in-depth shape as
+    ``filter_memory_index`` (there for the domain gate) applied to the
+    person's wrong verdict; a line whose file cannot be read is dropped
+    exactly as the domain filter drops it.
+    """
+    kept: list[str] = []
+    for line in (index_text or "").splitlines():
+        match = _INDEX_LINK_RE.search(line)
+        if match is None:
+            kept.append(line)
+            continue
+        rel = match.group(1).strip()
+        try:
+            target = (memory_dir / rel).resolve()
+            target.relative_to(Path(memory_dir).resolve())
+            text = target.read_text(encoding="utf-8", errors="replace")
+        except (OSError, ValueError):
+            continue
+        meta, _ = _parse_frontmatter(text)
+        if str(meta.get("wrong", "")).strip().lower() == "true":
+            continue
+        kept.append(line)
+    return "\n".join(kept)
+
+
 # ---------------------------------------------------------------------------
 # Office memory hygiene — conventions may be stored, records may not
 # ---------------------------------------------------------------------------
@@ -1775,6 +1806,9 @@ def list_typed_memories(
         out.append({
             "file": p.name,
             "path": str(p),
+            # The person's 'wrong' verdict (Memory tab / dashboard): kept
+            # out of every prompt by the recall paths, still listed here.
+            "wrong": bool(meta.get("wrong")),
             "name": meta.get("name") or p.stem,
             "description": meta.get("description") or "",
             "type": meta.get("type") or _type_from_filename(p.name) or "user",
@@ -1798,6 +1832,218 @@ def list_typed_memories(
         })
     out.sort(key=lambda r: (r["type"], r["name"]))
     return out
+
+
+def set_memory_wrong(
+    repo_root: Path | str, name_or_file: str, *, wrong: bool = True,
+    scope: str = "project",
+) -> dict | None:
+    """Mark a typed memory wrong (or right again) WITHOUT rewriting its text.
+
+    The person's verdict that a stored fact is false. The note stays on
+    disk — the point of the flag is that it remains visible in the Memory
+    tab while the prompt paths withhold it — so this cannot use
+    ``save_typed_memory``: that runs dedup, which merges or renames, and a
+    merge would replace the very body the person is flagging. It is instead
+    the store's own frontmatter rewrite: ``_parse_frontmatter`` +
+    ``_compose_frontmatter`` + ``_atomic_write``, the same serialisation the
+    recall and stale-hit refreshers use, so the file keeps every other
+    field and mode.
+
+    Returns the updated record, or None when no memory matches.
+    ``scope="all"`` marks the first store that has it (project, then user).
+    """
+    if scope == "all":
+        return (set_memory_wrong(repo_root, name_or_file, wrong=wrong,
+                                 scope="project")
+                or set_memory_wrong(repo_root, name_or_file, wrong=wrong,
+                                    scope="user"))
+    scope = "user" if scope == "user" else "project"
+    target = (name_or_file or "").strip().lower()
+    if not target:
+        return None
+    match = None
+    for rec in list_typed_memories(repo_root, scope=scope):
+        if (rec["file"].lower() == target
+                or rec["file"].lower() == target + ".md"
+                or rec["name"].lower() == target
+                or rec["name"].lower() == target.removesuffix(".md")):
+            match = rec
+            break
+    if match is None:
+        return None
+    p = Path(match["path"])
+    try:
+        text = p.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    meta, body = _parse_frontmatter(text)
+    if bool(meta.get("wrong")) == bool(wrong):
+        # Already in the requested state: report the record, write nothing.
+        return match
+    if wrong:
+        meta["wrong"] = "true"
+    else:
+        meta.pop("wrong", None)
+    front = _compose_frontmatter(
+        name=meta.get("name") or p.stem,
+        description=meta.get("description") or "",
+        created_at=_meta_int(meta, "created_at", 0) or int(time.time()),
+        updated_at=int(time.time()),
+        use_count=_meta_int(meta, "use_count", 0),
+        memory_type=meta.get("type") or _type_from_filename(p.name) or "user",
+        body=body.strip(),
+        superseded=" ".join(meta.get("superseded", "").split())[:160],
+        domain=memory_text_domain(text),
+        source=meta.get("source", ""),
+        learned_at=meta.get("learned_at", ""),
+        extras=meta,
+    )
+    _atomic_write(p, front)
+    _private_dir(p.parent)
+    for rec in list_typed_memories(repo_root, scope=scope):
+        if rec["path"] == str(p):
+            return rec
+    return match
+
+
+def edit_typed_memory(
+    repo_root: Path | str, name_or_file: str, new_text: str, *,
+    title: str | None = None, scope: str = "project",
+    source: str = SOURCE_USER,
+) -> dict | None:
+    """Rewrite ONE typed memory's body in place, through the store.
+
+    The person's rewording of an entry they can see (the Memory tab).
+    Unlike ``save_typed_memory`` this never dedups or creates: the entry
+    identified by ``name_or_file`` keeps its file, its name, its
+    created_at and its source — only the body, description, index hook
+    and updated_at change. Dedup cannot serve a rewording: when the new
+    wording falls below the similarity bar (the ordinary case for an
+    edit), save answers by writing a SECOND memory, and the prompt then
+    carries both the old claim and its replacement.
+
+    The save path's guards apply unchanged: secrets are stripped, an
+    agent-sourced rewrite carrying an instruction channel is refused,
+    office writes keep their convention. A wrong-marked memory is not
+    editable here — the verdict belongs to the person and clearing it is
+    its own act (``set_memory_wrong(..., wrong=False)``).
+
+    Returns the updated record, or None when no memory matches.
+    """
+    new_body = _without_secrets((new_text or "")).strip()
+    if not new_body:
+        return None
+    source = _normalise_source(source)
+    if source == SOURCE_AGENT:
+        reasons = memory_instruction_refusals(
+            new_body + "\n" + str(title or ""))
+        if reasons:
+            raise MemoryRefused(reasons)
+    try:
+        from .bash_jobs import cross_process_lock
+    except Exception:
+        return _edit_typed_memory_at(
+            repo_root, name_or_file, new_body, title=title, scope=scope,
+            source=source)
+    with cross_process_lock(_MEMORY_WRITE_LOCK):
+        return _edit_typed_memory_at(
+            repo_root, name_or_file, new_body, title=title, scope=scope,
+            source=source)
+
+
+def _edit_typed_memory_at(repo_root, name_or_file, new_body, *,
+                          title, scope, source):
+    if scope == "all":
+        for one in ("project", "user"):
+            out = _edit_typed_memory_at(
+                repo_root, name_or_file, new_body, title=title, scope=one,
+                source=source)
+            if out is not None:
+                return out
+        return None
+    scope = "user" if scope == "user" else "project"
+    target = (name_or_file or "").strip().lower()
+    if not target:
+        return None
+    match = None
+    for rec in list_typed_memories(repo_root, scope=scope):
+        if (rec["file"].lower() == target
+                or rec["file"].lower() == target + ".md"
+                or rec["name"].lower() == target
+                or rec["name"].lower() == target.removesuffix(".md")):
+            match = rec
+            break
+    if match is None or match.get("wrong"):
+        return None
+    p = Path(match["path"])
+    try:
+        text = p.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    meta, old_body = _parse_frontmatter(text)
+    if memory_text_domain(text) == DOMAIN_OFFICE:
+        assert_office_convention(new_body)
+        if title:
+            assert_office_convention(title, what="memory title")
+    memory_type = (meta.get("type") or _type_from_filename(p.name)
+                   or match.get("type") or "user")
+    old_body = old_body.strip()
+    if old_body == new_body:
+        return match
+    now = int(time.time())
+    first_line = (new_body.splitlines() or [""])[0].strip()
+    description = first_line[:160] or (title or match["name"])
+    display_title = (title or first_line)[:80].strip() or match["name"]
+    anchors_json = ""
+    if scope == "project":
+        try:
+            anchors = collect_reference_anchors(new_body, repo_root)
+            if anchors:
+                anchors_json = json.dumps(anchors, ensure_ascii=False)
+        except Exception:
+            anchors_json = ""
+    extras = dict(meta)
+    for key in PROVENANCE_FIELDS:
+        extras.pop(key, None)
+    # The replaced wording is NOT kept as ``superseded:``: the recall
+    # injects the file's raw text, so carrying the old body would leave
+    # the claim the person just corrected inside every later prompt.
+    # The old value survives where the package records it — the audit
+    # line and the undo journal. A superseded marker the file already
+    # carried (from an earlier dedup merge) is left untouched.
+    extras.pop("stale_hits", None)   # fresh text, fresh health signal
+    if anchors_json:
+        extras["anchors"] = anchors_json
+    else:
+        extras.pop("anchors", None)
+    front = _compose_frontmatter(
+        name=meta.get("name") or p.stem,
+        description=description,
+        created_at=_meta_int(meta, "created_at", 0) or now,
+        updated_at=now,
+        use_count=_meta_int(meta, "use_count", 0),
+        memory_type=memory_type,
+        body=new_body,
+        superseded=" ".join(meta.get("superseded", "").split())[:160],
+        domain=memory_text_domain(text),
+        source=meta.get("source", source),
+        learned_at=meta.get("learned_at", ""),
+        extras=extras,
+    )
+    _atomic_write(p, front)
+    _private_dir(p.parent)
+    memory_dir = _memory_dir_for_scope(repo_root, scope)
+    index_header = (_GLOBAL_INDEX_HEADER if scope == "user"
+                    else _PROJECT_INDEX_HEADER)
+    _remove_memory_index_line(memory_dir, p.name)
+    _update_memory_index(
+        memory_dir, memory_type=memory_type, title=display_title,
+        filename=p.name, hook=description, header=index_header)
+    for rec in list_typed_memories(repo_root, scope=scope):
+        if rec["path"] == str(p):
+            return rec
+    return match
 
 
 def _remove_memory_index_line(memory_dir: Path, filename: str) -> None:

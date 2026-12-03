@@ -961,6 +961,19 @@ class PromptLoader:
                         continue
                 except Exception:
                     continue
+            # A memory the person marked wrong in the Memory tab stays
+            # in the store (visible there, with the marker) but never
+            # reaches a prompt: the wrong flag is the recall-side
+            # consumer of that mark, in the same defence-in-depth shape
+            # as the domain check above — an index pointer alone must not
+            # be able to smuggle a wrong memory past the gate.
+            try:
+                from .memory_store import _parse_frontmatter as _pf
+                _meta, _ = _pf(body)
+                if str(_meta.get("wrong", "")).strip().lower() == "true":
+                    continue
+            except Exception:
+                pass
             # Also resolve wiki-links *inside* the body so the recursive
             # references the user wrote in memory_X.md don't stay as raw
             # "[[Y]]" tokens in the agent's prompt.
@@ -970,6 +983,20 @@ class PromptLoader:
             except Exception:
                 pass
             entries.append((title, rel, body))
+
+        # A wrong-marked entry must also lose its POINTER line: the index
+        # chunk is injected into the prompt beside the bodies, so leaving
+        # "[Title](file.md) — hook" up would leak the very claim the
+        # person marked wrong, and _fit_memory_index below must rank the
+        # pointers against the files that actually qualified.
+        try:
+            from .memory_store import filter_wrong_from_index as _fwfi
+            index_text = _fwfi(index_text, base)
+        except Exception:
+            # A gate that cannot run must not degrade to "recall
+            # everything" — but an unreadable store cannot yield verdicts
+            # either; the per-file check above already withheld bodies.
+            pass
 
         # One subject, one fact: collapse notes that restate the same subject
         # with different values BEFORE anything competes for the budget. Order
