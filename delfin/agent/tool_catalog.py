@@ -2300,10 +2300,9 @@ _DOC_TOOLS_OPENAI: list[dict[str, Any]] = [
         "function": {
             "name": "skill_share",
             "description": (
-                "Share a skill as a file: export (name, target_dir) writes "
-                "an accepted skill; import (path) stores a bundle as a "
-                "proposal; publish (name, target_dir) builds a PR-ready "
-                "repo package (gated on the repo's personal-data rules). "
+                "Share a skill: export (name, target_dir) writes it; "
+                "import (path) stores a bundle as a proposal; publish "
+                "(name, target_dir) builds a PR-ready repo package. "
                 "Never active until a human accepts."
             ),
             "parameters": {

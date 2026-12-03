@@ -68,7 +68,7 @@ def _json(result: str) -> dict:
     return json.loads(result[result.index("{"):result.rindex("}") + 1])
 
 
-def _publish(call, name="pick-functional", target="staging"):
+def _publish(call, name="pick-functional", target="."):
     return call({"action": "publish", "name": name, "target_dir": target})
 
 
@@ -149,7 +149,7 @@ def test_the_repo_public_data_rules_refuse_a_publish_export_allows(
                    "target_dir": "shared"})
     assert '"status": "ok"' in export, (
         f"export was already refusing {why}; this case measures nothing")
-    out = _publish(call)
+    out = _json(_publish(call))
     assert "error" in out, out
     assert "personal or site data" in out["error"]
     assert why in out["error"]

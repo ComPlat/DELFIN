@@ -334,7 +334,13 @@ _BASELINE_TOKENS = 11_422
 #        ..." sentence.
 # Measured: `tool_schema_token_report()["total_tokens"]` == 12_080 at this
 # commit, with `PYTHONPATH` naming this tree.
-_TOKEN_BUDGET = 12_080
+# 12_080 -> 12_088 (measured on this branch): skill_share gains the
+# `publish` action. The tool's own schema costs +11 (114 -> 125: the enum
+# entry and one short clause in the description, which was compressed to
+# "Share a skill: ..." to pay for it); the surface total moves +8 because
+# the estimate is chars//4 and clause boundaries round differently.
+# Measured on the merged tree, not a branch number.
+_TOKEN_BUDGET = 12_088
 
 #: What actually rides on every request once the cold schemas are
 #: deferred: the hot set plus the always-sent name listing. Measured
