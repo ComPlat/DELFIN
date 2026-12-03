@@ -122,6 +122,8 @@ class Entry:
     path: Optional[Path] = None
     layer: str = GLOBAL
     extra: str = ""          # body text outside the three labels
+    wrong: bool = False      # the person's verdict (Memory tab): kept on
+                             # disk, withheld from every prompt block
 
     @property
     def words(self) -> int:
@@ -192,6 +194,8 @@ def render_entry(e: Entry) -> str:
     lines = ["---", f"title: {e.title}", f"topic: {e.topic}",
              f"scope: {e.scope}"]
     lines += [f"provenance: {p.render()}" for p in e.provenance]
+    if e.wrong:
+        lines += ["wrong: true"]
     lines += [f"review_by: {e.review_by}", "---",
               f"Situation: {e.situation.strip()}",
               f"Lesson: {e.lesson.strip()}",
@@ -249,7 +253,8 @@ def parse_entry(text: str, *, slug: str = "", path: Optional[Path] = None,
         situation=" ".join(fields["situation"]).strip(),
         lesson=" ".join(fields["lesson"]).strip(),
         why=" ".join(fields["why"]).strip(),
-        path=path, layer=layer, extra="\n".join(extra).strip())
+        path=path, layer=layer, extra="\n".join(extra).strip(),
+        wrong=meta.get("wrong", "").lower() in ("true", "yes", "1"))
 
 
 def read_entries(folder: Path | str, *, layer: str = GLOBAL) -> list[Entry]:
@@ -534,18 +539,24 @@ def _settings_budget() -> int:
 def candidate_entries(*, workspace: Path | str | None = None,
                       is_delfin_workspace: Optional[bool] = None,
                       global_dir_: Optional[Path] = None) -> list[Entry]:
-    """Every repository entry this workspace may read, before relevance."""
+    """Every repository entry this workspace may read, before relevance.
+
+    Entries the person marked wrong (Memory tab) are NOT candidates: the
+    prompt blocks built from this list withhold them, while ``read_entries``
+    — what the tab itself lists — still returns them, marked."""
     in_delfin = (is_delfin_repo(workspace) if is_delfin_workspace is None
                  else bool(is_delfin_workspace))
     out = []
     for e in read_entries(global_dir_ or global_dir(), layer=GLOBAL):
+        if e.wrong:
+            continue
         if e.scope == "always" or (e.scope == "delfin-development"
                                    and in_delfin):
             out.append(e)
     if workspace and not in_delfin:
         root = repo_root_of(workspace)
         out += [e for e in read_entries(project_dir(root), layer=PROJECT)
-                if e.scope == "project"]
+                if e.scope == "project" and not e.wrong]
     return out
 
 

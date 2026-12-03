@@ -1775,6 +1775,9 @@ def list_typed_memories(
         out.append({
             "file": p.name,
             "path": str(p),
+            # The person's 'wrong' verdict (Memory tab / dashboard): kept
+            # out of every prompt by the recall paths, still listed here.
+            "wrong": bool(meta.get("wrong")),
             "name": meta.get("name") or p.stem,
             "description": meta.get("description") or "",
             "type": meta.get("type") or _type_from_filename(p.name) or "user",
@@ -1798,6 +1801,79 @@ def list_typed_memories(
         })
     out.sort(key=lambda r: (r["type"], r["name"]))
     return out
+
+
+def set_memory_wrong(
+    repo_root: Path | str, name_or_file: str, *, wrong: bool = True,
+    scope: str = "project",
+) -> dict | None:
+    """Mark a typed memory wrong (or right again) WITHOUT rewriting its text.
+
+    The person's verdict that a stored fact is false. The note stays on
+    disk — the point of the flag is that it remains visible in the Memory
+    tab while the prompt paths withhold it — so this cannot use
+    ``save_typed_memory``: that runs dedup, which merges or renames, and a
+    merge would replace the very body the person is flagging. It is instead
+    the store's own frontmatter rewrite: ``_parse_frontmatter`` +
+    ``_compose_frontmatter`` + ``_atomic_write``, the same serialisation the
+    recall and stale-hit refreshers use, so the file keeps every other
+    field and mode.
+
+    Returns the updated record, or None when no memory matches.
+    ``scope="all"`` marks the first store that has it (project, then user).
+    """
+    if scope == "all":
+        return (set_memory_wrong(repo_root, name_or_file, wrong=wrong,
+                                 scope="project")
+                or set_memory_wrong(repo_root, name_or_file, wrong=wrong,
+                                    scope="user"))
+    scope = "user" if scope == "user" else "project"
+    target = (name_or_file or "").strip().lower()
+    if not target:
+        return None
+    match = None
+    for rec in list_typed_memories(repo_root, scope=scope):
+        if (rec["file"].lower() == target
+                or rec["file"].lower() == target + ".md"
+                or rec["name"].lower() == target
+                or rec["name"].lower() == target.removesuffix(".md")):
+            match = rec
+            break
+    if match is None:
+        return None
+    p = Path(match["path"])
+    try:
+        text = p.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    meta, body = _parse_frontmatter(text)
+    if bool(meta.get("wrong")) == bool(wrong):
+        # Already in the requested state: report the record, write nothing.
+        return match
+    if wrong:
+        meta["wrong"] = "true"
+    else:
+        meta.pop("wrong", None)
+    front = _compose_frontmatter(
+        name=meta.get("name") or p.stem,
+        description=meta.get("description") or "",
+        created_at=_meta_int(meta, "created_at", 0) or int(time.time()),
+        updated_at=int(time.time()),
+        use_count=_meta_int(meta, "use_count", 0),
+        memory_type=meta.get("type") or _type_from_filename(p.name) or "user",
+        body=body.strip(),
+        superseded=" ".join(meta.get("superseded", "").split())[:160],
+        domain=memory_text_domain(text),
+        source=meta.get("source", ""),
+        learned_at=meta.get("learned_at", ""),
+        extras=meta,
+    )
+    _atomic_write(p, front)
+    _private_dir(p.parent)
+    for rec in list_typed_memories(repo_root, scope=scope):
+        if rec["path"] == str(p):
+            return rec
+    return match
 
 
 def _remove_memory_index_line(memory_dir: Path, filename: str) -> None:
