@@ -187,6 +187,15 @@ def file_request(*, digest_: str, person: str, session: str,
             "created": now, "expires": now + TTL_S, "status": "pending",
             "approver": "", "mac": "",
         }
+        # A draft whose structures were read off a page/figure and checked
+        # (eln_tools._draft refuses an unchecked one): the record the
+        # person runs `eln show` on names the source, so the approval is
+        # given knowing where the structures came from and that they were
+        # RDKit-checked (the full verdict travels in the body itself).
+        check = body.get("scheme_check")
+        if isinstance(check, dict):
+            rec["scheme_source"] = str(check.get("source") or "")
+            rec["scheme_checked"] = bool(check.get("ok"))
         ledger[rid] = rec
         return dict(rec)
 
