@@ -2304,7 +2304,96 @@ def _delegation_problems(registry) -> dict[str, tuple[str, ...]]:
 #: check at all, because the person sees a specialist documented and
 #: absent with no reason anywhere. The doctor and the session status read
 #: this; ``validate_preset`` had no caller in the product before.
-PRESET_LOAD_PROBLEMS: dict[str, tuple[str, ...]] = {}
+class _LoadProblemRecord(dict):
+    """``{path: problems}``, re-derived on first read if it was recorded early.
+
+    The registry is built at import, and at that moment the tool vocabulary
+    may be incomplete. There is a real cycle: ``tool_catalog`` imports this
+    module (tool_catalog.py:24, for the ``subagent`` tool's description),
+    this module's build validates every shipped preset through
+    :func:`_known_preset_tool_names`, that function imports
+    ``_DOC_TOOLS_OPENAI`` from ``api_client``, and ``api_client`` in turn
+    imports ``tool_catalog`` (api_client.py:12656) -- which is only half-way
+    through its own body. The import therefore raises, the ``except
+    Exception: pass`` there swallows it, and every shipped preset recorded
+    ``tools: ... is not a known tool`` for names that exist perfectly well.
+    Measured: importing ``subagents`` first records 0 problems; importing
+    ``tool_catalog`` or ``api_client`` first recorded 7 (8 on the base
+    commit), and the record is permanent, so anything that imported the
+    catalogue first -- which a whole test file does -- saw a false red.
+
+    The record is derived data, so it is derived when it can be: the first
+    read after the import graph has settled re-runs the build with the
+    vocabulary complete. If ``api_client`` is still mid-import at that
+    moment the record from the import pass stands untouched -- claiming the
+    presets are fine without having checked them would be the worse answer.
+    """
+
+    #: Set once a refresh has run, so reading cannot loop through a rebuild.
+    _refreshed = False
+
+    def _refresh(self) -> None:
+        if _LoadProblemRecord._refreshed:
+            return
+        _LoadProblemRecord._refreshed = True
+        try:
+            from .api_client import _DOC_TOOLS_OPENAI  # noqa: F401
+        except Exception:                               # noqa: BLE001
+            # Still half-built: keep the honest import-time verdict, and let
+            # a later read try again.
+            _LoadProblemRecord._refreshed = False
+            return
+        dict.clear(self)
+        # Repopulates this record through the same code path that filled it
+        # at import; the returned registry is already bound in
+        # SUBAGENT_PRESETS, and a pack preset is kept whether or not it is
+        # valid, so this changes the record and nothing else.
+        _build_preset_registry()
+
+    def __setitem__(self, key, value):
+        # A rebuild writes through this record; it must not trigger another
+        # refresh while it runs.
+        dict.__setitem__(self, key, value)
+
+    def __len__(self):  # noqa: D105 - see the class docstring
+        self._refresh()
+        return dict.__len__(self)
+
+    def __iter__(self):
+        self._refresh()
+        return dict.__iter__(self)
+
+    def __bool__(self):
+        self._refresh()
+        return dict.__bool__(self)
+
+    def __contains__(self, key):
+        self._refresh()
+        return dict.__contains__(self, key)
+
+    def __getitem__(self, key):
+        self._refresh()
+        return dict.__getitem__(self, key)
+
+    def get(self, key, default=None):
+        self._refresh()
+        return dict.get(self, key, default)
+
+    def items(self):
+        self._refresh()
+        return dict.items(self)
+
+    def keys(self):
+        self._refresh()
+        return dict.keys(self)
+
+    def values(self):
+        self._refresh()
+        return dict.values(self)
+
+
+PRESET_LOAD_PROBLEMS: dict[str, tuple[str, ...]] = _LoadProblemRecord()
+
 
 
 def _build_preset_registry() -> dict[str, SubagentPreset]:
