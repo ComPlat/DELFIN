@@ -27,8 +27,13 @@ def _automations_module():
     return automations
 
 
-def collect_rows() -> list[dict]:
-    """One row per stored automation: name, version, provenance, runs."""
+def collect_rows(*, limit: "int | None" = DISPLAY_CAP) -> list[dict]:
+    """One row per stored automation: name, version, provenance, runs.
+
+    Capped at ``limit`` by default (``None`` returns every row) — the
+    listing a person sees is capped; a caller that needs the true count
+    (the panel, to say what it left out) passes ``limit=None``.
+    """
     mod = _automations_module()
     rows = []
     for auto in mod.list_automations():
@@ -44,7 +49,7 @@ def collect_rows() -> list[dict]:
             "used": len(used),
             "fallbacks": len(fell_back),
         })
-    return rows[:DISPLAY_CAP]
+    return rows if limit is None else rows[:limit]
 
 
 def render_preview(name: str) -> str:
@@ -72,7 +77,7 @@ def format_panel_html(limit: int = DISPLAY_CAP) -> str:
     broken listing must not take the Agent tab down with it.
     """
     try:
-        rows = collect_rows()
+        rows = collect_rows(limit=None)
     except Exception as exc:
         return (
             "<div style='border-left:3px solid #d32f2f;padding:6px 10px;"
