@@ -103,12 +103,21 @@ def _tab(tmp_path, monkeypatch, *, served):
     return _dropdown(widget, "Model:")
 
 
-def test_the_dashboard_selects_the_best_and_marks_it(tmp_path, monkeypatch):
+def test_the_dashboard_selects_the_best_and_marks_three_tiers(tmp_path,
+                                                             monkeypatch):
+    """Best first as "★ … (recommended)", the rest of the measured ranking
+    next as "✓ …" in ranking order, unmeasured ids last and unmarked."""
     model = _tab(tmp_path, monkeypatch, served=LISTING)
     assert model.value == RANKED[0]
-    label, first = model.options[0]
-    assert first == RANKED[0] and label.endswith("(recommended)")
-    assert sum("(recommended)" in lbl for lbl, _ in model.options) == 1
+    labels = [lbl for lbl, _ in model.options]
+    values = [v for _, v in model.options]
+    assert values[:2] == [RANKED[0], RANKED[1]]
+    assert labels[0].startswith("★ ") and labels[0].endswith("(recommended)")
+    assert labels[1].startswith("✓ ")
+    assert sum("(recommended)" in lbl for lbl in labels) == 1
+    unranked = [lbl for lbl, v in model.options if v not in RANKED]
+    assert unranked and not any(lbl[:2] in ("★ ", "✓ ") for lbl in unranked)
+    assert "01 - GPT-OSS-120b - an open model" in values   # still offered
 
 
 def test_offline_the_dashboard_offers_the_ranking_not_the_claude_list(
@@ -116,3 +125,5 @@ def test_offline_the_dashboard_offers_the_ranking_not_the_claude_list(
     model = _tab(tmp_path, monkeypatch, served=None)
     assert [v for _, v in model.options] == list(RANKED)
     assert model.value == RANKED[0]
+    assert model.options[0][0].startswith("★ ")
+    assert all(lbl.startswith("✓ ") for lbl, _ in model.options[1:])

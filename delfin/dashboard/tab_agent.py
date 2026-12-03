@@ -8638,6 +8638,26 @@ def create_tab(ctx):
                        "kit": "kit.deepseek-v4-flash",
                        "ollama": "qwen2.5-coder:7b"}
 
+    def _ranked_options(provider, models):
+        """The listing in three tiers a newcomer can read: the measured best
+        first, marked "★ … (recommended)"; then the other entries of the
+        measured ranking, in its order, marked "✓"; then everything else,
+        unmarked. Marks are text, not colour, so every browser shows them."""
+        try:
+            from delfin.agent.model_capabilities import (
+                MODEL_PREFERENCE_BY_PROVIDER as _ranked)
+            ranking = list(_ranked.get(provider, ()))
+        except Exception:
+            ranking = []
+        best = _default_model(provider, models) if models else ""
+        label = dict((mid, lbl) for lbl, mid in models)
+        top = [(f"★ {label[best]} (recommended)", best)] if best in label else []
+        checked = [(f"✓ {label[m]}", m) for m in ranking
+                   if m in label and m != best]
+        rest = [(lbl, mid) for lbl, mid in models
+                if mid != best and mid not in ranking]
+        return top + checked + rest
+
     def _default_model(provider, models):
         """The model the selector shows when the person has not chosen one.
 
@@ -8655,6 +8675,12 @@ def create_tab(ctx):
             return best
         fixed = _PROVIDER_DEFAULTS.get(provider, "")
         return fixed if fixed in valid else valid[0]
+
+    # The offline lists carry the same marks as a live listing.
+    for _prov in ("kit", "blablador"):
+        if _PROVIDER_MODELS_FALLBACK.get(_prov):
+            _PROVIDER_MODELS_FALLBACK[_prov] = _ranked_options(
+                _prov, _PROVIDER_MODELS_FALLBACK[_prov])
 
     # Skip patterns: models that should not appear in the dropdown.
     # Embedding models can't generate chat completions — they'd error
@@ -8776,12 +8802,8 @@ def create_tab(ctx):
                 0 if x[1].startswith("azure.") else 1 if x[1].startswith("kit.") else 2,
                 x[1],
             ))
-            # The measured best goes on top and says so: the list is long
-            # and its names do not tell a newcomer which one to take.
-            best = _default_model(provider, result) if result else ""
-            if best and provider in ("kit", "blablador"):
-                result = ([(f"{lbl} (recommended)", mid) for lbl, mid in result if mid == best]
-                          + [(lbl, mid) for lbl, mid in result if mid != best])
+            if provider in ("kit", "blablador"):
+                result = _ranked_options(provider, result)
             return result if result else None
         except Exception:
             return None
