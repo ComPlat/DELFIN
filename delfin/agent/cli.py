@@ -7805,6 +7805,41 @@ def build_parser() -> argparse.ArgumentParser:
                               "file a collector can import (no network)")
     trace_p.set_defaults(func=cmd_trace)
 
+    # plugins — validate a plugin directory against the pinned contract,
+    # or list what this workspace and HOME load. Read-only: validate
+    # reads, list reads; nothing is written (cli_plugins is the surface,
+    # plugin_contract the pinned schema set).
+    def _cmd_plugins(args):
+        from delfin.agent import cli_plugins
+        return cli_plugins.main(args)
+
+    plugins_p = sub.add_parser(
+        "plugins",
+        help="Plugin contract: `plugins validate <dir>` checks a plugin "
+             "directory's hooks.json, mcp_servers.json, manifest.yaml and "
+             "skills/commands/roles markdown against the pinned schema "
+             "(exit 1 on any error); `plugins list` prints what loads",
+    )
+    plugins_sub = plugins_p.add_subparsers(dest="plugins_action",
+                                          required=True)
+    plugins_validate_p = plugins_sub.add_parser(
+        "validate",
+        help="Validate a plugin directory against the pinned contract; "
+             "one line per file, exit 1 when anything is invalid "
+             "(plugin-repo CI runs this per commit)",
+    )
+    plugins_validate_p.add_argument(
+        "directory",
+        help="The plugin directory to validate "
+             "(skills/*.md, commands/*.md, roles/*.md, hooks.json, "
+             "mcp_servers.json, manifest.yaml)")
+    plugins_validate_p.set_defaults(func=_cmd_plugins)
+    plugins_list_p = plugins_sub.add_parser(
+        "list",
+        help="Print the skill dirs and MCP/hooks paths this workspace "
+             "and HOME load (read-only)")
+    plugins_list_p.set_defaults(func=_cmd_plugins)
+
     # jobs — the cluster's jobs, read-only, without starting a session.
     # Same query and watch files the monitor daemon uses (cli_jobs is
     # the surface, job_monitor the mechanism).
