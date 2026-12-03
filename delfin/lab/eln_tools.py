@@ -37,6 +37,7 @@ refusal is quoted back).
 
 from __future__ import annotations
 
+from pathlib import Path
 import fnmatch
 import json
 import os
@@ -411,7 +412,6 @@ def _attach(args: dict, transport=None) -> dict:
         refused = _refuse_secret_path(path)
         if refused is not None:
             return refused
-        from pathlib import Path
         try:
             content = Path(path).read_bytes()
         except OSError as exc:
@@ -436,7 +436,8 @@ def _attach(args: dict, transport=None) -> dict:
         return eln_write.attach_file(
             client, filename=filename, content=content,
             element_type=element_type, element_id=element_id,
-            approval=str(args.get("approval") or ""))
+            approval=str(args.get("approval") or ""),
+            source=str(Path(path).resolve()) if path else "")
     except eln_write.WriteRefused as exc:
         out = {"error": str(exc), "code": exc.code, "draft": exc.draft,
                "request_id": exc.request_id, "digest": exc.digest}

@@ -9235,13 +9235,71 @@ def execute_mcp_call(name: str, arguments: dict, permissions,
                 # from starting processes.
                 ws = _hook_workspace(permissions)
                 sid = str(getattr(permissions, "task_session_id", "") or "")
-                result = _wrap_untrusted(
-                    _mcp.get_registry(ws).call(name, arguments,
-                                               agent_session_id=sid))
+                _reg = _mcp.get_registry(ws)
+                payload = _eln_in_process(
+                    name, arguments, permissions, doc_executor, _reg)
+                if payload is None:
+                    payload = _reg.call(name, arguments, agent_session_id=sid)
+                result = _wrap_untrusted(payload)
         except Exception as exc:                        # noqa: BLE001
             result = json.dumps({"error": f"MCP dispatch failed: {exc}"})
     doc_executor._run_post_tool_hooks(base, arguments, permissions, result)
     return result
+
+
+def _eln_in_process(name: str, arguments: dict, permissions, doc_executor,
+                    registry) -> Optional[str]:
+    """Answer an ELN call here when DELFIN's own ops server is contained.
+
+    The derived containment gives that server an empty, temporary home. The
+    ELN token is not readable there, and an approval request is written to a
+    ledger that is gone when the server ends: the agent named a request id
+    no person could find (the Pi, 2026-12-03). Binding the token store, the
+    lab ledger and the signing key into the namespace would undo it, so
+    these six calls run in the agent's process, where the lab_* tools run.
+    The gate has answered before this is reached.
+
+    None means: not such a call, use the server. A server the person
+    configured otherwise (own command, declared roots, isolation off) keeps
+    its own route.
+    """
+    prefix = "mcp__delfin-ops__"
+    base = name[len(prefix):] if name.startswith(prefix) else ""
+    from delfin.lab import eln_tools
+    if base not in eln_tools.TOOL_NAMES:
+        return None
+    from . import mcp_client as _mcp
+    srv = registry.servers.get("delfin-ops")
+    builtin = _mcp._BUILTIN_SERVERS["delfin-ops"]
+    if (srv is None or srv.transport != "stdio"
+            or not getattr(srv.isolation, "derived", False)
+            or srv.command != builtin["command"]
+            or list(srv.args) != list(builtin["args"])):
+        return None
+    args = dict(arguments or {})
+    if base == "eln_attach" and str(args.get("path") or "").strip():
+        # This process can open files the namespace hid, so the native read
+        # gate decides. The file it resolved is the file that is read.
+        path = Path(str(args["path"]).strip()).expanduser()
+        if not path.is_absolute():
+            path = Path(permissions.workspace) / path
+        try:
+            path = path.resolve()
+        except (OSError, RuntimeError) as exc:
+            return json.dumps({"error": f"cannot resolve the path: {exc}"})
+        refused = doc_executor._check_read_access(permissions, path)
+        if refused:
+            return json.dumps({"error": refused, "code": "refused_path"})
+        args["path"] = str(path)
+        args.setdefault("filename", path.name)
+    import inspect
+    from delfin.ops_server import server as _ops
+    fn = getattr(_ops, f"tool_{base}")
+    unknown = sorted(set(args) - set(inspect.signature(fn).parameters))
+    if unknown:
+        return json.dumps({"error": f"{base} has no argument "
+                                    + ", ".join(map(repr, unknown))})
+    return fn(**args)
 
 
 def _is_honoured_dry_run(name: str, arguments) -> bool:
@@ -14503,7 +14561,10 @@ def _run_test_command(command: str, workspace, timeout: float,
         return "", False
     try:
         argv = _bash_isolation_argv(command, str(workspace), perms)
-        r = subprocess.run(argv, cwd=str(workspace),
+        # Without the provider keys, as every other command the agent runs:
+        # a test in the workspace is code the model may have written, and
+        # its output comes back into the conversation.
+        r = subprocess.run(argv, cwd=str(workspace), env=_scrubbed_bash_env(),
                            capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
         return "", True
@@ -14776,14 +14837,22 @@ def _effective_call_signature(name: str, arguments: str) -> str:
     dropped = _COSMETIC_ARG_FIELDS.get(bare, set())
     effective = {k: v for k, v in args.items() if k not in dropped}
     if bare in ("bash", "bash_background") and "command" in args:
-        # The command, whitespace-normalised: that is the whole of what
-        # the call does; the rest of its arguments were cosmetic.
-        effective = {"command": " ".join(str(args["command"]).split())}
+        # The command, whitespace-normalised, and WHERE it runs: the same
+        # grep in five conformer directories is five different actions (the
+        # schema tells the model to pass cwd instead of cd), and merging
+        # them stopped ordinary multi-directory work (retrospective review
+        # of #983, measured end to end).
+        effective = {"command": " ".join(str(args["command"]).split()),
+                     "cwd": str(args.get("cwd") or "")}
     try:
         payload = json.dumps(effective, sort_keys=True, default=str)
     except Exception:
         payload = str(effective)
-    return f"{bare}|{payload[:400]}"
+    # The whole payload, hashed: a 400-character cut made two writes to
+    # different paths with a shared long header the same call.
+    import hashlib as _hashlib
+    digest = _hashlib.sha256(payload.encode("utf-8", "surrogateescape")).hexdigest()
+    return f"{bare}|{digest}"
 
 
 def _noop_shell_command(command: str) -> bool:
@@ -21951,6 +22020,13 @@ class _DocToolExecutor:
                 f"read denied: '{label or rel_for_glob}' matches a secret "
                 "deny-glob (.ssh/, .env, *.key, credentials, *.pem). "
                 "These are never readable, regardless of mode or confirm."
+            )
+        if _is_process_pseudo_file(resolved):
+            return (
+                f"read denied: '{label or resolved}' is a process or device "
+                "file of the kernel (/proc/<pid>/..., /dev/...). A process's "
+                "environment holds the API keys DELFIN runs with, so these "
+                "are never readable, regardless of mode or confirm."
             )
         if _in_runtime_masked_dir(resolved):
             return (
@@ -31208,6 +31284,18 @@ def _home_secret_paths() -> list[str]:
     except Exception:
         pass
     return out
+
+
+#: A process's own files under /proc (environ, cmdline, mem, fd/, root/,
+#: cwd/) and every device node. Reading /proc/self/environ after one
+#: confirmation put every API key of the agent process into the model's
+#: context; system-wide /proc files (cpuinfo, meminfo, loadavg) stay
+#: readable like any path outside the workspace.
+_PROCESS_PSEUDO_RE = re.compile(r"^/(?:proc/(?:\d+|self|thread-self)(?:/|$)|dev(?:/|$))")
+
+
+def _is_process_pseudo_file(path) -> bool:
+    return bool(_PROCESS_PSEUDO_RE.match(str(path)))
 
 
 def _in_runtime_masked_dir(path) -> bool:
