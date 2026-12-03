@@ -23,6 +23,8 @@ import subprocess
 import sys
 import textwrap
 
+from conftest import child_env
+
 REPO = pathlib.Path(__file__).resolve().parents[1]
 
 ORDERS = {
@@ -48,12 +50,12 @@ PROBE = textwrap.dedent(
 )
 
 
-def _run(order: str) -> tuple[int, str]:
+def _run(order: str, env: dict) -> tuple[int, str]:
     src = ORDERS[order] + "\n" + PROBE
     proc = subprocess.run(
         [sys.executable, "-c", src],
         cwd=str(REPO), capture_output=True, text=True,
-        env={"PYTHONPATH": str(REPO), "PATH": "/usr/bin:/bin"},
+        env={**env, "PYTHONPATH": str(REPO), "PATH": "/usr/bin:/bin"},
         timeout=120,
     )
     first = [ln for ln in proc.stdout.splitlines() if ln.startswith("SHIPPED")]
@@ -61,21 +63,24 @@ def _run(order: str) -> tuple[int, str]:
     return int(first[0].split()[1]), proc.stdout
 
 
-def test_a_shipped_record_is_the_same_whichever_module_is_imported_first():
+def test_a_shipped_record_is_the_same_whichever_module_is_imported_first(
+        tmp_path):
     """All three orders agree, and none of them records a shipped problem.
 
     The input that makes this fail: any order that leaves
     ``PRESET_LOAD_PROBLEMS`` holding the import-time verdict -- which is
     exactly what the base does for the first two orders.
     """
-    results = {order: _run(order) for order in ORDERS}
+    env = child_env(tmp_path)
+    results = {order: _run(order, env) for order in ORDERS}
     bad = {o: out for o, (n, out) in results.items() if n}
     assert bad == {}, (
         "the shipped presets' verdict depends on which module was imported "
         "first:\n" + "\n".join(f"--- {o}\n{out}" for o, out in bad.items()))
 
 
-def test_the_record_still_reports_a_preset_that_is_genuinely_broken(tmp_path):
+def test_the_record_still_reports_a_preset_that_is_genuinely_broken(
+        tmp_path):
     """The control: the re-derivation checks, it does not merely clear.
 
     Without this, deleting the validation would pass the test above -- an
@@ -106,7 +111,8 @@ def test_the_record_still_reports_a_preset_that_is_genuinely_broken(tmp_path):
     proc = subprocess.run(
         [sys.executable, "-c", src],
         cwd=str(REPO), capture_output=True, text=True,
-        env={"PYTHONPATH": str(REPO), "PATH": "/usr/bin:/bin"},
+        env={**child_env(tmp_path), "PYTHONPATH": str(REPO),
+             "PATH": "/usr/bin:/bin"},
         timeout=120,
     )
     assert proc.returncode == 0, proc.stderr[-2000:]
