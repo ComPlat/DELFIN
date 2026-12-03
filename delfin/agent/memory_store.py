@@ -890,8 +890,10 @@ def filter_wrong_from_index(index_text: str, memory_dir: Path) -> str:
     a wrong-marked memory would still put its subject and claim into the
     prompt through the index. This is the same defence-in-depth shape as
     ``filter_memory_index`` (there for the domain gate) applied to the
-    person's wrong verdict; a line whose file cannot be read is dropped
-    exactly as the domain filter drops it.
+    person's wrong verdict. A line whose file cannot be read carries no
+    verdict, so it is kept: unlike the domain gate, which must fail closed
+    because it decides whether a memory may appear at all, this filter may
+    only withhold what the person actually marked.
     """
     kept: list[str] = []
     for line in (index_text or "").splitlines():
