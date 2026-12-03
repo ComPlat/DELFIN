@@ -18,6 +18,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import contextlib
+import argparse
 import json
 import os
 import re
@@ -975,6 +976,89 @@ class _PristineWorkspace:
         self._lock_handle = None
 
 
+#: ``mid_run_messages`` triggers the runner honours.
+#: ``after`` delivers one more turn into the SAME engine -- what a person
+#: steering mid-task looks like. ``restart`` ends the session and brings it
+#: back in a NEW engine through the real resume path: a compaction/resume
+#: boundary at the layer that owns the process, which is the only layer
+#: that can end one.
+M_AFTER = "after"
+M_RESTART = "restart"
+MID_RUN_TRIGGERS: tuple[str, ...] = (M_AFTER, M_RESTART)
+
+#: What a restart leaves behind in ``channels`` (channels.py), so a run
+#: record can show that the save and the resume HAPPENED instead of
+#: trusting that they were configured. Both travel with the result through
+#: ``BenchmarkResult.channels`` into the run JSONL and the printed summary,
+#: so no new field is needed for the number to be readable.
+CH_RESTART_SAVED = "bench:restart_saved"
+CH_RESTART_RESUMED = "bench:restart_resumed"
+
+
+def _engine_close(engine: Any) -> None:
+    """End one engine's process, best-effort, whatever shape it has.
+
+    A benchmark engine is not always the full ``AgentEngine``: a
+    CLI-backend engine, a stand-in and a test double all arrive here. Each
+    close-shaped attribute is tried in turn and a failing one is the next
+    candidate's problem -- a missing method is ``None``, not an error, and
+    a restart that cannot close is still a restart if the new engine can
+    resume the session.
+    """
+    for name in ("close", "shutdown", "cleanup"):
+        fn = getattr(engine, name, None)
+        if not callable(fn):
+            continue
+        try:
+            fn()
+            return
+        except Exception:                                  # noqa: BLE001
+            continue
+
+
+def _restart_brief(session_data: dict) -> str:
+    """The brief a restarted turn opens with, ordered as the setting says.
+
+    Built from the session record the save just wrote, through the SAME
+    ``build_handoff_brief`` the dashboard handoff and the session bundle
+    use. The ordering comes from ``agent.restart.brief_sources``
+    (``session_store.restart_brief_sources``), whose default leaves every
+    other caller's brief byte for byte as it was.
+    """
+    from . import session_store as _ss
+    try:
+        return _ss.build_handoff_brief(
+            session_data, brief_sources=_ss.restart_brief_sources())
+    except Exception:                                      # noqa: BLE001
+        return ""
+
+
+def _unresumed_problem(engine: Any, session_id: str) -> str:
+    """Refuse to run a post-restart turn on an engine that lost the session.
+
+    Returns the sentence to raise on, or ``""`` when the resume held. Two
+    checks, because a resume fails in two ways that look different on disk:
+    no id came back, or an id came back and the engine's own history is
+    empty. Either one means the turn would run in an amnesiac process, and
+    a benchmark that scores that turn measures the harness rather than the
+    model's continuity. Reported as unmeasured -- the phrase
+    ``benchmark.is_unmeasured`` already knows -- not as a model failure.
+    """
+    if not session_id:
+        return ("engine init failed: session restart could not resume the "
+                "session it saved; the post-restart turn would run without "
+                "its history")
+    try:
+        restored = list(getattr(engine, "messages", None) or [])
+    except Exception:                                      # noqa: BLE001
+        restored = []
+    if not restored:
+        return (f"engine init failed: session restart resumed {session_id!r} "
+                "but the engine came back with no history; the "
+                "post-restart turn would run without its history")
+    return ""
+
+
 def _run_task_once(
     task: Task,
     *,
@@ -1019,10 +1103,41 @@ def _run_task_once(
     except Exception:
         pass
     cost_before = float(getattr(engine, "cost_usd", 0.0) or 0.0)
+    # Cost spent by an engine a restart REPLACED. The cost delta below is
+    # read off the engine that finished the attempt, so without this the
+    # spend of every engine before the last restart vanishes from the
+    # result -- and a task that restarts once would report the price of its
+    # second half only.
+    cost_spent_by_retired = 0.0
+    # Whether a restart replaced the engine; see _cost_for_attempt below.
+    _restarted = False
     t0 = clock()
     verify_ok: "Optional[bool]" = None
     verify_output = ""
     _ws_seen = ""
+    _tokens_in = 0
+    _tokens_out = 0
+
+    def _remember_spend(eng: Any) -> None:
+        """Bank one retiring engine's spend and tokens before it is closed.
+
+        Read off the engine that is about to be dropped: after the restart
+        the result is scored from the NEW engine, so anything not banked
+        here is spend the record claims never happened.
+        """
+        nonlocal cost_spent_by_retired, _tokens_in, _tokens_out
+        try:
+            cost_spent_by_retired += max(
+                0.0, float(getattr(eng, "cost_usd", 0.0) or 0.0))
+        except (TypeError, ValueError):
+            pass
+        try:
+            usage = dict(getattr(eng, "token_usage", None) or {})
+            _tokens_in += int(usage.get("input") or 0)
+            _tokens_out += int(usage.get("output") or 0)
+        except (TypeError, ValueError):
+            pass
+
     try:
         with _toolchain_on_path(task.task_class), \
                 _PristineWorkspace(learning_home=learning_home):
@@ -1093,10 +1208,57 @@ def _run_task_once(
                 # as before.
                 for _when, _text in (getattr(task, "mid_run_messages", None)
                                      or ()):
-                    if _when != "after":
+                    if _when == M_RESTART:
+                        # The process ends HERE: save through the CLI's own
+                        # saver, close the engine, build a SECOND one and
+                        # resume through the CLI's own restore path -- the
+                        # same two functions a person's `--session` run
+                        # uses, so what is measured is the restart the
+                        # product performs and not a rehearsal of it.
+                        from . import cli as _cli
+                        from . import session_store as _ss
+                        _sid = _cli._save_session(
+                            engine, Path(_ws or os.getcwd()),
+                            title=f"benchmark {task.id} (mid-run restart)"
+                        ) or ""
+                        _channels.fire(CH_RESTART_SAVED)
+                        _remember_spend(engine)
+                        _restarted = True
+                        _engine_close(engine)
+                        _saved = (dict(_ss.load_session(_sid) or {})
+                                  if _sid else {})
+                        try:
+                            engine = engine_factory(
+                                model, backend, provider, task.mode,
+                                task.task_class,
+                                permission_mode=task.permission_mode)
+                        except TypeError:
+                            engine = engine_factory(
+                                model, backend, provider, task.mode,
+                                task.task_class)
+                        _ns = argparse.Namespace(
+                            session=_sid, cwd=str(_ws or os.getcwd()),
+                            mode=task.mode, verbose=False)
+                        _resumed = _cli._resume_or_create(engine, _ns) or ""
+                        _problem = _unresumed_problem(engine, _resumed)
+                        if _problem:
+                            # Unmeasured, never a model failure: the turn
+                            # would have run in an amnesiac process and
+                            # scoring it would grade the harness.
+                            raise _SetupFailed(_problem)
+                        _channels.fire(CH_RESTART_RESUMED)
+                        # What the new process must not have to guess. The
+                        # brief opens the turn because after a restart
+                        # there is no history left to open it, and its
+                        # order comes from agent.restart.brief_sources.
+                        _brief = _restart_brief(_saved)
+                        if _brief:
+                            _text = f"{_brief}\n\n{_text}".strip()
+                    elif _when != M_AFTER:
                         raise ValueError(
                             f"task {task.id}: unsupported mid_run_messages "
-                            f"trigger {_when!r} (only 'after' is wired)")
+                            f"trigger {_when!r} (wired: "
+                            f"{', '.join(repr(m) for m in MID_RUN_TRIGGERS)})")
                     try:
                         _mraw = run_once(engine, _text,
                                          max_tokens=max_tokens,
@@ -1114,6 +1276,11 @@ def _run_task_once(
                     # overwrite below (operator finding 1).
                     raw["user_interventions"] = (
                         int(raw.get("user_interventions", 0)) + 1)
+            if _tokens_in:
+                raw["input_tokens"] = int(raw.get("input_tokens") or 0) + _tokens_in
+            if _tokens_out:
+                raw["output_tokens"] = (int(raw.get("output_tokens") or 0)
+                                        + _tokens_out)
             # KG4 transport (operator findings 1-3): the accept scripts
             # run as subprocesses with only the workspace
             # (run_acceptance :1274), so the facts they must judge have
@@ -1186,6 +1353,14 @@ def _run_task_once(
                "output_tokens": 0, "error": f"_run_once raised: {exc}"}
     t1 = clock()
     cost_after = float(getattr(engine, "cost_usd", 0.0) or 0.0)
+    # A restart replaced the engine the attempt started with, so the pair
+    # ``cost_before``/``cost_after`` no longer spans one engine: subtract
+    # one engine's baseline from another engine's total and the difference
+    # is arithmetic between unrelated numbers. With no restart the two are
+    # the same engine and the original subtraction is exactly what it was.
+    _cost_for_attempt = (
+        cost_spent_by_retired + cost_after if _restarted
+        else _cost_delta(cost_before, cost_after))
     # The engine's own stop reason, before ``classify`` folds it. Read off
     # the ENGINE because ``cli._run_once`` cannot put it in the returned
     # dict (its keys are pinned to ``repl.TURN_KEYS``). An injected
@@ -1195,7 +1370,8 @@ def _run_task_once(
     if _raw_reason:
         raw["stop_reason"] = _raw_reason
     traj = trajectory_from_run(
-        raw, duration_s=t1 - t0, cost_usd=_cost_delta(cost_before, cost_after),
+        raw, duration_s=t1 - t0,
+        cost_usd=_cost_for_attempt,
         checkout_root=str(Path(os.getcwd()).resolve()),
     )
     traj.denials = _denials_during(engine, since_ts=_iso(t0))
