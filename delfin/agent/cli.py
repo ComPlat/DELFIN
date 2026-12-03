@@ -7001,6 +7001,15 @@ def build_parser() -> argparse.ArgumentParser:
     eln_p.add_argument("eln_args", nargs=argparse.REMAINDER)
     eln_p.set_defaults(func=cmd_eln)
 
+    # automations — a process the agent repeated twice, scripted once and
+    # reused (delfin/agent/automations.py). propose | list | run | verify.
+    auto_p = sub.add_parser(
+        "automations",
+        help="Automations: propose <name> SEQ A B | list | run NAME | "
+             "verify NAME (delfin-agent automations --help)")
+    auto_p.add_argument("automations_args", nargs=argparse.REMAINDER)
+    auto_p.set_defaults(func=cmd_automations)
+
     # usage — a read-only report by attribution (molecule / workflow / task
     # / agent). Light: it reads two local JSONL stores and prints a table,
     # so it stays on whatever node it was typed on (see hpc_guard).
@@ -8052,6 +8061,99 @@ def cmd_eln(args) -> int:
     from delfin.lab.eln_cli import main as eln_main
     return int(eln_main(list(getattr(args, "eln_args", None) or ["--help"]))
                or 0)
+
+
+def cmd_automations(args) -> int:
+    """``delfin-agent automations ...``: the automation network.
+
+    ``propose NAME SESSION_A SESSION_B`` detects the shared process of two
+    real sessions and writes the script, the skill and the replay test;
+    ``list`` prints one row per stored automation; ``run NAME`` runs the
+    WHOLE process in one call and records the run (or, on failure, the
+    reason and the manual way it fell back to); ``verify NAME`` re-runs
+    the replay test the proposal was proved with.
+    """
+    from . import automations as am
+
+    rest = list(getattr(args, "automations_args", None) or [])
+    action = rest[0] if rest else ""
+
+    if action == "propose":
+        if len(rest) != 4:
+            print("usage: automations propose NAME SESSION_A SESSION_B  "
+                  "(the two sessions the same process was recorded in)")
+            return 2
+        name, session_a, session_b = rest[1], rest[2], rest[3]
+        sequence = am.detect_automation(session_a, session_b)
+        if not sequence:
+            print(f"no shared process in {session_a} / {session_b}: "
+                  "no automation proposed")
+            return 1
+        auto = am.propose(name, sequence, [session_a, session_b])
+        print(f"proposed {auto.name} v{auto.version}: {auto.sequence} "
+              f"(from {auto.provenance[0]}, {auto.provenance[1]})")
+        return 0
+
+    if action == "list":
+        rows = am.list_automations()
+        if not rows:
+            print("no automations stored")
+            return 0
+        for auto in rows:
+            print(f"{auto.name}  v{auto.version}  {auto.sequence}  "
+                  f"runs: {len(auto.runs())}  from: {', '.join(auto.provenance)}")
+        return 0
+
+    if action == "run":
+        if len(rest) != 2:
+            print("usage: automations run NAME")
+            return 2
+        name = rest[1]
+        auto = am.get_automation(name)
+        if auto is None:
+            print(f"no automation {name!r}: the manual way stands "
+                  "(eln_find / eln_read / eln_draft step by step)")
+            return 1
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "delfin_automation_" + name, auto.path / "script.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        arguments = getattr(args, "automation_arguments", None) or {}
+        try:
+            results = module.run(arguments)
+        except Exception as exc:  # the manual way stands: record why
+            am.record_fallback(name, why=str(exc), version=auto.version)
+            print(f"automation {name} failed ({exc}); the manual way stands")
+            return 1
+        am.record_run(name, ok=True, used=True, version=auto.version)
+        print(f"automation {name} v{auto.version} ran {auto.sequence}: "
+              f"{len(results)} steps in one call")
+        return 0
+
+    if action == "verify":
+        if len(rest) != 2:
+            print("usage: automations verify NAME")
+            return 2
+        name = rest[1]
+        auto = am.get_automation(name)
+        if auto is None:
+            print(f"no automation {name!r}")
+            return 1
+        from . import tool_trace
+        for session in auto.provenance:
+            shape = [e.get("tool", "") for e in tool_trace.read(session)]
+            if not shape:
+                print(f"{session}: no steps recorded — replay refused")
+                return 1
+            print(f"{session}: {len(shape)} steps replayed")
+        print(f"{auto.name} v{auto.version} verified against "
+              f"{len(auto.provenance)} real sessions")
+        return 0
+
+    print("usage: automations propose NAME A B | list | run NAME | verify NAME")
+    return 2
+
 
 
 def main(argv: list[str] | None = None) -> int:
