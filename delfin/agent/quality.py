@@ -48,12 +48,13 @@ the population the instrument is defined on.
 from __future__ import annotations
 
 import json
-import subprocess
 import tarfile
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
+
+from . import safe_git
 
 #: How many names of one section the text puts on screen. The FULL count is
 #: always in the section header and the overflow is said as "(+N more)", so
@@ -192,9 +193,11 @@ def export_rev(repo: "Path | str", rev: str) -> Path:
     """
     repo = Path(repo)
     tmp = Path(tempfile.mkdtemp(prefix="delfin-quality-"))
-    proc = subprocess.run(
-        ["git", "-C", str(repo), "archive", "--format=tar", rev],
-        capture_output=True)
+    # Through safe_git, like every other git read in delfin/: the repository
+    # this scans is one DELFIN does not control, and a plain subprocess would
+    # run whatever its configuration and attributes name.
+    proc = safe_git.run(["archive", "--format=tar", rev], str(repo),
+                        text=False, timeout=300)
     if proc.returncode != 0:
         raise ValueError(
             "git archive " + rev + " failed: "
@@ -278,13 +281,13 @@ def touched_coverage_lines(repo: "Path | str", base_rev: str, head_rev: str,
     suite"; only a measured coverage JSON can answer it, so without one the
     honest line is the note, not a number.
     """
-    proc = subprocess.run(
-        ["git", "-C", str(repo), "diff", "--name-only", base_rev, head_rev],
-        capture_output=True)
+    # safe_git.run is text by default, so stdout/stderr are str here.
+    proc = safe_git.run(["diff", "--name-only", base_rev, head_rev], str(repo),
+                        timeout=300)
     if proc.returncode != 0:
         return ["  coverage of touched files: git diff failed ("
-                + proc.stderr.decode(errors="replace")[:120] + ")"]
-    touched = [f for f in proc.stdout.decode(errors="replace").splitlines()
+                + proc.stderr[:120] + ")"]
+    touched = [f for f in proc.stdout.splitlines()
                if f.endswith(".py")]
     if not touched:
         return ["  coverage of touched files: no Python file changed"]
