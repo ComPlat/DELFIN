@@ -1,0 +1,231 @@
+{
+  "contract_version": 1,
+  "schemas": {
+    "hooks": {
+      "properties": {
+        "hooks": {
+          "properties": {
+            "command": {
+              "type": "string"
+            },
+            "event": {
+              "enum": [
+                "PreToolUse",
+                "PostToolUse",
+                "UserPromptSubmit",
+                "Stop"
+              ],
+              "type": "string"
+            },
+            "matcher": {
+              "type": "string"
+            },
+            "timeout_s": {
+              "type": "number"
+            },
+            "type": {
+              "enum": [
+                "command"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "event"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "hooks"
+      ],
+      "type": "object"
+    },
+    "mcp_servers": {
+      "properties": {
+        "servers": {
+          "properties": {
+            "args": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "command": {
+              "type": "string"
+            },
+            "enabled": {
+              "type": "boolean"
+            },
+            "env": {
+              "type": "object"
+            },
+            "headers": {
+              "type": "object"
+            },
+            "read_roots": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "roots": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": {
+              "enum": [
+                "http",
+                "sse",
+                "streamable-http"
+              ],
+              "type": "string"
+            },
+            "url": {
+              "type": "string"
+            }
+          },
+          "required": [],
+          "type": "object"
+        }
+      },
+      "required": [
+        "servers"
+      ],
+      "type": "object"
+    },
+    "pack_manifest": {
+      "properties": {
+        "agents": {
+          "items": {
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "prompt_file": {
+                "type": "string"
+              },
+              "purpose": {
+                "type": "string"
+              },
+              "writes_production_code": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "id",
+              "prompt_file"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "pack_name": {
+          "type": "string"
+        },
+        "purpose": {
+          "type": "string"
+        },
+        "routing": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "shared_context": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "version": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "pack_name",
+        "version"
+      ],
+      "type": "object"
+    },
+    "role_spec_frontmatter": {
+      "properties": {
+        "description": {
+          "type": "string"
+        },
+        "hooks_file": {
+          "type": "string"
+        },
+        "id": {
+          "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+          "type": "string"
+        },
+        "memory_domain": {
+          "type": "string"
+        },
+        "scope_lock": {
+          "type": "boolean"
+        },
+        "tool_groups": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "tools": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "skill_frontmatter": {
+      "properties": {
+        "description": {
+          "type": "string"
+        },
+        "domains": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "name": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "description"
+      ],
+      "type": "object"
+    },
+    "slash_command_frontmatter": {
+      "properties": {
+        "args": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "name": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "description"
+      ],
+      "type": "object"
+    }
+  }
+}

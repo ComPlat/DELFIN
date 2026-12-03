@@ -1,0 +1,40 @@
+{
+  "properties": {
+    "hooks": {
+      "properties": {
+        "command": {
+          "type": "string"
+        },
+        "event": {
+          "enum": [
+            "PreToolUse",
+            "PostToolUse",
+            "UserPromptSubmit",
+            "Stop"
+          ],
+          "type": "string"
+        },
+        "matcher": {
+          "type": "string"
+        },
+        "timeout_s": {
+          "type": "number"
+        },
+        "type": {
+          "enum": [
+            "command"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "event"
+      ],
+      "type": "object"
+    }
+  },
+  "required": [
+    "hooks"
+  ],
+  "type": "object"
+}
