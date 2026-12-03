@@ -62,6 +62,14 @@ _DEFAULTS = {
     # Members alive across ALL runs; 0 is no limit. max_parallel is one
     # run's: three runs started side by side ran 21 members (2026-11-24).
     "max_live": 0,
+    # The swarm's size decided from what its members measured, instead of a
+    # number a person keeps adjusting: {"min": 1, "max": 100, "interval_s":
+    # 300, "per_key": 8, "slow_s": 120}. Unset (None) is OFF and the shipped
+    # state -- ``max_live`` then decides exactly as before. The tick decides
+    # once per interval (``swarm/autoscale.py``), and ``wave.start`` reads the
+    # decided allowance; the guard's envelope is the ceiling's ceiling and its
+    # stop stays authoritative.
+    "autoscale": None,
     "provider_caps": {},
     # Credential NAMES per provider, e.g. {"blablador": ["BLABLADOR_API_KEY",
     # "BLABLADOR_API_KEY_2"]}: each member is started on the one fewest live
@@ -748,7 +756,12 @@ def start(run: str, tasks: list[dict], repo: str | Path, *, parallel: int | None
             st["parallel"] = int(parallel)
         _save_state(run, st)
     parallel = int(parallel or st.get("parallel") or cfg["max_parallel"])
-    max_live = int(cfg.get("max_live") or 0)
+    # A person's ``max_live``, or the allowance the tick decided from what the
+    # members measured -- whichever is smaller. This is where a decision
+    # becomes a size: without this read the number in the audit file would be
+    # a report about nothing (``swarm/autoscale.py``).
+    from . import autoscale
+    max_live = autoscale.live_cap(cfg)
     started: list[str] = []
     while True:
         st = load_state(run)
@@ -1013,7 +1026,8 @@ def status(run: str) -> dict:
                      "resumes": a.get("resumes", 0), "marks": marks, "idle_min": idle_min,
                      "provider": t.get("provider"), "model": t.get("model")})
     return {"run": run, "root": str(run_dir(run)), "priority": priority(run),
-            "packages": packages(run), "members": rows}
+            "packages": packages(run), "members": rows,
+            "autoscale": _size_view()}
 
 
 def packages(run: str) -> list[dict]:
@@ -1070,6 +1084,18 @@ def packages(run: str) -> list[dict]:
     for row in out.values():
         row["arms_with_commits"] = sum(1 for x in row["arms"] if x["commits"])
     return [out[pkg] for pkg in sorted(out)]
+
+
+def _size_view() -> dict:
+    """Why the swarm is the size it is: the last decision, and how many there
+    have been. ``{"enabled": False}`` while ``agent.swarm.autoscale`` is unset,
+    which is the shipped state and the only thing a person saw before this."""
+    try:
+        from . import autoscale
+        return autoscale.view()
+    except Exception as exc:      # a size view must never break status
+        return {"error": f"{type(exc).__name__}: {str(exc)[:160]}"}
+
 
 
 # -- events ------------------------------------------------------------------------

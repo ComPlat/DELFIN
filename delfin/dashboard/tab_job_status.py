@@ -1,6 +1,7 @@
 """Job Status tab: view and cancel running/pending jobs."""
 
 import html as _html
+from . import output_guard
 import os
 import re
 import subprocess
@@ -413,7 +414,7 @@ def create_tab(ctx):
         style={'description_width': '80px'},
     )
 
-    job_status_output = widgets.Output()
+    job_status_output = output_guard.guarded_output()
 
     refresh_button = widgets.Button(
         description='REFRESH', button_style='info', icon='refresh',

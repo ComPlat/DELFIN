@@ -426,7 +426,10 @@ def test_a_real_run_of_branch_code_reads_no_credential_and_writes_nothing_outsid
     assert got["credentials"].startswith("refused:"), "the real run read the credentials"
     assert not os.path.exists(planted["targets"]["marker_home"]), "the real run wrote in HOME"
     assert got["env"] == {k: None for k in ENV_SECRETS}, got["env"]
-    assert got["granted"] == "granted-key"
+    # The grant arrived (None would mean it did not) and left in no
+    # spelling: the redactor removes every form of the granted key before
+    # the log reaches the member's tree (realrun.credential_forms).
+    assert got["granted"] == "[redacted:credential]"
 
 
 def test_a_networked_cage_binds_the_resolver_files_and_none_of_its_sockets(tmp_path):
