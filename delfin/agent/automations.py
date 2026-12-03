@@ -191,15 +191,21 @@ class Automation:
         return out
 
 
-def _write_script(name: str, sequence: str, sessions: list[str]) -> str:
+def _write_script(name: str, sequence: str) -> str:
     """The parameterised script body. One process, not a transcript:
-    the argument pattern is the parameters, the sequence is the body."""
+    the argument pattern is the parameters, the sequence is the body.
+
+    Session ids never enter the generated module: provenance lives in
+    ``provenance.json``. A session id is free text from a trace, and a
+    raw join into the docstring let an id carrying a triple-quote
+    sequence inject code that ran on ``automations run`` (measured,
+    PR #1000 review probe B).
+    """
     steps = sequence.split("-")
     head = (f'"""Automation ``{name}``: {sequence}\n\n'
-            f'Detected from sessions {", ".join(sessions)}: the same\n'
-            f'{len(steps)}-step process twice, so it is scripted once and\n'
-            f'reused. Each step is parameterised by the argument pattern\n'
-            f'the two real cases shared.\n"""')
+            f'{len(steps)}-step process, scripted once and reused. Each\n'
+            f'step is parameterised by the argument pattern the two real\n'
+            f'cases shared. Provenance: provenance.json (never in code).\n"""')
     lines = [
         head,
         "import json",
@@ -334,7 +340,7 @@ def propose(name: str, sequence: str, sessions: list[str], *,
     for sid in sessions:
         if sid not in provenance:
             provenance.append(sid)
-    (path / "script.py").write_text(_write_script(name, sequence, provenance),
+    (path / "script.py").write_text(_write_script(name, sequence),
         encoding="utf-8")
     (path / "SKILL.md").write_text(_write_skill(name, sequence, path),
         encoding="utf-8")
@@ -351,9 +357,25 @@ def propose(name: str, sequence: str, sessions: list[str], *,
 
 
 def get_automation(name: str) -> Automation | None:
-    """Read one stored automation, or None when the name is not one."""
+    """Read one stored automation, or None when the name is not one.
+
+    ``name`` becomes a path segment here and in ``record_run``, so it is
+    validated first: ``automations run ../../evil`` used to read a script
+    OUTSIDE the store and execute it (PR #1000 review probe A). The same
+    ``_NAME_RE`` discipline ``propose`` applies at write time; a name that
+    is not an automation name reads as "none" — the CLI answers "no
+    automation" and the manual way stands, not a traversal.
+    """
+    if not _NAME_RE.match(name or ""):
+        return None
     path = _automations_dir() / name
     if not path.is_dir():
+        return None
+    try:
+        # Containment: the directory must stay under the store, so a
+        # planted or relocated dir is never read as one automation.
+        path.resolve().relative_to(_automations_dir().resolve())
+    except ValueError:
         return None
     try:
         version = int((path / "version").read_text(encoding="utf-8")
@@ -396,6 +418,8 @@ def list_automations() -> list[Automation]:
 def record_run(name: str, *, ok: bool, why: str = "",
                used: bool = True, version: int = 0) -> None:
     """One run row, or one fallback row: append-only JSONL, never rewritten."""
+    if not _NAME_RE.match(name or ""):
+        raise ValueError(f"invalid automation name: {name!r}")
     path = _automations_dir() / name / "runs.jsonl"
     path.parent.mkdir(parents=True, exist_ok=True)
     row = {
