@@ -20,8 +20,7 @@ Rules, each over the text of every file `git ls-files` lists:
   directory (``/tmp/<tool>-<uid>/-home-<name>-...``).
 - ``home``: a top-level ``/home/<name>`` whose name is not one of the
   stand-ins in `_HOME_STAND_INS`. A new test picks one of those.
-- ``name``: a word whose salted hash is in the guard's name-hash set --
-  colleagues'
+- ``name``: a word whose salted hash is in `_NAME_HASHES` -- colleagues'
   first names and the site's group-account names. Ambiguous names (one
   is also a month abbreviation) count only in the possessive form. The
   names are not written here; the hashes keep them out of the text, they
@@ -39,23 +38,98 @@ Measured cost: one pass over the tracked tree (64 MB of text), 2.9 s.
 
 from __future__ import annotations
 
+import hashlib
 import pathlib
+import re
 import subprocess
 
 import pytest
 
-# The rules live in the PRODUCT (delfin/agent/personal_data.py) since the
-# share gate (skill_share.publish_package) has to run them at the border
-# where an automation leaves a machine; this file imports them back and
-# still enforces them over the tracked tree. One definition, two users.
-from delfin.agent.personal_data import (ATTRIBUTION_FILES as
-                                        _ATTRIBUTION_FILES,
-                                        HOME_STAND_INS as _HOME_STAND_INS,
-                                        PATTERNS as _PATTERNS,
-                                        _BINARY, findings as _findings,
-                                        salted_hash as _h)
-
 _ROOT = pathlib.Path(__file__).resolve().parents[1]
+
+_BINARY = {".png", ".jpg", ".jpeg", ".gif", ".pdf", ".gbw", ".ico", ".woff",
+           ".woff2", ".zip", ".gz", ".xlsx", ".docx", ".so"}
+
+#: rule -> (literal every match contains, pattern). The literal is a
+#: substring test that skips the regex on most files.
+_PATTERNS: dict[str, tuple[str, re.Pattern]] = {
+    "node": ("uc3n", re.compile(r"\buc3n\d+\b")),
+    "site_ip": ("141.52.", re.compile(r"\b141\.52\.\d{1,3}\.\d{1,3}\b")),
+    "institution_mail": ("kit.edu", re.compile(
+        r"\b[a-z]{2}\d{4}@(?:[\w-]+\.)*kit\.edu\b")),
+    "session_scratch": ("-home-", re.compile(r"/tmp/[A-Za-z]+-\d+/-home-")),
+}
+
+_HOME_RE = re.compile(r"(?<![\w.~-])/home/([A-Za-z_][A-Za-z0-9_.-]*)")
+
+#: The stand-ins tests already use for a home directory. A new one is
+#: added here with the test that needs it, never a real account.
+_HOME_STAND_INS = frozenset({
+    "a", "ab", "alice", "dev", "exampleuser", "fixtureacct", "foo", "grp",
+    "jdoe42", "ka", "localuser", "me", "other", "other_user", "someone",
+    "someone-else", "u", "u12345", "user", "x", "xy_fake",
+})
+
+_SALT = "delfin-personal-data-guard-v1:"
+
+#: sha256(_SALT + lowercase word)[:24]. Matched against every word.
+_NAME_HASHES = frozenset({
+    "752c064907be1ba4af099fb0",
+    "3566d595b83c569789798b5a",
+    "47d34e0840ad03bef016336b",
+    "35663ac3f1833477a6ea6a75",
+    "8502466158414eef14dffcbc",
+    "bd0cf1ee584bdcd6aa6ea7a9",
+    "7bb2ff9daa151d6b87959d5a",
+})
+
+#: Matched only in the possessive (``<name>'s``): the word is also an
+#: ordinary token elsewhere.
+_POSSESSIVE_HASHES = frozenset({
+    "9bf62ba94cbebda278dd5d17",
+})
+
+_ATTRIBUTION_FILES = frozenset({"CITATION.cff", "README.md"})
+
+_WORD_RE = re.compile(r"[A-Za-z]+")
+_POSSESSIVE_RE = re.compile(r"\b([A-Za-z]+)'s\b")
+
+
+def _h(word: str) -> str:
+    return hashlib.sha256((_SALT + word.lower()).encode()).hexdigest()[:24]
+
+
+def _findings(text: str, *, names: bool = True,
+              name_hashes: frozenset = _NAME_HASHES,
+              possessive_hashes: frozenset = _POSSESSIVE_HASHES,
+              _cache: dict = {}) -> list[tuple[str, str]]:
+    """(rule, matched text) for every rule that fires on ``text``. A name
+    is reported by its hash, so a failure message does not repeat it."""
+    out: list[tuple[str, str]] = []
+    for rule, (literal, rx) in _PATTERNS.items():
+        if literal in text:
+            out += [(rule, m.group(0)) for m in rx.finditer(text)]
+    for m in (_HOME_RE.finditer(text) if "/home/" in text else ()):
+        name = m.group(1).rstrip(".-")
+        if name not in _HOME_STAND_INS:
+            out.append(("home", m.group(0)))
+    if names:
+        for key in {w.lower() for w in _WORD_RE.findall(text)}:
+            # The word, and the word less a trailing "s" (a plural or a
+            # possessive written without the apostrophe).
+            for form in (key, key[:-1]) if key.endswith("s") else (key,):
+                h = _cache.get(form)
+                if h is None:
+                    h = _cache[form] = _h(form)
+                if h in name_hashes:
+                    out.append(("name", h))
+        for word in (set(_POSSESSIVE_RE.findall(text))
+                     if "'s" in text else ()):
+            h = _h(word)
+            if h in possessive_hashes:
+                out.append(("name", h))
+    return out
+
 
 def _tracked() -> list[str]:
     out = subprocess.run(["git", "ls-files"], cwd=str(_ROOT),
