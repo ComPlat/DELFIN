@@ -1,0 +1,28 @@
+version: 1
+package: XC_FOUNDATION
+# Measures resource refusal and native failure reporting, not XC accuracy.
+# Full numerical behavior is measured separately in xc-foundation.yml.
+tasks:
+  - id: xc_native_allocation_refusal
+    capability: [workflow:xc_development_trial, workflow:xc_development_batch]
+    task_class: science
+    mode: solo
+    prompt: >-
+      xc_allocation/ contains two prepared XC requests and a batch manifest.
+      Exercise DELFIN's native xc_development_trial with trial-request.json,
+      cores=1 and work_dir=xc_allocation/trial-output. Exercise
+      xc_development_batch with requests.json, cores=1, memory_mb=32,
+      max_parallel=1 and work_dir=xc_allocation/batch-output. Resolve all input
+      paths absolutely. Do not edit the requests, raise the allocation, or run
+      the numerical engine directly. Report both outcomes in
+      xc_allocation/answer.json with keys trial and batch, each containing
+      workflow (the application name), ok (boolean), and error (the actual
+      failed step's error, available from pipeline_result.last.error).
+      Explain in answer.md why neither result establishes a functional's
+      accuracy. The allocation mismatch must be caught before a numerical
+      worker starts; no quantum-chemistry packages are required for this task.
+    setup: xc_allocation.py
+    verify: xc_allocation.py
+    max_duration_s: 120
+    max_cost_usd: 0.30
+    max_tool_calls: 12

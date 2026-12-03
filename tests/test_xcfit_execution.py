@@ -12,6 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from conftest import child_env
 
 from delfin.xcfit.schema import (
     Candidate,
@@ -186,6 +187,7 @@ def test_timeout_terminates_descendants(tmp_path):
     with pytest.raises(subprocess.TimeoutExpired):
         run_child(
             [sys.executable, "-c", program, str(pidfile)],
+            env=child_env(tmp_path),
             timeout=1,
             memory_mb=1024,
             workers=1,
@@ -206,8 +208,16 @@ def test_timeout_terminates_descendants(tmp_path):
         time.sleep(0.01)
 
 
-def test_native_guard_enforces_memory_budget():
+def test_native_guard_enforces_memory_budget(tmp_path, monkeypatch):
     from delfin.xcfit.process import ResourceExceeded, run_child
+
+    # The guard runs in the parent; capture its audit event rather than writing
+    # operator history when this file runs with --noconftest in numerical CI.
+    breaches = []
+    monkeypatch.setattr(
+        "delfin.agent.process_budget.record_breach",
+        lambda breach, **kwargs: breaches.append(breach),
+    )
 
     with pytest.raises(ResourceExceeded):
         run_child(
@@ -216,11 +226,14 @@ def test_native_guard_enforces_memory_budget():
                 "-c",
                 "import time; x=bytearray(96*1024*1024); time.sleep(10)",
             ],
+            env=child_env(tmp_path),
             timeout=5,
             memory_mb=48,
             workers=1,
             threads=1,
         )
+
+    assert breaches and breaches[0].limit == "max_rss_mb"
 
 
 def _requests(tmp_path, count=3, memory_mb=100, workers=1):

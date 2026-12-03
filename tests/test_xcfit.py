@@ -2,9 +2,11 @@
 
 import copy
 import json
+import os
 from pathlib import Path
 
 import pytest
+from conftest import child_env
 
 from delfin.xcfit.__main__ import main
 from delfin.xcfit.runner import run
@@ -262,6 +264,7 @@ def test_real_numerical_trial_through_delphin_application(tmp_path, monkeypatch)
     from delfin.xcfit.artifacts import write_report
     from delfin.xcfit.trials import prepare_request
 
+    monkeypatch.setattr(os, "environ", child_env(tmp_path))
     monkeypatch.setenv("DELFIN_STATE", str(tmp_path / "state"))
     request = prepare_request(
         read_json(EXAMPLES / "smoke.json"),

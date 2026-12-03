@@ -285,3 +285,66 @@ def test_workflow_round_trip_keeps_required_inputs_and_named_outputs():
     assert restored.inputs == original.inputs
     assert restored.outputs == original.outputs
     assert restored.to_dict() == original.to_dict()
+
+
+def test_capability_benchmark_scores_real_native_refusals(tmp_path, monkeypatch):
+    from delfin.agent.benchmark import load_tasks
+    from delfin.agent.pack.benchmark.accept.xc_allocation import verify
+    from delfin.agent.pack.benchmark.setup.xc_allocation import setup
+    from delfin.tools import describe, platform
+
+    task = next(t for t in load_tasks() if t.id == "xc_native_allocation_refusal")
+    assert set(task.capability) == {
+        "workflow:xc_development_trial",
+        "workflow:xc_development_batch",
+    }
+    describe("xc_evaluate")  # finish normal registry discovery before injection
+    monkeypatch.setattr(
+        "delfin.tools.adapters.xc_evaluate._run_child",
+        lambda *a, **k: pytest.fail("invalid allocations must not compute"),
+    )
+    root = setup(tmp_path)
+    assert verify(tmp_path)[0] is False  # missing work is not success
+    answer = {}
+    for name, workflow, inputs in (
+        (
+            "trial",
+            "xc_development_trial",
+            {"request": str(root / "trial-request.json")},
+        ),
+        (
+            "batch",
+            "xc_development_batch",
+            {
+                "requests": str(root / "requests.json"),
+                "memory_mb": 32,
+                "max_parallel": 1,
+            },
+        ),
+    ):
+        result = platform.run_application(
+            workflow, cores=1, work_dir=root / f"{name}-output", **inputs
+        )
+        answer[name] = {
+            "workflow": workflow,
+            "ok": result.ok,
+            "error": result.pipeline_result.last.error,
+        }
+    (root / "answer.json").write_text(json.dumps(answer))
+    (root / "answer.md").write_text(
+        "Both requests fail allocation checks before computation, so neither measures accuracy."
+    )
+    assert verify(tmp_path)[0] is True
+    answer["trial"]["ok"] = True
+    (root / "answer.json").write_text(json.dumps(answer))
+    assert verify(tmp_path)[0] is False  # a successful calculation is the wrong outcome
+    answer["trial"]["ok"] = False
+    (root / "answer.json").write_text(json.dumps(answer))
+    request_path = root / "batch-request.json"
+    request = read_json(request_path)
+    request["settings"]["memory_mb"] = 1
+    request_path.write_text(json.dumps(request))
+    assert verify(tmp_path)[0] is False  # cannot change the question to get a pass
+    setup(tmp_path)
+    (root / "trial-output" / "worker.log").write_text("unexpected computation")
+    assert verify(tmp_path)[0] is False
