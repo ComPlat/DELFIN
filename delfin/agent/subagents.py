@@ -3663,6 +3663,12 @@ class SubagentResult:
     # correction round. final_text stays available either way.
     structured_output: Optional[dict] = None
     schema_error: str = ""
+    # How the child's round loop ended, when it said so ("end_turn",
+    # "max_tool_rounds", a repeat-guard name, ...). Empty when the run could
+    # not report one, or was stopped before any event arrived. Carried so a
+    # parent can tell a stopped run from a finished one without parsing
+    # ``error`` prose.
+    stop_reason: str = ""
 
     def to_payload(self) -> dict:
         payload = {
@@ -3680,6 +3686,7 @@ class SubagentResult:
             "output_tokens": self.output_tokens,
             "truncated": self.truncated,
             "error": self.error,
+            "stop_reason": self.stop_reason,
             "worktree": self.worktree or {},
         }
         if self.structured_output is not None:
@@ -5284,6 +5291,41 @@ def _isolate_sub_client(sub_client) -> None:
                 pass
 
 
+def _repeat_stop_error(stop_reason: str) -> str:
+    """The error text for a delegate whose round loop was stopped by a guard.
+
+    Empty for every other stop (``end_turn``, ``max_tool_rounds``, a cost or
+    token cap, an empty reason), so a payload gains a field but no verdict it
+    did not earn.
+
+    The stop family is read from ``repeat_stop.REPEAT_STOP_REASONS`` rather
+    than restated here: that module already owns the question "which stops
+    mean the model was going round in circles", and the person-facing turn
+    drivers answer it from there (``cli`` and ``repl``). A second set of names
+    would be a second thing to keep in step. The third guard,
+    ``degenerate_test_loop``, is not in that set because for a person it is a
+    different story; for a parent delegating to it, it is the same unfinished
+    run, so it is named here alongside them.
+    """
+    reason = str(stop_reason or "").strip()
+    if not reason:
+        return ""
+    try:
+        from .repeat_stop import REPEAT_STOP_REASONS
+        _repeat = reason in REPEAT_STOP_REASONS or reason == "degenerate_test_loop"
+    except Exception:
+        _repeat = reason in ("no_progress_loop",
+                             "consecutive_identical_errors",
+                             "degenerate_test_loop")
+    if not _repeat:
+        return ""
+    return (
+        f"unfinished (loop stop: {reason}) -- its text is not a completed "
+        f"report; the same call repeated and the harness ended the run. "
+        f"Retry with a different step or a different specialist."
+    )
+
+
 def run_subagent(
     *,
     subagent_type: str,
@@ -5649,6 +5691,14 @@ def run_subagent(
     t0 = time.monotonic()
     truncated = False
     error = ""
+    # How the child's round loop ended, when it said so. The guards against
+    # a model that repeats itself end a run by yielding a ``notice`` and a
+    # ``message_delta`` carrying this reason -- and one of them also yields
+    # answer-shaped text, so without reading it the harness's own "Stopped:
+    # the same call ..." sentence arrived at the parent as the delegate's
+    # report, with an empty error, indistinguishable from a finished run.
+    # See ``_repeat_stop_error``.
+    stop_reason = ""
     # Live-panel registry entry (removed in the finally below). Resumes
     # keep their original id so the session file accumulates.
     import uuid as _uuid
@@ -5804,6 +5854,9 @@ def run_subagent(
             elif event.type == "message_delta":
                 in_tokens = max(in_tokens, event.input_tokens)
                 out_tokens = max(out_tokens, event.output_tokens)
+                # The last event wins: a round loop ends once, and only the
+                # stop that ended it is worth carrying.
+                stop_reason = str(getattr(event, "stop_reason", "") or "")
     except Exception as exc:
         error = f"sub-agent stream raised: {exc}"
     finally:
@@ -5870,6 +5923,15 @@ def run_subagent(
     # parent (report 20260915-110358). A run that ended on a tool call has
     # no last word; then everything it said is all there is.
     final_text = _delegate_report(final_text_parts, _segment_starts)
+    # A repeat stop is an unfinished run, and it says so in ``error`` --
+    # before the no-text fallback, whose "returned no text" described the
+    # symptom of two of these guards and never named the cause. The
+    # delegate's text stays where it is: the guard's sentence names the one
+    # different step that would get past the loop, which is the most useful
+    # thing the parent can be handed.
+    _repeat_err = _repeat_stop_error(stop_reason)
+    if _repeat_err and not error:
+        error = _repeat_err
     if not final_text and not error:
         error = "sub-agent returned no text"
 
@@ -5979,6 +6041,7 @@ def run_subagent(
         workspace=str(getattr(sub_perms, "workspace", "") or ""),
         structured_output=structured_output,
         schema_error=schema_error,
+        stop_reason=stop_reason,
     )
 
 
