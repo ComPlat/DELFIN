@@ -63,6 +63,14 @@ _DEFAULTS = {
     # Members alive across ALL runs; 0 is no limit. max_parallel is one
     # run's: three runs started side by side ran 21 members (2026-11-24).
     "max_live": 0,
+    # The swarm's size decided from what its members measured, instead of a
+    # number a person keeps adjusting: {"min": 1, "max": 100, "interval_s":
+    # 300, "per_key": 8, "slow_s": 120}. Unset (None) is OFF and the shipped
+    # state -- ``max_live`` then decides exactly as before. The tick decides
+    # once per interval (``swarm/autoscale.py``), and ``wave.start`` reads the
+    # decided allowance; the guard's envelope is the ceiling's ceiling and its
+    # stop stays authoritative.
+    "autoscale": None,
     "provider_caps": {},
     # Credential NAMES per provider, e.g. {"blablador": ["BLABLADOR_API_KEY",
     # "BLABLADOR_API_KEY_2"]}: each member is started on the one fewest live
@@ -867,6 +875,21 @@ def _scoped(cmd: list[str], cfg: dict) -> list[str]:
     return [*nice, *cmd]
 
 
+#: What the harness's own environment must not hand a member's agent
+#: process: credentials and routes to them (a GitHub token, an SSH agent, an
+#: askpass helper), git configuration that would run programs, and Python
+#: start-up hooks. The member's shell children are scrubbed separately; the
+#: agent process itself got everything the tick had.
+_MEMBER_ENV_DROPPED = frozenset({
+    "BROWSER", "TERM_PROGRAM", "LD_PRELOAD", "LD_LIBRARY_PATH", "OPENAI_API_KEY",
+    "GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN",
+    "SSH_AUTH_SOCK", "SSH_AGENT_PID", "GIT_ASKPASS", "SSH_ASKPASS",
+    "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
+    "GIT_SSH", "GIT_SSH_COMMAND", "GIT_EXEC_PATH", "GIT_TEMPLATE_DIR",
+    "PYTHONSTARTUP", "PYTHONINSPECT", "PYTHONHOME", "PYTHONUSERBASE",
+})
+
+
 def _launch(run: str, task: dict, repo: Path, session: str = "") -> dict:
     cfg = settings()
     tid = task["id"]
@@ -896,8 +919,7 @@ def _launch(run: str, task: dict, repo: Path, session: str = "") -> dict:
     if cfg.get("harness"):
         env["PYTHONPATH"] = str(Path(str(cfg["harness"])).expanduser())
     for name in list(env):
-        if name.startswith("VSCODE_") or name in ("BROWSER", "TERM_PROGRAM", "LD_PRELOAD",
-                                                  "OPENAI_API_KEY"):
+        if name.startswith("VSCODE_") or name in _MEMBER_ENV_DROPPED:
             env.pop(name, None)
     key = pick_key(str(task.get("provider") or ""), cfg)
     if key:
@@ -1012,7 +1034,12 @@ def start(run: str, tasks: list[dict], repo: str | Path, *, parallel: int | None
             st["parallel"] = int(parallel)
         _save_state(run, st)
     parallel = int(parallel or st.get("parallel") or cfg["max_parallel"])
-    max_live = int(cfg.get("max_live") or 0)
+    # A person's ``max_live``, or the allowance the tick decided from what the
+    # members measured -- whichever is smaller. This is where a decision
+    # becomes a size: without this read the number in the audit file would be
+    # a report about nothing (``swarm/autoscale.py``).
+    from . import autoscale
+    max_live = autoscale.live_cap(cfg)
     started: list[str] = []
     # With ``wait`` the loop sleeps until a queued task can start; a task
     # whose ``after`` never ends kept it sleeping forever (the field case,
@@ -1375,7 +1402,8 @@ def status(run: str) -> dict:
     return {"run": run, "root": str(run_dir(run)), "priority": priority(run),
             "packages": packages(run), "members": rows,
             "model_holds": _model_holds_for_status(),
-            "resume_queue": [e for e in resume_queue() if e.get("run") == run]}
+            "resume_queue": [e for e in resume_queue() if e.get("run") == run],
+            "autoscale": _size_view()}
 
 
 def packages(run: str) -> list[dict]:
@@ -1432,6 +1460,18 @@ def packages(run: str) -> list[dict]:
     for row in out.values():
         row["arms_with_commits"] = sum(1 for x in row["arms"] if x["commits"])
     return [out[pkg] for pkg in sorted(out)]
+
+
+def _size_view() -> dict:
+    """Why the swarm is the size it is: the last decision, and how many there
+    have been. ``{"enabled": False}`` while ``agent.swarm.autoscale`` is unset,
+    which is the shipped state and the only thing a person saw before this."""
+    try:
+        from . import autoscale
+        return autoscale.view()
+    except Exception as exc:      # a size view must never break status
+        return {"error": f"{type(exc).__name__}: {str(exc)[:160]}"}
+
 
 
 # -- events ------------------------------------------------------------------------

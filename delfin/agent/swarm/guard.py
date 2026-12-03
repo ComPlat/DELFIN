@@ -345,6 +345,7 @@ def _tick(start_tasks: bool) -> dict:
                                         + "; ".join(loud[:3]))
         _save(st)
         return did
+    did["autoscale"] = _size_it(lim, members, why)
     # The model holds are computed BEFORE any start this tick does: a hold
     # the last tick's failures earned must gate this tick's launches, and the
     # holds live in the tick's state, so a restarted tick inherits them.
@@ -401,6 +402,24 @@ def _tick(start_tasks: bool) -> dict:
     did["friction"] = _ledger(lim)
     _save(st)
     return did
+
+
+def _size_it(lim: dict, members: list[dict], outside: str = "") -> dict:
+    """Decide how many members may be live, from what they measured.
+
+    Called once per tick, after the envelope: the decision's only inputs are
+    the members' own turn records, the host the guard just read, and the
+    limits the person set. It never overrides the guard -- while the host is
+    outside the envelope the size is held, and a stop (the flag, checked above)
+    returns before this is reached. Off by default; with
+    ``agent.swarm.autoscale`` unset this is one dict and no work.
+    """
+    from . import autoscale
+    try:
+        return autoscale.step(lim, outside=outside,
+                              live=members, host=host_readings(), now=_now())
+    except Exception as exc:      # a size must never stop the tick's real work
+        return {"decision": "error", "error": f"{type(exc).__name__}: {str(exc)[:160]}"}
 
 
 def _ledger(lim: dict) -> dict:

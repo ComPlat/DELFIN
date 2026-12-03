@@ -322,15 +322,48 @@ def _pending(args: dict, transport=None) -> dict:
 
 
 def _draft(args: dict, permissions=None, transport=None) -> dict:
-    """Create one DRAFT, or file the approval request that would allow it."""
-    client = _client(transport)
+    """Create one DRAFT, or file the approval request that would allow it.
+
+    A call that carries a ``scheme`` (the SMILES a model read off a PDF
+    page or a scheme picture, with the ``source`` it read them from) is
+    checked with RDKit FIRST: parse and sanitise every structure, then
+    element and formal-charge balance across the arrow. A failed check
+    returns ``code: "scheme_failed"`` with the per-structure verdict and
+    files NOTHING -- no approval request, no server call -- because the
+    approval a person would sign shows only a name and material counts,
+    never a chemical validity verdict, and a structure misread from a
+    picture is exactly what that approval must not rubber-stamp. A
+    passing check records the verdict and its source in the draft body,
+    so what the person approves says which page the structures came from
+    and that they were checked.
+    """
     element = str(args.get("element") or "").strip()
+    scheme = args.get("scheme")
+    if scheme is not None:
+        from . import scheme_check
+        verdict = scheme_check.check_scheme(
+            scheme if isinstance(scheme, dict) else {"products": scheme})
+        if not verdict.get("ok"):
+            return {"error": scheme_check.summarize(verdict),
+                    "code": "scheme_failed",
+                    "scheme_check": scheme_check._public(verdict),
+                    "note": ("nothing was filed and nothing was sent: a "
+                             "structure that RDKit cannot confirm is shown "
+                             "as failed, not drafted. Fix the SMILES named "
+                             "in reasons (or tell the person which to "
+                             "check against the page) and call again.")}
+    client = _client(transport)
     fields = dict(args.get("fields") or {})
     if not isinstance(fields, dict) or not fields:
         # Accept the flat spelling a model tends to send.
         fields = {k: v for k, v in args.items()
                   if k in ("name", "collection_id", "materials", "body",
                            "description", "observation")}
+    if scheme is not None:
+        # The passed verdict travels with the draft, so the record the
+        # person approves (and the body that would be sent) carries the
+        # provenance: checked, by what, from which page/figure.
+        fields["scheme_check"] = scheme_check._public(verdict)
     collection = args.get("collection")
     if collection not in (None, "") and fields.get("collection_id") is None:
         row = eln_api.resolve_collection(client, str(collection))

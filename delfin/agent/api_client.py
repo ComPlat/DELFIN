@@ -6424,7 +6424,15 @@ def _git_out(cwd, *args: str) -> Optional[str]:
 
 def _github_push_plan(cmd: str, run_cwd) -> Optional[dict]:
     """How to run ``cmd`` as a push to GitHub outside the process cage, or
-    None when it is not exactly such a push (then it runs in the cage)."""
+    None when it is not exactly such a push (then it runs in the cage).
+
+    Never for a swarm member (``DELFIN_SWARM_RUN`` set by wave._launch): a
+    member's work reaches GitHub only through the land stage, and this
+    route runs OUTSIDE the cage with the person's credential helper -- a
+    remote the member added with ``git remote add`` would otherwise be a
+    push past the dead push URL its worktree is given."""
+    if os.environ.get("DELFIN_SWARM_RUN"):
+        return None
     match = _PLAIN_PUSH_RE.match(cmd or "")
     if not match:
         return None
@@ -13088,6 +13096,44 @@ def deferred_tool_names(
     return sorted(out)
 
 
+#: At most this many tools a session described stay offered at once, the
+#: most recently described first: the schemas cost tokens on every request.
+DESCRIBED_TOOLS_MAX = 8
+
+
+def described_tool_names(messages) -> list[str]:
+    """The tools this conversation fetched with describe_native_tool, most
+    recent first, at most :data:`DESCRIBED_TOOLS_MAX`.
+
+    A deferred tool's schema arrives in a tool RESULT, but the request's
+    ``tools`` array is what a vLLM-served model can call: its chat template
+    renders only the listed tools. A model that described schedule_wakeup
+    therefore could not call it and improvised -- an xtb job, stray files
+    and 23 ``bash true`` calls instead of a one-minute reminder (Hydrogen
+    on the Pi, 2026-12-01). Read from the conversation itself, so a resumed
+    session keeps what it described.
+    """
+    seen: list[str] = []
+    for m in reversed(messages or ()):
+        if not isinstance(m, dict) or m.get("role") != "assistant":
+            continue
+        for call in reversed(m.get("tool_calls") or ()):
+            fn = (call or {}).get("function") or {}
+            if fn.get("name") != "describe_native_tool":
+                continue
+            raw = fn.get("arguments")
+            try:
+                args = json.loads(raw) if isinstance(raw, str) else (raw or {})
+            except (TypeError, ValueError):
+                continue
+            name = str((args or {}).get("name") or "").strip()
+            if name and name not in seen:
+                seen.append(name)
+            if len(seen) >= DESCRIBED_TOOLS_MAX:
+                return seen
+    return seen
+
+
 def deferred_tool_listing(role: str = "",
                           tools: Optional[list[dict[str, Any]]] = None
                           ) -> str:
@@ -14682,6 +14728,92 @@ def _error_signature(result: str) -> str:
     core = re.sub(r', "heads_up": "[^"]*"', "",
                   (result or "").split("\n[heads-up]")[0])
     return _VOLATILE_ERROR_FIELDS.sub('"…"', core)
+
+
+#: Arguments that say how a call is PRESENTED, not what it does. Dropped
+#: before two rounds of calls are compared, so a model that rewords the
+#: audit line (or nudges the timeout) does not reset the repeated-call
+#: counter every round. Measured field case, 2026-12-01: a turn issued
+#: ``bash true`` 23 times with a different ``description`` each round --
+#: the counter saw 23 different calls and the guard never fired.
+#: bash/bash_background carry ``description`` and ``timeout_s`` (their
+#: schema makes ``description`` REQUIRED); ``task_create``/``task_update``
+#: carry ``description``/``active_form``; ``subagent`` carries
+#: ``description``; ``ask_user_question`` carries ``description``; and
+#: ``watch_job`` carries ``description``. Everything else is compared
+#: whole.
+_COSMETIC_ARG_FIELDS = {
+    "bash": {"description", "timeout_s"},
+    "bash_background": {"description", "timeout_s"},
+    "task_create": {"description", "active_form"},
+    "task_update": {"description", "active_form"},
+    "subagent": {"description"},
+    "ask_user_question": {"description"},
+    "watch_job": {"description"},
+}
+
+
+def _effective_call_signature(name: str, arguments: str) -> str:
+    """What makes two rounds of calls THE SAME action, ignoring cosmetics.
+
+    The no-net-progress check compared the raw ``arguments`` string. The
+    bash schema makes ``description`` a REQUIRED argument, so two calls
+    that run the same command but word the audit line differently looked
+    different and reset the counter. The cosmetic fields are dropped (or
+    replaced, for the shell tools, by the whitespace-normalised command
+    that IS the action), and what is left is compared.
+    """
+    bare = name.rsplit("__", 1)[-1]
+    try:
+        args = json.loads(arguments)
+    except Exception:
+        args = None
+    if not isinstance(args, dict):
+        # Not parseable: keep the raw text -- the error detector upstream
+        # already refuses such calls, and guessing a shape here would
+        # merge genuinely different calls.
+        return f"{bare}:{arguments}"
+    dropped = _COSMETIC_ARG_FIELDS.get(bare, set())
+    effective = {k: v for k, v in args.items() if k not in dropped}
+    if bare in ("bash", "bash_background") and "command" in args:
+        # The command, whitespace-normalised: that is the whole of what
+        # the call does; the rest of its arguments were cosmetic.
+        effective = {"command": " ".join(str(args["command"]).split())}
+    try:
+        payload = json.dumps(effective, sort_keys=True, default=str)
+    except Exception:
+        payload = str(effective)
+    return f"{bare}|{payload[:400]}"
+
+
+def _noop_shell_command(command: str) -> bool:
+    """True for a shell command that does nothing and returns nothing new.
+
+    ``true``, ``:``, an ``echo``/``printf`` whose output nobody uses (no
+    redirect into a file, not a pipeline stage feeding another command),
+    and a ``sleep`` under one second are successes whose result carries no
+    information: three rounds of them is the same degenerate loop the
+    repeated-call guard exists for, whichever cosmetic wording wraps them.
+    """
+    cmd = " ".join(str(command or "").strip().split())
+    if not cmd or cmd in ("true", ":"):
+        return True
+    # One simple command only: a pipeline, a redirect into a file, a
+    # command list, or a substitution makes the call do something.
+    if any(t in cmd for t in ("|", ">", "<", ";", "&", "`", "$(")):
+        return False
+    first, _, rest = cmd.partition(" ")
+    if first in ("echo", "printf"):
+        # Literal output and nothing else (no substitution, no redirect --
+        # those were refused above): the result says nothing the model did
+        # not already know, so a round of it is a no-op.
+        return True
+    if first == "sleep":
+        try:
+            return float(rest) < 1.0
+        except ValueError:
+            return False
+    return False
 
 
 def _cached_tokens_of(usage) -> int:
@@ -35314,6 +35446,10 @@ class OpenAIClient(_BaseClient):
         _suppress_tools = bool(no_tools) or bool(
             _caps is not None and not _caps.supports_tools)
 
+        # Every tool the context may execute, before deferral: a tool the
+        # model describes mid-turn is taken from here for the next round.
+        _undeferred_tools = list(advertised_tools)
+
         # DEFERRAL, last of the native filters so the listing names exactly
         # what survived the others. Measured over 81,949 real tool calls:
         # 96 schemas cost 11,729 tokens on EVERY request, 27 of them cover
@@ -35325,8 +35461,11 @@ class OpenAIClient(_BaseClient):
         # skill listing above reaches the model: the cue sits on the tool
         # that acts on it, so nothing has to be paid out of the prompt head.
         try:
-            _hot = _hot_tool_names(_is_delfin,
-                                   task_prompt_modules(messages))
+            _hot = set(_hot_tool_names(_is_delfin,
+                                       task_prompt_modules(messages)))
+            # A tool the model described is offered from then on: the
+            # schema in a tool result is not a tool it can call.
+            _hot.update(described_tool_names(messages))
             _deferred = [] if not _role_defers(_surface_ctx.role) else [
                 _t for _t in advertised_tools
                 if _tool_name_of(_t) not in _hot
@@ -35624,6 +35763,12 @@ class OpenAIClient(_BaseClient):
         _recent_error_signatures: list[str] = []
         _last_round_signature: str = ""
         _identical_round_count = 0
+        # Consecutive all-no-op shell rounds (true / : / literal echo or
+        # printf / sleep < 1 s): successes that carry no information, so
+        # they are a degenerate loop the argument signature cannot see.
+        # Steer at 3, stop at 6 -- the stop reason is the one the closing
+        # round already consumes.
+        _noop_round_count = 0
         _consecutive_failure_count = 0
         # g1: degenerate-TEST-loop state, beside the no-progress (identical
         # tool-call) counter, which a model that edits a different character
@@ -36014,6 +36159,21 @@ class OpenAIClient(_BaseClient):
             # separately above; tools are orthogonal to it.
             if (has_doc_tools or has_calc_tools or has_coding) \
                     and not _suppress_tools:
+                # A tool described in an earlier round of THIS turn joins the
+                # list now; the turn's first request already has the ones
+                # described in earlier turns (described_tool_names).
+                try:
+                    _offered = {_tool_name_of(_t) for _t in advertised_tools}
+                    for _name in described_tool_names(api_messages):
+                        if _name in _offered:
+                            continue
+                        for _t in _undeferred_tools:
+                            if _tool_name_of(_t) == _name:
+                                advertised_tools = [*advertised_tools, _t]
+                                _offered.add(_name)
+                                break
+                except Exception:
+                    pass
                 kwargs["tools"] = advertised_tools
 
             # Accumulate streamed tool calls (may arrive in chunks)
@@ -37726,7 +37886,9 @@ class OpenAIClient(_BaseClient):
                 # abort cleanly instead of bleeding to the round cap.
                 try:
                     _round_sig = "|".join(sorted(
-                        f"{tc['function']['name']}:{tc['function']['arguments']}"
+                        _effective_call_signature(
+                            tc["function"]["name"],
+                            tc["function"]["arguments"])
                         for tc in tc_list))
                 except Exception:
                     _round_sig = ""
@@ -37735,6 +37897,31 @@ class OpenAIClient(_BaseClient):
                 else:
                     _identical_round_count = 1
                     _last_round_signature = _round_sig
+                # All-no-op rounds: a shell round where every command does
+                # nothing (true, :, a literal echo/printf, a sub-second
+                # sleep) succeeds and carries no information, so it is the
+                # same degenerate loop whichever wording wraps it -- and a
+                # model alternating between such commands also dodges the
+                # fixed signature above. Counted beside it, with the same
+                # steer/stop shape the identical-call check uses.
+                def _is_noop_call(tc) -> bool:
+                    _bare = str(tc["function"]["name"]).rsplit("__", 1)[-1]
+                    if _bare not in ("bash", "bash_background"):
+                        return False
+                    try:
+                        _args = json.loads(tc["function"]["arguments"])
+                    except Exception:
+                        return False
+                    if not isinstance(_args, dict):
+                        return False
+                    return _noop_shell_command(str(_args.get("command") or ""))
+
+                _noop_round = bool(tc_list) and all(
+                    _is_noop_call(tc) for tc in tc_list)
+                if _noop_round:
+                    _noop_round_count += 1
+                else:
+                    _noop_round_count = 0
                 # The repeated tools, by name, for the steer and the stop.
                 _rep_names = sorted({
                     str(tc.get("function", {}).get("name", "")).rsplit("__", 1)[-1]
@@ -37780,6 +37967,53 @@ class OpenAIClient(_BaseClient):
                             " (for a table: a Python script with openpyxl, "
                             "run with bash)" if _rep_script else "")
                         + " -- or send 'continue' to resume.\n"))
+                    cost = self._estimate_cost(_total_in, _total_out)
+                    yield StreamEvent(
+                        type="message_delta",
+                        input_tokens=_total_in,
+                        output_tokens=_total_out,
+                        cost_usd=cost,
+                        cached_tokens=_total_cached,
+                        stop_reason="no_progress_loop",
+                    )
+                    return
+
+                # The no-op round loop, with its own steer and stop: three
+                # rounds of shell commands that do nothing draw the steer
+                # (naming the commands, so the model sees what it is doing);
+                # six end the turn on the stop reason the closing round
+                # already consumes.
+                if _noop_round_count == 3:
+                    _noop_cmds = set()
+                    for tc in tc_list:
+                        if str(tc["function"]["name"]).rsplit("__", 1)[-1] \
+                                not in ("bash", "bash_background"):
+                            continue
+                        try:
+                            _a = json.loads(tc["function"]["arguments"])
+                        except Exception:
+                            continue
+                        if isinstance(_a, dict) and _a.get("command"):
+                            _noop_cmds.add(
+                                " ".join(str(_a["command"]).split())[:40])
+                    api_messages.append(_harness_row((
+                        "[system] The last 3 rounds only ran shell commands "
+                        f"that do nothing ({', '.join(_noop_cmds) or 'no-ops'}): "
+                        "their results carry no information and repeating "
+                        "them cannot get further. Change approach, call a "
+                        "different tool, or finish with your answer now."
+                    )))
+                elif _noop_round_count >= 6:
+                    yield StreamEvent(type="notice", text=(
+                        "\n\n⚠ Aborting tool loop: shell commands that do "
+                        f"nothing ({_rep_label}) ran {6} rounds in a row. "
+                        "Send 'continue' to resume.\n"))
+                    yield StreamEvent(type="text_delta", text=(
+                        "\n\nStopped: the last rounds ran only shell commands "
+                        "that do nothing, so repeating them cannot get "
+                        "further. To go on, ask for a different step -- other "
+                        "arguments, a script that does the whole job in one "
+                        "run, or send 'continue' to resume.\n"))
                     cost = self._estimate_cost(_total_in, _total_out)
                     yield StreamEvent(
                         type="message_delta",

@@ -174,6 +174,10 @@ def trajectory_from_run(raw: dict, *, duration_s: float, cost_usd: float = 0.0,
         output_tokens=int(raw.get("output_tokens") or 0),
         error=str(raw.get("error") or ""),
         checkout_root=str(checkout_root or ""),
+        # How the attempt ended, by the engine's own reason. Absent from an
+        # older run_once (and from a test double), which reads as "not
+        # counted" -- see Trajectory.stop_reason.
+        stop_reason=str(raw.get("stop_reason") or ""),
         user_interventions=int(raw.get("user_interventions") or 0),
         channels={str(k): int(v) for k, v in
                   (raw.get("channels") or {}).items()},
@@ -1182,6 +1186,14 @@ def _run_task_once(
                "output_tokens": 0, "error": f"_run_once raised: {exc}"}
     t1 = clock()
     cost_after = float(getattr(engine, "cost_usd", 0.0) or 0.0)
+    # The engine's own stop reason, before ``classify`` folds it. Read off
+    # the ENGINE because ``cli._run_once`` cannot put it in the returned
+    # dict (its keys are pinned to ``repl.TURN_KEYS``). An injected
+    # run_once leaves no such attribute, so the dict's own value stands --
+    # every existing double keeps working unchanged.
+    _raw_reason = str(getattr(engine, "_turn_stop_reason_raw", "") or "")
+    if _raw_reason:
+        raw["stop_reason"] = _raw_reason
     traj = trajectory_from_run(
         raw, duration_s=t1 - t0, cost_usd=_cost_delta(cost_before, cost_after),
         checkout_root=str(Path(os.getcwd()).resolve()),
