@@ -1,74 +1,69 @@
 # The status line says why it is empty instead of silently vanishing.
 #
 # delfin/dashboard/tab_agent.py sits under the self-modification guard:
-# an arm cannot edit it in place. A person applies this patch:
+# no agent in a session may write it. A person applies this patch:
 #     git apply scratch/tab_agent_status_line.patch
 # Test: tests/test_the_status_line_says_why_it_is_empty.py
 #
-# Before: _refresh_status_line blanked the widget on any render failure
-# (bare `except Exception: status_line_html.value = ""`), so a broken
-# render path looked identical to "no status line".
-# After: a module-level _status_line_text renders the line or returns a
-# one-line diagnostic naming the failure; the closure writes it through
-# _status_line_html. Same signature, same call sites, same widget — only
-# the failure output changes.
+# Before: _refresh_status_line wrapped its whole render in a bare
+# `except Exception: status_line_html.value = ""`, so any failure
+# blanked the footer: a broken render path looked exactly like
+# "no status line".
+# After: the footer line comes from delfin.agent.status_line
+# .render_footer_line (committed on this branch), which returns the
+# rendered line or a one-line diagnostic naming the failure and never
+# raises; footer_html wraps it in the same monospace div the closure
+# built inline. Only the import can still fail, and that failure names
+# itself too. Same signature, same call sites, same widget.
 
 --- a/delfin/dashboard/tab_agent.py
 +++ b/delfin/dashboard/tab_agent.py
-@@ -4700,6 +4700,56 @@
-     r"(?i)spend\s*[=:]\s*([0-9.]+).{0,40}?budget\s*[=:]\s*([0-9.]+)")
+@@ -11131,37 +11131,21 @@
+             skill_proposals_panel_html.value = ""
  
+     def _refresh_status_line():
++        # A silent blank footer is a lie by omission: a broken render
++        # looked exactly like "no status line". render_footer_line
++        # returns the line or a diagnostic naming the failure, and
++        # never raises; only the import can fail, and that names
++        # itself too.
+         try:
+             from delfin.agent.status_line import (
+-                StatusContext as _SC, render_status_line as _r_status,
+-            )
+-            eng = state.get("engine")
+-            ws = None
+-            mode = "default"
+-            tokens = 0
+-            cost = 0.0
+-            model = ""
+-            if eng is not None:
+-                kp = getattr(eng, "kit_permissions", None)
+-                if kp is not None:
+-                    ws = kp.workspace
+-                    mode = kp.mode
+-                tokens = (eng.token_usage.get("input", 0)
+-                          + eng.token_usage.get("output", 0))
+-                cost = eng.cost_usd
+-                model = getattr(eng.client, "model", "")
+-            ctx_obj = _SC(
+-                workspace=ws, mode=mode, model=model,
+-                tokens=tokens, cost_usd=cost,
+-            )
+-            line = _r_status(ctx_obj)
+-            status_line_html.value = (
+-                f"<div style='font-family:monospace;font-size:11px;"
+-                f"color:#777;border-top:1px solid #333;padding:3px 6px;'>"
+-                f"{_html.escape(str(line))}</div>" if line else ""
++                footer_html as _f_html, render_footer_line as _f_line,
+             )
+         except Exception:
+-            status_line_html.value = ""
++            status_line_html.value = (
++                "(status line unavailable: the renderer could not be "
++                "imported)")
++            return
++        status_line_html.value = _f_html(_f_line(state.get("engine")))
  
-+def _status_line_text(engine, render=None):
-+    """Render the status footer line for an engine, or say why it is blank.
-+
-+    Returns the rendered line, or a short diagnostic naming the failure —
-+    never an empty string for a broken render path, which looked identical
-+    to "no status line" to the person reading the footer. ``render`` is
-+    the seam callers can substitute (tests drive this function directly);
-+    the default is ``render_status_line`` from ``delfin.agent.status_line``.
-+
-+    Side effect-free on purpose: the widget write stays in the tab closure.
-+    """
-+    eng = engine
-+    ws = None
-+    mode = "default"
-+    tokens = 0
-+    cost = 0.0
-+    model = ""
-+    if eng is not None:
-+        kp = getattr(eng, "kit_permissions", None)
-+        if kp is not None:
-+            ws = kp.workspace
-+            mode = kp.mode
-+        tokens = (eng.token_usage.get("input", 0)
-+                  + eng.token_usage.get("output", 0))
-+        cost = eng.cost_usd
-+        model = getattr(eng.client, "model", "")
-+    try:
-+        if render is None:
-+            from delfin.agent.status_line import render_status_line
-+            render = render_status_line
-+        from delfin.agent.status_line import StatusContext
-+        ctx_obj = StatusContext(
-+            workspace=ws, mode=mode, model=model,
-+            tokens=tokens, cost_usd=cost,
-+        )
-+        line = render(ctx_obj)
-+        return line or ""
-+    except Exception as exc:
-+        return f"(status line unavailable: {type(exc).__name__}: {exc})"
-+
-+
-+def _status_line_html(value):
-+    """The footer wrapper; an empty value renders nothing."""
-+    return (
-+        f"<div style='font-family:monospace;font-size:11px;"
-+        f"color:#777;border-top:1px solid #333;padding:3px 6px;'>"
-+        f"{_html.escape(str(value))}</div>" if value else ""
-+    )
-+
-+
- def _classify_model_error_text(error_text: str) -> str:
-     """Classify a model/endpoint error: 'quota' (the ACCOUNT's spending
-     limit is used up — no retry, no model switch, only the user can lift
+     # AskUserQuestion modal — shown only while a tool call is pending.
+     ask_user_label = widgets.HTML(value="")
