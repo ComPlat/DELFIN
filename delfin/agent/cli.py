@@ -8105,22 +8105,36 @@ def cmd_automations(args) -> int:
         return 0
 
     if action == "run":
-        if len(rest) != 2:
-            print("usage: automations run NAME")
+        if len(rest) < 2:
+            print("usage: automations run NAME [KEY=VALUE ...]")
             return 2
         name = rest[1]
+        # KEY=VALUE parameters, no shell: a plain split on the first
+        # '='. The parser never set automation_arguments (PR #1000
+        # review probe C), so the stored process could not receive its
+        # parameters at all; this is the one route that fills the dict.
+        arguments: dict[str, str] = {}
+        for item in rest[2:]:
+            key, sep, value = item.partition("=")
+            if not sep or not key:
+                print(f"usage: automations run NAME [KEY=VALUE ...] "
+                      f"(not {item!r})")
+                return 2
+            arguments[key] = value
         auto = am.get_automation(name)
         if auto is None:
             print(f"no automation {name!r}: the manual way stands "
                   "(eln_find / eln_read / eln_draft step by step)")
             return 1
         import importlib.util
-        spec = importlib.util.spec_from_file_location(
-            "delfin_automation_" + name, auto.path / "script.py")
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        arguments = getattr(args, "automation_arguments", None) or {}
         try:
+            # Loading the module runs its top level: a script broken or
+            # hostile at import time is a failure to RECORD, not a
+            # traceback out of the CLI (PR #1000 review SHOULD-FIX 5).
+            spec = importlib.util.spec_from_file_location(
+                "delfin_automation_" + name, auto.path / "script.py")
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
             results = module.run(arguments)
         except Exception as exc:  # the manual way stands: record why
             am.record_fallback(name, why=str(exc), version=auto.version)
