@@ -447,3 +447,19 @@ def test_a_harness_row_in_a_saved_history_is_left_out_too():
     ]
     assert request_groups(eng._recent_user_text()) == {}, \
         eng._recent_user_text()
+
+
+@pytest.mark.parametrize("request_text", [
+    "Welche Proben in der Chemotion-Sammlung haben noch keine Analyse?",
+    "Lege im ELN eine neue Probe an.",
+    "Which samples in my lab notebook have no analysis?",
+    "Trag das ins Laborjournal ein.",
+])
+def test_a_lab_notebook_request_is_offered_the_chemistry_group(request_text):
+    """The ELN tools are on the ops server; a request names the notebook and
+    no chemistry method."""
+    assert CHEMISTRY in request_groups(request_text)
+
+
+def test_a_notebook_term_inside_another_word_does_not_offer_chemistry():
+    assert request_groups("Die Fahrt nach Koeln und das Feln im Code") == {}
