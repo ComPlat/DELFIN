@@ -6833,6 +6833,13 @@ def build_parser() -> argparse.ArgumentParser:
     bench_ab.add_argument(
         "--temperature", default="",
         help="Sampling temperature asked of BOTH sides")
+    bench_ab.add_argument(
+        "--noise-from", default="", dest="noise_from",
+        help=("JSON report of a prior SAME-COMMIT run (bench ab --base X "
+              "--head X --json > noise.json) whose measured flip rate is "
+              "the noise floor this comparison must beat to be called "
+              "better or worse; without it the acceptance decision is "
+              "'not shown'"))
     bench_ab.add_argument("--json", action="store_true",
                           help="Also emit the raw measurement as JSON")
     bench_ab.set_defaults(bench_action="ab")
