@@ -164,3 +164,50 @@ def test_a_server_configured_otherwise_keeps_its_route(eln, kw):
 def test_another_ops_tool_keeps_its_route(eln):
     _, registry = eln.call("list_tools", {})
     assert registry.sent == ["mcp__delfin-ops__list_tools"]
+
+
+# --------------------------------------------------------------------------
+# Security review of this route (2026-12-03)
+# --------------------------------------------------------------------------
+
+@pytest.mark.parametrize("path", ["/proc/self/environ", "/proc/self/cmdline",
+                                  "/dev/stdin"])
+def test_a_process_file_is_never_attached_even_with_a_yes(eln, path):
+    """In this process /proc/self/environ holds the agent's API keys; in the
+    contained server it held the server's. A person's yes must not reach it."""
+    from delfin.lab import eln_write
+    perms = ac.KitToolPermissions(workspace=eln.tmp / "ws", mode="default",
+                                  confirm_callback=lambda *a: True)
+    out, registry = eln.call("eln_attach", dict(ATTACH, path=path), perms=perms)
+    assert "process or device file" in out, out
+    assert eln_write.pending() == [] and registry.sent == []
+
+
+def test_the_read_tools_refuse_a_process_file_with_a_yes_too(tmp_path):
+    ex = ac._DocToolExecutor.__new__(ac._DocToolExecutor)
+    perms = ac.KitToolPermissions(workspace=tmp_path, mode="default",
+                                  confirm_callback=lambda *a: True)
+    from pathlib import Path
+    assert "process or device file" in ex._check_read_access(
+        perms, Path("/proc/self/environ"))
+    # A system-wide /proc file is not a process's own: asked, not refused.
+    assert ex._check_read_access(perms, Path("/proc/cpuinfo")) is None
+
+
+def test_the_person_sees_which_file_an_attachment_carries(eln):
+    """The model names the file separately: 'ir_spectrum.csv' could carry any
+    workspace file. The pending listing names the source, size and hash."""
+    from delfin.lab import eln_cli, eln_write
+    import hashlib
+    body = b"private notes\n"
+    (eln.tmp / "ws" / "notes.txt").write_bytes(body)
+    out, _ = eln.call("eln_attach", dict(ATTACH, path="notes.txt",
+                                         filename="ir_spectrum.csv"))
+    assert "needs_approval" in out
+    (rec,) = eln_write.pending()
+    what = eln_write.describe(rec["element"], {
+        "name": rec["name"], "collection_id": rec.get("collection_id"),
+        "attachment": rec.get("attachment")})
+    assert "notes.txt" in what and f"{len(body)} bytes" in what
+    assert hashlib.sha256(body).hexdigest()[:12] in what
+    assert "ir_spectrum.csv" in what

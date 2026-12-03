@@ -22010,6 +22010,13 @@ class _DocToolExecutor:
                 "deny-glob (.ssh/, .env, *.key, credentials, *.pem). "
                 "These are never readable, regardless of mode or confirm."
             )
+        if _is_process_pseudo_file(resolved):
+            return (
+                f"read denied: '{label or resolved}' is a process or device "
+                "file of the kernel (/proc/<pid>/..., /dev/...). A process's "
+                "environment holds the API keys DELFIN runs with, so these "
+                "are never readable, regardless of mode or confirm."
+            )
         if _in_runtime_masked_dir(resolved):
             return (
                 f"read denied: '{label or resolved}' lies in a directory DELFIN "
@@ -31266,6 +31273,18 @@ def _home_secret_paths() -> list[str]:
     except Exception:
         pass
     return out
+
+
+#: A process's own files under /proc (environ, cmdline, mem, fd/, root/,
+#: cwd/) and every device node. Reading /proc/self/environ after one
+#: confirmation put every API key of the agent process into the model's
+#: context; system-wide /proc files (cpuinfo, meminfo, loadavg) stay
+#: readable like any path outside the workspace.
+_PROCESS_PSEUDO_RE = re.compile(r"^/(?:proc/(?:\d+|self|thread-self)(?:/|$)|dev(?:/|$))")
+
+
+def _is_process_pseudo_file(path) -> bool:
+    return bool(_PROCESS_PSEUDO_RE.match(str(path)))
 
 
 def _in_runtime_masked_dir(path) -> bool:
