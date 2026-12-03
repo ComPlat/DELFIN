@@ -119,6 +119,27 @@ VERDICT_REGRESSED = "regressed"
 VERDICT_NO_DIFFERENCE = "no difference"
 VERDICT_UNMEASURED = "not measured"
 
+#: Per-task ledger categories (``TaskAB.ledger``). Totals alone hide what the
+#: study of self-evolving loops measured: re-running an UNCHANGED version
+#: flipped 3-10% of per-task outcomes, and most accepted "improvements" sat
+#: inside that noise. A comparison therefore names WHAT happened to each task
+#: -- repaired, regressed, stable, or flipped by noise -- before it is allowed
+#: to call the pair better or worse (``ABReport.decision``).
+LEDGER_REPAIRED = "repaired"
+LEDGER_REGRESSED = "regressed"
+LEDGER_STABLE_PASS = "stable-pass"
+LEDGER_STABLE_FAIL = "stable-fail"
+#: The noise bucket: measured on both sides, neither reliably passing nor
+#: reliably failing, and not moved with an interval that excludes zero --
+#: exactly the band where re-running unchanged code flips outcomes.
+LEDGER_FLIPPED = "flipped"
+
+#: Acceptance verdicts (``ABReport.decision``). "not shown" is its own word:
+#: the change may still be better, but this measurement did not show it.
+DECISION_BETTER = "better"
+DECISION_WORSE = "worse"
+DECISION_NOT_SHOWN = "not shown"
+
 
 @dataclass
 class SideResult:
@@ -174,6 +195,30 @@ class TaskAB:
             return VERDICT_NO_DIFFERENCE
         return VERDICT_IMPROVED if lo > 0.0 else VERDICT_REGRESSED
 
+    @property
+    def ledger(self) -> str:
+        """What happened to THIS task, in one of five named states.
+
+        ``repaired`` / ``regressed`` require the interval on this task's own
+        difference to exclude zero -- a repair is shown, not guessed.
+        ``stable-pass`` / ``stable-fail``: every attempt agreed on both sides.
+        Everything else measured is ``flipped``: it lives in the band where
+        an unchanged version still moves outcomes, so it counts toward the
+        noise tolerance and toward neither repairs nor regressions.
+        """
+        if self.base.rate is None or self.head.rate is None:
+            return VERDICT_UNMEASURED
+        b, h = self.base.passes, self.head.passes
+        if all(b) and all(h):
+            return LEDGER_STABLE_PASS
+        if not any(b) and not any(h):
+            return LEDGER_STABLE_FAIL
+        if self.verdict == VERDICT_IMPROVED:
+            return LEDGER_REPAIRED
+        if self.verdict == VERDICT_REGRESSED:
+            return LEDGER_REGRESSED
+        return LEDGER_FLIPPED
+
     def as_dict(self) -> dict[str, Any]:
         lo, hi = self.interval
         return {
@@ -189,6 +234,7 @@ class TaskAB:
             "interval_high": hi,
             "contains_zero": lo <= 0.0 <= hi,
             "verdict": self.verdict,
+            "ledger": self.ledger,
             "unmeasured_base": self.base.unmeasured,
             "unmeasured_head": self.head.unmeasured,
             "task_digest": self.base.task_digest,
@@ -241,6 +287,14 @@ _CHANGE_RULES: tuple[tuple[str, str, str], ...] = (
     (r"^delfin/agent/(api_client|engine|tool_catalog|prompt_loader)\.py$",
      "turn-path", "suite"),
     (r"^delfin/agent/cli\.py$", "turn-path", "suite"),
+    # The evolving memory: every task's context may carry a memory note, so a
+    # change here reaches the whole suite -- the conservative reading, said
+    # as a named capability so the report shows the reach before acceptance.
+    (r"^delfin/agent/(memory_store|memory_distill|memory_tidy|memory_nudge"
+     r"|project_memory|swarm_memory|refusal_memory)\.py$",
+     "memory", "suite"),
+    # Shared prompt addenda (principles, playbooks) ride into every turn.
+    (r"^delfin/agent/pack/shared/", "shared-prompt", "suite"),
 )
 
 
@@ -765,6 +819,17 @@ class ABReport:
     unmatched_tags: list[str] = field(default_factory=list)
     unmatched_files: list[str] = field(default_factory=list)
     selection: str = ""
+    #: The measured noise baseline this decision is allowed to lean on:
+    #: ``{"flip_rate": float|None, "source": str, "n_tasks": int,
+    #:    "n_flipped": int, "flipped_tasks": [id, ...], "model": str}``.
+    #: None flip_rate means NO baseline was measured, and the decision rule
+    #: then refuses to call the pair better or worse -- an unmeasured noise
+    #: floor cannot be beaten by anything.
+    noise: dict[str, Any] = field(default_factory=dict)
+    #: Per changed shared file that routes tasks through it (item 4), built
+    #: when the selection came from ``--changes``: list of
+    #: ``{"file": str, "capability": str, "n_tasks": int}``.
+    shared_impact: list[dict[str, Any]] = field(default_factory=list)
 
     @property
     def n_no_difference(self) -> int:
@@ -782,6 +847,78 @@ class ABReport:
     @property
     def n_unmeasured(self) -> int:
         return sum(1 for t in self.tasks if t.verdict == VERDICT_UNMEASURED)
+
+    @property
+    def ledger_counts(self) -> dict[str, int]:
+        """How many tasks sit in each ledger category."""
+        out: dict[str, int] = {}
+        for t in self.tasks:
+            out[t.ledger] = out.get(t.ledger, 0) + 1
+        return out
+
+    @property
+    def decision(self) -> dict[str, Any]:
+        """Is this change SHOWN to be better? A ledger rule, not a totals rule.
+
+        ``better`` needs ALL of: at least one stable repair, more repairs than
+        regressions, and a repair-minus-regression margin STRICTLY above the
+        noise tolerance ``flip_rate x n_compared`` -- the number of tasks the
+        same instrument flips on UNCHANGED code. Any condition missing (and a
+        missing noise baseline is always missing) answers
+        :data:`DECISION_NOT_SHOWN`: the change may be better, this measurement
+        did not show it. A same-commit run can never decide: by construction it
+        measures noise alone.
+        """
+        counts = self.ledger_counts
+        repaired = counts.get(LEDGER_REPAIRED, 0)
+        regressed = counts.get(LEDGER_REGRESSED, 0)
+        n_compared = sum(v for k, v in counts.items()
+                         if k != VERDICT_UNMEASURED)
+        flip_rate = self.noise.get("flip_rate") if self.noise else None
+        out: dict[str, Any] = {
+            "verdict": DECISION_NOT_SHOWN,
+            "repaired": repaired,
+            "regressed": regressed,
+            "n_compared": n_compared,
+            "flip_rate": flip_rate,
+            "tolerance": (None if flip_rate is None
+                          else flip_rate * n_compared),
+            "reason": "",
+        }
+        if self.base.commit and self.base.commit == self.head.commit:
+            out["reason"] = ("both sides are the SAME COMMIT: this run "
+                             "measures sampling noise, not a change, and "
+                             "cannot decide acceptance either way")
+            return out
+        if flip_rate is None:
+            out["reason"] = (
+                "no measured noise baseline: rerun the same commit twice "
+                "(bench ab --base X --head X) and pass its report with "
+                "--noise-from; until the flip rate is known, no difference "
+                "is above it")
+            return out
+        net = repaired - regressed
+        tol = float(flip_rate) * n_compared
+        if net > 0 and net > tol:
+            out["verdict"] = DECISION_BETTER
+            out["reason"] = (f"{repaired} stable repairs beat {regressed} "
+                             f"regressions by {net}, above the noise "
+                             f"tolerance {tol:.2f} "
+                             f"(flip rate {float(flip_rate):.2f} x "
+                             f"{n_compared} compared tasks)")
+        elif net < 0 and -net > tol:
+            out["verdict"] = DECISION_WORSE
+            out["reason"] = (f"{regressed} stable regressions outweigh "
+                             f"{repaired} repairs by {-net}, beyond the noise "
+                             f"tolerance {tol:.2f}")
+        else:
+            out["reason"] = (
+                f"repaired {repaired}, regressed {regressed} (net {net:+d}) "
+                f"does not exceed the noise tolerance {tol:.2f} "
+                f"(flip rate {float(flip_rate):.2f} x {n_compared} compared "
+                f"tasks) -- the study this rule comes from measured that most "
+                f"accepted 'improvements' sat inside exactly this band")
+        return out
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -804,6 +941,10 @@ class ABReport:
             "n_improved": self.n_improved,
             "n_regressed": self.n_regressed,
             "n_unmeasured": self.n_unmeasured,
+            "ledger_counts": self.ledger_counts,
+            "noise": dict(self.noise),
+            "decision": self.decision,
+            "shared_impact": [dict(r) for r in self.shared_impact],
         }
 
 
@@ -873,11 +1014,140 @@ def format_report(rep: ABReport) -> str:
     lines.append(f"  {len(rep.tasks)} task(s): {rep.n_improved} improved, "
                  f"{rep.n_regressed} regressed, {rep.n_no_difference} "
                  f"{NO_DIFFERENCE}, {rep.n_unmeasured} not measured")
+    # The per-task ledger: totals alone hide the repairs/regressions/noise
+    # split, and it is the split (not the totals) the decision rule reads.
+    lc = rep.ledger_counts
+    _ledger_txt = ", ".join(
+        f"{k} {lc[k]}" for k in (LEDGER_REPAIRED, LEDGER_REGRESSED,
+                                 LEDGER_STABLE_PASS, LEDGER_STABLE_FAIL,
+                                 LEDGER_FLIPPED, VERDICT_UNMEASURED)
+        if lc.get(k))
+    lines.append("  ledger: " + (_ledger_txt or "(empty)"))
+    dec = rep.decision
+    lines.append(f"  DECISION: {dec['verdict'].upper()} — {dec['reason']}")
+    nz = rep.noise
+    if nz.get("flip_rate") is not None:
+        lines.append(f"  noise baseline: flip rate "
+                     f"{float(nz['flip_rate']):.2f} "
+                     f"({nz.get('n_flipped', 0)}/{nz.get('n_tasks', 0)} "
+                     f"tasks flipped) from {nz.get('source', '?')}"
+                     + (f"; flipped: "
+                        f"{', '.join(nz['flipped_tasks'][:8])}"
+                        + (" …" if len(nz["flipped_tasks"]) > 8 else "")
+                        if nz.get("flipped_tasks") else ""))
+    elif not d["same_commit"]:
+        lines.append("  noise baseline: NOT MEASURED — acceptance stays "
+                     "\"not shown\"; measure one with "
+                     "`bench ab --base X --head X --json > noise.json` and "
+                     "pass it back with --noise-from")
+    if rep.shared_impact:
+        lines.append("  shared-component impact (tasks routing through each "
+                     "changed file):")
+        for row in rep.shared_impact[:8]:
+            lines.append(f"    {row['n_tasks']:>4} task(s) ← "
+                         f"{row['capability']}: {row['file']}")
+        if len(rep.shared_impact) > 8:
+            rest = rep.shared_impact[8:]
+            lines.append(f"    … {len(rest)} more file(s), "
+                         f"{sum(r['n_tasks'] for r in rest)} further "
+                         f"routing(s): {', '.join(r['file'] for r in rest)}")
     lines.append(f"  A task is only called improved or regressed when the "
                  f"interval on its difference EXCLUDES zero; at repeat "
                  f"{rep.repeat} most real differences will not clear that bar, "
                  f"and that is the honest answer rather than a miss.")
     return "\n".join(lines)
+
+
+def measure_flip_rate(tasks: Sequence[TaskAB]) -> dict[str, Any]:
+    """The noise a same-commit rerun shows: how many tasks flipped anyway.
+
+    Under identical code, a task whose base and head outcomes differ flipped
+    for no reason but sampling -- that count IS the instrument's noise, and
+    it is the floor every later acceptance decision must clear. A task is
+    flipped when the two sides' outcome multisets differ; a task one side
+    never measured is excluded from the denominator rather than guessed in.
+    """
+    compared = [t for t in tasks
+                if t.base.measured and t.head.measured]
+    flipped = [t.task_id for t in compared
+               if sorted(t.base.passes) != sorted(t.head.passes)]
+    return {
+        "flip_rate": (len(flipped) / len(compared)) if compared else None,
+        "n_tasks": len(compared),
+        "n_flipped": len(flipped),
+        "flipped_tasks": flipped,
+        "source": "same-commit rerun",
+    }
+
+
+def load_noise_baseline(path: Path | str, model: str) -> dict[str, Any]:
+    """A recorded flip rate from a saved same-commit report, or AbRefused.
+
+    Refused, never approximated, when the file is not a noise baseline:
+    a baseline measured across two DIFFERENT commits contains real effects
+    and would inflate the tolerance until nothing could ever be accepted; a
+    baseline from another model is another instrument's noise.
+    """
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise AbRefused(
+            f"--noise-from {str(path)!r} could not be read as a saved "
+            f"bench ab JSON report: {exc}") from exc
+    if not isinstance(data, dict):
+        raise AbRefused(
+            f"--noise-from {str(path)!r} is not a bench ab report "
+            "(expected a JSON object). Produce one with "
+            "`bench ab --base X --head X --json > noise.json`.")
+    if not data.get("same_commit"):
+        raise AbRefused(
+            f"--noise-from {str(path)!r} was measured between two different "
+            "commits, so its differences include the change itself. A noise "
+            "baseline must come from running the SAME commit twice "
+            "(--base X --head X).")
+    noise = data.get("noise") or {}
+    rate = noise.get("flip_rate")
+    if rate is None:
+        raise AbRefused(
+            f"--noise-from {str(path)!r} carries no recorded flip rate "
+            "(an old report format, or nothing was measured). Re-measure it "
+            "with this version: `bench ab --base X --head X --json`.")
+    base_model = str(data.get("model") or "")
+    if model and base_model and base_model != model:
+        raise AbRefused(
+            f"--noise-from {str(path)!r} was measured with model "
+            f"{base_model!r}, this comparison uses {model!r}. One "
+            "instrument's flip rate is not another's.")
+    out = dict(noise)
+    out["source"] = f"saved report {Path(path).name}"
+    return out
+
+
+def shared_component_impact(tasks: Sequence[Any],
+                            changed: Sequence[str],
+                            pack_dir: Path | str | None = None
+                            ) -> list[dict[str, Any]]:
+    """Per changed shared file: how many benchmark tasks route through it.
+
+    Item 4 of the acceptance discipline: before a change to a shared
+    prompt/skill/memory component is accepted, the report states its REACH —
+    the population it actually alters, counted by the same ``_CHANGE_RULES``
+    that selects the tasks, so the number cannot disagree with what ran.
+    """
+    out: list[dict[str, Any]] = []
+    for rel in changed:
+        rel = str(rel or "").strip()
+        if not rel:
+            continue
+        picked, _unmatched = select_by_changes(list(tasks), [rel],
+                                               pack_dir=pack_dir)
+        cap = ""
+        if picked:
+            cap = str(picked[0][1]).split(" (", 1)[0]
+        out.append({"file": rel, "capability": cap or "unmapped",
+                    "n_tasks": len(picked)})
+    out.sort(key=lambda r: (-r["n_tasks"], r["file"]))
+    return out
 
 
 def _check_pair(rep_tasks: Sequence[TaskAB], model: str,
@@ -933,6 +1203,7 @@ def run(*,
         worktree_parent: Path | str | None = None,
         seed: str = "",
         temperature: str = "",
+        noise_from: str = "",
         log: Callable[[str], None] = print,
         ) -> ABReport:
     """Run the paired comparison and return the measurement.
@@ -957,6 +1228,11 @@ def run(*,
             "a comparison needs --model: without one each side may resolve its "
             "own default, and two models measured against each other is not an "
             "A/B of the code.")
+
+    # Noise baseline: a saved flip rate is read BEFORE any work, so a file
+    # that is not one (different commits, another model) refuses the run
+    # instead of silently deciding "not shown" at the end.
+    baseline = load_noise_baseline(noise_from, model) if noise_from else None
 
     # Seed: ask both sides for the same sampling. Read from the parent's own
     # configuration when the caller names none, so the number in the report is
@@ -992,6 +1268,9 @@ def run(*,
     unmatched_files: list[str] = []
     rules: dict[str, str] = {}
     chosen: list[Any] = []
+    #: Set only by the --changes branch below; drives the shared-component
+    #: impact census in the report.
+    changed_for_impact: list[str] = []
 
     if task_ids:
         picked, missing = bm.select_tasks(all_tasks, list(task_ids))
@@ -1023,6 +1302,7 @@ def run(*,
             f"{len(files)} changed file(s) between {base} and "
             f"{changes or head}")
         unmatched_files.extend(unmatched)
+        changed_for_impact = files
     if not (task_ids or tags or changes or changed is not None):
         chosen = list(all_tasks)
         selection_parts.append("all tasks")
@@ -1048,7 +1328,13 @@ def run(*,
                       budget_limit=budget,
                       unmatched_tags=sorted(set(unmatched_tags)),
                       unmatched_files=sorted(set(unmatched_files)),
-                      selection="; ".join(selection_parts))
+                        selection="; ".join(selection_parts))
+    if baseline is not None:
+        report.noise = dict(baseline)
+    if changed_for_impact:
+        report.shared_impact = shared_component_impact(
+            all_tasks, changed_for_impact,
+            pack_dir=(repo_path / "delfin" / "agent" / "pack" / "benchmark"))
 
     opened: list[Any] = []
     try:
@@ -1106,6 +1392,14 @@ def run(*,
                 selection_rule=rules.get(tid, "")))
 
         _check_pair(report.tasks, model, seed)
+
+        # --- the noise baseline ------------------------------------------
+        # Same commit on both sides: this run IS the noise measurement, so
+        # it records its own flip rate. Different commits: the flip rate is
+        # only what a saved baseline says it is -- never guessed from this
+        # run's own differences, which contain the change.
+        if base_commit == head_commit:
+            report.noise = measure_flip_rate(report.tasks)
     finally:
         from . import worktree as _wt
         # Never remove the repository itself or a directory that CONTAINS it.
@@ -1151,4 +1445,5 @@ def _cmd_options_from_args(args: Any) -> dict[str, Any]:
         "budget": getattr(args, "budget", None),
         "seed": getattr(args, "seed", "") or "",
         "temperature": getattr(args, "temperature", "") or "",
+        "noise_from": getattr(args, "noise_from", "") or "",
     }
