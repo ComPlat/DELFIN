@@ -326,12 +326,33 @@ def consuming_tests(wt: Path, base: str = "origin/main") -> tuple[list[str], str
     return sorted(tests), ""
 
 
-def git(args, cwd, timeout=1800):
+def git(args, cwd, timeout=1800, text=True):
     """git on a member's worktree, through ``safe_git``: the worktree is the
     member's to write, and a program its repository configuration named
-    would run here, outside the member's cage, with the person's rights."""
+    would run here, outside the member's cage, with the person's rights.
+    ``text=False`` returns bytes (a patch of a binary file is not UTF-8)."""
     from delfin.agent import safe_git
-    return safe_git.run(list(args), str(cwd), timeout=timeout)
+    return safe_git.run(list(args), str(cwd), timeout=timeout, text=text)
+
+
+def _published_text(args, cwd):
+    """``(returncode, text, stderr)`` of a ``git log -p`` over what a branch
+    publishes, decoded so that no byte is lost and none raises: a binary
+    file's patch is raw bytes, and strict decoding made every branch with a
+    binary fixture unlandable (retrospective review of #982)."""
+    done = git(args, cwd, text=False)
+    out = done.stdout if isinstance(done.stdout, bytes) else (done.stdout or "").encode()
+    err = done.stderr if isinstance(done.stderr, bytes) else (done.stderr or "").encode()
+    return (done.returncode, out.decode("utf-8", "surrogateescape"),
+            err.decode("utf-8", "replace"))
+
+
+def _without_diff_prefix(patch: str) -> str:
+    """The patch with each line's leading ``+``/``-``/space removed, so a key
+    wrapped across lines of a file is contiguous again (a ``+`` at the start
+    of every continuation line split it, and a base64 wrapped at 76 columns
+    the same way)."""
+    return re.sub(r"(?m)^[+\- ]", "", patch)
 
 
 def identity_email() -> str:
@@ -822,8 +843,13 @@ def _publication(wt: Path, base: str) -> tuple[str, str]:
     """
     from . import member_files
     parts: list[str] = []
-    log = git(["log", "--format=commit %H%n%an <%ae>%n%cn <%ce>%n%B",
-               "-p", "--text", "--no-textconv", f"{base}..HEAD"], wt)
+    # --diff-merges=first-parent: ``git log -p`` shows no patch for a merge
+    # commit by default, so a key added while resolving a merge was in no
+    # text searched here (measured: an evil merge passed the gate).
+    code, out, err = _published_text(
+        ["log", "--format=commit %H%n%an <%ae>%n%cn <%ce>%n%B", "-p", "--text",
+         "--no-textconv", "--diff-merges=first-parent", f"{base}..HEAD"], wt)
+    log = subprocess.CompletedProcess([], code, out, err)
     if log.returncode != 0:
         # A history the gate could not read is not a clean history. The
         # three-dot check it replaced failed open here too: an empty string
@@ -832,6 +858,7 @@ def _publication(wt: Path, base: str) -> tuple[str, str]:
                     "to carry no key (git log exited "
                     f"{log.returncode}): {(log.stderr or '').strip()[:160]}")
     parts.append(log.stdout)
+    parts.append(_without_diff_prefix(log.stdout))
     try:
         if member_files.is_regular(wt, "scratch/PR.md"):
             parts.append("scratch/PR.md\n" + member_files.read_text(wt, "scratch/PR.md",
@@ -876,7 +903,12 @@ def credential_refusal(wt: Path, base: str, secrets=None) -> str:
     if why:
         return why
     for secret in held:
-        if secret_in(text, secret):
+        found = secret_in(text, secret)
+        if found == "unchecked":
+            return ("what the branch publishes holds more opaque runs than the "
+                    "key check reads, so it cannot be shown to carry no key; "
+                    "split the change or drop generated blobs")
+        if found:
             where = _publication_place(wt, base, secret)
             # Which spelling matched is not said: the refusal is logged and
             # shown, and nothing derived from the key's value goes into it.
@@ -897,12 +929,14 @@ def _publication_place(wt: Path, base: str, secret: str) -> str:
     from . import member_files
     sha = git(["log", "--format=%H", f"{base}..HEAD"], wt).stdout.split()
     for one in sha:
-        patch = git(["log", "-1", "--format=%an <%ae>%n%cn <%ce>%n%B",
-                     "-p", "--text", "--no-textconv", one], wt)
-        if patch.returncode != 0:
+        code, out, _err = _published_text(
+            ["log", "-1", "--format=%an <%ae>%n%cn <%ce>%n%B", "-p", "--text",
+             "--no-textconv", "--diff-merges=first-parent", one], wt)
+        if code != 0:
             continue
-        for part, body in _publication_parts(patch.stdout):
-            if body and secret_in(body, secret):
+        for part, body in _publication_parts(out):
+            if body and (secret_in(body, secret)
+                         or secret_in(_without_diff_prefix(body), secret)):
                 return f"commit {one[:12]} {part}"
     try:
         if member_files.is_regular(wt, "scratch/PR.md"):
