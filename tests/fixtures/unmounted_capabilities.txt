@@ -266,7 +266,7 @@ test-only	workflow_is	delfin/agent/pack/benchmark/accept/w20_common.py:15
 # models); the row's tier is unchanged. Wave 86's members section grew it again
 # (1580 -> 1701), and merging the foundation-gate helper pushed it to 1945;
 # the anchor follows -- this row is what catches the drift.
-test-only	calibration_record	delfin/agent/swarm/land.py:1945
+test-only	calibration_record	delfin/agent/swarm/land.py:1950
 # ---------------------------------------------------------------------------
 # Rows added 2026-11-25 by the widening of the census to delfin/tools/.
 # Measured on the tree BEFORE that widening: delfin/tools/ held 591

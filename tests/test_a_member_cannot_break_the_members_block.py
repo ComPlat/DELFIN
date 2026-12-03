@@ -318,6 +318,25 @@ def test_a_pipe_in_an_argument_does_not_split_the_table(swarm):
     assert r"a\|b\|c" in row, row             # quoted the way markdown reads
 
 
+def test_a_members_text_is_shown_never_acted_on(swarm):
+    """A refused argument reached the public PR body as live markdown: an
+    "@name" notified that person, "Closes #1" would close an issue on merge,
+    and an <img> fetched a URL on every view. Red while the cell carries the
+    text bare; green when every member cell is a code span."""
+    _ready(swarm)
+    probe = "@someone Closes #1 <img src=http://evil.example/t.png> fixes ComPlat/DELFIN#2"
+    _hostile_arm_log(swarm["root"] / swarm["run"] / f"{ARM_HOSTILE}.log",
+                     f"{_OUTSIDE}/{probe}")
+    assert _land(swarm) == 0
+    pr = _pr(swarm)
+    row = next(l for l in pr.splitlines() if l.startswith(f"| {ARM_HOSTILE} |"))
+    spans = re.findall(r"`([^`]*)`", row)
+    assert any("@someone" in s and "Closes #1" in s for s in spans), row
+    outside = re.sub(r"`[^`]*`", "", row)
+    for live in ("@someone", "Closes #1", "<img", "DELFIN#2"):
+        assert live not in outside, (live, row)
+
+
 # ---------------------------------------------------------------------------
 # 3. the login name and the host name in a member's arguments
 # ---------------------------------------------------------------------------

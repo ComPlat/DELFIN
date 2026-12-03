@@ -871,7 +871,7 @@ _PATHS_PER_MEMBER = 3
 #: cell into two, shifting every column after it. Both are escaped here, at the
 #: one point every string in the block passes through.
 _BLOCK_ESCAPES = ((r"<!--", "&lt;!--"), (r"-->", "--&gt;"), ("|", r"\|"),
-                  ("\r\n", " "), ("\r", " "), ("\n", " "))
+                  ("`", "'"), ("\r\n", " "), ("\r", " "), ("\n", " "))
 
 
 def _escape_for_block(text: str) -> str:
@@ -955,7 +955,7 @@ def members_section(run: str) -> dict:
     #: would have refused the whole PR for -- a reader is owed which happened.
     masked_private = 0
 
-    def public(text, limit: int = 160) -> str:
+    def public(text, limit: int = 160, *, span: bool = False) -> str:
         """``text`` as it may leave, and as the block may carry it.
 
         Three screens, in order: ``inspect.shown`` (its own redaction), the same
@@ -979,7 +979,12 @@ def members_section(run: str) -> dict:
                 clean, n = re.subn(re.escape(private), "<name>", clean)
                 masked += n
                 masked_private += n
-        return _escape_for_block(clean)
+        # A code span, so a member's text is shown, never acted on: GitHub
+        # turns "@name" into a notification, "Closes #N" into an issue that
+        # closes on merge, and <img src=...> into a request on every view,
+        # anywhere outside one. GFM still honours "\|" inside it in a table.
+        quoted = _escape_for_block(clean)
+        return f"`{quoted}`" if span and quoted.strip() else quoted
 
     members: list[dict] = []
     refusals: list[dict] = []
@@ -1000,7 +1005,7 @@ def members_section(run: str) -> dict:
                    if str(c) in view.SECURITY_KINDS}
         for code, n in reasons.items():
             codes[code] = codes.get(code, 0) + n
-        paths = [public(p, 100) for p in (tl.get("attempted_outside_worktree") or [])]
+        paths = [public(p, 100, span=True) for p in (tl.get("attempted_outside_worktree") or [])]
         loops = tl.get("loops") or []
         members.append({
             "member": tid, "role": view.role_of(tid, task),
@@ -1024,7 +1029,7 @@ def members_section(run: str) -> dict:
                 "member": tid, "turn": r.get("turn"),
                 "reason_code": str(r.get("reason_code") or ""),
                 "tool": str(r.get("tool") or ""),
-                "args": public(r.get("args") or r.get("why") or "", 120),
+                "args": public(r.get("args") or r.get("why") or "", 120, span=True),
             })
 
     # The refusal line leads the block. It is the first thing a person reads

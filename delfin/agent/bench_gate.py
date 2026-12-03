@@ -411,7 +411,11 @@ def row_from_pair(pair: _ab.TaskAB, area: str = "other") -> GateRow:
     # never be read as a PASS either (the asymmetric case: `head.rate is None`
     # makes the pair UNMEASURED, which used to be ABSTAIN with exit 0).
     why = _refusal_of(pair)
-    if why and not (base.measured and head.measured):
+    # A side that reports unmeasured attempts is an OUTAGE: the worker joins
+    # the transport errors of a stall into ``errors`` too, so an error alone
+    # does not tell a failed question from an endpoint that never answered.
+    if why and not (base.measured and head.measured) \
+            and not (base.unmeasured or head.unmeasured):
         return GateRow(
             task_id=pair.task_id, area=area, decision=REFUSED,
             reason=(f"the question was not put: {why}. Nothing was measured "
@@ -860,14 +864,13 @@ def compare_entries(task: Any, *, model: str, repeats: int = MIN_REPEATS,
     keyword is the documented seam for the turn driver
     (benchmark_runner.py:1504, defaulting to ``cli._run_once``).
 
-    ``tree`` is WHERE THE PARITY IS MEASURED, and it is required in practice:
-    the runner is in-process, so without it the attempt imports whatever
-    ``delfin`` the gate process happens to have loaded — the checkout the gate
-    was started from, NOT the branch it is judging. A parity row measured that
-    way says what two front doors did on somebody else's code and is reported
-    against the branch anyway. The gate passes the branch worktree
-    (:func:`_parity_rows`); ``None`` means "the tree this process already
-    imported", which is only correct when the caller IS that tree.
+    ``tree`` is the working directory and fixture source of the attempt. The
+    runner is IN-PROCESS: ``delfin`` is already imported, so the turn drivers
+    that run are the ones of the checkout that started the gate, not the
+    branch's. A parity row therefore measures that checkout's two front doors
+    on the branch's fixtures, and the row says so; running the turn in a
+    subprocess inside the branch tree would be needed to measure the branch's
+    own code. Parity is kept out of the gate's exit code for that reason.
     """
     if repeats < MIN_REPEATS:
         repeats = MIN_REPEATS

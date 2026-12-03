@@ -165,8 +165,12 @@ def test_a_plain_stall_is_still_an_abstention(tmp_path):
     new refusal is a blanket over every unmeasured side: an endpoint that
     simply never answered would then fail every landing.
     """
-    side = AB.SideResult(passes=[], unmeasured=3, errors=[], model="m",
-                         task_digest="d")
+    # The shape the real worker produces for a stall: no attempt measured,
+    # and the transport errors joined into ``errors`` (bench_ab worker,
+    # benchmark.aggregate_replicates).
+    side = AB.SideResult(passes=[], unmeasured=3,
+                         errors=["connection refused (endpoint stalled)"],
+                         model="m", task_digest="d")
     pair = AB.TaskAB(task_id=FOUNDATION_ONLY, base=side, head=side)
     row = BG.row_from_pair(pair, "containment")
     assert row.decision == BG.ABSTAIN, (row.decision, row.reason)
