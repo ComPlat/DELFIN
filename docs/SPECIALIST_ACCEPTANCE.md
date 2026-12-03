@@ -32,12 +32,12 @@ this report existed.
 | specialist | department | prompt role | native | mcp | resume | load |
 |---|---|---|---|---|---|---|
 | `chemistry-reviewer` | - | yes | 20 | 0 | **no** | ok |
-| `chemotion-eln` | lab | yes | 10 | 6 | **no** | ok |
+| `chemotion-eln` | lab | yes | 11 | 7 | **no** | ok |
 | `code-reviewer` | - | yes | 30 | 0 | **no** | ok |
 | `data-extractor` | - | yes | 22 | 0 | **no** | ok |
 | `explore` | - | yes | 30 | 0 | **no** | ok |
 | `friction-analyst` | - | yes | 19 | 0 | **no** | ok |
-| `general-purpose` | - | yes | all | 134 | **no** | ok |
+| `general-purpose` | - | yes | all | 135 | **no** | ok |
 | `irc-checker` | reactivity | yes | 19 | 0 | **no** | ok |
 | `lab-specialist` | - | yes | 15 | 0 | **no** | ok |
 | `metal-smiles-builder` | structure | yes | 5 | 2 | **no** | ok |
