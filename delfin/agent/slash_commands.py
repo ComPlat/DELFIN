@@ -409,6 +409,64 @@ def builtin_subagent_command(name: str, args: str = "") -> str | None:
     )
 
 
+def headless_slash_expansion(text: str,
+                             workspace: "Path | str | None" = None) -> str:
+    """Expand a leading slash command in a headless prompt, like the doors
+    with a dispatcher do.
+
+    ``delfin-agent chat -p "/delegate chemistry-reviewer ..."`` and
+    ``delfin-agent run /delegate ...`` hand the prompt straight to the
+    model: unlike the dashboard send path and the REPL, the headless door
+    had no expansion step, so ``/delegate`` reached the model as raw text.
+    The model then searched the SKILL catalogue for a skill called
+    "delegate" (measured in a real run, base and branch alike), found
+    none, and refused to delegate at all. This function gives the headless
+    door the same three-step lookup the attended surfaces use -- custom
+    ``commands/<name>.md`` template, then skill, then the built-in
+    subagent command -- reusing them, adding no second mechanism.
+
+    Returns ``text`` unchanged unless the first token is command-shaped:
+    the guard is the dashboard's (a leading ``/``, no further ``/`` inside
+    the token so ``/home/x/inp.out`` is a path not a command, ``/.`` and a
+    bare ``/`` excluded). Two accepted differences from the dashboard:
+    its dispatcher-owned builtin set (``/help``, ``/mode``, ...) is not
+    excluded here because headless has no dispatcher and none of those
+    tokens resolve through the chain anyway; and if a user names a custom
+    command after one of them, headless honours it where the dashboard's
+    dispatcher would not. Each lookup is guarded individually, exactly as
+    the REPL dispatcher guards its own, so a broken template degrades to
+    the raw text rather than failing the run.
+    """
+    if not text or not text.startswith("/"):
+        return text
+    first = text.split()[0].lower()
+    if len(first) <= 1 or "/" in first[1:] or first.startswith("/."):
+        return text
+    name = first[1:]
+    rest = text[len(text.split()[0]):].strip()
+    try:
+        tpl = get_command(name, workspace)
+    except Exception:
+        tpl = None
+    if tpl is not None:
+        return expand_template(tpl.body, rest)
+    try:
+        from . import skills as _skills
+        skill = _skills.get_skill(name, workspace)
+    except Exception:
+        skill = None
+    if skill is not None:
+        return _skills.render_skill_invocation(skill, rest) + (
+            ("\n\n" + rest if rest else ""))
+    try:
+        expanded = builtin_subagent_command(name, rest)
+    except Exception:
+        expanded = None
+    if expanded:
+        return expanded
+    return text
+
+
 __all__ = [
     "SlashTemplate",
     "discover_commands",
@@ -416,4 +474,5 @@ __all__ = [
     "expand_template",
     "render_command",
     "builtin_subagent_command",
+    "headless_slash_expansion",
 ]
