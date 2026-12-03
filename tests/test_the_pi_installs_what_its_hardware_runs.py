@@ -312,7 +312,6 @@ echo "TOTAL ENERGY $e Eh"
 """
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="a shell script stands in for xtb")
 @pytest.mark.parametrize("energy, bond, good", [
     ("-5.070544", "0.9592", True),
     ("-4.984590", "1.2526", False),   # measured on the Pi, 6.7.1

@@ -60,7 +60,7 @@ import json
 import os
 import time
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any
 
 #: Every rule, in report order. A rule name in the output is always one
 #: of these, so a consumer can match on it.
@@ -863,10 +863,3 @@ def format_lines(report: dict) -> list[str]:
 def empty_report() -> dict:
     return {"sessions": 0, "findings": [],
             "counts": {r: 0 for r in RULES}, "notes": []}
-
-
-def iter_stores(folder: Path | None) -> Iterable[Path]:
-    """The folders to audit: the given one, or this account's own."""
-    if folder is not None:
-        return [folder]
-    return default_stores()
