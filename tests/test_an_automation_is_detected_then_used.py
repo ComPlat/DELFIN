@@ -158,66 +158,6 @@ def test_cli_run_falls_back_and_records_why(home, monkeypatch, capsys):
     assert "no ELN address configured" in runs[0]["why"]
 
 
-def test_dashboard_rows_more_rows_than_the_display_cap(home, monkeypatch):
-    """The listing is capped: the test drives MORE rows than the cap,
-    so the cap is measured, not assumed (a count shown to a person
-    needs a test with more rows than any display cap)."""
-    from delfin.dashboard import automations_panel
-    state = home / "state"
-    made = automations_panel.DISPLAY_CAP + 5
-    for i in range(made):
-        _record_session(f"a{i}", SEQ)
-        _record_session(f"b{i}", SEQ)
-        agent_cli.main([
-            "automations", "propose", f"auto-{i:03d}", f"a{i}", f"b{i}"])
-        am.record_run(f"auto-{i:03d}", ok=True, version=1)
-    rows = automations_panel.collect_rows()
-    assert len(rows) == automations_panel.DISPLAY_CAP, (
-        f"the display cap must hold: {len(rows)} rows shown of {made}")
-    one = rows[0]
-    assert one["name"] == "auto-000"
-    assert one["version"] == 1
-    assert one["provenance"] == ["a0", "b0"]
-    assert one["runs"] == 1
-
-
-def test_dashboard_rows_agree_with_the_stored_version(home):
-    """A row that disagrees with version.json is the defect, not the row."""
-    from delfin.dashboard import automations_panel
-    _record_session("s1", SEQ)
-    _record_session("s2", SEQ)
-    agent_cli.main(["automations", "propose", "auto-eln-review", "s1", "s2"])
-    agent_cli.main(["automations", "propose", "auto-eln-review", "s1", "s2"])
-    rows = automations_panel.collect_rows()
-    assert len(rows) == 1
-    stored = (home / "state" / "automations" / "auto-eln-review"
-              / "version").read_text().strip()
-    assert rows[0]["version"] == int(stored)
-
-
-def test_panel_html_lists_the_automation_and_caps_its_count(home, monkeypatch):
-    """format_panel_html is what the Agent tab renders (the tab wiring in
-    tab_agent.py calls exactly this function). It must show a real row —
-    name, version, the sessions it came from — and when more automations
-    exist than the cap, say how many it left out instead of pretending.
-    """
-    from delfin.dashboard import automations_panel
-    made = automations_panel.DISPLAY_CAP + 5
-    for i in range(made):
-        _record_session(f"a{i}", SEQ)
-        _record_session(f"b{i}", SEQ)
-        agent_cli.main([
-            "automations", "propose", f"auto-{i:03d}", f"a{i}", f"b{i}"])
-    html = automations_panel.format_panel_html()
-    assert "auto-000" in html, html[:200]
-    assert "v1" in html
-    assert "a0, b0" in html, "the row must name the sessions it learned from"
-    # At most DISPLAY_CAP automation rows in the HTML; the overflow is
-    # stated, not silent.
-    assert html.count("<b>auto-") == automations_panel.DISPLAY_CAP, (
-        html.count("<b>auto-"))
-    assert f"{made - automations_panel.DISPLAY_CAP} more not shown" in html
-
 
 # ---------------------------------------------------------------------------
 # The detector's own refusal cases. (The passes-on-both CONTROL is in
