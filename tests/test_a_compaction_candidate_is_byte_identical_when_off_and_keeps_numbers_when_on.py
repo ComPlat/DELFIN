@@ -144,6 +144,60 @@ class TestOffIsByteIdentical:
         assert "quality keep-list" not in block.lower()
 
 
+class TestCandidateOneCarriesTheKeepList:
+    """The other half: the keep-list section actually appears when on.
+
+    An off-only assertion is satisfied by a feature that does not exist, so
+    this class is the one that can fail. It did: a hand-written marker list
+    was case-sensitive and matched nothing DELFIN writes, so the section was
+    empty for every real transcript while the off test stayed green.
+    """
+
+    #: Each row is a category the quality report names, written the way
+    #: DELFIN itself writes it.
+    HISTORY = [
+        {"role": "user", "content": "Constraint: never touch archive/"},
+        {"role": "user", "content": "[System] latest instruction: use ruff"},
+        {"role": "assistant",
+         "content": "Refused: cannot read that path. Reason: outside the "
+                    "workspace roots"},
+        {"role": "user", "content": "Open decision: which basis set"},
+        {"role": "assistant", "content": "waiting for the test suite"},
+    ]
+
+    def test_the_block_carries_the_categories_when_on(self, monkeypatch):
+        monkeypatch.setenv(SWITCH, "1")
+        monkeypatch.delenv(working_state.CANDIDATE_ENV, raising=False)
+        block = working_state.build_working_state_block(self.HISTORY)
+        assert "quality keep-list" in block.lower(), (
+            "the keep-list section is missing on the on-arm entirely")
+        for label, needle in (("constraint", "never touch archive/"),
+                              ("instruction", "use ruff"),
+                              ("refusal", "outside the workspace roots"),
+                              ("decision", "which basis set"),
+                              ("wait", "waiting for")):
+            assert needle in block, (
+                f"the {label} row is missing from the keep-list section; the "
+                "markers do not match what DELFIN writes")
+
+    def test_the_same_history_carries_no_keep_list_when_off(self, monkeypatch):
+        monkeypatch.delenv(SWITCH, raising=False)
+        monkeypatch.delenv(working_state.CANDIDATE_ENV, raising=False)
+        block = working_state.build_working_state_block(self.HISTORY)
+        assert "quality keep-list" not in block.lower()
+
+    def test_the_switch_reads_the_dotted_spelling_the_bench_arm_sets(
+            self, monkeypatch):
+        """The bench arm puts the key it is GIVEN into the worker env, so a
+        reader that ignored the dotted spelling would make the on-arm a
+        no-op and the pair would measure nothing."""
+        monkeypatch.delenv(working_state.CANDIDATE_ENV, raising=False)
+        monkeypatch.setenv(SWITCH, "1")
+        assert working_state._candidate_on() is True
+        monkeypatch.setenv(SWITCH, "0")
+        assert working_state._candidate_on() is False
+
+
 class TestOnKeepsTheExactNumber:
     """The candidate's whole claim: the literal survives, recall_late rises."""
 

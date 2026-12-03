@@ -525,14 +525,21 @@ def _keep_list_lines(msgs: list) -> list[str]:
         lines.append(f"goal: {_norm(person[-1])[:300]}")
     if system:
         lines.append(f"latest instruction: {_norm(system[-1])[:300]}")
+    # One label per category, and the SAME marker list the pure report uses
+    # (compaction_quality._extractors). _scan is case-SENSITIVE, so a
+    # hand-written marker here silently matched nothing: "Constraint:" (the
+    # spelling DELFIN writes) was invisible to a lower-case "constraint:".
+    # Reading the report's own extractors keeps the two from drifting.
+    from .compaction_quality import _extractors
+    extractors = _extractors()
     markers = {
-        "constraint:": "constraint:",
-        "refusal:": "Refused:",
-        "decision:": "Open decision:",
-        "wait:": "waiting for",
-        "test result:": "passed",
+        "constraint:": extractors["constraints"],
+        "refusal:": extractors["refusals"],
+        "decision:": extractors["decisions"],
+        "wait:": extractors["waits"],
+        "test result:": extractors["tests"],
     }
-    for label, marker in markers.items():
-        for frag in _scan(person + machine, [marker]):
+    for label, marker_list in markers.items():
+        for frag in _scan(person + machine, list(marker_list)):
             lines.append(f"{label} {frag[:220]}")
     return lines
