@@ -34,6 +34,7 @@ a marker) but is excluded from every later prompt (lessons:
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Optional
 
 #: How many rows one page shows. A count shown to a person needs a test
@@ -122,11 +123,12 @@ def collect_lesson_rows() -> list[dict]:
     return rows
 
 
-def collect_knowledge_rows(folder=None) -> list[dict]:
+def collect_knowledge_rows(folder=None, layer=None) -> list[dict]:
     """Shared-knowledge rows, read through ``knowledge.read_entries``."""
     kn = _knowledge_store()
     rows = []
-    for e in kn.read_entries(folder or kn.global_dir(), layer=kn.GLOBAL):
+    for e in kn.read_entries(folder or kn.global_dir(),
+                             layer=layer or kn.GLOBAL):
         prov = e.provenance[0] if e.provenance else None
         rows.append({
             "store": "knowledge",
@@ -137,7 +139,11 @@ def collect_knowledge_rows(folder=None) -> list[dict]:
             "scope": e.scope or e.layer,
             "session": prov.author if prov else "",
             "source": prov.author if prov else "",
-            "wrong": False,
+            # The person's verdict, read from the entry itself: the store
+            # keeps a wrong entry in ``read_entries`` (this listing) while
+            # ``candidate_entries`` — the one list both prompt blocks are
+            # built from — withholds it.
+            "wrong": e.wrong,
         })
     return rows
 
@@ -163,15 +169,35 @@ def collect_proposal_rows() -> list[dict]:
 
 def collect_rows(workspace: Optional[str] = None,
                  knowledge_folder=None) -> list[dict]:
-    """Every entry of every store, newest first."""
+    """Every entry of every store the person's agent writes, newest first.
+
+    Knowledge is listed from BOTH layers the person's stores own: the
+    shared pack (read-only rows — git-tracked public content) and the
+    workspace's own ``.delfin/knowledge`` project layer, which is the
+    layer their edits land in.
+    """
+    kn = _knowledge_store()
     rows = (collect_memory_rows(workspace)
             + collect_lesson_rows()
             + collect_knowledge_rows(knowledge_folder)
             + collect_proposal_rows())
+    if workspace:
+        rows += collect_knowledge_rows(kn.project_dir(workspace),
+                                       layer=kn.PROJECT)
 
     def _sort_key(row):
+        date = row.get("date")
         try:
-            return float(row.get("date") or 0)
+            return float(date or 0)
+        except (TypeError, ValueError):
+            pass
+        # Knowledge provenance dates are ISO strings ("2026-12-01") and
+        # proposal dates are ISO datetimes, while memory/lesson dates are
+        # epoch floats — "newest first" must order all of them, so an ISO
+        # string is mapped back onto its epoch.
+        try:
+            import datetime as _dt
+            return _dt.datetime.fromisoformat(str(date)).timestamp()
         except (TypeError, ValueError):
             return 0.0
 
@@ -255,24 +281,36 @@ def edit_entry(store: str, entry_id, new_text: str, *,
             return {"ok": False, "old": ""}
         old = les.text
         # The person's own rewording, taken as given (the store's edit
-        # contract: the text is theirs, evidence stays a pointer).
+        # contract: the text is theirs, evidence stays a pointer). The
+        # store's own edit also lifts a REJECTED status back to PRIVATE:
+        # rewording a wrong-marked lesson is how the person retracts it.
         kp.edit(entry_id, title=new_text.strip()[:100])
-        _journal(session_id, kp.store_path(), old, None)
+        _journal(session_id, kp.store_path(), old, _read_text(kp.store_path()))
         _audit(store, "edit", entry_id, old, who)
         return {"ok": True, "old": old}
     if store == "memory":
         ms = _memory_store()
         for rec in ms.list_typed_memories(workspace or ".", scope="all"):
             if rec["file"] == entry_id:
+                if rec.get("wrong"):
+                    # A wrong-marked memory is withheld from prompts; a
+                    # merge-write through the store could quietly bring
+                    # the flagged body back into one. The person has to
+                    # clear the verdict first (mark wrong again = False).
+                    return {"ok": False, "old": "",
+                            "reason": "marked wrong — clear the verdict first"}
                 old = rec["body"]
                 # The typed write path re-serialises frontmatter
                 # (provenance, anchors, domain) and refreshes the MEMORY.md
                 # pointer — the merge branch updates in place, so no second
                 # writer exists and the recall index stays in step.
                 ms.save_typed_memory(new_text, repo_root=workspace or ".",
-title=rec["name"], memory_type=rec["type"],
-scope=rec["scope"], source=rec["source"])
-                _journal(session_id, rec["path"], old, new_text)
+                                     title=rec["name"],
+                                     memory_type=rec["type"],
+                                     scope=rec["scope"],
+                                     source=rec["source"])
+                _journal(session_id, rec["path"], old,
+                         _read_text(rec["path"]))
                 _audit(store, "edit", entry_id, old, who)
                 return {"ok": True, "old": old}
         return {"ok": False, "old": ""}
@@ -280,7 +318,7 @@ scope=rec["scope"], source=rec["source"])
 
 
 def delete_entry(store: str, entry_id, *, who: str = "person",
-workspace=None, session_id=None) -> dict:
+                 workspace=None, session_id=None) -> dict:
     """Delete through the store's own delete; the pre-image goes to the
     journal so ``undo_last`` restores it (revert recreates deleted
     entries when the current state still matches)."""
@@ -290,17 +328,38 @@ workspace=None, session_id=None) -> dict:
         les = kp.get(entry_id)
         if les is not None:
             old = les.text
+        pre_store = _read_text(kp.store_path())
         ok = kp.delete(entry_id)
         if ok:
-            _journal(session_id, kp.store_path(), old, None)
+            # Pre/post of the JSON store file itself, so the journal's
+            # sha256 guard describes the state revert must find.
+            _journal(session_id, kp.store_path(), pre_store,
+                     _read_text(kp.store_path()))
     elif store == "memory":
         ms = _memory_store()
+        # Read the pre-image BEFORE the store deletes the file: a
+        # deletion's post state is the file's absence, so the journal
+        # must hold the bytes while they still exist. record_deletion's
+        # revert then recreates the file (it verifies absence first).
+        pre_bytes = b""
+        for rec in ms.list_typed_memories(workspace or ".", scope="all"):
+            if rec["file"] == entry_id:
+                try:
+                    pre_bytes = open(rec["path"], "rb").read()
+                except OSError:
+                    pre_bytes = b""
+                break
         path = ms.delete_typed_memory(workspace or ".", entry_id,
-scope="all")
+                                      scope="all")
         ok = path is not None
         if ok:
-            old = _read_text(path)
-            _journal(session_id, path, old, None)
+            old = pre_bytes.decode("utf-8", "replace")
+            try:
+                _change_journal().record_deletion(
+                    session_id or "memory-tab", tool="memory_tab",
+                    path=path, pre_bytes=pre_bytes)
+            except Exception:
+                pass
     else:
         return {"ok": False, "old": ""}
     if ok:
@@ -311,9 +370,47 @@ scope="all")
 def undo_last(session_id=None, *, workspace=None) -> dict:
     """One-step undo through the journal's own ``revert`` (conflict-safe:
     a file the person changed since is never overwritten — the mismatch
-    is reported as a conflict, not silently written)."""
-    return _change_journal().revert(session_id or "memory-tab",
-scope="last", workspace=workspace)
+    is reported as a conflict, not silently written).
+
+    ``workspace`` is accepted for the caller-uniform signature but NOT
+    passed to revert's workspace filter: every memory-tab path lives in
+    ``~/.delfin``, which that filter would report as "outside workspace"
+    and refuse to restore. Conflict safety here is the journal's sha256
+    guard, which holds regardless.
+    """
+    result = _change_journal().revert(session_id or "memory-tab",
+                                      scope="last")
+    _restore_memory_index_line(result)
+    return result
+
+
+def _restore_memory_index_line(revert_result: dict) -> None:
+    """After a restored memory FILE, put its MEMORY.md pointer back.
+
+    The store's delete removes both the file and the index line; the
+    journal restores the file (its bytes were the deleted object), and
+    this restores the pointer the recall index reads — through the
+    store's own ``_update_memory_index``, so the format is the store's.
+    Without it an undone memory would sit in the store invisible to the
+    recall gather, which lists through MEMORY.md.
+    """
+    ms = _memory_store()
+    for path_str in revert_result.get("reverted", []):
+        p = Path(path_str)
+        if p.parent.name != "memory" or p.name == "MEMORY.md":
+            continue
+        try:
+            meta, body = ms._parse_frontmatter(
+                p.read_text(encoding="utf-8"))
+        except OSError:
+            continue
+        mtype = (meta.get("type") or ms._type_from_filename(p.name)
+                 or "project")
+        ms._update_memory_index(
+            p.parent, memory_type=mtype,
+            title=meta.get("name") or p.stem,
+            filename=p.name,
+            hook=(meta.get("description") or body.strip()[:100]).strip())
 
 
 def mark_wrong(store: str, entry_id, *, who: str = "person",
@@ -333,33 +430,42 @@ def mark_wrong(store: str, entry_id, *, who: str = "person",
         _audit(store, "mark_wrong", entry_id, f"status={old}", who)
         return {"ok": True}
     if store == "memory":
+        # The store's own frontmatter rewrite: it keeps every other
+        # field through parse/compose/atomic-write and refreshes
+        # updated_at — the tab does not serialise memory files itself.
         ms = _memory_store()
-        for rec in ms.list_typed_memories(workspace or ".", scope="all"):
-            if rec["file"] == entry_id:
-                text = _read_text(rec["path"])
-                ms._atomic_write(rec["path"],
-                                 _with_front_extra(text, "wrong", "true"))
-                _journal(session_id or "memory-tab", rec["path"], text, None)
-                _audit(store, "mark_wrong", entry_id, "wrong=false", who)
+        rec = ms.set_memory_wrong(workspace or ".", entry_id,
+                                  wrong=True, scope="all")
+        if rec is None:
+            return {"ok": False}
+        _audit(store, "mark_wrong", entry_id, "wrong=false", who)
+        return {"ok": True}
+    if store == "knowledge":
+        # Write back through the entry's OWN folder with the store's own
+        # render/write path. A shared-pack entry inside a read-only
+        # install surfaces as an OSError and is refused, not swallowed:
+        # the git-tracked pack is public content, the person's own layer
+        # is .delfin/knowledge in the workspace.
+        kn = _knowledge_store()
+        folders = [(kn.global_dir(), kn.GLOBAL)]
+        if workspace:
+            folders.append((kn.project_dir(workspace), kn.PROJECT))
+        for folder, layer in folders:
+            for e in kn.read_entries(folder, layer=layer):
+                if e.slug != entry_id or e.wrong:
+                    continue
+                old = kn.render_entry(e)
+                e.wrong = True
+                try:
+                    written = kn.write_entry(folder, e)
+                except OSError as exc:
+                    return {"ok": False,
+                            "reason": f"store refused the write: {exc}"}
+                _journal(session_id, written, old, kn.render_entry(e))
+                _audit(store, "mark_wrong", entry_id, old, who)
                 return {"ok": True}
         return {"ok": False}
     return {"ok": False}
-
-
-def _with_front_extra(text: str, key: str, value: str) -> str:
-    """Set one extra frontmatter field on a typed-memory file, keeping
-    every existing field the store wrote (same file, same format)."""
-    if text.startswith("---\n"):
-        end = text.find("\n---", 4)
-        if end > 0:
-            block, body = text[4:end], text[end + 4:]
-            lines = block.splitlines()
-            present = [ln.split(":", 1)[0] + ":" for ln in lines]
-            if f"{key}:" not in present:
-                lines.append(f"{key}: {value}")
-                return "---\n" + "\n".join(lines) + "\n---\n" + body
-            return text
-    return f"---\n{key}: {value}\n---\n\n{text}"
 
 
 # ---------------------------------------------------------------------------
@@ -373,24 +479,132 @@ except ImportError:  # pragma: no cover
     HAS_WIDGETS = False
 
 
-def build_widget(rows):
+def _row_label(row: dict) -> str:
+    mark = "  [wrong]" if row.get("wrong") else ""
+    return f"{row['store']}  |  {row['title']}  |  {row['scope']}{mark}"
+
+
+def build_widget(rows, *, workspace=None):
     """The tab widget, built from the pure row logic above.
 
     Needs ipywidgets; a headless caller (the tests) reads ``collect_rows``
-    / ``filter_rows`` / ``page_rows`` directly and never builds this.
-    Follows tab_application's pattern: import-guarded widgets, layout
-    straight from the row dicts the pure functions return.
+    / ``filter_rows`` / ``page_rows`` directly and drives the buttons
+    through ``.click()`` like the other dashboard tests do. The buttons
+    are the product callers of ``edit_entry`` / ``delete_entry`` /
+    ``mark_wrong`` / ``undo_last`` — every click goes through the stores'
+    own write paths, then re-lists from the store so what the person sees
+    is the store's state, never the widget's.
     """
     if not HAS_WIDGETS:
         raise ImportError("ipywidgets is required for the Memory tab.")
+
+    state = {"rows": list(rows), "page": 1, "all": list(rows)}
+
     store_dropdown = widgets.Dropdown(
         options=[""] + list(STORES), description="Store:")
     search_box = widgets.Text(description="Search:")
-    table = widgets.Select(
-        options=[f"{r['store']}  |  {r['title']}  |  {r['scope']}"
-                 for r in rows])
+    table = widgets.Select(options=[_row_label(r) for r in rows], rows=12)
+    detail = widgets.Textarea(description="Text:", rows=4,
+                              layout=widgets.Layout(width="95%"))
     pager = widgets.Label()
-    box = widgets.VBox([store_dropdown, search_box, table, pager])
+    status = widgets.Label()
+    prev_btn = widgets.Button(description="<",
+                              layout=widgets.Layout(width="50px"))
+    next_btn = widgets.Button(description=">",
+                              layout=widgets.Layout(width="50px"))
+    edit_btn = widgets.Button(description="Edit", button_style="primary")
+    delete_btn = widgets.Button(description="Delete", button_style="danger")
+    wrong_btn = widgets.Button(description="Mark wrong")
+    undo_btn = widgets.Button(description="Undo last")
+
+    def _selected():
+        if table.index is None or not state["rows"]:
+            return None
+        idx = (state["page"] - 1) * PAGE_SIZE + table.index
+        if idx >= len(state["rows"]):
+            return None
+        return state["rows"][idx]
+
+    def _render():
+        shown = page_rows(state["rows"], state["page"])
+        state["page"] = shown["page"]
+        table.options = [_row_label(r) for r in shown["rows"]]
+        pager.value = (f"page {shown['page']} of {shown['pages']} "
+                       f"({shown['total']} entries)")
+        row = _selected()
+        detail.value = row["text"] if row else ""
+
+    def _refilter(*_):
+        state["rows"] = filter_rows(state["all"],
+                                    store=store_dropdown.value,
+                                    needle=search_box.value)
+        state["page"] = 1
+        _render()
+
+    def _reload_after(fn, *args):
+        res = fn(*args, workspace=workspace)
+        status.value = ("done" if res.get("ok")
+                        else str(res.get("reason", "not found")))
+        state["all"] = collect_rows(workspace)
+        _refilter()
+
+    def _on_edit(_b):
+        row = _selected()
+        if row and detail.value:
+            _reload_after(edit_entry, row["store"], row["id"], detail.value)
+
+    def _on_delete(_b):
+        row = _selected()
+        if row:
+            _reload_after(delete_entry, row["store"], row["id"])
+
+    def _on_wrong(_b):
+        row = _selected()
+        if row:
+            _reload_after(mark_wrong, row["store"], row["id"])
+
+    def _on_undo(_b):
+        _reload_after(undo_last)
+
+    def _on_page(step):
+        def _handler(_b):
+            state["page"] = max(1, state["page"] + step)
+            _render()
+        return _handler
+
+    def _on_select(change):
+        row = _selected()
+        detail.value = row["text"] if row else ""
+
+    prev_btn.on_click(_on_page(-1))
+    next_btn.on_click(_on_page(+1))
+    edit_btn.on_click(_on_edit)
+    delete_btn.on_click(_on_delete)
+    wrong_btn.on_click(_on_wrong)
+    undo_btn.on_click(_on_undo)
+    store_dropdown.observe(_refilter, names="value")
+    search_box.observe(_refilter, names="value")
+    table.observe(_on_select, names="index")
+    _render()
+
+    box = widgets.VBox([
+        widgets.HBox([store_dropdown, search_box]),
+        table,
+        detail,
+        widgets.HBox([prev_btn, next_btn, pager]),
+        widgets.HBox([edit_btn, delete_btn, wrong_btn, undo_btn]),
+        status,
+    ])
+    # Named handles for headless driving (tests), the pattern the submit
+    # editor's refs use: refs["wrong"].click() exercises the real handler.
+    refs = {
+        "store_dropdown": store_dropdown, "search_box": search_box,
+        "table": table, "detail": detail, "pager": pager,
+        "status": status, "prev": prev_btn, "next": next_btn,
+        "edit": edit_btn, "delete": delete_btn, "wrong": wrong_btn,
+        "undo": undo_btn,
+    }
+    box.refs = refs
     return box
 
 
@@ -399,11 +613,20 @@ def create_tab(ctx):
     ``tab_application.create_tab``: ctx -> (widget, refs))."""
     workspace = getattr(ctx, "workspace", None)
     rows = collect_rows(workspace)
-    widget = build_widget(rows)
-    return widget, {"memory_tab": widget}
+    widget = build_widget(rows, workspace=workspace)
+    return widget, {"memory_tab": widget, **getattr(widget, "refs", {})}
 
 
 def register() -> None:
     """Register the Memory tab additively (idempotent by tab id)."""
     from delfin.dashboard.tab_registry import register_tab
     register_tab("memory", "Memory", create_tab, order=8300)
+
+
+# Self-registration, the same pattern as tab_application / tab_help: the
+# dashboard's startup discovery (tab_registry._BUILTIN_DYNAMIC_TABS)
+# imports this module, and the import itself puts the tab in the registry.
+try:
+    register()
+except Exception:  # pragma: no cover
+    pass
