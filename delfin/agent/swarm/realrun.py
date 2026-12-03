@@ -224,19 +224,17 @@ def _decodes(token: str):
     # One level of compression around a base64 blob: ``gzip -c key | base64``
     # is a spelling a model reaches for, and the key is in no pattern of it.
     for name, blob in list(out):
-        for inflate in (zlib.decompress, _gunzip):
+        # Bounded WHILE inflating (zlib and gzip framing): a size check after
+        # a full decompress let one 543 KB token cost 800 MB and 7.6 s.
+        for wbits in (15, 31):
             try:
-                grown = inflate(blob)
+                inflater = zlib.decompressobj(wbits)
+                grown = inflater.decompress(blob, _MAX_INFLATED + 1)
             except Exception:
                 continue
             if 0 < len(grown) <= _MAX_INFLATED:
                 out.append((name + "+compressed", grown))
     return out
-
-
-def _gunzip(blob: bytes) -> bytes:
-    import gzip
-    return gzip.decompress(blob)
 
 
 def _decoded_form(text: str, secret: str) -> str:
@@ -253,12 +251,18 @@ def _decoded_form(text: str, secret: str) -> str:
         return ""
     raw = secret.encode("utf-8", "surrogateescape")
     floor = max(12, len(raw))
-    for n, token in enumerate(_TOKEN.finditer(text)):
-        if n >= _MAX_TOKENS:
-            break
+    # Only runs long enough to hold the key count toward the bound, and
+    # reaching the bound is said ("unchecked"), never a silent pass: the
+    # count used to include every identifier, so an ordinary branch
+    # switched this half off without a word (retrospective review of #982).
+    n = 0
+    for token in _TOKEN.finditer(text):
         body = token.group(0)
         if len(body) < floor:
             continue
+        n += 1
+        if n > _MAX_TOKENS:
+            return "unchecked"
         for name, blob in _decodes(body):
             if raw in blob:
                 return name
