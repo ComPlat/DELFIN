@@ -8140,18 +8140,31 @@ def cmd_automations(args) -> int:
         if auto is None:
             print(f"no automation {name!r}")
             return 1
-        from . import tool_trace
-        for session in auto.provenance:
-            shape = [e.get("tool", "") for e in tool_trace.read(session)]
-            if not shape:
-                print(f"{session}: no steps recorded — replay refused")
-                return 1
-            print(f"{session}: {len(shape)} steps replayed")
+        # The stored replay test runs FOR REAL: its assertions decide.
+        try:
+            am.replay_automation(name)
+        except Exception as exc:
+            print(f"{name}: replay refused — {exc}")
+            return 1
         print(f"{auto.name} v{auto.version} verified against "
               f"{len(auto.provenance)} real sessions")
         return 0
 
-    print("usage: automations propose NAME A B | list | run NAME | verify NAME")
+    if action == "accept":
+        if len(rest) != 2:
+            print("usage: automations accept NAME")
+            return 2
+        try:
+            final = am.accept(rest[1])
+        except Exception as exc:
+            print(f"accept refused: {exc}")
+            return 1
+        print(f"automation {rest[1]} is live: its skill was installed to "
+              f"{final} — the skill catalogue now names it")
+        return 0
+
+    print("usage: automations propose NAME A B | list | run NAME | "
+          "verify NAME | accept NAME")
     return 2
 
 

@@ -4,9 +4,10 @@ Red on origin/main, for the reason it names: ``delfin.agent.automations``
 does not exist there and ``delfin-agent automations`` is not a
 subcommand of ``delfin.agent.cli.main``, so collection of the module
 under test fails on the base and every case here errors — that is the
-red. The CONTROL case at the bottom passes on BOTH sides: it tests
-``match_sequences`` refusing a one-step sequence, a behaviour that
-already exists in the helper logic and must stay refused.
+red. The CONTROL lives in its own file
+(``tests/test_a_repeated_process_control_refuses_a_retry.py``): a control
+inside THIS file could never pass on the base, because the file's own
+import fails collection there.
 
 Everything runs through ``cli.main`` (the real entry point), never by
 importing a helper and calling it as if the product reached it. The ELN
@@ -195,10 +196,74 @@ def test_dashboard_rows_agree_with_the_stored_version(home):
 
 
 # ---------------------------------------------------------------------------
-# CONTROL: passes on origin/main AND on the branch. One step is a retry,
-# not a process: the refusal is the capability being protected.
+# The detector's own refusal cases. (The passes-on-both CONTROL is in
+# tests/test_a_repeated_process_control_refuses_a_retry.py — it cannot
+# live here, where the module-level import is the red.)
 # ---------------------------------------------------------------------------
-def test_control_one_step_sequence_is_refused():
+def test_one_step_sequence_is_refused():
     assert am.match_sequences(
         [{"tool": "eln_find"}],
         [{"tool": "eln_find"}]) is None
+
+
+def test_two_step_sequence_is_a_retry_not_a_process():
+    assert am.match_sequences(
+        [{"tool": "eln_find"}, {"tool": "eln_read"}],
+        [{"tool": "eln_find"}, {"tool": "eln_read"}]) is None
+
+
+# ---------------------------------------------------------------------------
+# verify: the stored replay test runs FOR REAL. A verify that only
+# printed "steps replayed" without executing the test's assertions was
+# the defect; these two cases are what tells the two apart.
+# ---------------------------------------------------------------------------
+def test_cli_verify_replays_both_real_sessions(home, capsys):
+    _record_session("s1", SEQ)
+    _record_session("s2", SEQ)
+    agent_cli.main(["automations", "propose", "auto-eln-review", "s1", "s2"])
+    code = agent_cli.main(["automations", "verify", "auto-eln-review"])
+    assert code == 0
+    out = capsys.readouterr().out
+    assert "verified against 2 real sessions" in out, out
+
+
+def test_cli_verify_refuses_when_a_provenance_session_changed(home, capsys):
+    """A trace that no longer shows the process must REFUSE the replay.
+
+    This is the case that separates a real replay from a print: rewrite
+    s2's trace to a different shape and the stored test's assertion
+    fires — exit 1, no 'verified' line.
+    """
+    _record_session("s1", SEQ)
+    _record_session("s2", SEQ)
+    agent_cli.main(["automations", "propose", "auto-eln-review", "s1", "s2"])
+    (home / "traces" / "s2.jsonl").write_text("", encoding="utf-8")
+    code = agent_cli.main(["automations", "verify", "auto-eln-review"])
+    assert code == 1
+    out = capsys.readouterr().out
+    assert "replay refused" in out, out
+    assert "verified" not in out, out
+
+
+# ---------------------------------------------------------------------------
+# accept: the proposed skill becomes discoverable ONLY after a person
+# accepts it — the repo's own rule for learned skills, kept for learned
+# automations.
+# ---------------------------------------------------------------------------
+def test_automation_skill_is_invisible_until_accepted_then_discoverable(
+        home):
+    from delfin.agent import skills
+    _record_session("s1", SEQ)
+    _record_session("s2", SEQ)
+    agent_cli.main(["automations", "propose", "auto-eln-review", "s1", "s2"])
+    # Proposed is not live: routing must not see the skill yet.
+    names = [sk.name for sk in skills.discover_skills()]
+    assert "auto-eln-review" not in names, (
+        "a proposed automation became live without a person accepting it")
+    code = agent_cli.main(["automations", "accept", "auto-eln-review"])
+    assert code == 0
+    # After accept, the skill joins the EXISTING discovery roots — no
+    # second registry: discover_skills finds it like any user skill.
+    names = [sk.name for sk in skills.discover_skills()]
+    assert "auto-eln-review" in names, (
+        "accept installed the skill somewhere discovery never looks")

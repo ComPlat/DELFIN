@@ -79,16 +79,6 @@ def bare_tool_name(name: str) -> str:
     return str(name or "").rsplit("__", 1)[-1]
 
 
-def _shape(entries: list[dict]) -> list[str]:
-    """The ELN steps of a trace, in order, as bare tool names."""
-    shape: list[str] = []
-    for entry in entries:
-        bare = bare_tool_name(entry.get("tool", ""))
-        if bare in _ELN_TOOLS:
-            shape.append(bare)
-    return shape
-
-
 def _args_of(entry: dict) -> dict:
     """The call's arguments as a mapping (the trace reader's own parse)."""
     return tool_trace.call_args(entry)
@@ -185,16 +175,6 @@ class Automation:
     provenance: list[str] = field(default_factory=list)
     path: Path = None  # type: ignore[assignment]
 
-    def row(self) -> dict:
-        """One summary row, for the dashboard listing and the run log."""
-        return {
-            "name": self.name,
-            "sequence": self.sequence,
-            "version": self.version,
-            "provenance": list(self.provenance),
-            "runs": len(self.runs()),
-        }
-
     def runs(self) -> list[dict]:
         """Every recorded use, oldest first (trimmed at the cap)."""
         p = self.path / "runs.jsonl"
@@ -273,26 +253,37 @@ Stored at `{path}` (version 1, provenance in provenance.json).
 
 
 def _write_test(name: str, sequence: str, sessions: list[str]) -> str:
-    """The replay test: the two real cases, run at propose time."""
+    """The replay test: the two real cases, run at propose time.
+
+    The assertion is the automation's own process shape, not "some steps
+    exist": a session that recorded three unrelated clicks would pass the
+    weak version and replay a process the automation never learned.
+    ``automations verify`` executes this file's ``main()`` for real.
+    """
     return f'''"""Replay test for automation ``{name}``: the two real cases.
 
-Run by ``automations propose`` and again by ``automations verify``:
-the automation must answer BOTH recorded sessions the same way the
-manual process did, or the proposal is not made.
+Run by ``automations verify``: BOTH recorded sessions must still show
+the automation's process ({sequence}) in their traces, or the replay
+is refused.
 """
 import json
 from pathlib import Path
 from delfin.agent import tool_trace
+from delfin.agent import automations
 
 SEQ = "{sequence}"
 SESSIONS = {json.dumps(sessions)}
 
 def main():
+    want = SEQ.split("-")
     for session in SESSIONS:
         entries = tool_trace.read(session)
-        shape = [e.get("tool", "") for e in entries]
-        assert shape, f"{{session}} recorded no steps to replay"
-        print(f"{{session}}: {{len(shape)}} steps replayed")
+        shape = [automations.bare_tool_name(e.get("tool", ""))
+                 for e in entries]
+        eln = [t for t in shape if t in automations._ELN_TOOLS]
+        assert eln == want, (
+            f"{{session}} does not replay {{SEQ}}: traced {{eln}}")
+        print(f"{{session}}: {{len(eln)}} steps replayed")
 
 if __name__ == "__main__":
     main()
@@ -391,3 +382,59 @@ def record_run(name: str, *, ok: bool, why: str = "",
 def record_fallback(name: str, *, why: str, version: int = 0) -> None:
     """The manual way stands: record WHY the automation was not used."""
     record_run(name, ok=False, why=why, used=False, version=version)
+
+
+def replay_automation(name: str) -> list[str]:
+    """Run the stored replay test for real; return its printed lines.
+
+    The stored ``test_replay.py`` is executed as a module and its
+    ``main()`` called — the same seam ``run`` uses for ``script.py``.
+    An ``AssertionError`` from the replay is raised to the caller: a
+    verify that printed "replayed" without running the test was the
+    defect this replaces.
+    """
+    auto = get_automation(name)
+    if auto is None:
+        raise ValueError(f"no automation {name!r}")
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "delfin_replay_" + name, auto.path / "test_replay.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    module.main()
+    return [f"{s}: replayed" for s in auto.provenance]
+
+
+def accept(name: str) -> Path:
+    """Activate an automation's skill: the person said yes.
+
+    The SKILL.md is checked by ``skill_safety`` first — the same gate a
+    skill proposal passes — and then installed into the user's own
+    skills root (``state_root()/skills/<name>/``), which is exactly
+    where ``discover_skills`` already looks. There is no second skill
+    registry: until this call, the automation's skill is invisible to
+    routing (proposed is not live); after it, the ``skill`` tool
+    catalogue names it, so a matching task is routed to the automation
+    instead of the manual steps.
+    """
+    auto = get_automation(name)
+    if auto is None:
+        raise ValueError(f"no automation {name!r}")
+    skill_md = auto.path / "SKILL.md"
+    try:
+        text = skill_md.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise ValueError(f"automation {name!r} has no readable SKILL.md "
+                         f"({exc})") from None
+    from . import skill_safety
+    findings = skill_safety.check(text)
+    if findings:
+        raise ValueError(
+            f"automation {name!r} refused: the skill text is not safe — "
+            + "; ".join(findings))
+    target = state_root() / "skills" / auto.name
+    from .state_paths import ensure_dir, write_text as _secure_write
+    ensure_dir(target)
+    final = target / "SKILL.md"
+    _secure_write(final, text)
+    return final
