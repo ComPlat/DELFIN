@@ -18,10 +18,10 @@ surfaces, not of user traffic.
 | `resume` | can a follow-up reach it with its context | the `subagent` gate accepts `resume_id` + `prompt` alone |
 | `load` | does the preset record a load problem | `subagents.PRESET_LOAD_PROBLEMS` |
 
-`chosen` (whether the generalist picks the right specialist) is NOT a column
-here. It is a measurement over a labelled request set, and it lives in
-`scripts/routing_matrix_w43s1.py` over
-`tests/fixtures/specialist_routing_w43s1.yaml`. One number, one source.
+`chosen` (whether the generalist picks the right specialist) is the second
+table below, per entry, computed by this command from
+`tests/fixtures/specialist_routing_w43s1.yaml` through the same adapters
+`scripts/routing_matrix_w43s1.py` uses — one scorer, one source per number.
 
 A row with `role = no` is a specialist the product offers for delegation and
 cannot compose a prompt for: the delegate path would run it while every
@@ -31,28 +31,89 @@ this report existed.
 
 | specialist | department | prompt role | native | mcp | resume | load |
 |---|---|---|---|---|---|---|
-| `chemistry-reviewer` | - | yes | 20 | 0 | yes | ok |
-| `chemotion-eln` | lab | yes | 10 | 6 | yes | ok |
-| `code-reviewer` | - | yes | 30 | 0 | yes | ok |
-| `data-extractor` | - | yes | 22 | 0 | yes | ok |
-| `explore` | - | yes | 30 | 0 | yes | ok |
-| `friction-analyst` | - | yes | 19 | 0 | yes | ok |
-| `general-purpose` | - | yes | all | 134 | yes | ok |
-| `irc-checker` | reactivity | yes | 19 | 0 | yes | ok |
-| `lab-specialist` | - | yes | 15 | 0 | yes | ok |
-| `metal-smiles-builder` | structure | yes | 5 | 2 | yes | ok |
-| `method-researcher` | - | yes | 19 | 0 | yes | ok |
-| `method-reviewer` | - | yes | 17 | 7 | yes | ok |
-| `plan` | - | yes | 30 | 0 | yes | ok |
-| `reactivity-department` | reactivity | yes | 10 | 0 | yes | ok |
-| `security-reviewer` | - | yes | 19 | 0 | yes | ok |
-| `swarm-lead` | - | yes | 18 | 0 | yes | ok |
-| `ts-finder` | reactivity | yes | 19 | 0 | yes | ok |
-| `verifier` | - | yes | 21 | 0 | yes | ok |
-| `workflow-operator` | - | yes | 16 | 24 | yes | ok |
-| `xyz-editor` | structure | yes | 5 | 18 | yes | ok |
+| `chemistry-reviewer` | - | yes | 20 | 0 | **no** | ok |
+| `chemotion-eln` | lab | yes | 10 | 6 | **no** | ok |
+| `code-reviewer` | - | yes | 30 | 0 | **no** | ok |
+| `data-extractor` | - | yes | 22 | 0 | **no** | ok |
+| `explore` | - | yes | 30 | 0 | **no** | ok |
+| `friction-analyst` | - | yes | 19 | 0 | **no** | ok |
+| `general-purpose` | - | yes | all | 134 | **no** | ok |
+| `irc-checker` | reactivity | yes | 19 | 0 | **no** | ok |
+| `lab-specialist` | - | yes | 15 | 0 | **no** | ok |
+| `metal-smiles-builder` | structure | yes | 5 | 2 | **no** | ok |
+| `method-researcher` | - | yes | 19 | 0 | **no** | ok |
+| `method-reviewer` | - | yes | 17 | 7 | **no** | ok |
+| `plan` | - | yes | 30 | 0 | **no** | ok |
+| `reactivity-department` | reactivity | yes | 10 | 0 | **no** | ok |
+| `security-reviewer` | - | yes | 19 | 0 | **no** | ok |
+| `swarm-lead` | - | yes | 18 | 0 | **no** | ok |
+| `ts-finder` | reactivity | yes | 19 | 0 | **no** | ok |
+| `verifier` | - | yes | 21 | 0 | **no** | ok |
+| `workflow-operator` | - | yes | 16 | 24 | **no** | ok |
+| `xyz-editor` | structure | yes | 5 | 18 | **no** | ok |
 
 ## Reading the table
 
 - `20` presets, `20` resolvable as a role, `0` not.
 - `enabled` names a department switch for the presets that ship behind one; a switch that is off removes the preset from the registry entirely, so it is absent from this table.
+
+## Chosen correctly (labelled set, both product entries)
+
+Over `tests/fixtures/specialist_routing_w43s1.yaml` (30 labelled rows, German and English). Precision = rows reached that were right; recall = labelled rows reached (denominator = the label population, `n`). `n/a` = that entry never reached the specialist (no precision exists) or the labelled set has no row for it (no recall exists) - a population gap, not a pass.
+
+### Entry: slash
+
+| specialist | n labelled | recall | precision |
+|---|---|---|---|
+| `chemistry-reviewer` | 1 | 1.00 | 1.00 |
+| `chemotion-eln` | 0 | n/a | 0.00 |
+| `code-reviewer` | 2 | 0.50 | 1.00 |
+| `data-extractor` | 2 | 1.00 | 0.67 |
+| `explore` | 1 | 0.00 | n/a |
+| `friction-analyst` | 1 | 0.00 | n/a |
+| `general-purpose` | 2 | 1.00 | 1.00 |
+| `irc-checker` | 1 | 1.00 | 1.00 |
+| `metal-smiles-builder` | 1 | 1.00 | 1.00 |
+| `method-researcher` | 1 | 1.00 | 1.00 |
+| `method-reviewer` | 1 | 1.00 | 1.00 |
+| none (the generalist's keep) | 9 | 0.67 | 0.55 |
+| `plan` | 1 | 1.00 | 1.00 |
+| `reactivity-department` | 1 | 1.00 | 1.00 |
+| `security-reviewer` | 1 | 1.00 | 0.50 |
+| `swarm-lead` | 1 | 0.00 | n/a |
+| `ts-finder` | 1 | 1.00 | 1.00 |
+| `verifier` | 1 | 1.00 | 1.00 |
+| `workflow-operator` | 1 | 0.00 | n/a |
+| `xyz-editor` | 1 | 1.00 | 1.00 |
+
+### Entry: suggest
+
+| specialist | n labelled | recall | precision |
+|---|---|---|---|
+| `chemistry-reviewer` | 1 | 1.00 | 1.00 |
+| `chemotion-eln` | 0 | n/a | 0.00 |
+| `code-reviewer` | 2 | 0.50 | 1.00 |
+| `data-extractor` | 2 | 1.00 | 0.67 |
+| `explore` | 1 | 0.00 | n/a |
+| `friction-analyst` | 1 | 0.00 | n/a |
+| `general-purpose` | 2 | 0.00 | n/a |
+| `irc-checker` | 1 | 1.00 | 1.00 |
+| `metal-smiles-builder` | 1 | 1.00 | 1.00 |
+| `method-researcher` | 1 | 1.00 | 1.00 |
+| `method-reviewer` | 1 | 1.00 | 1.00 |
+| none (the generalist's keep) | 9 | 0.00 | n/a |
+| `plan` | 1 | 1.00 | 1.00 |
+| `reactivity-department` | 1 | 1.00 | 1.00 |
+| `security-reviewer` | 1 | 1.00 | 0.50 |
+| `swarm-lead` | 1 | 0.00 | n/a |
+| `ts-finder` | 1 | 1.00 | 1.00 |
+| `verifier` | 1 | 1.00 | 1.00 |
+| `workflow-operator` | 1 | 0.00 | n/a |
+| `xyz-editor` | 1 | 1.00 | 1.00 |
+
+## Useful (harness coverage)
+
+- 147 objective-check accept wrappers exist in `delfin/agent/pack/benchmark/accept/`.
+- Specialists the labelled set gives own-domain rows: `chemistry-reviewer`, `code-reviewer`, `data-extractor`, `explore`, `friction-analyst`, `general-purpose`, `irc-checker`, `metal-smiles-builder`, `method-researcher`, `method-reviewer`, `plan`, `reactivity-department`, `security-reviewer`, `swarm-lead`, `ts-finder`, `verifier`, `workflow-operator`, `xyz-editor`.
+- Without a labelled row (coverage hole in the labelled set, not a measured failure): `chemotion-eln`, `lab-specialist`.
+- Usefulness WITH a model is not measurable in the cage (no key) and is never printed as a pass; the real-run probes in `scratch/PR.md` carry that measurement.

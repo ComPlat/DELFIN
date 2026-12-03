@@ -11,9 +11,8 @@ resolving as a role -- none of it shows up in a hand-maintained table.
 ``--check`` is what CI runs, so a change that makes a row worse either updates
 the file in the same commit or fails.
 
-WHAT EACH COLUMN IS, AND WHAT IT IS NOT. Three of the four acceptance axes are
-derived from the product's own functions, so the number moves when the product
-does:
+WHAT EACH COLUMN IS, AND WHAT IT IS NOT. Every column is derived from the
+product's own functions, so a number moves when the product does:
 
 * **reachable** -- ``PromptLoader.role_exists`` for the id (the entrance
   ``delfin-agent prompt-size --role`` uses) and the tools the delegation tool
@@ -21,18 +20,29 @@ does:
   plus the MCP names whose availability resolves). A preset that is in the
   registry but cannot compose a prompt is NOT reachable, which is how
   ``metal-smiles-builder`` was found.
-* **resumable** -- the ``subagent`` tool accepts a call carrying only
-  ``resume_id`` + ``prompt`` for every preset, because ``run_subagent``
-  restores the stored type. Read from the gate's own predicate shape, not by
-  running a model.
-* **offered** -- the count of tools whose name resolves for that preset. A
-  name that matches neither the native catalogue nor a live MCP server is
-  reported as 0 and would be a broken surface.
-
-The fourth axis, **chosen**, is a ROUTING measurement over a labelled set and
-is deliberately NOT produced here: it needs the labelled fixture and the
-scorer, and its home is ``scripts/routing_matrix_w43s1.py``. This report links
-to it rather than restating a number that would then have two sources.
+* **resume** -- whether the ``subagent`` tool's OWN argument gates accept a
+  call carrying only ``resume_id`` + ``prompt``, asked through
+  ``_missing_required_argument`` and ``_malformed_arguments`` -- the two
+  functions that refused such a call on the base. Not a source-text search:
+  the first version of this column grepped ``_execute_subagent`` for
+  ``"if not resume_id:"``, which was true even while both gates rejected the
+  call, so it could not fail (an assertion that cannot fail is not a test).
+  When the gate fix in ``scratch/api_client.patch`` is applied, this column
+  turns yes; until then it says no, because that is what the product does.
+* **P/R (slash), P/R (suggest)** -- chosen correctly, per specialist:
+  precision (rows reached that were right) and recall (labelled rows
+  reached) over ``tests/fixtures/specialist_routing_w43s1.yaml`` (wave 43
+  s1's labelled set, German and English), through the two real entries --
+  ``slash_commands.builtin_subagent_command`` and
+  ``subagents.suggest_specialist`` -- reusing the adapters from
+  ``scripts/routing_matrix_w43s1.py``, not a second scorer. Recall's
+  denominator is the row's LABEL POPULATION; ``n/a`` means no labelled
+  row exists for that specialist -- a coverage hole in the labelled set,
+  not a measured failure, and the row says so rather than printing 0.00.
+* **useful** -- wave-52 harness coverage: how many objective-check accept
+  wrappers carry this specialist as their subject. Coverage is reported;
+  running them against a model is the real-run probe. A missing harness is
+  UNMEASURED here, never a pass -- no number is printed that no run made.
 
 The population of every number is the shipped registry on THIS tree
 (``subagents.SUBAGENT_PRESETS``); nothing here is a statement about how often
@@ -67,10 +77,10 @@ surfaces, not of user traffic.
 | `resume` | can a follow-up reach it with its context | the `subagent` gate accepts `resume_id` + `prompt` alone |
 | `load` | does the preset record a load problem | `subagents.PRESET_LOAD_PROBLEMS` |
 
-`chosen` (whether the generalist picks the right specialist) is NOT a column
-here. It is a measurement over a labelled request set, and it lives in
-`scripts/routing_matrix_w43s1.py` over
-`tests/fixtures/specialist_routing_w43s1.yaml`. One number, one source.
+`chosen` (whether the generalist picks the right specialist) is the second
+table below, per entry, computed by this command from
+`tests/fixtures/specialist_routing_w43s1.yaml` through the same adapters
+`scripts/routing_matrix_w43s1.py` uses — one scorer, one source per number.
 
 A row with `role = no` is a specialist the product offers for delegation and
 cannot compose a prompt for: the delegate path would run it while every
@@ -111,21 +121,106 @@ def _role_ok(role: str) -> bool:
 
 
 def _resume_ok() -> bool:
-    """Whether a resume-only call is accepted for a finished run.
+    """Whether a resume-only call passes the tool's own argument gates.
 
-    Read from the gate's rule, not by running a model: ``_execute_subagent``
-    validates ``subagent_type``/``description`` only when ``resume_id`` is
-    absent, and ``run_subagent`` overwrites the type from the stored session.
-    The test for this is
-    ``tests/test_a_finished_subagent_rests_and_is_resumed_by_name.py``.
+    Asked THROUGH the two functions that decide it --
+    ``_missing_required_argument`` and ``_malformed_arguments`` -- not by
+    searching source text. The previous version grepped ``_execute_subagent``
+    for ``"if not resume_id:"`` and returned True on a tree where both gates
+    still refused ``{resume_id, prompt}`` before dispatch ever ran: an
+    assertion that cannot fail. This one fails exactly when the gates refuse,
+    which is how the wave-62 resume defect shows in the table. When the gate
+    fix (``scratch/api_client.patch``, the file is self-mod-guarded) lands,
+    this flips to yes with it.
     """
+    call = {"resume_id": "sa0000000000", "prompt": "and which file reads it?"}
     try:
-        import inspect
-        from delfin.agent import api_client as AC
-        src = inspect.getsource(AC._DocToolExecutor._execute_subagent)
+        from delfin.agent.api_client import (_malformed_arguments,
+                                             _missing_required_argument)
     except Exception:                                   # noqa: BLE001
         return False
-    return "if not resume_id:" in src
+    return (_missing_required_argument("subagent", call) is None
+            and _malformed_arguments("subagent", call) is None)
+
+
+def _chosen_per_specialist() -> "dict[str, dict[str, dict]]":
+    """Chosen correctly: precision/recall per specialist, over both entries.
+
+    Reuses the wave-43 matrix's own adapters (``_via_slash`` drives
+    ``slash_commands.builtin_subagent_command``, ``_via_suggest`` the
+    scorer) -- one mechanism, not a second. ``general-purpose`` picks fold
+    into ``none``, the generalist's keep, so a specialist reached on a
+    ``none`` row is a precision error in ITS row. Recall's denominator is
+    the label population (rows labelled for the specialist); with zero
+    labelled rows there is no recall to print, and the row says n/a.
+    """
+    import collections
+    import importlib.util
+    import yaml
+
+    spec = importlib.util.spec_from_file_location(
+        "_routing_matrix", ROOT / "scripts" / "routing_matrix_w43s1.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    rows = yaml.safe_load(
+        (ROOT / "tests" / "fixtures"
+         / "specialist_routing_w43s1.yaml").read_text(encoding="utf-8")
+    )["requests"]
+    out: dict[str, dict[str, dict]] = {}
+    for entry_name, chooser in (("slash", mod._via_slash),
+                                ("suggest", mod._via_suggest)):
+        labels = collections.Counter(r["expect"] for r in rows)
+        per: dict[str, dict[str, int]] = {
+            name: {"picked_for": 0, "reached": 0, "labelled": n}
+            for name, n in labels.items()}
+        for row in rows:
+            want = row["expect"]
+            also = set(row.get("also_ok") or [])
+            got, outcome, _note = chooser(row)
+            if outcome != "picked":
+                continue
+            # A general-purpose pick on a row labelled for a SPECIALIST is
+            # the generalist keeping the work ("none"). A row whose OWN
+            # label is general-purpose is the one specialist that asked to
+            # be general — folding that too would score a correct pick as
+            # a miss in both rows.
+            got_named = ("none" if got == "general-purpose"
+                         and want != "general-purpose" else got)
+            cell = per.setdefault(got_named, {"picked_for": 0, "reached": 0,
+                                              "labelled": 0})
+            cell["reached"] += 1
+            if want == got_named or got_named in also:
+                cell["picked_for"] += 1
+        out[entry_name] = per
+    return out
+
+
+def _useful_coverage() -> "dict[str, object]":
+    """Wave-52 harness coverage -- what objective checks exist, per rule 9.
+
+    Counts the objective-check accept wrappers that exist at all, and names
+    which specialists the LABELLED set gives own-domain rows. A guessed
+    file-prefix -> specialist mapping was tried here and removed: no wrapper
+    names a ``subagent_type``, so any such mapping would be an invented one.
+    Usefulness WITH a model is not measurable in the cage (no key) and is
+    never printed as a pass; the real-run probes in scratch/PR.md carry it.
+    """
+    accept = ROOT / "delfin" / "agent" / "pack" / "benchmark" / "accept"
+    import yaml
+    wrappers = sorted(p.name for p in accept.glob("*.py")
+                      if not p.name.startswith("_")) if accept.is_dir() else []
+    rows = yaml.safe_load(
+        (ROOT / "tests" / "fixtures"
+         / "specialist_routing_w43s1.yaml").read_text(encoding="utf-8")
+    )["requests"]
+    covered = {r["expect"] for r in rows} - {"none"}
+    from delfin.agent import subagents as SA
+    return {
+        "accept_wrappers": len(wrappers),
+        "labelled_specialists": sorted(covered),
+        "without_labelled_rows": sorted(
+            set(SA.SUBAGENT_PRESETS) - covered),
+    }
 
 
 def _shipped_names() -> "set[str]":
@@ -222,6 +317,56 @@ def render() -> str:
     lines.append("- `enabled` names a department switch for the presets that "
                  "ship behind one; a switch that is off removes the preset "
                  "from the registry entirely, so it is absent from this table.")
+    lines.append("")
+
+    # --- chosen correctly: per specialist, per entry (the wave-43 set) ---
+    chosen = _chosen_per_specialist()
+    lines.append("## Chosen correctly (labelled set, both product entries)")
+    lines.append("")
+    lines.append("Over `tests/fixtures/specialist_routing_w43s1.yaml` "
+                 f"({sum(c['labelled'] for c in chosen['slash'].values())} "
+                 "labelled rows, German and English). Precision = rows "
+                 "reached that were right; recall = labelled rows reached "
+                 "(denominator = the label population, `n`). `n/a` = that "
+                 "entry never reached the specialist (no precision exists) "
+                 "or the labelled set has no row for it (no recall exists) "
+                 "- a population gap, not a pass.")
+    lines.append("")
+    for entry_name in sorted(chosen):
+        per = chosen[entry_name]
+        lines.append(f"### Entry: {entry_name}")
+        lines.append("")
+        lines.append("| specialist | n labelled | recall | precision |")
+        lines.append("|---|---|---|---|")
+        for name in sorted(per):
+            c = per[name]
+            recall = (f"{c['picked_for'] / c['labelled']:.2f}"
+                      if c["labelled"] else "n/a")
+            prec = (f"{c['picked_for'] / c['reached']:.2f}"
+                    if c["reached"] else "n/a")
+            label = ("none (the generalist's keep)" if name == "none"
+                     else f"`{name}`")
+            lines.append(f"| {label} | {c['labelled']} | {recall} | {prec} |")
+        lines.append("")
+
+    # --- useful: harness coverage, never a fabricated pass rate ---
+    useful = _useful_coverage()
+    lines.append("## Useful (harness coverage)")
+    lines.append("")
+    lines.append(
+        f"- {useful['accept_wrappers']} objective-check accept wrappers "
+        "exist in `delfin/agent/pack/benchmark/accept/`.")
+    lines.append(
+        "- Specialists the labelled set gives own-domain rows: "
+        f"{', '.join(f'`{s}`' for s in useful['labelled_specialists'])}.")
+    lines.append(
+        "- Without a labelled row (coverage hole in the labelled set, not "
+        "a measured failure): "
+        f"{', '.join(f'`{s}`' for s in useful['without_labelled_rows'])}.")
+    lines.append(
+        "- Usefulness WITH a model is not measurable in the cage (no key) "
+        "and is never printed as a pass; the real-run probes in "
+        "`scratch/PR.md` carry that measurement.")
     lines.append("")
     return "\n".join(lines)
 
