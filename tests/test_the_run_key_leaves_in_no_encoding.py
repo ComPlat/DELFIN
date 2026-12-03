@@ -49,6 +49,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from conftest import child_env
+
 from delfin.agent.swarm import land, realrun, wave
 
 KEY = "AbCdEf0123456789" * 3          # 48 characters, no prefix, no separator
@@ -159,7 +161,8 @@ def caged_run(tmp_path, monkeypatch):
             return subprocess.run(
                 [sys.executable, "-P", "-c",
                  "import delfin, os; print(os.path.realpath(delfin.__file__))"],
-                capture_output=True, text=True, env={"PYTHONPATH": str(code)})
+                capture_output=True, text=True,
+                env={**child_env(tmp_path), "PYTHONPATH": str(code)})
         return subprocess.CompletedProcess(real, 0, _caged_run["stream"], "")
 
     monkeypatch.setattr(branch_cage, "run", run_locally)
