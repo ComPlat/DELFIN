@@ -1457,15 +1457,15 @@ def _store_summary() -> str:
     product, which makes it a mechanism no one uses.
 
     Reads only -- a fast run must stay network-free and must not write the
-    store -- and never raises: a missing, torn or unreadable store is the
-    honest answer "not probed yet", not a broken report.
+    store.  Damage is ``read_store``'s contract (an empty skeleton for a
+    missing or torn file).  Any other failure is left to the dispatcher,
+    which already reports a crashed check with its exception class
+    (``run_doctor``), so it is named rather than silently read as
+    "not probed yet"; a second handler here would only mask that one.
     """
     from . import integration_probes as _probes
 
-    try:
-        probes = _probes.read_store().get("probes") or {}
-    except Exception:                                   # noqa: BLE001
-        probes = {}
+    probes = _probes.read_store().get("probes") or {}
     if not probes:
         return ("integrations not asked (fast mode, never probed here); "
                 "`delfin-agent doctor --live all` asks each one for real, "
