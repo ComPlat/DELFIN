@@ -490,8 +490,9 @@ def _mint_tls(names: Sequence[str], dest: str):
         ctx.load_cert_chain(p["leaf.pem"], p["leaf.key"])
         ca = os.path.join(dest, "ca.pem")
         shutil.copyfile(p["ca.pem"], ca)
-        # Public, but nobody outside the run needs it: owner and group only.
-        os.chmod(ca, 0o640)
+        # Public, but nobody outside the run needs it; the cage runs as
+        # the same user, so the owner alone may read it.
+        os.chmod(ca, 0o600)
         return ctx, ca
     except (OSError, subprocess.SubprocessError, ssl.SSLError) as exc:
         raise CageUnavailable(f"the forwarder's certificate could not be made "
