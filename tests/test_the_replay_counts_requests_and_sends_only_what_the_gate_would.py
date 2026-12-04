@@ -120,6 +120,74 @@ def test_a_retried_request_is_counted_and_reported(tmp_path, monkeypatch):
     assert rec["cap"] >= rec["requests"]
 
 
+def test_one_item_that_never_answers_does_not_spend_the_whole_run(
+        tmp_path, monkeypatch):
+    """A retry costs a request, never the rest of the corpus.
+
+    Counting requests is only half the guarantee: the count is over the items
+    the run PLANNED, so if one item may spend the whole cap, every later item
+    goes unasked and the record reports recall over the one item that was
+    reached. Measured on the revision that fixed the counting by passing the
+    remaining budget as ``attempts``: item 1 spent all 22 requests, ten of
+    eleven items were never asked, and the record printed ``recall 0/1``.
+
+    The reviewer here never produces a verdict object, which is the input that
+    drives ``land.review_diff`` to its last allowed attempt on every item, so
+    "how many requests one item may spend" is the only thing under test.
+
+    Three assertions, one guarantee, so this is red on both revisions for the
+    reason each one has: on the base ``requests`` is 18 while 36 calls were
+    made; on the retry-budget revision 1 item is asked instead of 11. The
+    numbers come from the RECORD the run wrote, not from a module helper, so on
+    an older revision this reaches its assertions instead of dying on an
+    ``AttributeError`` that would prove only that a name is absent.
+    """
+    out = tmp_path / "review_replay.json"
+    monkeypatch.setattr(pr_bot, "REVIEW_REPLAY", out)
+    calls = []
+
+    def scripted(model, messages, timeout=None):
+        calls.append(messages)
+        return "I could not read this diff; no verdict follows."
+
+    monkeypatch.setattr(replay, "replay_chat", scripted)
+    rc = cli.main(["swarm", "wave", "land", "--replay", "alias-test",
+                   "--repeats", "1"])
+    assert rc == 0, "the replay verb did not complete"
+
+    rec = json.loads(out.read_text())
+    got = rec["models"]["alias-test"]
+    # The run's own plan, as it recorded it. Read from the record rather than
+    # from ``replayable()`` so the first assertion that fails on an older
+    # revision is the one this test is about, not a missing helper.
+    planned = int(rec.get("replayed") or len(replay.items()))
+    asked = {r["item"] for r in got["items"]}
+    assert len(asked) == planned, (
+        f"every planned item must be asked: {planned - len(asked)} of "
+        f"{planned} never were")
+    # The gate's own per-item allowance, read from the gate: one item may spend
+    # two requests, so the whole run costs at most two per planned item.
+    allowed = pr_bot.review_diff.__defaults__[0]
+    per_item = [int(r.get("calls") or 0) for r in got["items"]]
+    assert max(per_item) <= allowed, (
+        f"one item spent {max(per_item)} requests; the gate allows {allowed}")
+    assert len(calls) <= allowed * planned, (
+        f"{len(calls)} requests for {planned} planned items, {allowed} allowed each")
+    # And the count is still what was sent, not what was planned.
+    assert rec["requests"] == len(calls), (
+        f"the record says {rec['requests']} requests; the run made {len(calls)}")
+    # The denominator is the defects that were present, not the one that was
+    # reached: an instrument that shrinks its own denominator reports a rate
+    # nobody can act on, and this instrument decides whether a review may be
+    # reduced. It is the count of rows that were DENOMINATED, not of rows.
+    assert got["of"] >= 1
+    assert got["of"] == len([r for r in got["items"] if r["kind"] == "defect"]), (
+        f"recall is reported over {got['of']} defects while "
+        f"{len([r for r in got['items'] if r['kind'] == 'defect'])} were asked")
+    assert got["abstentions"] == planned, (
+        "every unusable answer is named as an abstention, never a miss")
+
+
 def test_a_run_of_usable_answers_reports_no_retry(tmp_path, monkeypatch):
     """The control, passing on both sides: no unusable answer, no retry.
 

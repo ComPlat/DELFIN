@@ -500,6 +500,21 @@ def replayable_controls(repo=None, base_rev: str = MAIN) -> list:
     return [i for i in replayable(repo, base_rev) if i.kind != "defect"]
 
 
+def gate_attempts() -> int:
+    """How many requests ``land.review_diff`` may spend on ONE item.
+
+    Read from the gate's own default rather than copied, for the same reason
+    ``gate_limit`` reads ``MAX_REVIEW_DIFF``: the replay asks THROUGH the gate,
+    so the retry policy it counts has to be the gate's. Defaulting to 2 when the
+    default cannot be read keeps a future signature change from turning this
+    into an unstated 1 (which would under-count) or an unbounded number (which
+    would let one item spend the whole run's budget).
+    """
+    from . import land
+    defaults = getattr(land.review_diff, "__defaults__", None) or ()
+    return defaults[0] if defaults and isinstance(defaults[0], int) else 2
+
+
 def max_requests(repo=None, repeats: Optional[int] = None,
                  n_models: int = 2, base_rev: str = MAIN) -> int:
     """The request cap: what the run may SEND, retries included.
@@ -515,12 +530,9 @@ def max_requests(repo=None, repeats: Optional[int] = None,
     checkout's history can replay, and answering that at import time would run
     git to read a constant.
     """
-    from . import land
-    defaults = getattr(land.review_diff, "__defaults__", None) or ()
-    tries = defaults[0] if defaults and isinstance(defaults[0], int) else 2
     n = DEFAULT_REPEATS if repeats is None else max(1, int(repeats))
     return (len(replayable(repo, base_rev)) * max(1, int(n_models)) * n
-            * max(1, tries))
+            * max(1, gate_attempts()))
 
 
 def diff_for(item: Item, repo) -> str:
@@ -799,9 +811,17 @@ def run(models: list, *, repeats: int = DEFAULT_REPEATS, repo=None,
                 # builder, same retry policy, same verdict parser. It may make
                 # two requests; the cap is spent on both, and the count below
                 # is its own, so a retry cannot hide behind one row.
-                left = budget
+                #
+                # ``attempts`` is the GATE's per-item allowance, never the
+                # remaining budget: passing what is left lets one item that
+                # keeps answering unusably spend the whole run and leaves every
+                # later item unasked, while the recall is still reported over
+                # the planned item count. Truncated to the budget only so the
+                # last item cannot step past the cap.
+                per_item = gate_attempts()
                 result = land.review_diff(model, diff, brief, chat=chat,
-                                          system=system, attempts=left)
+                                          system=system,
+                                          attempts=max(1, min(per_item, budget)))
                 calls = int(result.get("calls") or 1)
                 budget -= calls
                 got = score(item, result, system=asked)
