@@ -218,7 +218,7 @@ def test_the_wall_lets_go_when_the_hand_does_and_says_that_it_held():
 
 
 @_needs_xtb
-def test_a_hand_that_eases_off_right_after_the_third_refusal_is_answered():
+def test_a_hand_that_eases_off_right_after_the_third_refusal_is_answered(monkeypatch):
     """The standstill measures the hand against the wish it gave up on.
 
     Input: an ethane under the rigid hand with Keep bonds on, the far methyl
@@ -235,7 +235,16 @@ def test_a_hand_that_eases_off_right_after_the_third_refusal_is_answered():
     test_the_wall_lets_go_when_the_hand_does_and_says_that_it_held, the
     message the standstill skipped was the first one back in (0.4 A), not
     one further out.
+
+    The walk is deterministic only at one thread: with the core count left
+    to the machine, where the ten constrained cycles land differs between
+    runs and the third refusal came inside the walk on some runners and not
+    on others (3 failures of 3 measured 2026-10-15; one thread, never).
+    The product reads the count at gfn_optimize's cores helper, so the
+    condition is pinned here rather than hoped for -- the same move as
+    #978: wait on the real condition, never on how loaded the runner is.
     """
+    monkeypatch.setenv('DELFIN_GFN_CORES', '1')
     helper = pytest.importorskip('test_the_budget_prices_a_relaxed_path')
 
     start = gfn.optimize_with_gfn(_ETHANE, 'gfn2', max_steps=400, timeout=300)

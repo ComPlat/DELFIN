@@ -7827,6 +7827,12 @@ def render_fukui_panel(workdir, output_widget=None):
 
     import ipywidgets as widgets
 
+    # Imported here, not at module scope: this module is also loaded by path
+    # (tests/test_molecule_viewer_settings.py), where a package-relative
+    # import has no parent and fails at collection. Same reason _json and
+    # widgets are local.
+    from . import output_guard
+
     workdir = _Path(workdir)
     try:
         result = _json.loads((workdir / 'fukui_result.json').read_text(encoding='utf-8'))
@@ -7912,7 +7918,7 @@ def render_fukui_panel(workdir, output_widget=None):
     # this fixed box the 3Dmol canvas itself is fluid: the fitToHost
     # JS resizes it whenever the surrounding column changes size, so
     # the viewer-to-canvas relationship is still dynamic.
-    viewer_box = widgets.Output(
+    viewer_box = output_guard.guarded_output(
         layout=widgets.Layout(
             width='560px',
             height='564px',

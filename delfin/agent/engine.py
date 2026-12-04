@@ -404,6 +404,21 @@ def _content_parts(content) -> list:
     return [{"type": "text", "text": text}] if text else []
 
 
+def is_continue_request(text: str) -> bool:
+    """Whether the message is the notice's own recommended action.
+
+    The truncation notice (api_client, finish_reason == "length") and the
+    engine's empty-turn notices both tell the user to send 'continue' to
+    resume. The re-attach keys on exactly that word, so a genuine new
+    question ("hm?", "why did it fail?") never picks up a held task it
+    did not ask for. Case and surrounding whitespace are the user's, not
+    the meaning: accepted bare, rejected with anything appended — a
+    sentence that happens to start with "continue" is a new instruction
+    and must not silently resume a held turn.
+    """
+    return str(text).strip().lower() == "continue"
+
+
 def _merge_user_rows(older: dict, newer: dict) -> dict:
     """One user row holding ``older`` then ``newer``, both intact.
 
@@ -784,6 +799,14 @@ class AgentEngine:
         # text (see the empty-turn branch in stream_response); None after
         # any turn that answered.
         self.last_empty_turn: dict | None = None
+        # The user row the empty turn took back, held so the notices'
+        # recommended action ("send 'continue' to resume") can find it:
+        # without the hold, "continue" arrives as the FIRST message and
+        # the original task is gone (Pi session a2104cf08, 72 min
+        # without a task). Cleared when it is re-attached, and after any
+        # turn that answers — a held task must not leak into a later,
+        # unrelated turn.
+        self._held_unanswered_row: dict | None = None
         self._lock = threading.Lock()
         # Claim-grounding guard state (see _enforce_claim_grounding).
         # _claim_guard_active is the reentrancy latch: True only while the
@@ -3704,6 +3727,17 @@ class AgentEngine:
         # has to be captured here.
         self._turn_is_bare_greeting = self.is_bare_greeting(user_message)
 
+        # The notices told the user to send 'continue' to resume; the
+        # held row from the empty turn is what "resume" means. Put it
+        # back in front of the continuation so the request carries the
+        # original task, then let _sanitize_messages merge the two user
+        # rows into one (both intact) — strict chat templates get their
+        # alternation, and the model gets the question it is resuming.
+        if (is_continue_request(user_message)
+                and self._held_unanswered_row is not None):
+            self.messages.append(self._held_unanswered_row)
+            self._held_unanswered_row = None
+
         _row = self._build_user_message(user_message, images)
         if _harness_turn:
             _row[HARNESS_KEY] = True
@@ -4801,6 +4835,10 @@ class AgentEngine:
             if _turn_rows_kept:
                 self.messages.extend(_turn_rows_kept)
             self.messages.append({"role": "assistant", "content": full_response})
+            # The turn ANSWED: any row held for a re-attach is stale now —
+            # a held task must not leak into a later turn
+            # it was never asked about.
+            self._held_unanswered_row = None
 
             # Context usage tracking (Feature 4)
             self._record_context_usage(full_response)
@@ -4885,7 +4923,12 @@ class AgentEngine:
             # message back out, and say what was observed instead of
             # returning "" for the caller to interpret as an answer.
             _empty_turn = True
-            self._take_back_turn_row()
+            if self._take_back_turn_row():
+                # Hold the row so "continue" — the action the notices
+                # recommend — can re-attach it on the next send; without
+                # the hold the continuation arrives as the FIRST message
+                # and the task is gone (Pi session a2104cf08).
+                self._held_unanswered_row = _row
             _empty_elapsed = _time.monotonic() - _turn_t0
             if _sanitised_to_nothing:
                 full_response = (
@@ -4894,7 +4937,7 @@ class AgentEngine:
                     f"reasoning or tool-call markup, so nothing was left "
                     f"after cleaning — {_turn_tool_calls} tool call(s), "
                     f"{_empty_elapsed:.1f}s. Nothing was added to the "
-                    f"history, so your message is unchanged: send it again. "
+                    f"history: send 'continue' to resume it. "
                     f"This is a formatting fault at the serving layer, not "
                     f"a model that had nothing to say."
                 )
@@ -4904,7 +4947,7 @@ class AgentEngine:
                     f"answer text — {_thinking_chars} characters of "
                     f"reasoning, {_turn_tool_calls} tool call(s), "
                     f"{_empty_elapsed:.1f}s. Nothing was added to the "
-                    f"history, so your message is unchanged: send it again, "
+                                    f"history: send 'continue' to resume it, "
                     f"or switch model if this repeats (a model that answers "
                     f"on the reasoning channel only produces exactly this)."
                 )
@@ -7036,6 +7079,50 @@ class AgentEngine:
     # block and to recognise a PRIOR summary on re-compaction so it isn't
     # re-truncated like a fresh user goal (which compounded loss).
     _SUMMARY_BLOCK_PREFIX = "[Conversation summary"
+    #: The recap row's WHOLE first line: what recognition must test for. The
+    #: row normally leads with the working-state block, so this header is
+    #: CONTAINED rather than leading, and a too-loose test would also accept a
+    #: tool result that merely quotes it.
+    #:
+    #: It equals session_store._SUMMARY_MARKER, the string the archive guard
+    #: reads, and a test pins the two together (they are separate literals only
+    #: because this is a class body, where session_store's own imports are not
+    #: yet bound). The header had drifted once already: the bare
+    #: _SUMMARY_BLOCK_PREFIX above is only the first line's OPENING, while the
+    #: row was written out in full as a literal, and the two stopped matching --
+    #: which is how one recognition site came to test a leading header the row
+    #: never has.
+    _SUMMARY_HEADER_LINE = (
+        "[Conversation summary — older messages compacted]")
+
+    @classmethod
+    def _is_recap_row(cls, text: object) -> bool:
+        """True when ``text`` is a recap row this class wrote.
+
+        Anchored on a WHOLE LINE: the row leads with the working-state block
+        in normal operation, so the header is contained, not leading -- but a
+        bare substring test would also accept a tool result that merely quotes
+        the marker (a grep hit, a test printing it, an adversarial page), and
+        then that row is removed from summarisation and its text becomes the
+        carried state. Measured 2026-12-02 on the bare `in` test: a quoted
+        marker became the recap and the real messages were never summarised.
+        """
+        if not isinstance(text, str):
+            return False
+        header = str(cls._SUMMARY_HEADER_LINE)
+        return any(line.strip() == header for line in text.splitlines())
+
+    @classmethod
+    def _recap_body(cls, text: str) -> str:
+        """The recap text that follows the header line in ``text``."""
+        if not isinstance(text, str):
+            return ""
+        header = str(cls._SUMMARY_HEADER_LINE)
+        lines = text.splitlines()
+        for i, line in enumerate(lines):
+            if line.strip() == header:
+                return "\n".join(lines[i + 1:]).strip()
+        return ""
 
     def _estimate_context_tokens(self) -> int:
         """Estimate the tokens in the NEXT request, not just self.messages.
@@ -7352,14 +7439,28 @@ class AgentEngine:
         for msg in old_msgs:
             role = msg.get("role", "")
             content = msg.get("content", "")
-            if isinstance(content, str) and content.lstrip().startswith(
-                    self._SUMMARY_BLOCK_PREFIX):
+            # Only a row this class wrote: a user-role row that is not a
+            # command result. Tool output arrives as a user row prefixed
+            # "[Command results]", and a command that prints the header on a
+            # line of its own (cat or grep -h of a saved session) would
+            # otherwise pass the whole-line test.
+            if (role == "user" and isinstance(content, str)
+                    and not self._is_machine_turn(msg)
+                    and self._is_recap_row(content)):
                 # A prior summary block is ALREADY a faithful recap of many
                 # messages. Re-summarising it compounds loss across repeated
                 # compactions on a long session, so carry it forward verbatim
                 # (header stripped) and summarise only the newer messages.
-                body = (content.split("\n", 1)[1].strip()
-                        if "\n" in content else content.strip())
+                #
+                # _is_recap_row, not a bare `in`: the row normally LEADS with
+                # the working-state block, so the header is contained rather
+                # than leading -- but a tool result that merely QUOTES the
+                # marker mid-text must not be mistaken for the project's own
+                # recap, or it is dropped from summarisation and its text
+                # becomes the carried state. The test is therefore on a whole
+                # LINE, and the body starts after that line (splitting on the
+                # row's first newline would carry the block itself).
+                body = self._recap_body(content)
                 if body:
                     carried_summary = body
                 continue
@@ -7651,14 +7752,12 @@ class AgentEngine:
                     # startswith check never fires -- the very erosion
                     # this branch exists to prevent, resurrected by the
                     # block's own header.
-                    if self._SUMMARY_BLOCK_PREFIX in text:
-                        # Strip everything up to and including the
-                        # summary header line, then the first newline
-                        # after it (the header itself).
-                        after = text.split(
-                            self._SUMMARY_BLOCK_PREFIX, 1)[1]
-                        body = after.split("\n", 1)[1].strip() \
-                            if "\n" in after else after.strip()
+                    if self._is_recap_row(text):
+                        # The body starts AFTER the header's own line. The
+                        # header is normally contained (the working-state
+                        # block leads the row), so this cannot simply drop the
+                        # row's first line -- that would carry the block.
+                        body = self._recap_body(text)
                         if len(body) > 3000:
                             body = body[:3000] + "\n... [older summary detail elided] ..."
                         if body:

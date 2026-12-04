@@ -115,33 +115,34 @@ def test_kit_is_unchanged():
 
 
 def test_the_blablador_roster_leads_with_the_larger_measurement():
-    """The head of the roster is the model measured over 39 requests, not
-    the one a four-item set put first.
+    """The head of the roster is ordered by the largest measurement, not
+    by the one a four-item set produced.
 
-    Two measurements exist: 13 items x 3 repeats (2026-11-22) and 4 items
-    (2026-11-19). They disagree about `alias-glm-5.3-flash` -- 39 of 39
-    correct against 2 of 4 -- and the larger one decides, because a
-    four-item score cannot establish that a model misreads code.
+    2026-12-03/04, 12 dashboard-user tasks x 3 repeats: glm-5.3-flash
+    12/12, mistral-large 10/12, deepseek-v4.1-flash-at-hzdr 9/12. Before
+    it, 13 code-defect items x 3 (2026-11-22) put glm-5.3-flash at 39/39
+    and alias-code at 36/39; the four-item set (2026-11-19) orders only
+    what neither larger run covered.
     """
     ranked = mc.MODEL_PREFERENCE_BY_PROVIDER["blablador"]
 
-    assert ranked[0] == "alias-glm-5.3-flash", (
-        "39 of 39 answered correctly at a median of 23.6 s, the best "
-        "measured pair of score and latency on the roster")
-    assert ranked[1] == "alias-code", (
-        "36 of 39 answered, all 36 correct, median 60.9 s: the same "
-        "score on fewer answers, and 2.6x slower")
+    assert ranked[:4] == ("alias-glm-5.3-flash", "alias-mistral-large",
+                          "deepseek-v4.1-flash-at-hzdr", "alias-code"), (
+        "the agent benchmark's order first (12/12, 10/12, 9/12), then the "
+        "39-request defect set's second (36/39)")
 
 
-def test_the_roster_excludes_the_id_the_endpoint_refuses():
-    """`deepseek-v4.1-flash-at-hzdr` led this roster and must not: it is
-    advertised by /v1/models while /v1/chat/completions answered HTTP 400
-    "Unsupported model or no available clients" on 2 of 2 attempts
-    (2026-11-22, 14:35-14:40 UTC). A roster exists to continue a turn
-    whose model stopped being served, so an entry that may refuse makes
-    the recovery the second failure."""
+def test_the_id_once_refused_returns_only_behind_better_measured_models():
+    """`deepseek-v4.1-flash-at-hzdr` was out of this roster from
+    2026-11-22: /v1/chat/completions answered HTTP 400 "Unsupported model
+    or no available clients" on 2 of 2 attempts while /v1/models listed
+    it. Through the night of 2026-12-03 it served about fifty concurrent
+    swarm members at 0.1-1 s, so it is back -- but behind the two models
+    the agent benchmark scored higher, so a turn that falls back reaches
+    it only after them."""
     ranked = mc.MODEL_PREFERENCE_BY_PROVIDER["blablador"]
-    assert "deepseek-v4.1-flash-at-hzdr" not in ranked
+    assert ranked.index("deepseek-v4.1-flash-at-hzdr") > ranked.index(
+        "alias-mistral-large") > ranked.index("alias-glm-5.3-flash")
 
 
 def test_the_roster_excludes_what_latency_rules_out():
