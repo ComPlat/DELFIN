@@ -19,15 +19,23 @@ others) and decided it in six ways that the review measured on copies of those
       credited `sum(len(v))` of a merge that contains every integrator's work.
   (f) a corrupt table held every launch with an error message, before the
       documented `model_override` was consulted.
+  (g) a member a person stopped, and one that ended with no result line, were
+      counted "empty by timeout" -- the opposite of what the code's own
+      docstring said the rule was.
 
 Every case drives the product: `cli.main(["swarm", "wave", "table", ...])`,
 `compose.compose`, `wave.start` / `wave.resume` / `wave.status`,
 `admission.measure`. The numbers are the review's; the run directories and the
 git repositories are made here, so nothing reads this machine's swarm.
 
+The anti-farming constants (the per-file cap, the minimum line length, the
+skipped directories) have a case each, and each was checked by mutating the
+rule and watching this file fail -- a rule no test can break is a rule the next
+refactor removes silently.
+
 RED on origin/land/w126 for the reason each case names. On origin/main the
 module does not exist at all, so the file fails there on import -- which the
-land gate reads as red for the package, and SPRED as "not there yet".
+land gate reads as red for the package.
 """
 from __future__ import annotations
 
@@ -129,7 +137,9 @@ def _commit(repo: Path, path: str, lines: list[str], msg: str) -> None:
     p = repo / path
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text("\n".join(lines) + "\n")
-    _git(repo, "add", path)
+    # -f: the fixture's .gitignore excludes scratch/, and a member's report is
+    # a real file on its branch whether or not the repository tracks the folder.
+    _git(repo, "add", "-f", path)
     _git(repo, "commit", "-qm", msg)
 
 
@@ -471,6 +481,73 @@ def test_the_lander_is_not_credited_with_the_integrators_lines(table_at, repo):
     assert lander["kept"] == 0, lander
 
 
+def test_a_members_own_report_and_evidence_are_not_credit(table_at, repo):
+    """SKIP_DIRS, pinned: lines under a member's own scratch/, test-evidence/
+    and experiments/ say nothing about kept work.
+
+    Without this, an arm that writes a 300-line report scores the same as one
+    that writes 300 lines of code -- and the report is about itself.
+    """
+    run = "s8"
+    _branch(repo, f"wave/{run}/p1-a1")
+    work = [f"def real_work_{i}():  # a line of actual code {i}" for i in range(40)]
+    _commit(repo, "real.py", work, "the work")
+    # The same arm also writes its own report and evidence, long lines each.
+    for rel in ("scratch/REPORT.md", "test-evidence/run.md", "experiments/x.py"):
+        _commit(repo, rel, [f"a long line of self reported text {i}" for i in range(40)],
+                f"write {rel}")
+    _branch(repo, f"wave/{run}/p1-int", f"wave/{run}/p1-a1")
+    _branch(repo, "main")
+    d = table_at["root"] / run
+    d.mkdir()
+    began = time.time() - 3600
+    agents, tasks = {}, []
+    for tid, model in (("p1-a1", "arm-model"), ("p1-int", "int-model")):
+        log = d / f"{tid}.log"
+        log.write_text(json.dumps({"type": "result", "stop_reason": "done"}) + "\n")
+        agents[tid] = {"pid": 0, "branch": f"wave/{run}/{tid}", "worktree": str(d / tid),
+                       "log": str(log), "key": "", "started": began,
+                       "task": {"id": tid, "provider": "kit", "model": model, "brief": "b"}}
+        tasks.append({"id": tid, "brief": "b", "provider": "kit", "model": model})
+    (d / "tasks.json").write_text(json.dumps(tasks))
+    (d / "state.json").write_text(json.dumps({"agents": agents, "repo": str(repo)}))
+    table = admission.measure(table_at["root"], days=14)
+    arm = next(r for r in table["arm"] if r["model"] == "arm-model")
+    assert arm["kept"] == 40, arm
+
+
+def test_a_short_line_is_not_credit(table_at, repo):
+    """MIN_LINE, pinned: a brace, a blank or a bare import is not work.
+
+    Without it a reformatting arm outranked an arm that wrote a feature.
+    """
+    run = "s9"
+    _branch(repo, f"wave/{run}/p1-a1")
+    _commit(repo, "real.py", [f"def real_work_{i}():  # a line of actual code {i}"
+                              for i in range(30)], "the work")
+    _commit(repo, "noise.py", ["}", "{", "x", "import os", "pass", "    y = 1",
+                               "]", ")", "(", "return"],
+            "punctuation")
+    _branch(repo, f"wave/{run}/p1-int", f"wave/{run}/p1-a1")
+    _branch(repo, "main")
+    d = table_at["root"] / run
+    d.mkdir()
+    began = time.time() - 3600
+    agents, tasks = {}, []
+    for tid, model in (("p1-a1", "arm-model"), ("p1-int", "int-model")):
+        log = d / f"{tid}.log"
+        log.write_text(json.dumps({"type": "result", "stop_reason": "done"}) + "\n")
+        agents[tid] = {"pid": 0, "branch": f"wave/{run}/{tid}", "worktree": str(d / tid),
+                       "log": str(log), "key": "", "started": began,
+                       "task": {"id": tid, "provider": "kit", "model": model, "brief": "b"}}
+        tasks.append({"id": tid, "brief": "b", "provider": "kit", "model": model})
+    (d / "tasks.json").write_text(json.dumps(tasks))
+    (d / "state.json").write_text(json.dumps({"agents": agents, "repo": str(repo)}))
+    table = admission.measure(table_at["root"], days=14)
+    arm = next(r for r in table["arm"] if r["model"] == "arm-model")
+    assert arm["kept"] == 30, arm
+
+
 def test_every_role_is_capped_per_file(table_at, repo):
     """One generated blob is one file's worth of credit, for every role.
 
@@ -497,6 +574,46 @@ def test_every_role_is_capped_per_file(table_at, repo):
     table = admission.measure(table_at["root"], days=14)
     fixer = next(r for r in table["fixer"] if r["model"] == "fix-model")
     assert fixer["kept"] == admission.CAP_PER_FILE, fixer
+
+
+# -- (g) a stop and an unknown ending are not timeouts -------------------------
+
+def test_a_stopped_member_and_one_with_no_result_line_are_not_timeouts(table_at):
+    """The docstring said a stop and a dead endpoint do not count against the
+    model. The code matched an ABSENT stop_reason as a timeout and never read
+    the state's ``stopped`` record, so both did count."""
+    d = table_at["root"] / "s10"
+    d.mkdir()
+    began = time.time() - 3600
+    agents, tasks = {}, []
+    cases = {
+        # stopped by a person, no result line in its log at all
+        "p1-a1": {"stop": None, "stopped": {"at": began, "by": "a person"}},
+        # ended with nothing and no result line: the ending is unknown
+        "p2-a1": {"stop": None, "stopped": None},
+        # the real timeout: a result line that says so
+        "p3-a1": {"stop": "timeout", "stopped": None},
+    }
+    for tid, how in cases.items():
+        log = d / f"{tid}.log"
+        if how["stop"]:
+            log.write_text(json.dumps({"type": "result", "stop_reason": how["stop"]}) + "\n")
+        else:
+            log.write_text("")
+        rec = {"pid": 0, "branch": f"wave/s10/{tid}", "worktree": str(d / tid),
+               "log": str(log), "key": "", "started": began,
+               "task": {"id": tid, "provider": "kit", "model": "arm-model", "brief": "b"}}
+        if how["stopped"]:
+            rec["stopped"] = how["stopped"]
+        agents[tid] = rec
+        tasks.append({"id": tid, "brief": "b", "provider": "kit", "model": "arm-model"})
+    (d / "tasks.json").write_text(json.dumps(tasks))
+    (d / "state.json").write_text(json.dumps({"agents": agents, "repo": ""}))
+    table = admission.measure(table_at["root"], days=14)
+    row = next(r for r in table["arm"] if r["model"] == "arm-model")
+    assert row["n"] == 3, row
+    # One of the three ended by its time running out; the other two did not.
+    assert row["empty_timeout_share"] == round(1 / 3, 4), row
 
 
 # -- (f) a corrupt table names its exit, and an override still runs ------------
@@ -563,7 +680,8 @@ def test_status_keeps_the_admission_hold_visible(table_at, repo, monkeypatch):
 
 # -- what status says about an alias -------------------------------------------
 
-def test_status_says_an_unprobed_alias_is_unknown_not_fine(table_at, repo, monkeypatch):
+def test_status_says_an_unprobed_alias_is_unknown_not_fine(table_at, repo, monkeypatch,
+                                                          capsys):
     """``drift`` collapsed three answers into a boolean. A person reading
     ``wave status`` needs the third: nobody asked the provider this pass."""
     table_at["put"](_table(arm=[dict(_HZDR, resolved_id="resolved-hzdr")]))
@@ -583,8 +701,15 @@ def test_status_says_an_unprobed_alias_is_unknown_not_fine(table_at, repo, monke
     wave.start("r12", [{"id": "p1-a1", "brief": "b", "base": "main",
                         "provider": _HZDR["provider"], "model": _HZDR["model"]}],
                str(repo), wait=False)
-    got = wave.status("r12")
-    row = next(r for r in got["members"] if r["id"] == "p1-a1")
+    # Through the real parser and handler a person's `wave status` runs, not the
+    # helper underneath it: the field has to reach the printed JSON.
+    args = cli.build_parser().parse_args(["swarm", "wave", "status", "r12"])
+    from delfin.agent import cli_swarm
+    assert args.func is cli_swarm.run_args
+    rc = args.func(args)
+    assert rc == 0
+    printed = json.loads(capsys.readouterr().out)
+    row = next(r for r in printed["members"] if r["id"] == "p1-a1")
     assert row["alias"] == "unknown", row
 
 

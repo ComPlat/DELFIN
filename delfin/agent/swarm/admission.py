@@ -814,18 +814,23 @@ def branch_base(repo, branch: str, main: str = "main") -> str:
     return ""
 
 
-def added_lines(repo, base: str, tip: str) -> dict[str, set[str]]:
+def added_lines(repo, base: str, tip: str, *, paths: list[str] | None = None) -> dict[str, set[str]]:
     """The added, stripped, long-enough lines of ``base..tip``, per file.
 
     Parsed from ``git diff -U0``: with no context there is no ``+`` line
     that is not an addition, which is what makes the count a count. Files
     under ``SKIP_DIRS`` (a member's own report and evidence) contribute
     nothing to a score about kept WORK.
+
+    ``paths`` narrows the diff to those files, which is what a caller that
+    already knows the merge's file list wants: git does the filtering, so a
+    forty-branch walk does not read forty full diffs.
     """
     if not base or not tip:
         return {}
     text = _safe(repo, "diff", "-U0", "--no-color", "--no-textconv",
-                 "--diff-merges=first-parent", f"{base}...{tip}")
+                 "--diff-merges=first-parent", f"{base}...{tip}",
+                 *(["--", *paths] if paths else []))
     out: dict[str, set[str]] = {}
     current = ""
     for line in text.splitlines():
@@ -1169,20 +1174,28 @@ def _member_lines(repo: str, run: str, landed: dict, cache: dict) -> dict[str, s
     was never merged can cost the lander nothing beyond a coincidental
     identical line -- and that direction under-credits the lander, which is
     the safe side.
+
+    The walk is bounded to files the landed branch actually holds. A run's
+    branches can be forty, and diffing each of them in full is how measure()
+    becomes slower than the suite it feeds; asking git only for the landed
+    paths keeps the work proportional to the merge.
     """
     out: dict[str, set[str]] = {}
+    if not landed:
+        return out
     try:
         names = _safe(repo, "for-each-ref", "--format=%(refname:short)",
                       f"refs/heads/wave/{run}/").split()
     except Exception:
         return out
+    paths = list(landed)
     for branch in names:
         if branch.endswith("/zz-land") or not branch.startswith(f"wave/{run}/"):
             continue
         base = _base_of(repo, branch, cache)
         if not base:
             continue
-        for path, lines in added_lines(repo, base, branch).items():
+        for path, lines in added_lines(repo, base, branch, paths=paths).items():
             if path in landed:
                 out.setdefault(path, set()).update(lines)
     return out
