@@ -62,8 +62,11 @@ _PATTERNS: tuple[tuple[str, str], ...] = (
 )
 
 #: Binary-looking call names the scan recognises as process execs.
-_PROC_CALLOPS = {"run", "Popen", "call", "check_output", "check_call"}
-_HTTP_CALLOPS = {"urlopen", "Request", "urlretrieve", "get", "post"}
+#: "get"/"post" are NOT here: they match dict.get everywhere and the
+#: first scan run reported 1062 "transport functions", most of them
+#: plain dict reads. Transports are the urllib/http.client verbs.
+_HTTP_CALLOPS = {"urlopen", "Request", "urlretrieve"}
+_PROC_CALLOPS = {"Popen", "check_output", "check_call"}
 _SOCKET_CALLOPS = {"create_connection", "socket"}
 
 #: Where the scan walks. Tests point it at a scratch tree by passing a
@@ -140,25 +143,38 @@ def scan(root: Path | None = None) -> list[Site]:
             except SyntaxError:
                 continue
             module = _module_name(path, root)
-            owners: list[str] = []
-            for node in ast.walk(tree):
-                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    owners.append(node.name)
-                elif isinstance(node, ast.Call) and owners:
+            owner: list[str] = []
+
+            class _V(ast.NodeVisitor):
+                """Track the enclosing function: ast.walk flattens the
+                tree, so owners[-1] after a flat walk is whatever def
+                happened to be visited last -- the first run attributed
+                _urlopen_send's Request to ``element`` and missed the
+                send line entirely."""
+
+                def visit_FunctionDef(self, node):
+                    owner.append(node.name)
+                    self.generic_visit(node)
+                    owner.pop()
+
+                visit_AsyncFunctionDef = visit_FunctionDef
+
+                def visit_Call(self, node):
                     dotted = _dotted(node.func)
                     tail = dotted.rsplit(".", 1)[-1]
-                    if tail in _HTTP_CALLOPS:
+                    if owner and tail in _HTTP_CALLOPS:
                         kind = "http"
-                    elif tail in _PROC_CALLOPS:
+                    elif owner and tail in _PROC_CALLOPS:
                         kind = "proc"
-                    elif tail in _SOCKET_CALLOPS:
+                    elif owner and tail in _SOCKET_CALLOPS:
                         kind = "socket"
                     else:
-                        continue
+                        return
                     sites.append(
-                        Site(module, owners[-1], kind, dotted, node.lineno)
+                        Site(module, owner[-1], kind, dotted, node.lineno)
                     )
-            owners.clear()
+
+            _V().visit(tree)
     return sites
 
 
