@@ -55,7 +55,7 @@ set the number rather than hope for one.
 **numpy enters that path at all**, which the brief's stack (`numpy.core.
 _multiarray_umath`, `importlib._bootstrap._find_and_load`) required but did not
 establish: traced with an `__import__` spy, the first numpy import of a member's
-`chat` start comes from `delfin/agent/tools/geometry_edit.py:42`, through
+`chat` start comes from `delfin/tools/geometry_edit.py:42`, through
 `<frozen importlib._bootstrap>:_find_and_load` →
 `_find_and_load_unlocked` → `_load_unlocked` → `exec_module`. The frame the
 defect reports is this one.
@@ -67,8 +67,11 @@ Established (measured, on this host):
 1. numpy's import cost on this build is **set by the thread count**, 302.7 ms
    unpinned against 82.6 ms at 1 — a factor of 3.7, on 384 cores.
 2. A member's start pays it: the same factor appears in the member's own entry
-   point (498 → 282 ms), and numpy is imported from
-   `delfin/agent/tools/geometry_edit.py:42` on that path.
+   point (498 → 282 ms). numpy is imported on that path (verified importers:
+   `delfin/tools/geometry_edit.py:42`, `delfin/agent/campaign.py:38`); the
+   INTEGRATOR CAVEAT is that which importer actually carried numpy into the
+   defect's start was NOT established — treat the chain as unverified, and the
+   pin's value does not depend on it.
 3. The environment a member's start gets is the tick's own, filtered: the cage's
    `_KEEP_ENV` passes `OMP/MKL/OPENBLAS/NUMEXPR_NUM_THREADS` through **if they
    are already set** and `wave._launch` sets none, so a tick started as a

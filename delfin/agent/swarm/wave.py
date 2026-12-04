@@ -978,9 +978,13 @@ def _launch(run: str, task: dict, repo: Path, session: str = "") -> dict:
     # systemd user unit carries none. Measured 2026-12-04 on a 384-core host:
     # `import numpy` 302.7 ms unpinned against 82.6 ms at 1 thread, and the
     # member's whole start 498 ms against 343 ms at the local limit of 4.
-    # numpy is on that path (`tools/geometry_edit.py` imports it), and its
-    # BLAS sizes a thread pool per process, so an unpinned start asks for as
-    # many threads as the host has while the member's scope grants two cores.
+    # numpy reaches a member's start through `delfin/tools/geometry_edit.py`
+    # and `delfin/agent/campaign.py` (both import it), and its BLAS sizes a
+    # thread pool per process, so an unpinned start asks for as many threads
+    # as the host has while the member's scope grants two cores. The start
+    # path for the 2026-12-04 defect is recorded UNVERIFIED in
+    # experiments/2026-12-04-member-startup-numpy.md: the pin's value does
+    # not depend on which importer carried numpy in.
     # A value the tick already set wins: a person's own setting is theirs.
     _pin = _member_pin(cfg)
     for _name in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS",
