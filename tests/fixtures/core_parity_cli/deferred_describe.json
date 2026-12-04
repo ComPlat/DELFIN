@@ -1,0 +1,1924 @@
+{
+  "events": [
+    {
+      "output_truncated": false,
+      "stop_reason": null,
+      "text": "",
+      "tool_name": "",
+      "tool_output": "",
+      "type": "message_start"
+    },
+    {
+      "output_truncated": false,
+      "stop_reason": null,
+      "text": "",
+      "tool_name": "",
+      "tool_output": "",
+      "type": "round_usage"
+    },
+    {
+      "output_truncated": false,
+      "stop_reason": null,
+      "text": "",
+      "tool_name": "mcp__delfin-docs__describe_native_tool",
+      "tool_output": "",
+      "type": "tool_use"
+    },
+    {
+      "output_truncated": false,
+      "stop_reason": null,
+      "text": "",
+      "tool_name": "mcp__delfin-docs__describe_native_tool",
+      "tool_output": "{\"name\": \"schedule_wakeup\", \"description\": \"Schedule ONE future agent invocation; the prompt fires back at the chosen time and survives restarts.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"delay_seconds\": {\"type\": \"integer\", \"minimu",
+      "type": "tool_result"
+    },
+    {
+      "output_truncated": false,
+      "stop_reason": null,
+      "text": "Scheduled.",
+      "tool_name": "",
+      "tool_output": "",
+      "type": "text_delta"
+    },
+    {
+      "output_truncated": false,
+      "stop_reason": null,
+      "text": "",
+      "tool_name": "",
+      "tool_output": "",
+      "type": "message_start"
+    },
+    {
+      "output_truncated": false,
+      "stop_reason": null,
+      "text": "",
+      "tool_name": "",
+      "tool_output": "",
+      "type": "round_usage"
+    },
+    {
+      "output_truncated": false,
+      "stop_reason": "end_turn",
+      "text": "",
+      "tool_name": "",
+      "tool_output": "",
+      "type": "message_delta"
+    }
+  ],
+  "excluded": {
+    "events": [
+      "waiting"
+    ],
+    "why": "the waiting tick is emitted on a wall-clock interval, so its count depends on how fast this machine ran; it is not a decision the loop made"
+  },
+  "requests": [
+    {
+      "max_tokens": 32768,
+      "messages": [
+        {
+          "content": "<SYSTEM-PROMPT: system_prompt.json>",
+          "role": "system"
+        },
+        {
+          "content": "do the task\n\n# Context status (auto-injected each turn)\n- Compaction trigger: 95% of window (gentle trim from 70%)\n- Current usage: 1 msgs, ~2 tokens (0.0% of 200,000)\n- Last compaction: (none this session)\n\nThis session may use 384 CPU(s). Size -j / -n / PAL to that, not to the machine's total.",
+          "role": "user"
+        },
+        {
+          "content": null,
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "function": {
+                "arguments": "{\"name\": \"schedule_wakeup\"}",
+                "name": "describe_native_tool"
+              },
+              "id": "call-1",
+              "type": "function"
+            }
+          ]
+        },
+        {
+          "content": "{\"name\": \"schedule_wakeup\", \"description\": \"Schedule ONE future agent invocation; the prompt fires back at the chosen time and survives restarts.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"delay_seconds\": {\"type\": \"integer\", \"minimum\": 60, \"maximum\": 86400}, \"prompt\": {\"type\": \"string\"}, \"reason\": {\"type\": \"string\"}}, \"required\": [\"delay_seconds\", \"prompt\", \"reason\"]}}",
+          "role": "tool",
+          "tool_call_id": "call-1"
+        }
+      ],
+      "model": "m",
+      "stream": true,
+      "stream_options": {
+        "include_usage": true
+      },
+      "tool_count": 28,
+      "tools_sha256": "09f2ded5db388616cf201d47d8ecb23b65401b149dc9451c15ee472099105ccd"
+    },
+    {
+      "max_tokens": 32768,
+      "messages": [
+        {
+          "content": "<SYSTEM-PROMPT: system_prompt.json>",
+          "role": "system"
+        },
+        {
+          "content": "do the task\n\n# Context status (auto-injected each turn)\n- Compaction trigger: 95% of window (gentle trim from 70%)\n- Current usage: 1 msgs, ~2 tokens (0.0% of 200,000)\n- Last compaction: (none this session)\n\nThis session may use 384 CPU(s). Size -j / -n / PAL to that, not to the machine's total.",
+          "role": "user"
+        },
+        {
+          "content": null,
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "function": {
+                "arguments": "{\"name\": \"schedule_wakeup\"}",
+                "name": "describe_native_tool"
+              },
+              "id": "call-1",
+              "type": "function"
+            }
+          ]
+        },
+        {
+          "content": "{\"name\": \"schedule_wakeup\", \"description\": \"Schedule ONE future agent invocation; the prompt fires back at the chosen time and survives restarts.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"delay_seconds\": {\"type\": \"integer\", \"minimum\": 60, \"maximum\": 86400}, \"prompt\": {\"type\": \"string\"}, \"reason\": {\"type\": \"string\"}}, \"required\": [\"delay_seconds\", \"prompt\", \"reason\"]}}",
+          "role": "tool",
+          "tool_call_id": "call-1"
+        }
+      ],
+      "model": "m",
+      "stream": true,
+      "stream_options": {
+        "include_usage": true
+      },
+      "tool_count": 29,
+      "tools_sha256": "760e40f5ae7b9f00ec77c268b41859bb01ec2c9c8506ce345b014a086699e07b"
+    }
+  ],
+  "returncode": 0,
+  "scenario": "deferred_describe",
+  "session": [
+    {
+      "content": "do the task",
+      "role": "user"
+    },
+    {
+      "content": "Scheduled.",
+      "role": "assistant"
+    }
+  ],
+  "system_prompt_chars": 48300,
+  "system_prompt_sha256": "e32e60936af5ae77b6c7b71f2a562d9c0d3b873c15a68b469392b5f59a8dd1dd",
+  "tool_calls": [
+    {
+      "arguments": {
+        "name": "schedule_wakeup"
+      },
+      "name": "describe_native_tool",
+      "result_head": "{\"name\": \"schedule_wakeup\", \"description\": \"Schedule ONE future agent invocation; the prompt fires back at the chosen time and survives restarts.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"delay_seconds\": {\"type\": \"integer\", \"minimu",
+      "verdict": "ok"
+    }
+  ],
+  "tool_surfaces": {
+    "09f2ded5db388616cf201d47d8ecb23b65401b149dc9451c15ee472099105ccd": [
+      {
+        "function": {
+          "description": "The full schema of one DELFIN tool whose schema is not in this request. Most tools are DEFERRED: their names are listed for you and their parameters are not, because 96 schemas cost 11,729 tokens on every request while 27 of them cover 99% of all calls. Call this for a deferred tool, then call the tool.\nDeferred tools: apply_patch, bash_kill, check_environment, cluster_propose, cron_create, cron_delete, cron_list, find_definition, find_references, forget, history_get, history_search, list_changes_made, make_plot, notebook_edit, notebook_read, orca_check_input, orchestrate, project_introspect, publish_report, push_notification, remember_permission, remember_permission_bundle, remote_trigger, schedule_wakeup, session_message, session_search, skill_propose_patch, skill_share, subagent_message, task_adopt, task_get, verify_source, watch_job, workflow_candidates, worktree_merge. Call describe_native_tool(name=...) for one of these before using it; its schema is not in this request.",
+          "name": "describe_native_tool",
+          "parameters": {
+            "properties": {
+              "name": {
+                "description": "The tool name, as the listing gives it.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "name"
+            ],
+            "type": "object"
+          }
+        },
+        "type": "function"
+      },
+      {
+        "function": {
+          "description": "Read a text file; ABSOLUTE path outside the workspace. Secret-deny: .ssh/, .env, keys, credentials.",
+          "name": "read_file",
+          "parameters": {
+            "properties": {
+              "around": {
+                "description": "Regex; ±10 lines around its match.",
+                "type": "string"
+              },
+              "limit": {
+                "description": "Max lines, default 200.",
+                "type": "integer"
+              },
+              "offset": {
+                "description": "First line, 1-based.",
+                "type": "integer"
+              },
+              "path": {
+                "type": "string"
+              },
+              "paths": {
+                "description": "Up to 4 more files; same options.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "path"
+            ],
+            "type": "object"
+          }
+        },
+        "type": "function"
+      },
+      {
+        "function": {
+          "description": "Purpose, requirements and manual section of one ORCA keyword; from the shipped dictionary, nothing runs.",
+          "name": "orca_explain",
+          "parameters": {
+            "properties": {
+              "word": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "word"
+            ],
+            "type": "object"
+          }
+        },
+        "type": "function"
+      },
+      {
+        "function": {
+          "description": "Save a DURABLE fact to memory, recalled in future sessions. Never transient details, secrets, or what code / DELFIN.MD / git hold. One fact each; a similar one merges; link others as [[slug]].",
+          "name": "remember",
+          "parameters": {
+            "properties": {
+              "evidence": {
+                "description": "kind:ref, e.g. test:<node>",
+                "type": "string"
+              },
+              "text": {
+                "description": "The single fact. For feedback/project add why + how to apply it.",
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "type": {
+                "description": "user=who they are; feedback=how to work; project=decision not in code/git; reference=URL; lesson=reusable advice, kept private; finding=fact for this run's agents. Default project.",
+                "enum": [
+                  "user",
+                  "feedback",
+                  "project",
+                  "reference",
+                  "lesson",
+                  "finding"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "text"
+            ],
+            "type": "object"
+          }
+        },
+        "type": "function"
+      },
+      {
+        "function": {
+          "description": "Regex search across files in the workspace. Returns matching lines with path and line number.",
+          "name": "grep_file",
+          "parameters": {
+            "properties": {
+              "max_results": {
+                "type": "integer"
+              },
+              "path": {
+                "description": "File or dir to search (default: all).",
+                "type": "string"
+              },
+              "pattern": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "pattern"
+            ],
+            "type": "object"
+          }
+        },
+        "type": "function"
+      },
+      {
+        "function": {
+          "description": "List files matching a glob, newest first. Default '*'. `path`: one dir.",
+          "name": "list_files",
+          "parameters": {
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "pattern": {
+                "type": "string"
+              }
+            },
+            "type": "object"
+          }
+        },
+        "type": "function"
+      },
+      {
+        "function": {
+          "description": "Create a file or fully overwrite an existing one; for an existing file call read_file first. Use the ABSOLUTE path outside the primary workspace. Returns a diff; use edit_file for partial changes.",
+          "name": "write_file",
+          "parameters": {
+            "properties": {
+              "content": {
+                "type": "string"
+              },
+              "mode": {
+                "enum": [
+                  "write",
+                  "append"
+                ],
+                "type": "string"
+              },
+              "path": {
+                "description": "Relative or absolute.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "path",
+              "content"
+            ],
+            "type": "object"
+          }
+        },
+        "type": "function"
+      },
+      {
+        "function": {
+          "description": "Replace an exact substring. The file must have been read with read_file first. old_string must match EXACTLY once unless replace_all=true, with indentation copied verbatim from the read_file output (drop the line-number prefix). Returns a diff. A whitespace-tolerant fallback retries a failed match and reports 'fuzzy match' — re-read the file then.",
+          "name": "edit_file",
+          "parameters": {
+            "properties": {
+              "new_string": {
+                "description": "Must differ from old_string.",
+                "type": "string"
+              },
+              "old_string": {
+                "description": "Exact text, with enough context to be unique.",
+                "type": "string"
+              },
+              "path": {
+                "description": "Relative or absolute.",
+                "type": "string"
+              },
+              "replace_all": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "path",
+              "old_string",
+              "new_string"
+            ],
+            "type": "object"
+          }
+        },
+        "type": "function"
+      },
+      {
+        "function": {
+          "description": "Apply an ordered list of edits to ONE file atomically: if any edit fails NOTHING is written. The file must have been read with read_file first.",
+          "name": "multi_edit",
+          "parameters": {
+            "properties": {
+              "edits": {
+                "description": "Applied in order.",
+                "items": {
+                  "properties": {
+                    "new_string": {
+                      "type": "string"
+                    },
+                    "old_string": {
+                      "type": "string"
+                    },
+                    "replace_all": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "old_string",
+                    "new_string"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "path": {
+                "description": "Relative or absolute.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "path",
+              "edits"
+            ],
+            "type": "object"
+          }
+        },
+        "type": "function"
+      },
+      {
+        "function": {
+          "description": "Run a shell command in the workspace; returns truncated stdout+stderr. Destructive patterns (rm -rf, dd, sudo, force-push, reset --hard, pipe-to-shell) are rejected. Raise timeout_s instead of sleep-polling.",
+          "name": "bash",
+          "parameters": {
+            "properties": {
+              "command": {
+                "type": "string"
+              },
+              "cwd": {
+                "description": "Relative or absolute path under an allowed root; default the workspace root. ALWAYS use this to enter another directory — never prepend `cd /path &&`, which defeats the auto-allow gate.",
+                "type": "string"
+              },
+              "description": {
+                "description": "One line (5-12 words) so the user can audit.",
+                "type": "string"
+              },
+              "timeout_s": {
+                "description": "Default 120, max 600.",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "command",
+              "description"
+            ],
+            "type": "object"
+          }
+        },
+        "type": "function"
+      },
+      {
+        "function": {
+          "description": "Start a long command (>~60s) and return a job_id IMMEDIATELY. Runs through the SAME safety gate as bash. Read output with bash_output, wait with bash_status(wait_seconds=300) — never tight-poll — stop with bash_kill. Hard timeout 24h.",
+          "name": "bash_background",
+          "parameters": {
+            "properties": {
+              "command": {
+                "type": "string"
+              },
+              "cwd": {
+                "description": "Relative or absolute under an allowed root.",
+                "type": "string"
+              },
+              "description": {
+                "description": "One line, so the user can audit.",
+                "type": "string"
+              },
+              "timeout_s": {
+                "description": "Hard kill (SIGTERM then SIGKILL). Default 86400.",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "command",
+              "description"
+            ],
+            "type": "object"
+          }
+        },
+        "type": "function"
+      },
+      {
+        "function": {
+          "description": "Status of a background job: running, exit_code (None while running), elapsed, command, cwd. Do NOT poll in a tight loop — it burns the tool-round budget; pass wait_seconds to block, then call again if still running. Re-checks without wait_seconds are auto-throttled.",
+          "name": "bash_status",
+          "parameters": {
+            "properties": {
+              "job_id": {
+                "type": "string"
+              },
+              "wait_seconds": {
+                "description": "Block until the job ends or this many seconds elapse (capped at 300/call). Default 0.",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "job_id"
+            ],
+            "type": "object"
+          }
+        },
+        "type": "function"
+      },
+      {
+        "function": {
+          "description": "Read a background job's output so far; safe while it runs. Truncated head+tail so a trailing traceback stays visible.",
+          "name": "bash_output",
+          "parameters": {
+            "properties": {
+              "head_lines": {
+                "type": "integer"
+              },
+              "job_id": {
+                "type": "string"
+              },
+              "tail_lines": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "job_id"
+            ],
+            "type": "object"
+          }
+        },
+        "type": "function"
+      },
+      {
+        "function": {
+          "description": "Web search; returns {title, url, snippet}. Only for facts not in the codebase or the indexed docs — search those first.",
+          "name": "web_search",
+          "parameters": {
+            "properties": {
+              "max_results": {
+                "type": "integer"
+              },
+              "query": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ],
+            "type": "object"
+          }
+        },
+        "type": "function"
+      },
+      {
+        "function": {
+          "description": "Fetch one URL as plain text (HTML stripped). Binaries and PDFs are refused; localhost, RFC1918 and *.internal hosts are blocked. 1 MB / 50k char cap.",
+          "name": "web_fetch",
+          "parameters": {
+            "properties": {
+              "timeout_s": {
+                "type": "integer"
+              },
+              "url": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "url"
+            ],
+            "type": "object"
+          }
+        },
+        "type": "function"
+      },
+      {
+        "function": {
+          "description": "Add a task to this session's list; tasks survive restarts of the same session. Starts 'pending'. Always pass the global `id` (not the display `seq`) to task_update/task_get.",
+          "name": "task_create",
+          "parameters": {
+            "properties": {
+              "active_form": {
+                "description": "Present-continuous form for spinners.",
+                "type": "string"
+              },
+              "blocked_by": {
+                "description": "Task ids that must finish first.",
+                "items": {
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              "description": {
+                "type": "string"
+              },
+              "subject": {
+                "description": "Imperative title, 3-8 words.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "subject"
+            ],
+            "type": "object"
+          }
+        },
+        "type": "function"
+      },
+      {
+        "function": {
+          "description": "Update status/text/blockers. 'in_progress' when starting (one at a time), 'completed' when done (refused from 'pending'); waiting on something is 'blocked' + blocked_reason.",
+          "name": "task_update",
+          "parameters": {
+            "properties": {
+              "active_form": {
+                "type": "string"
+              },
+              "add_blocked_by": {
+                "description": "Blocker ids to add.",
+                "items": {
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              "blocked_reason": {
+                "description": "What 'blocked' waits on (required).",
+                "type": "string"
+              },
+              "description": {
+                "type": "string"
+              },
+              "remove_blocked_by": {
+                "description": "Blocker ids to remove.",
+                "items": {
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              "status": {
+                "enum": [
+                  "pending",
+                  "in_progress",
+                  "blocked",
+                  "completed",
+                  "deleted"
+                ],
+                "type": "string"
+              },
+              "subject": {
+                "type": "string"
+              },
+              "task_id": {
+                "description": "Global id from task_create.",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "task_id"
+            ],
+            "type": "object"
+          }
+        },
+        "type": "function"
+      },
+      {
+        "function": {
+          "description": "List the current workspace's tasks; deleted ones are hidden by default.",
+          "name": "task_list",
+          "parameters": {
+            "properties": {
+              "all_sessions": {
+                "description": "Also list other sessions' open tasks; task_adopt(id) one before working on it.",
+                "type": "boolean"
+              },
+              "include_deleted": {
+                "type": "boolean"
+              }
+            },
+            "type": "object"
+          }
+        },
+        "type": "function"
+      },
+      {
+        "function": {
+          "description": "Run the project's tests (pytest/cargo/go/npm by target): counts incl. skipped; nothing_ran = none ran. Prefer it over bash; over 600s it becomes a job.",
+          "name": "run_tests",
+          "parameters": {
+            "properties": {
+              "background": {
+                "type": "boolean"
+              },
+              "pytest_args": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "target": {
+                "description": "Path or nodeid; empty = discover.",
+                "type": "string"
+              },
+              "timeout_s": {
+                "maximum": 1800,
+                "minimum": 5,
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          }
+        },
+        "type": "function"
+      },
+      {
+        "function": {
+          "description": "Report your final review/test verdict as STRUCTURED data. Call ONCE at the end of a critic/test/review turn, after your prose findings — the pipeline gate reads this tool call, so prose formatting can never flip a reject into an auto-continue.",
+          "name": "report_verdict",
+          "parameters": {
+            "properties": {
+              "criteria": {
+                "description": "One entry per acceptance criterion. Mark it UNTESTED if you did not run it — never guess PASS.",
+                "items": {
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "state": {
+                      "enum": [
+                        "PASS",
+                        "FAIL",
+                        "UNTESTED"
+                      ],
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "state"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "evidence": {
+                "description": "Commands run, exit codes, output seen.",
+                "type": "string"
+              },
+              "status": {
+                "enum": [
+                  "approve",
+                  "approve_with_risks",
+                  "reject"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "status"
+            ],
+            "type": "object"
+          }
+        },
+        "type": "function"
+      },
+      {
+        "function": {
+          "description": "Revert the AGENT's own recorded file changes. A file is restored only while its content still matches the recorded post-edit hash; anything changed since is reported as a conflict and left untouched. Agent-created files are deleted under the same check.",
+          "name": "undo_changes",
+          "parameters": {
+            "properties": {
+              "scope": {
+                "description": "How far back to revert.",
+                "enum": [
+                  "last",
+                  "turn",
+                  "session"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "scope"
+            ],
+            "type": "object"
+          }
+        },
+        "type": "function"
+      },
+      {
+        "function": {
+          "description": "Temporary git worktree on a fresh branch; run edits/bash inside the returned path so the user's tree stays untouched. exit_worktree auto-cleans it when nothing was committed.",
+          "name": "enter_worktree",
+          "parameters": {
+            "properties": {
+              "base_ref": {
+                "description": "This commit instead of HEAD, for a control run.",
+                "type": "string"
+              },
+              "branch_prefix": {
+                "type": "string"
+              },
+              "repo_dir": {
+                "description": "Git repo root; default the current workspace.",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          }
+        },
+        "type": "function"
+      },
+      {
+        "function": {
+          "description": "Tear down a worktree from enter_worktree; with keep_if_changed=true (default) one with commits or changes survives for review.",
+          "name": "exit_worktree",
+          "parameters": {
+            "properties": {
+              "keep_if_changed": {
+                "type": "boolean"
+              },
+              "path": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "path"
+            ],
+            "type": "object"
+          }
+        },
+        "type": "function"
+      },
+      {
+        "function": {
+          "description": "Delegate a self-contained task to an isolated sub-agent; returns one summary. All read-only except 'chemotion-eln', 'general-purpose', 'lab-specialist', 'metal-smiles-builder', 'reactivity-department', 'verifier', 'workflow-operator', 'xyz-editor', which may write; 'general-purpose' gets the parent's FULL permissions. resume_id resumes a finished run. Caps: 120 tool calls, 3600s, 16k output tokens.",
+          "name": "subagent",
+          "parameters": {
+            "properties": {
+              "background": {
+                "description": "Return at once; the report arrives later.",
+                "type": "boolean"
+              },
+              "description": {
+                "type": "string"
+              },
+              "isolation": {
+                "description": "'worktree': a fresh git worktree, so its edits stay off the user's tree.",
+                "enum": [
+                  "",
+                  "worktree"
+                ],
+                "type": "string"
+              },
+              "model": {
+                "description": "Omit for the default (read-only presets route to the cheap tier).",
+                "enum": [
+                  "parent",
+                  "cheap"
+                ],
+                "type": "string"
+              },
+              "output_schema": {
+                "description": "JSON Schema the FINAL message must match (subset: type, required, properties, enum, items); returned as 'structured_output'.",
+                "type": "object"
+              },
+              "prompt": {
+                "description": "Self-contained briefing — the sub-agent has NO context from this conversation. Goal, relevant files, what is ruled out, form of answer.",
+                "type": "string"
+              },
+              "resume_id": {
+                "description": "Finished run's sa_id.",
+                "type": "string"
+              },
+              "subagent_type": {
+                "enum": [
+                  "explore",
+                  "plan",
+                  "code-reviewer",
+                  "general-purpose",
+                  "chemistry-reviewer",
+                  "chemotion-eln",
+                  "data-extractor",
+                  "friction-analyst",
+                  "irc-checker",
+                  "lab-specialist",
+                  "method-researcher",
+                  "method-reviewer",
+                  "reactivity-department",
+                  "security-reviewer",
+                  "metal-smiles-builder",
+                  "swarm-lead",
+                  "ts-finder",
+                  "verifier",
+                  "workflow-operator",
+                  "xyz-editor"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "subagent_type",
+              "description",
+              "prompt"
+            ],
+            "type": "object"
+          }
+        },
+        "type": "function"
+      },
+      {
+        "function": {
+          "description": "A BACKGROUND subagent by sa_id: running, finished (final_text) or unknown.",
+          "name": "subagent_result",
+          "parameters": {
+            "properties": {
+              "sa_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "sa_id"
+            ],
+            "type": "object"
+          }
+        },
+        "type": "function"
+      },
+      {
+        "function": {
+          "description": "Invoke a skill — a playbook under .delfin/skills/. Returns the body to follow, or with delegate=true the finished result. Use on '/skill-name' or when one fits.\nAvailable skills: approach-a-task — Solve the task, and solve it the right way — goal first, evidence befo; build-a-workflow — Build the user a new DELFIN workflow — draft from DELFIN's catalog or ; calc-budget — Estimate a job's core-hours, memory, wall time and queue wait from sys; casscf-setup — CASSCF setup -- Set up a CASSCF/NEVPT2 calculation with a justified ac; cite-sources — Cite every method choice and reference value in an answer against the ; cluster-workflows — Run DELFIN's workflows efficiently on a SLURM cluster — submit through; code-find-the-cause — Search the concept and its synonyms, then read the caller, before prop; code-minimal-change — The smallest diff that fixes the cause; extend what exists before addi; code-mode — Write one short Python program against DELFIN's tools (as a typed API); code-reproduce-first — A failing run or test BEFORE any change, in a repository the user poin; code-verify-and-report — Red before the change, green after it, and say what was not run; conformer-search — Conformer search (GOAT / CREST) -- Run a requested conformer or global; conformer-shape-classification — Conformer shape classification -- Classify and rank conformers of an e; also: dashboard-find-and-explain-a-result, dashboard-recover-a-failed-job, dashboard-set-up-a-calculation, diagnose-failed-run, eln-attach-analysis, eln-create-sample, eln-find-elements, eln-move-elements, eln-take-over-scheme, energy-profile, energy-table, experiment-discipline, freq-thermochemistry, geometry-convergence-debug, git-errors, git-merge-conflicts, hand-over-checked-work, local-project, loops, merge, mlp-method, new-branch, operating, orca-spectra-ir-raman, orca-spectra-spin-occupier, orca-spectra-uvvis-esd, orca-ts-workflow, pipeline-build, pr, pr-until-green, push, recalc-failed, redox-potential, solvation-setup, swarm-lead, swarm-orchestrate, tddft-excited-states, tune-control, turbomole-method, workflow-integration, xtb-method",
+          "name": "skill",
+          "parameters": {
+            "properties": {
+              "args": {
+                "type": "string"
+              },
+              "delegate": {
+                "type": "boolean"
+              },
+              "name": {
+                "description": "Skill name, no slash.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "name"
+            ],
+            "type": "object"
+          }
+        },
+        "type": "function"
+      },
+      {
+        "function": {
+          "description": "Submit the finished plan for approval. ONLY in 'plan' mode, where write/edit/bash tools are blocked. On approval the mode switches to 'acceptEdits' (or the user's choice) so the next turn can execute it. Use ask_user_question for clarifying questions.",
+          "name": "exit_plan_mode",
+          "parameters": {
+            "properties": {
+              "plan": {
+                "description": "Markdown plan: every step in order, with anything risky or irreversible called out.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "plan"
+            ],
+            "type": "object"
+          }
+        },
+        "type": "function"
+      },
+      {
+        "function": {
+          "description": "Ask the user to choose; returns the chosen label(s). ALWAYS for a choice the user has and when they ask to be asked (\"ask me\", approval); never prose. Recommended first. Not plan approval (exit_plan_mode).",
+          "name": "ask_user_question",
+          "parameters": {
+            "properties": {
+              "header": {
+                "description": "Chip label, max 12 chars.",
+                "type": "string"
+              },
+              "multiSelect": {
+                "description": "Default false. Previews are single-select only.",
+                "type": "boolean"
+              },
+              "options": {
+                "description": "2-6 mutually exclusive choices; description is a one-line trade-off.",
+                "items": {
+                  "properties": {
+                    "description": {
+                      "type": "string"
+                    },
+                    "label": {
+                      "type": "string"
+                    },
+                    "preview": {
+                      "description": "Markdown shown beside the option — code, mockup or diff to compare.",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "label"
+                  ],
+                  "type": "object"
+                },
+                "maxItems": 6,
+                "minItems": 2,
+                "type": "array"
+              },
+              "question": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "question",
+              "options"
+            ],
+            "type": "object"
+          }
+        },
+        "type": "function"
+      }
+    ],
+    "760e40f5ae7b9f00ec77c268b41859bb01ec2c9c8506ce345b014a086699e07b": [
+      {
+        "function": {
+          "description": "The full schema of one DELFIN tool whose schema is not in this request. Most tools are DEFERRED: their names are listed for you and their parameters are not, because 96 schemas cost 11,729 tokens on every request while 27 of them cover 99% of all calls. Call this for a deferred tool, then call the tool.\nDeferred tools: apply_patch, bash_kill, check_environment, cluster_propose, cron_create, cron_delete, cron_list, find_definition, find_references, forget, history_get, history_search, list_changes_made, make_plot, notebook_edit, notebook_read, orca_check_input, orchestrate, project_introspect, publish_report, push_notification, remember_permission, remember_permission_bundle, remote_trigger, schedule_wakeup, session_message, session_search, skill_propose_patch, skill_share, subagent_message, task_adopt, task_get, verify_source, watch_job, workflow_candidates, worktree_merge. Call describe_native_tool(name=...) for one of these before using it; its schema is not in this request.",
+          "name": "describe_native_tool",
+          "parameters": {
+            "properties": {
+              "name": {
+                "description": "The tool name, as the listing gives it.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "name"
+            ],
+            "type": "object"
+          }
+        },
+        "type": "function"
+      },
+      {
+        "function": {
+          "description": "Read a text file; ABSOLUTE path outside the workspace. Secret-deny: .ssh/, .env, keys, credentials.",
+          "name": "read_file",
+          "parameters": {
+            "properties": {
+              "around": {
+                "description": "Regex; ±10 lines around its match.",
+                "type": "string"
+              },
+              "limit": {
+                "description": "Max lines, default 200.",
+                "type": "integer"
+              },
+              "offset": {
+                "description": "First line, 1-based.",
+                "type": "integer"
+              },
+              "path": {
+                "type": "string"
+              },
+              "paths": {
+                "description": "Up to 4 more files; same options.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "path"
+            ],
+            "type": "object"
+          }
+        },
+        "type": "function"
+      },
+      {
+        "function": {
+          "description": "Purpose, requirements and manual section of one ORCA keyword; from the shipped dictionary, nothing runs.",
+          "name": "orca_explain",
+          "parameters": {
+            "properties": {
+              "word": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "word"
+            ],
+            "type": "object"
+          }
+        },
+        "type": "function"
+      },
+      {
+        "function": {
+          "description": "Save a DURABLE fact to memory, recalled in future sessions. Never transient details, secrets, or what code / DELFIN.MD / git hold. One fact each; a similar one merges; link others as [[slug]].",
+          "name": "remember",
+          "parameters": {
+            "properties": {
+              "evidence": {
+                "description": "kind:ref, e.g. test:<node>",
+                "type": "string"
+              },
+              "text": {
+                "description": "The single fact. For feedback/project add why + how to apply it.",
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "type": {
+                "description": "user=who they are; feedback=how to work; project=decision not in code/git; reference=URL; lesson=reusable advice, kept private; finding=fact for this run's agents. Default project.",
+                "enum": [
+                  "user",
+                  "feedback",
+                  "project",
+                  "reference",
+                  "lesson",
+                  "finding"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "text"
+            ],
+            "type": "object"
+          }
+        },
+        "type": "function"
+      },
+      {
+        "function": {
+          "description": "Regex search across files in the workspace. Returns matching lines with path and line number.",
+          "name": "grep_file",
+          "parameters": {
+            "properties": {
+              "max_results": {
+                "type": "integer"
+              },
+              "path": {
+                "description": "File or dir to search (default: all).",
+                "type": "string"
+              },
+              "pattern": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "pattern"
+            ],
+            "type": "object"
+          }
+        },
+        "type": "function"
+      },
+      {
+        "function": {
+          "description": "List files matching a glob, newest first. Default '*'. `path`: one dir.",
+          "name": "list_files",
+          "parameters": {
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "pattern": {
+                "type": "string"
+              }
+            },
+            "type": "object"
+          }
+        },
+        "type": "function"
+      },
+      {
+        "function": {
+          "description": "Create a file or fully overwrite an existing one; for an existing file call read_file first. Use the ABSOLUTE path outside the primary workspace. Returns a diff; use edit_file for partial changes.",
+          "name": "write_file",
+          "parameters": {
+            "properties": {
+              "content": {
+                "type": "string"
+              },
+              "mode": {
+                "enum": [
+                  "write",
+                  "append"
+                ],
+                "type": "string"
+              },
+              "path": {
+                "description": "Relative or absolute.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "path",
+              "content"
+            ],
+            "type": "object"
+          }
+        },
+        "type": "function"
+      },
+      {
+        "function": {
+          "description": "Replace an exact substring. The file must have been read with read_file first. old_string must match EXACTLY once unless replace_all=true, with indentation copied verbatim from the read_file output (drop the line-number prefix). Returns a diff. A whitespace-tolerant fallback retries a failed match and reports 'fuzzy match' — re-read the file then.",
+          "name": "edit_file",
+          "parameters": {
+            "properties": {
+              "new_string": {
+                "description": "Must differ from old_string.",
+                "type": "string"
+              },
+              "old_string": {
+                "description": "Exact text, with enough context to be unique.",
+                "type": "string"
+              },
+              "path": {
+                "description": "Relative or absolute.",
+                "type": "string"
+              },
+              "replace_all": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "path",
+              "old_string",
+              "new_string"
+            ],
+            "type": "object"
+          }
+        },
+        "type": "function"
+      },
+      {
+        "function": {
+          "description": "Apply an ordered list of edits to ONE file atomically: if any edit fails NOTHING is written. The file must have been read with read_file first.",
+          "name": "multi_edit",
+          "parameters": {
+            "properties": {
+              "edits": {
+                "description": "Applied in order.",
+                "items": {
+                  "properties": {
+                    "new_string": {
+                      "type": "string"
+                    },
+                    "old_string": {
+                      "type": "string"
+                    },
+                    "replace_all": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "old_string",
+                    "new_string"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "path": {
+                "description": "Relative or absolute.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "path",
+              "edits"
+            ],
+            "type": "object"
+          }
+        },
+        "type": "function"
+      },
+      {
+        "function": {
+          "description": "Run a shell command in the workspace; returns truncated stdout+stderr. Destructive patterns (rm -rf, dd, sudo, force-push, reset --hard, pipe-to-shell) are rejected. Raise timeout_s instead of sleep-polling.",
+          "name": "bash",
+          "parameters": {
+            "properties": {
+              "command": {
+                "type": "string"
+              },
+              "cwd": {
+                "description": "Relative or absolute path under an allowed root; default the workspace root. ALWAYS use this to enter another directory — never prepend `cd /path &&`, which defeats the auto-allow gate.",
+                "type": "string"
+              },
+              "description": {
+                "description": "One line (5-12 words) so the user can audit.",
+                "type": "string"
+              },
+              "timeout_s": {
+                "description": "Default 120, max 600.",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "command",
+              "description"
+            ],
+            "type": "object"
+          }
+        },
+        "type": "function"
+      },
+      {
+        "function": {
+          "description": "Start a long command (>~60s) and return a job_id IMMEDIATELY. Runs through the SAME safety gate as bash. Read output with bash_output, wait with bash_status(wait_seconds=300) — never tight-poll — stop with bash_kill. Hard timeout 24h.",
+          "name": "bash_background",
+          "parameters": {
+            "properties": {
+              "command": {
+                "type": "string"
+              },
+              "cwd": {
+                "description": "Relative or absolute under an allowed root.",
+                "type": "string"
+              },
+              "description": {
+                "description": "One line, so the user can audit.",
+                "type": "string"
+              },
+              "timeout_s": {
+                "description": "Hard kill (SIGTERM then SIGKILL). Default 86400.",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "command",
+              "description"
+            ],
+            "type": "object"
+          }
+        },
+        "type": "function"
+      },
+      {
+        "function": {
+          "description": "Status of a background job: running, exit_code (None while running), elapsed, command, cwd. Do NOT poll in a tight loop — it burns the tool-round budget; pass wait_seconds to block, then call again if still running. Re-checks without wait_seconds are auto-throttled.",
+          "name": "bash_status",
+          "parameters": {
+            "properties": {
+              "job_id": {
+                "type": "string"
+              },
+              "wait_seconds": {
+                "description": "Block until the job ends or this many seconds elapse (capped at 300/call). Default 0.",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "job_id"
+            ],
+            "type": "object"
+          }
+        },
+        "type": "function"
+      },
+      {
+        "function": {
+          "description": "Read a background job's output so far; safe while it runs. Truncated head+tail so a trailing traceback stays visible.",
+          "name": "bash_output",
+          "parameters": {
+            "properties": {
+              "head_lines": {
+                "type": "integer"
+              },
+              "job_id": {
+                "type": "string"
+              },
+              "tail_lines": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "job_id"
+            ],
+            "type": "object"
+          }
+        },
+        "type": "function"
+      },
+      {
+        "function": {
+          "description": "Web search; returns {title, url, snippet}. Only for facts not in the codebase or the indexed docs — search those first.",
+          "name": "web_search",
+          "parameters": {
+            "properties": {
+              "max_results": {
+                "type": "integer"
+              },
+              "query": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ],
+            "type": "object"
+          }
+        },
+        "type": "function"
+      },
+      {
+        "function": {
+          "description": "Fetch one URL as plain text (HTML stripped). Binaries and PDFs are refused; localhost, RFC1918 and *.internal hosts are blocked. 1 MB / 50k char cap.",
+          "name": "web_fetch",
+          "parameters": {
+            "properties": {
+              "timeout_s": {
+                "type": "integer"
+              },
+              "url": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "url"
+            ],
+            "type": "object"
+          }
+        },
+        "type": "function"
+      },
+      {
+        "function": {
+          "description": "Add a task to this session's list; tasks survive restarts of the same session. Starts 'pending'. Always pass the global `id` (not the display `seq`) to task_update/task_get.",
+          "name": "task_create",
+          "parameters": {
+            "properties": {
+              "active_form": {
+                "description": "Present-continuous form for spinners.",
+                "type": "string"
+              },
+              "blocked_by": {
+                "description": "Task ids that must finish first.",
+                "items": {
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              "description": {
+                "type": "string"
+              },
+              "subject": {
+                "description": "Imperative title, 3-8 words.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "subject"
+            ],
+            "type": "object"
+          }
+        },
+        "type": "function"
+      },
+      {
+        "function": {
+          "description": "Update status/text/blockers. 'in_progress' when starting (one at a time), 'completed' when done (refused from 'pending'); waiting on something is 'blocked' + blocked_reason.",
+          "name": "task_update",
+          "parameters": {
+            "properties": {
+              "active_form": {
+                "type": "string"
+              },
+              "add_blocked_by": {
+                "description": "Blocker ids to add.",
+                "items": {
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              "blocked_reason": {
+                "description": "What 'blocked' waits on (required).",
+                "type": "string"
+              },
+              "description": {
+                "type": "string"
+              },
+              "remove_blocked_by": {
+                "description": "Blocker ids to remove.",
+                "items": {
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              "status": {
+                "enum": [
+                  "pending",
+                  "in_progress",
+                  "blocked",
+                  "completed",
+                  "deleted"
+                ],
+                "type": "string"
+              },
+              "subject": {
+                "type": "string"
+              },
+              "task_id": {
+                "description": "Global id from task_create.",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "task_id"
+            ],
+            "type": "object"
+          }
+        },
+        "type": "function"
+      },
+      {
+        "function": {
+          "description": "List the current workspace's tasks; deleted ones are hidden by default.",
+          "name": "task_list",
+          "parameters": {
+            "properties": {
+              "all_sessions": {
+                "description": "Also list other sessions' open tasks; task_adopt(id) one before working on it.",
+                "type": "boolean"
+              },
+              "include_deleted": {
+                "type": "boolean"
+              }
+            },
+            "type": "object"
+          }
+        },
+        "type": "function"
+      },
+      {
+        "function": {
+          "description": "Run the project's tests (pytest/cargo/go/npm by target): counts incl. skipped; nothing_ran = none ran. Prefer it over bash; over 600s it becomes a job.",
+          "name": "run_tests",
+          "parameters": {
+            "properties": {
+              "background": {
+                "type": "boolean"
+              },
+              "pytest_args": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "target": {
+                "description": "Path or nodeid; empty = discover.",
+                "type": "string"
+              },
+              "timeout_s": {
+                "maximum": 1800,
+                "minimum": 5,
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          }
+        },
+        "type": "function"
+      },
+      {
+        "function": {
+          "description": "Report your final review/test verdict as STRUCTURED data. Call ONCE at the end of a critic/test/review turn, after your prose findings — the pipeline gate reads this tool call, so prose formatting can never flip a reject into an auto-continue.",
+          "name": "report_verdict",
+          "parameters": {
+            "properties": {
+              "criteria": {
+                "description": "One entry per acceptance criterion. Mark it UNTESTED if you did not run it — never guess PASS.",
+                "items": {
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "state": {
+                      "enum": [
+                        "PASS",
+                        "FAIL",
+                        "UNTESTED"
+                      ],
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "state"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "evidence": {
+                "description": "Commands run, exit codes, output seen.",
+                "type": "string"
+              },
+              "status": {
+                "enum": [
+                  "approve",
+                  "approve_with_risks",
+                  "reject"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "status"
+            ],
+            "type": "object"
+          }
+        },
+        "type": "function"
+      },
+      {
+        "function": {
+          "description": "Revert the AGENT's own recorded file changes. A file is restored only while its content still matches the recorded post-edit hash; anything changed since is reported as a conflict and left untouched. Agent-created files are deleted under the same check.",
+          "name": "undo_changes",
+          "parameters": {
+            "properties": {
+              "scope": {
+                "description": "How far back to revert.",
+                "enum": [
+                  "last",
+                  "turn",
+                  "session"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "scope"
+            ],
+            "type": "object"
+          }
+        },
+        "type": "function"
+      },
+      {
+        "function": {
+          "description": "Temporary git worktree on a fresh branch; run edits/bash inside the returned path so the user's tree stays untouched. exit_worktree auto-cleans it when nothing was committed.",
+          "name": "enter_worktree",
+          "parameters": {
+            "properties": {
+              "base_ref": {
+                "description": "This commit instead of HEAD, for a control run.",
+                "type": "string"
+              },
+              "branch_prefix": {
+                "type": "string"
+              },
+              "repo_dir": {
+                "description": "Git repo root; default the current workspace.",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          }
+        },
+        "type": "function"
+      },
+      {
+        "function": {
+          "description": "Tear down a worktree from enter_worktree; with keep_if_changed=true (default) one with commits or changes survives for review.",
+          "name": "exit_worktree",
+          "parameters": {
+            "properties": {
+              "keep_if_changed": {
+                "type": "boolean"
+              },
+              "path": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "path"
+            ],
+            "type": "object"
+          }
+        },
+        "type": "function"
+      },
+      {
+        "function": {
+          "description": "Delegate a self-contained task to an isolated sub-agent; returns one summary. All read-only except 'chemotion-eln', 'general-purpose', 'lab-specialist', 'metal-smiles-builder', 'reactivity-department', 'verifier', 'workflow-operator', 'xyz-editor', which may write; 'general-purpose' gets the parent's FULL permissions. resume_id resumes a finished run. Caps: 120 tool calls, 3600s, 16k output tokens.",
+          "name": "subagent",
+          "parameters": {
+            "properties": {
+              "background": {
+                "description": "Return at once; the report arrives later.",
+                "type": "boolean"
+              },
+              "description": {
+                "type": "string"
+              },
+              "isolation": {
+                "description": "'worktree': a fresh git worktree, so its edits stay off the user's tree.",
+                "enum": [
+                  "",
+                  "worktree"
+                ],
+                "type": "string"
+              },
+              "model": {
+                "description": "Omit for the default (read-only presets route to the cheap tier).",
+                "enum": [
+                  "parent",
+                  "cheap"
+                ],
+                "type": "string"
+              },
+              "output_schema": {
+                "description": "JSON Schema the FINAL message must match (subset: type, required, properties, enum, items); returned as 'structured_output'.",
+                "type": "object"
+              },
+              "prompt": {
+                "description": "Self-contained briefing — the sub-agent has NO context from this conversation. Goal, relevant files, what is ruled out, form of answer.",
+                "type": "string"
+              },
+              "resume_id": {
+                "description": "Finished run's sa_id.",
+                "type": "string"
+              },
+              "subagent_type": {
+                "enum": [
+                  "explore",
+                  "plan",
+                  "code-reviewer",
+                  "general-purpose",
+                  "chemistry-reviewer",
+                  "chemotion-eln",
+                  "data-extractor",
+                  "friction-analyst",
+                  "irc-checker",
+                  "lab-specialist",
+                  "method-researcher",
+                  "method-reviewer",
+                  "reactivity-department",
+                  "security-reviewer",
+                  "metal-smiles-builder",
+                  "swarm-lead",
+                  "ts-finder",
+                  "verifier",
+                  "workflow-operator",
+                  "xyz-editor"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "subagent_type",
+              "description",
+              "prompt"
+            ],
+            "type": "object"
+          }
+        },
+        "type": "function"
+      },
+      {
+        "function": {
+          "description": "A BACKGROUND subagent by sa_id: running, finished (final_text) or unknown.",
+          "name": "subagent_result",
+          "parameters": {
+            "properties": {
+              "sa_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "sa_id"
+            ],
+            "type": "object"
+          }
+        },
+        "type": "function"
+      },
+      {
+        "function": {
+          "description": "Invoke a skill — a playbook under .delfin/skills/. Returns the body to follow, or with delegate=true the finished result. Use on '/skill-name' or when one fits.\nAvailable skills: approach-a-task — Solve the task, and solve it the right way — goal first, evidence befo; build-a-workflow — Build the user a new DELFIN workflow — draft from DELFIN's catalog or ; calc-budget — Estimate a job's core-hours, memory, wall time and queue wait from sys; casscf-setup — CASSCF setup -- Set up a CASSCF/NEVPT2 calculation with a justified ac; cite-sources — Cite every method choice and reference value in an answer against the ; cluster-workflows — Run DELFIN's workflows efficiently on a SLURM cluster — submit through; code-find-the-cause — Search the concept and its synonyms, then read the caller, before prop; code-minimal-change — The smallest diff that fixes the cause; extend what exists before addi; code-mode — Write one short Python program against DELFIN's tools (as a typed API); code-reproduce-first — A failing run or test BEFORE any change, in a repository the user poin; code-verify-and-report — Red before the change, green after it, and say what was not run; conformer-search — Conformer search (GOAT / CREST) -- Run a requested conformer or global; conformer-shape-classification — Conformer shape classification -- Classify and rank conformers of an e; also: dashboard-find-and-explain-a-result, dashboard-recover-a-failed-job, dashboard-set-up-a-calculation, diagnose-failed-run, eln-attach-analysis, eln-create-sample, eln-find-elements, eln-move-elements, eln-take-over-scheme, energy-profile, energy-table, experiment-discipline, freq-thermochemistry, geometry-convergence-debug, git-errors, git-merge-conflicts, hand-over-checked-work, local-project, loops, merge, mlp-method, new-branch, operating, orca-spectra-ir-raman, orca-spectra-spin-occupier, orca-spectra-uvvis-esd, orca-ts-workflow, pipeline-build, pr, pr-until-green, push, recalc-failed, redox-potential, solvation-setup, swarm-lead, swarm-orchestrate, tddft-excited-states, tune-control, turbomole-method, workflow-integration, xtb-method",
+          "name": "skill",
+          "parameters": {
+            "properties": {
+              "args": {
+                "type": "string"
+              },
+              "delegate": {
+                "type": "boolean"
+              },
+              "name": {
+                "description": "Skill name, no slash.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "name"
+            ],
+            "type": "object"
+          }
+        },
+        "type": "function"
+      },
+      {
+        "function": {
+          "description": "Submit the finished plan for approval. ONLY in 'plan' mode, where write/edit/bash tools are blocked. On approval the mode switches to 'acceptEdits' (or the user's choice) so the next turn can execute it. Use ask_user_question for clarifying questions.",
+          "name": "exit_plan_mode",
+          "parameters": {
+            "properties": {
+              "plan": {
+                "description": "Markdown plan: every step in order, with anything risky or irreversible called out.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "plan"
+            ],
+            "type": "object"
+          }
+        },
+        "type": "function"
+      },
+      {
+        "function": {
+          "description": "Ask the user to choose; returns the chosen label(s). ALWAYS for a choice the user has and when they ask to be asked (\"ask me\", approval); never prose. Recommended first. Not plan approval (exit_plan_mode).",
+          "name": "ask_user_question",
+          "parameters": {
+            "properties": {
+              "header": {
+                "description": "Chip label, max 12 chars.",
+                "type": "string"
+              },
+              "multiSelect": {
+                "description": "Default false. Previews are single-select only.",
+                "type": "boolean"
+              },
+              "options": {
+                "description": "2-6 mutually exclusive choices; description is a one-line trade-off.",
+                "items": {
+                  "properties": {
+                    "description": {
+                      "type": "string"
+                    },
+                    "label": {
+                      "type": "string"
+                    },
+                    "preview": {
+                      "description": "Markdown shown beside the option — code, mockup or diff to compare.",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "label"
+                  ],
+                  "type": "object"
+                },
+                "maxItems": 6,
+                "minItems": 2,
+                "type": "array"
+              },
+              "question": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "question",
+              "options"
+            ],
+            "type": "object"
+          }
+        },
+        "type": "function"
+      },
+      {
+        "function": {
+          "description": "Schedule ONE future agent invocation; the prompt fires back at the chosen time and survives restarts.",
+          "name": "schedule_wakeup",
+          "parameters": {
+            "properties": {
+              "delay_seconds": {
+                "maximum": 86400,
+                "minimum": 60,
+                "type": "integer"
+              },
+              "prompt": {
+                "type": "string"
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "delay_seconds",
+              "prompt",
+              "reason"
+            ],
+            "type": "object"
+          }
+        },
+        "type": "function"
+      }
+    ]
+  }
+}
