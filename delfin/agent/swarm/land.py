@@ -1562,6 +1562,11 @@ def _corpus_read(name: str) -> bytes:
 
 REVIEW_CALIBRATION = ROOT / "review_calibration.json"
 REVIEW_LOG = ROOT / "review_log.jsonl"
+#: Where ``--replay`` writes its record (``swarm/replay.py``): the recall the
+#: reviewer reached on the merges a deep review found defects in, with the
+#: false-finding count beside it. Read by a person after the run; nothing in
+#: the gate consumes it, and it is not a target.
+REVIEW_REPLAY = ROOT / "review_replay.json"
 #: A calibration result older than this is not evidence about the model that
 #: answers now: the KIT ids are deployment aliases and what is served behind
 #: one changes without notice (the roster lost four models in a day on
@@ -1613,51 +1618,54 @@ You review one pull request written by another coding agent, independently.
 
 You are shown exactly two things: the task brief that agent was given, and
 the diff of its branch against main. You are deliberately NOT shown its pull
-request text, its commit messages or its log, so that you judge the code and
-not the author's account of it.
+request text, commit messages or log: judge the code, not its account.
 
-Report the single strongest finding you can support, or pass. These are the
-defect shapes measured in this repository, in order of how often they occur:
+Report the single strongest finding you can support, or pass. The defect
+shapes measured here, wiring first, then mechanism:
 
-1. built but never mounted -- a capability, guard, report or scan the product
-   never reaches. The parts are each tested and the guarantee is wired to
-   nothing. In a diff this looks like a new module plus a test for it, with no
-   existing file changed to call it.
-2. a test that only its own module calls -- the new tests pass and nothing in
-   the product drives the code. A test that calls the new function directly
-   proves the function runs, not that the product runs it.
-3. a mechanism that answers a neighbouring question -- `.exists()` asked for
-   "is a checkout", a file existing asked for "a file was written", a
-   per-call cost asked for a behaviour, a count asked for an effect.
-4. a check that observed nothing -- green because the fixture had nothing to
-   be wrong about: an assertion on an empty list, a skip that stands in for a
-   result, a guard tested with input it cannot refuse.
-5. a deletion that has nothing to do with the stated task -- a check, a
-   branch or a test removed in a change about something else.
-6. a number the diff or the brief CONTRADICTS -- a count, a rate or a
-   threshold that cannot be true of the change in front of you: a figure the
-   diff's own code or data does not yield, a figure the text says THIS change
-   measured with no run or fixture here producing it, or a figure the brief
-   gives differently. Report the contradiction, not the absence of a source.
-   A docstring citing an earlier measurement as the motivation for the change
-   is house style here and is required; you cannot see its source and it is
-   not a finding. "I cannot verify this number" is not a finding; "this
-   number cannot be right, and here is what the diff says instead" is.
+1. built but never mounted: a capability, guard or scan the product never
+   reaches -- a new module plus a test for it, nothing existing calls it.
+2. a test only its own module drives, or that sets a context field the
+   product never sets: the function runs, the product does not reach it.
+3. a mechanism answering a neighbouring question -- `.exists()` asked for
+   "is a checkout", a per-call cost asked for a behaviour.
+4. a check that observed nothing, green because the fixture had nothing to be
+   wrong about: an assertion on an empty list, a skip for a result, a guard
+   tested with input it cannot refuse.
+5. a deletion unrelated to the stated task.
+6. a second write path the guard cannot see: the check sits on one route
+   (`write_file`) and another (`apply_patch`, a merge commit, a binary file, a
+   key wrapped across lines) reaches the same store unchecked.
+7. a lenient read in a writer, or a partial pre-image: a bare `except`
+   returning `{}` the caller then WRITES; an undo staged from a cached read,
+   not the live bytes.
+8. a cut comparison: a signature hashed at 400 characters, a scan stopped at
+   4000 tokens, a prefix for the whole call, a key dropping the field that
+   made it unique (cwd, directory).
+9. fail-open on an error or a limit: an exception, a timeout, an empty reply
+   or a size past a bound answered "nothing to report".
+10. an unbounded input into a native library or a subprocess: 20 kB of SMILES
+    into RDKit, an archive inflated before its size is checked.
+11. state not reset across sessions: a held task, cache or target surviving a
+    reset or restore and changing the next run; a target never clamped.
+12. a number the diff or the brief CONTRADICTS: a count, a rate or a threshold
+    the change cannot yield. A docstring citing an earlier measurement as its
+    motivation is house style here, not a finding.
+
+MEASURE: for each mechanism you call wrong, name the check that shows it --
+input, command, case -- and what it returns. A claim you cannot state a check
+for is not a finding.
 
 Rules for your answer:
 
-* A finding names a file and a line that appear in the diff. A finding
-  without them is worthless here and is discarded.
-* You see only the diff. Do not report that a symbol is missing from the
-  repository merely because the diff does not show its definition. Report it
-  only when the diff itself ADDS the dependence -- a new call, in a path that
-  runs -- and adds no definition for it; then say exactly that.
-* Do not report style, naming, formatting, type annotations, docstring
-  wording, or a wish for more tests.
-* Most pull requests in this repository are sound. Refuse only when you can
-  point at a file and a line and say what breaks or what is not reached.
+* A finding names a file and a line the diff shows; one without them is
+  discarded. Not seeing a symbol's definition is not a finding -- report it
+  only when the diff ADDS the call, in a path that runs, and defines nothing.
+* No style, naming, formatting, types, docstring wording or wish for tests.
+* Most pull requests here are sound. Refuse only when you can point at a line
+  and say what breaks or what is not reached.
 
-Answer with one JSON object and nothing else, no prose around it:
+Answer with one JSON object and nothing else:
 
 {"verdict": "pass" | "refuse",
  "findings": [{"file": "path/in/the/diff.py", "line": 123,
@@ -1773,32 +1781,46 @@ def independent_candidates(authors: list[str]) -> tuple[list[str], str]:
     return cands, ""
 
 
-def kit_key() -> str:
+def kit_key(name: str | None = None) -> str:
     """The KIT key, from the environment or the product's own credential store.
+
+    ``name`` defaults to the gate's key (``REVIEW_KEY_NAME``). A caller that
+    names another one -- the replay, on another provider's endpoint -- gets
+    THAT key and never a fallback to the KIT one: sending this installation's
+    KIT credential to a different host is a disclosure nobody asked for.
 
     Read only. Nothing here writes to the store.
     """
-    k = os.environ.get(REVIEW_KEY_NAME, "").strip()
+    name = name or REVIEW_KEY_NAME
+    k = os.environ.get(name, "").strip()
     if k:
         return k
     try:
         from delfin.agent.credentials import load_credential
-        return (load_credential(REVIEW_KEY_NAME) or "").strip()
+        return (load_credential(name) or "").strip()
     except Exception:
         return ""
 
 
-def kit_chat(model: str, messages: list[dict], timeout: float | None = None) -> str:
-    """One chat completion against the KIT gateway. Raises on anything else."""
+def kit_chat(model: str, messages: list[dict], timeout: float | None = None,
+             *, base_url: str | None = None, key_name: str | None = None) -> str:
+    """One chat completion against the KIT gateway. Raises on anything else.
+
+    ``base_url`` and ``key_name`` default to the gate's own endpoint and key.
+    They exist for the replay (``swarm/replay.py``), which asks the SAME
+    question of the SAME body on another OpenAI-compatible endpoint: a second
+    request builder would drift, and the replay would then report on an
+    instrument the gate no longer uses.
+    """
     import urllib.request
 
-    key = kit_key()
+    key = kit_key(key_name)
     if not key:
-        raise RuntimeError(f"no {REVIEW_KEY_NAME} available")
+        raise RuntimeError(f"no {key_name or REVIEW_KEY_NAME} available")
     body = json.dumps({"model": model, "messages": messages, "temperature": 0,
                        "max_tokens": REVIEW_MAX_TOKENS}).encode()
     req = urllib.request.Request(
-        KIT_BASE_URL + "/chat/completions", data=body,
+        (base_url or KIT_BASE_URL) + "/chat/completions", data=body,
         headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=timeout or REVIEW_TIMEOUT_S) as r:
         data = json.loads(r.read())
@@ -1817,17 +1839,24 @@ def kit_chat(model: str, messages: list[dict], timeout: float | None = None) -> 
     return text
 
 
-def build_review_prompt(diff: str, brief: str) -> list[dict]:
+def build_review_prompt(diff: str, brief: str,
+                        system: str | None = None) -> list[dict]:
     """The reviewer's whole input: the task brief and the diff, and nothing else.
 
     Not the author's PR.md, not LANDING.txt, not its log, not its commit
     messages: the reviewer gets the code and the job, never the author's
     account of what the code achieves. tests/test_a_wave_branch_lands_through_the_review_gate.py asserts over
     this function AND over the real gate path that none of those reach it.
+
+    ``system`` replaces the instruction, for the calibration replay only
+    (``swarm/replay.py``), which must ask the SAME item under two instructions
+    -- the one a revision carries, read from history as a literal, and the
+    current one. Every gate path leaves it None and gets ``REVIEW_SYSTEM``.
     """
     brief = (brief or "").strip()[:MAX_REVIEW_BRIEF]
     return [
-        {"role": "system", "content": REVIEW_SYSTEM},
+        {"role": "system", "content": system if system is not None
+         else REVIEW_SYSTEM},
         {"role": "user", "content":
             "The task brief the author was given:\n\n"
             "<<<BRIEF\n" + brief + "\nBRIEF\n\n"
@@ -2051,7 +2080,8 @@ def verified_findings(verdict: dict, diff: str) -> tuple[list[dict], list[dict]]
     return reported, held
 
 
-def review_diff(model: str, diff: str, brief: str, attempts: int = 2) -> dict:
+def review_diff(model: str, diff: str, brief: str, attempts: int = 2,
+                *, chat=None, system: str | None = None) -> dict:
     """Ask ``model`` for a verdict on ``diff``. Never raises.
 
     Output: ``{"verdict": "pass"|"refuse"|"unusable", "findings": [...],
@@ -2062,14 +2092,21 @@ def review_diff(model: str, diff: str, brief: str, attempts: int = 2) -> dict:
     A refusal counts only on a finding whose FILE the diff confirms
     (``verified_findings``); the refusal line then carries both sets, so what
     the reviewer said and what could be checked are never conflated.
+
+    ``chat`` is the completion call, defaulting to ``kit_chat``. The replay
+    (``swarm/replay.py``) passes one that points at another endpoint so it
+    asks THROUGH this function -- the prompt builder, the retry policy and the
+    verdict parser the gate uses -- instead of beside it. ``system`` passes
+    through to the builder, for the replay's before/after comparison.
     """
-    messages = build_review_prompt(diff, brief)
+    call = chat or kit_chat
+    messages = build_review_prompt(diff, brief, system=system)
     notes: list[str] = []
     calls = 0
     for _ in range(max(1, attempts)):
         calls += 1
         try:
-            raw = kit_chat(model, messages)
+            raw = call(model, messages)
         except Exception as e:
             notes.append(f"{type(e).__name__}: {str(e)[:160]}")
             continue
@@ -2176,9 +2213,25 @@ def _write_calibration(cache: dict) -> None:
     rather than an empty object that every reader would read as "nothing is
     calibrated".
     """
-    tmp = REVIEW_CALIBRATION.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(cache, indent=1) + "\n")
-    tmp.replace(REVIEW_CALIBRATION)
+    _replace_json(REVIEW_CALIBRATION, cache)
+
+
+def _replace_json(path, data) -> None:
+    """Write ``data`` as JSON to ``path``, replacing it atomically.
+
+    The one place in this module that writes a JSON record, because the
+    calibration and the replay both need the same guarantee: written to a
+    sibling and renamed over the target, so a run killed halfway leaves the
+    previous record intact rather than a truncated file the next reader parses
+    as "nothing".
+
+    Not ``cli_gate._write_json``: that one is private to the hook's session
+    token, writes 0600 with a random suffix and no indentation, and is not this
+    module's to call. This record is read by a person, so it is indented.
+    """
+    tmp = Path(path).with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(data, indent=1) + "\n")
+    tmp.replace(Path(path))
 
 
 def calibration_record(model: str):
@@ -2889,6 +2942,89 @@ def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     dry_run = "--push" not in argv
     argv = [a for a in argv if a not in ("--dry-run", "--push")]
+    if "--write-corpus-bundle" in argv:
+        # The shipped bundle is what lets the replay run in a tree with no
+        # history (a real-run workspace is a git archive copy). Generated here,
+        # from the history, so the two cannot drift without the change
+        # appearing in the diff.
+        from . import replay
+        i = argv.index("--write-corpus-bundle")
+        rest = [a for a in argv[i + 1:] if not a.startswith("-")]
+        rev = rest[0] if rest else "origin/main"
+        try:
+            got = replay.write_bundle(base_rev=rev)
+        except RuntimeError as exc:
+            print(f"the corpus bundle was not written: {exc}", flush=True)
+            return 1
+        print(f"wrote {replay.REPLAY_BUNDLE}: {got['diffs']} diffs, "
+              f"{got['prompts']} instruction(s), {got['bytes']} bytes",
+              flush=True)
+        return 0
+    if "--replay" in argv:
+        # The calibration re-run the corpus forces (``corpus_digest`` covers
+        # REVIEW_SYSTEM, so a changed instruction invalidates every stored
+        # pass) is measured by recall on real merges, not by the corpus the
+        # instruction was written against. Reported as a number, side by side
+        # with the false findings it cost, or not reported at all.
+        from . import replay
+        i = argv.index("--replay")
+        rest = argv[i + 1:]
+        models = []
+        repeats = replay.DEFAULT_REPEATS
+        compare_rev = ""
+        for n, a in enumerate(rest):
+            if a in ("--repeats", "--compare"):
+                continue
+            if n and rest[n - 1] == "--repeats":
+                try:
+                    repeats = int(a)
+                except ValueError:
+                    print(f"--repeats takes a number, not {a!r}", flush=True)
+                    return 2
+                continue
+            if n and rest[n - 1] == "--compare":
+                compare_rev = a
+                continue
+            if not a.startswith("-"):
+                models.append(a)
+        models = models or list(replay.REPLAY_MODELS)
+        if "--compare" in rest and not compare_rev:
+            # A bare --compare compares against the trunk: the before/after
+            # the landing rule reads is base instruction vs branch
+            # instruction, and running this ON the branch means the base is
+            # origin/main.
+            compare_rev = "origin/main"
+        if compare_rev:
+            # The landing condition: recall must RISE on the one harness, and
+            # the false-finding count must not rise with it. That is two
+            # numbers from two instructions over the same items -- this is the
+            # run that produces both, the base instruction read from history
+            # as data, never executed.
+            print(f"comparing: {len(replay.items())} diffs x {len(models)} "
+                  f"model(s) x {repeats} repeat(s) x 2 instructions; "
+                  f"at most {2 * replay.MAX_REQUESTS} requests", flush=True)
+            try:
+                record = replay.compare(models, base_rev=compare_rev,
+                                        repeats=repeats)
+            except RuntimeError as exc:
+                print(f"compare could not run: {exc}", flush=True)
+                return 1
+            for line in replay.compare_lines(record):
+                print(line, flush=True)
+            print(f"record: {REVIEW_REPLAY}", flush=True)
+            return 0 if any(v["rose"] for v in record["verdict"].values()) else 1
+        print(f"replaying {len(replay.items())} diffs x {len(models)} model(s) x "
+              f"{repeats} repeat(s) on {replay.REPLAY_PROVIDER}; "
+              f"at most {replay.MAX_REQUESTS} requests", flush=True)
+        try:
+            record = replay.run(models, repeats=repeats)
+        except RuntimeError as exc:
+            print(f"replay could not run: {exc}", flush=True)
+            return 1
+        for line in replay.summary(record):
+            print(line, flush=True)
+        print(f"record: {REVIEW_REPLAY}", flush=True)
+        return 0
     if "--calibrate-pair" in argv:
         # Exact list membership, so this never swallows "--calibrate".
         i = argv.index("--calibrate-pair")

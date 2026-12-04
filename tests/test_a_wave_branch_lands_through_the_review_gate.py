@@ -888,9 +888,20 @@ def test_an_abstention_is_not_scored_as_a_wrong_answer():
 
 def test_the_calibration_file_has_exactly_one_writer():
     """Two copies of one atomic write drift. The model and the pair
-    calibration must go through the same function."""
+    calibration must go through the same function.
+
+    The atomic replace lives in one helper (``_replace_json``), which the
+    calibration reaches through ``_write_calibration``. Before that helper
+    existed the same rename was written inline; both spellings satisfy the
+    invariant, so this counts the atomic replaces rather than one literal --
+    and demands exactly one, so a second copy of the write still fails here.
+    """
     src = Path(pr_bot.__file__).read_text()
-    assert src.count("tmp.replace(REVIEW_CALIBRATION)") == 1
+    atomic = (src.count("tmp.replace(Path(path))")
+              + src.count("tmp.replace(REVIEW_CALIBRATION)"))
+    assert atomic == 1, f"{atomic} atomic writes of one record; two drift"
+    assert ("_replace_json(REVIEW_CALIBRATION, cache)" in src
+            or "def _write_calibration" in src)
     assert "def _write_calibration" in src
     assert src.count("_write_calibration(cache)") >= 2
 
