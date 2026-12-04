@@ -291,3 +291,29 @@ def test_a_diff_the_history_does_not_hold_is_reported_not_swallowed():
     ghost = replay.Item("ghost", "defect", "0" * 40, ("gone.py",), ("x",))
     with pytest.raises(RuntimeError):
         replay.diff_for(ghost, replay.replay_repo())
+
+
+def test_regenerating_an_unchanged_corpus_reproduces_the_bytes(tmp_path, monkeypatch):
+    """The bundle is a function of the corpus, not of the clock.
+
+    The manifest tells the reader to regenerate and to trust the diff: "the two
+    cannot drift without the change appearing in the diff". That was false by
+    construction -- gzip stamps its own mtime from the clock, so every
+    regeneration differed byte for byte with no corpus change, and a
+    regeneration commit showed a binary rewrite every time.
+
+    This asserts the property that makes the sentence true: two runs, seconds
+    apart, land on the same bytes. It would fail on any run that lets the
+    container take the time, which is why the write is pinned to ``mtime=0``.
+    """
+    out = tmp_path / "bundle.tar.gz"
+    monkeypatch.setattr(replay, "REPLAY_BUNDLE", out)
+    first = replay.write_bundle()
+    stamp_first = out.read_bytes()
+    second = replay.write_bundle()
+    stamp_second = out.read_bytes()
+    assert first["bytes"] == second["bytes"] >= 1
+    assert stamp_first == stamp_second, (
+        "the same corpus wrote two different archives: the container took the "
+        "time instead of the content")
+

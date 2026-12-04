@@ -272,6 +272,7 @@ def write_bundle(base_rev: str = "origin/main", repo=None) -> dict:
     Output: ``{"diffs", "subjects", "prompts", "bytes"}`` -- what was written,
     counted, so the person sees the change rather than trusting it.
     """
+    import gzip
     import io
     import json
     import tarfile
@@ -292,23 +293,31 @@ def write_bundle(base_rev: str = "origin/main", repo=None) -> dict:
                 "hand-edit.",
         "base_rev": base_rev, "subjects": subjects}, indent=1, sort_keys=True)
     buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
-        def _add(name, text):
-            data = text.encode("utf-8", "surrogateescape")
-            info = tarfile.TarInfo(name)
-            info.size, info.mtime, info.mode = len(data), 0, 0o644
-            tar.addfile(info, io.BytesIO(data))
-        for commit, text in sorted(diffs.items()):
-            _add(f"{commit}.diff", text)
-        _add("manifest.json", manifest)
-        for rev, text in sorted(prompts.items()):
-            # A rev may carry "/" (origin/main); the name is sanitised so the
-            # member is one flat file, and the manifest keeps the real rev.
-            _add(f"prompt-{rev.replace('/', '__')}.txt", text)
-    REPLAY_BUNDLE.write_bytes(buf.getvalue())
+    # The gzip container carries its own mtime, and tarfile fills it from the
+    # clock. That alone made every regeneration differ byte for byte even when
+    # the corpus was unchanged -- the very drift the manifest note says the
+    # diff would show. A zero mtime makes the bytes a function of the content,
+    # so regenerating an unchanged corpus reproduces the tracked file exactly.
+    with io.BytesIO() as raw:
+        with gzip.GzipFile(fileobj=raw, mode="wb", mtime=0) as gz:
+            with tarfile.open(fileobj=gz, mode="w") as tar:
+                def _add(name, text):
+                    data = text.encode("utf-8", "surrogateescape")
+                    info = tarfile.TarInfo(name)
+                    info.size, info.mtime, info.mode = len(data), 0, 0o644
+                    tar.addfile(info, io.BytesIO(data))
+                for commit, text in sorted(diffs.items()):
+                    _add(f"{commit}.diff", text)
+                _add("manifest.json", manifest)
+                for rev, text in sorted(prompts.items()):
+                    # A rev may carry "/" (origin/main); the name is sanitised so the
+                    # member is one flat file, and the manifest keeps the real rev.
+                    _add(f"prompt-{rev.replace('/', '__')}.txt", text)
+        written = raw.getvalue()
+    REPLAY_BUNDLE.write_bytes(written)
     _bundle_cache.clear()
     return {"diffs": len(diffs), "subjects": len(subjects),
-            "prompts": len(prompts), "bytes": len(buf.getvalue())}
+            "prompts": len(prompts), "bytes": len(written)}
 
 
 def replay_repo():
