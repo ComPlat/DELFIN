@@ -187,16 +187,14 @@ def test_a_settings_refresh_leaves_no_widgets_behind(tmp_path, description,
 
 # -- the calculations browser ----------------------------------------------------
 
-def _browser_tab(tmp_path):
+def _browser_tab(tmp_path, monkeypatch):
     """The archive tab, which is the one whose table has its buttons wired."""
-    import os
-
     from delfin.dashboard import tab_calculations_browser as browser
     from delfin.dashboard.context import DashboardContext
 
     for name in ("calc", "archive", "office", "home"):
         (tmp_path / name).mkdir(exist_ok=True)
-    os.environ["DELFIN_VOILA_ROOT_DIR"] = str(tmp_path)
+    monkeypatch.setenv("DELFIN_VOILA_ROOT_DIR", str(tmp_path))
     ctx = DashboardContext(calc_dir=tmp_path / "archive",
                            archive_dir=tmp_path / "archive",
                            office_dir=tmp_path / "office")
@@ -205,13 +203,13 @@ def _browser_tab(tmp_path):
     return refs
 
 
-def test_a_table_column_rebuild_leaves_no_widgets_behind(tmp_path):
+def test_a_table_column_rebuild_leaves_no_widgets_behind(tmp_path, monkeypatch):
     """A preset change collects the columns and rebuilds every row.
 
     Sixty widgets per rebuild at three columns, and the column count does
     not change, so none of that growth was a new row on the page.
     """
-    refs = _browser_tab(tmp_path)
+    refs = _browser_tab(tmp_path, monkeypatch)
     state = refs["sheet_state"]
     refs["calc_table_add_col_btn"].click()
     refs["calc_table_add_col_btn"].click()    # three columns
@@ -227,21 +225,20 @@ def test_a_table_column_rebuild_leaves_no_widgets_behind(tmp_path):
     assert len(state["table_col_defs"]) == 3, "and the column count is unchanged"
 
 
-def test_the_remote_archives_table_rebuild_leaves_no_widgets_behind(tmp_path):
+def test_the_remote_archives_table_rebuild_leaves_no_widgets_behind(tmp_path,
+                                                                   monkeypatch):
     """The remote archive carries the same table; it leaked 130 per rebuild.
 
     A preset change rebuilds every row and adds no column, so no growth at
     all is legitimate here (measured: 130 widgets per rebuild before the
     fix, 0 after).
     """
-    import os
-
     from delfin.dashboard import tab_remote_archive as remote
     from delfin.dashboard.context import DashboardContext
 
     for name in ("calc", "archive", "office", "home"):
         (tmp_path / name).mkdir(exist_ok=True)
-    os.environ.setdefault("DELFIN_VOILA_ROOT_DIR", str(tmp_path))
+    monkeypatch.setenv("DELFIN_VOILA_ROOT_DIR", str(tmp_path))
     ctx = DashboardContext(calc_dir=tmp_path / "archive",
                            archive_dir=tmp_path / "archive",
                            office_dir=tmp_path / "office")
