@@ -410,9 +410,9 @@ a.delfin-agent-own-window:focus-visible { outline: 2px solid #93c5fd;
 .delfin-path-suggest { max-height: 300px; }
 .delfin-path-option:hover, .delfin-path-option.delfin-path-active {
     background: #dbeafe !important; color: #0f172a; }
-/* The folder browser under the box: quick access, path bar with "up",
-   the sub-folders of the folder it is in (click selects, double-click
-   goes in). */
+/* The folder browser under the box: quick access, path bar with "up"
+   and "Open", the sub-folders of the folder it is in (click selects;
+   double-click, Enter or "Open" goes in). */
 .delfin-folder-quick-row { gap: 4px; flex-wrap: wrap; align-items: center; }
 .delfin-folder-quick-label { font-size: 10px; color: #94a3b8; margin-right: 2px; }
 .delfin-folder-quick { width: auto !important; max-width: 100%;
@@ -428,6 +428,11 @@ a.delfin-agent-own-window:focus-visible { outline: 2px solid #93c5fd;
     padding: 0 !important; margin: 0 4px 0 0 !important; border: 0;
     background: transparent !important; color: #334155; font-size: 13px; }
 .delfin-folder-up:hover:not([disabled]) { background: #e2e8f0 !important; }
+.delfin-folder-go { width: auto !important; height: 22px !important;
+    padding: 0 10px !important; margin: 0 0 0 auto !important;
+    border: 1px solid #cbd5e1; border-radius: 4px;
+    background: #ffffff !important; color: #1d4ed8; font-size: 11px; }
+.delfin-folder-go:hover:not([disabled]) { background: #dbeafe !important; }
 .delfin-folder-crumb { width: auto !important; height: 22px !important;
     padding: 0 4px !important; margin: 0 !important; border: 0;
     background: transparent !important; color: #1d4ed8; font-size: 12px;
@@ -517,8 +522,23 @@ _PATH_KEYS_JS = """\
             if (j === i && b.scrollIntoView) b.scrollIntoView({block: 'nearest'});
         });
     }
+    // A folder of the browser is gone into (double-click, or Enter on the
+    // focused row): the kernel learns of it through the form's hidden
+    // field (ipywidgets buttons know only single clicks).
+    function openRow(e, b) {
+        var form = b && b.closest('.delfin-session-form');
+        var q = form && form.querySelector('.delfin-folder-open input');
+        if (!q) return;
+        e.preventDefault();
+        q.value = JSON.stringify({path: b.getAttribute('title') || '', at: Date.now()});
+        q.dispatchEvent(new Event('input', {bubbles: true}));
+    }
     document.addEventListener('keydown', function (e) {
         var t = e.target;
+        if (e.key === 'Enter' && t && t.closest && t.closest('.delfin-folder-row')) {
+            openRow(e, t.closest('.delfin-folder-row'));
+            return;
+        }
         if (!t || !t.closest || t.tagName !== 'INPUT') return;
         var host = t.closest('.delfin-path-input');
         var form = host && t.closest('.delfin-session-form');
@@ -547,17 +567,9 @@ _PATH_KEYS_JS = """\
             if (cancel) { e.preventDefault(); cancel.click(); }
         }
     }, true);
-    // A double-click on a folder of the browser goes into it: the kernel
-    // learns of it through the form's hidden field (ipywidgets buttons
-    // know only single clicks).
     document.addEventListener('dblclick', function (e) {
         var b = e.target && e.target.closest && e.target.closest('.delfin-folder-row');
-        var form = b && b.closest('.delfin-session-form');
-        var q = form && form.querySelector('.delfin-folder-open input');
-        if (!q) return;
-        e.preventDefault();
-        q.value = JSON.stringify({path: b.getAttribute('title') || '', at: Date.now()});
-        q.dispatchEvent(new Event('input', {bubbles: true}));
+        if (b) openRow(e, b);
     }, true);
     document.addEventListener('click', function (e) {
         var b = e.target && e.target.closest && e.target.closest('.delfin-path-option');
@@ -1256,6 +1268,26 @@ def default_workspace(ctx: Any) -> str:
 _PICKER_MAX = 200
 
 
+def _known_dirs(ctx: Any) -> list[str]:
+    """DELFIN's own directories the dashboard names: the default, the
+    agent workspace, the calculations and the DELFIN checkout."""
+    out: list[str] = []
+    for d in (default_workspace(ctx), getattr(ctx, "agent_dir", None),
+              getattr(ctx, "calc_dir", None), getattr(ctx, "repo_dir", None)):
+        text = str(d or "").strip()
+        if text and text not in out:
+            out.append(text)
+    return out
+
+
+def working_boundary(ctx: Any):
+    """Where a session of this person may work: one rule for the folder
+    browser, the Tab completion and the Start button
+    (delfin.dashboard.folder_browser.Boundary)."""
+    from delfin.dashboard.folder_browser import Boundary
+    return Boundary(known=_known_dirs(ctx))
+
+
 def workspace_choices(ctx: Any, typed: str = "") -> list[str]:
     """Directories offered for a new session.
 
@@ -1278,13 +1310,21 @@ def workspace_choices(ctx: Any, typed: str = "") -> list[str]:
     decision is made once per sidecar -- the subfolders of one worktree all
     find the same record (measured before: 199 presence reads for 200
     entries, 200 ms per keystroke).
+
+    A folder outside ``working_boundary`` -- another account's home, the
+    directory of the homes, another person's folder in people mode -- is
+    never offered.
     """
     rows: list = []
     decided: dict = {}
+    try:
+        boundary = working_boundary(ctx)
+    except Exception:
+        return []
 
     def _offer(text: str) -> bool:
         text = str(text or "").strip()
-        if not text:
+        if not text or not boundary.allows(text):
             return False
         try:
             side = read_worktree_sidecar(text)
@@ -1304,9 +1344,7 @@ def workspace_choices(ctx: Any, typed: str = "") -> list[str]:
         return decided[key]
 
     out: list[str] = []
-    for d in (default_workspace(ctx), getattr(ctx, "agent_dir", None),
-              getattr(ctx, "calc_dir", None), getattr(ctx, "repo_dir", None)):
-        text = str(d or "").strip()
+    for text in _known_dirs(ctx):
         if _offer(text) and text not in out:
             out.append(text)
     for text in _folders_like(typed):
@@ -2475,12 +2513,17 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
     # The folder browser (delfin.dashboard.folder_browser): quick access,
     # the path bar with "up", the sub-folders of the folder it is in. A
     # click selects a folder (the box shows it, Start uses it), a
-    # double-click goes into it; it opens in the home directory.
+    # double-click, Enter or "Open" goes into it; it opens in the home
+    # directory.
     folder_quick = _classed(widgets.HBox(), "delfin-folder-quick-row")
     folder_up = _classed(widgets.Button(description="\u2191",
                                         tooltip="Up one folder"),
                          "delfin-folder-up")
-    folder_bar = _classed(widgets.HBox([folder_up]), "delfin-folder-bar")
+    folder_go = _classed(widgets.Button(description="Open", disabled=True,
+                                        tooltip="Go into the selected folder"),
+                         "delfin-folder-go")
+    folder_bar = _classed(widgets.HBox([folder_up, folder_go]),
+                          "delfin-folder-bar")
     folder_list = _classed(widgets.VBox(), "delfin-folder-list")
     folder_open = _classed(widgets.Text(
         value="", continuous_update=True,
@@ -4502,6 +4545,7 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
         # in the home directory, the box keeps the default folder.
         path_suggest.children = ()
         view["suggested"] = None
+        folder_view["typed"] = None
         _fill_quick()
         _browse(str(Path.home()), select=False)
         new_form.layout.display = ""
@@ -4512,12 +4556,26 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
         new_form.layout.display = "none"
         new_btn.layout.display = ""
 
+    def _refused_here(target: str) -> bool:
+        """Say why *target* may not be worked in (working_boundary, the
+        rule the browser and the completion follow); True when refused."""
+        try:
+            why = working_boundary(ctx).refusal(target)
+        except Exception:
+            why = "The folder could not be checked."
+        if why:
+            _say(f"{_short_path(target)} cannot be the working directory: "
+                 f"{why} Pick a folder of your own.")
+        return bool(why)
+
     def _on_start(_btn=None) -> None:
         where = str(workdir_box.value or "").strip()
         if where and not Path(where).expanduser().is_dir():
             _say(f"Not a directory: {where}")
             return
         target = str(Path(where).expanduser()) if where else ""
+        if _refused_here(target or default_workspace(ctx)):
+            return
         plain = plain_workspace(target or default_workspace(ctx)) \
             if (own_worktree_box.value
                 and own_worktree_box.layout.display != "none") else False
@@ -4573,6 +4631,8 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
         where = str(workdir_box.value or "").strip()
         target = str(Path(where).expanduser()) if where \
             else default_workspace(ctx)
+        if _refused_here(target):
+            return
         try:
             made = start_session_worktree(target, ask=lambda _q: True)
             target = made["path"]
@@ -4650,7 +4710,10 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
         _refresh_folder_choices(change)
         typed = str((change or {}).get("new") or "").strip()
         browser = folder_view["browser"]
-        if typed and browser is not None and browser.allowed(typed):
+        if typed and browser is not None and browser.allowed(typed, typed=True):
+            # A hidden folder in the home is shown only when typed: going
+            # in further from there is allowed, clicking into another not.
+            folder_view["typed"] = browser.hidden_top(typed)
             _browse(typed, select=False)
         else:
             _mark_selected()
@@ -4659,15 +4722,15 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
 
     # -- the folder browser -------------------------------------------------
 
-    folder_view: dict[str, Any] = {"browser": None, "at": "", "rows": {}}
+    folder_view: dict[str, Any] = {"browser": None, "at": "", "rows": {},
+                                   "typed": None}
 
     def _quick_folders() -> list:
         """The quick-access folders: the ones the dashboard knows (the
         default, the agent workspace, calculations, the DELFIN checkout),
         then the latest few saved sessions worked in. Existing folders
         only, a held session worktree left out."""
-        known = [default_workspace(ctx), getattr(ctx, "agent_dir", None),
-                 getattr(ctx, "calc_dir", None), getattr(ctx, "repo_dir", None)]
+        known = _known_dirs(ctx)
         recent: list = []
         try:
             from delfin.agent import session_store as _store
@@ -4700,7 +4763,15 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
     def _fill_quick() -> None:
         quick = _quick_folders()
         from delfin.dashboard.folder_browser import Browser
-        folder_view["browser"] = Browser(roots=quick)
+        # Quick access is browsable only inside the home or DELFIN's own
+        # directories (Browser drops the rest, a recent "/" among them).
+        try:
+            boundary = working_boundary(ctx)
+        except Exception:
+            boundary = None
+        folder_view["browser"] = Browser(roots=quick, boundary=boundary)
+        quick = [p for p in quick
+                 if folder_view["browser"].root_of(p) is not None]
         buttons = [_classed(widgets.HTML("Quick access"),
                             "delfin-folder-quick-label")]
         for path in quick:
@@ -4731,13 +4802,19 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
                 row.add_class("delfin-folder-selected")
             else:
                 row.remove_class("delfin-folder-selected")
+        folder_go.disabled = want not in folder_view["rows"]
 
     def _browse(path: str, *, select: bool = True) -> None:
         """Show the folders in *path*; with ``select``, it is also the
         folder Start uses (a double-click, the path bar, up, quick access)."""
         if folder_view["browser"] is None:
             _fill_quick()
-        shown = folder_view["browser"].listing(path)
+        b = folder_view["browser"]
+        top = folder_view["typed"]
+        real = os.path.realpath(os.path.expanduser(str(path)))
+        typed = top is not None and (real == str(top)
+                                     or real.startswith(str(top) + os.sep))
+        shown = b.listing(path, typed=typed)
         if shown["error"]:
             _say(shown["error"])
             return
@@ -4751,7 +4828,7 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
             c.on_click(lambda _b, _p=where: _browse(_p))
             bar.append(c)
         folder_up.disabled = shown["up"] is None
-        folder_bar.children = tuple(bar)
+        folder_bar.children = tuple(bar) + (folder_go,)
         rows: dict = {}
         for name, where in shown["folders"]:
             r = _classed(widgets.Button(description="\U0001F4C1 " + name,
@@ -4788,7 +4865,15 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
         if path:
             _browse(path)
 
+    def _on_folder_go(_btn=None) -> None:
+        """Go into the selected folder (Open: keyboard and touch)."""
+        want = os.path.realpath(os.path.expanduser(
+            str(workdir_box.value or "").strip())) if workdir_box.value else ""
+        if want and want in folder_view["rows"]:
+            _browse(want)
+
     folder_up.on_click(_on_folder_up)
+    folder_go.on_click(_on_folder_go)
     folder_open.observe(_on_folder_open, names="value")
     def _on_stop_all(_btn=None) -> None:
         """Two clicks: the first arms the button for a few seconds."""
@@ -4991,6 +5076,7 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
         "form": {"new": new_btn, "workdir": workdir_box,
                  "folders": folder_list, "folder_bar": folder_bar,
                  "folder_up": folder_up, "folder_open": folder_open,
+                 "folder_go": folder_go,
                  "folder_quick": folder_quick,
                  "folder_at": lambda: folder_view["at"],
                  "own_worktree": own_worktree_box, "start": start_btn,
