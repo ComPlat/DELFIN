@@ -6681,25 +6681,6 @@ def build_parser() -> argparse.ArgumentParser:
         help="The report as JSON instead of lines")
     oracle_p.set_defaults(func=_run_oracle_subcommand)
 
-    # chemdarwin — the seams another team's swarm extends (package cf2).
-    # The oracle half is the minimal working path end to end: cli.main
-    # reaches XtbOracle, which answers one of its three outcomes.
-    chem_p = sub.add_parser(
-        "chemdarwin",
-        help="ChemDarwin foundation seams (measure one candidate with xTB)")
-    chem_p.add_argument(
-        "geometry",
-        help="Path to the candidate's geometry file (.xyz)")
-    chem_p.add_argument(
-        "--workspace", default="",
-        help="Run directory for the measurement (default: the current "
-             "directory)")
-    chem_p.add_argument(
-        "--property", default="homo_lumo_gap_eV",
-        help="Which declared property to answer (homo_lumo_gap_eV, "
-             "energy_Eh)")
-    chem_p.set_defaults(func=_run_chemdarwin_subcommand)
-
     # verify — check a stored run manifest against what derives again now.
     #
     # NOT "replay". In this field replay means RE-EXECUTION: ReproZip,
@@ -8379,6 +8360,83 @@ def build_parser() -> argparse.ArgumentParser:
                      help="render: minutes before the walltime end for the "
                           "checkpoint signal (0..60)")
     dur.set_defaults(func=_cmd_durable)
+
+    def _cmd_chemdarwin(args):
+        from delfin.agent.chemdarwin import benchmark as _bench
+        action = getattr(args, "chemdarwin_action", "") or ""
+        if action != "bench":
+            print("usage: delfin-agent chemdarwin bench [options]",
+                  file=sys.stderr)
+            return 2
+        # `--seed` is repeatable and defaults to None, so an absent flag means
+        # the declared default list rather than an empty sweep that would
+        # print a header and no rows.
+        seeds = tuple(args.seed) if args.seed else (1, 2, 3, 4, 5, 6,
+                                                    7, 8, 9, 10, 11, 12)
+        report = _bench.run_benchmark(
+            budget=args.budget,
+            seeds=seeds,
+            problem=_bench.Onemax(length=args.length),
+        )
+        if args.json:
+            import json as _json
+            print(_json.dumps({
+                "problem": report.problem,
+                "budget": report.budget,
+                "seeds": list(report.seeds),
+                "records": [r.as_dict() for r in report.records],
+            }, indent=2))
+        else:
+            print(_bench.format_report(report))
+        return 0
+
+    # chemdarwin — the seams another team's swarm extends (package cf2).
+    # One subcommand, two actions: `oracle` measures one candidate with xTB
+    # (the minimal working path end to end -- cli.main reaches XtbOracle,
+    # which answers one of its three outcomes), `bench` runs the GA-vs-random
+    # comparison at equal budget. SEPARATE from the top-level `bench`, which
+    # runs the canned-task LLM suite: a person reading --help must not
+    # confuse a search-strategy benchmark with it. Wired AFTER
+    # _cmd_chemdarwin's definition: the registration reads the name, so an
+    # earlier block would hit UnboundLocalError at parser build.
+    chem_p = sub.add_parser(
+        "chemdarwin",
+        help="ChemDarwin foundation seams (measure a candidate, run the "
+             "built-in benchmark)")
+    chem_sub = chem_p.add_subparsers(dest="chemdarwin_action", required=True)
+    chem_oracle = chem_sub.add_parser(
+        "oracle",
+        help="Measure one candidate through the xTB oracle seam")
+    chem_oracle.add_argument(
+        "geometry",
+        help="Path to the candidate's geometry file (.xyz)")
+    chem_oracle.add_argument(
+        "--workspace", default="",
+        help="Run directory for the measurement (default: the current "
+             "directory)")
+    chem_oracle.add_argument(
+        "--property", default="homo_lumo_gap_eV",
+        help="Which declared property to answer (homo_lumo_gap_eV, "
+             "energy_Eh)")
+    chem_oracle.set_defaults(func=_run_chemdarwin_subcommand)
+    chem_bench = chem_sub.add_parser(
+        "bench",
+        help="Run the built-in GA-vs-random comparison at fixed seeds and "
+             "equal budget; prints one row per (strategy, seed)")
+    chem_bench.add_argument(
+        "--budget", type=int, default=200,
+        help="Evaluations per arm per seed, identical for every arm "
+             "(default 200)")
+    chem_bench.add_argument(
+        "--seed", type=int, action="append", default=None,
+        help="A seed to run; repeatable. Default: 1..12")
+    chem_bench.add_argument(
+        "--length", type=int, default=20,
+        help="onemax bit length (default 20)")
+    chem_bench.add_argument(
+        "--json", action="store_true",
+        help="Print the records as JSON")
+    chem_bench.set_defaults(func=_cmd_chemdarwin)
 
     return p
 

@@ -48,7 +48,8 @@ def test_a_measured_gap_answers_through_cli_main(tmp_path, monkeypatch, capsys):
     )
 
     geom = _geometry(tmp_path)
-    code = main(["chemdarwin", str(geom), "--workspace", str(tmp_path)])
+    code = main(["chemdarwin", "oracle", str(geom),
+                 "--workspace", str(tmp_path)])
     out = capsys.readouterr().out
     assert code == 0, out
     assert "4.25" in out
@@ -89,7 +90,7 @@ def test_cli_main_reaches_the_real_subcommand_body(tmp_path, capsys):
         parser.parse_args(["chemdarwin", "--help"])
 
     parsed = parser.parse_args(
-        ["chemdarwin", "x.xyz", "--workspace", "/tmp/w"])
+        ["chemdarwin", "oracle", "x.xyz", "--workspace", "/tmp/w"])
     assert parsed.func is _run_chemdarwin_subcommand
 
 
@@ -101,7 +102,8 @@ def test_a_missing_geometry_fails_with_a_reason_through_cli_main(tmp_path, capsy
     """
     geom = _geometry(tmp_path)
     missing = tmp_path / "absent.xyz"
-    code = main(["chemdarwin", str(missing), "--workspace", str(tmp_path)])
+    code = main(["chemdarwin", "oracle", str(missing),
+                 "--workspace", str(tmp_path)])
     err = capsys.readouterr().err
     assert code == 1
     assert "FAILED" in err
