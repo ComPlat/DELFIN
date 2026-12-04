@@ -229,7 +229,7 @@ def test_a_pem_block_in_a_commit_message_is_refused(swarm):
     """A private key is not a vendor-prefixed token, so the vendor patterns
     alone would miss it; the PEM block is its own shape."""
     _ready_branch(swarm)
-    pem = "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA\n-----END RSA PRIVATE KEY-----"
+    pem = "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA\n-----END RSA PRIVATE KEY-----"  # secret-guard: allow (synthetic DELFIN test sample)
     _commit(swarm, "add the deploy key\n\n" + pem)
     _gate(swarm)
     text = _landing(swarm)
