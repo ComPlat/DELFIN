@@ -82,3 +82,26 @@ def test_a_repo_name_appearing_only_in_a_constant_is_not_flagged():
     a repository path does not make an unrelated child (here a sleep) a
     DELFIN child -- only the argv of the start call is read."""
     assert _delfin_children(Path("planted.py"), _BENCH_CONST) == 0
+
+
+_FILE_RELATIVE = '''import subprocess, sys
+from pathlib import Path
+def test_runs_a_sibling_script():
+    subprocess.run([sys.executable, str(Path(__file__).resolve().parent / "x.py")], check=True)
+'''
+
+_LITERAL_PATH = '''import subprocess, sys
+def test_runs_a_literal_script():
+    subprocess.run([sys.executable, "scripts/x.py"], check=True)
+'''
+
+
+def test_a_script_next_to_the_test_file_is_flagged():
+    """The argv names a script by ``Path(__file__)`` and no ROOT/REPO
+    name: still a file of this repository, still DELFIN's code."""
+    assert _delfin_children(Path("planted.py"), _FILE_RELATIVE) == 4
+
+
+def test_a_literal_repository_path_is_flagged():
+    """The argv names a script by a literal ``scripts/`` path."""
+    assert _delfin_children(Path("planted.py"), _LITERAL_PATH) == 3
