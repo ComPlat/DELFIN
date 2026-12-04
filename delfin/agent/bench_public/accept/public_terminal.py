@@ -20,6 +20,8 @@ there is nothing there that could have failed.
 
 from __future__ import annotations
 
+import os
+
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -47,11 +49,20 @@ def test_command(runtime: str) -> list[str]:
     """The command that runs the task's tests inside the container.
 
     ``pytest -q`` and not ``python -m pytest``: a task's image is its own,
-    and the console script is what its ``tests/`` were written against. The
-    directory is the attempt workdir, so the tests see the tree the agent
-    edited and nothing of the harness's.
+    and the console script is what its ``tests/`` were written against.
+
+    The tests run from ``/tests`` — a copy staged into the container AFTER
+    the agent step — never from ``/work``: the agent must not be able to
+    load a ``conftest.py`` into the run, plant a ``pytest.ini`` that
+    rewrites the collection, or empty the item list and force the exit
+    code. ``--rootdir``/``--confcutdir`` pin pytest to the staged copy;
+    ``-p no:cacheprovider`` and ``PYTHONDONTWRITEBYTECODE=1`` keep the run
+    from writing into either tree.
     """
-    return ["pytest", "-q", "/work"]
+    return ["pytest", "-q",
+            "-p", "no:cacheprovider",
+            "--rootdir=/tests", "--confcutdir=/tests",
+            "/tests"]
 
 
 def accept(task, workdir: Path, *, runtime: str = "auto",
@@ -59,9 +70,10 @@ def accept(task, workdir: Path, *, runtime: str = "auto",
     """Run ``task.tests_dir`` inside the container and map the exit code.
 
     ``workdir`` is the attempt's work directory — the host side of the bind
-    mount the agent edited. The task's ``tests/`` are copied into it under
-    their own name before the run, so the tests command sees them at
-    ``/work/tests`` whatever the agent did to the rest of the tree.
+    mount the agent edited. The task's ``tests/`` are copied INTO the
+    attempt container (``docker cp``) after the agent step, so pytest sees
+    the tree the agent worked on at ``/work`` and runs its own tests from
+    ``/tests``, which the agent never had write access to.
     """
     tests_dir = Path(task.tests_dir)
     if not tests_dir.is_dir():
@@ -81,11 +93,25 @@ def accept(task, workdir: Path, *, runtime: str = "auto",
     except OSError as exc:
         return Verdict(None, f"the task's tests could not be staged: {exc}")
 
-    argv = _setup.attempt_argv(
-        chosen, task.image, test_command(chosen),
-        mounts=((str(workdir), _setup.WORKDIR, "rw"),),
-    )
-    code, out = _setup.run_argv(argv, env=None, timeout_s=timeout_s)
+    # Stage the tests INTO the container from the private work dir copy.
+    # The agent has already run; this copy is what pytest reads, and no
+    # conftest.py under /work reaches it.
+    container_name = _setup.attempt_container_name(workdir)
+    copy_in = _setup.copy_in_argv(chosen, container_name, staged, "/tests")
+    code, out = _setup.run_argv(copy_in, env=None, timeout_s=timeout_s)
+    if code != 0:
+        return Verdict(None, f"the task's tests could not be staged into "
+                             f"the container (exit {code}): "
+                             f"{out.strip()[-400:]}", exit_code=code)
+
+    argv = _setup.exec_argv(chosen, container_name, test_command(chosen),
+                            workdir="/tests")
+    # Merge, never replace: run_argv's env is the child's WHOLE environment,
+    # so passing only the flag would strip PATH and the runtime could not
+    # be found at all.
+    env = dict(os.environ)
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    code, out = _setup.run_argv(argv, env=env, timeout_s=timeout_s)
     if code in (126, 127) or code == _setup.RUNTIME_REFUSED_EXIT:
         return Verdict(None, f"the runtime could not run the tests "
                              f"(exit {code}): {out.strip()[-400:]}",
