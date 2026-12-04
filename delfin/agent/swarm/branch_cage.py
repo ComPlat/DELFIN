@@ -176,7 +176,8 @@ class _Buffered:
         return getattr(self._sock, name)
 
 
-def _endpoint_proxy(url: str, connector: Optional[Callable] = None):
+def _endpoint_proxy(url: str, connector: Optional[Callable] = None,
+                    hosts: Iterable = ()):
     """A proxy that lets a caged command reach ``url``'s host and port and
     refuses every other target, built on ``egress_proxy.EgressProxy`` (the
     socket, the token, the serving and the relay are its). Replaced: the
@@ -186,8 +187,14 @@ def _endpoint_proxy(url: str, connector: Optional[Callable] = None):
     ``_HEADER_SECONDS`` and ``_MAX_HEADER`` bytes, a malformed request
     answered 400 rather than left to a thread). Raises ``CageUnavailable``
     when it cannot be started, so the caller refuses instead of running
-    without it."""
+    without it.
+
+    ``hosts`` are further ``(host, port)`` pairs an operator granted the
+    run (``realrun`` grants): each reached by exact name and port, and by
+    ``CONNECT`` only -- a TLS tunnel, never a plain-http request the
+    forwarder would carry in the clear."""
     host, port = _endpoint_address(url)
+    extra = {(str(h).lower(), int(p)) for h, p in hosts}
     try:
         from delfin.agent import egress_proxy as _ep
     except Exception as exc:
@@ -202,10 +209,13 @@ def _endpoint_proxy(url: str, connector: Optional[Callable] = None):
 
         def __init__(self) -> None:
             self._slots = threading.BoundedSemaphore(_MAX_CONNECTIONS)
-            super().__init__(allowed_domains=[host], allowed_ports=[port],
-                             upload_ask_bytes=0, upload_domains=[host],
+            names = [host, *sorted({h for h, _ in extra})]
+            super().__init__(allowed_domains=names,
+                             allowed_ports=sorted({int(port), *(p for _, p in extra)}),
+                             upload_ask_bytes=0, upload_domains=names,
                              connector=connector or _public_connect)
             self.endpoint = (host.lower(), int(port))
+            self.granted = frozenset(extra)
 
         # -- accepting: bounded ------------------------------------------------
         def _accept_loop(self, server) -> None:
@@ -275,10 +285,17 @@ def _endpoint_proxy(url: str, connector: Optional[Callable] = None):
         # -- the decision: one host and port -------------------------------------
         def decide(self, h, p, *, method="CONNECT", body_bytes=0, perms=None,
                    peer_pid=0):
-            if (str(h or "").lower(), int(p)) == self.endpoint:
+            target = (str(h or "").lower(), int(p))
+            if target == self.endpoint:
                 return "allow", "", False
-            return "deny", (f"blocked: this real run reaches {host}:{port} and "
-                            f"nothing else; {h}:{p} is not it"), False
+            if target in self.granted:
+                if str(method or "").upper() == "CONNECT":
+                    return "allow", "", False
+                return "deny", (f"blocked: {h}:{p} is granted to this run over "
+                                "https only; a plain-http request is refused"), False
+            return "deny", (f"blocked: this real run reaches {host}:{port}"
+                            + (" and the hosts its grant names" if self.granted else "")
+                            + f" and nothing else; {h}:{p} is not one of them"), False
 
         def settle(self, h, p, *, method="CONNECT", body_bytes=0, perms=None,
                    peer_pid=0):
@@ -287,7 +304,8 @@ def _endpoint_proxy(url: str, connector: Optional[Callable] = None):
             return None if verdict == "allow" else why
 
         def known(self, h, perms=None):
-            return str(h or "").lower() == self.endpoint[0]
+            name = str(h or "").lower()
+            return name == self.endpoint[0] or any(name == g for g, _ in self.granted)
 
         def upload_allowed(self, h):
             return self.known(h)
@@ -774,6 +792,7 @@ def run(cmd: Sequence[str], *, worktree, write: Iterable = (), read: Iterable = 
         grant: Optional[Mapping[str, str]] = None,
         base_env: Optional[Mapping[str, str]] = None,
         home=None, network: bool = False, endpoint: str = "", cwd=None,
+        hosts: Iterable = (),
         timeout: Optional[float] = None,
         wrap: Optional[Callable[[list], list]] = None,
         outer_env: Optional[Mapping[str, str]] = None) -> subprocess.CompletedProcess:
@@ -786,7 +805,9 @@ def run(cmd: Sequence[str], *, worktree, write: Iterable = (), read: Iterable = 
     ``home`` a directory to use as HOME (default: a fresh one, removed
     afterwards); ``endpoint`` an http(s) URL whose host and port are the
     one place the command may reach, through the forwarder (see the
-    module); ``network`` to share the host's network instead (never
+    module); ``hosts`` further ``(host, port)`` pairs the same forwarder
+    lets through over ``CONNECT`` only (an operator's real-run grant; only
+    together with ``endpoint``); ``network`` to share the host's network instead (never
     together with ``endpoint``); ``wrap`` a function that puts an outer
     wrapper around the finished argv (a ``systemd-run --scope``), whose
     own variables ``outer_env`` reach only it. Output: the
@@ -813,6 +834,9 @@ def run(cmd: Sequence[str], *, worktree, write: Iterable = (), read: Iterable = 
     a command turned a run into "not started")."""
     if network and endpoint:
         raise ValueError("network=True and endpoint= contradict each other")
+    hosts = [(str(h), int(p)) for h, p in hosts]
+    if hosts and not endpoint:
+        raise ValueError("hosts= widens the endpoint's forwarder and needs endpoint=")
     if policy() == "refuse":
         raise CageUnavailable("agent.swarm.branch_code is \"refuse\": no code "
                               "from a member's branch is run on this host")
@@ -833,7 +857,8 @@ def run(cmd: Sequence[str], *, worktree, write: Iterable = (), read: Iterable = 
             (Path(home) / ".gitconfig").write_text(_GITCONFIG)
         announce = status_w
         if endpoint:
-            proxy = _endpoint_proxy(endpoint)
+            proxy = (_endpoint_proxy(endpoint, hosts=hosts) if hosts
+                     else _endpoint_proxy(endpoint))
             cmd = _forwarded(cmd, proxy, status_w)
             read = [*read, os.path.dirname(proxy.socket_path)]
             announce = -1           # the helper reports, not the shell

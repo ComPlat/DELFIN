@@ -134,6 +134,43 @@ Merging stays with a person.
 - `wave_emergency_stop(why)` does the same by hand. Use it on any doubt;
   worktrees, commits and logs stay.
 
+## Real-run grants
+
+A real run gets the model key and a way to the model's endpoint, nothing
+else. A probe that must reach one more service (an ELN test instance)
+asks for an operator's grant by name in `scratch/realrun.json`
+(`"grants": ["eln-test"]`). The grant itself lives only in the operator's
+settings, `agent.swarm.realrun_grants`:
+
+```json
+{"agent": {"swarm": {"realrun_grants": {"eln-test": {
+  "waves": ["w155", "w156"],
+  "credentials": ["CHEMOTION_API_TOKEN"],
+  "hosts": ["eln.example.org"],
+  "env": {"DELFIN_ELN_URL": "https://eln.example.org"}}}}}}
+```
+
+Limits:
+
+- Honoured only for the runs named in `waves`, and whole or not at all. A
+  grant a member writes into its own files is never read; the summary says
+  why a grant was not given, and the probes then run without it.
+- Credential names come from a fixed list in code
+  (`realrun.GRANTABLE_CREDENTIALS`: `CHEMOTION_API_TOKEN`,
+  `CHEMOTION_USER`). Model keys, GitHub tokens and SSH material can never
+  be granted. Values are read from the operator's credential store.
+- A value goes into the run's temporary HOME credential store only, never
+  into its environment, argv, workspace or the member's tree. That HOME is
+  removed after the run, and every output is redacted of the value in
+  every spelling `credential_forms` knows.
+- `hosts`: exact names (optionally `name:port`, default 443), https only,
+  no wildcards, no scheme or path; an IP literal only as written. The
+  forwarder still refuses private and loopback addresses.
+- `env`: only `realrun.GRANTABLE_ENV` names, and never a value that holds
+  a granted credential.
+- Each grant given or refused is an event (`realrun_grant`) with its name,
+  the credential names and the hosts, and never a value.
+
 ## Lessons the tools now carry
 
 - A member whose launcher has not reaped it is a zombie: it has ended.
