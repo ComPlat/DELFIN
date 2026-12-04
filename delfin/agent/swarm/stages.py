@@ -8,6 +8,13 @@ For each member of a run whose session has ended and that is not final:
   1. a reviewer (``no_realrun``) is final at once;
   2. a member that already had its real runs read (``<tid>.realrun``) is
      final ("after its real run");
+  2b. a member that wrote ``scratch/landtest.json`` gets the lander's
+     self-check (``swarm/landcheck.py``) run HERE, outside its sandbox and
+     caged: the member cannot build the cage itself (a nested unprivileged
+     namespace refuses ``--unshare-net``), so the duty is the stage's, and its
+     result lands in the member's worktree (``scratch/landtest/result.json``)
+     and the member is resumed with it. Blocking findings resume it with the
+     list; the same blocking result ``MAX_RESUMES`` times holds it instead;
   3. a member that wrote ``scratch/realrun.json`` gets them
      (``swarm/realrun.py``, outside its cage) and is resumed with a note
      pointing at ``scratch/realrun/summary.md``;
@@ -26,6 +33,7 @@ task's ``after: ["run/tid.final"]`` waits for the third marker.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
@@ -35,7 +43,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import realrun, wave
+from . import landcheck, realrun, wave
 
 MAX_PARALLEL_RUNS = 6
 #: A member whose session ended on an endpoint error (a 503, a quota, a
@@ -554,6 +562,10 @@ def advance(run: str, busy: set | None = None, *, start_real_run=None) -> list[d
             _mark(run, tid, "final", "ended; no real run asked of it\n")
             done.append({"id": tid, "did": "final", "why": "no real run asked of it"})
         elif (d / f"{tid}.realrun").exists():
+            held = _self_check_hold(run, tid, wt)
+            if held:
+                done.append(held)
+                continue
             _mark(run, tid, "final", "after its real run\n")
             done.append({"id": tid, "did": "final", "why": "after its real run"})
         elif (d / f"{tid}.realrun_read_pending").exists():
@@ -587,6 +599,10 @@ def advance(run: str, busy: set | None = None, *, start_real_run=None) -> list[d
             _mark(run, tid, "realrun", str(pending.get("rc", "0")))
             done.append({"id": tid, "did": "real run read delivered",
                          "why": "the note reached the member; final at its ending"})
+        elif _land_test_wanted(run, tid, wt):
+            row = _land_test_then_resume(run, tid, wt, task)
+            if row:
+                done.append(row)
         elif wave._member_file(wt, "scratch/realrun.json"):
             busy.add(tid)
             # Written before the run starts, so no other tick can start it twice.
@@ -594,6 +610,9 @@ def advance(run: str, busy: set | None = None, *, start_real_run=None) -> list[d
             (start_real_run or _start_real_run)(run, tid, busy)
             done.append({"id": tid, "did": "real run"})
         elif not (d / f"{tid}.asked").exists():
+            if _is_lander(tid) and not wave._member_file(wt, landcheck.REQUEST_REL):
+                done.append(_ask_for_self_check(run, tid))
+                continue
             _mark(run, tid, "asked")
             try:
                 got = wave.resume(run, tid, _ASK_FOR_RUNS, wait_max_s=_stage_wait_s())
@@ -619,6 +638,232 @@ def advance(run: str, busy: set | None = None, *, start_real_run=None) -> list[d
 
 
 _gate = threading.Semaphore(MAX_PARALLEL_RUNS)
+
+
+#: What a lander is sent with a self-check result. The list is the result's
+#: blocking findings, one per line: the member fixes them, or says in PR.md why
+#: one is not a defect -- and the stage measures again, so a reason that is
+#: wrong shows up as the same finding a second time.
+_YOUR_SELF_CHECK = """
+The land stage ran the lander's self-check on your bundle, outside your cage.
+The result is in scratch/landtest/result.json; here is what blocks a landing:
+
+{findings}
+
+Fix these, or say in scratch/PR.md why one of them is not a defect (a note on
+a "not red on the base" id, a reason next to a surviving mutant that is not on a
+security-relevant line). Then end your turn: the duty runs again on what you
+leave, and it is the stage's run, not yours, that a person reads.
+
+Do not run the duty yourself -- your sandbox cannot build the cage, and a
+hand-picked selection is what missed the failures of 2026-12-03.
+"""
+
+
+def _land_test_then_resume(run: str, tid: str, wt: Path, task: dict) -> dict | None:
+    """Serve ``scratch/landtest.json``: the self-check, then resume or hold.
+
+    Runs ``land.land_check`` HERE -- the stage's process, on the host, outside
+    the member's sandbox -- because a member's sandbox cannot build the cage
+    (``branch_cage.available()`` answers "bwrap: loopback: Failed RTM_NEWADDR"
+    inside a nested unprivileged namespace). That is the whole reason this step
+    exists in the stage rather than in the member: the member asks, the stage
+    runs, and nothing is ever run uncaged.
+
+    Output: the row for the tick (what it did), or None when the work is running
+    in a started thread (the marker ``<tid>.landtest_running`` then says so).
+    """
+    d = wave.run_dir(run)
+    running = d / f"{tid}.landtest_running"
+    if running.exists() and _in_flight_pid(running):
+        return None
+    base = str(task.get("base") or "origin/main")
+    try:
+        req = landcheck.read_request(wt)
+    except Exception as exc:
+        return {"id": tid, "did": "land-test refused",
+                "why": f"scratch/landtest.json cannot be read: {exc}"}
+    base = str(req.get("base") or base)
+    running.write_text(str(os.getpid()))
+    try:
+        result = landcheck.run(wt, base, run=run, tid=tid)
+    except Exception as exc:                     # a duty that raised is not a pass
+        running.unlink(missing_ok=True)
+        wave.record(run, "land_selfcheck_failed", tid, error=str(exc)[:300])
+        return {"id": tid, "did": "land-test failed",
+                "why": f"the self-check raised: {exc}"}
+    running.unlink(missing_ok=True)
+    try:
+        landcheck.write_result(wt, result)
+    except Exception as exc:
+        return {"id": tid, "did": "land-test result not written",
+                "why": f"scratch/landtest/result.json cannot be written ({exc})"}
+    # The marker holds the HEAD that was measured: a later commit must be
+    # measured again (``_land_test_wanted``), and the final mark reads the same
+    # file, so "some result exists" can never stand in for "this HEAD passed".
+    (d / f"{tid}.landtest_done").write_text((_head_of(wt) or "no-head") + "\n")
+    findings = list(result.get("findings") or [])
+    if not findings:
+        return {"id": tid, "did": "land-test clean",
+                "why": f"{result.get('seconds')} s; no finding"}
+    # The same blocking result twice is not progress: count identical runs and
+    # hold the member once it stops changing, as the stage's other resumes do.
+    try:
+        got = wave.resume(run, tid, _YOUR_SELF_CHECK.format(
+            findings="\n".join(f"- {f}" for f in findings)),
+            wait_max_s=_stage_wait_s())
+    except wave.WaitTimeout:
+        (d / f"{tid}.landtest_done").unlink(missing_ok=True)
+        return {"id": tid, "did": "land-test resume wait",
+                "why": "no room for the resume; the duty runs again next pass"}
+    if isinstance(got, dict) and not got.get("resumed"):
+        (d / f"{tid}.landtest_done").unlink(missing_ok=True)
+        return {"id": tid, "did": "land-test resume queued",
+                "why": str(got.get("why") or "")}
+    wave.record(run, "land_selfcheck_resume", tid, findings=len(findings))
+    return {"id": tid, "did": "land-test findings",
+            "why": f"{len(findings)} blocking finding(s); the lander was resumed"}
+
+
+#: How often the stage re-runs a lander's self-check on the same blocking result
+#: before it holds the member for a person. Taken from the landcheck module so
+#: the two caps cannot drift apart.
+MAX_RESUMES = landcheck.MAX_RESUMES
+
+#: compose names the lander of a run ``zz-land``. Its whole product is one
+#: branch that has to be green, so its self-check decides whether it may be
+#: marked final.
+def _is_lander(tid: str) -> bool:
+    return tid.endswith("zz-land")
+
+
+_ASK_FOR_SELF_CHECK = """
+You ended without scratch/landtest.json. Nothing lands on your word alone: the
+stage runs the lander's self-check on your bundle -- current origin/main merged
+into it, the tests you add run on main, one mutation at a time of the decisive
+lines you changed, and one blank line inserted at the top of every file you
+touched. Write the request now:
+
+    {"base": "origin/main"}
+
+into scratch/landtest.json (that one key is all it takes; the selection is the
+stage's), then end your turn. The duty runs in the stage's process, outside your
+cage, caged itself; you are resumed with the result. Do not run the tests
+yourself: your sandbox cannot build the cage, and a hand-picked selection is
+what missed the failures of 2026-12-03.
+"""
+
+
+def _ask_for_self_check(run: str, tid: str) -> dict:
+    """Resume a lander that ended without asking for the self-check.
+
+    The ask is in the product, not in the brief alone: a lander that skims its
+    brief ends without the request, and a final mark for it would be a landing
+    nobody measured. One ask per ending (``<tid>.landtest_asked``), so a member
+    that ends twice without asking is reported, never looped on.
+    """
+    d = wave.run_dir(run)
+    try:
+        got = wave.resume(run, tid, _ASK_FOR_SELF_CHECK, wait_max_s=_stage_wait_s())
+    except wave.WaitTimeout:
+        return {"id": tid, "did": "self-check ask wait",
+                "why": "no room for the ask; asked again next pass"}
+    if isinstance(got, dict) and not got.get("resumed"):
+        return {"id": tid, "did": "self-check ask queued",
+                "why": str(got.get("why") or "")}
+    (d / f"{tid}.landtest_asked").write_text("1\n")
+    wave.record(run, "land_selfcheck_asked", tid)
+    return {"id": tid, "did": "asked for the self-check",
+            "why": "a lander's branch is not final unmeasured"}
+
+
+def _head_of(wt: Path) -> str:
+    try:
+        from . import land
+        return (land.git(["rev-parse", "HEAD"], Path(wt)).stdout or "").strip()
+    except Exception:
+        return ""
+
+
+def _land_test_wanted(run: str, tid: str, wt: Path) -> bool:
+    """Whether the self-check has to run: a request exists and its HEAD is
+    unmeasured.
+
+    Keyed on the HEAD that was measured (``<tid>.landtest_done`` holds it), not
+    on "some result exists": a member that fixes a finding and commits must be
+    measured again, or the resume would hand it a clean result for code nobody
+    looked at.
+    """
+    if not wave._member_file(wt, landcheck.REQUEST_REL):
+        return False
+    done = wave.run_dir(run) / f"{tid}.landtest_done"
+    if not done.exists():
+        return True
+    head = _head_of(wt)
+    return bool(head) and done.read_text().strip() != head
+
+
+def _self_check_hold(run: str, tid: str, wt: Path) -> dict | None:
+    """The row that HOLDS a lander whose branch the self-check refuses, or None.
+
+    The lander can be resumed with a finding and still end; a final mark on a
+    bundle that fails the merged-with-main run, has a test that is green on the
+    base, leaves a security-relevant mutant alive or pins line numbers would
+    report a landing nobody measured. So the final mark waits for a clean result
+    on the HEAD the member leaves behind -- and a person is told when it stops
+    moving (``MAX_RESUMES`` identical blocking results).
+    """
+    if not _is_lander(tid):
+        return None
+    d = wave.run_dir(run)
+    if not (d / f"{tid}.landtest_done").exists():
+        return None
+    from . import member_files
+    try:
+        result = json.loads(member_files.read_text(wt, landcheck.RESULT_REL,
+                                                   limit=1 << 22))
+    except (OSError, ValueError):
+        return {"id": tid, "did": "held: no readable self-check result",
+                "why": f"{landcheck.RESULT_REL} is missing or unreadable"}
+    findings = list(result.get("findings") or [])
+    if not findings:
+        return None
+    seen_p = d / f"{tid}.landtest_seen"
+    seen = seen_p.read_text().split() if seen_p.exists() else []
+    key = hashlib.sha256("\n".join(findings).encode()).hexdigest()[:16]
+    # Record this occurrence HERE: the hold is the path a lander takes when it
+    # ends again on an unchanged HEAD, so the marker stays and the duty does not
+    # re-run. Counting only in the duty's own step made the hold unreachable
+    # (measured: five identical results, every one reported "self-check again").
+    seen.append(key)
+    seen_p.write_text(" ".join(seen[-10:]) + "\n")
+    n = seen.count(key)
+    if n > MAX_RESUMES:
+        wave.record(run, "land_selfcheck_held", tid, findings=len(findings))
+        return {"id": tid, "did": "held on its self-check",
+                "why": (f"the same {len(findings)} finding(s) {n}x; a person "
+                        f"decides (scratch/landtest/result.json)")}
+    # The marker STAYS: the measured HEAD has not changed, so re-running the duty
+    # on it would report the same result again and burn the budget. The lander is
+    # resumed with the list instead, and the cap above is what ends the loop.
+    try:
+        wave.resume(run, tid, _YOUR_SELF_CHECK.format(
+            findings="\n".join(f"- {x}" for x in findings)),
+            wait_max_s=_stage_wait_s())
+    except wave.WaitTimeout:
+        return {"id": tid, "did": "self-check resume wait",
+                "why": "no room; the find held next pass"}
+    return {"id": tid, "did": "self-check again",
+            "why": f"{len(findings)} finding(s) on the branch it leaves, "
+                   f"resumed (attempt {n} of {MAX_RESUMES + 1})"}
+
+
+def _in_flight_pid(path: Path) -> bool:
+    """Whether the process that wrote ``path`` is still alive."""
+    try:
+        return wave.alive(int(path.read_text().strip()))
+    except (OSError, ValueError):
+        return False
 
 
 def _real_run_then_resume(run: str, tid: str, busy: set) -> None:

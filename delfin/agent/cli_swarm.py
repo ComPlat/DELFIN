@@ -291,6 +291,9 @@ def configure_parser(
     w.add_argument("member", help="The member whose worktree is tested")
     w.add_argument("--base", default="origin/main",
                    help="The ref the control side runs on (default: origin/main)")
+    w.add_argument("--no-selfcheck", action="store_true", dest="no_selfcheck",
+                   help="Run only the consuming-test duty, not the self-check "
+                        "(merged-with-main, red-on-base, mutants, drift)")
     wsub.add_parser("mcp", help="Serve the wave verbs over MCP on stdio")
 
     parser.set_defaults(func=run_args, swarm_help=parser.format_help)
@@ -763,6 +766,12 @@ def _cmd_land_test(args: argparse.Namespace, land) -> int:
     consume the member's change, once on the branch and once on the base,
     compared test by test; the phase's wall-clock seconds go into the run's
     event log (kind ``land_tests``). Nothing is merged or pushed here.
+
+    Then the SELF-CHECK (``land.land_check``): current ``--base`` merged into
+    the bundle, the tests the bundle adds run on the base, one mutation at a
+    time of its decisive lines, and one blank line at the top of each file it
+    changes. Its ``findings`` are what stops a landing; ``--no-selfcheck``
+    runs the old duty alone (for a report of the consuming tests only).
     """
     from .swarm import wave
     try:
@@ -793,7 +802,34 @@ def _cmd_land_test(args: argparse.Namespace, land) -> int:
     if not duty["recorded"]:
         print("  (the wall-clock record did not reach the run's event log)")
         return 1
-    return 0 if duty["ok"] else 1
+    code = 0 if duty["ok"] else 1
+    if getattr(args, "no_selfcheck", False):
+        return code
+    try:
+        got = land.land_check(wt, args.base, run=args.run, tid=args.member)
+    except Exception as exc:
+        print(f"ERROR: the self-check did not run: {exc}", file=sys.stderr)
+        return 1
+    cage = got.get("cage") or {}
+    if not cage.get("available", True):
+        print(f"  self-check: NOT MADE ({cage.get('why')}); the bundle is "
+              f"held, never tested uncaged")
+        return 1
+    merged = got.get("merged") or {}
+    if merged.get("ok"):
+        print(f"  merged with current {args.base}: {merged['tree'][:12]} -- "
+              f"{len(got.get('tests') or [])} consuming file(s) run on it")
+    else:
+        print(f"  merged with current {args.base}: {merged.get('why')}")
+    print(f"  self-check: {got.get('mutants_chosen', 0)} mutant(s), "
+          f"{len(got.get('survived') or [])} survived; "
+          f"{len(got.get('not_red') or [])} added test(s) not red on the base; "
+          f"{len(got.get('pins_lines') or [])} pinning line numbers; "
+          f"{got.get('seconds')} s")
+    for line in got.get("findings") or []:
+        print(f"  FINDING: {line}")
+    return code if got.get("ok") else 1
+
 
 
 def _cmd_verdict(args: argparse.Namespace) -> int:
