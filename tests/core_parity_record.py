@@ -146,9 +146,18 @@ def record_turn(
     client.client.chat.completions.create = _create
 
     dispatches: list[dict] = []
+    owned_execute = False
     if spy_dispatch:
         from delfin.agent import api_client as ac
 
+        # ``execute`` lives on the executor's CLASS; assigning it on the
+        # singleton instance would shadow the class attribute FOREVER — even
+        # after a "restore" that re-assigns it — so any later test that wraps
+        # the class method (tests/_core_parity_support.py does) would be
+        # bypassed by the stale instance attribute and record no dispatches.
+        # Remember whether the instance owned the attribute (it does not) so
+        # the restore below can give ownership back instead of faking it.
+        owned_execute = "execute" in ac._doc_executor.__dict__
         real_execute = ac._doc_executor.execute
 
         def _execute(name, arguments, permissions=None, tool_context=None):
@@ -178,7 +187,13 @@ def record_turn(
         client.client.chat.completions.create = create
         if spy_dispatch:
             from delfin.agent import api_client as ac
-            ac._doc_executor.execute = real_execute
+            if owned_execute:
+                ac._doc_executor.execute = real_execute
+            else:
+                # The instance never owned this attribute: delete the one the
+                # spy added so lookup falls back to the class method, exactly
+                # as it was before this recorder ran.
+                del ac._doc_executor.__dict__["execute"]
 
     rows = [_row_digest(r) for r in (getattr(client, "_turn_rows", None) or ())]
 
