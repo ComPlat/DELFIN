@@ -1,0 +1,703 @@
+"""What the ELN really answers: a probe, and the captures that verify a shape.
+
+Input: a client (:class:`delfin.lab.eln_api.Client`) and a directory. Output:
+one JSON fixture per request SHAPE, plus one record of the run.
+
+WHY THIS EXISTS. :data:`delfin.lab.eln_api.UNVERIFIED` names the request and
+answer shapes that were NOT established from the API's source: the attributes
+a reaction create requires, the container nesting a fresh sample needs, the
+body that maps uploaded keys onto an element. Every one of them was, until
+this module, a shape DELFIN wrote on faith. A guess that happens to be
+accepted is indistinguishable from a wrong one until a person looks at the
+created element, and "it must have worked because no error came back" is how
+a wrong body reaches a real collection.
+
+So a shape is verified by exactly one thing: a capture of what a real
+instance answered. :func:`verified` reads those captures; the writer
+(:func:`delfin.lab.eln_write.create_draft`) refuses to SEND a body whose
+shape has no capture. Nothing here decides anything from a promise -- a
+capture whose integrity check fails, whose status was an error, or whose
+answer carries no body verifies nothing.
+
+WHAT A CAPTURE HOLDS, and why that is the redaction. A :func:`shape_of`
+descriptor keeps KEYS, TYPES, string LENGTHS and list COUNTS. No string
+VALUE is ever recorded, no header value but the server's own version string,
+and no credential is written at all. A token, an e-mail address or a person's
+name in an answer therefore cannot reach a fixture: there is no slot for a
+value to travel in. Free text that does have to be kept -- the server's error
+sentence, its version -- goes through :func:`scrub` first, and
+:func:`_refuse_to_leak` is the last gate: a record that still contains a
+credential, the person's name or an e-mail is NOT written, it is an error.
+The scan is the guard against a later change that starts recording values.
+
+WHAT THE PROBE DOES ON A REAL INSTANCE. Reads by default (collections and
+three searches). Creates only when the caller passed ``allow_writes`` AND a
+``confirm`` callable answered True for the base URL -- the command line
+(:func:`delfin.lab.eln_cli.main`) makes that the person typing the address of
+their test instance. Everything it creates is created inside a collection it
+creates itself, named :data:`PROBE_LABEL_PREFIX` + the date, and listed in
+the capture; each element is deleted again where the API has a delete route
+for it, and whatever could not be removed is listed by name in the record and
+printed. An attachment has no delete route read from the source, so it is
+listed there rather than claimed removed.
+
+WHAT THIS IS NOT. It is not a permission boundary against the local account:
+a capture directory is installation state, readable by whatever runs as that
+user. The protection on a real write is still the person's approval per
+request (:mod:`delfin.lab.eln_write`); a capture only decides whether DELFIN
+knows the shape well enough to offer the request at all.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable, Optional
+
+from . import eln_api
+
+#: The capture format these files carry. A reader refuses an older one
+#: rather than guessing which fields it lacked.
+FORMAT = "delfin.lab.eln_capture/1"
+
+#: One shape's fixture.
+SHAPE_FORMAT = "delfin.lab.eln_capture.shape/1"
+
+#: The environment variable that points at capture directories (``os.pathsep``
+#: separates several). Without it, the lab directory's :data:`CAPTURE_DIRNAME`
+#: is read -- the same place the command line writes to by default.
+CAPTURE_ENV = "DELFIN_ELN_CAPTURE"
+
+#: The subdirectory of the lab directory that holds captures.
+CAPTURE_DIRNAME = "eln_captures"
+
+#: The probe's own collection is named this plus the date, so a person can
+#: find (and delete) anything a probe left behind.
+PROBE_LABEL_PREFIX = "delfin-probe-"
+
+#: The shapes the probe can establish at a real instance, and the request it
+#: makes for each. The keys ARE :data:`delfin.lab.eln_api.UNVERIFIED`'s keys:
+#: one vocabulary, so "verified" cannot be true of a shape nobody named.
+SHAPE_ROUTES = {
+    "reaction.create": ("POST", "/api/v1/reactions"),
+    "sample.create": ("POST", "/api/v1/samples"),
+    "attachment.attach": ("POST", "/api/v1/attachments"),
+}
+
+#: The read shapes a capture always establishes: what the list endpoints
+#: answer today. Not gated (a read needs no shape), recorded so an operator
+#: sees the server's real answer next to the shapes that ARE gated.
+READ_SHAPES = {
+    "collections.list": ("GET", "/api/v1/collections"),
+    "samples.search": ("POST", "/api/v1/search/samples"),
+    "reactions.search": ("POST", "/api/v1/search/reactions"),
+    "research_plans.search": ("POST", "/api/v1/search/research_plans"),
+}
+
+#: The singular the probe searches, per element it creates. The search route
+#: keeps the plural; ``_element_name`` normalises.
+_SEARCH_BODY = {"page": 1, "per_page": 5}
+
+#: Deepest nesting a shape descriptor walks. A Chemotion container tree is
+#: deeper than this in principle and cyclic in practice (a container's
+#: children are containers); the cap is what keeps a descriptor finite.
+_MAX_DEPTH = 12
+
+#: The attachment the probe uploads when it establishes ``attachment.attach``.
+#: Small, fixed bytes: a capture must not depend on a file on this machine.
+PROBE_UPLOAD = b"delfin eln probe\n"
+PROBE_UPLOAD_NAME = "delfin_probe.txt"
+
+#: Patterns scrubbed out of free text. A token, a JWT and an e-mail address.
+_SCRUB_PATTERNS = (
+    re.compile(r"chemtoken[_-]?[A-Za-z0-9_\-]{4,}"),
+    re.compile(r"eyJ[A-Za-z0-9_\-\.]{10,}"),
+    re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}"),
+)
+
+_REDACTED = "<redacted>"
+
+
+# ---------------------------------------------------------------------------
+# Shapes
+# ---------------------------------------------------------------------------
+
+def shape_of(value: Any, depth: int = 0) -> dict:
+    """A descriptor of ``value``: keys, types, string lengths, list counts.
+
+    No string VALUE is recorded. A dict becomes ``{"object": {key: shape}}``
+    with sorted keys, a list ``{"array": {"n": len, "of": <first element>}}``
+    (a list is described by its length and the shape of its first element:
+    one rule, so two captures of the same route compare equal), a string
+    ``{"type": "string", "len": n}``, a number/bool/null ``{"type": ...}``.
+
+    ``depth`` caps the walk at :data:`_MAX_DEPTH`; deeper nesting is recorded
+    as ``{"type": "deeper"}`` rather than followed, because a container tree
+    can be cyclic.
+    """
+    if depth > _MAX_DEPTH:
+        return {"type": "deeper"}
+    if isinstance(value, dict):
+        return {"object": {str(k): shape_of(v, depth + 1)
+                           for k, v in sorted(value.items(), key=lambda kv: str(kv[0]))}}
+    if isinstance(value, (list, tuple)):
+        items = list(value)
+        return {"array": {"n": len(items),
+                          "of": shape_of(items[0], depth + 1) if items
+                          else None}}
+    if isinstance(value, bool):
+        return {"type": "boolean"}
+    if isinstance(value, (int, float)):
+        return {"type": "number"}
+    if isinstance(value, str):
+        return {"type": "string", "len": len(value)}
+    if value is None:
+        return {"type": "null"}
+    return {"type": type(value).__name__}
+
+
+def keys_of(shape: dict) -> list:
+    """The top-level keys a shape descriptor lists, for a one-line report."""
+    return sorted((shape or {}).get("object") or {})
+
+
+# ---------------------------------------------------------------------------
+# Redaction
+# ---------------------------------------------------------------------------
+
+def scrub(text: Any, secrets: Any = ()) -> str:
+    """``text`` with every credential, the person's name and e-mail removed.
+
+    The VALUE-level redaction is :func:`shape_of` (it records no value at
+    all). This is for the free text that has to be kept -- the server's error
+    sentence, its version string -- where a name arrives inside a sentence no
+    descriptor can take apart.
+    """
+    out = str(text or "")
+    for secret in secrets or ():
+        needle = str(secret or "")
+        if len(needle) >= 3:
+            out = out.replace(needle, _REDACTED)
+    for pattern in _SCRUB_PATTERNS:
+        out = pattern.sub(_REDACTED, out)
+    return out
+
+
+def _secrets_of(client: "eln_api.Client") -> list:
+    """The strings that must never appear in a capture, for :func:`scrub`.
+
+    The client's own token (the one string this module must never write) and
+    the person's name. Read here rather than passed in so every capture path
+    gets the same list.
+    """
+    found: list = []
+    try:
+        found.append(client.token())
+    except Exception:                                   # noqa: BLE001
+        pass                                            # no credential: no needle
+    try:
+        from . import store
+        found.append(store.person())
+    except Exception:                                   # noqa: BLE001
+        pass
+    return [s for s in found if s]
+
+
+def _refuse_to_leak(record: Any, secrets: Any = ()) -> None:
+    """Raise if ``record``'s JSON still carries a secret. The last gate.
+
+    Called on the exact text :func:`_write` is about to put on disk. It does
+    not repair: a record that reached this point with a credential in it is a
+    bug in what was recorded, and a silently repaired fixture would hide it.
+    """
+    text = json.dumps(record, sort_keys=True, default=str)
+    for secret in secrets or ():
+        needle = str(secret or "")
+        if len(needle) >= 3 and needle in text:
+            raise RuntimeError(
+                "refusing to write an ELN capture that would contain a "
+                "credential or a person's name")
+    for pattern in _SCRUB_PATTERNS:
+        if pattern.search(text):
+            raise RuntimeError(
+                "refusing to write an ELN capture that would contain a "
+                "token or an e-mail address")
+
+
+# ---------------------------------------------------------------------------
+# Capture directories, and reading a verified shape back
+# ---------------------------------------------------------------------------
+
+def capture_dirs() -> list:
+    """Where captures are read from: the environment, else the lab directory.
+
+    ``DELFIN_ELN_CAPTURE`` is the per-installation (or per-test) override;
+    ``os.pathsep`` separates more than one. Without it the lab directory's
+    :data:`CAPTURE_DIRNAME` is used -- the default destination of
+    ``delfin-agent eln probe --capture`` when a person omits nothing.
+    """
+    env = os.environ.get(CAPTURE_ENV, "").strip()
+    if env:
+        return [Path(part).expanduser()
+                for part in env.split(os.pathsep) if part.strip()]
+    try:
+        from . import store
+        return [store.lab_dir() / CAPTURE_DIRNAME]
+    except Exception:                                   # noqa: BLE001
+        return []
+
+
+def default_capture_dir() -> Path:
+    """The directory a probe run writes to when the person names none."""
+    dirs = capture_dirs()
+    return dirs[0] if dirs else Path.cwd() / CAPTURE_DIRNAME
+
+
+def _canonical(record: dict) -> str:
+    return json.dumps({k: v for k, v in record.items() if k != "sha256"},
+                      sort_keys=True, separators=(",", ":"), default=str)
+
+
+def _digest(record: dict) -> str:
+    return hashlib.sha256(_canonical(record).encode("utf-8")).hexdigest()
+
+
+def _record_ok(record: Any) -> tuple:
+    """``(ok, why)`` for one loaded fixture: intact, successful, and shaped."""
+    if not isinstance(record, dict):
+        return False, "not a capture record"
+    if record.get("format") != SHAPE_FORMAT:
+        return False, f"format {record.get('format')!r} is not {SHAPE_FORMAT}"
+    if record.get("verified") is not True:
+        return False, "the probe recorded this shape as NOT established"
+    status = record.get("status")
+    if not isinstance(status, int) or status >= 400:
+        return False, f"the server answered {status}, not a success"
+    response = record.get("response")
+    if not isinstance(response, dict) or "object" not in response:
+        return False, "the answer carried no object body to describe"
+    if record.get("sha256") != _digest(record):
+        return False, "the fixture's sha256 does not cover its own content"
+    return True, ""
+
+
+def _fixtures(dirs: Any = None) -> list:
+    """Every fixture file in ``dirs``, newest first."""
+    found: list = []
+    for directory in (dirs if dirs is not None else capture_dirs()):
+        try:
+            paths = sorted(Path(directory).glob("*.json"))
+        except OSError:
+            continue
+        found.extend(paths)
+    found.sort(key=lambda p: (p.name,), reverse=True)
+    return found
+
+
+def verified(shape: str, dirs: Any = None) -> Optional[dict]:
+    """The best capture of ``shape``, or None when no capture verifies it.
+
+    "Best" is newest by file name (the probe stamps ``<date>.<shape>.json``).
+    A fixture that fails :func:`_record_ok` is skipped and its reason is not
+    returned here -- :func:`status` is where the reason of a refused shape is
+    read, because a write refusal has to say what is missing.
+    """
+    wanted = str(shape or "").strip()
+    if not wanted:
+        return None
+    for path in _fixtures(dirs):
+        if not path.name.endswith(f".{wanted}.json"):
+            continue
+        try:
+            record = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        ok, _why = _record_ok(record)
+        if ok:
+            return {"shape": wanted, "date": str(record.get("date") or ""),
+                    "server_version": str(record.get("server_version") or ""),
+                    "path": str(path),
+                    "response_keys": keys_of(record.get("response") or {})}
+    return None
+
+
+def status(dirs: Any = None) -> dict:
+    """One row per shape in :data:`delfin.lab.eln_api.UNVERIFIED`.
+
+    ``{"shape": {"verified": bool, "date": ..., "server_version": ...,
+    "reason": <the UNVERIFIED text>, "why_not": <why the best fixture was
+    refused, or "">}}``. This is what a refusal quotes, so a person reads
+    which shape is missing and what the capture said about it.
+    """
+    out: dict = {}
+    for shape, reason in sorted(eln_api.UNVERIFIED.items()):
+        row = {"verified": False, "date": "", "server_version": "",
+               "reason": reason, "why_not": ""}
+        got = verified(shape, dirs)
+        if got is not None:
+            row.update({"verified": True, "date": got["date"],
+                        "server_version": got["server_version"]})
+            out[shape] = row
+            continue
+        # Why not: the newest fixture for THIS shape, if there was one.
+        for path in _fixtures(dirs):
+            if not path.name.endswith(f".{shape}.json"):
+                continue
+            try:
+                record = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                row["why_not"] = f"{path.name}: not readable"
+            else:
+                row["why_not"] = f"{path.name}: {_record_ok(record)[1]}"
+            break
+        out[shape] = row
+    return out
+
+
+def unverified_reason(shape: str, dirs: Any = None) -> str:
+    """One sentence naming what is missing for ``shape``, for a refusal."""
+    row = status(dirs).get(str(shape or ""))
+    if row is None:
+        return (f"{shape!r} is not a shape the probe establishes; it is not "
+                f"in eln_api.UNVERIFIED either, so nothing refused it")
+    if row["verified"]:
+        return ""
+    why = f" (last fixture: {row['why_not']})" if row["why_not"] else ""
+    return (f"the {shape} request shape has never been captured from an "
+            f"instance: {row['reason']}{why}")
+
+
+# ---------------------------------------------------------------------------
+# Writing a capture
+# ---------------------------------------------------------------------------
+
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _write(path: Path, record: dict, secrets: Any = ()) -> Path:
+    """Put one record on disk, after :func:`_refuse_to_leak` has allowed it."""
+    _refuse_to_leak(record, secrets)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(record, indent=1, sort_keys=True,
+                               default=str) + "\n", encoding="utf-8")
+    return path
+
+
+def _server_version(headers: Any, secrets: Any = ()) -> tuple:
+    """``(version, source)``: what the server says about itself, scrubbed.
+
+    A capture records the server's version when the server states one, and
+    says so plainly when it does not -- a version taken from a guess would
+    make two captures from different servers look comparable.
+    """
+    got = ""
+    if isinstance(headers, dict):
+        for key, value in (headers or {}).items():
+            if str(key).lower() == "server" and value:
+                got = scrub(value, secrets)[:80]
+                break
+    return (got, "the server's Server header" if got
+            else "the server stated no version")
+
+
+class _Run:
+    """One probe run: the calls made, the files written, what is left over."""
+
+    def __init__(self, client: "eln_api.Client", capture_dir: Path,
+                 *, allow_writes: bool, confirm: Optional[Callable],
+                 now: datetime) -> None:
+        self.client = client
+        self.dir = Path(capture_dir)
+        self.secrets = _secrets_of(client)
+        self.stamp = now.strftime("%Y%m%dT%H%M%SZ")
+        self.date = now.replace(microsecond=0).isoformat()
+        self.allow_writes = bool(allow_writes)
+        self.confirm = confirm
+        self.record = {
+            "format": FORMAT,
+            "captured": self.date,
+            "base_url": eln_api.display_url(client.base_url),
+            "server_version": "",
+            "version_source": "",
+            "writes_allowed": self.allow_writes,
+            "confirmed": False,
+            "probe_collection": "",
+            "calls": [],
+            "created": [],
+            "removed": [],
+            "not_removed": [],
+            "shapes": {},
+        }
+
+    # -- one request ------------------------------------------------------
+
+    def call(self, method: str, path: str, *, shape: str = "",
+             body: Any = None, as_person: bool = False) -> Any:
+        """Send one request, record its shape, and return the parsed answer.
+
+        A :class:`delfin.lab.eln_api.ClientError` is a MEASUREMENT here, not
+        a failure: the server's refusal is what the probe came to learn. It
+        is recorded (status + scrubbed sentence) and ``None`` is returned, so
+        the run continues to the next call.
+        """
+        entry = {"method": method, "path": path, "shape": shape,
+                 "request": shape_of(body) if body is not None else None,
+                 "status": None, "detail": ""}
+        status_code: Optional[int] = None
+        parsed: Any = None
+        detail = ""
+        headers: Any = {}
+        try:
+            if as_person:
+                answer = self.client.send_as_person(method, path, body=body)
+                status_code, parsed, headers = answer.status, answer.body, \
+                    answer.headers
+            else:
+                answer = self.client._send(method, path, body=body)  # noqa: SLF001
+                status_code, parsed, headers = answer.status, answer.body, \
+                    answer.headers
+        except eln_api.ClientError as exc:
+            status_code = exc.status
+            detail = scrub(exc.detail or str(exc), self.secrets)
+            parsed = None
+        entry["status"] = status_code
+        entry["detail"] = detail
+        entry["response"] = shape_of(parsed) if parsed is not None else None
+        if not self.record["server_version"] and headers:
+            version, source = _server_version(dict(headers or {}), self.secrets)
+            self.record["server_version"] = version
+            self.record["version_source"] = source
+        self.record["calls"].append(entry)
+        if shape:
+            self._write_shape(shape, entry)
+        return parsed
+
+    def _write_shape(self, shape: str, entry: dict) -> None:
+        body = entry.get("response")
+        record = {
+            "format": SHAPE_FORMAT,
+            "shape": shape,
+            "verified": bool(entry.get("status") is not None
+                             and entry["status"] < 400
+                             and isinstance(body, dict) and "object" in body),
+            "date": self.date,
+            "server_version": self.record["server_version"],
+            "version_source": self.record["version_source"],
+            "base_url": self.record["base_url"],
+            "method": entry["method"],
+            "path": entry["path"],
+            "request": entry.get("request"),
+            "status": entry["status"],
+            "response": body,
+            "detail": entry.get("detail") or "",
+            "probe": f"{self.stamp}.capture.json",
+        }
+        record["sha256"] = _digest(record)
+        path = _write(self.dir / f"{self.stamp}.{shape}.json", record,
+                      self.secrets)
+        self.record["shapes"][shape] = {
+            "verified": record["verified"], "status": entry["status"],
+            "file": path.name, "response_keys": keys_of(body or {}),
+        }
+
+    def created(self, what: str, element_id: Any, note: str = "") -> None:
+        self.record["created"].append(
+            {"what": what, "id": element_id, "note": note})
+
+    def removed(self, what: str, element_id: Any) -> None:
+        self.record["removed"].append({"what": what, "id": element_id})
+
+    def not_removed(self, what: str, element_id: Any, why: str) -> None:
+        self.record["not_removed"].append(
+            {"what": what, "id": element_id, "why": why})
+
+
+# ---------------------------------------------------------------------------
+# The probe
+# ---------------------------------------------------------------------------
+
+def run(client: "eln_api.Client", capture_dir: Any, *,
+        allow_writes: bool = False,
+        confirm: Optional[Callable[[str], bool]] = None,
+        now: Optional[datetime] = None) -> dict:
+    """Probe ``client`` and write the captures under ``capture_dir``.
+
+    Reads always: the collection list and one search per element. Writes only
+    when ``allow_writes`` is True AND ``confirm(base_url)`` answers True --
+    the confirmation is asked BEFORE the first request, and its refusal is
+    recorded, not raised, so a person who says no still gets the read
+    capture. Returns the run record (also written as ``<stamp>.capture.json``).
+    """
+    run_ = _Run(client, capture_dir, allow_writes=allow_writes,
+                confirm=confirm, now=now or _utcnow())
+    display = run_.record["base_url"]
+
+    for shape, (method, path) in sorted(READ_SHAPES.items()):
+        body = dict(_SEARCH_BODY) if path.startswith("/api/v1/search/") else None
+        run_.call(method, path, shape=shape, body=body)
+
+    wants_writes = bool(allow_writes) and bool(confirm) and \
+        bool(confirm(display))
+    run_.record["confirmed"] = wants_writes
+    if wants_writes:
+        _probe_writes(run_, display)
+
+    path = _write(run_.dir / f"{run_.stamp}.capture.json", run_.record,
+                  run_.secrets)
+    out = dict(run_.record)
+    out["capture_file"] = str(path)
+    return out
+
+
+def _probe_writes(run_: _Run, display: str) -> None:
+    """The create phase: one collection, one sample, one reaction, one attach.
+
+    Everything is created INSIDE the probe's own collection, so a person's
+    existing collections never hold a probe's element. Each delete is a
+    separate measurement: a refused delete lands in ``not_removed`` with the
+    server's own reason, which is how the probe reports what it could not
+    clean up instead of claiming it did.
+    """
+    label = f"{PROBE_LABEL_PREFIX}{run_.date[:10]}"
+    made = run_.call("POST", "/api/v1/collections", body={"parent_id": None,
+                                                         "label": label},
+                     as_person=True)
+    collection_id = _id_in(made, "collection")
+    run_.record["probe_collection"] = (
+        f"{label} (id {collection_id})" if collection_id is not None else label)
+    if collection_id is None:
+        run_.record["not_removed"].append(
+            {"what": "probe collection", "id": None,
+             "why": "it could not be created, so nothing was created in it"})
+        return
+
+    sample_id = None
+    sample = run_.call("POST", "/api/v1/samples",
+                       body={"name": f"{label}-sample",
+                             "collection_id": collection_id},
+                       shape="sample.create", as_person=True)
+    sample_id = _id_in(sample, "sample")
+    if sample_id is not None:
+        run_.created("sample", sample_id)
+
+    reaction_id = _id_in(
+        run_.call("POST", "/api/v1/reactions",
+                  body={"name": f"{label}-reaction",
+                        "collection_id": collection_id},
+                  shape="reaction.create", as_person=True), "reaction")
+    if reaction_id is not None:
+        run_.created("reaction", reaction_id)
+
+    if sample_id is not None:
+        _attach(run_, sample_id)
+
+    # Cleanup, newest first as the API allows. An attachment has no delete
+    # route read from the source; it is named as not removed, never claimed.
+    if reaction_id is not None:
+        _delete(run_, "reaction", f"/api/v1/reactions/{reaction_id}",
+                reaction_id)
+    for row in run_.record["created"]:
+        if row["what"] == "attachment":
+            run_.not_removed("attachment", row["id"],
+                             "no attachment delete route was read from the "
+                             "API source; it goes when its element does")
+    if sample_id is not None:
+        _delete(run_, "sample", f"/api/v1/samples/{sample_id}", sample_id)
+    _delete(run_, "collection", f"/api/v1/collections/{collection_id}",
+            collection_id)
+
+
+def _attach(run_: _Run, sample_id: int) -> None:
+    """The exporter's chunk -> complete -> link sequence, captured.
+
+    The same three requests :func:`delfin.lab.eln_write.attach_file` makes
+    (``chemotion.build_import``'s sequence), so the shape captured here is
+    the shape that writer will send.
+    """
+    import uuid
+
+    key = uuid.uuid4().hex
+    run_.call("POST", "/api/v1/attachments/upload_chunk",
+              body={"key": key, "counter": "0", "filename": PROBE_UPLOAD_NAME,
+                    "chunk_sha256": hashlib.sha256(PROBE_UPLOAD).hexdigest(),
+                    "chunk_len": len(PROBE_UPLOAD)}, as_person=True)
+    run_.call("POST", "/api/v1/attachments/upload_chunk_complete",
+              body={"key": key, "filename": PROBE_UPLOAD_NAME,
+                    "checksum": hashlib.md5(PROBE_UPLOAD).hexdigest()},  # noqa: S324
+              as_person=True)
+    run_.call("POST", "/api/v1/attachments",
+              body={"element_type": "Sample", "attachment_ids": [key]},
+              shape="attachment.attach", as_person=True)
+    run_.created("attachment", key, note=f"on sample {sample_id}")
+
+
+def _delete(run_: _Run, what: str, path: str, element_id: Any) -> None:
+    """Delete one element, and record WHICH of the two happened.
+
+    A 2xx is "removed". Anything else -- the server's refusal, or no answer at
+    all -- is "not removed" with the reason that was measured, because a
+    cleanup list that reports an unreachable server as a successful delete is
+    worse than no list.
+    """
+    run_.call("DELETE", path, as_person=True)
+    last = run_.record["calls"][-1]
+    status = last.get("status")
+    if isinstance(status, int) and 200 <= status < 300:
+        run_.removed(what, element_id)
+        return
+    run_.not_removed(
+        what, element_id,
+        (f"the server answered {status}: {last.get('detail') or 'no detail'}"
+         if status is not None
+         else "the request produced no answer (the server could not be "
+              "reached)"))
+
+
+def _id_in(answer: Any, root: str) -> Optional[int]:
+    """The ``id`` of ``answer[root]`` -- the value the probe needs, not a shape."""
+    if not isinstance(answer, dict):
+        return None
+    row = answer.get(root)
+    if isinstance(row, dict):
+        got = row.get("id")
+        if isinstance(got, int):
+            return got
+        if isinstance(got, str) and got.isdigit():
+            return int(got)
+    return None
+
+
+def summary_lines(record: dict) -> list:
+    """The run as lines a person reads, one per fact that matters."""
+    lines = [f"capture: {record.get('capture_file', '')}",
+             f"server: {record.get('base_url', '')}"
+             + (f" (version {record['server_version']})"
+                if record.get("server_version") else
+                " (the server stated no version)")]
+    shapes = record.get("shapes") or {}
+    for shape in sorted(shapes):
+        row = shapes[shape]
+        lines.append(f"  {shape}: "
+                     + ("verified" if row.get("verified")
+                        else f"NOT established (status {row.get('status')})")
+                     + f" -> {row.get('file')}")
+    if not record.get("writes_allowed"):
+        lines.append("creates: not attempted (--test-instance was not given); "
+                     "reads only")
+    elif not record.get("confirmed"):
+        lines.append("creates: not attempted (the confirmation was not given)")
+    else:
+        lines.append(f"probe collection: {record.get('probe_collection')}")
+    for row in record.get("created") or []:
+        lines.append(f"  created {row['what']} {row['id']} {row.get('note','')}"
+                     .rstrip())
+    for row in record.get("removed") or []:
+        lines.append(f"  removed {row['what']} {row['id']}")
+    for row in record.get("not_removed") or []:
+        lines.append(f"  NOT removed {row['what']} {row['id']}: {row['why']}")
+    return lines
