@@ -1632,13 +1632,21 @@ class PromptLoader:
         except Exception:
             return ""
         # A trusted project skill refused for having a built-in's or a
-        # user skill's name is withheld too, and as silently otherwise.
+        # user skill's name is withheld too, and as silently otherwise. So
+        # is a project slash command: it decides what the first token of a
+        # line means, and a withheld one reads exactly like a command the
+        # repository does not ship.
         if not bare:
             try:
                 from .skills import shadow_notices
                 notes = list(notes) + shadow_notices(root)
             except Exception:
                 pass
+        try:
+            from .slash_commands import shadow_notices as _cmd_shadows
+            notes = list(notes) + _cmd_shadows(root)
+        except Exception:
+            pass
         return "\n".join(f"- {n}" for n in notes)
 
     def _load_repo_map_context(self, task_text: str) -> str:
