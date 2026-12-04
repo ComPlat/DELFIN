@@ -540,29 +540,55 @@ def mark_wrong(store: str, entry_id, *, who: str = "person",
         _audit(store, "mark_wrong", entry_id, "wrong=false", who)
         return {"ok": True}
     if store == "knowledge":
-        # Write back through the entry's OWN folder with the store's own
-        # render/write path. A shared-pack entry inside a read-only
-        # install surfaces as an OSError and is refused, not swallowed:
-        # the git-tracked pack is public content, the person's own layer
-        # is .delfin/knowledge in the workspace.
+        # The shared pack (GLOBAL — the installed
+        # delfin/agent/pack/knowledge folder) is public content tracked
+        # in git: one person's click must never rewrite it. On a shared
+        # install that would hide the entry for every person and dirty
+        # the checkout, so the GLOBAL layer is refused and the verdict
+        # is recorded per person under ~/.delfin instead. The person's
+        # own project layer (workspace/.delfin/knowledge) is where
+        # their writes belong.
         kn = _knowledge_store()
-        folders = [(kn.global_dir(), kn.GLOBAL)]
         if workspace:
-            folders.append((kn.project_dir(workspace), kn.PROJECT))
+            folders = [(kn.project_dir(workspace), kn.PROJECT)]
+        else:
+            folders = []
         for folder, layer in folders:
             for e in kn.read_entries(folder, layer=layer):
                 if e.slug != entry_id or e.wrong:
                     continue
-                old = kn.render_entry(e)
-                e.wrong = True
+                # The RAW text is the pre-image and the post-image:
+                # read_entries caps its read at 16,000 chars and
+                # render_entry drops unknown keys, so rewriting from
+                # the parse loses the tail of a large entry and any
+                # frontmatter key it does not model (a 30 kB entry
+                # lost its tail and its license: key that way, and
+                # undo could not restore them). Instead: read the
+                # file whole, insert the one wrong line, write
+                # atomically, journal the raw bytes both sides.
+                entry_path = Path(e.path) if e.path else folder / f"{e.slug}.md"
                 try:
-                    written = kn.write_entry(folder, e)
-                except OSError as exc:
-                    return {"ok": False,
-                            "reason": f"store refused the write: {exc}"}
-                _journal(session_id, written, old, kn.render_entry(e))
-                _audit(store, "mark_wrong", entry_id, old, who)
+                    raw_pre = entry_path.read_text(encoding="utf-8")
+                except OSError:
+                    return {"ok": False}
+                raw_post = _insert_wrong_line(raw_pre)
+                from delfin.agent.memory_store import _atomic_write
+                _atomic_write(entry_path, raw_post)
+                _journal(session_id, entry_path, raw_pre, raw_post)
+                _audit(store, "mark_wrong", entry_id, "wrong: true", who)
                 return {"ok": True}
+        # Not in the person's own layer: a shared-pack entry? Refuse the
+        # write and record the verdict per person — the pack itself is
+        # never touched.
+        for e in kn.read_entries(kn.global_dir(), layer=kn.GLOBAL):
+            if e.slug == entry_id:
+                _record_person_verdict(entry_id, kn.GLOBAL)
+                _audit(store, "mark_wrong", entry_id,
+                       "wrong (per-person verdict; shared pack untouched)",
+                       who)
+                return {"ok": False,
+                        "reason": "the shared pack is not writable — "
+                                  "your verdict is recorded for you"}
         return {"ok": False}
     return {"ok": False}
 
