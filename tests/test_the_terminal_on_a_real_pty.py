@@ -186,25 +186,41 @@ def test_a_result_cut_for_display_says_so_and_shows_its_head(chat):
 
 
 def test_a_failing_command_never_prints_its_envelope(chat):
-    """Whatever the command did, the box it arrived in stays off screen.
+    """A command that writes ONLY stderr and fails: its message and its
+    exit code reach the row; the envelope never does.
 
-    Measured before the fix: `seq 1 400` on a host whose cage refuses it
-    draws `{"exit_code": 126, "elapsed_s": …}` -- and on a host where it
-    runs, `seq 1 400` draws the same envelope for its stdout. Both are
-    packaging. On the fixed renderer the row is the command's own words:
-    `refused: …` where the command did not run, `1 2 3 …` where it did.
+    The previous version drove `seq 1 400` and asserted only "no
+    exit_code on screen" and "some row is non-empty" -- both true on the
+    baseline (the count row is non-empty and contains no `exit_code`
+    text), so it was green before the fix and measured nothing. Driven
+    here instead is the shape nothing else covers: `echo boom >&2;
+    exit 3` -- stdout blank, the whole message in stderr, non-zero code.
 
-    This holds on any host: it asserts the envelope is gone and the row
-    says SOMETHING the command or the gate actually said, so it is not a
-    skip and it is not a claim about this machine's cage.
+    Red on the base: the base joins the two halves but never marks the
+    exit code, and where this host's cage refuses the command the base
+    draws `(no output)` and drops the refusal reason. Green after: the
+    row is the command's own words -- `boom` with `(exit 3)` where it
+    ran, `refused:` naming the sandbox where the gate stopped it. Both
+    outcomes assert the envelope never appears, so this pins the
+    product, not this machine's cage.
     """
     session = chat(args=BYPASS)
-    assert session.turn("do-bash seq 1 400") == "idle"
+    assert session.turn(
+        "do-bash sh -c 'echo boom >&2; exit 3'") == "idle"
     rows = [r.strip() for r in _result_rows(session)]
     text = "\n".join(rows)
     assert '"exit_code"' not in text, text
-    assert any(r and not r.startswith("⏺") and "lines," not in r
-               for r in rows), f"the row says nothing:\n{text}"
+    assert "(no output)" not in text, text
+    if "refused:" in text:
+        # The gate stopped the command: the refusal reason AND the code
+        # it stopped with are on screen. The base shows the reason (it
+        # rides in stderr) but never the code -- that gap is what keeps
+        # this RED there on a host whose cage refuses.
+        assert "sandbox" in text.lower(), text
+        assert "(exit" in text, text
+    else:
+        assert "boom" in text, text
+        assert "(exit 3)" in text, text
 
 
 # ---------------------------------------------------------------------------
