@@ -97,7 +97,7 @@ pip install -e .
 ### Optional extras (source install)
 
 ```bash
-pip install -e ".[agent,docs,dev]"      # the agent, the MCP servers, the test tools
+pip install -e ".[agent,docs,chem,dev]" # the agent, the MCP servers, the chemistry stack, the test tools
 pip install -e ".[analysis,mlp]"        # analysis wrappers and ML potentials
 pip install -e ".[pymol]"               # PyMOL: ESP, dipole and orbital pictures in the reports
 ```

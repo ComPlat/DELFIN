@@ -33,9 +33,10 @@ import math
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Iterable, Optional, Sequence
+from typing import Any, Iterable, Optional, Sequence, TYPE_CHECKING
 
-import numpy as np
+if TYPE_CHECKING:  # numpy is the chemistry stack's, not the agent's (pyproject [chem])
+    import numpy as np
 
 __all__ = [
     "CampaignBudget",
@@ -205,7 +206,7 @@ _CAMPAIGN_SEED = 0
 
 
 def _latin_hypercube_points(space_size: int, n: int,
-                            rng: Optional[np.random.Generator] = None,
+                            rng: "Optional[np.random.Generator]" = None,
                             ) -> list[int]:
     """Seed design: ``n`` distinct indices via scipy qmc Latin hypercube.
 
@@ -223,13 +224,14 @@ def _latin_hypercube_points(space_size: int, n: int,
         return sorted({min(i * stride, space_size - 1)
                        for i in range(n)})[:n]
     if rng is None:
+        import numpy as np
         rng = np.random.default_rng(_CAMPAIGN_SEED)
     sampler = LatinHypercube(d=1, seed=rng)
     sample = sampler.random(n).ravel()
     return sorted({int(s * space_size) for s in sample})[:n]
 
 
-def _gp_surrogate(x: np.ndarray, y: np.ndarray):
+def _gp_surrogate(x: "np.ndarray", y: "np.ndarray"):
     from sklearn.gaussian_process import GaussianProcessRegressor
     from sklearn.gaussian_process.kernels import Matern, WhiteKernel
     kernel = Matern(length_scale=0.3, nu=2.5) + WhiteKernel(noise_level=0.05)
@@ -286,6 +288,7 @@ def select_next(space: Sequence, observations: dict,
         design = [untried[p] for p in design[seed_offset % len(design):]]
         return design[:n]
     target = target or TargetGap(None)
+    import numpy as np
     x = np.array([i / max(len(space) - 1, 1)
                   for i in sorted(observations)]).reshape(-1, 1)
     y = np.array([target.score(observations[i])

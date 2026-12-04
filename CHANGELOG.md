@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed — installing DELFIN no longer installs a chemistry stack it may not use
+
+- **A bare `pip install delfin-complat` is the agent, and nothing more.** Core
+  `dependencies` went from 25 requirements to five (`numpy`, `psutil`,
+  `pyyaml`, `anthropic`, `openai`), measured rather than guessed: one agent
+  turn imports exactly those. The construction stack — `rdkit`, `openbabel-wheel`,
+  `stk`, `scipy`, `mendeleev`, `ase`, `networkx`, `matplotlib`, the dashboard
+  server (`voila`, `jupyter-server`, `tornado`), the document libraries and the
+  analysis extras — moved to the **`[chem]`** extra. **`[full]`** restores the
+  1.4.0 install in one word: `[chem]` plus `[agent]` (the chat SDKs and document
+  handling) plus `[docs]` (the MCP servers).
+- **`delfin-agent doctor` gained a "chemistry stack" row**, saying whether the
+  extra is installed and naming the command that adds it, so an agent-only
+  install is diagnosable instead of looking broken.
+- **The `delfin` CLI says what is missing instead of ending in a traceback.**
+  Without the chemistry stack it prints the `pip install "delfin-complat[chem]"`
+  hint and exits 2; before, the first `import numpy` inside
+  `delfin/uv_vis_spectrum.py` ended the process with an ImportError that named
+  the module and not the reason.
+- CI installs `[chem]` wherever it exercises the chemistry, so no leg lost
+  coverage; the packaging workflow gained a `wheel-agent-only` job that installs
+  the built wheel into a clean venv on Linux and macOS, runs `delfin-agent
+  doctor` and one scripted turn, and asserts that `rdkit` is *not* importable
+  there — with a second leg installing `[full]` and importing it.
+
 ### Fixed — a text write can no longer destroy a binary file, and undo returns its bytes
 
 - **`write_file` (and `edit_file`, `multi_edit`) refuse to replace an existing

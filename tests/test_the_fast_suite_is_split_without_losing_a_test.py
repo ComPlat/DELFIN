@@ -410,7 +410,9 @@ def test_a_shard_runs_what_the_unsharded_job_ran():
     assert run["env"]["PYTHONPATH"].endswith("/.github/ci")
 
     install = _step(shard_job, "Install package + test deps")["run"]
-    assert 'pip install -e ".[agent,docs,dev]" "numpy<2"' in install
+    # [full] is the chemistry stack + agent + docs; 1.5.0 moved the stack out
+    # of the core dependencies, and the shard runs the whole suite.
+    assert 'pip install -e ".[full,dev]" "numpy<2"' in install
     checkout = _step(shard_job, "Checkout")
     assert checkout["with"]["fetch-depth"] == 0
     assert "3.11" in str(_step(shard_job, "Set up Python")["with"])

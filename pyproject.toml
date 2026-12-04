@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "delfin-complat"
-version = "1.4.0"
+version = "1.5.0"
 description = "DELFIN is a modular computational chemistry platform that automates end-to-end molecular workflows — from SMILES input to realistic property predictions. It combines structure generation, DFT, semi-empirical methods, ML potentials, and AI tools behind a unified interface with an interactive browser-based dashboard."
 readme = { file = "README.md", content-type = "text/markdown" }
 requires-python = ">=3.10,<3.13"
@@ -28,17 +28,59 @@ classifiers = [
     "Programming Language :: Python :: 3.12",
     "Topic :: Scientific/Engineering :: Chemistry",
 ]
-# Every entry carries an upper bound. DELFIN's results are produced by the
-# numerics underneath it, so an install today and an install next year
-# resolving to different majors is not a packaging detail — it decides whether
-# a published number can be reproduced. The ceilings are the next major above
-# what the project is known to run on, so patch and minor releases still flow
-# in and only a genuine breaking release needs a person to look. Raising one is
-# a deliberate step, verified against real calculations; Dependabot is
-# configured not to propose it.
+# These are the dependencies of the AGENT: what `delfin-agent` and the
+# `delfin` console script need to start and run a turn. The chemistry stack
+# (RDKit, Open Babel, numpy/scipy, stk, the dashboard server, the document
+# writers) is in the `[chem]` extra below, and `[full]` restores what a plain
+# install brought in before 1.5.0.
+#
+# Measured, not guessed (2026-12-04, tests/test_the_agent_starts_without_the_
+# chemistry_stack.py): with every third-party module unimportable except these,
+# `delfin-agent doctor` completes and `delfin-agent run --json hi` finishes a
+# turn. `pyyaml` is required rather than optional: `prompt_loader` and
+# `verify_recipe` load mode and recipe YAML at import time and stop with
+# "PyYAML is required for agent mode loading" without it. `anthropic` and
+# `openai` are imported inside the clients (`api_client.py`), so a scripted
+# turn runs without them — but a real one cannot, and asking a user to install
+# a chat client separately from the agent that talks to it would be worse.
+# `psutil` is read with an ImportError guard in five modules; it is here
+# because the agent's own settings default (memory ceiling) reads it.
+# `cluster-tunnel` stays: it is the agent's ssh transport for a cluster, not
+# part of the chemistry stack, and tests/test_ctun_runs_commands_on_a_cluster_
+# through_a_fake_ssh.py pins it in this table.
+# `numpy` is here even though a turn does not import it: the agent's geometry
+# tools (`delfin/tools/geometry_edit.py`) guard their import with `np = None`
+# but call `np.` unguarded at six call sites, so an install without numpy
+# ships a `geometry_align_rmsd` that raises the first time it is used.
+# Moving numpy to `[chem]` is the right change AFTER that guard is complete;
+# tests/test_the_agent_starts_without_the_chemistry_stack.py pins it here
+# until then.
+#
+# Every entry carries an upper bound, in this table and in `[chem]`. DELFIN's
+# results are produced by the numerics underneath it, so an install today and
+# an install next year resolving to different majors is not a packaging
+# detail — it decides whether a published number can be reproduced. The
+# ceilings are the next major above what the project is known to run on, so
+# patch and minor releases still flow in and only a genuine breaking release
+# needs a person to look. Raising one is a deliberate step, verified against
+# real calculations; Dependabot is configured not to propose it.
 dependencies = [
-    "mendeleev>=0.14,<1.0",
+    "numpy>=1.26,<2.3",
     "psutil>=5.9,<8",
+    "pyyaml>=6.0,<7",
+    "anthropic>=0.40,<2",
+    "openai>=1.0,<4",
+    "cluster-tunnel>=0.10,<0.11",
+]
+
+[project.optional-dependencies]
+# The chemistry stack: everything a DELFIN calculation, the dashboard and the
+# reports need. This is the set that used to be `dependencies` -- a plain
+# `pip install delfin-complat` in 1.4.0 resolved it -- and `[full]` still does.
+# The comments that explain each ceiling travel with the requirement.
+chem = [
+    "psutil>=5.9,<8",
+    "mendeleev>=0.14,<1.0",
     "ase>=3.22.0,<4",
     # numpy 2 is admitted because it is what the construction runs on: the
     # MANTA build environment behind the published data is Python 3.12.11
@@ -146,7 +188,48 @@ dependencies = [
     "cluster-tunnel>=0.10,<0.11",
 ]
 
-[project.optional-dependencies]
+# `[full]` is what a plain `pip install delfin-complat` installs in 1.4.0, for
+# anyone who wants the chemistry and the dashboard again: `chem` + `agent` +
+# `docs`. Written out rather than as "delfin-complat[chem,agent,docs]", which
+# would resolve the published project against PyPI (tests/test_packaging_
+# selfreference.py). A test keeps the three lists in step
+# (tests/test_the_agent_starts_without_the_chemistry_stack.py).
+full = [
+    "psutil>=5.9,<8",
+    "mendeleev>=0.14,<1.0",
+    "ase>=3.22.0,<4",
+    "numpy>=1.26,<2.3",
+    "scipy>=1.6.0,<2",
+    "networkx>=2.6,<4",
+    "matplotlib>=3.3.4,<4",
+    "rdkit>=2023.3.1,!=2026.3.6,<2026.10",
+    "stk>=2024.1,<2027",
+    "openbabel-wheel>=3.1.0,<4",
+    "ipykernel>=6.0,<8",
+    "ipywidgets>=8.0,<9",
+    "py3Dmol>=2.0.4,<3",
+    "python-docx>=0.8.11,<2",
+    "voila>=0.5.6,<0.6",
+    "jupyter-server>=2.20.0,<3",
+    "tornado>=6.5.9,<7",
+    "Pillow>=13,<14",
+    "mammoth>=1.6,<2",
+    "openpyxl>=3.1,<4",
+    "pexpect>=4.8,<5",
+    "umap-learn>=0.5,<0.7",
+    "scikit-learn>=1.3,<2",
+    "cclib>=1.8.1,<1.9",
+    "cluster-tunnel>=0.10,<0.11",
+    "anthropic>=0.40",
+    "openai>=1.0",
+    "pyyaml",
+    "pypdf>=4.0",
+    "reportlab>=4.0",
+    "formulas>=1.2",
+    "odfpy>=1.4",
+    "mcp>=1.3",
+]
+
 messenger = ["websockets"]
 # The Raspberry Pi 5 GPIO relay/input driver (delfin/lab/drivers/gpio.py)
 # talks to the RP1 header through libgpiod v2. gpiod only runs on Linux with

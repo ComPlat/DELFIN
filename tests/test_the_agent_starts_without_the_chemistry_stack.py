@@ -1,0 +1,366 @@
+"""A bare install is the agent: it starts, reports, and finishes a turn
+without the chemistry stack, and says how to get the stack when a
+calculation needs it.
+
+Input: ``pyproject.toml``, and child processes of the real entry points
+started with the chemistry stack made unimportable the way a venv that never
+installed it presents it (``ModuleNotFoundError`` naming the package, not a
+hand-made ``ImportError``). Output: assertions.
+
+What each case measures, and why it is the PRODUCT that keeps it:
+
+``pyproject.toml``
+    The chemistry stack is not in ``[project].dependencies`` any more, and the
+    ``[chem]`` extra holds it with ceilings. This is what makes a bare
+    ``pip install`` resolve 5 distributions instead of 90.
+
+``delfin-agent doctor`` (``delfin.agent.cli.main``)
+    Prints one ``chemistry stack`` row, not installed, carrying the
+    ``[chem]`` command. Before, it emitted a row per package
+    (``python: rdkit``) and no install command.
+
+``delfin-agent run --json hi`` (``delfin.agent.cli.main``, one scripted
+client at ``engine.create_client``)
+    The turn finishes: ``stop_reason == "done"`` and the answer is on stdout.
+
+``delfin --version`` (``delfin.main.main``, the ``delfin`` console script)
+    Answers with the ``[chem]`` instruction on stderr and exit code 3,
+    instead of a ``ModuleNotFoundError`` traceback.
+
+``import delfin.agent.campaign`` / ``delfin.agent.generate_fact_tasks``
+    Both import. They pulled ``numpy``/``yaml`` in at module level, so
+    anything importing them needed the chemistry stack even when it only read
+    their tables (``verify_guard``, ``optimize_check``).
+
+The doctor and the turn are GREEN before this change as well -- they are the
+control that the measurement is not simply "nothing imports any more". The two
+module imports and the ``delfin`` hint are the RED-on-baseline cases.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import sys
+import textwrap
+import tomllib
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[1]
+
+#: import name -> distribution name, for the stack `[chem]` installs. The two
+#: differ for four of them (``sklearn`` is ``scikit-learn``, ``PIL`` is
+#: ``Pillow``, ...), which is exactly the mistake a plain set comparison makes.
+CHEMISTRY_STACK = {
+    "rdkit": "rdkit",
+    "openbabel": "openbabel-wheel",
+    "numpy": "numpy",
+    "ase": "ase",
+    "scipy": "scipy",
+    "matplotlib": "matplotlib",
+    "mendeleev": "mendeleev",
+    "networkx": "networkx",
+    "stk": "stk",
+    "cclib": "cclib",
+    "sklearn": "scikit-learn",
+    "umap": "umap-learn",
+    "voila": "voila",
+    "jupyter_server": "jupyter-server",
+    "ipykernel": "ipykernel",
+    "ipywidgets": "ipywidgets",
+    "py3Dmol": "py3dmol",
+    "PIL": "Pillow",
+    "docx": "python-docx",
+    "mammoth": "mammoth",
+    "openpyxl": "openpyxl",
+}
+
+_PROJECT = tomllib.loads(
+    (REPO / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+
+#: numpy is blocked at import in the child probes below (the agent must start
+#: without importing it), yet it stays a CORE requirement: the agent's
+#: geometry tools (`delfin/tools/geometry_edit.py`) guard their import with
+#: `np = None` but call `np.` unguarded, so an install without numpy ships a
+#: broken tool. `test_numpy_stays_core_until_its_guard_is_complete` pins it;
+#: moving it to [chem] is the right change AFTER the guard is complete.
+NUMPY_EXEMPT = {"numpy"}
+
+
+def _name(requirement: str) -> str:
+    """The distribution name of a requirement line, lowercased."""
+    return re.split(r"[<>=!~\[; ]", requirement, maxsplit=1)[0].lower().replace("_", "-")
+
+
+# ---------------------------------------------------------------------------
+# pyproject: the split itself
+# ---------------------------------------------------------------------------
+
+def test_the_chemistry_stack_is_not_a_core_dependency():
+    core = {_name(r) for r in _PROJECT["dependencies"]}
+    leaked = sorted(core & {d.lower().replace("_", "-")
+                            for d in CHEMISTRY_STACK.values()
+                            if d not in NUMPY_EXEMPT})
+    assert not leaked, (
+        f"a bare `pip install delfin-complat` would still resolve {leaked}; "
+        "they belong in the [chem] extra")
+
+
+def test_numpy_stays_core_until_its_guard_is_complete():
+    """numpy is core on purpose, and this is the reason, measured.
+
+    ``delfin/tools/geometry_edit.py`` guards its numpy import (``np = None``)
+    but most call sites use ``np.`` unguarded, so a bare install without
+    numpy would ship geometry tools that raise the first time they are used.
+    Dropping numpy from core is a real improvement and it is a different
+    change: complete the guard, then move the requirement. Until then this
+    test fails if someone moves it early.
+    """
+    core = {_name(r) for r in _PROJECT["dependencies"]}
+    assert "numpy" in core, (
+        "numpy left the core dependencies while the geometry tool still uses "
+        "it unguarded; finish the guard before moving it")
+
+    source = (REPO / "delfin" / "tools" / "geometry_edit.py").read_text(
+        encoding="utf-8")
+    assert "np = None" in source, (
+        "the guarded import this test is about is gone; re-check why numpy is "
+        "core before removing the requirement")
+
+
+def test_the_chem_extra_carries_the_stack_and_its_bounds():
+    chem = {_name(r): r for r in _PROJECT["optional-dependencies"]["chem"]}
+    missing = sorted(d for d in CHEMISTRY_STACK.values()
+                     if d.lower().replace("_", "-") not in chem)
+    assert not missing, f"[chem] does not install {missing}"
+    # The house rule: every entry carries an upper bound, so an install today
+    # and an install next year resolve the same major (the table's comment).
+    unbounded = [r for r in _PROJECT["optional-dependencies"]["chem"] if "<" not in r]
+    assert not unbounded, f"[chem] entries without a ceiling: {unbounded}"
+
+
+def test_the_core_dependencies_carry_the_agent_ceiling_rule():
+    """Every core entry has a ceiling too -- the split must not drop it."""
+    unbounded = [r for r in _PROJECT["dependencies"] if "<" not in r]
+    assert not unbounded, f"core entries without a ceiling: {unbounded}"
+
+
+def test_full_is_chem_plus_the_agent_and_docs_extras():
+    """`[full]` restores what a plain install gave before 1.5.0."""
+    extras = _PROJECT["optional-dependencies"]
+    full = {_name(r) for r in extras["full"]}
+    for part in ("chem", "agent", "docs"):
+        missing = sorted({_name(r) for r in extras[part]} - full)
+        assert not missing, f"[full] lacks {missing} from [{part}]"
+
+
+def test_the_install_hint_is_the_extra_that_exists():
+    """The command the CLI and the doctor print names a real extra."""
+    from delfin.main import CHEM_EXTRA_HINT
+    from delfin.agent.doctor import CHEM_INSTALL_COMMAND
+    assert CHEM_INSTALL_COMMAND == CHEM_EXTRA_HINT
+    extra = re.search(r"\[([a-z,\-]+)\]", CHEM_EXTRA_HINT)
+    assert extra, CHEM_EXTRA_HINT
+    for name in extra.group(1).split(","):
+        assert name in _PROJECT["optional-dependencies"], name
+
+
+# ---------------------------------------------------------------------------
+# The child that runs one entry point without the chemistry stack
+# ---------------------------------------------------------------------------
+
+_BLOCKER = '''
+import sys
+
+STACK = {stack!r}
+
+class Absent:
+    """What the import system does for a package that was never installed:
+    ModuleNotFoundError, with .name naming the module."""
+
+    def find_module(self, name, path=None):
+        return self.find_spec(name, path)
+
+    def find_spec(self, name, path=None, target=None):
+        if name.split(".")[0] in STACK:
+            raise ModuleNotFoundError(f"No module named {{name!r}}", name=name)
+        return None
+
+sys.meta_path.insert(0, Absent())
+'''
+
+
+_RUN_TEMPLATE = '''\
+import contextlib, io, json, sys
+
+{blocker}
+
+result = {{"step": {step!r}}}
+out, err = io.StringIO(), io.StringIO()
+try:
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+{body}
+except SystemExit as exc:
+    result["systemexit"] = exc.code
+except BaseException as exc:            # noqa: BLE001 - the shape is the answer
+    result["raised"] = f"{{type(exc).__name__}}: {{exc}}"
+result["stdout"] = out.getvalue()
+result["stderr"] = err.getvalue()
+print(json.dumps(result))
+'''
+
+#: One scripted turn: the client stands at the seam the engine builds it from,
+#: so the run exercises the real CLI, the real engine and the real callback
+#: surface -- only the model is scripted.
+_FAKE_TURN = textwrap.dedent('''\
+    from delfin.agent import engine as _engine, api_client as _api
+
+    class Scripted:
+        model = "fake-model"
+
+        def stream_message(self, system, messages, max_tokens=8192,
+                           session_id="", thinking_budget=0, no_tools=False):
+            yield _api.StreamEvent(type="text_delta", text="hi")
+            yield _api.StreamEvent(type="done")
+
+    _engine.create_client = lambda **kwargs: Scripted()
+    from delfin.agent import cli as _cli
+    rc = _cli.main(["run", "--json", "hi", "--provider", "anthropic"])
+    print("RC", rc)
+''')
+
+
+#: Eight spaces: the snippet runs inside ``try:`` and inside the ``with``
+#: that redirects its output, which is where ``{body}`` sits in the template.
+_BODY_INDENT = " " * 8
+
+
+def _block(body: str) -> str:
+    """Indent every non-empty line of ``body`` to the template's depth.
+
+    ``textwrap.indent`` leaves the blank line a ``dedent`` result starts with
+    alone, which put the first statement at column 0 inside the ``with`` -- an
+    IndentationError in the child, reported as "the runner failed" rather than
+    as the step.
+    """
+    return "\n".join((_BODY_INDENT + line) if line.strip() else ""
+                     for line in body.strip("\n").split("\n"))
+
+
+def _run(tmp_path: Path, *, step: str, body: str) -> dict:
+    """Run ``body`` in a child whose imports of the chemistry stack fail.
+
+    Every store under ``tmp_path``: ``child_env`` is the suite's one way to
+    give a child its own HOME and scratch state (a child inherits none of the
+    suite's in-memory redirects).
+    """
+    from conftest import child_env
+
+    where = tmp_path / step
+    where.mkdir()
+    runner = where / "runner.py"
+    runner.write_text(
+        _RUN_TEMPLATE.format(blocker=_BLOCKER.format(stack=set(CHEMISTRY_STACK)),
+                             step=step, body=_block(body)),
+        encoding="utf-8")
+    env = child_env(where)
+    env["PYTHONPATH"] = os.pathsep.join([str(REPO), str(where)])
+    done = subprocess.run([sys.executable, str(runner)], cwd=str(where), env=env,
+                          capture_output=True, text=True, timeout=300)
+    assert done.returncode == 0, (
+        f"{step}: the runner itself failed\nstdout:\n{done.stdout}\n"
+        f"stderr:\n{done.stderr}")
+    return json.loads(done.stdout.strip().splitlines()[-1])
+
+
+# ---------------------------------------------------------------------------
+# The agent starts (control: green before and after)
+# ---------------------------------------------------------------------------
+
+def test_the_doctor_reports_the_chemistry_stack_and_how_to_install_it(tmp_path):
+    payload = _run(tmp_path, step="doctor", body=textwrap.dedent('''\
+        from delfin.agent import cli
+        rc = cli.main(["doctor"])
+        print("RC", rc)
+    '''))
+    assert "raised" not in payload, payload
+    out = payload["stdout"]
+    assert "chemistry stack" in out, out
+    row = next(line for line in out.splitlines() if "chemistry stack" in line)
+    assert "not installed" in row, row
+    # The fix is offered as a command, in the row a person reads and in the
+    # machine-actionable field the desktop app runs.
+    assert 'delfin-complat[chem]' in out, out
+    assert "Traceback" not in payload["stderr"], payload["stderr"]
+
+
+def test_one_turn_finishes_without_the_chemistry_stack(tmp_path):
+    payload = _run(tmp_path, step="run", body=_FAKE_TURN)
+    assert "raised" not in payload, payload
+    answer = None
+    for line in payload["stdout"].splitlines():
+        try:
+            answer = json.loads(line)
+        except ValueError:
+            continue
+    assert answer, payload["stdout"]
+    assert answer["text"] == "hi", answer
+    assert answer["stop_reason"] == "done", answer
+
+
+# ---------------------------------------------------------------------------
+# The chemistry CLI says what is missing instead of dumping a traceback
+# (RED on the baseline)
+# ---------------------------------------------------------------------------
+
+def test_the_delfin_cli_names_the_chem_extra_instead_of_a_traceback(tmp_path):
+    payload = _run(tmp_path, step="delfin_cli", body=textwrap.dedent('''\
+        from delfin.main import main
+        rc = main(["--version"])
+        print("RC", rc)
+    '''))
+    assert "raised" not in payload, payload
+    err = payload["stderr"]
+    assert "Traceback" not in err, err
+    assert 'delfin-complat[chem]' in err, err
+    assert "chemistry stack" in err, err
+    # A non-zero exit: a command that asked for the chemistry must not read
+    # as clean.
+    assert "RC 3" in payload["stdout"], payload["stdout"]
+
+
+def test_an_unrelated_missing_module_keeps_its_traceback(tmp_path):
+    """The hint is about the chemistry stack, not a blanket except."""
+    payload = _run(tmp_path, step="other_missing", body=textwrap.dedent('''\
+        from delfin.main import _is_chemistry_missing
+        typo = ModuleNotFoundError("No module named 'delfin_typo_module'",
+                                   name="delfin_typo_module")
+        stack = ModuleNotFoundError("No module named 'numpy'", name="numpy")
+        print("HINTED", _is_chemistry_missing(typo))
+        print("HINTED", _is_chemistry_missing(stack))
+    '''))
+    lines = [line for line in payload["stdout"].splitlines()
+             if line.startswith("HINTED")]
+    assert lines == ["HINTED False", "HINTED True"], lines
+
+
+# ---------------------------------------------------------------------------
+# The two modules that pulled the stack in at import time (RED on baseline)
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("module", ["delfin.agent.campaign",
+                                    "delfin.agent.generate_fact_tasks"])
+def test_the_module_imports_without_the_chemistry_stack(tmp_path, module):
+    payload = _run(tmp_path, step=module.rsplit(".", 1)[-1], body=textwrap.dedent(f'''\
+        import importlib
+        module = importlib.import_module({module!r})
+        print("IMPORTED", module.__name__)
+    '''))
+    assert "raised" not in payload, (
+        f"{module} does not import without the chemistry stack: "
+        f"{payload.get('raised')}")
+    assert f"IMPORTED {module}" in payload["stdout"], payload["stdout"]
