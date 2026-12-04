@@ -571,23 +571,60 @@ def request_sequence(model: dict,
                      collection_id: int = 1) -> list[HttpRequest]:
     """Ordered HTTP requests that would write ``model`` to the ELN.
 
-    Research-plan create, then one sample create per sample, then each
-    attachment as a chunked upload (one request per 5000-byte chunk, plus a
-    completion request), then the attach step mapping the upload keys onto
-    the research-plan element.
+    Research-plan create, the reaction create, one sample create per sample,
+    then each attachment as a chunked upload (one request per 5000-byte
+    chunk, plus a completion request), then the attach step mapping the
+    upload keys onto the research-plan element.
 
     The sample create carries the container ``build_import`` built, byte for
     byte: the tree (analysis -> dataset -> its data file) is what the server
     persists, and a second, flatter ``{"analyses": [...]}`` shape here would
     be a container type the server does not have and would drop the data
     files the model names. One shape, one place.
+
+    THE REACTION USED TO BE MISSING HERE. ``build_import`` maps the run to a
+    reaction with its conditions and its products, and the bundle written by
+    ``write_import`` carries it -- but this sequence created the research plan
+    and the samples and never the reaction, so an upload of this model left
+    the run's conditions and product roles nowhere on the server. The route is
+    in ``eln_routes`` read from ``reaction_api.rb`` (``@main 2026-11-24``), and
+    the create sends ``materials`` because that is the key the route reads --
+    not a list of attributes assembled here.
+
+    THE RESEARCH PLAN CREATE CARRIES NO ``attachments`` KEY. That was the part
+    :data:`UNVERIFIED` names ("exact create params of POST /research_plans
+    (body, collection_id, attachments) -- its api.rb was not re-read"): the
+    other three keys are the envelope every element create uses, established
+    from the entity files, while the fourth is a guess about a route nobody
+    re-read. A name, a body and a collection are what the element is; the
+    bytes reach it through the chunked link instead (whose own shape is
+    modelled from the official client and refused by
+    ``delfin.lab.eln_upload`` until someone confirms it on a server).
     """
     seq = [HttpRequest("POST", "/api/v1/research_plans", kind="json", data={
         "name": model["element"]["name"],
         "body": model["element"]["body"],
         "collection_id": collection_id,
-        "attachments": [a["filename"] for a in model["attachments"]],
     })]
+    for r in model.get("reactions") or []:
+        seq.append(HttpRequest("POST", "/api/v1/reactions", kind="json", data={
+            "name": r.get("name"),
+            "collection_id": collection_id,
+            # ``materials`` is what the route reads. ``reaction_api.rb``
+            # (``post do``) hands ``params[:materials]`` to
+            # ``Usecases::Reactions::UpdateMaterials``; that is the key the
+            # tree established and the one ``eln_write.draft_body`` sends for
+            # a reaction draft. The run's products are sample NAMES, which is
+            # what the model carries; resolving them to element ids is
+            # UpdateMaterials' own job on the server.
+            "materials": {
+                "products": [p.get("sample") for p in r.get("products") or []],
+                "starting_materials": [m.get("sample") for m in
+                                       r.get("starting_materials") or []],
+                "reactants": [m.get("sample")
+                              for m in r.get("reactants") or []],
+            },
+        }))
     for s in model["samples"]:
         seq.append(HttpRequest("POST", "/api/v1/samples", kind="json", data={
             "name": s["name"],
