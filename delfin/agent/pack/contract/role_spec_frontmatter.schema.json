@@ -1,0 +1,29 @@
+{
+  "properties": {
+    "description": {
+      "type": "string"
+    },
+    "id": {
+      "type": "string"
+    },
+    "memory_domain": {
+      "type": "string"
+    },
+    "name": {
+      "type": "string"
+    },
+    "scope_lock": {
+      "type": "string"
+    },
+    "tool_group": {
+      "type": "string"
+    },
+    "tools": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id"
+  ],
+  "type": "object"
+}
