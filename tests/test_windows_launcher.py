@@ -183,8 +183,11 @@ def test_bootstrap_discovers_environment_without_fixed_installation_path(tmp_pat
     python.symlink_to(sys.executable)
     (bin_dir / 'activate').write_text(f'export VIRTUAL_ENV={__import__("shlex").quote(str(root))}\n')
     env = dict(os.environ)
-    env.pop('VIRTUAL_ENV', None)
-    env.pop('CONDA_PREFIX', None)
+    # The bootstrap also searches the Conda/micromamba roots it is told
+    # about; the host's own MAMBA_ROOT_PREFIX would show it a real
+    # installation next to the planted one.
+    for name in ('VIRTUAL_ENV', 'CONDA_PREFIX', 'MAMBA_ROOT_PREFIX', 'CONDA_EXE', 'MAMBA_EXE'):
+        env.pop(name, None)
     env['PATH'] = '/usr/bin:/bin'
     env['HOME'] = str(user_home)
     hint = ''
