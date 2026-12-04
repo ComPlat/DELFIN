@@ -701,7 +701,7 @@ def _launch_resume(run: str, tid: str, *, note: str = "", fresh: bool = False,
     # the drain's launch never removed the re-written marker: the member ran
     # on and stayed "held as endpoint-failed" to every later tick, invisible
     # to ask, real-run and final forever (2026-12-03 review, probe B).
-    for _hold in ("endpoint_failed", "no_deliverable"):
+    for _hold in ("endpoint_failed", "no_deliverable", "dirty"):
         try:
             (run_dir(run) / f"{tid}.{_hold}").unlink()
         except FileNotFoundError:
@@ -1272,7 +1272,7 @@ def resume(run: str, tid: str, note: str = "", *, fresh: bool = False,
     # the launch itself (2026-12-03 review, probe B: the marker the drain
     # left behind made the member "held as endpoint-failed" to every later
     # tick, invisible forever).
-    for _hold in ("endpoint_failed", "no_deliverable"):
+    for _hold in ("endpoint_failed", "no_deliverable", "dirty"):
         try:
             (run_dir(run) / f"{tid}.{_hold}").unlink()
         except FileNotFoundError:
@@ -1446,16 +1446,29 @@ def status(run: str) -> dict:
         # nothing: visible, never counted done.
         epf = (d / f"{tid}.endpoint_failed").exists()
         nd = (d / f"{tid}.no_deliverable").exists()
+        # A dirty hold (ended twice with work its worktree still carried and
+        # its branch did not -- package dty) says the same: the work exists,
+        # nobody has taken it, and the row names the files. Read from the
+        # marker the stage wrote, not by asking git again: the status of a
+        # run of thirty members is one window on a running system, and the
+        # marker is what the hold IS.
+        dy = (d / f"{tid}.dirty").exists()
         state = ("stopped" if held else
                  "endpoint-failed" if epf else
                  "no-deliverable" if nd else
+                 "dirty" if dy else
                  "running" if alive(a["pid"]) else "ended")
-        rows.append({"id": tid, "state": state,
-                     "pid": a["pid"], "branch": a["branch"], "commits": commits, "dirty": dirty,
-                     "pr_md": _member_file(wt, "scratch/PR.md"),
-                     "stop_reason": res.get("stop_reason"), "error": (res.get("error") or "")[:200],
-                     "resumes": a.get("resumes", 0), "marks": marks, "idle_min": idle_min,
-                     "provider": t.get("provider"), "model": t.get("model")})
+        row = {"id": tid, "state": state,
+               "pid": a["pid"], "branch": a["branch"], "commits": commits, "dirty": dirty,
+               "pr_md": _member_file(wt, "scratch/PR.md"),
+               "stop_reason": res.get("stop_reason"), "error": (res.get("error") or "")[:200],
+               "resumes": a.get("resumes", 0), "marks": marks, "idle_min": idle_min,
+               "provider": t.get("provider"), "model": t.get("model")}
+        if dy:
+            row["uncommitted"] = [p for p in
+                                  (d / f"{tid}.dirty").read_text(errors="replace").splitlines()
+                                  if p.strip()]
+        rows.append(row)
     return {"run": run, "root": str(run_dir(run)), "priority": priority(run),
             "packages": packages(run), "members": rows,
             "model_holds": _model_holds_for_status(),
@@ -1506,6 +1519,8 @@ def packages(run: str) -> list[dict]:
             row["integrator"]["commits"] = n
             if (d / f"{tid}.integrator_empty").exists():
                 row["decision"] = "integrator-empty: handed on with the best arm named"
+            elif (d / f"{tid}.dirty").exists():
+                row["decision"] = "held as dirty: its uncommitted work is named, not handed on"
             elif (d / f"{tid}.empty_resumed").exists() \
                     and not (d / f"{tid}.final").exists():
                 row["decision"] = "resumed with an empty branch"
@@ -1514,7 +1529,8 @@ def packages(run: str) -> list[dict]:
             continue
         for pkg, row in out.items():
             if tid.startswith(f"{pkg}-a"):
-                row["arms"].append({"id": tid, "commits": n, "branch": a["branch"]})
+                row["arms"].append({"id": tid, "commits": n, "branch": a["branch"],
+                                    "dirty": (d / f"{tid}.dirty").exists()})
     for row in out.values():
         row["arms_with_commits"] = sum(1 for x in row["arms"] if x["commits"])
     return [out[pkg] for pkg in sorted(out)]
