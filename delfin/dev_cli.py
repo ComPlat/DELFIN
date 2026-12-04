@@ -28,6 +28,12 @@ def main(argv: list[str] | None = None) -> int:
         help="run the project-wide pins a PR would trip in CI "
         "(see delfin-dev precheck --help)",
     )
+    sub.add_parser(
+        "map",
+        help="read-only structural map of the agent core, and the "
+        "generated tables of docs/ARCHITECTURE_CORE.md "
+        "(see delfin-dev map --help)",
+    )
     args, rest = parser.parse_known_args(argv)
     if args.group == "fixtures":
         from delfin.fixtures_store import main as fixtures_main
@@ -37,6 +43,10 @@ def main(argv: list[str] | None = None) -> int:
         from delfin.dev_precheck import precheck
 
         return precheck(rest)
+    if args.group == "map":
+        from delfin.agent.dev_map import main as map_main
+
+        return map_main(rest)
     parser.error(f"unknown group {args.group!r}")
     return 2
 
