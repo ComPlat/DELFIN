@@ -90,6 +90,11 @@ def install() -> None:
         return True
 
     notify.send_notification = send_notification
+    # The stub above is a desktop that shows every notification, so the
+    # reachability probe says so (push_notification answers at once when
+    # neither a desktop nor a phone could receive it).
+    notify.notification_backend = lambda: {
+        "available": True, "backend": "stub", "detail": ""}
     try:
         from delfin.messenger import activation
 
