@@ -466,9 +466,15 @@ def policy_cap(provider: str, cfg: dict | None = None) -> tuple[bool, str]:
     n = sum(1 for m in live if m["provider"] == provider)
     if n >= cap:
         return False, f"provider {provider} at its cap ({n}/{cap} live)"
-    max_live = int(cfg.get("max_live") or 0)
+    # ``live_cap`` is the person's ``max_live``, or the allowance autoscale
+    # decided from what the members measured, whichever is smaller -- the
+    # same number ``start`` honours. Reading the raw ``max_live`` here let a
+    # resume launch past the decided size (review 2026-12-03: max_live 0
+    # meant "no limit" to this line while the tick had decided on 2).
+    from . import autoscale
+    max_live = autoscale.live_cap(cfg)
     if max_live and len(live) >= max_live:
-        return False, f"max_live {max_live} reached ({len(live)} live)"
+        return False, f"size cap {max_live} reached ({len(live)} live)"
     return True, ""
 
 
@@ -1059,6 +1065,11 @@ def start(run: str, tasks: list[dict], repo: str | Path, *, parallel: int | None
         running = [a for a in st["agents"].values() if alive(a["pid"])]
         launched = False
         everyone = live_members()
+        # Re-read the decided size on every turn of the wait loop: the tick
+        # may raise or lower the allowance while this call waits, and a size
+        # read once before the loop would hold this start to the old number
+        # until it gave up (review 2026-12-03).
+        max_live = autoscale.live_cap(cfg)
         # A queued resume holds a claim on the next free place OF ITS
         # PROVIDER: a fresh start of a queued task on that provider does not
         # take the last place from a member whose work is being continued
