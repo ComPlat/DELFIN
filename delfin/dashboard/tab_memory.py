@@ -34,6 +34,7 @@ a marker) but is excluded from every later prompt (lessons:
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Optional
 
@@ -45,11 +46,14 @@ STORES = ("memory", "lessons", "knowledge", "skill_proposals")
 
 WRONG_LESSON_NOTE = "wrong — kept out of every prompt"
 
-#: Where the person's own knowledge verdicts live (per person: under the
-#: home the store reads at call time — never in the installed pack). The
-#: shared pack is public content tracked in git; one person's click must
-#: not rewrite it, so the verdict lands here instead.
-WRONG_VERDICTS_PATH = Path.home() / ".delfin" / "knowledge" / "wrong_verdicts.json"
+#: Where the person's own knowledge verdicts live — ONE definition, in the
+#: store that reads them. Per person, under the home resolved at CALL time:
+#: a path computed at import time keeps pointing at the home the process
+#: started with. The shared pack is public content tracked in git; one
+#: person's click must not rewrite it, so the verdict lands there instead.
+def _wrong_verdicts_path():
+    from delfin.agent.knowledge import wrong_verdicts_path
+    return wrong_verdicts_path()
 
 
 def _atomic_write_json(path: Path, data: dict) -> None:
@@ -71,19 +75,20 @@ def _record_person_verdict(slug: str, layer: str) -> None:
     per-person, so nobody else's install and nobody else's checkout sees
     this click."""
     try:
+        path = _wrong_verdicts_path()
         data = {}
-        if WRONG_VERDICTS_PATH.exists():
+        if path.exists():
             try:
                 loaded = json.loads(
-                    WRONG_VERDICTS_PATH.read_text(encoding="utf-8"))
+                    path.read_text(encoding="utf-8"))
                 if isinstance(loaded, dict):
                     data = loaded
             except (OSError, ValueError):
                 data = {}
         data[str(slug)] = {"wrong": True, "layer": str(layer),
                            "recorded_at": _now_iso()}
-        WRONG_VERDICTS_PATH.parent.mkdir(parents=True, exist_ok=True)
-        _atomic_write_json(WRONG_VERDICTS_PATH, data)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _atomic_write_json(path, data)
     except OSError:
         pass
 
@@ -524,12 +529,20 @@ def mark_wrong(store: str, entry_id, *, who: str = "person",
         ms = _memory_store()
         old_text = ""
         target_path = ""
+        rec_scope = "all"
         for rec in ms.list_typed_memories(workspace or ".", scope="all"):
             if rec["file"] == entry_id:
                 target_path = rec["path"]
                 old_text = _read_text(target_path)
                 rec_scope = rec["scope"]
                 break
+        else:
+            # No row in any scope: answering here keeps the store from
+            # being asked with a scope nothing bound. Before this, the
+            # miss fell through to ``scope=rec_scope`` and raised
+            # UnboundLocalError instead of the {"ok": False} the tab's
+            # caller reads.
+            return {"ok": False}
         rec = ms.set_memory_wrong(workspace or ".", entry_id,
                                 wrong=True, scope=rec_scope)
         if rec is None:
@@ -537,7 +550,7 @@ def mark_wrong(store: str, entry_id, *, who: str = "person",
         new_text = _read_text(target_path) if target_path else ""
         if new_text and new_text != old_text:
             _journal(session_id, target_path, old_text, new_text)
-        _audit(store, "mark_wrong", entry_id, "wrong=false", who)
+        _audit(store, "mark_wrong", entry_id, "wrong=true", who)
         return {"ok": True}
     if store == "knowledge":
         # The shared pack (GLOBAL — the installed

@@ -536,6 +536,36 @@ def _settings_budget() -> int:
         return DEFAULT_BUDGET_CHARS
 
 
+def wrong_verdicts_path() -> Path:
+    """Where the person's verdicts on SHARED-PACK entries live.
+
+    The installed pack (``global_dir``) is public content tracked in git:
+    one person's click must never rewrite it, so the verdict is recorded
+    per person under the home store instead. Resolved at CALL time, like
+    ``_usage_path`` — a path computed at import time keeps pointing at the
+    home the process started with, so a test or a second profile reads
+    another person's verdicts.
+    """
+    return Path.home() / ".delfin" / "knowledge" / "wrong_verdicts.json"
+
+
+def read_wrong_verdicts(path: Optional[Path] = None) -> set[str]:
+    """The slugs this person marked wrong in the shared pack.
+
+    A missing or unreadable file is an empty set: a verdict store that
+    cannot be read must not hide every entry, and must not raise into a
+    prompt block.
+    """
+    try:
+        data = json.loads(Path(path or wrong_verdicts_path()).read_text("utf-8"))
+    except (OSError, ValueError):
+        return set()
+    if not isinstance(data, dict):
+        return set()
+    return {slug for slug, v in data.items()
+            if isinstance(v, dict) and v.get("wrong")}
+
+
 def candidate_entries(*, workspace: Path | str | None = None,
                       is_delfin_workspace: Optional[bool] = None,
                       global_dir_: Optional[Path] = None) -> list[Entry]:
@@ -543,12 +573,15 @@ def candidate_entries(*, workspace: Path | str | None = None,
 
     Entries the person marked wrong (Memory tab) are NOT candidates: the
     prompt blocks built from this list withhold them, while ``read_entries``
-    — what the tab itself lists — still returns them, marked."""
+    — what the tab itself lists — still returns them, marked. A shared-pack
+    entry cannot carry the mark in its own file (the pack is not writable),
+    so its verdict is read from the per-person store instead."""
     in_delfin = (is_delfin_repo(workspace) if is_delfin_workspace is None
                  else bool(is_delfin_workspace))
+    shared_wrong = read_wrong_verdicts()
     out = []
     for e in read_entries(global_dir_ or global_dir(), layer=GLOBAL):
-        if e.wrong:
+        if e.wrong or e.slug in shared_wrong:
             continue
         if e.scope == "always" or (e.scope == "delfin-development"
                                    and in_delfin):
