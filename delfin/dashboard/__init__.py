@@ -7,6 +7,7 @@ Usage::
 """
 
 import base64
+from . import output_guard
 import contextlib
 import fcntl
 import importlib
@@ -43,10 +44,13 @@ from delfin.quota import home_usage
 from delfin.user_settings import load_remote_archive_enabled, load_settings
 
 
-def agent_tab_with_session_list(ctx, sessions=None, single=None):
+def agent_tab_with_session_list(ctx, sessions=None, single=None, *, solo=""):
     """The Agent tab: the session list (``agent_sessions.create_tab``), or,
     when that fails to build, the single agent tab (``tab_agent.create_tab``)
     under a note that says so and why.
+
+    ``solo``: the session id of a window of its own, passed through to
+    ``agent_sessions.create_tab`` (``agent_window``).
 
     Without the note a failing list left the tab without its sessions
     sidebar and nobody could tell why (a PermissionError from another
@@ -58,7 +62,7 @@ def agent_tab_with_session_list(ctx, sessions=None, single=None):
         if sessions is None:
             from . import agent_sessions
             sessions = agent_sessions.create_tab
-        return sessions(ctx)[0]
+        return sessions(ctx, **({"solo": solo} if solo else {}))[0]
     except Exception as exc:
         import traceback
         print("[delfin] the agent's session list could not be built; "
@@ -80,7 +84,37 @@ def agent_tab_with_session_list(ctx, sessions=None, single=None):
         return widgets.VBox([note, single(ctx)[0]])
 
 
-def create_dashboard(backend='auto', calc_dir=None, orca_base=None):
+def _init_output_window(build):
+    """Open the init-cell Output window around the dashboard build.
+
+    While ``create_dashboard`` executes, a background thread of any tab
+    may run a widget write. If that write reaches an ipywidgets Output
+    through the msg_id context protocol it joins the hook list nbclient
+    keyed by THIS cell's message, and the interleaved enter/exit pops
+    the cell's own hook -- the field's "exception at the server",
+    nondeterministic by nature. The window tells every guarded Output
+    (output_guard.guarded_output -- the only Output factory in this
+    package) to defer a non-init thread's write until the cell is done;
+    the init thread's own writes are untouched. end_init runs on every
+    exit path, including an exception, so a failed build never leaves
+    the window open and the deferred writes never lost.
+    """
+    import functools
+
+    @functools.wraps(build)
+    def guarded(*args, **kwargs):
+        from . import output_guard
+        output_guard.begin_init()
+        try:
+            return build(*args, **kwargs)
+        finally:
+            output_guard.end_init()
+    return guarded
+
+
+@_init_output_window
+def create_dashboard(backend='auto', calc_dir=None, orca_base=None, *,
+                     only=None, agent_session=None):
     """Create and display the full DELFIN Dashboard.
 
     Parameters
@@ -91,6 +125,14 @@ def create_dashboard(backend='auto', calc_dir=None, orca_base=None):
         Calculations directory.  Defaults to ``~/calc``.
     orca_base : str, optional
         Path to the ORCA installation directory.
+    only : str, optional
+        ``'agent'``: build a WINDOW OF ITS OWN -- one tab, the agent tab,
+        on the session ``agent_session`` names (``agent_window``). Chosen
+        by the request URL when this is called without it, which is how a
+        second browser window opens on the same session. Anything else, or
+        nothing, builds the whole dashboard as before.
+    agent_session : str, optional
+        The session that window attaches to. Ignored without ``only``.
 
     Returns
     -------
@@ -101,6 +143,7 @@ def create_dashboard(backend='auto', calc_dir=None, orca_base=None):
     import ipywidgets as widgets
     from IPython.display import display
 
+    from . import agent_window as _agent_window
     from .constants import DEFAULT_CONTROL, ONLY_GOAT_TEMPLATE
     from .context import DashboardContext
     from .helpers import (
@@ -270,7 +313,7 @@ def create_dashboard(backend='auto', calc_dir=None, orca_base=None):
         only_goat_template_path = None
 
     # -- shared widgets ----------------------------------------------------
-    js_output = widgets.Output()
+    js_output = output_guard.guarded_output()
     busy_indicator = widgets.HTML(value='')
     busy_css = create_busy_css()
 
@@ -299,6 +342,27 @@ def create_dashboard(backend='auto', calc_dir=None, orca_base=None):
         default_control=DEFAULT_CONTROL,
         only_goat_template=ONLY_GOAT_TEMPLATE,
     )
+
+    # -- a window of its own ------------------------------------------------
+    # `?only=agent&agent=<session>` asks for one tab, on one session
+    # (agent_window). The request URL is read here rather than in the tab so
+    # that ONE place decides what page this is: the tab list, the layout
+    # class and the session it opens all follow from this, and a caller
+    # that passes the two arguments explicitly (a script, a test) gets the
+    # same page as a browser that typed the URL.
+    _window = _agent_window.solo_request()
+    _solo_sid = ""
+    _explicit_only = str(only or "").strip().lower() if only is not None else None
+    if _explicit_only is not None or agent_session:
+        _solo_sid = str(agent_session or "").strip()
+        if not _agent_window.session_id_ok(_solo_sid):
+            # The caller route takes the same ids the URL route does: a
+            # value the URL would refuse never names a session file here.
+            _solo_sid = ""
+        _solo = (_explicit_only == _agent_window.SOLO_ONLY and bool(_solo_sid))
+    else:
+        _solo = bool(_window.get("solo"))
+        _solo_sid = str(_window.get("session") or "")
 
     # -- create tabs -------------------------------------------------------
     # Every tab below the first visible one is deferred: its spec carries a
@@ -415,7 +479,7 @@ def create_dashboard(backend='auto', calc_dir=None, orca_base=None):
         """The DELFIN Agent tab: the session list, or the single agent tab
         when the list itself fails to build."""
         def build():
-            return agent_tab_with_session_list(ctx)
+            return agent_tab_with_session_list(ctx, solo=_solo_sid if _solo else "")
         return build
 
     def _deferred_tools_tab():
@@ -686,6 +750,20 @@ def create_dashboard(backend='auto', calc_dir=None, orca_base=None):
         pass
 
     ctx.tab_specs = tab_specs
+    if _solo:
+        # A window of its own is ONE tab. The others are not built, not
+        # shown and not named: a second window that carried the whole
+        # dashboard would cost the cold start of every tab it touched and
+        # would offer a second place to drive the same things from.
+        agent_spec = next((s for s in tab_specs
+                           if s.get('id') == _agent_window.AGENT_TAB_ID), None)
+        if agent_spec is None:
+            print("[delfin] this build has no agent tab; the solo window "
+                  "shows the whole dashboard instead", file=sys.stderr)
+            _solo, _solo_sid = False, ""
+        else:
+            agent_spec['title'] = 'DELFIN Agent'
+            ctx.tab_specs = tab_specs = [agent_spec]
     tab8, _refs8 = tab_settings.create_tab(ctx, calc_refs=refs5, archive_refs=refs6, office_refs=refs_off)
     for spec in ctx.tab_specs:
         if spec['id'] == 'settings':
@@ -1300,6 +1378,16 @@ def create_dashboard(backend='auto', calc_dir=None, orca_base=None):
     _body_root = _PageRoot(
         [js_output] + ([_startup_runner] if _startup_runner is not None else [])
         + [tabs])
+    if _solo:
+        # The layout of a one-tab page: the chat at full height, no tab bar
+        # (agent_window.solo_css). The marker class is on both roots, so no
+        # rule of it can reach a normal dashboard: the selector is scoped to
+        # a page that said it is a window of its own.
+        _header_root.add_class(_agent_window.SOLO_PAGE_CLASS)
+        _body_root.add_class(_agent_window.SOLO_PAGE_CLASS)
+        _header_root.children = (_PageRoot(
+            [widgets.HTML(_agent_window.solo_css())]),) + tuple(_header_root.children)
+        ctx.solo_agent = _solo_sid
 
     # The two roots are kept before they are shown, not after.
     #

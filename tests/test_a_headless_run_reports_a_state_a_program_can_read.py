@@ -191,7 +191,7 @@ def test_a_refused_call_is_an_event_with_a_reason_code(headless, capsys):
     ])
     events = _events(capsys)
     assert _types(events) == [
-        "tool_use", "permission_denied", "tool_use", "text", "run_info", "result"]
+        "session", "tool_use", "permission_denied", "tool_use", "text", "run_info", "result"]
     denied = next(e for e in events if e["type"] == "permission_denied")
     assert denied["tool"] == "bash"
     assert denied["reason_code"] == "not_allowlisted"
@@ -308,7 +308,7 @@ def test_under_supervised_the_request_is_an_event_a_human_answers(
         answerer.join(2)
     events = _events(capsys)
     assert _types(events) == [
-        "tool_use", "permission_request", "permission_denied", "text",
+        "session", "tool_use", "permission_request", "permission_denied", "text",
         "run_info", "result"]
     request = next(e for e in events if e["type"] == "permission_request")
     assert set(request) == TO.PERMISSION_REQUEST_KEYS
@@ -349,10 +349,14 @@ def test_the_stop_reasons_and_exit_codes_are_pinned():
     # scripting `chat -p` cannot tell those apart from the exit code alone,
     # and resuming the waiting run as a finished one re-asks a question that
     # is already on screen.
+    # "max_tokens" (12) and "empty" (13) added 2026-12-01: a turn the
+    # backend cut at its output limit, and a turn with no answer text, both
+    # read "done" through the Claude Code door (the Pi).
     assert TO.EXIT_CODES == {
         "done": 0, "error": 1, "needs_approval": 4, "refused": 5,
         "max_turns": 6, "budget": 7, "timeout": 8, "incomplete": 9,
-        "degenerate_test_loop": 10, "awaiting_approval": 11}
+        "degenerate_test_loop": 10, "awaiting_approval": 11,
+        "max_tokens": 12, "empty": 13}
     assert set(TO.STOP_REASONS) == set(TO.EXIT_CODES)
     # 2 (usage) and 3 (engine init failed) keep the meaning they had
     # before this schema: no run happened, so there is no result.

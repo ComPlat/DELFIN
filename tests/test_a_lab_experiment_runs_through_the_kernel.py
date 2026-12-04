@@ -614,3 +614,19 @@ def test_every_tool_the_specialist_is_offered_actually_dispatches(lab):
             unreachable.append((name, err))
     assert not unreachable, (
         "advertised to the model but not executable: " + repr(unreachable))
+
+
+def test_a_stop_is_global_and_without_a_question():
+    """Asked for "Not-Aus", a model asked which one and then stopped one
+    module of two (the Pi, 2026-12-03)."""
+    from pathlib import Path
+
+    import delfin.agent as agent
+    from delfin.agent.tool_catalog import __file__ as catalog
+
+    spec = (Path(agent.__file__).parent / "pack" / "agents"
+            / "lab-specialist_subagent.md").read_text(encoding="utf-8")
+    flat = " ".join(spec.split())
+    assert "without a question and without a `module`" in flat
+    assert "no module = ALL devices" in " ".join(
+        Path(catalog).read_text(encoding="utf-8").replace('"', "").split())

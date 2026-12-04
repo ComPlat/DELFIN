@@ -230,16 +230,30 @@ def test_slot_released_when_closed_at_wait_notice_yield(monkeypatch, tmp_path):
     dirpath = gate_root / gate._model_key
     dirpath.mkdir(parents=True, exist_ok=True)
     held_ev = threading.Event()
+    announced = threading.Event()
+
+    # The slot is released when acquire() has PUBLISHED its wait_notice, not
+    # after a fixed time: a 0.3 s hold ran out on a loaded CI runner before
+    # the round reached acquire(), so no notice was ever yielded and the
+    # generator ended (StopIteration on main, 2026-12-01).
+    def _get_notice(self):
+        return self.__dict__.get("_test_wait_notice", "")
+
+    def _set_notice(self, value):
+        self.__dict__["_test_wait_notice"] = value
+        if value:
+            announced.set()
+
+    monkeypatch.setattr(G.EndpointGate, "wait_notice",
+                        property(_get_notice, _set_notice), raising=False)
 
     def _hold_then_release():
         fd = os.open(str(dirpath / "slot-0"), os.O_RDWR | os.O_CREAT, 0o600)
         import fcntl
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         held_ev.set()                        # slot is now contended
-        # Wait on a real timer, NOT time.sleep: _make_client no-ops the global
-        # time.sleep, so the slot must be held via an Event timeout to let the
-        # round's acquire() poll and publish its wait_notice.
-        threading.Event().wait(0.3)
+        # Real Event waits, NOT time.sleep (_make_client no-ops it).
+        announced.wait(timeout=30)
         fcntl.flock(fd, fcntl.LOCK_UN)
         os.close(fd)
 

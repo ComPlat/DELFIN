@@ -1005,6 +1005,12 @@ def _isolate_the_figure_ledger():
     with office._LEDGER_LOCK:
         before = dict(office._LEDGERS)
         office._LEDGERS.clear()
+    session_before = None
+    sessions = getattr(office, "_SESSION_LEDGERS", None)
+    if sessions is not None:
+        with office._LEDGER_LOCK:
+            session_before = dict(sessions)
+            sessions.clear()
     scope = office._LEDGER_SCOPE.set("")
     yield
     try:
@@ -1014,6 +1020,9 @@ def _isolate_the_figure_ledger():
     with office._LEDGER_LOCK:
         office._LEDGERS.clear()
         office._LEDGERS.update(before)
+        if sessions is not None and session_before is not None:
+            sessions.clear()
+            sessions.update(session_before)
 
 
 #: The stand-in used when the machine has no xtb. Shipped with the suite,

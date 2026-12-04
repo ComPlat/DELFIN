@@ -48,7 +48,6 @@ import os
 import re
 import shlex
 import signal
-import stat
 import subprocess
 import sys
 import time
@@ -149,53 +148,10 @@ def enter_person(person: str) -> None:
     os.environ["DELFIN_RUNTIME_DIR"] = str(home / ".run")
 
 
-#: What a shared installation's agent.env may set for the door: the agent's
-#: cage and the box's tool settings, as a person's login shell gets them.
-_AGENT_ENV_KEYS = frozenset({
-    "DELFIN_AGENT_SANDBOX", "DELFIN_AGENT_SANDBOX_NETWORK", "DELFIN_AGENT_SANDBOX_TIMEOUT",
-    "DELFIN_MCP_ISOLATION", "PLAYWRIGHT_BROWSERS_PATH", "DELFIN_QM_TOOLS_ROOT",
-})
-_ENV_LINE_RE = re.compile(r"export ([A-Z_]+)=(\S*)")
-_ENV_VALUE_RE = re.compile(r"[A-Za-z0-9_./:-]*")
-
-
-def _root_file(path: Path) -> bool:
-    """A plain file of root's that no one else may change."""
-    try:
-        st = path.lstat()
-    except OSError:
-        return False
-    return stat.S_ISREG(st.st_mode) and st.st_uid == 0 and not st.st_mode & 0o022
-
-
-def shared_install_env(root: Optional[Path] = None) -> dict:
-    """What a person's login shell gives DELFIN in the one-account-per-person
-    layout, for the door, which runs without it.
-
-    sshd runs the door's forced command in a non-interactive shell, and the
-    shell block of delfin-accounts sits behind ``.bashrc``'s interactive
-    guard. Without this the door's agent would run without the box's MCP
-    isolation and its defaults. Only root's files of the installation the
-    door runs from (``<root>/agent.env``, ``<root>/settings-defaults.json``,
-    root = the venv's parent), only the keys above, and a value already in
-    the environment wins. Returns what was set."""
-    if root is None:
-        root = Path(sys.prefix).resolve().parent
-    applied: dict = {}
-    env_file = root / "agent.env"
-    if _root_file(env_file):
-        for line in env_file.read_text(encoding="utf-8", errors="replace").splitlines():
-            m = _ENV_LINE_RE.fullmatch(line.strip())
-            if not m or m.group(1) not in _AGENT_ENV_KEYS or m.group(1) in os.environ:
-                continue
-            value = m.group(2).strip("'\"")
-            if _ENV_VALUE_RE.fullmatch(value):
-                os.environ[m.group(1)] = applied[m.group(1)] = value
-    defaults = root / "settings-defaults.json"
-    if "DELFIN_SETTINGS_DEFAULTS" not in os.environ and _root_file(defaults):
-        os.environ["DELFIN_SETTINGS_DEFAULTS"] = applied["DELFIN_SETTINGS_DEFAULTS"] = str(defaults)
-    return applied
-
+#: The shared installation's agent.env, read by every agent start and by the
+#: door: one reader (delfin.agent.install_env), so the door holds no second
+#: copy of the logic.
+from delfin.agent.install_env import shared_install_env
 
 def config_path() -> Path:
     return Path.home() / CONFIG_NAME
@@ -527,6 +483,7 @@ def job_status(job: str) -> dict:
     except OSError:
         slurm_id = ""
     result, info, waiting, last = None, None, "", ""
+    session_seen, tool_calls = "", 0
     try:
         lines = (jdir / "out.jsonl").read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
@@ -543,6 +500,10 @@ def job_status(job: str) -> dict:
             result = event
         elif kind == "run_info":
             info = event
+        elif kind == "session":
+            session_seen = str(event.get("session_id") or "")
+        elif kind == "tool_use":
+            tool_calls += 1
         elif kind in ("permission_request", "approval_request"):
             waiting = "an approval: answer it in the DELFIN dashboard, terminal or phone"
         elif kind:
@@ -552,15 +513,34 @@ def job_status(job: str) -> dict:
     else:
         running = pid > 0 and _alive(pid) and result is None
     out: dict[str, Any] = {"job_id": job, "running": running}
+    if session_seen:
+        out["session_id"] = session_seen
+    out["tool_calls"] = tool_calls
+    try:
+        started = float(json.loads((jdir / "request.json").read_text(encoding="utf-8"))["started_at"])
+        if running:
+            out["elapsed_s"] = round(time.time() - started, 1)
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
     if slurm_id:
         out["slurm_job"] = slurm_id
     if result is not None:
         answer = result.get("text") or ""
-        out.update({"done": True, "session_id": result.get("session_id"),
+        notes = ""
+        if isinstance(info, dict) and isinstance(info.get("answer"), str):
+            # The model's own answer; the harness's notes beside it.
+            answer, notes = info["answer"], str(info.get("notes") or "")
+        out.update({"done": True, "session_id": result.get("session_id") or session_seen,
                     "answer": answer, "error": result.get("error") or ""})
+        if notes:
+            out["notes"] = notes
         # What answered and what it took. A turn that ended without an
         # answer says why (stop_reason: max_tokens, a round limit, ...).
         out.update(run_report(info, result))
+        if result.get("denials"):
+            out["denials"] = result["denials"]
+        if isinstance(info, dict) and isinstance(info.get("empty_turn"), dict):
+            out["empty_turn"] = info["empty_turn"]
         if not answer.strip() and not out["error"]:
             out["why_no_answer"] = out.get("stop_reason") or "the turn ended without text"
     elif not running:
@@ -734,9 +714,12 @@ def serve(person: str = "") -> int:
 
     @mcp.tool()
     def delfin_result(job_id: str, wait_seconds: int = 60) -> str:
-        """How a task stands; once done its answer and session_id, and
-        which provider, model and effort answered, the tokens in and out,
-        the duration and the stop reason (why_no_answer when it gave none)."""
+        """How a task stands. While it runs: elapsed_s, tool_calls so far and
+        its session_id. Once done: the model's answer (DELFIN's own notes
+        apart in notes), session_id, which provider, model and effort
+        answered, the tokens in and out, the duration, the stop reason
+        (max_tokens, empty, refused, ...; why_no_answer when it gave none)
+        and the refused tool calls (denials)."""
         return _answer(wait_for, job_id, wait_seconds)
 
     @mcp.tool()

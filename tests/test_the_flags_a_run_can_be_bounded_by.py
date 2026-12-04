@@ -468,9 +468,9 @@ def test_the_events_arrive_as_the_turn_runs(monkeypatch, capsys, tmp_path):
     events = [json.loads(ln) for ln in capsys.readouterr().out.splitlines()
               if ln.strip()]
     assert [e["type"] for e in events] == [
-        "text", "tool_use", "text", "run_info", "result"]
-    assert events[1]["name"] == "bash"
-    assert events[1]["input"] == {"command": "ls"}
+        "session", "text", "tool_use", "text", "run_info", "result"]
+    assert events[2]["name"] == "bash"
+    assert events[2]["input"] == {"command": "ls"}
     assert events[-1]["text"] == "hello"
 
 

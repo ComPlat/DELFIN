@@ -7,6 +7,7 @@ the browser's existing 3Dmol viewer. The library half lives in
 """
 
 from __future__ import annotations
+from . import output_guard
 
 import html as html
 from pathlib import Path
@@ -194,7 +195,7 @@ def build_ts_goat_panel(
     # by molecule_viewer.render_xyz_in_output with the tab's click JS.
     # The structure is always visible when the panel opens (user report
     # 2026-11-02: the dialog only showed file info and fields).
-    viewer_out = widgets.Output(layout=widgets.Layout(
+    viewer_out = output_guard.guarded_output(layout=widgets.Layout(
         width='100%', height='450px', border='1px solid #d5dfe5',
         overflow='hidden', margin='2px 0',
     ))

@@ -83,6 +83,15 @@ EXIT_CODES: dict[str, int] = {
     # Exit 11 so a script driving ``chat -p`` can tell "waiting for you"
     # apart from "finished" (it used to read done/exit 0 for both).
     "awaiting_approval": 11,
+    # The backend cut the last response at the output-token limit
+    # (finish_reason "length"). A reasoning model that thinks until the
+    # limit ends here with no answer; it used to read "done".
+    "max_tokens": 12,
+    # The turn produced no answer text at all (engine.last_empty_turn): a
+    # model that answered on its reasoning channel only, or a backend that
+    # ended quietly. It used to read "done", with the harness's own
+    # "[empty turn]" sentence standing in the answer field.
+    "empty": 13,
 }
 STOP_REASONS: tuple[str, ...] = tuple(EXIT_CODES)
 
@@ -149,6 +158,9 @@ _ENGINE_STOP: dict[str, str] = {
     "run_budget_s": "timeout",
     "error": "error",
     "stopped": "error",
+    "length": "max_tokens",
+    "max_tokens": "max_tokens",
+    "empty_turn": "empty",
     "max_context": "error",
     "no_progress_loop": "error",
     "consecutive_identical_errors": "error",
@@ -199,6 +211,35 @@ ENDED_BY_ITSELF: frozenset[str] = frozenset({"done", "incomplete"})
 def ended_by_itself(stop_reason: str) -> bool:
     """Whether ``stop_reason`` is a turn that ended on its own terms."""
     return str(stop_reason or "done") in ENDED_BY_ITSELF
+
+
+def ended_without_an_answer(*, text: Any, tool_calls: Any, error: str) -> bool:
+    """Whether a turn delivered nothing: no answer, no tool call, no error.
+
+    One rule, two writers. ``agent_metrics.record_chat_turn`` counts it per
+    turn as ``silent_exit`` and ``benchmark.ended_silently`` counts it per
+    attempt; both used to spell the rule out themselves, which is how two
+    stores came to describe the same turn differently.
+
+    The ERROR is part of the rule, not a detail: a turn that raised
+    delivered nothing either, and counting it here would put every endpoint
+    failure into the column that exists to measure a model that stopped
+    answering. Where a caller has no error in hand it must say so rather
+    than pass ``""`` for "no error was seen" -- see the dashboard writer,
+    which has only the two chunk lists and therefore applies a NARROWER
+    rule on purpose (``tab_agent``'s footer).
+
+    A ``text`` that is only whitespace is not an answer; a ``tool_calls``
+    that is ``None`` is empty. Both are accepted for the same reason: the
+    chat path hands a ``TurnResult`` whose ``tool_calls`` defaults to a
+    list, the benchmark hands the trajectory's, and neither may differ in
+    what the number means because of the shape of an empty.
+    """
+    if str(error or "").strip():
+        return False
+    if str(text or "").strip():
+        return False
+    return not (tool_calls or [])
 
 _LOCK = threading.Lock()
 _OBSERVERS: list["TurnObserver"] = []
