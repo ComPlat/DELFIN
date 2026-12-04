@@ -45,19 +45,12 @@ def start_ticks(pid) -> Optional[int]:
     if pid <= 0:
         return None
     try:
-        stat = _read_stat(pid)
+        stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
+        return int(stat[stat.rindex(")") + 1:].split()[19])
     except (FileNotFoundError, PermissionError):
         return _registered_start_ticks(pid)
-    except OSError:
+    except (OSError, IndexError, ValueError):
         return None
-    try:
-        return int(stat[stat.rindex(")") + 1:].split()[19])
-    except (IndexError, ValueError):
-        return None
-
-
-def _read_stat(pid: int) -> str:
-    return Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
 
 
 def _registered_start_ticks(pid: int) -> Optional[int]:

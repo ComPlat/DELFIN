@@ -20,6 +20,7 @@ import subprocess
 import sys
 
 import pytest
+from conftest import child_env
 
 from delfin.agent import lifeline, proc_identity, process_guard
 
@@ -129,7 +130,6 @@ def test_the_emergency_stop_register_keeps_a_hidden_live_process(register, child
     assert [r["pid"] for r in process_guard.registered_here()] == [child.pid]
 
 
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="prctl is Linux")
 def test_a_protected_child_is_known_to_its_parent_on_this_host(register, tmp_path):
     """Real: a child protects itself (registering in the test's register) and
     its parent asks for its start time. On a hidepid=invisible host this is
@@ -143,8 +143,9 @@ def test_a_protected_child_is_known_to_its_parent_on_this_host(register, tmp_pat
         "process_guard.protect('test child')\n"
         "print(proc_identity.start_ticks(__import__('os').getpid()), flush=True)\n"
         "time.sleep(30)\n")
+    env = {**child_env(tmp_path), "DELFIN_PROCESS_GUARD": ""}
     proc = subprocess.Popen([sys.executable, "-c", script], stdout=subprocess.PIPE,
-                            text=True, env={**os.environ, "DELFIN_PROCESS_GUARD": ""})
+                            text=True, env=env)
     try:
         own = int(proc.stdout.readline())
         assert proc_identity.start_ticks(proc.pid) == own
