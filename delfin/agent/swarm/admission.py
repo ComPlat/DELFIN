@@ -181,6 +181,27 @@ def table_path(cfg: dict | None = None) -> Path:
     return wave.root() / "admission.json"
 
 
+def unreadable_table_reason(exc: BaseException) -> str:
+    """What a person can DO about a table that cannot be read.
+
+    A refusal that names only the parse error leaves the reader with a wave
+    that will not start and no route: the override is documented for an
+    unadmitted MODEL, and it does not apply here, because the whole table
+    could not be loaded. Found 2026-12-04: a corrupt ``admission.json`` halted
+    every launch and the refusal named no action at all.
+
+    Both doors use it -- the start/resume gate (``wave._corrupt_table_hold``)
+    and :func:`wave._admission_problems`, which is what ``compose`` and
+    ``start``'s validation raise through -- so a person reading either is
+    reading the same refusal, with the same one way out.
+    """
+    return (f"the admission table cannot be read: {exc}. Nothing starts "
+            f"against it. Move the table away (it is rebuilt with "
+            f"`delfin-agent swarm wave table --measure`) -- or give every "
+            f"task a model_override {{why, evidence, until}}, which does not "
+            f"need the table")
+
+
 def n_min(cfg: dict | None = None) -> int:
     from . import wave
     cfg = cfg or wave.settings()
@@ -536,8 +557,9 @@ def fill(role: str, spec: dict, *, table: dict | None = None,
             f"refused: the {role} role asks for 'auto' and no row of "
             f"{table_path()} is admitted for it"
             + (" under the provider caps" if caps else "")
-            + ". Measure more seats, raise agent.swarm.admission_n_min, or "
-              "name a model with a model_override {why, evidence, until}.")
+            + f". Lower agent.swarm.admission_n_min (now {n_min()}) or measure "
+              f"more seats -- a row needs {n_min()} to be proven -- or name a "
+              "model with a model_override {why, evidence, until}.")
     spec["provider"] = str(row.get("provider") or provider)
     spec["model"] = str(row["model"])
     return spec
@@ -1127,29 +1149,44 @@ def _runs_under(base_root: Path) -> list[str]:
         return []
 
 
+#: The ``stop_reason`` values that mean "the member's allowance ran out", in
+#: the vocabulary a member's log actually carries: ``turn_outcome.classify``
+#: maps every engine reason onto one of :data:`turn_outcome.STOP_REASONS`, and
+#: ``cli`` writes the CLASSIFIED value into the ``{"type": "result"}`` line
+#: ``_last_result`` reads. So the three here are mapped names, and an engine's
+#: raw key (``run_budget_s``, ``max_tool_rounds``) never appears in the log --
+#: a test holds this set to exactly that, which is why the raw names are not
+#: listed. Anything else, above all an EMPTY reason (a member with no result
+#: line at all), is not a timeout.
+#:
+#: The old list held ``ceiling``, which nothing in this repository writes, and
+#: missed ``budget`` -- the mapped name of every run-budget stop -- while
+#: matching any string containing "turn".
+_ALLOWANCE_RAN_OUT = frozenset({"timeout", "max_turns", "budget"})
+
 def _empty_by_timeout(run_dir: Path, tid: str, entry: dict) -> bool:
-    """Whether this member ended with nothing, by its time running out.
+    """Whether this member ended with nothing, by its allowance running out.
 
     Both halves are needed. An arm that ended empty because it was stopped by
     a person, because its endpoint died, or because nobody can say how it
     ended is a different fact and does not count against the model here --
     which is what this docstring said while the code read all three as a
-    timeout: an absent ``stop_reason`` was matched as a timeout, and the
-    state's own ``stopped`` record was never looked at.
+    timeout: an absent ``stop_reason`` was matched as a timeout (any string
+    containing "turn" too, and a bare ``""``), and the state's own
+    ``stopped`` record was never looked at.
     """
     if (run_dir / f"{tid}.final").exists():
         return False
-    if entry.get("stopped"):
+    stopped = entry.get("stopped")
+    if isinstance(stopped, dict) and stopped.get("at"):
         return False                     # a person ended it; that is not a verdict
     try:
         from .wave import _last_result
         res = _last_result(Path(str(entry.get("log") or run_dir / f"{tid}.log")))
     except Exception:
         return False                     # an unreadable log says nothing
-    reason = str(res.get("stop_reason") or "")
-    if not reason:
-        return False                     # no result line: unknown, not "timed out"
-    return reason in ("timeout", "max_turns", "ceiling") or "turn" in reason
+    reason = str(res.get("stop_reason") or "").strip().lower()
+    return reason in _ALLOWANCE_RAN_OUT
 
 
 def _credited(own: dict[str, set[str]]) -> int:

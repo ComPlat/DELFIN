@@ -351,7 +351,15 @@ def _admission_problems(tasks: list) -> list[str]:
     try:
         table = admission.load()
     except admission.AdmissionError as exc:
-        return [f"admission: {exc}"]
+        # A task whose own override is in force is not stopped: the decision
+        # is a person's and does not depend on the table. Everyone else gets
+        # the same refusal the start gate gives, naming the one exit -- this
+        # door used to print the parse error alone, and a person composing a
+        # wave was left with nothing to do about it.
+        everyone = [t for t in tasks if isinstance(t, dict)]
+        if everyone and all(admission.check_override(t)[0] for t in everyone):
+            return []
+        return [admission.unreadable_table_reason(exc)]
     if table is None:
         return []
     out = []
@@ -1142,8 +1150,14 @@ def start(run: str, tasks: list[dict], repo: str | Path, *, parallel: int | None
             live = {}
             for m in everyone:
                 live[m["provider"]] = live.get(m["provider"], 0) + 1
+            # One read of the run's events and one prober for this pass, not
+            # one of each per queued task: a wave of two hundred tasks used to
+            # re-open a growing events.jsonl two hundred times a minute.
+            already = _held_pairs(run)
+            prober = _prober()
             for t in queue:
-                _hold_if_not_admitted(run, t, holds, cfg)
+                _hold_if_not_admitted(run, t, holds, cfg, seen=already,
+                                      prober=prober)
             pick = next((t for t in queue if ready(t)
                          and live.get(str(t.get("provider") or ""), 0)
                          < caps.get(str(t.get("provider") or ""), 10 ** 6)
@@ -1247,14 +1261,14 @@ def _corrupt_table_hold(task: dict, exc: Exception) -> str:
     usable, _why = admission.check_override(task)
     if usable:
         return ""
-    return (f"the admission table cannot be read ({exc}), so this task's model "
-            f"cannot be judged. Move the table away -- it is at "
-            f"{admission.table_path()} -- and measure a new one with "
-            "`delfin-agent swarm wave table --measure`, or give the task a "
-            "model_override {why, evidence, until}.")
+    return (f"{admission.unreadable_table_reason(exc)} This task's model cannot "
+            f"be judged until one of those is done: the table is at "
+            f"{admission.table_path()}.")
 
 
-def _hold_if_not_admitted(run: str, task: dict, holds: dict, cfg: dict) -> None:
+def _hold_if_not_admitted(run: str, task: dict, holds: dict, cfg: dict, *,
+                          seen: set[tuple[str, str]] | None = None,
+                          prober=None) -> None:
     """Record in ``holds`` why ``task`` may not start, if the measured table
     says it may not.
 
@@ -1264,10 +1278,16 @@ def _hold_if_not_admitted(run: str, task: dict, holds: dict, cfg: dict) -> None:
     resuming it. The event is written once per task per run, not once per
     pass: a start loop runs every few seconds and an event per pass is a log
     nobody can read.
+
+    ``seen`` is this pass's one read of the run's ``(task, hold)`` events
+    (:func:`_held_pairs`), and ``prober`` its one prober: without them a pass
+    with two hundred queued tasks re-opened a growing ``events.jsonl`` -- and
+    built a prober -- two hundred times a minute (O(tasks x events), measured
+    2026-12-04).
     """
     from . import admission
     try:
-        kind, why = admission.gate(task, prober=_prober())
+        kind, why = admission.gate(task, prober=prober or _prober())
     except admission.AdmissionError as exc:
         # The table itself cannot be read, so nothing can be judged against
         # it. A task whose role carries a documented model_override has
@@ -1281,7 +1301,7 @@ def _hold_if_not_admitted(run: str, task: dict, holds: dict, cfg: dict) -> None:
     if not kind:
         return
     holds[task["id"]] = {"kind": kind, "reason": why}
-    if _held_recorded(run, task["id"], kind):
+    if _held_recorded(run, task["id"], kind, seen=seen):
         return
     record(run, "not_admitted", task["id"], hold=kind,
            model=str(task.get("model") or ""), why=why[:400])
@@ -1313,8 +1333,15 @@ def _prober(*, new_pass: bool = False):
 _PROBER = None
 
 
-def _held_recorded(run: str, tid: str, kind: str) -> bool:
-    """Whether the run's events already carry this hold for this task."""
+def _held_pairs(run: str) -> set[tuple[str, str]]:
+    """Every ``(task, hold)`` this run's events already carry, in ONE read.
+
+    Read once per pass, not once per queued task: ``_held_recorded`` used to
+    re-open ``events.jsonl`` for every task on every tick, so a wave of two
+    hundred tasks read a growing file two hundred times a minute
+    (O(tasks x events), measured 2026-12-04).
+    """
+    out: set[tuple[str, str]] = set()
     try:
         with open(_events_path(run)) as fh:
             for line in fh:
@@ -1324,11 +1351,22 @@ def _held_recorded(run: str, tid: str, kind: str) -> bool:
                     ev = json.loads(line)
                 except ValueError:
                     continue
-                if ev.get("id") == tid and ev.get("hold") == kind:
-                    return True
+                out.add((str(ev.get("id") or ""), str(ev.get("hold") or "")))
     except OSError:
-        return False
-    return False
+        return set()
+    return out
+
+
+def _held_recorded(run: str, tid: str, kind: str,
+                   seen: set[tuple[str, str]] | None = None) -> bool:
+    """Whether the run's events already carry this hold for this task.
+
+    ``seen`` is one pass's :func:`_held_pairs`; without it the log is read
+    here, once.
+    """
+    if seen is None:
+        seen = _held_pairs(run)
+    return (tid, kind) in seen
 
 
 def _attention(kind: str, title: str, detail: str) -> None:

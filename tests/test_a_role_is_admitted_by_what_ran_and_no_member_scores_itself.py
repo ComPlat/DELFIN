@@ -748,3 +748,111 @@ def test_an_override_on_its_last_day_validates(table_at):
             "model": "mystery",
             "model_override": {"why": "w", "evidence": "e", "until": today}}
     assert wave.validate_tasks([task]) == [task]
+
+
+# -- what the port changed: the advice, the second door, one read, real names -
+
+def test_the_refusal_advises_lowering_n_min_not_raising_it(table_at):
+    """The old text sent a person the wrong way: raising ``n_min`` admits
+    FEWER rows, and the defect it was printed for was that too few were
+    admitted. RED on the base, whose message says "raise".
+
+    Every row here mostly ended empty, so none is admitted and the role's
+    ``auto`` cannot be filled: the refusal is the one a person reads.
+    """
+    idle = [dict(_HZDR, model="idle-a", empty_timeout_share=0.9),
+            dict(_HZDR, model="idle-b", empty_timeout_share=0.8)]
+    table_at["put"](_table(arm=idle))
+    from delfin.agent.swarm import admission as adm
+    with pytest.raises(wave.WaveError) as err:
+        adm.fill("arm", {"model": "auto"}, table=adm.load(), table_loaded=True)
+    text = str(err.value)
+    assert "admission_n_min" in text, text
+    assert "Lower" in text or "lower" in text, text
+    # The advice, not its opposite: no sentence tells a person to raise it.
+    assert "raise agent.swarm.admission_n_min" not in text, text
+
+
+def test_the_task_list_door_names_the_same_exit_as_the_gate(table_at, repo,
+                                                            monkeypatch):
+    """``add_tasks`` validates through ``_admission_problems`` and raises what
+    that returns: with a corrupt table this door used to raise the bare parse
+    error (``admission: <exc>``), so a person adding a stage's tasks never saw
+    the one action that clears it -- which the start gate's text names.
+
+    RED on the base: the refusal holds no route.
+    """
+    run = "r20"
+    first = {"id": "p1-a1", "brief": "b", "base": "main", "provider": "kit",
+             "model": _HZDR["model"]}
+    monkeypatch.setattr(wave, "_refuse_on_a_login_node", lambda: None)
+    monkeypatch.setattr(wave, "denied_tracked_files", lambda *a, **k: [])
+    d = wave.run_dir(run)
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "tasks.json").write_text(json.dumps([first]))
+    table_at["path"].write_text("{not json")
+    with pytest.raises(wave.WaveError) as err:
+        wave.add_tasks(run, [{"id": "p1-a2", "brief": "b", "base": "main",
+                              "provider": "kit", "model": "m"}])
+    text = str(err.value)
+    assert "Move the table away" in text, text
+    assert "admission.json" in text, text
+
+
+def test_a_pass_with_many_queued_tasks_reads_the_events_once(table_at, repo,
+                                                             monkeypatch):
+    """O(tasks x events): ``_held_recorded`` re-opened the run's
+    ``events.jsonl`` to see whether a hold was already recorded, once per
+    queued task on every tick -- so two hundred waiting tasks read a growing
+    file two hundred times a minute.
+
+    Twelve tasks, all held by the table, and the pass READS the log once.
+    Counting read attempts, not successful reads: the first read happens
+    before the pass has written anything, so the file need not exist yet.
+    RED on the base, which attempts one read per task.
+    """
+    table_at["put"](_table(arm=[_HZDR]))
+    tasks = [{"id": f"p{i}-a1", "brief": "b", "base": "main", "provider": "kit",
+              "model": "never-measured"} for i in range(1, 13)]
+    monkeypatch.setattr(wave, "_refuse_on_a_login_node", lambda: None)
+    monkeypatch.setattr(wave, "denied_tracked_files", lambda *a, **k: [])
+    monkeypatch.setattr(wave, "_launch", lambda *a, **k: pytest.fail("launched"))
+    events = str(wave._events_path("r21"))
+    reads: list[str] = []
+    real_open = open
+
+    def counting(file, mode="r", *a, **kw):
+        if str(file) == events and "r" in str(mode):
+            reads.append(str(mode))
+        return real_open(file, mode, *a, **kw)
+
+    monkeypatch.setattr("builtins.open", counting)
+    res = wave.start("r21", tasks, str(repo), wait=False)
+    assert len(res.get("held") or {}) == 12, res.get("held")
+    assert len(reads) == 1, (len(reads), reads)
+
+
+def test_the_timeout_reasons_are_the_ones_the_engine_writes(table_at):
+    """``_empty_by_timeout`` used to accept ``"ceiling"``, which nothing in
+    this repository writes, and any reason containing "turn" -- and it did not
+    accept ``budget``, the mapped name of every run-budget stop.
+
+    The set is DERIVED here from the vocabulary: the names ``classify`` can
+    emit for an engine reason that means the allowance ran out, taken from
+    ``_ENGINE_STOP``'s VALUES (the classified names) restricted to
+    ``STOP_REASONS``. A renaming there fails this case, which is the point.
+    RED on the base, whose tuple has ``ceiling`` and lacks ``budget``.
+    """
+    from delfin.agent import turn_outcome
+    ran_out = {"timeout", "max_turns", "budget"}
+    assert ran_out <= set(turn_outcome.STOP_REASONS), turn_outcome.STOP_REASONS
+    derived = {mapped for mapped in turn_outcome._ENGINE_STOP.values()
+               if mapped in ran_out}
+    # The log carries the CLASSIFIED name, so the engine's raw keys are not
+    # accepted and the three mapped names are: the set is exactly derived.
+    assert set(admission._ALLOWANCE_RAN_OUT) == derived, (
+        set(admission._ALLOWANCE_RAN_OUT) ^ derived)
+    assert "ceiling" not in admission._ALLOWANCE_RAN_OUT
+    # Every accepted name is one classify() can emit, so a name nothing
+    # writes cannot sit here unmeasured.
+    assert admission._ALLOWANCE_RAN_OUT <= set(turn_outcome.STOP_REASONS)
