@@ -8746,6 +8746,50 @@ _PLAN_READONLY_SUBSTITUTES: dict[str, str] = {
 }
 
 
+# Lookups plan mode refuses at depth 0 (see _PLAN_DELEGATE_TOOLS for why
+# they stay refused). Reached for, they mean a question, not work to plan.
+_PLAN_LOOKUP_TOOLS: frozenset[str] = frozenset({"web_search", "web_fetch"})
+
+_PLAN_QUESTION_WAY_OUT = (
+    "If the user asked a question, nothing has to change, so do not submit a "
+    "plan: answer it now from what you already know and say what you could "
+    "not check. A web search needs plan mode to end first. You may call "
+    "ask_user_question to offer leaving plan mode, but a yes there does not "
+    "change the mode: only exit_plan_mode (the user approves it) or the "
+    "user's own /mode ends it. Do not promise a search before the mode has "
+    "changed; a plan is only for work that changes something.")
+
+
+def _plan_redirect_text(round_results) -> str:
+    """The steer after a round plan mode refused calls in.
+
+    When every refused call was a lookup (web_search, web_fetch), the
+    model was answering a question: it is told to answer or ask, not to
+    submit a plan. Otherwise it is told to present its plan, and still
+    that a pure question is answered rather than planned."""
+    refused = [r for r in round_results or ()
+               if "plan mode (read-only)" in str(r)]
+    lookups_only = bool(refused) and all(
+        any(f"'{t}' is not on the plan-mode" in str(r)
+            for t in _PLAN_LOOKUP_TOOLS)
+        for r in refused)
+    if lookups_only:
+        return ("[system] You are in PLAN MODE (read-only); web lookups are "
+                "refused here and retrying them only wastes turns — do NOT "
+                "call them again. " + _PLAN_QUESTION_WAY_OUT)
+    return ("[system] You are in PLAN MODE. Tools that create tasks "
+            "or change files/run commands are read-only-REJECTED "
+            "here, and retrying them only wastes turns — do NOT call "
+            "them again. To proceed with work that changes something, "
+            "present your plan: call `exit_plan_mode` with the full plan "
+            "(as prose, including the steps you were trying to create as "
+            "tasks) as its argument. That submits the plan for the user's "
+            "approval, which is the ONLY way execution begins. If the user "
+            "only asked a question, answer it instead, or call "
+            "ask_user_question; a plan is only for work that changes "
+            "something.")
+
+
 def _plan_mode_refusal(bare: str) -> str:
     """Why plan mode refused this call, said as what was actually checked.
 
@@ -8765,6 +8809,10 @@ def _plan_mode_refusal(bare: str) -> str:
     lead = (f"plan mode (read-only) — '{bare}' is not on the plan-mode "
             f"read-only tool list, so the call was refused before its "
             f"arguments were looked at.")
+    if bare in _PLAN_LOOKUP_TOOLS:
+        # A lookup refused: there is nothing to plan. Demanding a plan
+        # here left a research question without any answer (2026-12-04).
+        return f"{lead} {_PLAN_QUESTION_WAY_OUT}"
     substitute = _PLAN_READONLY_SUBSTITUTES.get(bare, "")
     if substitute:
         lead += (f" To LOOK at something, use {substitute} — those run in "
@@ -11003,6 +11051,35 @@ def _ask_confirm(perms, name: str, args: dict, preview: str, *,
     elif not ok and token:
         _note_refusal_in_turn(perms)
     return ok
+
+
+PUSH_NO_PHONE = ("No phone connected to this session. /pair connects one, "
+                 "/sync on links this session.")
+
+
+def _push_reaches_nobody(perms) -> str:
+    """Why push_notification can reach nobody now, or "".
+
+    Nobody: this session is not on a phone (messenger.activation: the
+    record /sync on writes after /pair) and this machine has no desktop
+    session a notification could show on (notify.notification_backend).
+    The answer then is final and complete: the model is told what to tell
+    the user rather than left to search for the reason (2026-12-04: five
+    outside-workspace prompts spent on that search). Never raises; a check
+    that fails answers "" and the call takes its usual way."""
+    try:
+        sid = str(getattr(perms, "task_session_id", "") or "")
+        if sid:
+            from delfin.messenger import activation as _act
+            if _act.enabled(sid):
+                return ""
+        from . import notify as _n
+        if (_n.notification_backend() or {}).get("available"):
+            return ""
+    except Exception:
+        return ""
+    return (PUSH_NO_PHONE + " Nothing was sent. Tell the user this; there "
+            "is nothing to look up or retry.")
 
 
 def _with_consequence(perms, name: str, args: dict, preview: str,
@@ -18597,6 +18674,25 @@ class _DocToolExecutor:
             _record_gate_refusal("plan_mode", name, "")
             result = json.dumps({"error": _plan_mode_refusal(
                 _bare_tool_name(name))})
+        elif (not block_reason
+                and _bare_tool_name(name) == "push_notification"
+                and (_no_phone := _push_reaches_nobody(permissions))):
+            # Nothing could be delivered, so there is nothing to approve:
+            # answered before any further gate, rule or dialog. Every
+            # refusal above and a blocking settings hook still outrank it;
+            # with a phone or a desktop the call goes on to the gates
+            # exactly as before. The tainted-turn gate still judges the
+            # attempt, without a dialog: a push it would refuse is
+            # recorded as tainted_outward (panel, turn denials, audit)
+            # although nothing could have been sent.
+            try:
+                self._tainted_outward_gate(
+                    name, arguments, permissions,
+                    effective_mode(permissions), ask=False)
+            except Exception:
+                pass
+            result = json.dumps({"error": _no_phone, "status": "noop",
+                                 "sent": False, "phone": False})
         elif block_reason or (block_reason := (
                 _role_spec_pre_tool_block(
                     permissions, _bare_tool_name(name), arguments)
@@ -22337,7 +22433,7 @@ class _DocToolExecutor:
 
     def _tainted_outward_gate(
         self, name: str, args: dict, perms: Optional["KitToolPermissions"],
-        mode: str,
+        mode: str, *, ask: bool = True,
     ) -> Optional[str]:
         """Refusal text for an outward call in a tainted turn, or None.
 
@@ -22359,6 +22455,10 @@ class _DocToolExecutor:
         then open the results would stop in every unattended run); asking
         in bypass (the profile promises no dialog; the user lifts the
         refusal by naming the host in their next message).
+
+        ``ask=False`` judges and records without a dialog, for a call that
+        is answered elsewhere because it could send nothing (a push with
+        no phone and no desktop).
         """
         if perms is None:
             return None
@@ -22414,7 +22514,7 @@ class _DocToolExecutor:
             return (f"'{out.label}' was already refused by the user in this "
                     "session after untrusted text was read. It stays refused; "
                     "do not reach the same destination another way.")
-        can_ask = (perms.confirm_callback is not None
+        can_ask = (ask and perms.confirm_callback is not None
                    and mode not in ("bypassPermissions", "plan"))
         if not can_ask:
             _record_security_event("tainted_outward", base,
@@ -26275,9 +26375,21 @@ class _DocToolExecutor:
             if cwd:
                 c = Path(str(cwd)).expanduser()
                 base = c if c.is_absolute() else base / c
+            # One question per path per call: a command naming a path twice
+            # (`~/.delfin` and `$HOME/.delfin`, or a home file whose
+            # directory a yes does not open) asked the same thing twice.
+            # Only a path already let through in THIS call is skipped; a
+            # refusal returns at once, so nothing refused is ever skipped.
+            _answered: set = set()
             for target in _bash_outside_reads(scan, base):
                 path = Path(target).expanduser()
                 if not path.is_absolute():
+                    continue
+                try:
+                    _once = str(path.resolve(strict=False))
+                except Exception:
+                    _once = str(path)
+                if _once in _answered:
                     continue
                 # W1: a path that is ONLY the command's WRITE target must
                 # never produce a read question. For `python3 -m venv
@@ -26316,6 +26428,7 @@ class _DocToolExecutor:
                     return json.dumps({"error": (
                         f"blocked: this command would print '{target}'. {err}"
                     )})
+                _answered.add(_once)
         except Exception as exc:
             # Fail CLOSED under a locked scope. Everywhere else an
             # unparseable command falls through to the other gates and to
@@ -33948,6 +34061,96 @@ def _request_timeout_s() -> float:
 _WAIT_TICK_MIN_S = 0.2
 _WAIT_TICK_MAX_S = 10.0
 
+# A round that streams only reasoning, or nothing, shows the person nothing:
+# the dashboard renders reasoning when it ends, and the "waiting" ticks stop
+# once the response headers arrive. Seen 2026-12-04: one turn of 14 min and
+# ~26k reasoning tokens, and a second with nothing visible after 15 min,
+# stopped by the user. After _SILENT_ROUND_FIRST_S without visible output a
+# notice says the model is still at work, then every _SILENT_ROUND_EVERY_S.
+_SILENT_ROUND_FIRST_S = 60.0
+_SILENT_ROUND_EVERY_S = 60.0
+
+#: What _chunks_with_ticks yields when no chunk arrived for one tick.
+_STREAM_TICK = object()
+
+
+def _chunks_with_ticks(stream, tick_s: float):
+    """The chunks of ``stream``, and ``_STREAM_TICK`` after every ``tick_s``
+    in which none arrived.
+
+    The stream is read on a daemon thread, so a response that holds its
+    next chunk for minutes no longer holds the caller: it can report on
+    the wait. A read error is re-raised here unchanged, so the retry and
+    stop handling around the loop see what they saw before. Closing the
+    stream (the caller's ``finally``) ends the reader."""
+    import queue as _q
+    box: "_q.Queue" = _q.Queue()
+    end = object()
+
+    def _read() -> None:
+        try:
+            for chunk in stream:
+                box.put((chunk, None))
+        except BaseException as exc:            # re-raised on the reader's side
+            box.put((None, exc))
+            return
+        box.put((end, None))
+
+    threading.Thread(target=_read, daemon=True,
+                     name="delfin-stream-read").start()
+    while True:
+        try:
+            item, exc = box.get(timeout=tick_s)
+        except _q.Empty:
+            yield _STREAM_TICK
+            continue
+        if exc is not None:
+            raise exc
+        if item is end:
+            return
+        yield item
+
+
+class _SilentRoundProgress:
+    """When a round without visible output deserves a word, and the word.
+
+    ``reasoning(n)`` / ``arguments(n)`` count characters the person does
+    not see as they arrive; ``visible()`` marks the first answer text, after
+    which nothing more is said. ``due(now, tokens)`` answers the notice to
+    show now, or "". Tokens: the endpoint's count when it reports one
+    mid-stream, else an estimate of four characters per token."""
+
+    def __init__(self, t0: float, *, first_s: float = 0.0,
+                 every_s: float = 0.0) -> None:
+        self.t0 = t0
+        self.first_s = first_s or _SILENT_ROUND_FIRST_S
+        self.every_s = every_s or _SILENT_ROUND_EVERY_S
+        self.chars = 0
+        self.seen_visible = False
+        self.next_at = t0 + self.first_s
+
+    def reasoning(self, n: int) -> None:
+        self.chars += max(0, int(n))
+
+    arguments = reasoning
+
+    def visible(self) -> None:
+        self.seen_visible = True
+
+    def due(self, now: float, tokens: int = 0) -> str:
+        if self.seen_visible or now < self.next_at:
+            return ""
+        while self.next_at <= now:
+            self.next_at += self.every_s
+        minutes = int((now - self.t0) // 60)
+        took = (f"{minutes} min" if minutes >= 1
+                else f"{int(now - self.t0)} s")
+        tokens = max(int(tokens or 0), self.chars // 4)
+        so_far = (f"~{tokens:,} tokens so far" if tokens
+                  else "no tokens received yet")
+        return (f"⏳ Model still thinking: {took}, {so_far}. Nothing "
+                "visible yet; Stop ends the turn.\n")
+
 
 def _retry_notice(exc_name: str, elapsed_s: float, had_partial: bool,
                   attempt: int, max_attempts: int, delay_s: float, *,
@@ -36496,8 +36699,14 @@ class OpenAIClient(_BaseClient):
                         raise _got
                     stream = _got
                     break
+                _silent = _SilentRoundProgress(_round_t0)
                 try:
-                    for chunk in stream:
+                    for chunk in _chunks_with_ticks(stream, _tick_s):
+                        _say = _silent.due(time.monotonic(), _round_out)
+                        if _say:
+                            yield StreamEvent(type="notice", text=_say)
+                        if chunk is _STREAM_TICK:
+                            continue
                         if not _round_served:
                             _round_served = _served_model_of(chunk)
                         if chunk.usage:
@@ -36535,10 +36744,13 @@ class OpenAIClient(_BaseClient):
                             # little as one that produced nothing, and
                             # what the engine does with it is declare the
                             # turn empty. See _should_retry_empty_round.
+                            _silent.reasoning(len(_rc))
                             yield StreamEvent(type="thinking_delta", text=_rc)
 
                         # Text content
                         if delta and delta.content:
+                            if delta.content.strip():
+                                _silent.visible()
                             _text_chunks.append(delta.content)
                             yield StreamEvent(type="text_delta", text=delta.content)
 
@@ -36559,6 +36771,7 @@ class OpenAIClient(_BaseClient):
                                     entry["name"] = tc_delta.function.name
                                 if tc_delta.function and tc_delta.function.arguments:
                                     entry["arguments_parts"].append(tc_delta.function.arguments)
+                                    _silent.arguments(len(tc_delta.function.arguments))
 
                         if choice.finish_reason:
                             finish_reason = choice.finish_reason
@@ -38000,17 +38213,8 @@ class OpenAIClient(_BaseClient):
                         and any("plan mode (read-only)" in r
                                 for r in _round_results)):
                     _plan_redirect_sent = True
-                    api_messages.append(_harness_row((
-                        "[system] You are in PLAN MODE. Tools that create tasks "
-                        "or change files/run commands are read-only-REJECTED "
-                        "here, and retrying them only wastes turns — do NOT call "
-                        "them again. To proceed you MUST present your plan: call "
-                        "`exit_plan_mode` with the full plan (as prose, including "
-                        "the steps you were trying to create as tasks) as its "
-                        "argument. That submits the plan for the user's approval, "
-                        "which is the ONLY way execution begins. Call "
-                        "exit_plan_mode now — nothing else."
-                    )))
+                    api_messages.append(_harness_row(
+                        _plan_redirect_text(_round_results)))
                     # ...and the same fact to the PERSON. The steer above
                     # is addressed to the model, and when the model does
                     # not act on it the user is left with an answer that
