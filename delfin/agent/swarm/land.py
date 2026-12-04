@@ -240,6 +240,35 @@ INVARIANT_SUITES = (
 )
 
 
+#: The repo's ENUMERATOR convention, selected mechanically from the branch's
+#: own ``tests/`` listing rather than named one file at a time.
+#:
+#: Field case (PR #1012, w113, found by the deep review and NOT by the
+#: lander): the branch added two benchmark tasks, and two repo-wide scanners
+#: that count them --
+#: tests/test_every_capability_is_measured.py and
+#: tests/test_every_task_that_writes_writes_where_it_belongs.py -- went red
+#: asserting their own totals. Both files are UNCHANGED by the branch, so the
+#: "changed tests" rule cannot select them; both read the tree rather than
+#: importing the changed benchmark setup, so the needle scan cannot either;
+#: and they were never added to :data:`INVARIANT_SUITES` by hand. Measured on
+#: that branch: ``2 failed, 28 passed`` there, ``30 passed`` on its base --
+#: the branch's own failure, reported to CI and not to the lander.
+#:
+#: WHY A GLOB AND NOT A HARDER NEEDLE. A directory needle
+#: (``delfin/agent/pack/benchmark/setup/``) was measured and refuted: it does
+#: not appear in either defect file, and the coarser form that would match
+#: (``delfin/agent/``) selects 367-413 of ~3500 test files on the w62/w67/w126
+#: replays -- the whole suite by another name, which the needle comment above
+#: rejects. The names are the repo's own convention: 40-41 files on those
+#: branches, ~1.2% of the suite.
+#:
+#: These are added ON TOP of :data:`INVARIANT_SUITES` and only when the diff
+#: is non-empty, like every other selection here: a branch that changes
+#: nothing still selects nothing.
+ENUMERATOR_GLOB = "tests/test_every_*.py"
+
+
 def consuming_tests(wt: Path, base: str = "origin/main") -> tuple[list[str], str]:
     """The test files that CONSUME what the branch changed, mechanically.
 
@@ -260,7 +289,10 @@ def consuming_tests(wt: Path, base: str = "origin/main") -> tuple[list[str], str
       it can carry; one changed file with no consumer yields the branch's
       own tests and nothing more, and
     * :data:`INVARIANT_SUITES` -- the repo-wide invariants the diff can
-      break but never select (see the note there for the field case).
+      break but never select (see the note there for the field case), and
+    * :data:`ENUMERATOR_GLOB` -- the repo's ``test_every_*`` scanners, which
+      count the tree and so go red on a branch that adds to it while naming
+      none of the changed modules (the w113 case; see the note there).
 
     A branch that changes nothing still selects nothing: the invariant
     suites ride on a real diff, they do not turn the duty into a suite run.
@@ -278,9 +310,14 @@ def consuming_tests(wt: Path, base: str = "origin/main") -> tuple[list[str], str
         listing = git(["ls-files", "tests/"], wt).stdout.split()
     except Exception as exc:
         return [], f"the branch's test files cannot be listed ({exc})"
-    # What the needle scan below CANNOT find: the repo-wide invariants.
-    # Added here, existence-guarded on the branch's own listing.
+    # What the needle scan below CANNOT find: the repo-wide invariants, and
+    # the enumerators that count the tree. Both are added here,
+    # existence-guarded on the branch's own listing (an older base may lack
+    # one, and a name in a constant is not a file in this worktree).
+    import fnmatch
     tests = {t for t in INVARIANT_SUITES if t in listing}
+    tests |= {t for t in listing
+              if fnmatch.fnmatchcase(t, ENUMERATOR_GLOB) and t.endswith(".py")}
     needles: list[str] = []
     for f in product:
         p = Path(f)
