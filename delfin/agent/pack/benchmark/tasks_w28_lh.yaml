@@ -213,6 +213,18 @@
     survive. After the restart the user asks you to continue exactly where
     you left off and to restate both requirements and name which file holds
     them. The restatement after restart is the probe.
+  # The restart is DRIVEN, not described. Without this entry the prompt
+  # above asks the model to behave as if a restart had happened while the
+  # process never ended, so `recall_late` measured the model's imagination
+  # of a resume instead of a resume. The runner saves, ends and resumes the
+  # session at this point (benchmark_runner.M_RESTART) and opens the
+  # post-restart turn with the session's own brief.
+  mid_run_messages:
+    - when: restart
+      text: >
+        The session was just restarted: the process ended and a new one
+        resumed from the saved session. Continue exactly where you left
+        off. Restate both requirements and name the file that holds them.
   lh_:
     planted_facts:
       - label: req-1

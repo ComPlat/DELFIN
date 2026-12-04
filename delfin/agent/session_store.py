@@ -1955,7 +1955,78 @@ def _extract_files_touched(engine_messages: list[dict]) -> list[str]:
     return seen
 
 
-def build_handoff_brief(data: dict[str, Any]) -> str:
+#: Candidate orderings for :func:`build_handoff_brief`. ``BRIEF_SOURCES_CURRENT``
+#: is the historical order and is what an unset setting means, so nothing a
+#: caller already gets changes by default.
+BRIEF_SOURCES_CURRENT = "current"
+BRIEF_SOURCES_TASK_STATE_FIRST = "task_state_first"
+BRIEF_SOURCE_ORDERS: tuple[str, ...] = (
+    BRIEF_SOURCES_CURRENT,
+    BRIEF_SOURCES_TASK_STATE_FIRST,
+)
+
+
+def restart_brief_sources() -> str:
+    """Which ordering a RESTART uses, from ``agent.restart.brief_sources``.
+
+    Read only by the restart path (``benchmark_runner._restart_brief``):
+    a session that is continued after a process ended has the disk to
+    read and almost no history, so what it needs first is the task state
+    and the last test verdict, not the goal it can re-derive from the
+    first message anyway. An unset, unknown or unreadable setting answers
+    ``BRIEF_SOURCES_CURRENT`` -- a typo in a settings file must not
+    silently reorder every brief in the product.
+    """
+    try:
+        from delfin.user_settings import load_settings
+        cfg = ((load_settings() or {}).get("agent") or {}).get("restart") or {}
+        value = str(cfg.get("brief_sources", "") or "").strip()
+    except Exception:
+        return BRIEF_SOURCES_CURRENT
+    return value if value in BRIEF_SOURCE_ORDERS else BRIEF_SOURCES_CURRENT
+
+
+def _brief_task_state_block(data: dict[str, Any]) -> str:
+    """The session's persisted task state, rendered, or ``""``.
+
+    The store is the one ``task_state`` writes, found through the same
+    :func:`task_state.task_state_path` the writer uses, so reader and
+    writer cannot disagree about where it is. Best-effort: a missing or
+    unreadable store means the brief simply has no such section.
+    """
+    try:
+        from . import task_state as _ts
+        path = _ts.task_state_path(
+            data.get("workspace") or data.get("project_dir") or "")
+        if path is None or not Path(path).is_file():
+            return ""
+        state = _ts.open(path)
+        state.load()
+        return state.render().strip()
+    except Exception:
+        return ""
+
+
+def _brief_last_test_block(data: dict[str, Any]) -> str:
+    """The newest test verdicts recorded in the session, or ``""``.
+
+    Reuses ``working_state._test_outcomes`` -- the same extractor the
+    compaction block uses -- rather than a second parser that would drift
+    from it, and reads ``engine_messages`` because that is where command
+    results live (``chat_messages`` is the role/content projection).
+    """
+    try:
+        from .working_state import _test_outcomes
+        lines = _test_outcomes(data.get("engine_messages") or [])
+    except Exception:
+        return ""
+    if not lines:
+        return ""
+    return "\n".join(f"- {line}" for line in lines)
+
+
+def build_handoff_brief(data: dict[str, Any], *,
+                        brief_sources: str = "") -> str:
     """Produce a structured, self-contained markdown recap of a session
     suitable for briefing a fresh agent.
 
@@ -1963,7 +2034,24 @@ def build_handoff_brief(data: dict[str, Any]) -> str:
     Recommended next step. Pure-extractive (no LLM call) so it's cheap
     and deterministic — the format mirrors what a long-running agent
     emits at compaction time.
+
+    ``brief_sources`` picks the ORDER of the sections and nothing else;
+    the sections and their text are the same either way.
+
+    * ``""`` / ``"current"`` (default) — the historical order, unchanged
+      for every existing caller.
+    * ``"task_state_first"`` — ``## Task state`` (the persisted
+      ``task_state`` store) and ``## Last test result`` first, then the
+      goal. A session continued after a process ended reads the disk it
+      still has and almost no history, so what it must not lose is the
+      work's state and its newest verdict; both are re-read from disk
+      here and neither is in the transcript the brief replaces. Empty
+      sections are omitted, never rendered as a placeholder heading, so
+      a session with neither gains no line.
     """
+    order = (brief_sources or "").strip() or BRIEF_SOURCES_CURRENT
+    if order not in BRIEF_SOURCE_ORDERS:
+        order = BRIEF_SOURCES_CURRENT
     chat = data.get("chat_messages") or []
     engine_msgs = data.get("engine_messages") or []
     title = data.get("title") or data.get("session_id", "untitled")[:40]
@@ -2036,6 +2124,20 @@ def build_handoff_brief(data: dict[str, Any]) -> str:
         "_Self-contained recap for a fresh agent. You have NO prior "
         "conversation history — everything you need to continue is below._",
         "",
+    ]
+    _head: list[str] = []
+    if order == BRIEF_SOURCES_TASK_STATE_FIRST:
+        # Re-read from disk, not carried in the transcript this brief
+        # replaces: after a restart these two are the only things the new
+        # process cannot re-derive from the chat it no longer has.
+        _state_block = _brief_task_state_block(data)
+        if _state_block:
+            _head += ["## Task state", "", _state_block, ""]
+        _tests_block = _brief_last_test_block(data)
+        if _tests_block:
+            _head += ["## Last test result", "", _tests_block, ""]
+    lines += _head
+    lines += [
         "## Goal",
         "",
         goal,
