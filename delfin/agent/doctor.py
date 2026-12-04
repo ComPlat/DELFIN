@@ -1345,6 +1345,7 @@ def _check_tui(ctx: dict) -> list[dict]:
                  command="delfin-agent tui --setup")]
 
 
+
 # Names are looked up on the module at run time so tests can monkeypatch
 # a single ``_check_*`` function without rebuilding this table.
 _CHECK_ATTRS: tuple[tuple[str, str], ...] = (
