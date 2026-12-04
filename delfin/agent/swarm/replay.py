@@ -320,11 +320,9 @@ def replay_repo():
     between a replay that runs where the product runs and one that only runs
     in a developer's clone.
     """
-    import subprocess
     from delfin.agent import safe_git
 
-    here = subprocess.run(["git", "rev-parse", "--show-toplevel"],
-                          capture_output=True, text=True, cwd=".")
+    here = safe_git.run(["rev-parse", "--show-toplevel"], ".")
     top = (here.stdout or "").strip()
     if here.returncode != 0 or not top:
         return None
