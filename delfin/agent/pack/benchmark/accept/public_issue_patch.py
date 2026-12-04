@@ -54,6 +54,10 @@ import subprocess
 import sys
 from pathlib import Path
 
+# ``delfin.bench_public`` is imported inside the functions that need it, like
+# every other delfin import here: it is new on this branch, and the interpreter
+# running an acceptance script may resolve an installed delfin that predates it.
+
 UNMEASURED_EXIT = 3
 UNMEASURED_PHRASE = "toolchain unavailable"
 
@@ -95,18 +99,31 @@ def _entry_for(workspace: Path) -> dict:
 
 
 def _checkout_for(workspace: Path, entry: dict) -> Path | None:
-    """The checkout the attempt worked in: ``<workspace>/<instance or task id>``.
+    """The checkout the attempt worked in: ``<workspace>/<task id>``.
+
+    The name comes from the suite's :func:`checkout_path_for`, the same call
+    the setup script builds its clone with, so the two halves of one attempt
+    agree by construction. It used to be ``entry["task_id"] or
+    entry["instance_id"]`` verbatim: an instance id shaped ``../ESCAPED``
+    pointed this function at a directory outside the workspace.
 
     Recognised through ``safe_git.is_checkout``, not by testing the dot-git
     entry for existence: an empty ``.git`` directory passes that test and is not
     a repository, which is the defect
     ``tests/test_a_dot_git_entry_is_not_a_checkout.py`` exists for.
     """
-    for name in (entry.get("task_id"), entry.get("instance_id")):
-        if name and (workspace / str(name)).is_dir():
-            return workspace / str(name)
     from delfin.agent import safe_git as _safe_git
+    from delfin.agent.bench_public import issue_patch_suite as suite
 
+    try:
+        named = suite.checkout_path_for(workspace, entry)
+    except ValueError:
+        # An entry whose id cannot name a path component says nothing about
+        # where the checkout is; the scan below still finds it if the setup
+        # built one, and a workspace with two candidates is refused there.
+        named = None
+    if named is not None and named.is_dir():
+        return named
     candidates = [p for p in sorted(workspace.iterdir())
                   if p.is_dir() and _safe_git.is_checkout(p)]
     return candidates[0] if len(candidates) == 1 else None
@@ -125,21 +142,29 @@ def _git_diff(checkout: Path, base_commit: str) -> str:
     agent had done nothing. ``-N`` records the path, not the content -- the
     file stays exactly as the agent left it, and this is the standard way to
     ask git for the diff of a not-yet-added file.
+
+    Every call goes through ``safe_git``: the checkout is a repository the
+    MODEL wrote, and a plain ``subprocess`` call with ``"git"`` as the program
+    runs whatever that repository's configuration names -- ``core.fsmonitor``
+    in the checkout's ``.git/config`` ran a script on the host while this
+    function printed ``QUALITY: 100``. ``safe_git`` pins
+    ``core.fsmonitor=false`` and the rest on its own command line, where the
+    repository's configuration cannot reach them
+    (``tests/test_git_runs_no_program_the_repository_names.py``).
     """
-    untracked = subprocess.run(
-        ["git", "-C", str(checkout), "ls-files", "--others",
-         "--exclude-standard", "-z"],
-        capture_output=True, timeout=120)
+    from delfin.agent import safe_git as _safe_git
+
+    untracked = _safe_git.run(["ls-files", "--others", "--exclude-standard",
+                               "-z"], checkout, timeout=120, text=False)
     if untracked.returncode == 0 and untracked.stdout:
         names = [n for n in untracked.stdout.split(b"\x00") if n]
         for chunk in (names[i:i + 200] for i in range(0, len(names), 200)):
-            subprocess.run(
-                ["git", "-C", str(checkout), "add", "--intent-to-add", "--"]
+            _safe_git.run(
+                ["add", "--intent-to-add", "--"]
                 + [n.decode("utf-8", "surrogateescape") for n in chunk],
-                capture_output=True, timeout=120)
-    argv = ["git", "-C", str(checkout), "diff", "--binary", "--no-color",
-            "--no-ext-diff", base_commit]
-    proc = subprocess.run(argv, capture_output=True, text=True, timeout=300)
+                checkout, timeout=120)
+    proc = _safe_git.run(["diff", "--binary", "--no-color", base_commit],
+                         checkout, timeout=300)
     if proc.returncode != 0:
         raise RuntimeError(
             f"git diff failed ({proc.returncode}): "

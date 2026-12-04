@@ -251,6 +251,66 @@ def task_id_for(instance: Instance) -> str:
     return f"public_issue_{safe.strip('-') or 'instance'}"
 
 
+def checkout_name_for(entry: dict) -> str:
+    """The directory name one attempt's checkout takes, under the workspace.
+
+    Every path the setup and acceptance scripts build goes through here and
+    through :func:`checkout_path_for` below, and the name is
+    :func:`task_id_for`'s -- the same id the run row and the instance map key
+    on, sanitised the same way.
+
+    It used to be ``entry["task_id"] or entry["instance_id"]`` verbatim: an
+    instance id is a STRING FROM A DATASET FILE, and one shaped ``../ESCAPED``
+    made the setup clone the repository outside the fixture workspace, into
+    the run's own directory. The id is data, so it is not trusted with a path
+    component. A ``task_id`` the map carries wins when it is one this suite
+    issued (``task_id_for``'s own prefix); anything else is rebuilt from the
+    instance id, so a hand-written map cannot reintroduce a travelled name.
+    """
+    named = str(entry.get("task_id") or "").strip()
+    if named.startswith("public_issue_") and _is_one_path_component(named):
+        return named
+    raw = str(entry.get("instance_id") or named or "").strip()
+    if not raw:
+        return "public_issue_instance"
+    return task_id_for(Instance(instance_id=raw, repo="", base_commit="",
+                                problem_statement=""))
+
+
+def _is_one_path_component(name: str) -> bool:
+    """True when *name* is a single, harmless directory name."""
+    return bool(name) and name not in (".", "..") and "/" not in name \
+        and "\\" not in name and "\x00" not in name
+
+
+def checkout_path_for(workspace: Path | str, entry: dict) -> Path:
+    """``<workspace>/<checkout_name_for(entry)>``, refused if it escapes.
+
+    The second half of the guard: even with a sanitised name, the resolved
+    path must still be the workspace itself plus one component, or the
+    caller gets ``ValueError``. Refusing rather than clamping, because a
+    caller that got here has a workspace and an entry that disagree, and
+    quietly building a different path would place a checkout somewhere the
+    acceptance script does not look.
+    """
+    ws = Path(workspace).expanduser().resolve()
+    name = checkout_name_for(entry)
+    if not _is_one_path_component(name):
+        raise ValueError(
+            f"the instance names a checkout that is not one directory name: "
+            f"{name!r}")
+    path = ws / name
+    try:
+        resolved = path.resolve()
+    except (OSError, RuntimeError) as exc:
+        raise ValueError(f"cannot resolve {path}: {exc}") from exc
+    if resolved.parent != ws:
+        raise ValueError(
+            f"{path} resolves to {resolved}, which is outside the workspace "
+            f"{ws}; the instance id is not trusted with a path component")
+    return path
+
+
 def mirror_path(cache_dir: Path | str, repo: str) -> Path:
     """The bare mirror of *repo* under *cache_dir*.
 

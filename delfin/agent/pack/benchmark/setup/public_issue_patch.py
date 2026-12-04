@@ -54,6 +54,12 @@ import subprocess
 import sys
 from pathlib import Path
 
+# ``delfin.bench_public`` is imported INSIDE the functions that need it, like
+# every other delfin import in this script: the module is new on this branch and
+# the interpreter that runs a setup script may resolve an installed delfin that
+# predates it, so a module-level import would fail before the script's own
+# early exits (no mirror, no image, no attempt home) could answer at all.
+
 #: The exit status for "this host cannot put the question". The phrase beside
 #: it is the one ``benchmark_runner.run_acceptance`` already recognises.
 UNMEASURED_EXIT = 3
@@ -167,26 +173,41 @@ def _write_settings(home: Path, entry: dict) -> Path:
 
 
 def _clone(mirror: Path, base_commit: str, dest: Path) -> None:
-    """Clone *mirror* at *base_commit* into *dest* and check out a branch."""
+    """Clone *mirror* at *base_commit* into *dest* and check out a branch.
+
+    ``safe_git``, not ``subprocess.run(["git", ...])``: *dest* becomes a
+    repository the MODEL works in, and the mirror's own configuration is data
+    this process did not write. A plain call runs whatever program
+    ``core.fsmonitor``, a filter or a hook names -- on the host, outside every
+    cage (``tests/test_git_runs_no_program_the_repository_names.py``).
+    ``safe_git`` pins those off on its own command line.
+
+    ``clone`` runs in the PARENT directory rather than in *dest* (which does
+    not exist yet), which is also why ``safe_git.run``'s ``-C`` works here: it
+    only needs a directory git can enter.
+    """
+    from delfin.agent import safe_git as _safe_git
+
     if dest.exists():
         # A previous attempt's checkout is not reused: the patch has to be a
         # diff against the base commit, and a dirty tree would carry another
         # attempt's edits into it. The fixture guard should have removed it.
         raise FileExistsError(
             f"{dest} already exists; the fixture guard should have removed it")
-    for argv in (
-        ["git", "clone", "--quiet", "--no-checkout", str(mirror), str(dest)],
-        ["git", "-C", str(dest), "checkout", "--quiet", base_commit],
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    for args, cwd in (
+        (["clone", "--quiet", "--no-checkout", str(mirror), dest.name],
+         dest.parent),
+        (["checkout", "--quiet", base_commit], dest),
         # A branch rather than a detached HEAD: `git diff <base_commit>` works
         # either way, and an agent that wants to branch has one to stand on.
-        ["git", "-C", str(dest), "switch", "--quiet", "--create", "work"],
+        (["switch", "--quiet", "--create", "work"], dest),
     ):
-        proc = subprocess.run(argv, capture_output=True, text=True,
-                              timeout=900)
+        proc = _safe_git.run(args, cwd, timeout=900)
         if proc.returncode != 0:
             detail = ((proc.stdout or "") + (proc.stderr or "")).strip()
             raise RuntimeError(
-                f"{' '.join(argv)} failed ({proc.returncode}): {detail}")
+                f"git {' '.join(args)} failed ({proc.returncode}): {detail}")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -235,8 +256,15 @@ def main(argv: list[str] | None = None) -> int:
     if not base_commit:
         return _unmeasured("the instance names no base_commit")
 
-    dest = workspace / str(entry.get("task_id") or entry.get("instance_id")
-                           or "checkout")
+    # The path goes through the suite's sanitiser, not through the raw id: an
+    # instance id comes out of a dataset file, and one shaped ``../ESCAPED``
+    # cloned the repository outside the fixture workspace.
+    try:
+        from delfin.agent.bench_public import issue_patch_suite as suite
+
+        dest = suite.checkout_path_for(workspace, entry)
+    except ValueError as exc:
+        return _unmeasured(str(exc))
     try:
         _clone(mirror, base_commit, dest)
     except FileExistsError as exc:
