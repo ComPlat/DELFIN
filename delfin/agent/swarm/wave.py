@@ -921,6 +921,18 @@ def _launch(run: str, task: dict, repo: Path, session: str = "") -> dict:
     branch = f"wave/{run}/{tid}"
     if not wt.exists():
         _git(repo, "worktree", "add", "-q", "-b", branch, str(wt), str(task.get("base") or "origin/main"))
+    # Lock the worktree the harness made, so no git command can delete its
+    # registration while a member works in it. Measured 2026-12-04: members
+    # ran `git worktree prune` from their own shell, the member directories
+    # lie on the cage's /tmp tmpfs and so looked missing, and the prune
+    # removed a worktree's admin entry -- the person's checkout then answered
+    # "fatal: not a git repository". `git config gc.worktreePruneExpire never`
+    # does not stop a plain prune (measured); a lock does (measured: the entry
+    # survives a prune and the checkout stays a repository). The lock is
+    # unlocked only where the harness removes the worktree itself.
+    if not (Path(repo) / ".git" / "worktrees" / tid / "locked").exists():
+        _git(repo, "worktree", "lock", "--reason",
+             f"swarm member {run}/{tid}", str(wt))
     # A member commits; its push goes nowhere (the cage holds no credential
     # either): the orchestrator reviews the branch and pushes it.
     _git(repo, "config", "extensions.worktreeConfig", "true")
