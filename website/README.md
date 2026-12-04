@@ -42,6 +42,28 @@ a sphere, without external libraries or requests. It stops rendering offscreen,
 in hidden tabs and when motion is paused; reduced-motion preferences are honoured.
 A static map remains visible if JavaScript or canvas is unavailable.
 
+## Agent framework guide
+
+`framework.html` is a detailed, source-linked guide to the agent runtime,
+task execution, memory, self-validation, improvement paths, experiment design
+and permission boundaries. It shares the site's visual identity through
+`styles.css` and its page-specific `framework.css`. The navigation and the
+framework introduction on the landing page link to it. Both pages share the
+Overview / Agent framework page navigation, with the current page marked.
+Reading content, tables and expandable explanations work without JavaScript;
+`framework.js` enhances the architecture map, task-stage explorer and validation
+links. The memory, improvement and paired-comparison diagrams are static, with
+their conceptual status stated in their captions. No diagram represents live
+telemetry or a measured benchmark result.
+
+The guide was checked against source revision
+`de880cbb9eda4085ff5d6665c6818cbba4c7d75b` on 18 November 2026. Its implementation
+links are pinned to that revision. When updating the guide, recheck the claims
+and source links together, including defaults, backend-dependent coverage,
+human adoption steps and the distinction between replay and live evaluation.
+The illustrative candidate is not a claimed benchmark result. The existing
+Pages workflow includes the new page and stylesheet automatically.
+
 ### Add videos
 
 Add an entry to `videos` in `content.js`. The section appears automatically when
@@ -83,3 +105,26 @@ introduced later without changing the landing page’s visual identity.
 Review text, applications, the Animal Loop, motion and mobile presentation with
 Max before release. After approval, a Pages workflow can publish **only this
 folder**. No deployment workflow is enabled in this draft.
+
+
+## Shared navigation and motion
+
+`interaction.css` and `interaction.js` enhance both existing pages without
+changing their content. The header stays visible; below 1000 px its links are
+available through a keyboard-accessible Menu disclosure. Escape, link selection
+and leaving the menu close it. Original links remain usable without JavaScript.
+Desktop readers have an active chapter marker (the framework contents sidebar,
+or the overview's section rail). Below 850 px a native section picker and Top
+link provide persistent touch navigation, including safe-area spacing.
+
+The framework logo has decorative moving orbital paths; task-stage buttons,
+architecture nodes, workflow cards and other diagrams provide hover/focus feedback.
+Selection remains an explicit click or keyboard action. Pause motion and reduced-
+motion preferences stop ambient animation. Offscreen orbital paths and background
+tabs stop animating. No new runtime libraries, remote assets or build step.
+
+Validation for this interaction pass: JavaScript syntax, CSS parsing, unique HTML
+IDs, local asset references and unchanged original page text passed. Browser
+rendering could not be checked in the restricted environment (Chromium socket
+permission denied); desktop/mobile visual acceptance remains to be done in the
+local preview. This update has not been published.
