@@ -36,7 +36,7 @@ SID = "0123456789abcdef0123456789abcdef"
 
 
 def _build(tmp_path, *, request_url: str | None, explicit: str = "",
-           explicit_sid: str = ""):
+           explicit_sid: str = "", running_elsewhere: bool = False):
     """Run `create_dashboard` in a child and report what it built.
 
     ``explicit`` (``"only"``/``"session"``) forces the arguments instead of
@@ -63,6 +63,11 @@ def _build(tmp_path, *, request_url: str | None, explicit: str = "",
         "import json\n"
         "import delfin.dashboard as d\n"
         "d.display = lambda *a, **k: None\n"
+        + ("import ipywidgets as _w\n"
+           "_asked = []\n"
+           "d._session.build_returning_banner = lambda *a, **k: "
+           "(_asked.append(1), _w.HTML('running elsewhere'))[1]\n"
+           if running_elsewhere else "_asked = []\n")
         + ("kw = {'only': 'agent', 'agent_session': %r}\n" % (explicit_sid or SID)
            if explicit else "kw = {}\n")
         + "ctx = d.create_dashboard(backend='local', **kw)\n"
@@ -70,6 +75,7 @@ def _build(tmp_path, *, request_url: str | None, explicit: str = "",
         "  'ids': [s.get('id') for s in ctx.tab_specs],\n"
         "  'titles': [s.get('title') for s in ctx.tab_specs],\n"
         "  'solo_agent': getattr(ctx, 'solo_agent', None),\n"
+        "  'banner_asked': len(_asked),\n"
         "}))\n"
     )
     done = subprocess.run([sys.executable, "-c", code], capture_output=True,
@@ -136,6 +142,22 @@ def test_a_value_that_is_not_a_session_id_is_refused(tmp_path, bad):
     assert got["solo_agent"] is None, (bad, got)
     # The refused value is nowhere in the page's own report.
     assert bad not in json.dumps(got), (bad, got)
+
+
+def test_a_window_of_its_own_never_says_another_session_is_running(tmp_path):
+    """The banner "A session is still running -- this window is a new, empty
+    one" is for a person landing on a fresh dashboard. A window opened FOR a
+    running session is attached to it; the session the banner named was the
+    window that opened it (reported 2026-12-04). The whole dashboard still
+    asks (control)."""
+    solo = _build(tmp_path, request_url="http://h:8888/voila/render/d.ipynb"
+                                        f"?only=agent&agent={SID}",
+                  running_elsewhere=True)
+    assert solo["ids"] == ["agent"], solo
+    assert solo["banner_asked"] == 0, solo
+    whole = _build(tmp_path, request_url="http://h:8888/voila/render/d.ipynb",
+                   running_elsewhere=True)
+    assert whole["banner_asked"] == 1, whole
 
 
 def test_the_caller_route_is_allow_listed_too(tmp_path):
