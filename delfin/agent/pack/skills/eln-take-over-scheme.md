@@ -26,6 +26,13 @@ science, so the check before drafting is the procedure, not a nicety.
   check the built molecule with RDKit -- it sanitises, and its molecular
   formula must equal the formula you read off the drawing. Same formula,
   sensible valences, correct ring counts.
+- Then check the SCHEME as drawn with `check_scheme`: one call with
+  `{"reactants": [...], "reagents": [...], "products": [...],
+  "source": "<page/figure>"}`. It parses and sanitises every structure and
+  checks that no product carries an element absent from the left side and
+  that the formal charge balances across the arrow. Run it BEFORE any
+  `eln_draft` call, never after; give `eln_draft` the same `scheme`
+  argument so the verdict is filed with the draft it certifies.
 - A structure that fails to build, fails to sanitise, or disagrees with
   the drawing is NOT drafted with a caveat. List it among the unchecked
   and ask. The scheme is taken over in parts if need be.

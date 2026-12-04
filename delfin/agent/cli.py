@@ -6143,7 +6143,18 @@ def _print_metrics_usage() -> None:
         "      Two commits side by side: better / worse / within noise per\n"
         "      number; quality from the kept benchmark rounds of each commit,\n"
         "      within noise when the interval on the difference contains 0.\n"
-        "      --bench-history DIR reads another round store (show/compare).")
+        "      --bench-history DIR reads another round store (show/compare).\n"
+        "\n"
+        "  metrics report   [--root DIR] [--coverage FILE] [--bench-history DIR]\n"
+        "      One tree, per NAME: which callables the product reaches, which\n"
+        "      it does not, which nothing anywhere names, the measured\n"
+        "      coverage (the nightly CI's coverage.xml, or a coverage.py JSON\n"
+        "      report) and the last graded benchmark round per model.\n"
+        "\n"
+        "  metrics diff BASE HEAD [--root DIR] [--coverage FILE]\n"
+        "      The same report at the merge base of BASE and HEAD and at\n"
+        "      HEAD, with what improved, what regressed and which dead names\n"
+        "      went away named. Both revisions are resolved to commits first.")
 
 
 def _metrics_summary_line(row: dict) -> str:
@@ -6161,6 +6172,58 @@ def _metrics_summary_line(row: dict) -> str:
         f"{len(agents)} agent surface{'s' if len(agents) != 1 else ''}, "
         f"quality {'not measured' if not repeats else f'from {repeats} kept rounds'}"
     )
+
+
+def cmd_quality(args: argparse.Namespace) -> int:
+    """One read-only report: reachable / dead / measured-better.
+
+    ``metrics report`` scans one tree; ``metrics diff BASE HEAD`` extracts
+    the merge base of the two revisions and HEAD with ``git archive`` (the
+    working tree's uncommitted files must not leak into a BASE side) and
+    names what improved and what regressed. The scan itself is
+    :mod:`delfin.agent.quality`, which consumes the same
+    ``commit_metrics`` instrument the caller ratchet measures with.
+
+    Exit code: 0 only when the scan read a population AND every artifact
+    the operator named could be read. A root that is not that population,
+    a ``--coverage`` file that does not parse, and a revision that does not
+    resolve are all NOT measured -- each says so on stdout/stderr and exits
+    non-zero, because a zero for something that was never read reads as a
+    clean bill of health.
+    """
+    from pathlib import Path as _P
+
+    from . import quality as _q
+
+    root = _P(getattr(args, "root", "") or getattr(args, "tree", "") or
+              ".").resolve()
+    cov = getattr(args, "coverage", "") or None
+    bh = getattr(args, "bench_history", "") or None
+    action = getattr(args, "quality_action", "report")
+    if action == "report":
+        snap = _q.snapshot(root, coverage_json=cov, bench_history_root=bh)
+        print(_q.render_report(snap))
+        if not snap.measured:
+            print(f"ERROR: {root} was not measured", file=sys.stderr)
+            return 2
+        if snap.coverage_given and snap.coverage is None:
+            print(f"ERROR: {snap.coverage_note}", file=sys.stderr)
+            return 2
+        return 0
+    # diff
+    try:
+        text, measured = _q.diff_revs_text(
+            root, args.base, args.head,
+            coverage_json=cov, bench_history_root=bh)
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    print(text)
+    if not measured:
+        print("ERROR: a side of this diff was not measured (see above)",
+              file=sys.stderr)
+        return 2
+    return 0
 
 
 def cmd_report(args: argparse.Namespace) -> int:
@@ -7704,6 +7767,43 @@ def build_parser() -> argparse.ArgumentParser:
                          help="Kept benchmark rounds to read quality from "
                               "(default: the `bench history` store)")
     met_cmp.set_defaults(func=cmd_metrics)
+    # The reachability/dead-name/coverage half LIVES beside record/show/
+    # compare rather than in a second command: `metrics` and the quality
+    # report ask the same instrument about the same commit, and two verbs
+    # for one question is how two answers drift apart. `report` names the
+    # rows for one tree, `diff` compares two revisions.
+    q_rep = met_sub.add_parser(
+        "report",
+        help="Per-name reachability, dead-code candidates, measured coverage "
+             "and the last benchmark per model for one tree (read only)",
+    )
+    q_rep.add_argument("--root", default="",
+                       help="Tree to scan (default: the current directory)")
+    q_rep.add_argument("--tree", default="",
+                       help="Same as --root (metrics' own spelling)")
+    q_rep.add_argument("--coverage", default="",
+                       help="Measured coverage: the nightly CI's "
+                            "coverage.xml (Cobertura) or a coverage.py "
+                            "JSON report; without it the coverage section "
+                            "says 'not measured'")
+    q_rep.add_argument("--bench-history", default="",
+                       help="Benchmark history root (default: the setting)")
+    q_rep.set_defaults(func=cmd_quality, quality_action="report")
+    q_diff = met_sub.add_parser(
+        "diff", help="Same report for two revisions, with better/worse named")
+    q_diff.add_argument("base", help="Base revision (commit, tag, HEAD~3)")
+    q_diff.add_argument("head", help="Head revision")
+    q_diff.add_argument("--root", default="",
+                        help="Repository to read (default: current directory)")
+    q_diff.add_argument("--tree", default="",
+                        help="Same as --root (metrics' own spelling)")
+    q_diff.add_argument("--coverage", default="",
+                        help="Measured coverage for the touched files: the "
+                             "nightly CI's coverage.xml or a coverage.py "
+                             "JSON report")
+    q_diff.add_argument("--bench-history", default="",
+                        help="Benchmark history root (default: the setting)")
+    q_diff.set_defaults(func=cmd_quality, quality_action="diff")
     # A bare `metrics` must print what it can do. Without this the subparser
     # leaves no `func` and main() raises `AttributeError: 'Namespace' object
     # has no attribute 'func'` -- measured 2026-11-25. Defaulting the action

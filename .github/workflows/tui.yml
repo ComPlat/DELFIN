@@ -32,7 +32,7 @@ on:
   merge_group:
 
 concurrency:
-  group: tui-${{ github.ref }}
+  group: tui-${{ (github.event_name == 'pull_request' && format('{0}:{1}', github.event.pull_request.head.repo.full_name, github.head_ref) || format('{0}:{1}', github.repository, github.ref_name)) }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.event_name != 'merge_group' }}
 
 permissions:
