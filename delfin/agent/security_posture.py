@@ -609,18 +609,6 @@ def _record_exception(missing: list[Layer], source: str, *, log: bool) -> None:
         pass
 
 
-def _enforced_refusal(engine, *, unattended: bool,
-                      source: str = "") -> str:
-    """``start_refusal`` for a built engine, reading its own mode.
-
-    The one shape every entry point shares, so a caller cannot forget to pass
-    the mode or the source.
-    """
-    perms = getattr(engine, "kit_permissions", None)
-    return start_refusal(perms=perms, unattended=unattended,
-                         source=source or source_of_this_process())
-
-
 __all__ = [
     "LAYERS", "ACTIVE", "DEGRADED", "UNAVAILABLE", "SETTING", "Layer",
     "posture", "posture_report", "format_posture", "missing_required",
