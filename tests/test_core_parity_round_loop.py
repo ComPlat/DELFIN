@@ -45,8 +45,9 @@ import json
 
 from tests.core_parity_record import (
     compare, event_types, record_turn, tools_of)
+from tests.core_parity_record import make_parity_client as _make_client
 from tests.test_the_round_loop_releases_the_endpoint_gate_on_every_exit_path import (
-    _Choice, _Chunk, _Delta, _Stream, _Usage, _make_client)
+    _Choice, _Chunk, _Delta, _Stream, _Usage)
 
 
 class _Fn:

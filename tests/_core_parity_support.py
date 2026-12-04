@@ -535,6 +535,12 @@ def drive(monkeypatch, tmp_path, *, name: str, brain, argv=(), prompt="do the ta
     from delfin.agent import api_client as AC
     from delfin.agent import cli as agent_cli
     monkeypatch.setattr(AC.time, "sleep", lambda *a, **k: None)
+    # The CLI's turn builds the product client, so the same host trust-store
+    # pointer that stops the in-process scenarios would stop this one. Dropped
+    # here for the same reason: every endpoint here is scripted, no socket is
+    # opened. Measured with SSL_CERT_FILE naming a missing bundle: 8 failed.
+    from tests.core_parity_record import neutralise_host_trust_store
+    neutralise_host_trust_store(monkeypatch)
     # The retry budget is read from the environment AT IMPORT TIME
     # (api_client.py:33575), so whatever it was when the module first loaded
     # decides how many retries the notice prints -- ``retrying 1/3`` or

@@ -39,9 +39,8 @@ import copy
 import json
 
 from tests.core_parity_record import record_turn, tools_of
+from tests.core_parity_record import make_parity_client as _make_client
 from tests.test_core_parity_round_loop import COLD, _Script
-from tests.test_the_round_loop_releases_the_endpoint_gate_on_every_exit_path import (
-    _make_client)
 
 
 def _deferred_scenario(monkeypatch, tmp_path, *, break_join: bool):

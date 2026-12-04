@@ -29,9 +29,8 @@ after.
 from __future__ import annotations
 
 from tests.core_parity_record import record_turn
+from tests.core_parity_record import make_parity_client as _make_client
 from tests.test_core_parity_round_loop import _Script
-from tests.test_the_round_loop_releases_the_endpoint_gate_on_every_exit_path import (
-    _make_client)
 
 
 def test_recording_a_turn_leaves_no_instance_execute_on_the_executor(

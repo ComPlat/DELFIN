@@ -71,6 +71,55 @@ ROW_CHARS = 160
 _NONCE = re.compile(r"fence: [0-9a-f]+")
 
 
+#: Variables through which ``httpx2``/``ssl`` pick up a trust store from the
+#: environment. ``create_default_context`` reads ``SSL_CERT_FILE`` and
+#: ``SSL_CERT_DIR``; requests-style variables are cleared too, because the SDK
+#: layers differ in which they consult on which path. Unsetting them is not a
+#: weakening of any check the harness makes: no scenario here opens a socket.
+_HOST_TRUST_STORE_VARS = (
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "REQUESTS_CA_BUNDLE",
+    "CURL_CA_BUNDLE",
+)
+
+
+def neutralise_host_trust_store(monkeypatch) -> None:
+    """Drop the host's TLS trust-store pointers for one test.
+
+    The product's client is built with ``openai.OpenAI``, which asks ``httpx2``
+    for an SSL context, which calls ``ssl.create_default_context(
+    cafile=os.environ["SSL_CERT_FILE"])``. When that variable names a bundle
+    that is not on this host -- a sandbox's throwaway CA, a stale profile --
+    the CONSTRUCTOR raises ``FileNotFoundError`` and no scenario in this
+    package reaches an assertion. Measured on a real run of this branch: both
+    probes reported ``FileNotFoundError: [Errno 2] No such file or directory``
+    and nothing else, while the same tree passed in a shell where the variable
+    was unset. That is the suite reporting the host rather than the code.
+
+    Every request in these scenarios is answered by a scripted
+    ``chat.completions.create``, so no socket and no certificate is involved;
+    the pointer is an accident of construction.
+    """
+    for var in _HOST_TRUST_STORE_VARS:
+        monkeypatch.delenv(var, raising=False)
+
+
+def make_parity_client(monkeypatch, tmp_path, **kwargs):
+    """``_make_client`` with the host's trust store out of the way first.
+
+    The scenarios build the PRODUCT's client -- that is the point of the
+    package -- so the constructor runs for real and inherits whatever the
+    environment says about certificates. This wrapper is the single place that
+    happens, so every file in the package gets the same, host-independent
+    construction instead of each remembering to neutralise it.
+    """
+    neutralise_host_trust_store(monkeypatch)
+    from tests.test_the_round_loop_releases_the_endpoint_gate_on_every_exit_path import (
+        _make_client)
+    return _make_client(monkeypatch, tmp_path, **kwargs)
+
+
 def _row_digest(row: dict) -> dict:
     """One message row as the record keeps it: role, a bounded text head and
     the names of its tool calls. Key order is fixed so two runs of the same
