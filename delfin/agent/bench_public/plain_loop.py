@@ -15,11 +15,23 @@ attempt (:func:`endpoint_identity`), so a pair that used different models
 can be refused rather than read as a result.
 
 *Execution* goes through DELFIN's own containment, not around it:
-``contained_run.run`` gives process-group containment, and when the
-session is configured for container isolation the argv comes from
-``container_exec.session_argv`` -- so both arms run in the same image with
-the same mounts. The model-side gate is deliberately absent: a control
-arm that asked DELFIN's permission rules would no longer be a control.
+``contained_run.run`` gives process-group containment, and the shell's argv
+comes from ``api_client._bash_isolation_argv`` -- the one choke point every
+bash command of an engine session goes through -- for a workspace-LOCKED
+session, which is what this arm is. That used to read this way while the
+code took a different path: when no container was configured (the normal
+case) it fell back to ``/bin/bash -c``, which has no cage at all, and a
+scripted call wrote outside the workspace. Now a host with no layer able to
+hold a command gets the builder's refusal and the command does NOT run: an
+unattended benchmark has nobody to approve an unconfined command, and an arm
+measuring an uncaged shell is not measuring the environment the other arm
+runs in. When the OPERATOR configured container isolation the argv comes
+from ``container_exec.session_argv``, so both arms run in the same image
+with the same mounts; a runtime merely being installed does not move this
+arm somewhere the other one is not. Only the provider under test's
+credential crosses into the shell (``_shell_env``). The model-side gate is
+deliberately absent: a control arm that asked DELFIN's permission rules
+would no longer be a control.
 
 *Nothing else is shared.* No system-prompt assembly, no tool catalogue
 brain, no compaction, no retries beyond what the HTTP client does, no
@@ -33,6 +45,7 @@ unchanged.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import subprocess
@@ -46,6 +59,20 @@ ARM = "plain"
 #: without it one ``cat`` of a 20 MB log ends the run at the context window
 #: in a way that is the tool's fault, not the model's.
 MAX_TOOL_OUTPUT = 20_000
+
+#: The argv of a command that only says it was not run. Reached when even
+#: DELFIN's builder could not be asked (an import error, a permissions object
+#: that would not build). The shape is ``api_client._refusal_argv``'s; the
+#: literal exists because the case that needs it is "api_client is
+#: unreachable", where calling that function is not an option. The
+#: alternative this replaced was ``/bin/bash -c <command>``, and a shell with
+#: no cage is exactly what this arm must not have.
+_NO_CAGE_ARGV: tuple[str, ...] = (
+    "/bin/sh", "-c", 'printf "%s\\n" "$1" >&2; exit 126', "refused",
+    "refused: no cage could be built for the control arm's shell. "
+    "The command was not run.",
+)
+
 
 #: The four tools this arm has. Nothing may add to this list without the
 #: control no longer being the control.
@@ -211,43 +238,103 @@ def _inside(workspace: Path, raw: str) -> Path:
     return resolved
 
 
-def _bash_argv(command: str, workspace: Path) -> list[str]:
-    """The argv for one shell command: the container's, or the shell's.
+def _shell_env(provider: str) -> dict[str, str]:
+    """The environment one shell command of this arm runs in.
 
-    Both arms must execute in the same image when the session configured
-    container isolation, so the argv comes from DELFIN's own builder
-    (``container_exec.session_argv``) rather than a second, drifting copy
-    of its mount rules. When no container is configured -- or the builder
-    itself reports it cannot run this command -- the command runs under
-    ``contained_run`` alone, which is the same fallback the engine takes.
+    Only the provider under test's credential crosses. ``PROVIDER_KEY_NAMES``
+    in ``cli_bench_public`` names one variable per provider and was declared
+    without a caller; a benchmark measures an agent that can run shell
+    commands, so a key it can read is a key it can spend, and the token of a
+    provider nobody is testing is not the experiment's to risk.
+
+    Everything else is inherited: this arm is a control, and a shell without
+    ``PATH`` or ``HOME`` would measure the harness rather than the model. The
+    engine's own ``_scrubbed_bash_env`` is deliberately NOT applied here --
+    it also drops the ``DELFIN_*`` state a nested program may legitimately
+    read, and the engine's shell is not the arm's shell.
     """
-    from delfin.agent import container_exec as _ce
-    perms = None
+    from delfin.agent import cli_bench_public as _cbp
+
+    keep = _cbp.PROVIDER_KEY_NAMES.get(
+        str(provider or "").strip().lower(),
+        _cbp.PROVIDER_KEY_NAMES[_cbp.DEFAULT_KEY_PROVIDER])
+    dropped = set(_cbp.PROVIDER_KEY_NAMES.values()) - {keep}
+    env = {k: v for k, v in os.environ.items() if k not in dropped}
+    return env
+
+
+def _bash_argv(command: str, workspace: Path) -> list[str]:
+    """The argv for one shell command: the container's, or the engine's cage.
+
+    This arm is driven by a MODEL, so its shell is held the way DELFIN holds
+    its own: the argv comes from ``api_client._bash_isolation_argv`` -- the
+    single choke point every bash command of a session goes through -- asked
+    for a workspace-LOCKED session, which is what this arm is (the workspace
+    is the whole of the model's world, by its own prompt).
+
+    It used to fall back to ``/bin/bash -c`` whenever no container was
+    configured, which is the normal case: measured, a scripted ``bash`` call
+    wrote a file outside the workspace and printed every provider key in the
+    process environment. The docstring claimed DELFIN's containment while the
+    code took the one path that has none.
+
+    With no layer on the host able to hold a command, the engine's builder
+    answers with a REFUSAL argv, and that refusal is what runs: the command
+    does not. An unattended benchmark has nobody to approve an unconfined
+    command, and an arm that measured an uncaged shell would be measuring a
+    different environment from the arm it is the control for.
+
+    A container is used only when the OPERATOR configured container
+    isolation (``container_exec._configured_mode``), so both arms run in the
+    same image; a runtime merely being installed does not put this arm
+    somewhere the other one is not.
+    """
+    from delfin.agent import api_client as _ac
+
     try:
-        from delfin.agent import api_client as _ac
         perms = _ac._workspace_sandbox(
             str(workspace), "default", None, None, None, None)
+        # The arm's prompt says the directory is the whole of its world, and
+        # this makes the cage agree with the prompt: a locked scope takes the
+        # strict branch, where a host with no layer REFUSES instead of
+        # running the command with the filesystem as it is.
+        perms = dataclasses.replace(perms, lock_workspace=True)
     except Exception:
         perms = None
+
     if perms is not None:
         try:
-            argv = _ce.session_argv(command, workspace, perms)
+            from delfin.agent import container_exec as _ce
+            if str(_ce._configured_mode()).strip().lower() == "container":
+                boxed = _ce.session_argv(command, workspace, perms)
+                if boxed:
+                    return [str(a) for a in boxed]
         except Exception:
-            argv = None
-        if argv:
-            return [str(a) for a in argv]
-    return ["/bin/bash", "-c", command]
+            pass
+        try:
+            return [str(a) for a in
+                    _ac._bash_isolation_argv(command, str(workspace), perms,
+                                             mode="auto")]
+        except Exception:
+            pass
+    return list(_NO_CAGE_ARGV)
 
 
-def _exec(name: str, args: dict[str, Any], workspace: Path) -> str:
-    """Run one tool call. Raises :class:`_UnknownTool` for anything else."""
+def _exec(name: str, args: dict[str, Any], workspace: Path,
+          provider: str = "") -> str:
+    """Run one tool call. Raises :class:`_UnknownTool` for anything else.
+
+    *provider* names the provider under test, and only its credential reaches
+    the shell (``_shell_env``).
+    """
     if name not in TOOL_NAMES:
         raise _UnknownTool(name)
     if name == "bash":
         from delfin.agent import contained_run as _cr
         argv = _bash_argv(str(args.get("command") or ""), workspace)
         try:
-            done = _cr.run(argv, cwd=str(workspace), timeout=120.0)
+            done = _cr.run(argv, cwd=str(workspace), timeout=120.0,
+                           env=_shell_env(provider))
         except subprocess.TimeoutExpired as exc:
             out = exc.output or b""
             if isinstance(out, bytes):
@@ -456,7 +543,7 @@ def run_once(prompt: str, *, workspace: str | Path, model: str,
                 args = {"raw": raw_args}
             out["tool_calls"].append({"name": name, "input": args})
             try:
-                result = _exec(name, args, ws)
+                result = _exec(name, args, ws, provider=provider)
             except _UnknownTool:
                 # Not executed, and said so: the four tools are the arm.
                 result = (f"error: {name!r} is not one of this session's "
