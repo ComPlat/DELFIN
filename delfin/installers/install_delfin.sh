@@ -371,7 +371,11 @@ preflight() {
     fi
   fi
 
-  if [ "$DRY_RUN" != 1 ]; then
+  if [ "$DRY_RUN" != 1 ] && [ "${CI_MODE:-0}" != 1 ]; then
+    # --ci must not touch the network: it runs from unit tests, where a
+    # probe to pypi.org is a real network attempt from a suite (measured:
+    # a recording curl stub on PATH caught it). The reachability check
+    # stays a person's install behaviour, never a test's.
     where="${PIP_INDEX_URL:-https://pypi.org/simple/}"
     if ! reachable "$where"; then
       warn "$where cannot be reached. Without a connection nothing can be installed; if this machine goes out through a proxy, export https_proxy=http://HOST:PORT (and http_proxy) first."

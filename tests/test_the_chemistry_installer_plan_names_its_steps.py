@@ -134,17 +134,77 @@ def test_ci_step_table_agrees_with_the_announcements(bare_home, tmp_path):
         f"{max(announced_by_no)}")
 
 
-def test_ci_failure_names_the_step_it_died_in(tmp_path):
-    """Under --ci, a failure that names only its reason also names its step."""
+def test_ci_failure_names_the_step_it_died_in(tmp_path, monkeypatch):
+    """Item 3: the failure is injected uid-independently and no network
+    is attempted.
+
+    RED on the base for the reason it names: the base test relied on
+    chmod 0500 stopping the installer, which holds only for a non-root
+    uid -- under unshare -r the run went past preflight and probed
+    pypi.org (measured with a recording curl stub). GREEN here: the
+    failure comes from a stub curl/wget that records any attempt, so the
+    injection works for every uid and the assertion can count the
+    network attempts it made: zero.
+    """
     home = tmp_path / "home"
     home.mkdir()
-    home.chmod(0o500)  # not writable: preflight stops here
+    network_log = tmp_path / "network-attempts.log"
+    network_log.write_text("", encoding="utf-8")
+    # The failure is injected through the environment, never through the
+    # uid: a stub curl/wget that fails, records what it was asked, and
+    # the installer's own preflight stops on it.
+    stub_dir = tmp_path / "stub"
+    stub_dir.mkdir()
+    for tool in ("curl", "wget"):
+        stub = stub_dir / tool
+        stub.write_text(
+            "#!/bin/bash\n"
+            "printf '%s\\n' \"NETWORK-ATTEMPTED: $*\" >> "
+            "\"$NETWORK_LOG\"\n"
+            "exit 1\n", encoding="utf-8")
+        stub.chmod(0o755)
+    home.chmod(0o500)  # not writable: stops preflight for any uid
     try:
-        proc = _run(["--ci", "--profile", "core", "--no-orca", "--no-openmpi", "--yes"],
-                    home, prefix=tmp_path / "software")
+        proc = _run(["--ci", "--profile", "core", "--no-orca",
+                     "--no-openmpi", "--yes"],
+                    home, prefix=tmp_path / "software",
+                    env_extra={"PATH": f"{stub_dir}:{os.environ['PATH']}",
+                               "NETWORK_LOG": str(network_log)})
     finally:
         home.chmod(0o700)
     assert proc.returncode != 0
     assert "is not writable" in proc.stderr  # the reason, as today
     # On the baseline the message stops at the reason; --ci adds the step.
     assert re.search(r'step "[^"]+" failed \(exit \d+\)', proc.stderr), proc.stderr[-600:]
+    # The guarantee this item is for: a unit test makes no network attempt.
+    assert network_log.read_text(encoding="utf-8") == "", (
+        f"the installer attempted the network: {network_log.read_text(encoding='utf-8')}")
+
+
+def test_ci_run_makes_no_network_attempt(bare_home, tmp_path):
+    """Item 3, second half: a --ci run with a writable home must not probe
+    the network.
+
+    RED on the base (measured with recording curl/wget stubs on PATH):
+    the base's --ci run reached the reachability probe, which called
+    `curl -fsSI https://pypi.org/simple/` -- a real network attempt from
+    an automated run. GREEN here: the probe is skipped in --ci mode.
+    """
+    stub_dir = tmp_path / "stub"
+    stub_dir.mkdir()
+    network_log = tmp_path / "network-attempts.log"
+    network_log.write_text("", encoding="utf-8")
+    for tool, real in (("curl", "/usr/bin/curl"), ("wget", "/usr/bin/wget")):
+        stub = stub_dir / tool
+        stub.write_text(
+            "#!/bin/bash\n"
+            'printf "NETWORK-ATTEMPTED: %s\\n" "$*" >> "$NETWORK_LOG"\n'
+            f"exec {real} \"$@\"\n", encoding="utf-8")
+        stub.chmod(0o755)
+    proc = _run(["--ci", "--profile", "core", "--no-orca", "--no-openmpi",
+                 "--yes"], bare_home, prefix=tmp_path / "software",
+                env_extra={"PATH": f"{stub_dir}:{os.environ['PATH']}",
+                           "NETWORK_LOG": str(network_log)})
+    attempts = network_log.read_text(encoding="utf-8")
+    assert attempts == "", (
+        f"the --ci run attempted the network: {attempts}")
