@@ -750,6 +750,38 @@ def test_duty(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = 
         remove_tree(report_dir)
 
 
+def land_check(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = "",
+               timeout: int = 7200) -> dict:
+    """The lander's SELF-CHECK: the four measurements a brief cannot make.
+
+    The one entry the CLI (``delfin-agent swarm wave land-test``), the MCP tool
+    (``wave_land_test``) and the stage (``swarm/stages.py``) all reach, so the
+    defect the lander's duty was blind to is measured by the product and not by
+    whichever lander remembered to look:
+
+    * the bundle merged with CURRENT ``origin/main`` (a stale base hid w62's
+      failure), the consuming tests run on that merged tree and on main;
+    * the test FUNCTIONS the bundle adds, run on main with main's product code
+      (a new test that is green there measured nothing -- w67's pty test);
+    * one mutation at a time of the decisive changed lines, judged by the tests
+      the bundle adds (four of eleven survived PR #1016);
+    * one blank line inserted at the top of every file the bundle changes and
+      of the five core files (one blank line in ``api_client.py`` gave 17
+      failures on PR #1015).
+
+    Output: :func:`delfin.agent.swarm.landcheck.run`'s result dict. Nothing is
+    run uncaged: ``landcheck.run`` reports the cage as unavailable instead.
+
+    Kept separate from :func:`test_duty` rather than folded into it, because the
+    two answer different questions: ``test_duty`` is "do the tests that consume
+    this change pass", this one is "would this bundle have survived the review
+    that refused the last two". A caller that needs both (the stage) runs both.
+    """
+    from . import landcheck
+    return landcheck.run(wt, base, run=run, tid=tid, timeout=timeout)
+
+
+
 def signers_refusal(wt: Path, base: str) -> str:
     """Why a commit of this branch is signed by the wrong party, or "".
 
