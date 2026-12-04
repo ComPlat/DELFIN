@@ -8422,6 +8422,16 @@ def main(argv: list[str] | None = None) -> int:
     # process ever runs inherits the run it belongs to. An interactive session
     # sets neither variable and nothing changes for it (delfin.agent.attribution).
     _process_attribution()
+    # THE SECURITY ENVIRONMENT OF THE BOX, whatever shell started this process:
+    # the shared installation's root-owned agent.env (MCP isolation, sandbox
+    # keys, tool roots) and settings-defaults.json, applied allow-listed and
+    # only when not already set. Read here, before any parser work, so every
+    # start holds it: an interactive shell, a non-interactive one (sshd runs a
+    # forced command outside .bashrc's interactive guard), cron, a timer, a
+    # service. Found 2026-12-01: until now only the SSH door set them for
+    # itself (delfin/agent/install_env.py is the one reader the door calls too).
+    from . import install_env as _install_env
+    _install_env.shared_install_env()
     parser = build_parser()
     argv = list(sys.argv[1:] if argv is None else argv)
     args = parser.parse_args(_route_argv(argv, _subcommand_names(parser)))
