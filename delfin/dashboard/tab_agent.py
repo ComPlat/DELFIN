@@ -1,6 +1,7 @@
 """DELFIN Agent tab: AI-powered chat assistant in the dashboard."""
 
 from __future__ import annotations
+from . import output_guard
 
 import html as _html
 import os
@@ -271,6 +272,73 @@ def _shell_run_for_chat(run: dict, directory) -> dict:
         out.setdefault("saved", {})[stream] = where
         out[stream] = body[:_SHELL_CHAT_CHARS]
     return out
+
+
+def shell_escape_engine(current, build):
+    """The engine a `!cmd` runs through: the session's, else a new one.
+
+    Input: the engine the session already holds (None before the first
+    message on this surface) and the callable that builds one. Output: an
+    engine, or None when none could be had.
+
+    The gate `!` runs through is reached as ``engine.run_gated_bash``, so
+    without an engine the escape is answered "not available on this
+    backend" -- a sentence about the backend for a session that had simply
+    not started. The terminal never had this: it constructs the session
+    before its input loop reads a line.
+
+    Module level, with the builder passed in, because the caller is a
+    closure inside ``create_tab`` built around live widgets: the branch
+    could only be checked by reading the source for a string, and it was.
+    """
+    if current is not None:
+        return current
+    try:
+        return build()
+    except Exception:
+        return None
+
+
+def shell_escape_entry(engine, command: str, fallback_dir) -> dict:
+    """One `!cmd`, run and rendered as the chat entry for its result.
+
+    Input: the engine carrying the gate, the command after the `!`, and
+    the directory to save over-long output in when the engine names none.
+    Output: a chat message dict with ``role``, ``content`` (plain text for
+    what reads content: search, export, a mode handoff), ``role_label``
+    and ``shell`` (the fields the chat renders).
+
+    Everything here is what used to sit inside the sending closure, where
+    no test could reach it without a browser. The gate itself is
+    ``repl.shell_escape_result``, shared with the terminal; this adds only
+    the saving of long output and the plain-text rendering.
+    """
+    from delfin.agent.repl import shell_escape_result
+
+    run = shell_escape_result(engine, command)
+    directory = None
+    try:
+        perms = getattr(engine, "kit_permissions", None)
+        directory = getattr(perms, "agent_workspace_dir", None)
+    except Exception:
+        directory = None
+    try:
+        run = _shell_run_for_chat(run, Path(directory or fallback_dir)
+                                  / "shell_output")
+    except Exception:
+        run = _shell_run_for_chat(run, Path.cwd() / "shell_output")
+
+    plain = [f"! {command}"]
+    if run.get("refused"):
+        plain.append(f"  refused: {run['refused']}")
+    if run.get("error"):
+        plain.append(f"  [error] {run['error']}")
+    body = "\n".join(s for s in (run.get("stdout"), run.get("stderr")) if s)
+    plain += ["  " + ln for ln in body.splitlines()[:200]]
+    if run.get("exit_code") not in (0, None):
+        plain.append(f"  (exit {run['exit_code']})")
+    return {"role": "system", "content": "\n".join(plain),
+            "role_label": "", "shell": run}
 
 
 def input_placeholder(steps, default: str, proposed=None) -> str:
@@ -768,6 +836,13 @@ _JOB_WAKE_INTERVAL_S = 120.0
 # How often the Background panel re-reads what is running. Local files only.
 _BACKGROUND_REFRESH_S = 10.0
 
+# While a tab "waits" on a held conversation, its OWN bounded timer polls
+# the holder every 10 s (the same period as the Background panel's
+# _BACKGROUND_REFRESH_S — reusing the constant, not the tick: the
+# background tick is wired only when an engine exists, and a refused tab
+# has none). When the lock is gone, the tab opens the conversation itself.
+# One session_lock_holder read per tick, and only while a refusal stands —
+# no cost for any other tab.
 # After Stop, how often the stop is sent again until the turn's thread has
 # ended. One stop can miss: a turn that is still starting clears the flag,
 # and a request blocked on its first byte only notices a closed transport.
@@ -940,6 +1015,50 @@ def _finalize_plan_decision(
         result["approved"] = False
         result["new_mode"] = "default"
     return messages
+
+
+#: The key each provider cannot start without. A provider absent from this
+#: map needs none (the CLI backend signs in through its own OAuth).
+PROVIDER_KEY_NAMES: dict[str, str] = {
+    "kit": "KIT_TOOLBOX_API_KEY",
+    "openai": "OPENAI_API_KEY",
+    "api": "ANTHROPIC_API_KEY",
+    "blablador": "BLABLADOR_API_KEY",
+}
+
+
+def missing_key_notice(provider: str, lookup) -> str:
+    """The first message of a session that cannot start, or "".
+
+    Input: the chosen provider and the key lookup to ask (normally
+    ``_provider_key``). Output: what to put in the chat, or "" when a key
+    is there or the provider needs none.
+
+    What a person met instead was a symptom: a 401 from the model endpoint,
+    or the model list quietly falling back to nine hard-coded entries. Both
+    are true and neither says "you have not entered a key yet", let alone
+    where to enter one -- the older hint sent them to type
+    ``os.environ[...]`` into a notebook cell, which puts a credential in
+    the notebook and in the kernel's history.
+
+    Numbered, and in the first message of the session, because the person
+    reading it has just arrived and is not going to go looking.
+    """
+    name = PROVIDER_KEY_NAMES.get(str(provider or ""))
+    if not name:
+        return ""
+    try:
+        if lookup(name):
+            return ""
+    except Exception:
+        return ""
+    return (
+        "No API key yet, so the agent cannot start.\n"
+        "   1. Open the Settings tab.\n"
+        "   2. Open the section Diagnosis & API key.\n"
+        f"   3. Pick {name}, paste your key, press Store key.\n"
+        "   4. Come back here and press New Cycle.\n"
+        "Nothing has to be installed and nothing has to be restarted.")
 
 
 def _provider_key(name: str) -> str:
@@ -3130,6 +3249,21 @@ def _render_turn_fold_line(duration_s, outcome: str) -> str:
     return f"Stopped after {duration}"
 
 
+def _is_display_result(msg) -> bool:
+    """True for a tool message that is a result drawn for the person.
+
+    A molecule card, an image, a plot or a document preview is appended
+    as its own tool message whose content is one ``delfin-artifact``
+    card (``_append_tool_message(card)``); an ordinary tool step is a
+    call line. The fold keeps the former visible next to the answer.
+    """
+    if msg.get("role") != "tool":
+        return False
+    content = msg.get("content")
+    return (isinstance(content, str)
+            and content.lstrip().startswith('<div class="delfin-artifact'))
+
+
 def _render_transcript(msgs, render_single):
     """Render the transcript, folding finished turns' steps.
 
@@ -3143,7 +3277,10 @@ def _render_transcript(msgs, render_single):
     turn's user message fold behind one native <details>/<summary> line
     ("Worked for 12s"; "Stopped after 40s" for an error or stopped turn,
     which stays unfolded). The ending answer itself stays visible below
-    the fold line. Rejected alternative: rendering the fold inside
+    the fold line, and so does every result drawn for the person (a
+    molecule card, an image, a plot, a document preview:
+    ``_is_display_result``), in its order, between the fold line and
+    the answer. Rejected alternative: rendering the fold inside
     _render_single_msg -- the fold spans several messages, so the grouping
     must see the whole turn.
 
@@ -3180,16 +3317,21 @@ def _render_transcript(msgs, render_single):
             continue
         if j < n and msgs[j].get("turn_fold"):
             fold = msgs[j]["turn_fold"] or {}
-            folded = [render_single(m) for m in msgs[i:j]]
+            folded = [render_single(m) for m in msgs[i:j]
+                      if not _is_display_result(m)]
+            shown = [render_single(m) for m in msgs[i:j]
+                     if _is_display_result(m)]
             line = _render_turn_fold_line(fold.get("duration_s"),
                                           fold.get("outcome"))
             stopped = str(fold.get("outcome") or "").strip().lower() not in (
                 "ok", "success", "done", "")
             attrs = " open" if stopped else ""
-            parts.append(
-                f'<details class="delfin-chat-msg delfin-chat-turn-steps"'
-                f'{attrs}><summary>{_html.escape(line)}</summary>'
-                + "".join(folded) + "</details>")
+            if folded:
+                parts.append(
+                    f'<details class="delfin-chat-msg delfin-chat-turn-steps"'
+                    f'{attrs}><summary>{_html.escape(line)}</summary>'
+                    + "".join(folded) + "</details>")
+            parts.extend(shown)
             parts.append(render_single(msgs[j]))
             i = j + 1
             continue
@@ -3795,6 +3937,29 @@ _AGENT_PAGE_JS = """
             e.stopPropagation();
         }, {capture: true, passive: true});
 
+        // The look of a molecule comes from the global viewer settings,
+        // carried on the card (data-mol3d-style, data-mol3d-config); the
+        // inline card and its fullscreen view both read it here, so the
+        // two differ only in size. A style is applied AFTER the model is
+        // added: 3Dmol's setStyle on an empty viewer styles no atoms, and
+        // the model then draws in the library default (thin lines).
+        var FALLBACK_STYLE = {stick: {radius: 0.12}, sphere: {scale: 0.22}};
+        function lookOf(card) {
+            if (!card.__delfinMol3DStyle) {
+                var st = card.getAttribute('data-mol3d-style');
+                if (st) { try { card.__delfinMol3DStyle = JSON.parse(st); } catch (e) {} }
+            }
+            if (!card.__delfinMol3DConfig) {
+                var cf = card.getAttribute('data-mol3d-config');
+                if (cf) { try { card.__delfinMol3DConfig = JSON.parse(cf); } catch (e) {} }
+            }
+            var config = {};
+            var src = card.__delfinMol3DConfig || {backgroundColor: 'white'};
+            for (var k in src) config[k] = src[k];
+            return {style: card.__delfinMol3DStyle || FALLBACK_STYLE,
+                    config: config};
+        }
+
         function build(card, stage) {
             var data = card.getAttribute('data-mol3d') || '';
             var fmt = card.getAttribute('data-mol3d-fmt') || 'xyz';
@@ -3827,10 +3992,11 @@ _AGENT_PAGE_JS = """
                     host.style.setProperty('--delfin-mol3d-h', stageH);
                 }
             }
-            var viewer = $3Dmol.createViewer(stage, {backgroundColor: 'white'});
+            var look = lookOf(card);
+            var viewer = $3Dmol.createViewer(stage, look.config);
             if (fmt === 'cube') {
                 viewer.addModel(data, 'cube');
-                viewer.setStyle({}, {stick: {radius: 0.12}, sphere: {scale: 0.22}});
+                viewer.setStyle({}, look.style);
                 // The same two isosurfaces the Calculations tab draws, so
                 // an orbital looks the same wherever it is opened.
                 viewer.addVolumetricData(data, 'cube',
@@ -3839,7 +4005,7 @@ _AGENT_PAGE_JS = """
                     {isoval: -iso, color: '#b00010', opacity: 0.85});
             } else if (frames > 1) {
                 viewer.addModelsAsFrames(data, fmt);
-                viewer.setStyle({}, {stick: {radius: 0.12}, sphere: {scale: 0.22}});
+                viewer.setStyle({}, look.style);
                 // Stepped by hand instead of auto-animated: the card's
                 // control bar (play, one back, one forward, reset) drives
                 // setFrame so the trajectory can be inspected frame by
@@ -3849,7 +4015,7 @@ _AGENT_PAGE_JS = """
                 wireTrajectory(card, stage, viewer, frames);
             } else {
                 viewer.addModel(data, fmt);
-                viewer.setStyle({}, {stick: {radius: 0.12}, sphere: {scale: 0.22}});
+                viewer.setStyle({}, look.style);
             }
             viewer.zoomTo();
             // zoomTo fits the bounding sphere, which leaves a chain small in
@@ -3863,8 +4029,6 @@ _AGENT_PAGE_JS = """
             // molecule twice.
             card.__delfinMol3DData = data;
             card.__delfinMol3DTitle = label;
-            var st = card.getAttribute('data-mol3d-style');
-            if (st) { try { card.__delfinMol3DStyle = JSON.parse(st); } catch (e) {} }
             card.removeAttribute('data-mol3d');
             card.__delfinViewer = viewer;
             wireFullscreen(card, viewer, frames, iso);
@@ -3957,27 +4121,29 @@ _AGENT_PAGE_JS = """
                 // canvas. Rebuilding from the saved text is cheap and the
                 // trajectory frame index is copied back.
                 var f = viewer.getFrame();
-                var v2 = $3Dmol.createViewer(big,
-                    {backgroundColor: 'white'});
-                v2.setStyle({}, card.__delfinMol3DStyle ||
-                    {stick: {radius: 0.12}, sphere: {scale: 0.22}});
+                var look = lookOf(card);
+                var v2 = $3Dmol.createViewer(big, look.config);
                 fs.appendChild(bar);
                 fs.appendChild(big);
                 document.body.appendChild(fs);
                 var f2 = card.getAttribute('data-mol3d-fmt');
                 if (f2 === 'cube') {
                     v2.addModel(txt, 'cube');
+                    v2.setStyle({}, look.style);
                     v2.addVolumetricData(txt, 'cube',
                         {isoval: iso, color: '#0026ff', opacity: 0.85});
                     v2.addVolumetricData(txt, 'cube',
                         {isoval: -iso, color: '#b00010', opacity: 0.85});
                 } else if (nFrames > 1) {
-                    v2.addModelsAsFrames(txt, 'xyz');
+                    v2.addModelsAsFrames(txt, f2 || 'xyz');
+                    v2.setStyle({}, look.style);
                     v2.setFrame(f);
                 } else {
                     v2.addModel(txt, f2 || 'xyz');
+                    v2.setStyle({}, look.style);
                 }
                 v2.zoomTo();
+                if (f2 !== 'cube') v2.zoom(1.25);
                 v2.render();
             };
             function closeFs() {
@@ -4520,7 +4686,13 @@ def _agent_workspace_from_launch(launch_cwd: str, fallback) -> "Path":
         return fallback
     p = _P(lc).expanduser()
     for base in [p, *p.parents]:
-        if (base / "delfin" / "__init__.py").exists():
+        # Another account's home on the way up (/home/other beside
+        # /home/<person>) cannot be read: not a checkout, not an error.
+        try:
+            found = (base / "delfin" / "__init__.py").is_file()
+        except OSError:
+            found = False
+        if found:
             return base
     return p
 
@@ -4784,6 +4956,37 @@ _ARCHIVE_UNASSIGNED_HEADER = "__unassigned__"
 _ARCHIVE_UNASSIGNED_LABEL = "── older, unassigned ──"
 
 
+def subagent_type_label(subagent_type) -> str:
+    """The text a person reads for one sub-agent type.
+
+    Input: a sub-agent type as it is stored and compared everywhere --
+    a ``SUBAGENT_PRESETS`` key, ``subagent_type`` in a call dict,
+    ``type`` in the running register. Output: the preset's
+    ``display_name`` when it declares a non-empty one, else the type
+    itself.
+
+    Display only. Dict keys, lookups, comparisons and anything written
+    to a store keep the type, which is what lets a label be renamed
+    without breaking a reference.
+
+    Total: it never raises and never drops a value. A type with no
+    preset in the registry -- a record written before a preset was
+    removed, a department a setting switched off, a type from another
+    installation -- comes back unchanged, so an old call still renders
+    under the name it ran as. The registry is read through a local
+    import because this module reaches the sub-agent layer lazily
+    everywhere else.
+    """
+    name = str(subagent_type if subagent_type is not None else "")
+    try:
+        from delfin.agent.subagents import SUBAGENT_PRESETS
+        preset = SUBAGENT_PRESETS.get(name)
+        label = str(getattr(preset, "display_name", "") or "").strip()
+    except Exception:
+        return name
+    return label or name
+
+
 def archive_rows(running, finished, unassigned=()) -> list[tuple[str, str]]:
     """``(label, sa_id)`` rows for the finished-delegate archive, newest first.
 
@@ -4811,6 +5014,11 @@ def archive_rows(running, finished, unassigned=()) -> list[tuple[str, str]]:
     appear in none of the session lists; they are still on disk and still
     readable, so they are listed below a separate header row
     (``_ARCHIVE_UNASSIGNED_HEADER``) instead of being unreachable.
+
+    The dashboard tab does not pass ``unassigned``: that list belongs to
+    no session, so showing it in a session's archive showed other
+    conversations' delegates to this one. The parameter and the header row
+    stay for callers that list those records deliberately.
     """
     def _rows(records) -> list[tuple[str, str]]:
         out: list[tuple[str, str]] = []
@@ -4818,8 +5026,10 @@ def archive_rows(running, finished, unassigned=()) -> list[tuple[str, str]]:
             sa_id = str((rec or {}).get("sa_id") or "")
             if not sa_id or sa_id in (running or {}):
                 continue
-            label = ("✅" if not rec.get("error") else "❌") + " " + str(
-                rec.get("subagent_type", "?"))[:16]
+            # The row's TEXT carries the label; its value stays the sa_id,
+            # which is what the pick handler and the session store use.
+            label = ("✅" if not rec.get("error") else "❌") + " " + (
+                subagent_type_label(rec.get("subagent_type", "?"))[:16])
             desc = str(rec.get("description", ""))[:48].strip()
             if desc:
                 label += " · " + desc
@@ -5517,7 +5727,9 @@ def _mol3d_card_html(path, name_html: str,
     # The style the user set in the dashboard's viewer settings: the same
     # value the Calculations tab draws with, so a molecule looks identical
     # in the chat card and in the fullscreen lightbox.
-    style_js = molecule_view_style_js(get_viewer_profile()["style"])
+    profile = get_viewer_profile()
+    style_js = molecule_view_style_js(profile["style"])
+    config_js = profile.get("viewer_config_js") or '{"backgroundColor":"white"}'
     # A nav bar under every card: the Fullscreen button (right-aligned) lets
     # any structure/trajectory/orbital fill the viewport, and a trajectory
     # (frames > 1) additionally gets the play / step / reset controls. The
@@ -5561,6 +5773,7 @@ def _mol3d_card_html(path, name_html: str,
         f'data-mol3d-frames="{payload["frames"]}" '
         f'data-mol3d-iso="{payload["iso"]:g}" '
         f'data-mol3d-style="{_html.escape(style_js, quote=True)}" '
+        f'data-mol3d-config="{_html.escape(config_js, quote=True)}" '
         f'data-mol3d-title="{_html.escape(name_html, quote=True)}" '
         f'data-mol3d="{_html.escape(payload["text"], quote=True)}" '
         f'style="margin:6px 0;padding:6px;border:1px solid #e5e7eb;'
@@ -7201,7 +7414,8 @@ def _render_subagent_pane_html(calls: list[dict]) -> str:
             glyph, color = "↻", "#3b82f6"
         else:
             glyph, color = "✓", "#10b981"
-        sub_type = _html.escape(str(call.get("subagent_type") or "agent"))
+        sub_type = _html.escape(
+            subagent_type_label(call.get("subagent_type") or "agent"))
         desc = _html.escape(str(call.get("description") or "")[:80])
         prompt_preview = _html.escape(
             str(call.get("prompt") or "")[:200].replace("\n", " ").strip()
@@ -7348,7 +7562,10 @@ def _render_delegate_card_html(call: dict, now: float | None = None) -> str:
     if not isinstance(call, dict):
         return ""
     sa_id = _html.escape(str(call.get("sa_id") or ""))
-    sub_type = _html.escape(str(call.get("subagent_type") or "agent"))
+    # The card's type chip is text, not a handle: Open and Stop reach the
+    # run through sa_id, so the chip may carry the label.
+    sub_type = _html.escape(
+        subagent_type_label(call.get("subagent_type") or "agent"))
     desc = _html.escape(str(call.get("description") or "")[:120])
     model = _html.escape(str(call.get("model") or "")[:60])
     state = _delegate_state_for(call.get("status"))
@@ -8085,6 +8302,33 @@ def close_open_tabs() -> int:
     return closed
 
 
+def sync_provider_and_model(provider_dropdown, model_dropdown, models_for,
+                            want_provider: str, want_model: str) -> None:
+    """Set a saved session's provider and model on the two selectors.
+
+    The model list follows the provider first (``models_for(provider)``),
+    and the session's own model stays selectable even when the provider
+    no longer lists it. A restore set the provider while the selector
+    still held the previous provider's models; the session's model was
+    then "not an option" and skipped, so a Blablador session ran a KIT
+    model there and every turn ended with HTTP 404 (the Pi, 2026-12-01).
+    The caller suppresses the selectors' observers."""
+    if want_provider and provider_dropdown.value != want_provider:
+        try:
+            valid = {v for _label, v in (provider_dropdown.options or ())}
+        except Exception:
+            valid = set()
+        if want_provider in valid:
+            model_dropdown.options = models_for(want_provider)
+            provider_dropdown.value = want_provider
+    if want_model:
+        options = list(model_dropdown.options or ())
+        if want_model not in {v for _label, v in options}:
+            model_dropdown.options = options + [(want_model, want_model)]
+        if model_dropdown.value != want_model:
+            model_dropdown.value = want_model
+
+
 def create_tab(ctx):
     """Create the DELFIN Agent tab.
 
@@ -8124,6 +8368,8 @@ def create_tab(ctx):
         _available_providers.append(("OpenAI", "openai"))
     if _provider_key("KIT_TOOLBOX_API_KEY"):
         _available_providers.append(("KIT Toolbox", "kit"))
+    if _provider_key("BLABLADOR_API_KEY"):
+        _available_providers.append(("Helmholtz Blablador", "blablador"))
     # Detect a local OpenAI-compatible server (Ollama / vLLM / LM Studio /
     # llama.cpp). We probe the host's /api/tags (Ollama-native) and fall
     # back to /v1/models (everyone else). A 200 means at least one model
@@ -8257,6 +8503,12 @@ def create_tab(ctx):
         "research": "Research agent — literature search, DFT benchmarks, best practices, "
                     "state-of-the-art methods. Web search and code reading; "
                     "read-only: no file changes, no shell commands.",
+        "workflow": "Workflow — runs a calculation through DELFIN's adapters: fills the "
+                    "validated defaults, lints the spec for physical sense, submits it "
+                    "and reports what happened. Sets up OCCUPIER / IMAG / ESD stages, "
+                    "watches and recovers a chain. Where a step would need engine input "
+                    "written by hand it asks you first. The same specialist the coding "
+                    "agent delegates to, chosen directly.",
         # quick / reviewed / tdd / cluster / full were retired with the
         # pipeline modes (see the dropdown below). Their descriptions
         # outlived them here by months: a dictionary nothing looks up,
@@ -8282,7 +8534,8 @@ def create_tab(ctx):
         # remains is what genuinely differs — which folder the session works
         # in, and what it is allowed to reach from there.
         options=[("Dashboard", "dashboard"), ("Code", "solo"),
-                 ("Office", "office"), ("Research", "research")],
+                 ("Office", "office"), ("Research", "research"),
+                 ("Workflow", "workflow")],
         value="dashboard",
         # "Mode:", and not "Workspace:" as it read between 478eb33e and
         # this change. The argument for the rename was that the control
@@ -8367,12 +8620,67 @@ def create_tab(ctx):
             ("Mistral Small 3 24B", "mistral-small:24b"),
         ],
     }
+    # Blablador's ids are server-side aliases that move, so nothing is
+    # shipped as its list; when the live fetch fails the measured ranking is
+    # what the selector offers -- not the Claude list, which a Blablador key
+    # cannot run.
+    try:
+        from delfin.agent.model_capabilities import (
+            MODEL_PREFERENCE_BY_PROVIDER as _ranked)
+        _PROVIDER_MODELS_FALLBACK["blablador"] = [
+            (m, m) for m in _ranked["blablador"]]
+    except Exception:
+        pass
     _PROVIDER_DEFAULTS = {"claude": "sonnet", "openai": "gpt-5.4",
                           "kit": "kit.glm-5.3-flash",
                           "ollama": "qwen3-coder:32b"}
     _PROVIDER_CHEAP = {"claude": "haiku", "openai": "gpt-5.4-mini",
                        "kit": "kit.deepseek-v4-flash",
                        "ollama": "qwen2.5-coder:7b"}
+
+    def _ranked_options(provider, models):
+        """The listing in three tiers a newcomer can read: the measured best
+        first, marked "★ … (recommended)"; then the other entries of the
+        measured ranking, in its order, marked "✓"; then everything else,
+        unmarked. Marks are text, not colour, so every browser shows them."""
+        try:
+            from delfin.agent.model_capabilities import (
+                MODEL_PREFERENCE_BY_PROVIDER as _ranked)
+            ranking = list(_ranked.get(provider, ()))
+        except Exception:
+            ranking = []
+        best = _default_model(provider, models) if models else ""
+        label = dict((mid, lbl) for lbl, mid in models)
+        top = [(f"★ {label[best]} (recommended)", best)] if best in label else []
+        checked = [(f"✓ {label[m]}", m) for m in ranking
+                   if m in label and m != best]
+        rest = [(lbl, mid) for lbl, mid in models
+                if mid != best and mid not in ranking]
+        return top + checked + rest
+
+    def _default_model(provider, models):
+        """The model the selector shows when the person has not chosen one.
+
+        KIT and Blablador start on the best entry of the measured ranking
+        their listing serves (model_capabilities.best_model); a person who
+        does not know the models must not land on whichever id sorts first
+        (for Blablador that was an unmeasured model, 2026-12-03)."""
+        valid = [v for _, v in models]
+        try:
+            from delfin.agent.model_capabilities import best_model
+            best = best_model(provider, valid)
+        except Exception:
+            best = ""
+        if best in valid:
+            return best
+        fixed = _PROVIDER_DEFAULTS.get(provider, "")
+        return fixed if fixed in valid else valid[0]
+
+    # The offline lists carry the same marks as a live listing.
+    for _prov in ("kit", "blablador"):
+        if _PROVIDER_MODELS_FALLBACK.get(_prov):
+            _PROVIDER_MODELS_FALLBACK[_prov] = _ranked_options(
+                _prov, _PROVIDER_MODELS_FALLBACK[_prov])
 
     # Skip patterns: models that should not appear in the dropdown.
     # Embedding models can't generate chat completions — they'd error
@@ -8389,6 +8697,21 @@ def create_tab(ctx):
                     return None
                 from delfin.agent.model_capabilities import _KIT_BASE_URL as _kit_base
                 url = _kit_base + "/models"
+                import urllib.request
+                req = urllib.request.Request(
+                    url, headers={"Authorization": f"Bearer {key}"}
+                )
+                with urllib.request.urlopen(req, timeout=8) as resp:
+                    data = _json.loads(resp.read())
+            elif provider == "blablador":
+                # Same shape as KIT: a bearer token on /models. The ids are
+                # server-side aliases that move, so nothing is shipped.
+                key = _provider_key("BLABLADOR_API_KEY")
+                if not key:
+                    return None
+                from delfin.agent.model_capabilities import (
+                    _BLABLADOR_BASE_URL as _bla_base)
+                url = _bla_base + "/models"
                 import urllib.request
                 req = urllib.request.Request(
                     url, headers={"Authorization": f"Bearer {key}"}
@@ -8479,6 +8802,8 @@ def create_tab(ctx):
                 0 if x[1].startswith("azure.") else 1 if x[1].startswith("kit.") else 2,
                 x[1],
             ))
+            if provider in ("kit", "blablador"):
+                result = _ranked_options(provider, result)
             return result if result else None
         except Exception:
             return None
@@ -8529,11 +8854,28 @@ def create_tab(ctx):
         ),
     }
     _init_models = _PROVIDER_MODELS[_init_provider]
-    _init_default = _PROVIDER_DEFAULTS.get(_init_provider, _init_models[0][1])
-    _init_valid = {v for _, v in _init_models}
+
+    def _models_for_provider(provider):
+        """The model options of *provider*: its live list when it can be
+        asked (cached as the provider switch caches it), else the fallback.
+        A restore that sets the provider silently needs them too: without
+        them the selector kept the previous provider's models, and a
+        session restored on Blablador ran a KIT model there (HTTP 404,
+        measured on the Pi, 2026-12-01)."""
+        fetched = _fetch_models(provider)
+        if fetched:
+            _PROVIDER_MODELS[provider] = fetched
+        return _PROVIDER_MODELS.get(provider, _PROVIDER_MODELS_FALLBACK.get(
+            provider, _PROVIDER_MODELS_FALLBACK["claude"]))
+
+    def _sync_provider_and_model(want_provider, want_model):
+        """The saved session's provider and model on the selectors, its
+        provider's model list first (sync_provider_and_model)."""
+        sync_provider_and_model(provider_dropdown, model_dropdown,
+                                _models_for_provider, want_provider, want_model)
     model_dropdown = widgets.Dropdown(
         options=_init_models,
-        value=_init_default if _init_default in _init_valid else _init_models[0][1],
+        value=_default_model(_init_provider, _init_models),
         description="Model:",
         layout=widgets.Layout(width="170px"),
         style={"description_width": "45px"},
@@ -8573,10 +8915,8 @@ def create_tab(ctx):
                 "KIT_TOOLBOX_API_KEY", ""
             ):
                 hint = (
-                    " → KIT_TOOLBOX_API_KEY is not set in the dashboard "
-                    "process. Set it before startup or via "
-                    "`os.environ['KIT_TOOLBOX_API_KEY']='…'` in a "
-                    "notebook cell and press ↻ again."
+                    " → no KIT key yet. Settings tab → Diagnosis & API "
+                    "key → paste it → Store key. Then press ↻ here."
                 )
             elif provider == "openai" and not os.environ.get(
                 "OPENAI_API_KEY", ""
@@ -8624,7 +8964,7 @@ def create_tab(ctx):
         _saved = (load_settings().get("agent", {}) or {})
         # Restore provider first (updates model options)
         _saved_provider = _saved.get("provider", "")
-        if _saved_provider in ("claude", "openai", "kit"):
+        if _saved_provider in ("claude", "openai", "kit", "blablador"):
             provider_dropdown.value = _saved_provider
             # Load the model list LIVE for the restored provider on EVERY
             # dashboard start, so newly-available models (KIT / Anthropic /
@@ -8638,13 +8978,7 @@ def create_tab(ctx):
                     _PROVIDER_MODELS[_saved_provider] = _restored_fetched
             _restored_models = _PROVIDER_MODELS[_saved_provider]
             model_dropdown.options = _restored_models
-            _restored_default = _PROVIDER_DEFAULTS.get(
-                _saved_provider, _restored_models[0][1])
-            _restored_valid = {v for _, v in _restored_models}
-            model_dropdown.value = (
-                _restored_default if _restored_default in _restored_valid
-                else _restored_models[0][1]
-            )
+            model_dropdown.value = _default_model(_saved_provider, _restored_models)
         _saved_model = _saved.get("model", "")
         _valid_models = {v for _, v in model_dropdown.options}
         if _saved_model in _valid_models:
@@ -9564,9 +9898,9 @@ def create_tab(ctx):
                         _append_system_message(
                             f"⌛ The confirmation for **{tool_name}** expired "
                             f"after {int(waited_s)} s and was NOT approved — "
-                            f"treated as 'user away', not as a refusal, so the "
-                            f"agent may ask again. It is parked in "
-                            f"`/attention`, where you can still act on it."
+                            f"treated as 'user away', not as a refusal. It "
+                            f"stays open above the input, where you can "
+                            f"still allow it."
                         )
                         _set_wait_chip("")
                     except Exception:
@@ -9685,15 +10019,23 @@ def create_tab(ctx):
             running = read_running(session=_owner)
             entries = [("💬 Main", "main", "")]
             for sid, sa in running.items():
-                entries.append(("🟡 " + str(sa.get("type", "?"))[:16], sid,
-                                str(sa.get("description", ""))[:48]))
+                # Chip text is the label; the chip's VALUE stays sid, which
+                # is what the view switch and ``_view_agent`` are keyed by.
+                entries.append(("🟡 " + subagent_type_label(
+                    sa.get("type", "?"))[:16], sid,
+                    str(sa.get("description", ""))[:48]))
             # No session-start cutoff. Hiding earlier runs was what made a
             # finished delegate "disappear": the saved session was still on
             # disk and nothing in the UI could reach it.
+            # No unassigned fold here. Records written before ownership was
+            # recorded belong to no session, so listing them in this
+            # session's archive showed other conversations' delegates to
+            # this one. They stay on disk and stay loadable by id, and the
+            # store's ``list_finished(unassigned=True)`` is still the way to
+            # list them deliberately.
             archive = archive_rows(
                 read_running(),
-                list_finished(_ARCHIVE_LIMIT, session=_owner),
-                list_finished(_ARCHIVE_LIMIT, unassigned=True))
+                list_finished(_ARCHIVE_LIMIT, session=_owner))
             cur = state.get("_view_agent", "main")
             # The archive ids count as valid views: a selected archive entry
             # must not be reset to Main by the next tick.
@@ -10034,7 +10376,7 @@ def create_tab(ctx):
     context_bar_html = widgets.HTML(value="")
 
     # Keyboard shortcuts: dedicated Output widget (never cleared by scroll)
-    _enter_js_output = widgets.Output()
+    _enter_js_output = output_guard.guarded_output()
     with _enter_js_output:
         from IPython.display import display as _ipyd, Javascript as _JS
         _ipyd(_JS(_VISIBLE_LOOKUP_JS + _AGENT_PAGE_JS))
@@ -11482,6 +11824,10 @@ def create_tab(ctx):
                 _refresh_subagent_panel()
             except Exception:
                 pass
+            try:
+                state["_refresh_parked"]()
+            except Exception:
+                pass
             # Tasks change without a tool result of this session: a
             # delegate updates them, or another session sharing the list.
             # The suggestions are the same open tasks, so they follow.
@@ -11535,8 +11881,16 @@ def create_tab(ctx):
                  question_row, ask_user_box, plan_accept_btn):
         _req.add_class("delfin-agent-request")
     kit_confirm_container.add_class("delfin-agent-kit-confirm")
+    # What this session asked and nobody answered in time (parked in the
+    # attention inbox): stays here, answerable, until answered or dismissed.
+    from delfin.dashboard import parked_requests as _parked_requests
+    parked_box, _refresh_parked = _parked_requests.build(
+        lambda: str(state.get("active_session_id")
+                    or getattr(state.get("engine"), "session_id", "") or ""),
+        lambda text: _host_send(text))
+    state["_refresh_parked"] = _refresh_parked
     approval_dock = widgets.VBox(
-        [kit_confirm_container, approval_row, action_confirm_row,
+        [parked_box, kit_confirm_container, approval_row, action_confirm_row,
          question_row],
         layout=widgets.Layout(margin="2px 0"))
     approval_dock.add_class("delfin-agent-dock")
@@ -11820,6 +12174,15 @@ def create_tab(ctx):
 
     def _auto_save_session():
         """Save the current session state to disk."""
+        # A tab that is closing must not write: shutdown(save=False) cancels
+        # the timers, but Timer.cancel() cannot stop a callback already
+        # running, and a turn worker finishing after the close saved the
+        # session anyway -- a file nobody is looking at, and a writer lock
+        # left held by this process for the next opener (measured: after a
+        # test tab was closed, its session file appeared AFTER the test
+        # ended, operator green run of pair v3, 2026-11-21).
+        if state.get("_closed"):
+            return
         engine = state["engine"]
         if not engine:
             return
@@ -11962,11 +12325,35 @@ def create_tab(ctx):
             if _holder:
                 _where = (f" on {_holder['host']}" if _holder.get("elsewhere")
                           else "")
+                # The refusal REMEMBERS WHAT it refused. Left with nothing,
+                # the tab held no session and the next line typed started a
+                # brand-new, empty one -- silently, while the person believed
+                # they wrote into the held conversation (seen 17.11.2026).
+                state["_held_refused"] = {
+                    "session_id": session_id,
+                    "pid": _holder.get("pid"),
+                    "host": _holder.get("host"),
+                }
                 _append_system_message(
                     f"This conversation is held by a live session "
                     f"(pid {_holder['pid']}{_where}) and was not opened — two "
                     f"writers would overwrite each other's turns. Close it "
-                    f"there, or start a new session from it.")
+                    f"there, or reply with one of:\n"
+                    f"• \u201cStart a new session from it\u201d — opens a new "
+                    f"session that starts from the held one's history.\n"
+                    f"• \u201cWait\u201d — the tab keeps watching; when the "
+                    f"holder ends, this tab opens the conversation itself.\n"
+                    f"Your text stays in the input box; nothing is sent "
+                    f"until you choose.")
+                # The watch starts WITH the refusal, not only after a
+                # "Wait": if the holder ends while the person is reading,
+                # the tab opens the conversation on its own — the thing
+                # they asked for in the first place. Choosing "Wait" later
+                # just re-arms the same poller (it cancels its
+                # predecessor). The poller checks state["_closed"] before
+                # any write, so a closed tab is never touched.
+                state.setdefault("_held_wait_ticks", 0)
+                _held_wait_rearm()
                 return
         try:
             from delfin.agent.session_store import load_session
@@ -11976,6 +12363,11 @@ def create_tab(ctx):
         if not data:
             _append_system_message(f"Session not found: {session_id[:12]}...")
             return
+        # A session actually opened: any refused state from an earlier try
+        # is obsolete (the same conversation, or the person chose another).
+        # The poller's next tick then finds no refusal and does nothing.
+        state.pop("_held_refused", None)
+        state.pop("_held_wait_ticks", None)
 
         # Restore the saved mode. The multi-agent pipeline modes are retired
         # and "plan" is a permission profile now — map any of them (plus the
@@ -12017,17 +12409,10 @@ def create_tab(ctx):
         # the later block then finds the values already equal.
         state["_controls_sync_internal"] = True
         try:
-            for _key, _widget in (("provider", provider_dropdown),
-                                  ("model", model_dropdown)):
-                _want = str(data.get(_key) or "")
-                if not _want:
-                    continue
-                try:
-                    _valid = {v for _label, v in (_widget.options or ())}
-                except Exception:
-                    _valid = set()
-                if _want in _valid and _widget.value != _want:
-                    _widget.value = _want
+            # ("provider", provider_dropdown) and ("model", model_dropdown):
+            # the model list follows the provider before the model is set.
+            _sync_provider_and_model(str(data.get("provider") or ""),
+                                     str(data.get("model") or ""))
         except Exception:
             pass
         finally:
@@ -12060,7 +12445,6 @@ def create_tab(ctx):
         state["chat_messages"] = data.get("chat_messages", [])
         state["_cycle_history"] = data.get("cycle_history", [])
         state["_mode_manual_override"] = True
-        state["active_session_id"] = session_id
         try:
             kp = getattr(engine, "kit_permissions", None)
             if kp is not None:
@@ -12093,21 +12477,11 @@ def create_tab(ctx):
                         perm_dropdown.value = saved_perm
                 except Exception:
                     pass
-            saved_provider = data.get("provider") or ""
-            if saved_provider:
-                try:
-                    if provider_dropdown.value != saved_provider:
-                        provider_dropdown.value = saved_provider
-                except Exception:
-                    pass
-            saved_model = data.get("model") or ""
-            if saved_model:
-                try:
-                    valid_models = {v for _, v in (model_dropdown.options or [])}
-                    if saved_model in valid_models and model_dropdown.value != saved_model:
-                        model_dropdown.value = saved_model
-                except Exception:
-                    pass
+            try:
+                _sync_provider_and_model(str(data.get("provider") or ""),
+                                         str(data.get("model") or ""))
+            except Exception:
+                pass
         finally:
             state["_controls_sync_internal"] = False
         # The suppression above exists so restoring the controls does not
@@ -12219,6 +12593,15 @@ def create_tab(ctx):
         title = data.get("title", "")[:50] or session_id[:12]
         _record_cycle_event("session", "Session restored", title)
         _append_system_message(f"Session restored: {title}")
+        # The tab is "on" this conversation only when the restore is
+        # COMPLETE: chat restored, rendered, and the person told. Setting
+        # active_session_id any earlier opened a window (measured on the
+        # operator's node, green run of pair v4: s4's wait test read the
+        # chat mid-restore and saw it EMPTY) where the tab already claimed
+        # the conversation while the chat was still wiped -- an autosave
+        # tick in that window would have written a half-restored state
+        # under the new id.
+        state["active_session_id"] = session_id
         # The transcript and the model's history are two records in one
         # file. When the second is empty while the first holds turns, the
         # chat shows a conversation the model does not have -- say so, or
@@ -12238,6 +12621,17 @@ def create_tab(ctx):
                 "⚠️ This session was saved without the model's side of the "
                 "conversation: the chat above is shown, but the model starts "
                 "without it. Restate what it needs to know." + _archived)
+
+        # The archive, now that the id it is keyed by has settled. This
+        # session's finished delegates were written under THIS id, and
+        # every other caller of ``_refresh_agent_view_chips`` is a tick that
+        # only runs while something is live -- so a resumed session whose
+        # delegates had all finished showed an empty archive, while /agents
+        # in the same tab listed them (measured on the base tree).
+        try:
+            _refresh_agent_view_chips()
+        except Exception:
+            pass
 
     # -- helpers -----------------------------------------------------------
 
@@ -12605,6 +12999,15 @@ def create_tab(ctx):
                 effort=str(effort_dropdown.value or ""),
                 kit_confirm_callback=_kit_callback,
             )
+            # This kernel serves the person at the page: its requests take
+            # the endpoint gate's reserved slot, so they never queue behind
+            # headless runs on the same key (the service and TUI paths set
+            # this in cli._start_interactive_session).
+            try:
+                from delfin.agent.endpoint_gate import set_process_interactive
+                set_process_interactive(True)
+            except Exception:
+                pass
 
             # Configure calc search directories for OpenAI function calling
             try:
@@ -13803,7 +14206,8 @@ def create_tab(ctx):
         run = read_running().get(sa_id)
         if run:
             head = ("<div style='color:#b45309; margin-bottom:4px;'>🟡 <b>"
-                    + _h.escape(str(run.get("type", "?"))) + "</b> "
+                    + _h.escape(subagent_type_label(
+                        run.get("type", "?"))) + "</b> "
                     + _h.escape(str(run.get("description", ""))[:80])
                     + " · running</div>")
             body = []
@@ -13821,7 +14225,8 @@ def create_tab(ctx):
         ok = not sess.get("error")
         head = ("<div style='color:" + ("#2e7d32" if ok else "#c62828")
                 + "; margin-bottom:4px;'>" + ("✅" if ok else "❌") + " <b>"
-                + _h.escape(str(sess.get("subagent_type", "?"))) + "</b> "
+                + _h.escape(subagent_type_label(
+                    sess.get("subagent_type", "?"))) + "</b> "
                 + _h.escape(str(sess.get("description", ""))[:80])
                 + " · finished</div>")
         body = []
@@ -16762,6 +17167,9 @@ def create_tab(ctx):
                 return True
             lines = ["Subagent presets (use via the `subagent` tool):"]
             for p in presets:
+                # Deliberately the name, not the label: this column is the
+                # value a caller passes as ``subagent_type``, so the listing
+                # has to print what the tool accepts.
                 name = p.get("subagent_type") or p.get("name") or "?"
                 desc = p.get("description") or ""
                 lines.append(f"  {name:<18} {desc}")
@@ -16778,9 +17186,13 @@ def create_tab(ctx):
                 for f in finished:
                     age_min = max(0, int((_now - float(f.get("finished_at") or 0)) / 60))
                     flag = " ⚠" if f.get("error") else ""
+                    # sa_id is the handle the resume takes; the type column
+                    # is read, not typed, so it carries the label.
+                    kind = subagent_type_label(
+                        f.get("subagent_type", "?"))[:16]
                     lines.append(
                         f"  {f.get('sa_id', '?'):<10} "
-                        f"{f.get('subagent_type', '?'):<16} "
+                        f"{kind:<16} "
                         f"{(f.get('description') or '')[:48]:<48} "
                         f"{age_min} min ago{flag}"
                     )
@@ -20722,6 +21134,13 @@ def create_tab(ctx):
         - open: Focus input area with hint
         """
         state["_pending_question"] = question_info
+        # The question is bound to the session whose turn detected it: the
+        # tab's state dict is shared by every session the tab shows, and
+        # without the binding the messenger publishes the OLD session's
+        # question for the NEW one too — the misroute this prevents.
+        state["_pending_question_sid"] = str(
+            getattr(state.get("engine"), "session_id", "")
+            or state.get("active_session_id") or "")
         qtype = question_info["type"]
         _n_opts = len(question_info.get("options") or [])
         _set_wait_chip(
@@ -21109,9 +21528,200 @@ def create_tab(ctx):
 
     # -- main event handlers -----------------------------------------------
 
+    def _held_wait_poll():
+        """A refused tab: poll the holder of the refused conversation. When
+        the holder lets go AND the tab is still open, the conversation
+        opens HERE — no send is needed, and the person's text stays in the
+        input box. One lock read per tick, only while a refusal stands.
+
+        This is its OWN bounded timer, not the Background panel's tick:
+        the background tick lives inside _wire_phase5_callbacks and is
+        only started once an engine is wired — a refused tab has NO
+        engine, so no timer of that kind ever exists (reviewer F6,
+        measured). _held_wait_rearm is the one place that arms this
+        poll; the rearm itself is what a still-held tick calls.
+        The timer stops when the state clears, when the tab closes
+        (state["_closed"], checked BEFORE any write — a timer must never
+        outlive its tab), or after a bounded number of ticks."""
+        _refused = state.get("_held_refused")
+        # Closed tab: no writes, no reads through the store. The timer dies.
+        if state.get("_closed"):
+            return
+        if not _refused:
+            return
+        _sid = str(_refused.get("session_id") or "")
+        if not _sid:
+            state.pop("_held_refused", None)
+            return
+        state["_held_wait_ticks"] = int(state.get("_held_wait_ticks", 0)) + 1
+        if state["_held_wait_ticks"] > 180:      # 180 * 10 s = 30 min, bounded
+            state.pop("_held_refused", None)
+            _append_system_message(
+                "Stopped watching the held conversation after 30 minutes — "
+                "open it again from the session list when it is free.")
+            return
+        try:
+            from delfin.agent.session_store import session_lock_holder
+            _holder = session_lock_holder(_sid)
+        except Exception as exc:
+            # Not a bare pass: a failing poll must be SEEN, or "Wait"
+            # silently never opens the conversation (QS amendment; the
+            # fail-silent class FS1 is fixing this wave). The wait ends,
+            # visibly, and the person opens the session themselves.
+            state.pop("_held_refused", None)
+            state.pop("_held_wait_ticks", None)
+            _append_system_message(
+                f"Stopped waiting on the held conversation: polling the "
+                f"session lock failed ({exc}). Open it again from the "
+                "session list when it is free.")
+            return
+        if _holder:
+            # The holder is still alive: keep the timer, open nothing.
+            _held_wait_rearm()
+            return
+        # The holder is gone, and the tab is open: the refused state is
+        # obsolete before the open, so the open cannot refuse itself
+        # against its own record.
+        # Re-check _closed IMMEDIATELY before the write (operator finding
+        # at 01:00): _shutdown_tab sets _closed and cancels the timer, but
+        # Timer.cancel() cannot stop a callback already running, so a poll
+        # in flight could otherwise reach _load_saved_session after the
+        # tab closed and write a session nobody is looking at
+        # (_SESSIONS_DIR is module-level).
+        state.pop("_held_refused", None)
+        state.pop("_held_wait_ticks", None)
+        if state.get("_closed"):
+            return
+        try:
+            _load_saved_session(_sid)
+        except BaseException as _exc:
+            # See the comment on the success line below; a failed restore is
+            # named, then re-raised (the thread dies either way, but the
+            # person sees why the chat stayed empty).
+            _append_system_message(
+                f"The holder of the held conversation ended and this tab "
+                f"tried to open it by itself, but the restore failed "
+                f"({_exc}). Open it again from the session list.")
+            raise
+        # _load_saved_session replaces the chat history with the restored
+        # conversation, so the earlier "Waiting" line is gone from the
+        # screen. The person must still be able to see WHY this tab opened
+        # by itself: one line after the restore, in the same callback as the
+        # open (a line appended BEFORE the restore was wiped with the
+        # history; and when the restore raises mid-way, between wiping the
+        # chat and its own first system line, the chat would stay EMPTY and
+        # the failure would die unseen inside the Timer thread -- measured
+        # on the operator's node, green run of pair v3). If the restore
+        # failed, the line above says so instead of pretending the
+        # conversation is open.
+        _append_system_message(
+            "The holder ended while this tab was waiting on the held "
+            "conversation — it opened here by itself.")
+
+    def _held_wait_rearm():
+        """Re-arm the refused-tab poller. Runs inside _held_wait_poll and
+        when 'Wait' is chosen; _held_wait_poll itself checks _closed first,
+        so a re-armed timer on a closed tab does nothing and dies. Same
+        self-arming shape as _tick_wait (:14604): cancel the predecessor
+        before starting the next, so ticks cannot pile up."""
+        import threading as _threading_held
+        _prev = state.get("_held_wait_timer")
+        if _prev is not None:
+            try:
+                _prev.cancel()
+            except Exception:
+                pass
+        try:
+            _held = _threading_held.Timer(
+                _BACKGROUND_REFRESH_S, _held_wait_poll)
+            _held.daemon = True
+            _held.start()
+            state["_held_wait_timer"] = _held
+        except Exception as exc:
+            # Not a bare pass: a wait whose timer cannot be armed must be
+            # SEEN (QS amendment, fail-silent class), not silently dead.
+            state.pop("_held_refused", None)
+            state.pop("_held_wait_ticks", None)
+            _append_system_message(
+                f"Cannot keep waiting on the held conversation: the watch "
+                f"timer failed ({exc}). Open it again from the session "
+                "list when it is free.")
+
     def _on_send(button):
         user_text = input_textarea.value.strip()
         if not user_text:
+            return
+        # A refusal is standing (the held conversation was never opened).
+        # The send must NOT mint a new session behind the person's back:
+        # their text stays in the box and one line names the two choices.
+        # The guard sits before EVERY input wipe below (shell path, steer,
+        # queue, ask-answer, cycle-complete, the ordinary send) — it must
+        # stay above all of them, or the box would be wiped with nothing
+        # sent (reviewer R3). Never anchor this with absolute line
+        # numbers: they move with every insertion; name the sites by
+        # order instead.
+        _refused = state.get("_held_refused")
+        _CHOICES = ("Start a new session from it", "Wait")
+        # The choice is its OWN variable, never a rewrite of user_text: what
+        # feeds the user model is the text as typed, and
+        # tests/test_zz_l4_the_user_model_is_a_description.py
+        # (test_only_the_send_button_feeds_the_model) holds that
+        # structurally by rejecting any assignment to user_text before the
+        # send guard. EXACT match of the whole trimmed message,
+        # case-insensitive (user_text was stripped at the top) -- QS
+        # condition 1: a sentence that CONTAINS a choice label must not fire.
+        _choice = ""
+        if _refused:
+            for _label in _CHOICES:
+                if user_text.lower() == _label.lower():
+                    _choice = _label
+                    break
+        if _refused and not _choice:
+            _append_system_message(
+                "This conversation is held by a live session (pid "
+                f"{_refused.get('pid', '?')}) and was not opened. Reply with "
+                "\u201cStart a new session from it\u201d or \u201cWait\u201d "
+                "— your text stays in the input box.")
+            return
+        if _choice == "Start a new session from it":
+            _held_sid = str(_refused.get("session_id") or "")
+            state.pop("_held_refused", None)
+            try:
+                from delfin.agent.session_store import fork_session
+                new_sid = fork_session(_held_sid)
+            except Exception as exc:
+                state["_held_refused"] = _refused
+                _append_system_message(f"Fork failed: {exc}")
+                return
+            if not new_sid:
+                state["_held_refused"] = _refused
+                _append_system_message(
+                    f"Could not fork session '{_held_sid[:12]}...'.")
+                return
+            _refresh_session_dropdown()
+            session_dropdown.value = new_sid
+            _load_saved_session(new_sid)
+            _append_system_message(
+                f"Started a new session from the held one "
+                f"('{_held_sid[:8]}…' → '{new_sid}') with \u201cStart a new "
+                f"session from it\u201d; the held session is unchanged. "
+                "Your text was kept in the input box.")
+            return
+        if _choice == "Wait":
+            # The refused state STAYS: the poller watches the holder and
+            # opens the conversation when it lets go. Nothing is sent; the
+            # text stays in the box.
+            _append_system_message(
+                "Waiting — when the holder of this conversation ends, this "
+                "tab opens it. Your text stays in the input box.")
+            # Its OWN bounded poller, not _background_tick: that tick lives
+            # inside _wire_phase5_callbacks and only exists once an engine
+            # is wired — a refused tab has NO engine, so no timer of that
+            # kind exists (reviewer F6, measured). The poller checks
+            # state["_closed"] before any write, so it cannot outlive the
+            # tab (QS condition 2).
+            state.setdefault("_held_wait_ticks", 0)
+            _held_wait_rearm()
             return
         # `!cmd`: the terminal's shell escape, on this surface too. It
         # runs through the agent's own gate (deny-list, secret scan,
@@ -21123,7 +21733,14 @@ def create_tab(ctx):
         if _shell_text.startswith(_SHELL_PREFIX) and len(_shell_text) > 1:
             _cmd = _shell_text[len(_SHELL_PREFIX):].strip()
             input_textarea.value = ""
-            _eng = state.get("engine")
+            # The gate lives on the engine, and on this surface the engine
+            # is built by the first message (`_ensure_engine`, called below
+            # for an ordinary one). Reading state["engine"] here meant a `!`
+            # typed before any message had been sent found None and was
+            # answered "! is not available on this backend", which names the
+            # wrong cause: the backend carried the gate, the session had
+            # simply not started. Measured on the agent tab 2026-11-19.
+            _eng = shell_escape_engine(state.get("engine"), _ensure_engine)
 
             # The offer was the previous answer's, as for any message; left
             # standing, the command just sent would wait to be sent again.
@@ -21140,33 +21757,15 @@ def create_tab(ctx):
             _live_system_message(f"! {_cmd}\n  running …", _key)
 
             def _run_escape():
-                from delfin.agent.repl import shell_escape_result as _escape
-                run = _escape(_eng, _cmd)
                 try:
-                    _kp = getattr(_eng, "kit_permissions", None)
-                    _dir = (getattr(_kp, "agent_workspace_dir", None)
-                            or Path(_agent_workspace_path()) / "agent_workspace")
-                    run = _shell_run_for_chat(run, Path(_dir) / "shell_output")
+                    _fallback = Path(_agent_workspace_path()) / "agent_workspace"
                 except Exception:
-                    run = _shell_run_for_chat(run, Path.cwd() / "shell_output")
-                # Plain text for what reads content (search, export, a
-                # mode handoff); the chat renders the fields.
-                plain = [f"! {_cmd}"]
-                if run.get("refused"):
-                    plain.append(f"  refused: {run['refused']}")
-                if run.get("error"):
-                    plain.append(f"  [error] {run['error']}")
-                body = "\n".join(s for s in (run.get("stdout"),
-                                             run.get("stderr")) if s)
-                plain += ["  " + ln for ln in body.splitlines()[:200]]
-                if run.get("exit_code") not in (0, None):
-                    plain.append(f"  (exit {run['exit_code']})")
+                    _fallback = Path.cwd()
+                entry = shell_escape_entry(_eng, _cmd, _fallback)
                 msgs = state["chat_messages"]
                 live = state.setdefault("_live_messages", {})
                 index = _live_message_slot(msgs, live, _key)
                 live.pop(_key, None)
-                entry = {"role": "system", "content": "\n".join(plain),
-                         "role_label": "", "shell": run}
                 if index is None:
                     msgs.append(entry)
                 else:
@@ -22016,7 +22615,8 @@ def create_tab(ctx):
                         # Keep the inline tool message for chat-history continuity
                         _append_tool_message(
                             f'<span class="tool-name">Agent</span>  '
-                            f'<span class="tool-param">[{_e(sub_type)}] {_e(desc)}</span>'
+                            f'<span class="tool-param">'
+                            f'[{_e(subagent_type_label(sub_type))}] {_e(desc)}</span>'
                             + (f'\n  {_e(prompt)}...' if prompt else '')
                         )
 
@@ -24378,6 +24978,8 @@ def create_tab(ctx):
         state.pop("_follow_up", None)
         state["_cycle_history"] = []
         state["_mode_manual_override"] = False
+        # A new session: a refusal from the old one no longer applies.
+        state.pop("_held_refused", None)
         _set_active_gate()
         state["message_queue"].clear()
         state["session_start_time"] = None
@@ -24552,18 +25154,7 @@ def create_tab(ctx):
         # provider switch leaked one.
         _drop_engine()   # kills the old client before the selector moves
         model_dropdown.options = models
-        default = _PROVIDER_DEFAULTS.get(provider, models[0][1])
-        valid_values = {v for _, v in models}
-        if default not in valid_values and provider == "kit":
-            # The default is not served (a roster change): the best KIT
-            # model that is, by the same ranking the agent falls back on.
-            try:
-                from delfin.agent.model_capabilities import _KIT_PREFERENCE
-                default = next((m for m in _KIT_PREFERENCE
-                                if m in valid_values), default)
-            except Exception:
-                pass
-        model_dropdown.value = default if default in valid_values else models[0][1]
+        model_dropdown.value = _default_model(provider, models)
         # The panel stays. Switching the provider does not change who has
         # to approve a document write or a read outside the roots, and
         # hiding the dialog here was what made those actions impossible
@@ -24879,8 +25470,9 @@ def create_tab(ctx):
         # Find the enclosing git repo by walking up.
         repo_root = None
         cur = fpath if fpath.is_dir() else fpath.parent
+        from delfin.agent import safe_git as _sg
         while True:
-            if (cur / ".git").exists():
+            if _sg.is_checkout(cur):
                 repo_root = cur
                 break
             if cur == cur.parent:
@@ -25096,6 +25688,16 @@ def create_tab(ctx):
     _update_status()
     _update_button_states()
     _refresh_session_dropdown()
+    # The archive is drawn once here, for the same reason the two lists
+    # above are: it is a read of this session's own records, and every other
+    # caller of ``_refresh_agent_view_chips`` is a tick that only runs once
+    # something is live. Before this, a tab opened on a session whose
+    # delegates had all finished showed an empty archive -- the ordinary
+    # case after a resume -- while ``/agents`` in the same tab listed them.
+    try:
+        _refresh_agent_view_chips()
+    except Exception:
+        pass
 
     # D5: prime the job-state snapshot so the first real transition we
     # observe doesn't get reported as a "first time seen" non-event.
@@ -25328,7 +25930,17 @@ def create_tab(ctx):
     # Note: claude has no /models endpoint — its list is intentionally
     # hard-coded (CLI manages the actual model selection), so we don't
     # call that a "failure".
-    _LIVE_FETCH_PROVIDERS = {"kit", "openai"}
+    # Before anything about models: the agent does not run at all without a
+    # key, and what a person saw instead was a 401 from the endpoint or a
+    # models list quietly falling back. Both describe a symptom.
+    try:
+        _notice = missing_key_notice(provider_dropdown.value, _provider_key)
+        if _notice:
+            _append_system_message(_notice)
+    except Exception:
+        pass
+
+    _LIVE_FETCH_PROVIDERS = {"kit", "openai", "blablador"}
     try:
         _mst = state.get("_models_init_status") or {}
         _mp = _mst.get("provider", "")
@@ -25348,10 +25960,8 @@ def create_tab(ctx):
                     else "OPENAI_API_KEY"
                 )
                 _hint = (
-                    f" — {_key_name} is not set in the dashboard "
-                    f"process. Set it before startup or via a notebook "
-                    f"cell (`import os; "
-                    f"os.environ['{_key_name}']='…'`) and press ↻."
+                    " — no key yet. Settings tab → Diagnosis & API key "
+                    "→ paste it → Store key. Then press ↻ here."
                 )
             else:
                 _hint = (
@@ -25559,7 +26169,7 @@ def create_tab(ctx):
         except Exception:
             pass
         for key in ("_job_wake_timer", "_background_timer", "_stale_timer",
-                    "_stale_kill_timer"):
+                    "_stale_kill_timer", "_held_wait_timer"):
             timer = state.get(key)
             try:
                 if timer is not None:

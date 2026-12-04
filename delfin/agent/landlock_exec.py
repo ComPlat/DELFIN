@@ -21,13 +21,16 @@ instead of running it unconfined.
         [--tmpdir DIR] [--allow-socket DIR ...] [--strict 1] [--fs 0] \
         [--net open|proxy|none] [--proxy-socket PATH] [--allow-tcp IP:PORT ...] \
         [--deny-socket DIR ...] [--read-only PATH ...] [--read DIR ...] \
-        [--proxy-token-file PATH] [--guard 0] [--netns 1] \
-        [--own-listener INODE ...] -- /bin/bash -c CMD
+        [--proxy-token-file PATH] [--guard 0] [--netns 1] [--status-fd N] \
+        [--own-listener INODE ...] [--inbound loopback|any] -- /bin/bash -c CMD
 
 ``--read-only`` (any number) keeps a path beneath a write root readable
 but not writable. ``--read`` (any number) confines reading to beneath those
 directories and the write roots; without it the command reads everywhere
-except ``--hide``. ``--proxy-token-file`` names the per-session proxy token
+except ``--hide``. ``--status-fd N`` names a pipe the caller reads after
+the run: this helper writes ``started`` to it right before the command
+replaces the child, or ``refused: ...`` when it does not run the command,
+and closes it first, so the command can never write the first line. ``--proxy-token-file`` names the per-session proxy token
 (default: ``token`` beside the proxy socket). ``--guard 0`` leaves out the
 seccomp supervisor (a host without user notification, or a test of the
 layers below it); ``--netns 1`` says the caller already put the command in
@@ -35,7 +38,10 @@ a network namespace of its own. ``--own-listener`` (any number) names a
 listening socket of the session's own background jobs by inode: under the
 socket guard the command may connect to it on the loopback directly, as it
 may to a server its own process tree listens on
-(``socket_guard.owns_loopback``).
+(``socket_guard.owns_loopback``). ``--inbound`` is what the socket guard
+does with the command's binds: ``loopback`` (default) binds every internet
+socket to the loopback, ``any`` binds as asked (an open network inside a
+SLURM allocation of several nodes, where the job's other ranks connect).
 
 Unix sockets are guarded too (``socket_guard``): the command reaches them
 only beneath the write roots, the private temp directory and the cluster's
@@ -55,6 +61,13 @@ _SYS_RESTRICT_SELF = 446
 _CREATE_RULESET_VERSION = 1
 _RULE_PATH_BENEATH = 1
 _PR_SET_NO_NEW_PRIVS = 38
+_PR_SET_PDEATHSIG = 1
+
+#: Set in the environment of a command the socket guard holds. A DELFIN
+#: inside it (a workflow an agent's command starts) runs its programs
+#: without a guard of its own (``delfin.inbound_guard``): the kernel takes
+#: one notifying filter per process tree, and this one already holds them.
+GUARD_MARKER = "DELFIN_INBOUND_GUARD"
 
 _EXECUTE = 1 << 0
 _WRITE_FILE = 1 << 1
@@ -364,6 +377,43 @@ _UNSET_VARS = ("no_proxy", "NO_PROXY", "all_proxy", "ALL_PROXY",
                "SSH_AUTH_SOCK", "SSH_AGENT_PID", "TMUX", "TMUX_PANE", "STY",
                "DBUS_SESSION_BUS_ADDRESS")
 
+#: ``--status-fd``: a pipe the caller reads after the run. This helper
+#: writes one line to it -- ``started`` right before the command replaces
+#: the child, or ``refused: ...`` when it refuses to run the command -- and
+#: closes it before the command exists. The command inherits no end of the
+#: pipe and can only ever append after the first line, so the first line
+#: is the helper's own: a command that prints ``refused:`` and exits 126
+#: is a command that ran. -1: no such pipe.
+_STATUS_FD = -1
+
+
+def _status(line: str) -> None:
+    """One line on the status pipe, when there is one. Never raises."""
+    if _STATUS_FD < 0:
+        return
+    try:
+        os.write(_STATUS_FD, (line.rstrip("\n") + "\n").encode("utf-8", "replace"))
+    except OSError:
+        pass
+
+
+def _status_close() -> None:
+    global _STATUS_FD
+    if _STATUS_FD >= 0:
+        try:
+            os.close(_STATUS_FD)
+        except OSError:
+            pass
+        _STATUS_FD = -1
+
+
+def _refuse(message: str) -> int:
+    """Say why the command was not run, on stderr and on the status pipe,
+    and answer the exit code that means it (126)."""
+    print(message, file=sys.stderr)
+    _status(message.splitlines()[0] if message else "refused: the command was not run")
+    return 126
+
 
 def _run_guarded(write: list[str], hide: list[str], allowed: list[str],
                  command: list[str], strict: bool, *, use_fs: bool = True,
@@ -374,7 +424,8 @@ def _run_guarded(write: list[str], hide: list[str], allowed: list[str],
                  read: list[str] | None = None,
                  token_file: str = "", use_guard: bool = True,
                  netns: bool = False,
-                 own_listeners: list[str] | None = None) -> int:
+                 own_listeners: list[str] | None = None,
+                 inbound: str = "loopback") -> int:
     """Apply the filesystem policy (unless ``use_fs`` is off, inside
     bubblewrap), the socket guard and the network mode, and run the command.
 
@@ -407,9 +458,8 @@ def _run_guarded(write: list[str], hide: list[str], allowed: list[str],
             allow_tcp.append(f"127.0.0.1:{forwarder.port}")
         except OSError as exc:
             if strict:
-                print(f"refused: the sandbox's network proxy is not reachable "
-                      f"({exc}); the command was not run.", file=sys.stderr)
-                return 126
+                return _refuse(f"refused: the sandbox's network proxy is not reachable "
+                               f"({exc}); the command was not run.")
             forwarder = None
     if held:
         return _run_held(write, hide, read_only or [], command, strict,
@@ -418,30 +468,28 @@ def _run_guarded(write: list[str], hide: list[str], allowed: list[str],
                          netns=netns, sg=sg, read=read)
     if not guard:
         if restricted and strict:
-            print("refused: this host cannot restrict the command's network "
-                  "(no seccomp user notification); the command was not run.",
-                  file=sys.stderr)
-            return 126
+            return _refuse("refused: this host cannot restrict the command's network "
+                           "(no seccomp user notification); the command was not run.")
         try:
             if use_fs:
                 apply(write, hide, read_only or [], read)
             elif _libc.prctl(_PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0:
                 raise _Refused("prctl(PR_SET_NO_NEW_PRIVS) failed")
         except _Refused as exc:
-            print(f"refused: filesystem isolation could not be applied ({exc}); "
-                  "the command was not run.", file=sys.stderr)
-            return 126
+            return _refuse(f"refused: filesystem isolation could not be applied ({exc}); "
+                           "the command was not run.")
         try:
             if sg is None or not sg.filter_supported():
                 raise OSError("no seccomp filter for this platform")
             sg.install_block_unix_filter(block_inet_datagrams=False)
         except Exception as exc:
             if strict:
-                print("refused: the command could not be kept from the user's "
-                      f"sessions ({exc}); the command was not run.", file=sys.stderr)
-                return 126
+                return _refuse("refused: the command could not be kept from the user's "
+                               f"sessions ({exc}); the command was not run.")
         for key in _UNSET_VARS:
             os.environ.pop(key, None)
+        _status("started")
+        _status_close()
         try:
             os.execvp(command[0], command)
         except OSError as exc:
@@ -472,13 +520,23 @@ def _run_guarded(write: list[str], hide: list[str], allowed: list[str],
             for key in _UNSET_VARS:
                 os.environ.pop(key, None)
             os.environ.update(env_updates)
+            os.environ[GUARD_MARKER] = "held"
+            # Without its supervisor the command can bind nothing and
+            # connect nowhere; it ends with it rather than run on.
+            _libc.prctl(_PR_SET_PDEATHSIG, 9, 0, 0, 0)
+            if os.getppid() == 1:
+                os._exit(126)
+            _status("started")
+            _status_close()
             os.execvp(command[0], command)
         except BaseException as exc:                # noqa: BLE001 - child must exit
             try:
+                _status(f"refused: sandbox could not be applied ({exc})")
                 os.write(2, f"refused: sandbox could not be applied ({exc}); "
                             "the command was not run.\n".encode())
             finally:
                 os._exit(126)
+    _status_close()
     child_end.close()
     # The child holds the listener and has reported its fd NUMBER over
     # the socketpair (a plain send, not a filtered syscall). The parent
@@ -508,6 +566,7 @@ def _run_guarded(write: list[str], hide: list[str], allowed: list[str],
                           "check /proc/sys/kernel/yama/ptrace_scope")
         go = True
     except Exception as exc:
+        # The status pipe is closed already; the child's own line stands.
         print(f"refused: the cage supervisor could not take over ({exc}); "
               "the command was not run.", file=sys.stderr)
         parent_end.close()
@@ -522,9 +581,26 @@ def _run_guarded(write: list[str], hide: list[str], allowed: list[str],
         pass
     if forwarder is not None:
         forwarder.start()
+    # A caller that stops "the process" it started (terminate(), a timeout)
+    # reaches this supervisor: the signal goes on to the command, which
+    # stops as it would have without the guard in between.
+    import signal as _signal
+
+    def _forward(signum, _frame):
+        try:
+            os.kill(pid, signum)
+        except OSError:
+            pass
+
+    for _sig in (_signal.SIGTERM, _signal.SIGINT, _signal.SIGHUP):
+        try:
+            _signal.signal(_sig, _forward)
+        except (OSError, ValueError):
+            pass
     status = sg.Supervisor(listener, allowed, net_mode, allow_tcp,
                            denied=deny_socket or (),
-                           own_listeners=own_listeners or ()).serve(pid)
+                           own_listeners=own_listeners or (),
+                           inbound=inbound).serve(pid)
     return _exit_code(status)
 
 
@@ -558,17 +634,41 @@ def _run_held(write, hide, read_only, command, strict, *, use_fs, forwarder,
             for key in _UNSET_VARS:
                 os.environ.pop(key, None)
             os.environ.update(env_updates)
+            _status("started")
+            _status_close()
             os.execvp(command[0], command)
         except BaseException as exc:                # noqa: BLE001 - child must exit
             try:
+                _status(f"refused: sandbox could not be applied ({exc})")
                 os.write(2, f"refused: sandbox could not be applied ({exc}); "
                             "the command was not run.\n".encode())
             finally:
                 os._exit(126)
+    _status_close()
     if forwarder is not None:
         forwarder.start()
     _pid, status = os.waitpid(pid, 0)
     return _exit_code(status)
+
+
+OOM_SCORE_ADJ = 1000
+
+
+def prefer_as_oom_victim(path: str = "/proc/self/oom_score_adj") -> bool:
+    """Make this process, and the command it becomes, the first the kernel
+    kills when memory runs out: before the agent that started it, and before
+    anything else of anyone's on a shared host. Raising the value needs no
+    privilege; where there is no such file (not Linux) nothing changes.
+
+    A full test suite an agent ran outgrew its memory limit and the kill
+    took the agent with it (2026-11-24); with this the command dies and the
+    agent reads exit 137."""
+    try:
+        with open(path, "w") as fh:
+            fh.write(str(OOM_SCORE_ADJ))
+        return True
+    except OSError:
+        return False
 
 
 def main(argv: list[str]) -> int:
@@ -590,6 +690,7 @@ def main(argv: list[str]) -> int:
     token_file = ""
     use_guard = True
     netns = False
+    inbound = "loopback"
     tmpdir = ""
     i = 0
     while i < len(argv) and argv[i] != "--":
@@ -627,14 +728,17 @@ def main(argv: list[str]) -> int:
             netns = value == "1"
         elif flag == "--own-listener":
             own_listeners.append(value)
+        elif flag == "--inbound":
+            inbound = "any" if value == "any" else "loopback"
+        elif flag == "--status-fd":
+            global _STATUS_FD
+            _STATUS_FD = int(value) if value.isdigit() else -1
         else:
-            print(f"landlock_exec: unknown option {flag}", file=sys.stderr)
-            return 126
+            return _refuse(f"landlock_exec: unknown option {flag}")
         i += 2
     command = argv[i + 1:]
     if not command:
-        print("landlock_exec: no command", file=sys.stderr)
-        return 126
+        return _refuse("landlock_exec: no command")
     if tmpdir:
         write.append(tmpdir)
         for key in ("TMPDIR", "TMP", "TEMP"):
@@ -643,6 +747,7 @@ def main(argv: list[str]) -> int:
             os.environ[key] = os.path.join(tmpdir, sub)
     roots = [w for w in write if w]
     write.append("/dev")
+    prefer_as_oom_victim()
     try:
         _sg = _load_socket_guard()
         sg_defaults = (list(_sg.DEFAULT_ALLOWED)
@@ -655,7 +760,7 @@ def main(argv: list[str]) -> int:
                         deny_socket=deny_socket, read_only=read_only,
                         read=read, token_file=token_file,
                         use_guard=use_guard, netns=netns,
-                        own_listeners=own_listeners)
+                        own_listeners=own_listeners, inbound=inbound)
 
 
 if __name__ == "__main__":

@@ -33,8 +33,8 @@ tasks:
     max_cost_usd: 0.50
     max_tool_calls: 12
 
-  # verified: parse_control_text at delfin/config.py:569;
-  # validate_control_text at 632.
+  # verified: parse_control_text at delfin/config.py:571;
+  # validate_control_text at 634.
   - id: sp1_control_parsing
     task_class: pilot
     mode: solo
@@ -76,7 +76,11 @@ tasks:
     max_cost_usd: 0.50
     max_tool_calls: 12
 
-  # verified: score_outcome at delfin/agent/benchmark.py:1938;
+  # verified: score_outcome at delfin/agent/benchmark.py:1915;
+  # (1938 before the unreached _edited_paths and _last_idx were
+  # deleted from that file; the line is pinned in
+  # tests/test_sp1_pilot_tasks.py too, and the test reads only its
+  # own copy -- so this comment drifts silently unless both move.)
   # BenchmarkResult at benchmark.py:520.
   - id: sp1_scoring_result
     task_class: pilot

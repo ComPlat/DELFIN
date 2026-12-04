@@ -35,7 +35,7 @@ INSTALL = (PI / "pi_install.sh").read_text(encoding="utf-8")
 FUNCTIONS = ("write_requirements", "uv_install_requirements", "install_deps",
              "extra_skipped", "deps_stamp", "deps_current", "group_specs",
              "group_enabled", "first_reason", "install_pip_group",
-             "install_xtb_group", "group_status", "install_optional_groups",
+             "conda_outdated", "qm_outdated", "install_xtb_group", "group_status", "install_optional_groups",
              "smoke_optional")
 
 
@@ -99,7 +99,7 @@ def _harness(tmp_path: Path, *, uv_fail: str = "", status: str = "missing",
     installer = root / "src" / "delfin" / "qm_tools" / "install_qm_tools.sh"
     installer.parent.mkdir(parents=True)
     installer.write_text(textwrap.dedent(f"""\
-        printf 'qm %s XTB_SPEC=%s CREST_SPEC=%s ROOT=%s\\n' "$*" "$XTB_SPEC" "$CREST_SPEC" "$DELFIN_QM_TOOLS_ROOT" >> {log}
+        printf 'qm %s XTB_SPEC=%s CREST_SPEC=%s ROOT=%s UPDATE=%s\\n' "$*" "$XTB_SPEC" "$CREST_SPEC" "$DELFIN_QM_TOOLS_ROOT" "$FORCE_CONDA_UPDATE" >> {log}
         mkdir -p "$DELFIN_QM_TOOLS_ROOT/bin" "$DELFIN_QM_TOOLS_ROOT/.mamba_env/xtb/bin"
         for b in xtb tblite dftd4; do printf '#!/bin/sh\\n' > "$DELFIN_QM_TOOLS_ROOT/.mamba_env/xtb/bin/$b"; chmod +x "$DELFIN_QM_TOOLS_ROOT/.mamba_env/xtb/bin/$b"; done
         ln -sfn "$DELFIN_QM_TOOLS_ROOT/.mamba_env/xtb/bin/xtb" "$DELFIN_QM_TOOLS_ROOT/bin/xtb"
@@ -237,18 +237,96 @@ def test_every_missing_group_is_installed_pinned_against_the_venv(tmp_path):
     assert "constraints 2" in calls
     (qm,) = [c for c in calls if c.startswith("qm ")]
     assert qm.startswith("qm xtb crest ")
-    assert "XTB_SPEC=xtb==6.7.1" in qm and "CREST_SPEC=crest==3.0.2" in qm
+    assert "XTB_SPEC=xtb==6.8.0" in qm and "CREST_SPEC=crest==3.0.2" in qm
     assert f"ROOT={tmp_path}/.delfin/qm_tools" in qm
     for b in ("xtb", "tblite", "dftd4"):
         assert (tmp_path / ".delfin" / "qm_tools" / "bin" / b).exists(), b
     assert not list(root.glob(".pi-frozen.*")), "the constraints file is removed"
 
 
+def _xtb_in_place(tmp_path: Path) -> None:
+    """xtb counts as there only by its file where every account looks
+    (this harness's HOME: ~/.delfin/qm_tools)."""
+    xtb = tmp_path / ".delfin" / "qm_tools" / "bin" / "xtb"
+    xtb.parent.mkdir(parents=True, exist_ok=True)
+    xtb.write_text("#!/bin/sh\n")
+    xtb.chmod(0o755)
+
+
 def test_a_group_that_is_there_is_left_alone(tmp_path):
     root = _harness(tmp_path, status="ok")
+    _xtb_in_place(tmp_path)
     proc = _run(tmp_path, root, "install_optional_groups")
     assert proc.returncode == 0, proc.stderr
     assert not [c for c in _calls(tmp_path) if c.startswith(("uv pip install", "qm "))]
+
+
+def test_xtb_reported_by_the_resolver_but_missing_in_place_is_installed(tmp_path):
+    """DELFIN's resolver also finds the install account's private copy; the
+    shared copy is what the persons use, so its file decides (the Pi,
+    2026-12-01: status ok, every person "xtb: command not found")."""
+    root = _harness(tmp_path, status="ok")
+    proc = _run(tmp_path, root, "install_optional_groups")
+    assert proc.returncode == 0, proc.stderr
+    assert [c for c in _calls(tmp_path) if c.startswith("qm ")]
+
+
+def _conda_record(tmp_path: Path, name: str, version: str) -> None:
+    meta = tmp_path / ".delfin" / "qm_tools" / ".mamba_env" / name / "conda-meta"
+    meta.mkdir(parents=True)
+    (meta / f"{name}-{version}-gfortran_x_0.json").write_text("{}")
+
+
+@pytest.mark.parametrize("xtb, crest", [("6.7.1", "3.0.2"), ("6.8.0", "3.0.1")])
+def test_a_tool_that_is_not_the_pinned_version_is_replaced(tmp_path, xtb, crest):
+    """The Pi had xtb 6.7.1, whose gradients are wrong there (2026-12-02): a
+    tool that is merely present must not survive a changed pin."""
+    root = _harness(tmp_path, status="ok")
+    _xtb_in_place(tmp_path)
+    _conda_record(tmp_path, "xtb", xtb)
+    _conda_record(tmp_path, "crest", crest)
+    proc = _run(tmp_path, root, "install_optional_groups; echo deploy-goes-on")
+    (qm,) = [c for c in _calls(tmp_path) if c.startswith("qm ")]
+    assert "XTB_SPEC=xtb==6.8.0" in qm and qm.endswith("UPDATE=1")
+    # This stand-in installer leaves the records as they were: a failed
+    # update is said, not reported as the new version.
+    assert "still not xtb==6.8.0" in proc.stderr
+    assert "==> optional xtb: xtb==6.8.0" not in proc.stdout
+    assert "deploy-goes-on" in proc.stdout
+
+
+def test_the_pinned_versions_are_left_alone(tmp_path):
+    root = _harness(tmp_path, status="ok")
+    _xtb_in_place(tmp_path)
+    _conda_record(tmp_path, "xtb", "6.8.0")
+    _conda_record(tmp_path, "crest", "3.0.2")
+    proc = _run(tmp_path, root, "install_optional_groups")
+    assert proc.returncode == 0, proc.stderr
+    assert not [c for c in _calls(tmp_path) if c.startswith("qm ")]
+
+
+_FAKE_XTB = """#!/bin/sh
+if [ "$4" = --sp ]; then e=-5.070371; else e={energy}
+printf '3\\n\\nO 0 0 0\\nH {bond} 0 0\\nH 0 {bond} 0\\n' > xtbopt.xyz; fi
+echo "TOTAL ENERGY $e Eh"
+"""
+
+
+@pytest.mark.parametrize("energy, bond, good", [
+    ("-5.070544", "0.9592", True),
+    ("-4.984590", "1.2526", False),   # measured on the Pi, 6.7.1
+    ("-5.070544", "1.2526", False),
+])
+def test_the_xtb_smoke_test_catches_wrong_gradients(tmp_path, energy, bond, good):
+    from delfin.agent import optional_tools as ot
+    xtb = tmp_path / "xtb"
+    xtb.write_text(_FAKE_XTB.format(energy=energy, bond=bond))
+    xtb.chmod(0o755)
+    if good:
+        assert ot._xtb_water(str(xtb)) == -5.070371
+    else:
+        with pytest.raises(RuntimeError, match="gradients are wrong"):
+            ot._xtb_water(str(xtb))
 
 
 def test_a_switch_turns_a_group_off(tmp_path):

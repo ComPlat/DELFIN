@@ -1,8 +1,15 @@
-# DELFIN website draft
+# DELFIN website
 
-Local review only. Nothing has been published or configured on GitHub Pages.
+Published by `.github/workflows/pages.yml` on every push to `main` that
+touches `website/`, and reachable at **https://complat.github.io/DELFIN/**
+(the agent framework page: `framework.html`). The workflow copies
+`website/` and removes this file and `PLAN.md`, so the planning notes are
+not part of the site.
 
-## Preview
+A push that changes nothing under `website/` does not republish, and
+`workflow_dispatch` runs it by hand.
+
+## Preview before pushing
 
 Open `index.html` in a browser directly, or serve this folder from the repository:
 
@@ -48,8 +55,19 @@ A static map remains visible if JavaScript or canvas is unavailable.
 task execution, memory, self-validation, improvement paths, experiment design
 and permission boundaries. It shares the site's visual identity through
 `styles.css` and its page-specific `framework.css`. The navigation and the
-framework introduction on the landing page link to it. Both pages share the
-Overview / Agent framework page navigation, with the current page marked.
+framework introduction on the landing page link to it. The header navigation
+is the only page navigation: its "The agent" entry carries the page and is
+marked current there.
+
+Arrow glyphs carry one meaning each, so a reader can tell where a link
+goes before clicking it. `↗` means the link LEAVES the site: an external
+URL, or a raw file the browser opens on its own. Inside the site the
+direction of travel is shown instead -- `↓` for an anchor further down
+this page, `→` onward to another page, `←` back. Before this, `↗` sat on
+18 external and 8 internal links, so it meant nothing, and "The agent"
+read as a link that opens a new tab. A second Overview / Agent framework tab row was
+removed -- two controls that lead to the same page leave a reader guessing
+which one means the page level.
 Reading content, tables and expandable explanations work without JavaScript;
 `framework.js` enhances the architecture map, task-stage explorer and validation
 links. The memory, improvement and paired-comparison diagrams are static, with
@@ -109,22 +127,21 @@ folder**. No deployment workflow is enabled in this draft.
 
 ## Shared navigation and motion
 
-`interaction.css` and `interaction.js` enhance both existing pages without
-changing their content. The header stays visible; below 1000 px its links are
-available through a keyboard-accessible Menu disclosure. Escape, link selection
-and leaving the menu close it. Original links remain usable without JavaScript.
-Desktop readers have an active chapter marker (the framework contents sidebar,
-or the overview's section rail). Below 850 px a native section picker and Top
-link provide persistent touch navigation, including safe-area spacing.
+`interaction.css` and `interaction.js` enhance both pages. The header stays
+visible while scrolling; below 1000 px its links are available through a
+keyboard-accessible Menu disclosure. Escape, link selection and leaving the
+menu close it. The header links remain usable without JavaScript. An anchor
+jump lands below the sticky header. Desktop readers have an active chapter
+marker (the framework contents sidebar, or the overview's section rail).
+Below 850 px an "On this page" picker and a Top link give persistent touch
+navigation, including safe-area spacing. These are aids within one page; the
+header navigation stays the only navigation between pages.
 
-The framework logo has decorative moving orbital paths; task-stage buttons,
-architecture nodes, workflow cards and other diagrams provide hover/focus feedback.
-Selection remains an explicit click or keyboard action. Pause motion and reduced-
-motion preferences stop ambient animation. Offscreen orbital paths and background
-tabs stop animating. No new runtime libraries, remote assets or build step.
-
-Validation for this interaction pass: JavaScript syntax, CSS parsing, unique HTML
-IDs, local asset references and unchanged original page text passed. Browser
-rendering could not be checked in the restricted environment (Chromium socket
-permission denied); desktop/mobile visual acceptance remains to be done in the
-local preview. This update has not been published.
+On the agent page the working-cycle diagram draws an s shell (a soft round
+cloud and one dotted ring) around the DELFIN core beneath three moving orbital
+paths. That page has no Pause motion button: its motion follows the system's
+reduced-motion setting, and offscreen diagrams and background tabs stop
+animating. Task-stage buttons, architecture nodes, workflow cards and other
+diagrams give hover and focus feedback; selection remains an explicit click or
+keyboard action. The Animal Loop cards stay in place on hover; only the logo
+lifts. No runtime libraries, remote assets or build step are added.

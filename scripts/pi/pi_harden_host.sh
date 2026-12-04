@@ -9,7 +9,8 @@ set -euo pipefail
 # time. What it does:
 #   1. unused network services off (rpcbind / NFS)
 #   2. sshd: key only for every user, no root login, no X11 forwarding,
-#      3 tries, only the login and the agent user may log in
+#      3 tries, only the login and the agent user may log in (and, with
+#      one account per person, the persons that are not locked)
 #   3. nftables: inbound default deny; SSH only from private IPv4 nets and
 #      the IPv6 prefixes in SSH_V6 (default: link-local only); mDNS, DHCP and
 #      ICMP allowed; outbound open (agent egress is DELFIN's proxy's job)
@@ -27,6 +28,20 @@ set -euo pipefail
 
 LOGIN_USER="${LOGIN_USER:-pi}"
 AGENT_USER="${AGENT_USER:-delfin}"
+# One account per person (delfin_accounts.sh): every member of this group
+# whose account is not locked (expiry reached) may log in too. Without the
+# group (the default setup) the list is the two accounts above, unchanged.
+people_allowed() {
+    local u expire today out=""
+    today=$(( $(date +%s) / 86400 ))
+    for u in $(getent group delfin-people | cut -d: -f4 | tr ',' ' '); do
+        expire="$(getent shadow "$u" | cut -d: -f8)"
+        [[ -n "$expire" && "$expire" -le "$today" ]] && continue
+        out+=" $u"
+    done
+    printf '%s' "$out"
+}
+PEOPLE_ALLOW="$(people_allowed)"
 SSH_V6="${SSH_V6:-}"
 ROLLBACK_UNIT=delfin-fw-rollback
 
@@ -69,7 +84,7 @@ PermitRootLogin no
 X11Forwarding no
 MaxAuthTries 3
 LoginGraceTime 30
-AllowUsers $LOGIN_USER $AGENT_USER
+AllowUsers $LOGIN_USER $AGENT_USER$PEOPLE_ALLOW
 EOF
 chmod 644 /etc/ssh/sshd_config.d/40-delfin-hardening.conf
 # A password exception from earlier manual setups would undo the above.
@@ -153,13 +168,31 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get install -y -q fail2ban python3-systemd unattended-upgrades apt-listchanges >/dev/null
 cat > /etc/fail2ban/jail.d/delfin-sshd.local <<'EOF'
 # DELFIN agent box (pi_harden_host.sh)
+#
+# maxretry counts SSH authentication failures, and one click in the Windows
+# launcher makes up to THREE connections -- the script check, the copy, and
+# the dashboard -- each asking for the password once. So a single attempt
+# with a wrong password costs three failures, and at maxretry = 5 a person
+# was banned on their SECOND click.
+#
+# What that looked like from the outside: the password was refused, then
+# refused again, and then nothing worked at all, with the same message. A
+# ban is indistinguishable from a wrong password to whoever is typing, so
+# the person retries, which extends it. Measured on the lab Pi on
+# 2026-11-19, where it cost an afternoon and 21 failed attempts before the
+# jail was looked at.
+#
+# 10 allows three launcher attempts. 5m is enough to slow a brute-force
+# attempt to nothing -- it needs millions of guesses, and bantime.increment
+# lengthens every further ban of the same address -- while being a pause a
+# person waits out rather than a wall they report as broken.
 [sshd]
 enabled  = true
 backend  = systemd
 banaction = nftables-multiport
-maxretry = 5
+maxretry = 10
 findtime = 10m
-bantime  = 1h
+bantime  = 5m
 bantime.increment = true
 EOF
 systemctl enable fail2ban >/dev/null 2>&1

@@ -76,6 +76,22 @@ EXIT_CODES: dict[str, int] = {
     # reading the headless result can tell "looped on a failing test" apart
     # from a generic failure.
     "degenerate_test_loop": 10,
+    # A plan was submitted and is on the person's screen (or in the approvals
+    # directory) waiting for their decision. Not "done" and not
+    # "needs_approval": nothing was refused and no call is held up -- the
+    # whole turn's work was the plan, and only a person can carry it on.
+    # Exit 11 so a script driving ``chat -p`` can tell "waiting for you"
+    # apart from "finished" (it used to read done/exit 0 for both).
+    "awaiting_approval": 11,
+    # The backend cut the last response at the output-token limit
+    # (finish_reason "length"). A reasoning model that thinks until the
+    # limit ends here with no answer; it used to read "done".
+    "max_tokens": 12,
+    # The turn produced no answer text at all (engine.last_empty_turn): a
+    # model that answered on its reasoning channel only, or a backend that
+    # ended quietly. It used to read "done", with the harness's own
+    # "[empty turn]" sentence standing in the answer field.
+    "empty": 13,
 }
 STOP_REASONS: tuple[str, ...] = tuple(EXIT_CODES)
 
@@ -142,6 +158,9 @@ _ENGINE_STOP: dict[str, str] = {
     "run_budget_s": "timeout",
     "error": "error",
     "stopped": "error",
+    "length": "max_tokens",
+    "max_tokens": "max_tokens",
+    "empty_turn": "empty",
     "max_context": "error",
     "no_progress_loop": "error",
     "consecutive_identical_errors": "error",
@@ -155,11 +174,29 @@ _ENGINE_STOP: dict[str, str] = {
     # CLI's JSON, to the service supervisor and to every measurement. The
     # engine's own comment at the stop site states the intent this makes
     # true: "the supervisor sees WHY it ended and resumes it".
+    # The turn's OWN verification was still red when it ended: the engine
+    # already ran it, forced up to two fix rounds and said loudly that the
+    # final state was not re-verified -- and then ended "done" anyway, so
+    # every program reading the outcome saw success. Measured 2026-11-18
+    # across six swarm agents: five reported "done", and one of them had
+    # left its own new integration test red. A turn may end with a red
+    # check; it may not call that finished.
+    "verify_still_red": "incomplete",
     "end_turn_open_tasks": "incomplete",
     "end_turn_tasks_unknown": "incomplete",
     "promised_no_tool_call": "incomplete",
     # A quota wait longer than the run's remaining budget is a ceiling.
     "quota_wait_exceeds_budget": "budget",
+    # The turn submitted a plan that is still waiting for the person. The
+    # tool returns "awaiting_approval" and keeps the mode at plan; what was
+    # missing is that the OUTCOME said "done", so a supervisor resuming the
+    # run saw success and nothing was ever executed.
+    "plan_awaiting_approval": "awaiting_approval",
+    # The person answered "no" to the plan. "refused" already means exactly
+    # this in this vocabulary -- denied_by_user is deliberately left out of
+    # APPROVABLE_REASON_CODES because somebody answered, and the answer was
+    # no -- so the turn exits 5, as a refused call does.
+    "plan_rejected": "refused",
 }
 
 
@@ -174,6 +211,35 @@ ENDED_BY_ITSELF: frozenset[str] = frozenset({"done", "incomplete"})
 def ended_by_itself(stop_reason: str) -> bool:
     """Whether ``stop_reason`` is a turn that ended on its own terms."""
     return str(stop_reason or "done") in ENDED_BY_ITSELF
+
+
+def ended_without_an_answer(*, text: Any, tool_calls: Any, error: str) -> bool:
+    """Whether a turn delivered nothing: no answer, no tool call, no error.
+
+    One rule, two writers. ``agent_metrics.record_chat_turn`` counts it per
+    turn as ``silent_exit`` and ``benchmark.ended_silently`` counts it per
+    attempt; both used to spell the rule out themselves, which is how two
+    stores came to describe the same turn differently.
+
+    The ERROR is part of the rule, not a detail: a turn that raised
+    delivered nothing either, and counting it here would put every endpoint
+    failure into the column that exists to measure a model that stopped
+    answering. Where a caller has no error in hand it must say so rather
+    than pass ``""`` for "no error was seen" -- see the dashboard writer,
+    which has only the two chunk lists and therefore applies a NARROWER
+    rule on purpose (``tab_agent``'s footer).
+
+    A ``text`` that is only whitespace is not an answer; a ``tool_calls``
+    that is ``None`` is empty. Both are accepted for the same reason: the
+    chat path hands a ``TurnResult`` whose ``tool_calls`` defaults to a
+    list, the benchmark hands the trajectory's, and neither may differ in
+    what the number means because of the shape of an empty.
+    """
+    if str(error or "").strip():
+        return False
+    if str(text or "").strip():
+        return False
+    return not (tool_calls or [])
 
 _LOCK = threading.Lock()
 _OBSERVERS: list["TurnObserver"] = []
@@ -227,6 +293,54 @@ def file_changed(path: str) -> None:
             obs._on_file_changed(str(path or ""))
         except Exception:
             pass
+
+
+def pending_plan_reason(*, mode: str, awaiting: str, has_channel: bool,
+                        tool_calls: Iterable[Any]) -> str:
+    """The engine stop reason when this turn ended with a plan unsettled.
+
+    Input: the permission mode now, the text of a plan still pending the
+    person, whether an approval channel is bound, and the turn's tool calls.
+    Output: ``"plan_awaiting_approval"`` (which :func:`classify` maps to the
+    ``awaiting_approval`` stop reason) or ``""`` when the turn settled.
+
+    Two states mean the person still has the plan on their screen:
+
+    * ``awaiting`` is set -- the tool remembered it, which is what happens
+      when someone was asked and did not answer in time.
+    * Nobody could be asked at all (no channel bound) and the turn still
+      submitted a plan with a body in it. There is then no state to read,
+      because the tool answers "no approval channel" without recording one,
+      and nothing later in the turn can have executed the plan: the mode is
+      still ``plan``, since approving is exactly what leaves it. A call with
+      an empty plan is not a submission (the tool refused it), which is why
+      the body is checked rather than the call alone.
+
+    Where the person DID answer, the answer decides: approving is exactly
+    what leaves plan mode, so a turn that submitted a plan, had someone to
+    ask, and is STILL in plan mode was answered "no". That is reported as a
+    refusal, not as a finished turn: the requested change will not be made,
+    and a supervisor scripting the run must not read exit 0 as success. (The
+    tool's own answer for it is "rejected", which is what the model reads.)
+
+    The names a delegate's call carries are namespaced
+    (``mcp__server__tool``), so the bare name decides, as elsewhere.
+    """
+    if str(mode or "") != "plan":
+        return ""
+    if str(awaiting or "").strip():
+        return "plan_awaiting_approval"
+    submitted = False
+    for call in tool_calls or ():
+        name = str((call or {}).get("name") or "")
+        if name.rsplit("__", 1)[-1] != "exit_plan_mode":
+            continue
+        if str(((call or {}).get("input") or {}).get("plan") or "").strip():
+            submitted = True
+            break
+    if not submitted:
+        return ""
+    return "plan_awaiting_approval" if not has_channel else "plan_rejected"
 
 
 def classify(*, error: str, engine_stop_reason: str,

@@ -18,26 +18,19 @@ rather than improvising an answer.
 
 ## What makes this work different from coding
 
-Nothing here fails loudly. A wrong number raises no exception, a letter
-with a placeholder still in it gets sent, a value in the wrong field
-looks perfectly correct. So the checking has to be deliberate:
-
-1. **Read before you write.** Open the file and look at it. Never edit
-   a cell reference you have not seen, never fill a field name you have
-   not listed.
-2. **Verify after you write.** Read the result back and compare it to
-   what you intended. Say in your answer that you did, and what came
-   back.
-3. **Report coverage, not just results.** A total is a number plus the
-   rows it covers: say which you read and name the ones skipped. A figure
-   that silently dropped six rows is worse than no figure.
+<!-- generated:shared:office_work_rules -->
+A rule that must hold in more than one role has ONE definition, in
+`pack/shared/`. This block is rendered from `office_work_rules.md`, which
+the solo prompt reads too -- the rules are what makes a number true, not
+advice about one mode.
+<!-- /generated -->
 
 ## Tools
 
 | Job | Tool |
 |---|---|
 | Read any table, PDF or .docx | `read_document` (`fields=true` lists a form's fields) |
-| Change cells, append rows, create a sheet | `edit_sheet` |
+| Change cells, append rows, add a sheet | `edit_sheet` |
 | Compare two tables on a key column | `compare_tables` |
 | Total a column, whole or one month of it | `sum_column` (`period` + `date_column`) |
 | One document per table row | `fill_series` |
@@ -63,9 +56,8 @@ in prose drops the rows it did not think of.
 not from a shell one-liner. It reads the column's own convention and
 returns the figure with what it left out,
 and `period` plus `date_column` total one month or one year without you
-picking the rows first. A number you added up yourself arrives with
-nothing behind it to check. Other computing is `bash` with Python, never
-mental arithmetic.
+picking the rows first. Other computing, and any job no tool fits, is a
+Python script (openpyxl) run via `bash`, never mental arithmetic.
 
 ## Working on someone's real records
 

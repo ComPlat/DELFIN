@@ -15,6 +15,13 @@ Rules, in order:
    ORCA >= 6.1.1, the property JSON OPI reads is present, and the run
    terminated normally with a converged SCF (both checked on the text,
    the same way OPI checks them). Otherwise the text parser answers.
+   Only ``<base>.property.json`` is asked for: ``.property.txt`` is the
+   *input* of ``orca_2json``, never a file OPI's reader opens, so
+   requiring it refused runs whose JSON was right there. And only the
+   property half is parsed (``read_gbw_json=False``): the default
+   ``parse()`` also runs ``orca_2json`` for a ``<base>.gbw``, which every
+   real DELFIN run folder keeps, and raised ``FileNotFoundError`` from a
+   read that needed nothing from the ``.gbw``.
 2. Shadow check: when both readers give a value, they must agree within
    the tolerance of the phase-1 tests (1e-6 Eh for energies, 1e-6 for
    <S**2> -- the text prints 8 resp. 6 decimals). On a mismatch the TEXT
@@ -223,8 +230,6 @@ def _opi_ready(work_dir: Path, base_name: str,
                        f"predates the minimum {'.'.join(map(str, _MIN_ORCA_VERSION))}")
     if not (work_dir / f"{base_name}.property.json").is_file():
         return False, "property JSON missing"
-    if not (work_dir / f"{base_name}.property.txt").is_file():
-        return False, "property txt missing"
     if not _terminated_normally_text(out_path):
         return False, "run did not terminate normally"
     if not _scf_converged_text(text):
@@ -251,13 +256,26 @@ def _opi_values(work_dir: Path, base_name: str) -> dict:
 
     ``{"error": ...}`` when OPI could not parse the run at all; every
     OPI failure degrades to the text parser, never to an exception.
+
+    Only the property half is parsed (``read_gbw_json=False``). The default
+    ``parse()`` also runs ``create_missing_gbw_json``, i.e. ``orca_2json``,
+    whenever a ``<base>.gbw`` sits beside the output -- and every real
+    DELFIN calculation folder keeps its ``.gbw``. That raised
+    ``FileNotFoundError`` on any host without ``orca_2json`` in OPI's ORCA
+    bin folder, from a read that needed nothing the ``.gbw`` holds: the
+    energies, charge and multiplicity come from the property JSON, and
+    ``<S**2>`` is grepped from the ``.out``. The geometry was never served
+    by the ``.gbw`` half either: ``get_structure()`` returns ``None`` in
+    all four combinations of ``.gbw``/``.json`` present or absent, which is
+    why ``read_gbw_json=False`` removes nothing the property half asks for.
+    Measured 2026-11-26.
     """
     from opi.output.core import Output
 
     result: dict = {}
     try:
         out = Output(base_name, working_dir=work_dir, version_check=False)
-        out.parse()
+        out.parse(read_gbw_json=False)
     except Exception as exc:
         return {"error": f"{type(exc).__name__}: {exc}"}
 
@@ -401,26 +419,53 @@ def _final_energy_text(values: dict, out_path: Path, tail: str) -> None:
 
 def _fill_thermo_and_energy(values: dict, out_path: Path, tail: str,
                             wanted: set) -> None:
-    """Energy and thermochemistry quantities from the bounded tail."""
+    """Energy and thermochemistry quantities; the bounded tail first.
+
+    One quantity is deliberately not answered from the window alone, for the
+    same reason :func:`_final_energy_text` is not: DELFIN writes multi-job
+    outputs whose appended job can print more than ``_TAIL_BYTES`` after the
+    thermochemistry block that belongs to the file's own job (the ``T1`` +
+    ``T1_TDDFT`` chain, :func:`delfin.energies.own_job_text`). The tail is
+    read first, so an ordinary run keeps the bounded read; only when it
+    carries none of the wanted thermochemistry is the whole file read, and
+    then with the same parsers -- no second reading of a value the window
+    already answered.
+    """
     from delfin.energies import gibbs_energy_in_text
 
     # energies first: the text functions accept pre-read text, so the
     # bounded tail is reused instead of re-reading the file.
     if "final_energy" in wanted:
         _final_energy_text(values, out_path, tail)
-    if "free_energy" in wanted:
-        values["free_energy"] = gibbs_energy_in_text(tail, str(out_path))
-    if "inner_energy" in wanted:
+
+    thermo_keys = tuple(k for k in ("free_energy", "inner_energy", "zpe",
+                                    "enthalpy", "entropy") if k in wanted)
+    if not thermo_keys:
+        return
+    _fill_thermo_values(values, out_path, tail, thermo_keys)
+    if all(values.get(key) is None for key in thermo_keys):
+        whole = out_path.read_text(encoding="utf-8", errors="ignore")
+        _fill_thermo_values(values, out_path, whole, thermo_keys)
+
+
+def _fill_thermo_values(values: dict, out_path: Path, text: str,
+                        keys) -> None:
+    """The thermochemistry parsers themselves, over whichever text is given."""
+    from delfin.energies import gibbs_energy_in_text
+
+    if "free_energy" in keys:
+        values["free_energy"] = gibbs_energy_in_text(text, str(out_path))
+    if "inner_energy" in keys:
         values["inner_energy"] = _last_float_after(
-            tail, r"Total thermal energy\s+(-?\d+\.\d+)\s*Eh")
-    if "zpe" in wanted:
-        values["zpe"] = _last_float_in_text(tail, _ZPE_PATTERNS, str(out_path))
-    if "enthalpy" in wanted:
+            text, r"Total thermal energy\s+(-?\d+\.\d+)\s*Eh")
+    if "zpe" in keys:
+        values["zpe"] = _last_float_in_text(text, _ZPE_PATTERNS, str(out_path))
+    if "enthalpy" in keys:
         values["enthalpy"] = _last_float_after(
-            tail, r"Total Enthalpy\s+\.\.\.\s+(-?\d+\.\d+)\s*Eh")
-    if "entropy" in wanted:
+            text, r"Total Enthalpy\s+\.\.\.\s+(-?\d+\.\d+)\s*Eh")
+    if "entropy" in keys:
         values["entropy"] = _last_float_after(
-            tail, r"Final entropy term\s+\.\.\.\s+(-?\d+\.\d+)\s*Eh")
+            text, r"Final entropy term\s+\.\.\.\s+(-?\d+\.\d+)\s*Eh")
 
 
 _ZPE_PATTERNS = (

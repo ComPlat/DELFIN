@@ -1,6 +1,7 @@
 """Recalc tab: resubmit an existing DELFIN job with edited CONTROL.txt."""
 
 import ipywidgets as widgets
+from . import output_guard
 from IPython.display import clear_output
 
 import re
@@ -76,7 +77,7 @@ def create_tab(ctx):
         layout=widgets.Layout(width='150px'),
     )
 
-    recalc_output = widgets.Output()
+    recalc_output = output_guard.guarded_output()
 
     # -- handlers -------------------------------------------------------
     def refresh_recalc_folders():

@@ -3,8 +3,7 @@ html { scroll-padding-top: 110px; }
 body { --lift: 0 12px 30px #183e6014; }
 .header { position: sticky; top: 0; background: #f7f9fbf5; transition: box-shadow .25s, background .25s; }
 .header.is-scrolled { box-shadow: 0 5px 25px #10283f10; backdrop-filter: blur(14px); }
-.site-tabs a, .header a, .framework-contents a { transition: color .2s, background .2s, border-color .2s; }
-.site-tabs a:hover { background: #628fbf0b; }
+.header a, .framework-contents a { transition: color .2s, background .2s, border-color .2s; }
 .menu-toggle { display: none; }
 .section-rail { position: fixed; right: 12px; top: 50%; transform: translateY(-50%); z-index: 25; display: grid; padding: 8px 0; border: 1px solid #d8e2eb; border-radius: 30px; background: #f7f9fbf2; box-shadow: 0 6px 25px #10283f0b; }
 .section-rail a { position: relative; display: grid; place-items: center; width: 30px; height: 32px; }
@@ -100,7 +99,8 @@ body { --lift: 0 12px 30px #183e6014; }
 }
 @media print {
   .header { position: static; }
-  .section-rail, .mobile-sections, .menu-toggle,   body.navigation-ready { padding-bottom: 0; }
+  .section-rail, .mobile-sections, .menu-toggle { display: none; }
+  body.navigation-ready { padding-bottom: 0; }
 }
 .qm-agent, .qm-box { transition: translate .25s, box-shadow .25s, border-color .25s; }
 @media (hover: hover) {

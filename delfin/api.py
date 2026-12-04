@@ -173,8 +173,25 @@ def pipeline_prepare(
     *,
     capture: bool = True,
 ) -> CommandResult:
-    """Generate a CONTROL template via ``delfin --define <file>``."""
-    argv = ["--define", control_file]
+    """Write a CONTROL template, and an empty input file beside it.
+
+    ``control_file`` names the CONTROL file to WRITE, which is what the word
+    and this tool's own parameter name say, and where the caller asks for it.
+    The first version passed it to ``delfin --define <control_file>`` --
+    and ``--define`` names the INPUT file (``delfin/cli_helpers.py:127``,
+    ``nargs="?"``). So the requested path became an empty input file and the
+    template went to ``CONTROL.txt`` in whatever directory the process ran in:
+    a caller that asked for a template in its workspace got an empty file
+    there and the real one in DELFIN's own checkout, reported only in passing
+    between two "has been created (empty)" lines.
+
+    ``--control`` is the option that names the CONTROL file
+    (``delfin/cli_helpers.py:141``); ``--define`` keeps naming the input, and
+    the input belongs beside the CONTROL file (``delfin/define.py:393-403``).
+    """
+    workspace = Path(control_file).expanduser().resolve().parent
+    argv = [str(workspace), "--control", str(control_file),
+            "--define", "input.txt"]
     if overwrite:
         argv.append("--overwrite")
     return _run_cli(argv, capture=capture)
@@ -725,7 +742,7 @@ class CalculationStatus:
     """How one calculation folder stands, and what says so."""
 
     folder: str
-    state: str                 # succeeded | failed | finished | running | stalled | pending | unknown | missing
+    state: str                 # succeeded | failed | finished | running | interrupted | stalled | pending | unknown | missing
     outcome: str               # the phrase, with its source ("failed (exit code 1025)")
     method: str | None = None  # "PBE0/def2-SVP" when the folder names it
     evidence: list[dict] = field(default_factory=list)   # [{"source", "says"}]
@@ -769,7 +786,78 @@ def _scheduler_jobs_by_dir() -> dict:
     return out
 
 
-def _state_for(outcome: str, age_s, job=None) -> str:
+def _chain_step_witness(folder) -> tuple[str | None, dict | None]:
+    """What a calculation chain knows about *folder*, when it is a chain step's.
+
+    ``(state, evidence)``: state is "running" when the step's runner
+    verifiably still runs, "interrupted" when it verifiably does not (or
+    the folder is an earlier attempt the chain gave up on), None when the
+    chain cannot tell or the folder is no step of one; evidence is the
+    ``{"source", "says"}`` line, None when there is no chain.
+
+    The files alone cannot tell a killed run from a live one: an ORCA run
+    killed mid-optimisation leaves its temporary files and a fresh output
+    behind, and the six-hour clock then says "running". In JC3's live run
+    6 (2026-11-15) calc_status said exactly that about a killed step; the
+    chain's runner record (pid in its namespace, heartbeat) is the witness
+    that knows. Looked up in the folder and at most two levels above it --
+    a step dir, or an attempt dir under one -- never a walk.
+    """
+    from pathlib import Path as _P
+    try:
+        d = _P(folder).resolve()
+    except OSError:
+        return None, None
+    state_file = None
+    for cand in (d, d.parent, d.parent.parent):
+        f = cand / "chain_state.json"
+        try:
+            if f.is_file():
+                state_file = f
+                break
+        except OSError:
+            continue
+    if state_file is None:
+        return None, None
+    try:
+        from delfin.tools.chain_liveness import GONE, RUNNING, runner_liveness
+        from delfin.tools.chain_state import ChainState
+        chain = ChainState.load(state_file)
+    except Exception:
+        return None, None
+
+    def _same(p) -> bool:
+        if not p:
+            return False
+        try:
+            return _P(str(p)).resolve() == d
+        except OSError:
+            return False
+
+    for step in chain.steps:
+        where = f"chain '{chain.name}' step '{step.name}'"
+        if _same(step.work_dir):
+            if step.state not in ("submitted", "running"):
+                return None, {"source": "chain_state.json",
+                              "says": f"{where}: {step.state}"}
+            alive, why = runner_liveness(step)
+            ev = {"source": "chain_state.json", "says": f"{where}: {why}"}
+            if alive == RUNNING:
+                return "running", ev
+            if alive == GONE:
+                return "interrupted", ev
+            return None, ev
+        for att in step.attempts:
+            if _same(att.get("work_dir")):
+                return "interrupted", {
+                    "source": "chain_state.json",
+                    "says": (f"{where}: attempt {att.get('attempt')} ended "
+                             f"({att.get('end') or 'failed'}); the chain is "
+                             f"on attempt {step.attempt}")}
+    return None, None
+
+
+def _state_for(outcome: str, age_s, job=None, chain_state: str | None = None) -> str:
     """The one-word state the outcome phrase, the clock and the scheduler
     agree on. A scheduler job on the folder settles "running"; without
     one, a run with no exit code that has written nothing for
@@ -778,6 +866,10 @@ def _state_for(outcome: str, age_s, job=None) -> str:
     if job is not None:
         return "running"
     state = _state_of(outcome)
+    # A chain's runner record outranks the clock, never the files: an
+    # exit code or a termination line keeps its word.
+    if chain_state and state in ("running", "pending", "unknown"):
+        return chain_state
     if state == "running" and age_s is not None and age_s > STALLED_AFTER_S:
         return "stalled"
     # An input with no output, no job in the scheduler, and nothing
@@ -870,7 +962,10 @@ def calculation_status(folder: str) -> CalculationStatus:
     # is still being written; the scheduler says whether the job is
     # alive. The outcome phrase keeps what the files say, the state
     # says what the rest adds.
-    state = _state_for(outcome, age, job)
+    chain_state, chain_ev = (None, None) if job is not None else _chain_step_witness(d)
+    if chain_ev is not None:
+        evidence.append(chain_ev)
+    state = _state_for(outcome, age, job, chain_state)
     if state == "not started":
         evidence.append({"source": "scheduler + clock",
                          "says": (f"no job lists this folder and nothing was "
@@ -1237,7 +1332,9 @@ def extract_energy_table(
         # these is still running": succeeded / failed / finished /
         # running / stalled / pending / unknown, by the same rule
         # calc_status uses.
-        row["state"] = _state_for(str(row.get("outcome") or ""), row["last_activity_age_s"], job)
+        chain_state = None if job is not None else _chain_step_witness(row["folder"])[0]
+        row["state"] = _state_for(str(row.get("outcome") or ""), row["last_activity_age_s"],
+                                  job, chain_state)
     return rows
 
 
@@ -1366,8 +1463,30 @@ class OrbitalEnergyResult:
     lumo_line: int | None = None
 
 
+#: The marker ORCA writes when a job completed. Kept here rather than
+#: imported so this reader has no import of its own to fail on.
+_ORCA_OK_MARKER = "ORCA TERMINATED NORMALLY"
+
+
 def _read_largest_out(folder: str) -> tuple["Path | None", str, str | None]:
-    """Pick the largest .out, return (path, text, error_or_None)."""
+    """Pick the folder's result output; return (path, text, error_or_None).
+
+    A FINISHED OUTPUT IS PREFERRED OVER A LARGER ONE, and the largest of
+    the finished ones is taken. Size alone picks the wrong file whenever
+    a job was abandoned and rerun: an abandoned run is often BIGGER,
+    because it ran for a long time before it was killed and wrote every
+    SCF cycle while doing so.
+
+    Measured on a real workspace: tddft_pbe0.out was 98,374 bytes and
+    held no absorption block (abandoned mid-SCF), tddft_pbe0_v2.out was
+    86,460 bytes and held the result. Size chose the failure, so every
+    reader built on this one -- eight public functions in this module --
+    reported "no absorption block" while the answer sat beside it.
+
+    Where no output terminated normally the largest is still taken, so a
+    folder of unfinished work reads exactly as before: this prefers a
+    result where one exists and never refuses to read.
+    """
     from pathlib import Path as _P
     p = _P(folder)
     if not p.exists():
@@ -1375,7 +1494,17 @@ def _read_largest_out(folder: str) -> tuple["Path | None", str, str | None]:
     out_files = sorted(p.glob("*.out")) if p.is_dir() else [p]
     if not out_files:
         return None, "", "no ORCA output"
-    target = max(out_files, key=lambda f: f.stat().st_size)
+
+    def _finished(f: "_P") -> bool:
+        try:
+            return _ORCA_OK_MARKER in f.read_text(
+                encoding="utf-8", errors="replace")
+        except Exception:                               # noqa: BLE001
+            return False
+
+    finished = [f for f in out_files if _finished(f)]
+    candidates = finished or out_files
+    target = max(candidates, key=lambda f: f.stat().st_size)
     try:
         text = target.read_text(encoding="utf-8", errors="replace")
     except Exception as exc:
@@ -3405,6 +3534,8 @@ _TOOL_CATALOG: list[dict] = [
      "summary": "Verify Multiwfn/CENSO/ANMR/morfeus availability."},
     {"name": "result_checks", "category": "checks",
      "summary": "Validate a finished run and a chemistry answer's numbers."},
+    {"name": "check_scheme", "category": "checks",
+     "summary": "RDKit-check a reaction scheme read off a page/picture (read-only)."},
     {"name": "mlp_setup_probe", "category": "checks",
      "summary": "Probe GPU partitions, CUDA, ORCA, conda and MLIP envs (read-only)."},
     {"name": "mlp_setup_plan", "category": "checks",
@@ -5216,6 +5347,14 @@ def orca_check_input(calc_description: str) -> dict:
     remaining relevant cards for the described method/job come back as
     ``relevant_cards`` (id, severity, statement, sources). Nothing is run.
 
+    ``ok`` is true only when a check RAN and produced its verdict. Every
+    shipped card is a v1 statement card (no executable ``applies``), so the
+    card store alone cannot fail anything; the keyword dictionary is asked
+    as well, because a name no manual defines is the failure a described
+    calculation most often has. A description that names no keyword at all
+    is refused rather than passed: ``ok: true`` on it would say
+    "nothing wrong with this input" about an input nobody checked.
+
     Args:
         calc_description: JSON object describing the calculation, e.g.
             ``{"keywords": ["RKS", "TightSCF"], "blocks": {"scf":
@@ -5243,6 +5382,25 @@ def orca_check_input(calc_description: str) -> dict:
     except Exception as exc:  # malformed card must not break the answer
         return {"ok": False, "error": str(exc),
                 "findings": [], "relevant_cards": []}
+    # The card store is v1 only, so `found` can never fail anything by
+    # itself. Ask the keyword dictionary too: a name that no shipped record
+    # defines (a mistyped basis set, an invented keyword) is the defect a
+    # described calculation most often carries, and it used to come back as
+    # `ok: true` with an empty findings list. Measured in a real run: a model
+    # sent `nonexistent-basis-xyz` and `{}`, got `ok: true` twice, and wrote
+    # that "a checker that passes deliberate garbage validates nothing".
+    unknown = _unknown_keywords(calc)
+    if unknown:
+        found = list(found) + unknown
+    described = bool(calc.get("keywords") or calc.get("blocks")
+                     or calc.get("method_family") or calc.get("job"))
+    if not described:
+        return {"ok": False,
+                "error": ("calc_description names no keyword, block or "
+                          "method: nothing to check — pass the calculation "
+                          "you intend to run"),
+                "findings": found, "n_findings": len(found),
+                "relevant_cards": []}
     # Cards without an executable check are statements, not findings —
     # but the ones that describe THIS calculation are exactly what the
     # model needs before writing the input, so surface them.
@@ -5261,9 +5419,70 @@ def orca_check_input(calc_description: str) -> dict:
             })
     except Exception:
         pass
-    return {"ok": True, "findings": found, "n_findings": len(found),
+    blocking = [f for f in found if str(f.get("severity")) == "error"]
+    return {"ok": not blocking, "findings": found, "n_findings": len(found),
             "relevant_cards": relevant,
-            "n_relevant_cards": len(relevant)}
+            "n_relevant_cards": len(relevant),
+            "checked": {"keyword_dictionary": True,
+                        "knowledge_cards": len(_ok.cards())}}
+
+
+def _unknown_keywords(calc: dict) -> list:
+    """Findings for every described keyword no shipped record defines.
+
+    The dictionary holds 1,481 ORCA keywords, aliases and block options. A
+    described keyword that resolves nowhere is either a typo or a name that
+    does not exist, and both make the input unrunnable — so it is reported
+    with severity ``error``.
+
+    Two shapes are NOT accusations, and both were measured before this was
+    written: a value that only qualifies a keyword (``CPCM(water)`` — the
+    dictionary holds ``CPCM`` but no solvent names, and DELFIN's own ORCA
+    inputs write the parenthesised form), and a pure number or unit
+    (``5000``, ``300K``) which no record claims to define. The keyword part
+    of a qualified token is what gets checked, so ``CPCM(water)`` is spelled
+    ``CPCM`` before the lookup and never reported as unknown.
+    """
+    from delfin.orca_knowledge.dictionary import explain as _dict_explain
+
+    findings = []
+    seen = set()
+    for raw in calc.get("keywords") or []:
+        word = str(raw).strip()
+        if not word or word in seen:
+            continue
+        seen.add(word)
+        bare = word.split("(", 1)[0].strip() if "(" in word else word
+        if not bare or bare[0].isdigit():
+            continue
+        if _dict_explain(bare) is not None:
+            continue
+        # The dictionary is not the whole of what ORCA knows. ORCA's own
+        # catalog does: the pinned OPI keyword list plus the words ORCA's
+        # parser was measured accepting. Manual 2.16 names STABILITY and
+        # SCFSTABILITY on the simple input line, and the dictionary holds
+        # only STAB/SCFSTAB -- refusing that input as "cannot run as written"
+        # was a false accusation about a calculation that runs. A word
+        # neither witness knows is still the mistyped or invented keyword
+        # this rule exists to catch, so both are asked and only a double miss
+        # is reported.
+        try:
+            from delfin.orca_knowledge import known_keyword as _known
+        except Exception:
+            _known = None
+        if _known is not None and _known(bare):
+            continue
+        findings.append({
+            "id": f"unknown-keyword.{bare.lower()}",
+            "kind": "unknown_keyword",
+            "severity": "error",
+            "statement": (f"{bare} is not a keyword, alias or block option "
+                          f"in ORCA's shipped dictionary (1,481 records): "
+                          f"the input cannot run as written"),
+            "keyword": bare,
+            "sources": [],
+        })
+    return findings
 
 
 def _card_matches(card: dict, calc: dict) -> bool:
@@ -5745,9 +5964,13 @@ def index_new_pdf(
             build_index,
             get_default_index_path,
             get_default_literature_dir,
+            shared_index_reason,
         )
     except Exception as exc:
         return {"ok": False, "error": f"indexer import failed: {exc}"}
+    refused = shared_index_reason(get_default_index_path())
+    if refused:
+        return {"ok": False, "error": refused}
 
     lit = get_default_literature_dir() or _P.home() / "literature"
     final_doc_id = doc_id or p.stem

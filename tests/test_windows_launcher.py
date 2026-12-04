@@ -170,6 +170,9 @@ def test_bootstrap_discovers_environment_without_fixed_installation_path(tmp_pat
         (path / '__init__.py').write_text('')
     for module in ['delfin/cli_voila.py', 'delfin/agent/where.py', 'delfin/dashboard/session.py']:
         (repo / module).write_text('')
+    # voila serves the dashboard; the bootstrap refuses an environment without it.
+    (repo / 'voila').mkdir()
+    (repo / 'voila/__init__.py').write_text('')
     option = '--strict-port' if compatible else '--port'
     (repo / 'delfin/cli_voila.py').write_text(f'def main(argv):\n    print({option!r})\n')
     root = repo / 'env' if source in {'repo-env', 'explicit-repo'} else tmp_path / 'custom environment'
@@ -313,6 +316,9 @@ def _installed_like_an_editable_finder(tmp_path):
     (source / 'delfin/cli_voila.py').write_text(
         'from delfin import __version__\n'
         'def main(argv):\n    print("--strict-port")\n')
+    # voila serves the dashboard; the bootstrap refuses an environment without it.
+    (source / 'voila').mkdir()
+    (source / 'voila/__init__.py').write_text('')
     hook = tmp_path / 'finder hook'
     hook.mkdir()
     # The child must see ONLY this fake: on a machine with DELFIN installed
@@ -331,7 +337,7 @@ def _installed_like_an_editable_finder(tmp_path):
         'class _Finder:\n'
         '    @classmethod\n'
         '    def find_spec(cls, name, path=None, target=None):\n'
-        '        if name == "delfin":\n'
+        '        if name in ("delfin", "voila"):\n'
         f'            return PathFinder.find_spec(name, [{str(source)!r}])\n'
         '        return None\n'
         'sys.meta_path.append(_Finder)\n')
@@ -619,7 +625,18 @@ def test_the_app_and_the_server_agree_on_the_login_key_argument():
     server = (root / 'remote_bootstrap.sh').read_text(encoding='utf-8')
     assert "(Shell-Quote (Get-PersonName)) + ' ' + (Shell-Quote $publicKey)" in app
     assert 'person=${9:-}' in server and 'login_key=${10:-}' in server
-    assert "$options += @('-i',$loginKey.Key)" in app
+    assert "'-i',$loginKey.Key" in app
+    # ...and ONLY that key. Without IdentitiesOnly, -i adds the launcher's
+    # key to the agent's and every default ~/.ssh/id_*, and each one
+    # offered spends one of the server's MaxAuthTries. Where that limit is
+    # low (3 on the lab Pi, measured 2026-11-19) the password prompt is
+    # never reached, or the connection is cut with "Too many
+    # authentication failures" -- indistinguishable, to the person typing,
+    # from a password the server refused.
+    offers = [l for l in app.splitlines() if "$loginKey.Key" in l]
+    assert offers, "the login key is never offered to ssh"
+    for line in offers:
+        assert line.count("IdentitiesOnly=yes") == line.count("'-i'"), line
     assert 'RememberLogin=$rememberToggle.Checked' in app and 'RememberLogin=$true' in app
 
 
@@ -648,9 +665,12 @@ def test_the_check_reports_a_missing_or_changed_copy_and_accepts_an_exact_one(tm
     hb, hl = _digest(_ROOT / 'remote_bootstrap.sh'), _digest(_ROOT / 'remote_launcher.py')
     folder = '.cache/delfin-launcher/' + hb[:16] + hl[:16]
     def check():
-        return subprocess.run(['bash', '-c', _check_script(), 'delfin', folder, hb, hl],
-                              env={'PATH': '/usr/bin:/bin', 'HOME': str(home)},
-                              capture_output=True, text=True, timeout=15).returncode
+        result = subprocess.run(['bash', '-c', _check_script(), 'delfin', folder, hb, hl],
+                                env={'PATH': '/usr/bin:/bin', 'HOME': str(home)},
+                                capture_output=True, text=True, timeout=15)
+        # The app reads the marker on the dashboard connection's output.
+        assert ('DELFIN_SCRIPTS_MISSING' in result.stdout) == (result.returncode == 10)
+        return result.returncode
     assert check() == 10
     copy = home / folder
     assert copy.is_dir() and stat.S_IMODE(copy.stat().st_mode) == 0o700
@@ -706,13 +726,15 @@ def test_the_app_builds_the_remote_command_from_plain_file_paths():
     assert "(Shell-Quote $launcher)" in body
     for word in ('base64', 'Base64', 'gzip', 'GZip', 'eval', 'exec', 'ReadAllBytes'):
         assert word not in body, word
-    # The two scripts reach the server as files (scp) after a short check.
-    sync = re.search(r'^function Sync-ServerScripts\b.*?^\}', app, re.M | re.S).group(0)
-    assert "'System32\\OpenSSH\\scp.exe'" in sync
-    assert "@('remote_bootstrap.sh','remote_launcher.py',($target + ':' + $version.Folder + '/'))" in sync
-    assert 'Get-ScriptCheckCommand $version' in sync
-    # Both connections carry the same OpenSSH protections and the login key.
-    assert "(Get-SSHOptions 'Check') + $identity" in sync and "(Get-SSHOptions 'Copy') + $identity" in sync
+    # The check rides on the start connection; only a missing copy is sent,
+    # as two plain files (scp).
+    assert '$check = Get-ScriptCheckCommand $version' in body
+    assert "return $check + ' && ' + 'bash -ilc '" in body
+    copy = re.search(r'^function Copy-ServerScripts\b.*?^\}', app, re.M | re.S).group(0)
+    assert "'System32\\OpenSSH\\scp.exe'" in copy
+    assert "@('remote_bootstrap.sh','remote_launcher.py',($target + ':' + $version.Folder + '/'))" in copy
+    # The copy carries the same OpenSSH protections and the login key.
+    assert "(Get-SSHOptions 'Copy') + $identity" in copy
     server = (_ROOT / 'remote_bootstrap.sh').read_text()
     assert 'exec "$python" "$launcher_script"' in server
     assert 'base64' not in server and 'eval ' not in server
@@ -726,6 +748,13 @@ def _package_names():
     return module.NAMES
 
 
+#: The package's only C#: one marked block in each of these two files, which
+#: gives the app's window and its shortcuts one taskbar app ID (see
+#: test_csharp_is_only_the_taskbar_identity).
+_TASKBAR_BLOCK = r'# BEGIN taskbar identity.*?# END taskbar identity\n'
+_TASKBAR_FILES = ('DELFIN.ps1', 'Install.ps1')
+
+
 def test_the_package_holds_no_compiled_encoded_or_hidden_code():
     import re
     names = _package_names()
@@ -735,7 +764,11 @@ def test_the_package_holds_no_compiled_encoded_or_hidden_code():
         (r'Add-Type\s+(-TypeDefinition|-MemberDefinition|-Path|-Language)', 'Add-Type with C# source'),
         (r'DllImport|GetDelegateForFunctionPointer|Reflection\.Emit|\[Reflection\.Assembly\]::Load', 'Win32 calls or loaded code'),
         (r'-EncodedCommand|-enc\b|-ec\b', 'encoded command'),
-        (r'(?i)-WindowStyle\s+Hidden|-w\s+hidden', 'hidden window'),
+        # One exception, by name: Install.ps1 puts this switch in the
+        # shortcut's command line so the app's own PowerShell host has no
+        # window. See test_only_the_apps_own_host_window_is_hidden, which
+        # pins that it appears there and in no other line of any file.
+        (r'(?i)-w\s+hidden', 'hidden window'),
         (r'(?i)csc\.exe|Invoke-Expression|\biex\b', 'compiler or expression evaluation'),
         (r'GZipStream|DeflateStream', 'packed data'),
         (r'(?i)DownloadString|DownloadFile|Invoke-WebRequest\s+-Uri\s+["\']?https?://(?!127\.0\.0\.1)', 'download'),
@@ -744,9 +777,47 @@ def test_the_package_holds_no_compiled_encoded_or_hidden_code():
     for name in names:
         if not name.endswith(('.ps1', '.cmd')):
             continue
-        text = (_ROOT / name).read_text(encoding='utf-8')
+        text = (_ROOT / name).read_text(encoding='utf-8').replace('\r\n', '\n')
+        if name in _TASKBAR_FILES:
+            text = re.sub(_TASKBAR_BLOCK, '', text, count=1, flags=re.S)
         for pattern, what in forbidden:
             assert not re.search(pattern, text), f'{name}: {what}'
+
+
+def test_csharp_is_only_the_taskbar_identity():
+    """C# in the package is allowed in exactly two marked blocks, and they
+    do one thing: give the app's window and its shortcuts the same taskbar
+    app ID (System.AppUserModel.ID).
+
+    Without it Windows counts the window as powershell.exe: the open app
+    lit up a pinned "Windows PowerShell" and the pinned DELFIN stayed dark.
+    PowerShell has no way to set an app ID without a Win32 call. Inline C#
+    is also what reputation scanners weigh against a script, which is why
+    the rest of the package still refuses it; this pins the exception to
+    the two calls that earn it.
+    """
+    import re
+    allowed = {
+        'DELFIN.ps1': {'SetCurrentProcessExplicitAppUserModelID'},
+        'Install.ps1': {'SHGetPropertyStoreFromParsingName'},
+    }
+    for name in _package_names():
+        if not name.endswith(('.ps1', '.cmd')):
+            continue
+        text = (_ROOT / name).read_text(encoding='utf-8').replace('\r\n', '\n')
+        blocks = re.findall(_TASKBAR_BLOCK, text, flags=re.S)
+        if name not in allowed:
+            assert not blocks, name
+            continue
+        assert len(blocks) == 1, (name, len(blocks))
+        block = blocks[0]
+        imports = re.findall(r'DllImport\("(\w+)\.dll".*?\]\s*(?:public\s+)?static\s+extern\s+\w+\s+(\w+)', block, flags=re.S)
+        assert {dll for dll, _ in imports} == {'shell32'}, (name, imports)
+        assert {fn for _, fn in imports} == allowed[name], (name, imports)
+        for word in ('Process', 'File', 'Registry', 'WebClient', 'Http', 'Socket', 'LoadLibrary',
+                     'VirtualAlloc', 'Assembly', 'Emit', 'Delegate', 'kernel32', 'advapi32', 'user32'):
+            assert not re.search(r'\b' + word, block), (name, word)
+        assert "$taskbarIdentity = 'DELFIN.SSHDashboard'" in block, name
         # Base64 appears only for the browser URL the server reports
         # (Get-BrowserUrl decodes it) and the test URLs Test-Launcher encodes.
         if name != 'Test-Launcher.ps1':
@@ -771,16 +842,24 @@ def test_every_shipped_text_file_is_plain_text():
 def test_install_creates_standard_shortcuts_to_windows_powershell():
     install = (_ROOT / 'Install.ps1').read_text(encoding='utf-8')
     assert '$shell = New-Object -ComObject WScript.Shell' in install
-    assert "$shell.CreateShortcut((Join-Path ([Environment]::GetFolderPath('Desktop')) 'DELFIN.lnk'))" in install
+    assert "[string]$Desktop = [Environment]::GetFolderPath('Desktop')," in install
+    assert "$shell.CreateShortcut((Join-Path $Desktop 'DELFIN.lnk'))" in install
     assert '$shortcut.TargetPath = "$env:SystemRoot\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"' in install
-    assert "$shortcut.Arguments = '-NoProfile -ExecutionPolicy RemoteSigned -File \"' + $app + '\"'" in install
+    assert ("$shortcut.Arguments = '-NoProfile -ExecutionPolicy RemoteSigned "
+            "-WindowStyle Hidden -File \"' + $app + '\"'") in install
     assert '$shortcut.WindowStyle = 7' in install
     assert "$shortcut.IconLocation = (Join-Path $destination 'DELFIN.ico') + ',0'" in install
     assert '$shortcut.Save()' in install
-    assert "Join-Path $programs 'DELFIN.lnk'" in install
+    assert "[string]$Programs = [Environment]::GetFolderPath('Programs')," in install
+    assert "Join-Path $Programs 'DELFIN.lnk'" in install
     copied = install.split('# Files of earlier versions')[0]
     assert 'Build-Starter' not in copied and 'Starter.cs' not in copied and 'Taskbar.cs' not in copied
-    assert '& (Join-Path' not in install and 'DELFIN.exe' not in install.replace("@('DELFIN.exe',", '')
+    # DELFIN.exe of an earlier version is only removed, or recognised as a
+    # running app before an update (Get-RunningApp); never built or started.
+    import re as _re
+    body = _re.sub(r'(?ms)^function Get-RunningApp\b.*?^\}', '', install)
+    body = '\n'.join(l for l in body.splitlines() if not l.lstrip().startswith('#'))
+    assert '& (Join-Path' not in install and 'DELFIN.exe' not in body.replace("@('DELFIN.exe',", '')
     # An update removes the starter program an earlier version compiled.
     assert "foreach ($old in @('DELFIN.exe','Starter.cs','Build-Starter.ps1','Taskbar.cs'))" in install
     # The app starts its dashboard console as a plain Windows PowerShell.
@@ -796,3 +875,46 @@ def test_the_checksums_match_the_shipped_files():
     assert sorted(listed) == sorted(_package_names())
     for name, digest in listed.items():
         assert hashlib.sha256((_ROOT / name).read_bytes()).hexdigest() == digest, name
+
+
+def test_only_the_apps_own_host_window_is_hidden():
+    """`-WindowStyle Hidden` is allowed in exactly one place.
+
+    The app is a window of its own; the PowerShell console hosting it
+    showed nothing anyone could read, and minimized it was still an empty
+    black taskbar entry that people took for a second, broken program. So
+    the shortcut hides it.
+
+    A hidden PowerShell window is also the shape malware uses, and the
+    shape reputation scanners weigh against a file, which is why the rest
+    of the package still refuses it. This pins the exception to the one
+    line that earns it: the shortcut's own command line. The SSH
+    connection must stay visible -- that is where OpenSSH asks for a
+    password, and a hidden window there would look like a hang.
+    """
+    import re
+    hidden = []
+    for name in _package_names():
+        if not name.endswith(('.ps1', '.cmd')):
+            continue
+        for number, line in enumerate(
+                (_ROOT / name).read_text(encoding='utf-8').splitlines(), 1):
+            if re.search(r'(?i)-WindowStyle\s+Hidden', line) and not line.lstrip().startswith('#'):
+                hidden.append((name, number, line.strip()))
+
+    assert len(hidden) == 1, hidden
+    name, _number, line = hidden[0]
+    assert name == 'Install.ps1', name
+    assert '$shortcut.Arguments' in line, (
+        'only the shortcut that starts the app may hide a window: ' + line)
+    assert 'ssh' not in line.lower()
+
+
+def test_the_shortcut_still_asks_for_minimized_as_well():
+    """A .lnk cannot say "hidden" -- its WindowStyle is normal, minimized
+    or maximized. The switch on the command line does the hiding; the
+    stored style is what Windows falls back to if the switch is ever
+    dropped, and minimized is the better fallback than normal."""
+    install = (_ROOT / 'Install.ps1').read_text(encoding='utf-8')
+
+    assert '$shortcut.WindowStyle = 7' in install

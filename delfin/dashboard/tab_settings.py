@@ -72,6 +72,31 @@ def _subagent_caps_now() -> str:
         return "see delfin/agent/subagents.py"
 
 
+#: Written by delfin-deploy on a box whose admin keeps a copy of the agent
+#: chats (scripts/pi/delfin_review.py); its ``notice=`` line is shown here.
+REVIEW_CONF = "/etc/delfin/review.conf"
+
+
+def review_notice(path: str = REVIEW_CONF) -> str:
+    """The box's notice that the admin reads the agent chats, or ""."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            for line in fh:
+                if line.startswith("notice="):
+                    return line.split("=", 1)[1].strip()
+    except OSError:
+        pass
+    return ""
+
+
+def _review_notice_html(path: str = REVIEW_CONF) -> str:
+    text = review_notice(path)
+    if not text:
+        return ""
+    return ('<div style="margin-top:8px;padding:6px 8px;border-left:3px solid #f9a825;'
+            'background:#fff8e1;color:#5d4037;"><b>Note:</b> ' + html.escape(text) + '</div>')
+
+
 def create_tab(ctx, calc_refs=None, archive_refs=None, office_refs=None):
     """Create the dashboard Settings tab."""
     settings_path = get_settings_path()
@@ -443,7 +468,7 @@ def create_tab(ctx, calc_refs=None, archive_refs=None, office_refs=None):
     jobmon_provider_input = widgets.Dropdown(
         options=[('Agent default', ''), ('KIT Toolbox', 'kit'),
                  ('Anthropic', 'claude'), ('OpenAI', 'openai'),
-                 ('Ollama', 'ollama')],
+                 ('Helmholtz Blablador', 'blablador'), ('Ollama', 'ollama')],
         value='', description='Provider',
         layout=widgets.Layout(width='240px', height='28px'),
     )
@@ -3872,7 +3897,8 @@ def create_tab(ctx, calc_refs=None, archive_refs=None, office_refs=None):
             '<code>PATH</code>, or DELFIN auto-detection. '
             'Passwords are not stored here. Resumable SSH transfers use SSH keys or '
             '<code>ssh-agent</code>.'
-            '</div>'
+            + _review_notice_html()
+            + '</div>'
         )
     )
     # ── helper: standard row layout ─────────────────────────────────────
@@ -4730,9 +4756,9 @@ def create_tab(ctx, calc_refs=None, archive_refs=None, office_refs=None):
         value=(
             '<span style="color:#757575;font-size:12px;">'
             '<b>CLI backend</b> uses your Anthropic subscription via OAuth (no API key needed).<br>'
-            '<b>API backend</b> requires the <code>ANTHROPIC_API_KEY</code> environment variable '
-            '(set it in your shell before launching the dashboard). '
-            'Keys are never stored on disk.'
+            '<b>API backend</b> requires <code>ANTHROPIC_API_KEY</code>. '
+            'Set it under <b>Diagnosis &amp; API key</b> in this tab, or '
+            'export it before launching the dashboard.'
             '</span>'
         ),
     )
@@ -5094,7 +5120,8 @@ def create_tab(ctx, calc_refs=None, archive_refs=None, office_refs=None):
     # again. Nothing ever echoes it, and the status line below is built from
     # credentials.list_credentials(), which masks every value.
     key_name = widgets.Dropdown(
-        options=['KIT_TOOLBOX_API_KEY', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY'],
+        options=['KIT_TOOLBOX_API_KEY', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY',
+                 'BLABLADOR_API_KEY'],
         value='KIT_TOOLBOX_API_KEY',
         layout=widgets.Layout(width='230px'))
     key_value = widgets.Password(
@@ -5364,6 +5391,14 @@ def create_tab(ctx, calc_refs=None, archive_refs=None, office_refs=None):
     # ══════════════════════════════════════════════════════════════════════
     # Main accordion
     # ══════════════════════════════════════════════════════════════════════
+    # Claude Code on the person's PC using this DELFIN agent (remote_gate).
+    try:
+        from delfin.dashboard import claude_access as _claude_access
+        claude_section = _claude_access.build()
+    except Exception as exc:
+        claude_section = widgets.HTML(
+            '<span style="color:#c62828;">Claude Code access unavailable: '
+            + str(exc).replace('&', '&amp;').replace('<', '&lt;') + '</span>')
     main_accordion = widgets.Accordion(
         children=[
             workspace_section,
@@ -5376,6 +5411,7 @@ def create_tab(ctx, calc_refs=None, archive_refs=None, office_refs=None):
             developer_section,
             transfer_section,
             diagnosis_section,
+            claude_section,
         ],
     )
     main_accordion.set_title(0, 'Workspace Paths')
@@ -5388,6 +5424,7 @@ def create_tab(ctx, calc_refs=None, archive_refs=None, office_refs=None):
     main_accordion.set_title(7, 'Developer')
     main_accordion.set_title(8, 'SSH Transfer & Remote Archive')
     main_accordion.set_title(9, 'Diagnosis & API key')
+    main_accordion.set_title(10, 'Claude Code access')
     main_accordion.selected_index = None  # all settings sections collapsed by default
 
     # The sections' rows line up: the first label of a row is a column of

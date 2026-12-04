@@ -467,8 +467,12 @@ def tool_calc_status(folder: str) -> str:
 
     Returns {"folder", "state", "outcome", "method", "evidence",
     "last_activity", "last_activity_age_s"}.
-    state: succeeded | failed | finished | running | stalled | pending |
-    not started | unknown | missing. "stalled" is a run with no exit code
+    state: succeeded | failed | finished | running | interrupted | stalled |
+    pending | not started | unknown | missing. "interrupted" is a step of a
+    DELFIN calculation chain whose run verifiably ended without a result
+    (its process is gone or its heartbeat stopped, said in evidence) --
+    leftover temporary files and a fresh output do not make a run
+    "running". "stalled" is a run with no exit code
     whose files have not been written for over six hours
     (last_activity_age_s says how long); "running" is one written
     recently; "not started" is an input with no output that no scheduler
@@ -627,7 +631,7 @@ def tool_extract_energy_table(
     (succeeded / failed (exit code N) / running or crashed / unknown --
     "no_output" alone does not say which), ``state`` (one word by the
     same rule calc_status uses: succeeded / failed / finished / running /
-    stalled / pending / not started / unknown -- "running" when the
+    interrupted / stalled / pending / not started / unknown -- "running" when the
     scheduler has a job on the folder or it was written recently,
     "stalled" after six hours without a write), ``last_activity`` and
     ``last_activity_age_s`` (when the newest file in the folder was
@@ -1947,6 +1951,140 @@ def tool_hyperpol(extra_args: str = "", allow_mutate: bool = False) -> str:
 
 
 # ---------------------------------------------------------------------------
+# Chemotion ELN (delfin/lab/eln_tools.py). FOUR reads and one write. The
+# write is registered here, on this agent-started server, WITHOUT
+# ``_host_gated`` -- and the omission is the design: this server is started
+# with DELFIN_OPS_ALLOW_MUTATE=1, so the host gate would wave a draft
+# through on a standing permission granted once for calculations. An ELN
+# write is a different act every time (an element the API cannot undelete),
+# so its gate is one approval PER WRITE, filed and signed by a person
+# (delfin/lab/eln_write.py), which no environment variable and no tool
+# argument can satisfy. The reads carry no gate at all.
+# ---------------------------------------------------------------------------
+
+def _eln(name: str, arguments: dict) -> str:
+    """Run one ELN tool function. ``permissions`` stays None on purpose.
+
+    The eln_* entry points take the session's ``KitToolPermissions`` only
+    so a refusal here can SAY which permission mode decided nothing. From
+    this server there is no such session, so None is passed and nothing is
+    read as consent.
+    """
+    from delfin.lab import eln_tools
+    return _safe(name, lambda: eln_tools.execute(name, arguments, None))()
+
+
+def tool_eln_find(collection: str = "", element: str = "samples",
+                  query: str = "", max_pages: int = 20) -> str:
+    """Chemotion ELN read: one collection, or the samples/reactions in it.
+
+    ``query`` is a JSON OBJECT as a string (the search body the server
+    takes). Nothing is written.
+    """
+    args: dict = {"element": element or "samples", "max_pages": max_pages}
+    if collection:
+        args["collection"] = collection
+    if query:
+        args["query"] = query
+    return _eln("eln_find", args)
+
+
+def tool_eln_read(element: str = "samples", id: int = 0) -> str:
+    """Chemotion ELN read: one sample or reaction by id, with its analyses."""
+    return _eln("eln_read", {"element": element or "samples", "id": id})
+
+
+def tool_eln_pending() -> str:
+    """Chemotion ELN: the drafts waiting for a person's approval."""
+    return _eln("eln_pending", {})
+
+
+def tool_eln_draft(element: str = "", name: str = "",
+                   collection_id: int = 0, materials: str = "",
+                   approval: str = "", scheme: str = "") -> str:
+    """Create ONE element in the Chemotion ELN as a DRAFT.
+
+    ``materials`` is a JSON OBJECT as a string (``{"reactants": [ids]}``).
+    ``scheme`` (a reaction drafted from a page or picture) is a JSON
+    OBJECT as a string: the SMILES read off it plus the ``source``
+    page/figure, the same shape ``check_scheme`` takes. A scheme that
+    fails the RDKit check is answered ``scheme_failed`` and files
+    nothing — the refusal arrives before any approval request.
+    Without ``approval`` a request is filed and the refusal names the draft,
+    its id and the person's command; with one, the same body is sent once.
+    """
+    args: dict = {"element": element, "name": name}
+    if collection_id:
+        args["collection_id"] = collection_id
+    if materials:
+        args["materials"] = materials
+    if scheme:
+        try:
+            args["scheme"] = json.loads(scheme)
+        except ValueError as exc:
+            return _dumps({"error": f"scheme must be a JSON object: {exc}",
+                           "code": "bad_scheme"})
+    if approval:
+        args["approval"] = approval
+    return _eln("eln_draft", args)
+
+
+def tool_eln_approve(request_id: str = "") -> str:
+    """Refused: approving an ELN write is a person's command."""
+    return _eln("eln_approve", {"request_id": request_id})
+
+
+def tool_check_scheme(scheme: str = "") -> str:
+    """Check a reaction scheme read off a PDF page or picture, read-only.
+
+    ``scheme`` is a JSON object: ``{"reactants": [SMILES...], "reagents":
+    [SMILES...], "products": [SMILES...], "source": "page 3, scheme 2"}``
+    (reactants/reagents may also be given as a single SMILES string).
+    Every structure is parsed and sanitised with RDKit; the scheme then
+    needs every product element present on the left side and the formal
+    charge to balance across the arrow. Atom counts are NOT required to
+    match — drawn schemes omit byproducts on purpose, and the verdict
+    says so. Nothing is filed, written or sent: this is the check a
+    specialist runs BEFORE ``eln_draft`` (which refuses an unchecked
+    failing scheme itself, whether or not this tool was called).
+    """
+    import json as _json
+    try:
+        data = _json.loads(scheme) if str(scheme).strip() else {}
+    except ValueError as exc:
+        return _dumps({"ok": False,
+                       "reasons": [f"scheme must be a JSON object: {exc}"],
+                       "species": {}, "source": ""})
+    from delfin.lab import scheme_check
+    verdict = scheme_check.check_scheme(data)
+    out = scheme_check._public(verdict)
+    out["summary"] = scheme_check.summarize(verdict)
+    return _dumps(out)
+
+
+def tool_eln_attach(path: str = "", element_type: str = "",
+                    element_id: int = 0, filename: str = "",
+                    approval: str = "") -> str:
+    """Attach ONE file to ONE ELN element, as a DRAFT a person approves.
+
+    ``path`` is a file on this machine (a lab run's export from
+    ``delfin/lab/chemotion.py``, a spectrum). Without ``approval`` the
+    request is filed and the refusal names what would be written, its id and
+    the person's command; with one, the exporter's chunked sequence is sent
+    once. ``element_type`` is the API's own name for the kind (``Sample``,
+    ``Reaction``), because the link request carries it.
+    """
+    args: dict = {}
+    for key, value in (("path", path), ("element_type", element_type),
+                       ("filename", filename), ("approval", approval)):
+        if value:
+            args[key] = value
+    if element_id:
+        args["element_id"] = element_id
+    return _eln("eln_attach", args)
+
+
+# ---------------------------------------------------------------------------
 # geometry_edit — coordinate manipulation on instruction (read-only wrappers
 # over delfin.tools.geometry_edit; chemistry toolset group, never always-on).
 # ---------------------------------------------------------------------------
@@ -2274,5 +2412,27 @@ def run_server(argv: list[str] | None = None) -> None:
     mcp.tool(name="co2")(_host_gated(tool_co2))
     mcp.tool(name="tadf_xtb")(_host_gated(tool_tadf_xtb))
     mcp.tool(name="hyperpol")(_host_gated(tool_hyperpol))
+
+    # e5 — scheme checking. SMILES read off a PDF page or scheme picture,
+    # verified with RDKit; files and writes nothing (see tool_check_scheme).
+    # Registered outside the read-only block above because that block is
+    # slice-pinned by tests/test_a_read_only_tool_is_callable_in_default_mode
+    # to names that are already in the gate's read-only allowlist; until
+    # ``check_scheme`` is added to ``_MCP_READONLY_TOOL_BASES`` (the change
+    # rides in scratch/api_client.patch), the gate treats it as
+    # side-effecting and asks — which for a pure read is the wrong answer,
+    # and the patch is what makes default mode able to answer it.
+    mcp.tool(name="check_scheme")(_safe("check_scheme", tool_check_scheme))
+
+    # Chemotion ELN. The reads are open; ``eln_draft`` is NOT host-gated on
+    # purpose (see the block above): its gate is one person's approval per
+    # write, which this server's standing DELFIN_OPS_ALLOW_MUTATE cannot
+    # stand in for.
+    mcp.tool(name="eln_find")(_safe("eln_find", tool_eln_find))
+    mcp.tool(name="eln_read")(_safe("eln_read", tool_eln_read))
+    mcp.tool(name="eln_pending")(_safe("eln_pending", tool_eln_pending))
+    mcp.tool(name="eln_draft")(_safe("eln_draft", tool_eln_draft))
+    mcp.tool(name="eln_attach")(_safe("eln_attach", tool_eln_attach))
+    mcp.tool(name="eln_approve")(_safe("eln_approve", tool_eln_approve))
 
     mcp.run(transport="stdio")

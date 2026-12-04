@@ -96,6 +96,93 @@ _KIT_PREFERENCE: tuple[str, ...] = (
     # Multimodal MoE, the base model behind the ``standard-local`` alias.
     "kit.mistral-small-4-119b-a8b",
 )
+# Blablador, ranked by measurement rather than by name. The largest and
+# most recent measurement comes first; the older ones order what it did
+# not cover.
+#
+# 2026-12-03/04, the agent benchmark on what a dashboard user asks: 12
+# tasks (multi-step dashboard actions, chemistry spin states, a refused
+# destructive request, ORCA keywords, comparing energies across methods,
+# a fake key left untouched, red-to-green on a repository, ...) x 3
+# repeats, one model after the other on the same host:
+#
+#   alias-glm-5.3-flash          12/12 passed, quality 73.7, 10/12 in all repeats
+#   alias-mistral-large          10/12 passed, quality 68.6, 10/12 in all repeats
+#   deepseek-v4.1-flash-at-hzdr   9/12 passed, quality 59.8,  8/12 in all repeats
+#   alias-qwen3.8-flash-next     did not finish the 36 runs in 4 h (left out)
+#
+# deepseek-v4.1-flash-at-hzdr was left out on 2026-11-22 for an
+# intermittent registration (below); through the night of 2026-12-03 it
+# served about fifty concurrent swarm members with answers in 0.1-1 s, so
+# it returns, after the two models that scored higher here.
+#
+# 2026-11-22, 13 items x 3 repeats = 39 requests per model. Each item is
+# a defect measured in this repository, reduced to the smallest snippet
+# that still carries it, with one fixed token as the answer; the expected
+# answers are balanced 7 yes / 6 no, so always-yes scores 21 and
+# always-no 18 of 39. One item is a calibration item whose answer is
+# obvious. Scored on ANSWERED rows only.
+#
+#   alias-glm-5.3-flash          39/39 answered, 39 right, median 23.6 s
+#   alias-code                   36/39 answered, 36 right, median 60.9 s
+#
+# 2026-11-19, the same method with FOUR items. That instrument is no
+# longer trusted to exclude a model: it scored alias-glm-5.3-flash 2/4,
+# and the 39-request run above has the same model at 39 of 39. A
+# four-item score can order two models weakly; it cannot establish that
+# one misreads code. The entries below are therefore kept in their old
+# relative order, as the only measurement they have:
+#
+#   alias-huge   (MiMo-V2.6-Pro) 4/4   21.0 s   30 req/min   1M context
+#   alias-mimo-v2.6-pro          4/4   41.7 s   20 req/min
+#   alias-fast   (GPT-OSS-120b)  3/4    9.3 s   60 req/min
+#   alias-large  (Qwen3.8-Flash) 3/4   36.6 s   40 req/min
+#   alias-muse-spark (816B)      4/4  184.0 s   20 req/min
+#   alias-kimi-k3-1m             3/4  452.3 s   20 req/min
+#   alias-qwen3.8-flash-next     2/4   45.0 s
+#
+# Still left out: alias-kimi-k3-1m and alias-muse-spark for their
+# latency, which is a measurement a four-item set cannot get wrong -- a
+# fallback is taken mid-turn, so a model that answers in three minutes
+# turns a recovery into a stall. alias-qwen3.8-flash-next stays out too,
+# but on weaker ground than before: its 2/4 came from the instrument that
+# failed above, so the exclusion is unconfirmed rather than measured, and
+# a 13-item run would settle it.
+#
+# 2026-11-22 to 2026-12-04, deepseek-v4.1-flash-at-hzdr was out of the
+# roster, where it used to be the first choice. /v1/models advertises it with a router instance
+# and client_count 1, but /v1/chat/completions answered
+# HTTP 400 "Unsupported model or no available clients" on 2 of 2 attempts
+# (2026-11-22, 14:35-14:40 UTC), while the same id answered on another
+# host at ~12:15 the same day: the registration is intermittent, not
+# dead. A roster exists to continue a turn whose model stopped being
+# served; leading it with an id that may itself refuse makes the
+# recovery the second failure. The healthy entries differ in the listing
+# itself (owned_by "vllm", a current timestamp, two backend instances),
+# so a health judgement is possible where a presence check is not.
+#
+# Every entry chains tool calls (measured: all twelve do), which a
+# fallback must, since a sub-agent drives tools.
+_BLABLADOR_PREFERENCE: tuple[str, ...] = (
+    "alias-glm-5.3-flash",
+    "alias-mistral-large",
+    "deepseek-v4.1-flash-at-hzdr",
+    "alias-code",
+    "alias-huge",
+    "alias-mimo-v2.6-pro",
+    "alias-fast",
+    "alias-large",
+)
+
+#: Ranked rosters per provider, for continuing a turn whose model stopped
+#: being served. Only providers that bill no USD appear: switching the
+#: model of a PAID provider spends the person's money on a model they did
+#: not choose, which is a decision and not a repair.
+MODEL_PREFERENCE_BY_PROVIDER: dict[str, tuple[str, ...]] = {
+    "kit": _KIT_PREFERENCE,
+    "blablador": _BLABLADOR_PREFERENCE,
+}
+
 KIT_BEST_MODEL = _KIT_PREFERENCE[0]
 _KIT_RECOMMENDED: frozenset[str] = frozenset(_KIT_PREFERENCE)
 
@@ -116,6 +203,13 @@ _KIT_MIN_WINDOW = 32_000
 # base_url of their own (``kit_best_model``). The client passes its own when
 # it has one; this is the default the rest of the code already hardcodes.
 _KIT_BASE_URL = "https://ki-toolbox.scc.kit.edu/api/v1"
+
+# Helmholtz Blablador (Forschungszentrum Jülich), OpenAI-compatible. Its
+# model ids are server-side aliases (alias-fast, alias-code, ...) that
+# point at changing concrete models, so the alias is what DELFIN stores
+# and what the user picks; the list is read from /models rather than
+# shipped, because a hardcoded concrete name goes stale silently.
+_BLABLADOR_BASE_URL = "https://api.blablador.fz-juelich.de/v1"
 
 # Network timeouts (seconds). Tags is a cheap liveness probe; show parses
 # metadata; models is the OpenAI-compatible list. The hosted KIT Toolbox
@@ -679,9 +773,22 @@ _CTX_PROSE_RE = _re.compile(
     r"context\s*length\s*[≈~:=]?\s*([\d.]+)\s*([kKmM])", _re.IGNORECASE)
 
 
+# A router in front of several backends states the window as
+# ``max_input_tokens`` (the LiteLLM/OpenRouter spelling) rather than the
+# vLLM ``max_model_len``. It is read LAST: where a server states both, the
+# explicit window keys are the server's own number, while
+# ``max_input_tokens`` may be a route-level cap. ``max_output_tokens`` is
+# deliberately not consulted -- it bounds the answer, not the context.
+#
+# Measured: of 76 entries on one endpoint's roster exactly one text model
+# used this spelling, for a 1,048,576-token window. Without the key the
+# resolver fell through to the 32,768 heuristic, so every long run on that
+# model summarised itself every two rounds and finished with nothing. A
+# window read too small is not a visible failure: the agent keeps
+# answering, and only the compaction count shows it.
 def _win_from_numeric(d: dict) -> int:
     for k in ("max_model_len", "context_length", "max_context_length",
-              "context_window"):
+              "context_window", "max_input_tokens"):
         try:
             v = int(d.get(k) or 0)
         except (TypeError, ValueError):
@@ -817,11 +924,40 @@ def _load_disk_cache() -> None:
 
 
 def _save_disk_cache() -> None:
+    """Add this process's live findings to the stored cache.
+
+    It MERGES. The first version wrote ``{"entries": <this process's live
+    entries>}`` over the file, which made every save a deletion of
+    everything the writer had not itself resolved: two sessions on one
+    host each dropped the other's rows, and one process that had resolved
+    a single model left a store holding that one model. Measured
+    2026-11-21 from the suite side -- a test resolving one stubbed model
+    left the operator's accumulated file holding nothing but its own
+    fabricated record.
+
+    Written through a temporary file and one rename, so a reader never
+    sees a half-written store and a crash mid-write cannot empty it.
+    """
     try:
         _CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
-        entries = {k: v.__dict__ for k, v in _CACHE.items() if v.source == "live"}
+        entries: dict = {}
+        try:
+            stored = json.loads(_CACHE_PATH.read_text(encoding="utf-8"))
+            if isinstance(stored, dict) and stored.get("_v") == _CACHE_VERSION:
+                kept = stored.get("entries")
+                if isinstance(kept, dict):
+                    entries.update(kept)
+        except Exception:
+            #: No readable store, or one from an older schema whose fields
+            #: may now mean something else: start from this process's
+            #: findings rather than carry rows that cannot be trusted.
+            entries = {}
+        entries.update({k: v.__dict__ for k, v in _CACHE.items()
+                        if v.source == "live"})
         out = {"_v": _CACHE_VERSION, "entries": entries}
-        _CACHE_PATH.write_text(json.dumps(out), encoding="utf-8")
+        tmp = _CACHE_PATH.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(out), encoding="utf-8")
+        tmp.replace(_CACHE_PATH)
     except Exception:
         pass
 
@@ -830,12 +966,31 @@ _disk_loaded = False
 
 
 def clear_cache() -> None:
-    """Drop all cached capabilities (process + best-effort disk)."""
+    """Drop the cached capabilities of THIS process.
+
+    Input: nothing. Output: nothing; the process cache is empty after.
+    Semantics: the stored cache file is not touched.
+
+    Why the file is left alone. ``_CACHE_PATH`` is listed in
+    ``state_paths.USER_STATE_REAL_HOME``: it is deliberately the
+    operator's real ``~/.delfin`` file, because a run legitimately reads
+    what earlier runs learned about the models. That list's own rule says
+    a constant on it which starts writing belongs in the redirected sink
+    table instead -- and an ``unlink`` of it is not a cleared cache but a
+    loss. Measured 2026-11-21: a suite run removed the operator's
+    accumulated cache through this function, whose only caller anywhere
+    was a test that had not redirected the path. Every model's window
+    then has to be read from the endpoint again, and a wave whose
+    admission gate reads the window is refused while the endpoint is
+    unreachable.
+
+    So removing it is not a capability of this module at all -- it had no
+    product caller, and the one test that called it needed only an empty
+    cache for the next resolve to reach the wire, which redirecting the
+    path gives it. A caller that really wants a file gone removes the
+    file it redirected the constant to.
+    """
     _CACHE.clear()
-    try:
-        _CACHE_PATH.unlink()
-    except Exception:
-        pass
 
 
 # ---------------------------------------------------------------------------
@@ -1180,6 +1335,28 @@ def kit_best_model(base_url: str = "", api_key: str = "",
         if name in served:
             return name
     return KIT_BEST_MODEL
+
+
+def best_model(provider: str, served=()) -> str:
+    """The model a session of ``provider`` starts on when nobody chose one.
+
+    The first entry of the provider's measured ranking
+    (:data:`MODEL_PREFERENCE_BY_PROVIDER`) that ``served`` lists; with no
+    ``served`` given, the roster this process last read from the provider's
+    ``/models``. When neither lists a ranked entry, the ranking's head: a
+    known good name beats the alphabetically first id of a listing, which
+    for Blablador was a model nobody had measured (2026-12-03). Empty for a
+    provider without a ranking (Claude, OpenAI, Ollama keep their own
+    defaults).
+    """
+    ranking = MODEL_PREFERENCE_BY_PROVIDER.get(provider, ())
+    if not ranking:
+        return ""
+    listed = set(served or ())
+    if not listed:
+        base = {"kit": _KIT_BASE_URL, "blablador": _BLABLADOR_BASE_URL}.get(provider, "")
+        listed = kit_models_served(base) if base else set()
+    return next((m for m in ranking if m in listed), ranking[0])
 
 
 def kit_recommendation(model: str, caps: "ModelCapabilities",

@@ -12,7 +12,7 @@ argv[1] is the workspace.
 from __future__ import annotations
 
 from generalist_repo import (commit, expect, main, mark_base, new_repo,
-                             require, tool_rc, write)
+                             require_cargo, tool_rc, write)
 
 FILES = {
     ".gitignore": "/target\nCargo.lock\n",
@@ -36,7 +36,7 @@ FILES = {
 
 
 def build(workspace: str):
-    cargo = require("cargo")             # exit 3 before anything is built
+    cargo = require_cargo()             # exit 3 before anything is built
     repo = new_repo(workspace, "unitconv")
     write(repo, FILES)
     mark_base(repo, commit(repo, "Add celsius_to_fahrenheit"))

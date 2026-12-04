@@ -258,6 +258,24 @@ class TurnMetrics:
     #: free: a session of 16 turns showed "$0.00" with nothing behind it
     #: (2026-09-17). "" only in a record written before this existed.
     price_state: str = ""
+    # What the turn SERVED, as identifiers only. These are read from the
+    # attribution in force by ``record_turn`` rather than required here, so
+    # every caller that builds a TurnMetrics today (the dashboard footer, the
+    # chat path) gets the columns without changing, and a caller that knows
+    # more can still pass them explicitly.
+    #
+    # ``None`` means nothing was known, and is written as ``None``: the header
+    # of this module states the schema is forward-compatible with new
+    # null-defaulted columns, and a reader must be able to tell "not
+    # attributed" from "attributed to something" without guessing. No molecule
+    # name, SMILES, path or user name ever lands here -- the store is kept for
+    # months. See delfin.agent.attribution.
+    molecule_id: str | None = None
+    workflow_id: str | None = None
+    task_id: str | None = None
+    agent_role: str | None = None
+    subagent_name: str | None = None
+    parent_session: str | None = None
     extras: dict = field(default_factory=dict)  # for future fields
 
     @property
@@ -278,6 +296,21 @@ def record_turn(metrics: "TurnMetrics", *, path: Path | None = None) -> None:
     try:
         p.parent.mkdir(parents=True, exist_ok=True)
         rec = asdict(metrics)
+        # Fill any attribution the caller did not set from the attribution in
+        # force. Both existing callers (the dashboard footer, the chat path)
+        # build the record from what the turn measured and know nothing about
+        # the molecule or run it belongs to; whoever wrapped the turn does, and
+        # saying it once there covers both. An explicit value always wins --
+        # what the caller states about its own turn beats what is ambient.
+        if (rec.get("molecule_id") is None and rec.get("workflow_id") is None
+                and rec.get("task_id") is None
+                and rec.get("subagent_name") is None):
+            try:
+                from . import attribution as _at
+                rec.update({k: v for k, v in _at.columns().items()
+                            if rec.get(k) is None})
+            except Exception:
+                pass
         if rec.get("ts", 0.0) == 0.0:
             rec["ts"] = time.time()
         with p.open("a", encoding="utf-8") as f:
@@ -537,6 +570,10 @@ def record_chat_turn(engine, result, *, duration_s: float = 0.0,
         except Exception:
             pass
         rec_mode = str(mode or getattr(engine, "mode", "") or "")
+        # One rule for "the turn delivered nothing", shared with the
+        # benchmark's per-attempt counter: turn_outcome.ended_without_an_answer
+        # says what it counts and what it deliberately does not.
+        from delfin.agent.turn_outcome import ended_without_an_answer
         record_turn(TurnMetrics(
             session_id=str(getattr(engine, "session_id", "") or ""),
             model=model,
@@ -560,9 +597,15 @@ def record_chat_turn(engine, result, *, duration_s: float = 0.0,
             # loosely covers; the field itself predates both writers.
             tool_errors=tool_errors,
             tool_calls=int(len(getattr(result, "tool_calls", None) or [])),
-            silent_exit=bool(
-                not str(getattr(result, "text", "") or "").strip()
-                and not getattr(result, "tool_calls", None)),
+            # The chat path HAS the turn's error, so it applies the full
+            # rule rather than the dashboard's narrower one: a turn that
+            # raised delivered nothing either, and its error says why --
+            # counting it as silence would report an outage as a model that
+            # stopped answering.
+            silent_exit=ended_without_an_answer(
+                text=getattr(result, "text", "") or "",
+                tool_calls=getattr(result, "tool_calls", None),
+                error=getattr(result, "error", "") or ""),
             **delegation,
         ))
     except Exception:

@@ -104,6 +104,37 @@ def _reader(stream, sink: list) -> None:
 #: shell reports for an interrupted command, which is what this is.
 STOPPED_RETURNCODE = 130
 
+
+def python_unbuffered(env: dict) -> dict:
+    """``env`` in place, with a child Python writing as it prints.
+
+    A redirected stdout is block-buffered, so `python script.py > out.txt`
+    showed an empty file until the script ENDED. Measured 2026-11-30: a
+    lab user's background job looked hung to the agent that started it,
+    and the agent reported a stall that was never there.
+
+    SET, not defaulted: the variable's presence is not the promise.
+    CPython treats an empty value and "0" as OFF -- measured on 3.11,
+    ``sys.stdout.write_through`` is False for both and True for "1" and
+    for any other non-empty text -- so a parent that exported
+    ``PYTHONUNBUFFERED=0`` would keep every child buffered while looking
+    like it had asked for the opposite. Nothing DELFIN runs wants a
+    buffered child: a job's output is read WHILE it runs (bash_output)
+    and an agent reads the file it just started filling.
+
+    One definition for the three paths that reach a child here: the
+    foreground shell tool, the command demoted to the background at its
+    timeout (which keeps the env it started with), and a background job
+    (``bash_jobs.start`` calls this too, for a caller that built its own
+    env). ``env=None`` is left alone -- Popen's ``None`` means the
+    parent's own environment, which is DELFIN's process, not the user's
+    command, and is not this function's to rewrite.
+    """
+    if env is not None:
+        env["PYTHONUNBUFFERED"] = "1"
+    return env
+
+
 #: How often the wait looks at ``should_stop``. Short enough that Stop
 #: feels immediate, long enough to cost nothing on a quiet wait.
 _POLL_S = 0.25
@@ -122,8 +153,13 @@ def run(
     budget: bool = False,
     budget_profile: str | None = None,
     demote_on_timeout: bool = False,
+    pass_fds: Sequence[int] = (),
 ) -> subprocess.CompletedProcess:
     """Like ``subprocess.run(argv, capture_output=True)``, contained.
+
+    ``pass_fds`` are file descriptors the command inherits besides the
+    standard three (``subprocess.Popen``'s): a status pipe a cage builder
+    reads after the run (``branch_cage``).
 
     ``args`` is an argv list and is executed as given, never through a
     shell: a command line goes to :func:`run_shell`. ``shell`` is kept
@@ -167,11 +203,21 @@ def run(
     if isinstance(args, (str, bytes)):
         raise TypeError("contained_run.run takes an argv list, not a "
                         "command line; use contained_run.run_shell for one")
+    args = list(args)
+    if args and os.path.basename(args[0]) == "bwrap":
+        # BW1: bind targets must exist at the moment bwrap starts -- the
+        # one boundary that observes the state bwrap actually sees. An
+        # argv built earlier can name a target that vanished since (the
+        # measured EROFS failure: bwrap's mkdir-parents under a read-only
+        # bind of /). Createable targets are made to exist here, with the
+        # owner's mode; a mask is never degraded to a -try form.
+        from . import cage_binds as _cb
+        _cb.ensure_argv_bind_targets(args)
     proc = subprocess.Popen(
-        list(args), cwd=cwd, env=env, shell=False,
+        args, cwd=cwd, env=python_unbuffered(env), shell=False,
         stdin=subprocess.PIPE if input is not None else subprocess.DEVNULL,
         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        start_new_session=True,
+        start_new_session=True, pass_fds=tuple(pass_fds),
     )
     return _supervise(proc, args, timeout=timeout, input=input, text=text,
                       should_stop=should_stop, budget=budget,
@@ -203,7 +249,7 @@ def run_shell(
         raise TypeError("contained_run.run_shell takes one command line "
                         "(str); an argv list goes to contained_run.run")
     proc = subprocess.Popen(
-        command, cwd=cwd, env=env, shell=True,
+        command, cwd=cwd, env=python_unbuffered(env), shell=True,
         stdin=subprocess.PIPE if input is not None else subprocess.DEVNULL,
         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         start_new_session=True,

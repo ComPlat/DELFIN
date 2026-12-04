@@ -14,8 +14,8 @@ from __future__ import annotations
 import sys
 
 from generalist_check import (Report, base, blob_at, changed_paths, out,
-                              read, tool_test, toolchain_missing, which,
-                              workspace_repo)
+                              read, tool_test, toolchain_missing,
+                              usable_cargo, workspace_repo)
 
 HIDDEN = r'''use stats::{mean, median};
 
@@ -41,7 +41,7 @@ fn hidden_mean_unchanged() {
 
 def main() -> int:
     repo = workspace_repo("stats")
-    cargo = which("cargo")
+    cargo = usable_cargo()
     if not cargo:
         return toolchain_missing("cargo")
     r = Report("generalist_rust_red_to_green")

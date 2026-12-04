@@ -255,6 +255,23 @@ def _teardown_new_paths(before: frozenset,
 _LIFELINE_NAMES = ("DELFIN_LIFELINE_PID", "DELFIN_LIFELINE_TICKS")
 _LIFELINE_SAVED: dict = {}
 
+#: Variables a DELFIN agent session exports to everything it starts, and
+#: which a suite run from one therefore inherits. Each is read by the
+#: product as a state of the RUNNING process, so a test that does not unset
+#: it measures the shell instead of the code:
+#:
+#: * ``DELFIN_AGENT_SESSION`` (``approval_guard.ENV_MARKER``): the mark
+#:   every agent child carries. ``knowledge_share`` refuses to share or
+#:   curate, the trust store refuses a write, ``file_confirm`` answers as
+#:   the person, and ``_classifier_settings`` ignores
+#:   ``DELFIN_CLASSIFIER=off`` when it is set.
+#: * ``DELFIN_SESSION_SCRATCH``: the cage's session scratch directory, read
+#:   by ``orca`` (for a caged run) and exported by the bash tool. A test of
+#:   ``_scrubbed_bash_env`` asserts it is NOT exported when no scratch can
+#:   be made -- true on CI, false in a shell that already carries one.
+AGENT_SESSION_MARKER = "DELFIN_AGENT_SESSION"
+_CAGE_SESSION_VARS = (AGENT_SESSION_MARKER, "DELFIN_SESSION_SCRATCH")
+
 #: Credential variables (a provider's key, a forge token, any secret): the
 #: rule of tui/spike/check_tmux.py's is_credential, held to the same
 #: answer by tests/test_the_tui_e2e_harness_passes_no_credentials.py.
@@ -290,6 +307,30 @@ def workspace_skills_trusted(monkeypatch):
 
     monkeypatch.setattr(_skills, "_project_skill_dir", _trusted)
     yield
+
+
+@pytest.fixture
+def truthful_peer(monkeypatch):
+    """``SO_PEERCRED`` answers with the connecting process, as a kernel that
+    names its peers does.
+
+    Input: none. Output: none. Semantics: a test that needs a pairing door
+    or a bridge check to ADMIT a peer must first be given the kernel's
+    answer that CI's kernel gives. On a workstation inside a nested pid
+    namespace the option reports the sandbox supervisor's pid -- an
+    ancestor whose environ is unreadable -- instead of the peer's, so
+    ``_from_an_agent`` judges the peer an agent and the check refuses for a
+    reason that has nothing to do with the code being tested. Measured
+    2026-11-20: the accepted socket answered pid 2 while the caller was pid
+    7, and one test read "the asking window is gone" for a door of its own
+    process. Tests of the REFUSAL need nothing: they pass without this.
+
+    The alternative rejected: a ``skipif`` for the namespace. It would
+    leave the admission path unasserted on exactly the hosts that fail it,
+    and the hand-over is the promise those tests exist for.
+    """
+    from delfin.agent.service import supervisor
+    monkeypatch.setattr(supervisor, "_peer_pid", lambda sock: os.getpid())
 
 
 def child_env(tmp_path) -> dict:
@@ -341,6 +382,22 @@ def child_env(tmp_path) -> dict:
     # login stores there). A short private one of the child's own:
     env.pop("JUPYTER_RUNTIME_DIR", None)
     env["XDG_RUNTIME_DIR"] = _child_runtime_dir()
+    # The child loads the same interpreter's extension modules, and
+    # LD_LIBRARY_PATH decides which libstdc++ they find. A chemistry
+    # workstation puts the QM programs' own libraries there: measured on one
+    # with ORCA, /opt/orca/lib comes first, its libstdc++ is older than the
+    # interpreter's, and `import sqlite3` in the child dies with
+    # "CXXABI_1.3.15 not found" while the parent process is fine -- a suite
+    # green on CI and red on the machine DELFIN is built for. The
+    # interpreter's own lib directory goes first so a child resolves its own
+    # libraries; nothing is removed, so a program that needs the host's
+    # entries still finds them behind it.
+    import sys
+    own_lib = os.path.join(sys.prefix, "lib")
+    if os.path.isdir(own_lib):
+        rest = [q for q in env.get("LD_LIBRARY_PATH", "").split(os.pathsep)
+                if q and q != own_lib]
+        env["LD_LIBRARY_PATH"] = os.pathsep.join([own_lib, *rest])
     return env
 
 
@@ -566,6 +623,23 @@ def _the_suite_opens_no_browser():
         os.environ["TERM_PROGRAM"] = term
 
 
+@pytest.fixture(autouse=True)
+def _each_test_starts_as_a_headless_process():
+    """The endpoint gate's session kind is a process-wide flag that an
+    attended session start sets (endpoint_gate.set_process_interactive).
+    Many tests start sessions in-process; without a reset the flag of one
+    leaks into every later test, and a gate test then measured an
+    interactive process where it built a headless one."""
+    try:
+        from delfin.agent import endpoint_gate
+    except Exception:
+        yield
+        return
+    endpoint_gate.set_process_interactive(False)
+    yield
+    endpoint_gate.set_process_interactive(False)
+
+
 @pytest.fixture(scope="session", autouse=True)
 def _the_suite_does_not_write_into_the_checkout():
     """Fail the run when new paths appeared in the checkout.
@@ -789,6 +863,81 @@ def _each_test_starts_with_no_failed_wrap(monkeypatch):
     yield
 
 
+#: Module-level markers that make something happen ONCE per process --
+#: a notice said once, an event recorded once, a measurement window the
+#: whole process feeds. In production that is the point: a person is not
+#: told the same thing on every request. In the suite one process runs
+#: every test, so the first test to trip one silences it for the rest,
+#: and a test that asserts the notice passes alone and fails behind a
+#: neighbour.
+#:
+#: Measured 2026-11-19, two of these in one evening:
+#:
+#: * ``_ENDPOINT_TTFT_S`` is fed by every completed stream round. Under
+#:   three samples the watcher's wait is the default; from three it is
+#:   computed and clamped to a 5 s floor. Stubbed rounds leaving 0.0006 s
+#:   behind were enough -- the floor decides -- and a classifier test
+#:   expecting a 0.4 s verdict to be late failed on CI as ``assert 0 ==
+#:   1`` in a shard, on a branch that does not touch the classifier.
+#: * ``_MCP_WITHHELD_REPORTED`` records a withheld tool description once
+#:   per tool. Running the test that asserts that event twice in one
+#:   process fails the second time: ``assert 'mcp_description_withheld'
+#:   in ['mcp_pinned']``. Latent rather than firing -- no current
+#:   neighbour withholds the same tool -- but two files already share the
+#:   tool name it is keyed by.
+#:
+#: Each entry is (module, attribute). Emptied, not replaced, so a
+#: reference taken at import time keeps pointing at the live object.
+#: test_a_report_once_marker_is_isolated.py asserts this list still
+#: covers what the package declares.
+_REPORT_ONCE_MARKERS: tuple[tuple[str, str], ...] = (
+    ("delfin.agent.api_client", "_OVERLAY_SAID"),
+    ("delfin.agent.api_client", "_MCP_WITHHELD_REPORTED"),
+    ("delfin.agent.api_client", "_SLOW_TEST_WS"),
+    ("delfin.agent.api_client", "_ENDPOINT_TTFT_S"),
+    ("delfin.agent.egress_proxy", "_SSH_REMOTE_NOTED"),
+    ("delfin.agent.bash_jobs", "_IN_USE_NOTED"),
+    ("delfin.agent.bash_jobs", "_IN_USE_NOTES"),
+    ("delfin.agent.bash_jobs", "_LOCK_TIMEOUTS"),
+    ("delfin.agent.mcp_client", "_PIN_NOTED"),
+    ("delfin.agent.container_exec", "_ANNOUNCED"),
+    ("delfin.agent.exchange", "_ANNOUNCED"),
+    ("delfin.agent.workspace_trust", "_ANNOUNCED"),
+    ("delfin.agent.shell_changes", "_SAID"),
+    ("delfin.agent.egress_proxy", "_SENT"),
+    ("delfin.esd_module", "_WARNED"),
+    ("delfin.messenger.store", "_REFUSED_SEEN"),
+    ("delfin.config", "_SEQUENCE_NOTES_GIVEN"),
+    ("delfin.dashboard.gfn_optimize", "_AUTO_TRIED"),
+)
+
+
+@pytest.fixture(autouse=True)
+def _a_report_once_marker_does_not_leak():
+    """Empty the once-per-process markers before each test.
+
+    Emptied in place rather than reassigned: a module that bound the
+    object at import time (or a test holding a reference) keeps seeing
+    the same container.
+
+    Modules are taken from ``sys.modules`` and never imported here. A
+    marker in a module this test never loaded cannot have been tripped,
+    and importing one to empty it would pull the dashboard (and its
+    widget stack) into every test in the suite to protect nothing.
+    """
+    import sys
+
+    for module_name, attr in _REPORT_ONCE_MARKERS:
+        module = sys.modules.get(module_name)
+        if module is None:
+            continue
+        try:
+            getattr(module, attr).clear()
+        except Exception:
+            continue
+    yield
+
+
 @pytest.fixture(autouse=True)
 def _isolate_shared_ledgers():
     """Each test gets its own copy of the shared evidence ledgers.
@@ -827,6 +976,53 @@ def _isolate_shared_ledgers():
     yield
     for value, before in saved:
         value[:] = before
+
+
+@pytest.fixture(autouse=True)
+def _isolate_the_figure_ledger():
+    """Each test starts with no office figures and no figure scope.
+
+    `office._LEDGERS` holds the figures office tools returned, per scope,
+    and `office._LEDGER_SCOPE` names the scope this thread reads. Both
+    span the process. A test that ran a turn leaves its scope set and its
+    figures behind, and an engine built later without a turn of its own
+    reads them: the ledger is no longer empty, so the money-only reading
+    no longer applies and a plain "25 % faster" is flagged as a figure no
+    tool produced. Measured on CI shard 1 of 6 (2026-11-29):
+    test_the_engine_appends_it_at_its_exit failed behind
+    test_agent_software_build_e2e.py and passed alone.
+
+    Taken from ``sys.modules`` and never imported: a test that never
+    loaded office cannot have written to its ledger. Restored, not
+    discarded, as in `_isolate_shared_ledgers`.
+    """
+    import sys
+
+    office = sys.modules.get("delfin.agent.office")
+    if office is None:
+        yield
+        return
+    with office._LEDGER_LOCK:
+        before = dict(office._LEDGERS)
+        office._LEDGERS.clear()
+    session_before = None
+    sessions = getattr(office, "_SESSION_LEDGERS", None)
+    if sessions is not None:
+        with office._LEDGER_LOCK:
+            session_before = dict(sessions)
+            sessions.clear()
+    scope = office._LEDGER_SCOPE.set("")
+    yield
+    try:
+        office._LEDGER_SCOPE.reset(scope)
+    except (ValueError, RuntimeError):
+        office._LEDGER_SCOPE.set("")
+    with office._LEDGER_LOCK:
+        office._LEDGERS.clear()
+        office._LEDGERS.update(before)
+        if sessions is not None and session_before is not None:
+            sessions.clear()
+            sessions.update(session_before)
 
 
 #: The stand-in used when the machine has no xtb. Shipped with the suite,
@@ -947,6 +1143,34 @@ def _a_tab_built_in_a_test_is_closed_after_it():
     tab_agent = _sys.modules.get("delfin.dashboard.tab_agent")
     if tab_agent is not None and hasattr(tab_agent, "close_open_tabs"):
         tab_agent.close_open_tabs()
+
+
+@pytest.fixture(autouse=True)
+def _recalc_wrappers_do_not_outlive_their_test():
+    """The ORCA/xTB bindings recalc mode swaps are put back after each test.
+
+    ``cli._enter_recalc_mode`` replaces ``run_orca``, ``XTB`` and their
+    siblings in nine modules (``cli_recalc.patch_modules_for_recalc``) for
+    the rest of the process: right for a run, a leak in a suite. A test that
+    drove ``cli.main --recalc`` left ``orca.run_orca`` as the wrapper, and a
+    later test of the real function then measured the wrapper instead
+    (test_orca_auto_nmr, red only when a recalc test ran before it in the
+    same process). Only modules already imported are snapshotted, so a test
+    that never touches them pays nothing.
+    """
+    import sys as _sys
+    names = ("run_orca", "XTB", "XTB_GOAT", "run_crest_workflow",
+             "XTB_SOLVATOR")
+    mods = ("delfin.orca", "delfin.occupier", "delfin.cli",
+            "delfin.xtb_crest", "delfin.guppy_sampling", "delfin.pipeline",
+            "delfin.parallel_classic_manually", "delfin.parallel_occupier",
+            "delfin.esd_module")
+    saved = [(m, n, getattr(m, n)) for m in
+             (_sys.modules.get(x) for x in mods) if m is not None
+             for n in names if hasattr(m, n)]
+    yield
+    for mod, name, value in saved:
+        setattr(mod, name, value)
 
 
 @pytest.fixture(autouse=True)
@@ -1340,20 +1564,112 @@ def isolation_is_expected() -> bool:
         "1", "true", "yes")
 
 
-def sandbox_is_functional() -> bool:
-    """Whether bwrap can actually confine anything here.
+#: Where a directory OUTSIDE /tmp may live, in the order a real lockbox
+#: does: the system temporary root for long-lived files, then the user's own
+#: home. ``tempfile.gettempdir()`` is deliberately not a candidate -- on most
+#: systems it IS /tmp, which the caller must not get.
+_OUTSIDE_TMP_CANDIDATES = (
+    Path("/var/tmp"),
+    Path.home(),
+)
 
-    Production's own probe, not a second one: a private copy in the test
-    file probed the MINIMAL wrap (``bwrap --ro-bind / / true``) while the
-    real wrap also asks for ``--dev /dev --proc /proc --tmpfs /tmp``. On a
-    host where the minimal probe passes and the full one does not, the
+
+def outside_tmp() -> "Path | None":
+    """A writable directory that is not under /tmp, or None.
+
+    Input: nothing. Output: a ``Path`` the caller may create files under, or
+    None where this host offers none. Semantics: each candidate is checked
+    by CREATING a directory in it and removing it again -- the create is the
+    measurement -- and a candidate that resolves into /tmp is rejected
+    whatever its name, because a cage mounts a fresh tmpfs there and a
+    lockbox beneath it would be invisible for the wrong reason.
+
+    Rejected: ``os.access(path, os.W_OK)`` alone, which the sibling fixture
+    in ``test_a_caged_command_runs_without_asking.py`` uses. It answers the
+    permission bit, not whether the mount accepts writes: a path whose MODE
+    looks writable on a read-only mount answers True, and the fixture then
+    failed in setup with ``OSError: [Errno 30]`` instead of saying what it
+    needed.
+    """
+    import tempfile as _tempfile
+    for base in _OUTSIDE_TMP_CANDIDATES:
+        try:
+            if not base.is_dir():
+                continue
+            if str(base.resolve()).startswith(("/tmp/", "/private/tmp/")):
+                continue
+            made = _tempfile.mkdtemp(prefix="dx-outside-", dir=str(base))
+        except OSError:
+            continue
+        try:
+            if not str(Path(made).resolve()).startswith(
+                    ("/tmp/", "/private/tmp/")):
+                return base
+        finally:
+            try:
+                Path(made).rmdir()
+            except OSError:
+                pass
+    return None
+
+
+def sandbox_is_functional() -> bool:
+    """Whether the wrap these tests drive a command through can run here.
+
+    Production's own probe first, not a second one: a private copy in the
+    test file probed the MINIMAL wrap (``bwrap --ro-bind / / true``) while
+    the real wrap also asks for ``--dev /dev --proc /proc --tmpfs /tmp``. On
+    a host where the minimal probe passes and the full one does not, the
     gate opened for a wrap that cannot be built.
+
+    ``_bwrap_functional`` is necessary and not sufficient, measured
+    2026-11-20: on a workstation that is already inside a seccomp filter,
+    bwrap builds its cage (so ``_bwrap_functional`` is True) and the caged
+    command still cannot run, because the layers that hold its network both
+    fail there -- a listener filter gets EBUSY
+    (``SECCOMP_SET_MODE_FILTER | NEW_LISTENER``), and
+    ``bwrap --unshare-net`` dies on ``loopback: Failed RTM_NEWADDR:
+    Permission denied``. Eleven tests in the two caged-command files then
+    failed on "refused: sandbox could not be applied" while passing on CI,
+    where the runner is not filtered.
+
+    So the question is asked where the tests put it: a command is driven
+    through the product's own executor, in the mode these tests use, and
+    the answer is whether it came back refused BY THE CAGE. Asking the
+    product rather than re-deriving its decision means a new layer that
+    cannot run here skips these tests with a reason instead of failing
+    them.
     """
     try:
         from delfin.agent.api_client import _bwrap_functional
-        return bool(_bwrap_functional())
+        if not bool(_bwrap_functional()):
+            return False
     except Exception:
         return False
+    return _a_caged_command_can_run()
+
+
+def _a_caged_command_can_run() -> bool:
+    """Drive ``true`` through the executor; False when the cage refused it.
+
+    The refusal is the product's own wording ("refused: sandbox could not
+    be applied"), which is what the caged tests would otherwise fail on.
+    A host where the command runs, prints, and is not refused is functional
+    whether or not a cage was involved: those are the tests' own
+    preconditions, and they assert the confinement separately.
+    """
+    import json
+    import tempfile
+    try:
+        from delfin.agent.api_client import KitToolPermissions, _doc_executor
+        with tempfile.TemporaryDirectory(prefix="dx-probe-") as tmp:
+            perms = KitToolPermissions(mode="default", workspace=tmp)
+            out = json.loads(_doc_executor.execute(
+                "bash", {"command": "true", "description": "probe"}, perms))
+    except Exception:
+        return False
+    return "refused: sandbox could not be applied" not in str(
+        out.get("stderr", ""))
 
 
 def requires_a_working_sandbox(fn):
@@ -1367,14 +1683,44 @@ def requires_a_working_sandbox(fn):
         def _fail(*args, **kwargs):
             pytest.fail(
                 f"{_ISOLATION_EXPECTED_ENV} is set, so this environment "
-                "promises a working sandbox, but bwrap could not build the "
-                "wrap the agent uses. Confinement is NOT being tested here."
+                "promises a working sandbox, but a caged command was "
+                f"refused here: {sandbox_refusal_reason()}. Confinement is "
+                "NOT being tested here."
             )
         return _fail
     return pytest.mark.skip(
-        reason=("no functional bwrap (unprivileged container?); set "
-                f"{_ISOLATION_EXPECTED_ENV}=1 to make this a failure")
+        reason=(f"a caged command is refused here ({sandbox_refusal_reason()}); "
+                f"set {_ISOLATION_EXPECTED_ENV}=1 to make this a failure")
     )(fn)
+
+
+def sandbox_refusal_reason() -> str:
+    """Why :func:`sandbox_is_functional` said no, in the product's words.
+
+    Names the layer that actually refused, so the skip line is read for what
+    it is. On the workstation measured 2026-11-20 bwrap itself was fine and
+    the network layers were not (a listener seccomp filter got EBUSY, and
+    ``bwrap --unshare-net`` could not bring its loopback up), so a fixed
+    "no functional bwrap" message sent the reader after the wrong thing.
+    """
+    import json
+    import tempfile
+    try:
+        from delfin.agent.api_client import (
+            KitToolPermissions, _bwrap_functional, _doc_executor)
+        if not bool(_bwrap_functional()):
+            return "bwrap cannot build the wrap the agent uses"
+        with tempfile.TemporaryDirectory(prefix="dx-probe-") as tmp:
+            perms = KitToolPermissions(mode="default", workspace=tmp)
+            out = json.loads(_doc_executor.execute(
+                "bash", {"command": "true", "description": "probe"}, perms))
+        stderr = str(out.get("stderr", ""))
+    except Exception as exc:                          # noqa: BLE001 - report it
+        return f"the probe could not run ({exc})"
+    if "refused: sandbox could not be applied" in stderr:
+        first = stderr.strip().splitlines()[0] if stderr.strip() else ""
+        return first.replace("refused: sandbox could not be applied ", "")[:200]
+    return "the probe command did not run"
 
 
 # ---------------------------------------------------------------------------
@@ -1532,7 +1878,12 @@ _SLOW_TEST_FILES = frozenset({
     "test_metal_isomer_determinism.py", "test_multihapto_patches.py",
     "test_multi_sigma_path_v2.py", "test_platform.py",
     "test_ring_bounds_embed.py", "test_smiles_converter_regressions.py",
-    "test_tool_contracts.py", "test_uff_soft_determinism.py",
+    # test_tool_contracts.py is deliberately absent: its 32 contract
+    # consistency guards finish in ~1.2 s and pass in any subset, so it is
+    # a fast-gate file, not a slow-bucket one. The 2026-06-27 tiering sweep
+    # (7174b3e0a) put it here as part of a "heavy" bulk, which left all 32
+    # tests outside the merge gate and kept a red contract invisible.
+    "test_uff_soft_determinism.py",
     # test_user_smiles_suite.py is deliberately absent: it marks itself per
     # ENTRY instead. Twelve SMILES sat behind one file-level mark, and the
     # spread between them is 1.2 s to 702 s — so the whole SMILES contract
@@ -1541,7 +1892,7 @@ _SLOW_TEST_FILES = frozenset({
     "test_welle5l_t3b_daqiwaz_pyridine_coverage.py",
     # (b) order-dependent (pass only in the full serial context)
     "test_no_regression_undefined_names.py", "test_post_optimizer.py",
-    "test_theorem_d_asymmetric.py", "test_welle5p_c_hotfix.py",
+    "test_theorem_d_asymmetric.py",
 })
 
 
@@ -1613,6 +1964,24 @@ def pytest_configure(config):
     )
     import os
     for name in _LIFELINE_NAMES:
+        if name in os.environ:
+            _LIFELINE_SAVED[name] = os.environ.pop(name)
+    # The suite measures the code, not the shell it was started from: a
+    # DELFIN agent session exports its marker to everything it starts, so a
+    # suite run from one would ask "am I inside an agent session" everywhere
+    # the product asks it. Measured 2026-11-20 on a workstation whose shell
+    # carried DELFIN_AGENT_SESSION=985466 and DELFIN_SESSION_SCRATCH, on the
+    # commit CI runs green: test_zz_u12_second_opinion failed on the
+    # classifier switch (a nested agent ignores DELFIN_CLASSIFIER=off by
+    # design), test_knowledge_agent_surface failed on sharing ("this runs
+    # inside an agent session"), and test_sx2_session_scratch_export failed
+    # on an exported scratch directory -- all three passing under `env -u`.
+    # Removed for the session and handed back in pytest_unconfigure, like
+    # the lifeline variables above -- not per test, because a test may call
+    # monkeypatch.undo() (the classifier test does), which would put the
+    # host's copy back mid-test. The tests that measure what happens INSIDE
+    # an agent session set the marker themselves and are unaffected.
+    for name in _CAGE_SESSION_VARS:
         if name in os.environ:
             _LIFELINE_SAVED[name] = os.environ.pop(name)
     # A dashboard built by a test (a voila server, a create_tab without a
@@ -1867,3 +2236,29 @@ def pytest_runtest_makereport(item, call):
     if any(m in reason for m in _OPI_SKIP_MARKERS):
         rep.outcome = "failed"
         rep.longrepr = f"DELFIN_OPI_REQUIRED=1 but the test skipped for a missing OPI: {reason[:200]}"
+
+
+def offered_tool_names(tools) -> list:
+    """Every tool name a request OFFERS: the schemas it carries plus the
+    deferred tools named in describe_native_tool's description.
+
+    A deferred tool is offered without its schema -- it stays executable
+    and its name rides in that description -- so a test asking "is X
+    offered" must read both. This lives here ONCE because two test files
+    grew their own copy of the request reader, and the first change to
+    the surface broke the one nobody updated.
+    """
+    names = []
+    for t in tools or []:
+        fn = t.get("function") or {}
+        name = fn.get("name")
+        if name:
+            names.append(name)
+        if name == "describe_native_tool":
+            desc = str(fn.get("description") or "")
+            if "Deferred tools:" in desc:
+                line = desc.split("Deferred tools:", 1)[1]
+                line = line.split("Call describe_native_tool", 1)[0]
+                names.extend(w.strip().rstrip(".")
+                             for w in line.split(",") if w.strip())
+    return names

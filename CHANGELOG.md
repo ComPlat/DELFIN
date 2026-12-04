@@ -7,6 +7,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed — a text write can no longer destroy a binary file, and undo returns its bytes
+
+- **`write_file` (and `edit_file`, `multi_edit`) refuse to replace an existing
+  container with text.** Asked to split a workbook into sheets, a model wrote
+  `"placeholder"` over the user's `namen.xlsx`; the tool answered "File
+  overwritten" and the data was gone. The check is a magic-number and NUL sniff
+  in the shared text writer, so every text tool inherits it; the refusal names
+  the library that owns the format (openpyxl, python-docx, pypdf, sqlite3) and
+  the new-file route. Writing a NEW file, or a text file, is unchanged.
+- **`undo_changes` restores the bytes the file had, not a re-encoding of them.**
+  The journal derived the pre-image's convention from the file as it looked
+  *after* the write, so an undo wrote different bytes and reported success: a
+  replaced workbook came back at its original size and corrupt ("Bad magic
+  number for central directory"), and a cp1252 text file whose new content
+  forced a UTF-8 fallback came back with every non-ASCII byte doubled. The
+  replaced bytes are now staged by the writer and recorded as they were.
+
+### Changed — the answer to "what did you change" is verified, not just parsed
+
+- **One reader of the audit log.** `read_last_n` and the report's own parse
+  loop are gone; both go through `audit_log._scan`, which returns the records
+  together with the `verify` report of the same bytes. Two answers about one
+  file could disagree — a log line holding `[1, 2, 3]` made `read_last_n`
+  return it where the report dropped it — and neither checked the chain.
+- **The changes report says when the log it quoted is not intact.** An edited
+  record, a cut tail or an emptied log now puts `NOT INTACT: <file>` on the
+  first line of `list_changes_made` and `/changes`, instead of listing what
+  the tampering left as an ordinary answer.
+- **A write in flight is no longer read as a cut tail.** The head file is
+  written after its line, so `verify` called a live log tampered: 16.6 % of
+  reads under a writer that was appending (all `head`), against 0.1 % now —
+  and the remainder is a torn last line, not the head. It accepts the gap only
+  when the extra bytes continue the chain. Measured on one host; see
+  `test-evidence/live-writer-race/`.
+- **`_diff_line_counts` and `make_record`'s `diff_lines_added` /
+  `diff_lines_removed` are removed** — nothing ever called the function or
+  supplied the arguments, in the product or in the tests.
+
 ## [1.4.0] - 2026-11-16
 
 ### Changed — a new commit's install holds no turn, and keeps to the login node's share

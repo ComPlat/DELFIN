@@ -9,7 +9,7 @@ foreach ($name in @('DELFIN.ps1','Install.ps1','Uninstall.ps1','Test-Launcher.ps
     [void][Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot $name),[ref]$tokens,[ref]$parseErrors)
     if ($parseErrors.Count -gt 0) { throw ($parseErrors | Out-String) }
 }
-foreach ($name in @('Install.cmd','Uninstall.cmd','remote_launcher.py','remote_bootstrap.sh','README.md','DELFIN_logo.png','DELFIN.ico')) {
+foreach ($name in @('Install.cmd','Update.cmd','Uninstall.cmd','remote_launcher.py','remote_bootstrap.sh','README.md','DELFIN_logo.png','DELFIN.ico')) {
     if (-not (Test-Path -LiteralPath (Join-Path $PSScriptRoot $name))) { throw "Missing file: $name" }
 }
 if (-not $SkipOpenSSHCheck -and -not (Test-Path "$env:SystemRoot\System32\OpenSSH\ssh.exe")) { throw 'Windows OpenSSH Client is missing.' }
@@ -22,7 +22,7 @@ function Assert-Rejected([scriptblock]$action) {
     Assert-That $rejected 'Unsafe input was accepted.'
 }
 $legacy = Normalize-Profile ([pscustomobject]@{ Id=[guid]::NewGuid().ToString(); Target='alice@login.example.org' })
-Assert-That (-not $legacy.KeepSession -and -not $legacy.OpenWorkingTerminal) 'Legacy connections must get explicit session defaults.'
+Assert-That ($legacy.KeepSession -and -not $legacy.OpenWorkingTerminal) 'Legacy connections must get explicit session defaults (keep on, no working shell).'
 Assert-That ($legacy.Directory -eq '' -and $legacy.Executable -eq '' -and $legacy.Port -eq 0) 'Older connections must receive optional defaults.'
 Check-Profile $legacy
 # Verify PowerShell 5.1 JSON arrays are enumerated into profiles, not normalized as one object.
@@ -70,14 +70,14 @@ foreach ($kind in @('Dashboard','Terminal')) {
     Assert-That ($options -contains 'ClearAllForwardings=yes' -and $options -notcontains '-L') 'Connections without a tunnel must not inherit forwarding settings.'
     Assert-That ($options[0] -eq '-tt') 'SSH sessions need a terminal.'
 }
-foreach ($kind in @('Check','Copy')) {
+foreach ($kind in @('Copy')) {
     $options=@(Get-SSHOptions $kind)
     foreach ($required in @('StrictHostKeyChecking=ask','ForwardAgent=no','ForwardX11=no','ClearAllForwardings=yes','PermitLocalCommand=no','ControlMaster=no','ControlPath=none')) {
         Assert-That ($options -contains $required) "Missing SSH protection for ${kind}: $required"
     }
     Assert-That ($options -notcontains '-tt' -and $options -notcontains '-L') "$kind must not ask for a terminal or a tunnel."
 }
-Assert-That ((@(Get-SSHOptions 'Check'))[0] -eq '-T' -and (@(Get-SSHOptions 'Copy')) -notcontains '-T') 'Only the ssh check disables the terminal; scp reads -T differently.'
+Assert-That ((@(Get-SSHOptions 'Copy')) -notcontains '-T') 'scp reads -T differently; the copy must not carry it.'
 # The server half travels as two plain files into a content-addressed folder.
 $version = Get-ScriptVersion
 Assert-That ($version.Folder -match '^\.cache/delfin-launcher/[a-f0-9]{32}$') 'Script folder must be named by the scripts digests.'
@@ -88,7 +88,8 @@ Assert-That ($check.StartsWith("bash -c 'umask 077") -and $check.EndsWith(' delf
 Assert-That (-not $check.Contains('"')) 'Script check must not contain double quotes.'
 $commandProfile = Normalize-Profile $testProfile
 $remote = Get-RemoteCommand $commandProfile 'dashboard' '' '' $version
-Assert-That ($remote.StartsWith("bash -ilc '. ~/" + $version.Folder + "/remote_bootstrap.sh' delfin 0 ")) 'The login shell must source the copied bootstrap file.'
+Assert-That ($remote.StartsWith($check + " && bash -ilc '. ~/" + $version.Folder + "/remote_bootstrap.sh' delfin 0 ")) 'One connection: the script check, then the login shell on the copied bootstrap.'
+Assert-That ($check.Contains('echo DELFIN_SCRIPTS_MISSING; exit 10')) 'A missing copy must be reported by marker and exit code 10.'
 Assert-That ($remote.Contains("'~/" + $version.Folder + "/remote_launcher.py' 'dashboard'")) 'The bootstrap must get the path of the copied launcher.'
 Assert-That (-not $remote.Contains('"') -and -not $remote.Contains('base64') -and -not $remote.Contains('eval')) 'The remote command must carry paths and data only.'
 Assert-Rejected { Get-RemoteCommand $commandProfile 'dashboard' '' '' ([pscustomobject]@{ Folder='.cache/delfin-launcher/../../x' }) }

@@ -17,6 +17,7 @@ from .state_paths import state_root
 from typing import Any
 
 from . import proc_identity
+from . import state_file as _state_file
 
 
 # ---------------------------------------------------------------------------
@@ -595,6 +596,52 @@ def take_over_session_lock(session_id: str, from_pid: int) -> bool:
 
 def _turn_checkpoint_path(session_id: str) -> Path:
     return _SESSIONS_DIR / f"{session_id}.turn.json"
+
+
+#: The supervisor's liveness record. It lives in the sessions directory on
+#: purpose: that directory is what a login node and a compute node both
+#: reach, so `delfin-agent durable status` on one can read what the service
+#: on the other wrote. It is NOT a session.
+SUPERVISOR_HEARTBEAT_FILE = "supervisor_heartbeat.json"
+
+#: Every file in the sessions directory that is not a stored session. The
+#: list lives with the DIRECTORY rather than with each writer, because the
+#: readers are what must skip them -- five of them enumerate this directory
+#: and four carried their own copy of the answer (two carried none at all),
+#: which is how the heartbeat record came to be listed as a saved session
+#: the moment it acquired a producer.
+_NOT_A_SESSION_NAMES = frozenset({SUPERVISOR_HEARTBEAT_FILE})
+_NOT_A_SESSION_SUFFIXES = (".turn.json",)
+
+
+def is_shared_record(path: "str | Path") -> bool:
+    """Whether a file in the sessions directory belongs to another writer.
+
+    Input: a path or name. Output: True for a record that is not this
+    directory's own content and must survive a prune.
+    """
+    return Path(path).name in _NOT_A_SESSION_NAMES
+
+
+def is_session_file(path: "str | Path") -> bool:
+    """Whether a file in the sessions directory is a stored session.
+
+    Input: a path or name. Output: True only for a session save.
+    Semantics: a mid-turn checkpoint (``<sid>.turn.json``) and the shared
+    records above live in the same directory and are not sessions.
+
+    Not the same question as "may this be pruned": a stale checkpoint is
+    garbage that ``cleanup_old_sessions`` must remove, and asking THIS
+    predicate there made the prune keep every checkpoint for good --
+    caught by test_cleanup_old_sessions_prunes_stale_checkpoints, which
+    is why the two questions are two functions.
+    """
+    name = Path(path).name
+    if not name.endswith(".json"):
+        return False
+    if is_shared_record(name):
+        return False
+    return not name.endswith(_NOT_A_SESSION_SUFFIXES)
 
 
 def _redact_checkpoint(data: dict[str, Any]) -> dict[str, Any]:
@@ -1409,9 +1456,15 @@ def save_session(
 
     # Auto-title from first user message
     if not title and chat_messages:
+        from delfin.agent.repl_commands import looks_like_command
         for msg in chat_messages:
             if msg.get("role") == "user":
                 text = msg.get("content", "")
+                if looks_like_command(text):
+                    # A builtin command as the first line (/sync, /status,
+                    # /mode plan, ...) is not the session's name; the next
+                    # real user prompt names it instead.
+                    continue
                 title = text[:80].replace("\n", " ").strip()
                 if len(text) > 80:
                     title += "..."
@@ -1486,23 +1539,46 @@ def save_session(
         "compaction_summaries": compaction_summaries or {},
     }
 
-    # Set created_at only on first save
+    # Set created_at only on first save. The read that feeds it is a WRITER
+    # read: its result lands straight back on this same file, so a torn
+    # record must not be read as 'empty' and written over. ``read_json_for_write``
+    # keeps a damaged file aside and names it; the new session is still stored,
+    # and the loss is reported rather than silent.
     filepath = d / f"{session_id}.json"
-    if filepath.exists():
-        try:
-            existing = json.loads(filepath.read_text())
-            data["created_at"] = existing.get("created_at", data["updated_at"])
-            # The "already announced" mark of a pending plan survives a
-            # save of the same plan, and only that.
-            mark = existing.get("pending_plan_noticed")
-            if mark and mark == _plan_mark(data.get("pending_plan_body")):
-                data["pending_plan_noticed"] = mark
-        except (json.JSONDecodeError, OSError):
-            data["created_at"] = data["updated_at"]
+    existing, moved = _state_file.read_json_for_write(filepath, default=None)
+    if isinstance(existing, dict):
+        data["created_at"] = existing.get("created_at", data["updated_at"])
+        # The "already announced" mark of a pending plan survives a
+        # save of the same plan, and only that.
+        mark = existing.get("pending_plan_noticed")
+        if mark and mark == _plan_mark(data.get("pending_plan_body")):
+            data["pending_plan_noticed"] = mark
     else:
         data["created_at"] = data["updated_at"]
 
     _atomic_write_text(filepath, json.dumps(data, ensure_ascii=False, indent=1))
+    if moved is not None:
+        import logging
+        # Deliberately names NO file. Both names carry the session id, and
+        # a session id resumes a session -- CodeQL traces it from a source
+        # it classifies as a secret and reports this as clear-text logging
+        # of sensitive data (py/clear-text-logging-sensitive-data, two high
+        # alerts on the pull request that introduced this line). A log is
+        # read by more people, and kept longer, than the directory it talks
+        # about.
+        #
+        # The DIRECTORY is named instead, which holds no id and is what a
+        # reader of a log can act on: the kept file is in there, beside the
+        # record, under its own name. (An earlier version of this line
+        # pointed at the Settings diagnosis instead. That was wrong: the
+        # doctor's scan for *.unreadable-* files is not recursive and this
+        # directory is a level below the state root, so it would have
+        # promised a listing that does not happen.)
+        logging.getLogger(__name__).warning(
+            "a session record in %s could not be read; it was moved aside "
+            "there under a dated name and a fresh session was stored. "
+            "Whatever that record still held is in the file kept aside",
+            _SESSIONS_DIR)
     return filepath
 
 
@@ -1589,8 +1665,8 @@ def list_sessions(
 
     sessions = []
     for f in d.glob("*.json"):
-        if f.name.endswith(".turn.json"):
-            continue   # mid-turn crash checkpoint, not a session
+        if not is_session_file(f):
+            continue   # a checkpoint or a shared record, not a session
         try:
             data = json.loads(f.read_text())
             if want:
@@ -2173,6 +2249,8 @@ def cleanup_old_sessions(*, max_age_days: int = 30) -> int:
     cutoff = time.time() - max_age_days * 86_400
     removed = 0
     for f in _SESSIONS_DIR.glob("*.json"):
+        if is_shared_record(f):
+            continue   # another writer's record; a stale checkpoint IS pruned
         try:
             mtime = f.stat().st_mtime
         except OSError:

@@ -46,12 +46,13 @@ beyond a few thousand atoms, training) goes to a cluster.
 | `pyscf` | PySCF: HF, DFT, MP2, CC on small molecules | `DELFIN_PI_PYSCF` | PyPI `pyscf==2.14.0` (aarch64 wheel) |
 | `openmm` | OpenMM, CPU/Reference platforms | `DELFIN_PI_OPENMM` | PyPI `openmm==8.6.1` (manylinux_2_34 aarch64 wheel) |
 | `torch` | torch (CPU) + MACE | `DELFIN_PI_TORCH` | PyPI CPU index, `mace-torch==0.3.17` (also in the `mlp-full` extra) |
-| `xtb` | xtb 6.7.1, CREST 3.0.2, tblite, dftd4 | `DELFIN_PI_XTB` | conda-forge linux-aarch64 via `install_qm_tools.sh` into `~/.delfin/qm_tools` |
+| `xtb` | xtb 6.8.0, CREST 3.0.2, tblite, dftd4 | `DELFIN_PI_XTB` | conda-forge linux-aarch64 via `install_qm_tools.sh` into `~/.delfin/qm_tools` |
 
 A switch is read where `deploy_pi.sh` runs and forwarded to the Pi
 (`DELFIN_PI_PYSCF=0 scripts/pi/deploy_pi.sh delfin@<host>`); `0` means this
 deploy does not install the group, nothing is removed. A group is installed
-only while it is missing. A group that cannot be installed prints
+only while it is missing; an xtb or CREST from conda-forge that is not the
+pinned version is updated to it. A group that cannot be installed prints
 `warning: optional <group> not installed: <reason>` and the deploy goes on.
 The Python groups install with the venv's current versions as constraints,
 so they never move a version the extras resolved. xtb and CREST come from
@@ -65,6 +66,7 @@ import longer) and prints `smoke <group> ok|partial|missing|failed|off
 <detail>`: water RHF/STO-3G in PySCF (-74.963 Eh), one harmonic bond in an
 OpenMM context (0.2 kJ/mol), a 2x2 eigenproblem in torch with MACE's model
 class imported, `xtb --version` + a GFN2 water single point (-5.070 Eh) and
+optimisation (O-H 0.959 A, which a wrong gradient misses) and
 the versions of CREST, tblite, dftd4, an ORCA input written by OPI. A failed
 smoke test does not fail the deploy. `python -m delfin.agent.optional_tools
 list` shows presence only, as the doctor does.
@@ -125,7 +127,27 @@ The host around it (`pi_harden_host.sh`, run by the first boot; run it again
 as root any time, it is idempotent):
 
 - SSH by key only for every user, no root login, no X11 forwarding, 3 tries,
-  only the login and the agent user. fail2ban bans repeated failures.
+  only the login and the agent user. fail2ban bans repeated failures: 10 of
+  them within 10 minutes, then 5 minutes, lengthening with each further ban
+  of the same address.
+
+  **A ban looks exactly like a wrong password.** The person typing sees
+  "Permission denied" either way, so they try again, which extends it. When
+  someone cannot get in and is sure of their password, check this before
+  anything else:
+
+  ```bash
+  sudo fail2ban-client status sshd        # Banned IP list
+  sudo fail2ban-client set sshd unbanip <their address>   # must return 1
+  ```
+
+  Note the count: one click in the Windows launcher makes up to **three**
+  SSH connections, each asking once, so one attempt with a wrong password
+  costs three failures. At the earlier `maxretry = 5` a newcomer was banned
+  on their second click, for an hour. Measured on 2026-11-19, where it cost
+  an afternoon: the password had been changed, the person was given the old
+  one, and after two clicks nothing worked at all for a reason nothing on
+  screen named.
 - nftables: inbound default deny. SSH only from private IPv4 nets (LAN, VPN)
   and link-local IPv6; add trusted IPv6 prefixes with `SSH_V6="..."` (a Pi
   on a routed IPv6 network is otherwise reachable from far beyond the LAN).
@@ -197,6 +219,9 @@ unchanged; then it takes seconds.
 | `pi_github_deploy_key.sh` | Pi (agent user) | Push access to one repository via a deploy key, GitHub host key pinned |
 | `pi_harden_host.sh` | Pi (root) | Host lockdown: sshd key only, nftables, fail2ban, security updates, sudo password |
 | `delfin_people.sh` | Pi (agent user) | `delfin-people`: who works in the account through the Windows launcher, `--attach NAME` to watch |
+| `delfin_accounts.sh` | Pi (root, admin) | `delfin-accounts`: one Linux account per person (opt-in, `DELFIN_PI_ACCOUNTS=1`): add with an invitation, lock, unlock, remove |
+| `pi_accounts_migrate.sh` | Pi (root, via `pi_bootstrap.sh`) | moves a running default-layout box to the per-person variant (`DELFIN_PI_MIGRATE=1`) and back (`DELFIN_PI_MIGRATE=back`) |
+| `delfin_deploy.sh` | Pi (root, admin) | `delfin-deploy`: the root step that deploys the shared installation of the per-person variant (`deploy_pi.sh --shared`) |
 | `lab/delfin-lab-estop.service`, `lab/delfin-lab-watchdog.service` | Pi (agent user, systemd user units) | Lab control: the e-stop owner and the dead-man, installed and restarted by `pi_install.sh`; the deploy then runs `python -m delfin.lab.smoke` (prints `smoke lab ok`). Admin steps: lingering (`pi_bootstrap.sh` does it), and GPIO only with `LAB_GPIO=1` (adds the agent user to `gpio`). See `docs/design/lab-control.md` |
 
 ## New card (Windows)
@@ -276,7 +301,46 @@ What only a person can do, in this order:
   A copy kept from an earlier layout (`.delfin_settings.json.before-shared-*`)
   is not applied again; merge it by hand if it is still wanted.
   `delfin-people` lists who is there; `delfin-people --attach NAME` shows that
-  person's dashboard session. They are one Unix user: everyone can read
+  person's dashboard session.
+
+  **Letting a new person in: an invitation.** One command on the Pi:
+
+  ```bash
+  delfin-people --invite anna            # [--host delfin-pi.local] [--hours 48]
+  ```
+
+  It writes `~/invites/DELFIN-anna.zip`: the Windows launcher with this
+  server's address, its host keys and a key for this invitation only. Give
+  that file to the person like a temporary password. They extract it,
+  double-click `Install.cmd`, and press Start in DELFIN: the first Start
+  registers their PC's own key with the invitation (no password, no
+  fingerprint question) and the invitation is used up. Its line in
+  `authorized_keys` can do nothing but that (`restrict`, a forced
+  `--enroll`, `expiry-time`), and stops working by itself after the given
+  hours. `delfin-people --keys` lists open invitations (`delfin-invite-*`);
+  deleting the line withdraws one.
+
+  **Without an invitation.** `pi_harden_host.sh` sets
+  `PasswordAuthentication no`, and the launcher registers a PC by appending
+  its key during the first *password* login — so on a hardened box that
+  first login cannot happen and a new person is locked out by a key that is
+  added only once they are in. One step closes it: they install the
+  launcher and press Start once, which fails but creates
+  `%USERPROFILE%\.ssh\delfin_launcher_ed25519.pub`; they send you that file;
+  you run
+
+  ```bash
+  delfin-people --add-key <name> < their-key.pub
+  ```
+
+  which appends it with the launcher's own restriction
+  (`restrict,port-forwarding,pty`: the dashboard tunnel and a terminal, no
+  agent, no X11, no `~/.ssh/rc`). Appending the line by hand is what puts an
+  **unrestricted** key in `authorized_keys`; `delfin-people --keys` shows
+  which keys carry no restriction. Revoke a PC by deleting its
+  `delfin-launcher-<name>` line.
+
+  They are one Unix user: everyone can read
   everything in the account, credentials included. Put only neutral, project
   credentials (a project KIT key, the repository deploy key, a neutral git
   identity) into it; personal ones belong in personal accounts.
@@ -322,6 +386,172 @@ What only a person can do, in this order:
   the "DELFIN Dashboard" menu entry; from your PC use a tunnel
   `ssh -L 8866:127.0.0.1:8866 delfin@delfin-pi.local` and open the URL printed
   by `delfin-dashboard-url` on the Pi.
+
+## One Linux account per person (opt-in)
+
+The default above puts everyone into the one account `delfin` (people mode,
+`~/people/<name>`): simple, and the admin reaches every person's files, but
+it is no boundary between people. For a box where that matters (another
+institute, people who must not read each other's API keys or data) the
+bootstrap has a variant in which each person gets a Linux account of their
+own. It is chosen at setup and changes nothing on a box set up without it.
+
+```bash
+DELFIN_PI_ACCOUNTS=1 scripts/pi/deploy_pi.sh --bootstrap pi@<pi>   # or on the Pi:
+sudo DELFIN_PI_ACCOUNTS=1 bash scripts/pi/pi_bootstrap.sh
+scripts/pi/deploy_pi.sh --shared pi@<pi>      # deploy, as the admin (asks the sudo password)
+```
+
+`--shared-test` deploys and runs the fast tests, `--shared-rollback` goes
+back to the previous deploy, `--shared-status` prints the deployed version.
+`deploy_pi.sh delfin@<pi>` is refused on such a box: the agent account
+cannot deploy the shared installation.
+
+What is different:
+
+- The trust boundary: the `delfin` account runs the agent, and nothing it can
+  write is run or loaded by a person's account. The installation lives in
+  `/opt/delfin` (`DELFIN_PI_SHARED_ROOT`):
+  - `/opt/delfin` itself, `agent.env` and `settings-defaults.json` are
+    root's (750 / 644); the group `delfin-shared` (the persons, `delfin` and
+    the install account) reads it, other accounts see nothing;
+  - what a deploy builds (`src/`, `.venv/`, `python/`, `ms-playwright/`,
+    `.install/`) belongs to the system account `delfin-install` (no login,
+    no password; `DELFIN_PI_INSTALL_USER`), which only root drives;
+  - `/opt/delfin/work` is root's link to `~delfin/delfin-work`, the
+    agent's own workspace (700), so every `~/delfin/work` path still works.
+  `~delfin/delfin` is a link to `/opt/delfin`. A deploy is root's narrow
+  step `delfin-deploy` (`delfin_deploy.sh`, installed to `/usr/local/sbin`):
+  the admin uploads the source, `delfin-install` unpacks and builds it
+  (`pi_install.sh shared-build`, with root's pinned uv in
+  `/usr/local/lib/delfin/bin`), root swaps `src/`, writes `agent.env` and
+  `settings-defaults.json` and copies the launcher package and the tools,
+  measures the boundary (`/opt/delfin` and the two files root's, nothing in
+  the tree `delfin`'s) and only then runs the `delfin` account's own part
+  (`pi_install.sh account`: its settings, wrappers, services, lab units),
+  which reads the installation only. Root runs nothing from the tree.
+- Every person's agent and tab defaults come from root's
+  `/etc/delfin/pi-agent.conf` and `/etc/delfin/pi-tabs.conf` (created with
+  `permission_profile=ask_all` and the box's tabs; edit them as root, the
+  next deploy writes them), never from the `delfin` account's settings.
+  People mode stays off in the `delfin` account (`DELFIN_PI_PEOPLE=1` turns
+  it on anyway).
+- On a box that already runs the default layout (`~delfin/delfin` is a
+  directory) the bootstrap stops and changes nothing, unless it is asked to
+  move it (`pi_accounts_migrate.sh`):
+
+  ```bash
+  DELFIN_PI_ACCOUNTS=1 DELFIN_PI_MIGRATE=1 scripts/pi/deploy_pi.sh --bootstrap pi@<pi>
+  scripts/pi/deploy_pi.sh --shared pi@<pi>   # builds /opt/delfin, restarts the services onto it
+  ```
+
+  `/opt/delfin` is created closed (root, 700) before anything moves; the old
+  installation is kept whole as `~delfin/delfin.one-account`; the agent's
+  workspace becomes `~delfin/delfin-work`; `agent.env` becomes root's copy
+  (read with the agent account's rights); people mode in the `delfin` account
+  is switched off. The services keep running on the old tree until the
+  deploy restarts them. A loud WARNING names what of the persons is still in
+  the `delfin` account -- launcher keys (`delfin-launcher-*`), open
+  invitations (`delfin-invite-*`) and the `~delfin/people/*` homes with their
+  data -- with the commands that change it; nothing of it is removed: give
+  each person an account (`delfin-accounts add`), copy their data, then close
+  the old way. Back: `DELFIN_PI_MIGRATE=back scripts/pi/deploy_pi.sh
+  --bootstrap pi@<pi>`, then `deploy_pi.sh delfin@<pi>` (person accounts and
+  `/opt/delfin` are kept for the admin to remove).
+- The admin's tools `delfin-accounts` and `delfin-deploy` (installed
+  root-owned to `/usr/local/sbin`; `delfin-people` root-owned to
+  `/usr/local/lib/delfin` for the invitations). A deploy refreshes
+  `delfin-accounts` and `delfin-people`; run `deploy_pi.sh --bootstrap` again
+  after an update of `delfin_deploy.sh` itself.
+
+As the admin (`pi`):
+
+```bash
+sudo delfin-accounts add anna      # = delfin-people --add-person anna
+                                   # [--host delfin-pi.local] [--hours 48] [--no-invite]
+sudo delfin-accounts invite anna   # a new invitation (another PC, or the first expired)
+sudo delfin-accounts list          # = delfin-people --persons
+sudo delfin-accounts lock anna     # = --lock-person; unlock anna undoes it
+sudo delfin-accounts remove anna   # = --remove-person; [--keep-home]
+```
+
+- `add` creates the account `anna` (group `delfin-people`, home 700, no
+  password: keys only), appends the shared installation to her `~/.bashrc`
+  (venv, `agent.env`, `DELFIN_SETTINGS_DEFAULTS`), adds her to sshd's
+  `AllowUsers` in the hardening drop-in `40-delfin-hardening.conf` (`sshd -t`
+  before the reload; a list sshd refuses is put back; not a drop-in of its
+  own, because sshd keeps the first `AllowUsers` it reads)
+  and makes the invitation `~/invites/DELFIN-anna.zip` in the admin's home,
+  from root's copy of the launcher package
+  (`/usr/local/lib/delfin/delfin-windows-launcher.zip`, written by the
+  deploy). The file made in her home is read and removed with her rights, so
+  a link she put there leads root nowhere; `list` reads her
+  `authorized_keys` the same way.
+  It is `delfin-people --invite` run as `anna`: the invitation key, its forced
+  `--enroll` (the root-owned copy) and the expiry are in her own
+  `authorized_keys`, and the file leads to `anna@<pi>` with the host keys
+  pinned. The Windows launcher finds DELFIN through the venv her login shell
+  activates; she enters her own API key in the dashboard's settings
+  (`~anna/.delfin`, unreadable for others).
+- `add` again for an existing person only checks the setup (no new account,
+  no new invitation, a lock stays); the bootstrap can be run again as well.
+- `lock` sets the account's expiry to day 1 (sshd's PAM check then refuses
+  it, keys included: a locked password alone does not stop a key login),
+  takes her out of `AllowUsers` and stops her processes; files stay.
+  `remove` locks, archives the home to `/var/backups/delfin-people/` (root
+  only) and deletes the account. Both refuse every account outside
+  `delfin-people` (`pi`, `delfin`, system users).
+- `pi_harden_host.sh` keeps every unlocked person in `AllowUsers` when it
+  runs again.
+
+What stays shared, and what is the `delfin` account's alone:
+
+- Whoever controls `delfin` controls the agent and the services, not the
+  code a person runs: that is root's and `delfin-install`'s (above). The
+  admin deploys; people work in their own accounts.
+- Each person's dashboard runs in their own account on a loopback port with
+  its own token; the dashboard enforces the token (jupyter-server extension
+  mode), so another account on the box cannot use it without the token.
+- The services (`delfin-dashboard`, the agent service, the messenger bridge
+  and gateway) and the lab units run as `delfin`; a person's dashboard starts
+  its own agent service in their account. The messenger pairs phones for the
+  `delfin` account only.
+- Optional QM tools installed by the deploy and the build's own Bun are
+  `delfin-install`'s (its home, 700); the terminal window's packages are in
+  the installation. A person's dashboard and agent do not need the rest.
+- The agent's cage (bwrap, Landlock) needs nothing per account: it reads
+  `/` and writes only the workspace, and its secret masks follow `HOME`.
+
+### The admin's copy of the agent chats
+
+The box exists to learn from how its agent is used, and with an account per
+person nobody but the person can read their home. `delfin-review` copies the
+agent chats of every person and of the agent account into
+`/var/lib/delfin-review/<account>/`, hourly (`delfin-review.timer`). It is
+set up in both layouts: `pi_bootstrap.sh` runs `delfin_review_setup.sh` with
+the agent account and its DELFIN python, and `delfin-deploy` runs it again on
+every deploy of the accounts layout.
+
+- **What is copied:** the agent service's session logs (`service/`), saved
+  sessions (`sessions/`), tasks given through Claude Code (`claude/`), and
+  the persons' folders of the one-account layout (`people-<name>-...`).
+- **Redacted first, by the account itself:** each file is read and redacted
+  as its account (`runuser`), by DELFIN's certified scrubber with that
+  account's own stored keys, so a KIT key without a recognisable shape goes
+  too. A file whose redaction cannot be certified is not copied; a note
+  stands in its place. Root runs no code of the account and opens no path in
+  a home; it writes what the account printed, `O_NOFOLLOW`.
+- **Root's alone, read through one logged command:** the copy is `0700` /
+  `0600`. `sudo delfin-review --list` shows what is there, `sudo delfin-review
+  --show ACCOUNT/KIND/FILE` prints one file; each is a line in
+  `/var/log/delfin-review.log` (time, the admin's login, what was read).
+- **Deleted chats stay:** a chat a person deleted stays in the copy. The copy
+  is the record.
+- **Everyone is told:** `/etc/delfin/review.conf` holds the notice every
+  person sees in the dashboard (Settings) and in the invitation guide.
+
+Full access to an account (its dashboard, files, settings) stays with the
+admin through `sudo -iu NAME`, as before.
 
 ## Updating
 

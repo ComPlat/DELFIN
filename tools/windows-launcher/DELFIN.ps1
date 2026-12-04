@@ -1,13 +1,13 @@
 #requires -Version 5.1
 [CmdletBinding()]
-param([ValidateSet('App','Dashboard','Terminal','Validate')][string]$Mode = 'App', [string]$ProfileId, [int]$LocalPort = 0, [int]$RemotePort = 0, [string]$ConnectionId, [switch]$GuiSmokeTest)
+param([ValidateSet('App','Dashboard','Terminal','Claude','Update','StopDashboard','StopAgents','Validate')][string]$Mode = 'App', [string]$ProfileId, [int]$LocalPort = 0, [int]$RemotePort = 0, [string]$ConnectionId, [switch]$GuiSmokeTest)
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $store = Join-Path $env:LOCALAPPDATA 'DELFIN Launcher'
 $profilesFile = Join-Path $store 'profiles.json'
 
 function Normalize-Profile($value) {
-    $defaults = [ordered]@{ Id=[guid]::NewGuid().ToString(); Name=''; Target=''; Directory=''; Executable=''; Port=0; KeepSession=$false; OpenWorkingTerminal=$false; RememberLogin=$true }
+    $defaults = [ordered]@{ Id=[guid]::NewGuid().ToString(); Name=''; Target=''; Directory=''; Executable=''; Port=0; KeepSession=$true; OpenWorkingTerminal=$false; RememberLogin=$true }
     foreach ($key in @($defaults.Keys)) {
         $property = $value.PSObject.Properties[$key]
         if ($null -ne $property -and $null -ne $property.Value) { $defaults[$key] = $property.Value }
@@ -90,19 +90,29 @@ function Get-ScriptVersion {
 }
 function Get-ScriptCheckCommand($version) {
     # Exit 0: both files are present with these digests. Exit 10: missing or
-    # different (the folder now exists, owner-only). Exit 11: no folder.
+    # different (the folder now exists, owner-only); it also prints
+    # DELFIN_SCRIPTS_MISSING. Exit 11: no folder.
     # $1 is the folder below HOME, $2 and $3 the digests (hex only).
-    $checkScript = 'umask 077 && cd && mkdir -p $1 && cd $1 || exit 11; printf ''%s  %s\n'' $2 remote_bootstrap.sh $3 remote_launcher.py | sha256sum -c --status 2>/dev/null || exit 10'
+    $checkScript = 'umask 077 && cd && mkdir -p $1 && cd $1 || exit 11; printf ''%s  %s\n'' $2 remote_bootstrap.sh $3 remote_launcher.py | sha256sum -c --status 2>/dev/null || { echo DELFIN_SCRIPTS_MISSING; exit 10; }'
     if ($version.Folder -notmatch '^\.cache/delfin-launcher/[a-f0-9]{32}$' -or $version.Bootstrap -notmatch '^[a-f0-9]{64}$' -or $version.Launcher -notmatch '^[a-f0-9]{64}$') { throw 'Invalid launcher script version.' }
     return 'bash -c ' + (Shell-Quote $checkScript) + ' delfin ' + $version.Folder + ' ' + $version.Bootstrap + ' ' + $version.Launcher
 }
 function Get-RemoteCommand($p, [string]$role, [string]$tunnelPath = '', [string]$publicKey = '', $version) {
+    # ONE SSH connection: the check of the server's copy, then -- only when
+    # it is exact -- the login shell on the copied bootstrap. A separate
+    # check connection cost one more password and OTP on every start; on a
+    # cluster with one-time codes that was two codes for every connection.
+    # A missing or changed copy ends the connection with exit 10 and
+    # DELFIN_SCRIPTS_MISSING: the app copies the files (scp) and connects
+    # again. '&&' reads the same in sh, bash, zsh and tcsh, so the account's
+    # login shell does not matter. The check runs in a bash of its own: its
+    # umask does not reach the dashboard.
     # The login shell sources the copied bootstrap; its positional parameters
     # are the arguments after 'delfin'. Only file paths and data travel.
-    if ($version.Folder -notmatch '^\.cache/delfin-launcher/[a-f0-9]{32}$') { throw 'Invalid launcher script version.' }
+    $check = Get-ScriptCheckCommand $version
     $bootstrap = '. ~/' + $version.Folder + '/remote_bootstrap.sh'
     $launcher = '~/' + $version.Folder + '/remote_launcher.py'
-    return 'bash -ilc ' + (Shell-Quote $bootstrap) + ' delfin ' + [int]$p.Port + ' ' + (Shell-Quote $p.Directory) + ' ' + (Shell-Quote $p.Executable) + ' ' + (Shell-Quote $launcher) + ' ' + (Shell-Quote $role) + ' ' + (Shell-Quote $tunnelPath) + ' ' + $(if ($p.KeepSession) { '1' } else { '0' }) + ' ' + $(if ($p.OpenWorkingTerminal) { '1' } else { '0' }) + ' ' + (Shell-Quote (Get-PersonName)) + ' ' + (Shell-Quote $publicKey)
+    return $check + ' && ' + 'bash -ilc ' + (Shell-Quote $bootstrap) + ' delfin ' + [int]$p.Port + ' ' + (Shell-Quote $p.Directory) + ' ' + (Shell-Quote $p.Executable) + ' ' + (Shell-Quote $launcher) + ' ' + (Shell-Quote $role) + ' ' + (Shell-Quote $tunnelPath) + ' ' + $(if ($p.KeepSession) { '1' } else { '0' }) + ' ' + $(if ($p.OpenWorkingTerminal) { '1' } else { '0' }) + ' ' + (Shell-Quote (Get-PersonName)) + ' ' + (Shell-Quote $publicKey)
 }
 function Get-FreeLocalPort([int]$preferred) {
     $candidates = if ($preferred -eq 0) { @(0) } else { @($preferred..([Math]::Min(65535,$preferred+100))) + @(0) }
@@ -119,9 +129,8 @@ function Get-SSHOptions([string]$kind, [int]$local = 0, [int]$remote = 0, [strin
     $privateTunnel = $kind -eq 'Dashboard' -and $local -ge 1024 -and $local -le 65535 -and $tunnelPath -match '^/tmp/delfin-win-tunnel-[a-f0-9-]{36}/dashboard.sock$'
     $forwardingPolicy = if ($hasTunnel -or $privateTunnel) { 'ClearAllForwardings=no' } else { 'ClearAllForwardings=yes' }
     $options = @('-o','StrictHostKeyChecking=ask','-o','ForwardAgent=no','-o','ForwardX11=no','-o',$forwardingPolicy,'-o','PermitLocalCommand=no','-o','ServerAliveInterval=30','-o','ServerAliveCountMax=3','-o','ControlMaster=no','-o','ControlPath=none')
-    # ssh sessions get a terminal (-tt); the short check runs without one (-T);
-    # scp ('Copy') takes neither.
-    if ($kind -eq 'Dashboard' -or $kind -eq 'Terminal') { $options = @('-tt') + $options } elseif ($kind -eq 'Check') { $options = @('-T') + $options }
+    # ssh sessions get a terminal (-tt); scp ('Copy') takes none.
+    if ($kind -eq 'Dashboard' -or $kind -eq 'Terminal') { $options = @('-tt') + $options }
     if ($hasTunnel) {
         $options += @('-o','GatewayPorts=no','-o','ExitOnForwardFailure=yes','-L',"127.0.0.1:${local}:127.0.0.1:${remote}")
     }
@@ -143,12 +152,17 @@ function Start-Window([string]$kind, [string]$id, [string]$title, [string]$conne
     # Windows PowerShell started on this script, where OpenSSH asks for the
     # password and OTP.
     if ($PSCommandPath.Contains('"')) { throw 'Invalid installation path.' }
-    if ($kind -ne 'Dashboard') { throw 'Only the dashboard connection is started from the app.' }
+    if (@('Dashboard','Claude','Update','StopDashboard','StopAgents') -notcontains $kind) { throw 'Only the dashboard connection and the app''s server actions are started from the app.' }
     if (-not $connection) { $connection = [guid]::NewGuid().ToString() }
     $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-    $arguments = (@('-NoProfile','-ExecutionPolicy','RemoteSigned','-File',$PSCommandPath,'-Mode','Dashboard','-ProfileId',$id,'-ConnectionId',$connection) | ForEach-Object { Quote-NativeArgument $_ }) -join ' '
+    $arguments = if ($kind -eq 'Dashboard') {
+        (@('-NoProfile','-ExecutionPolicy','RemoteSigned','-File',$PSCommandPath,'-Mode','Dashboard','-ProfileId',$id,'-ConnectionId',$connection) | ForEach-Object { Quote-NativeArgument $_ }) -join ' '
+    } else {
+        (@('-NoProfile','-ExecutionPolicy','RemoteSigned','-File',$PSCommandPath,'-Mode',$kind,'-ProfileId',$id,'-ConnectionId',$connection) | ForEach-Object { Quote-NativeArgument $_ }) -join ' '
+    }
     $worker = Start-Process -FilePath $powershell -ArgumentList $arguments -WorkingDirectory $PSScriptRoot -PassThru
-    [void]$script:ownedConnections.Add([pscustomobject]@{ Profile=$id; Connection=$connection; Worker=$worker; Title=$title })
+    # Connect Claude Code is a one-off window, not a connection to watch.
+    if ($kind -eq 'Dashboard') { [void]$script:ownedConnections.Add([pscustomobject]@{ Profile=$id; Connection=$connection; Worker=$worker; Title=$title }) }
 }
 function Invoke-OpenSSH([string]$program, [string[]]$arguments) {
     # One OpenSSH client run in this console (password and host-key prompts
@@ -165,25 +179,338 @@ function Invoke-OpenSSH([string]$program, [string[]]$arguments) {
         return $script:sshProcess.ExitCode
     } finally { $script:sshProcess.Dispose(); $script:sshProcess = $null }
 }
-function Sync-ServerScripts([string]$target, [string[]]$identity) {
-    # A short SSH call checks the server's copy; only a missing or different
-    # copy is sent, with Windows OpenSSH's scp, as two plain files.
-    $version = Get-ScriptVersion
-    $ssh = Join-Path $env:SystemRoot 'System32\OpenSSH\ssh.exe'
+# The defaults for the one-off windows (Connect Claude Code, Update): nothing
+# to watch. The dashboard window defines its own (a Disconnect from the app).
+function Update-WorkerControls {}
+$script:disconnectRequested = $false
+function Copy-ServerScripts([string]$target, [string[]]$identity, $version) {
+    # The start reported a missing or different copy (exit 10): the two
+    # scripts go over as plain files with Windows OpenSSH's scp, once per
+    # launcher version.
     $scp = Join-Path $env:SystemRoot 'System32\OpenSSH\scp.exe'
-    Write-Host 'Checking the DELFIN launcher scripts on the server...'
-    $code = Invoke-OpenSSH $ssh (@(Get-SSHOptions 'Check') + $identity + @($target, (Get-ScriptCheckCommand $version)))
-    if ($code -eq 0) { return $version }
-    if ($code -ne 10) { throw "Could not check the launcher scripts on the server (exit code $code)." }
     if (-not (Test-Path -LiteralPath $scp)) { throw 'Windows OpenSSH scp.exe is missing. See README.' }
     Write-Host 'Copying the DELFIN launcher scripts to the server (once per launcher version).'
     Write-Host 'Without a remembered login, OpenSSH asks for the password and OTP again for this copy.'
     $code = Invoke-OpenSSH $scp (@('-q') + @(Get-SSHOptions 'Copy') + $identity + @('remote_bootstrap.sh','remote_launcher.py',($target + ':' + $version.Folder + '/')))
     if ($code -ne 0) { throw "Could not copy the launcher scripts to the server (exit code $code)." }
-    return $version
 }
 
 if ($Mode -eq 'Validate') { return }
+
+function Get-ClaudeServerName([string]$target) {
+    # The name Claude Code lists this DELFIN agent under: delfin-<host>.
+    $hostPart = ([string]$target -split '@')[-1]
+    $name = [regex]::Replace($hostPart.ToLowerInvariant(), '[^a-z0-9]+', '-').Trim('-')
+    if (-not $name) { $name = 'server' }
+    return 'delfin-' + $name
+}
+function Get-ClaudeKey {
+    # Claude Code's own key for DELFIN: made here, on this PC, never sent
+    # anywhere but its public half. On the server it may start nothing but
+    # DELFIN's agent door (delfin.agent.remote_gate) -- no shell.
+    $folder = Join-Path $env:USERPROFILE '.ssh'
+    $key = Join-Path $folder 'delfin_claude_ed25519'
+    if (-not (Test-Path -LiteralPath $key)) {
+        $keygen = Join-Path $env:SystemRoot 'System32\OpenSSH\ssh-keygen.exe'
+        if (-not (Test-Path -LiteralPath $keygen)) { throw 'Windows OpenSSH (ssh-keygen.exe) is missing. See README.' }
+        [void][IO.Directory]::CreateDirectory($folder)
+        $info = New-Object Diagnostics.ProcessStartInfo
+        $info.FileName = $keygen
+        $info.Arguments = (@('-q','-t','ed25519','-N','','-C',('delfin-claude-' + (Get-PersonName)),'-f',$key) | ForEach-Object { Quote-NativeArgument $_ }) -join ' '
+        $info.UseShellExecute = $false
+        $made = [Diagnostics.Process]::Start($info)
+        $made.WaitForExit()
+        if ($made.ExitCode -ne 0) { throw 'The Claude Code key could not be made.' }
+    }
+    $line = (Get-Content -LiteralPath ($key + '.pub') -Raw).Trim()
+    if ($line -notmatch '^ssh-ed25519 [A-Za-z0-9+/]+={0,2}( [A-Za-z0-9@._-]{1,64})?$') { throw 'The Claude Code key is not a plain ed25519 key.' }
+    return [pscustomobject]@{ Key=$key; Public=$line }
+}
+function Get-ClaudeServerArgs([string]$target, [string]$key) {
+    # How Claude Code reaches the door: ssh without a terminal, no
+    # forwarding, this key only, a known host only, no questions.
+    $ssh = Join-Path $env:SystemRoot 'System32\OpenSSH\ssh.exe'
+    return @($ssh,'-T','-o','BatchMode=yes','-o','StrictHostKeyChecking=yes','-o','IdentitiesOnly=yes','-i',$key,'-o','ClearAllForwardings=yes','-o','ForwardAgent=no','-o','ForwardX11=no','-o','ServerAliveInterval=30',$target)
+}
+#: The files a package may hold: exactly the program's own (Install.ps1's
+#: list, SHA256SUMS.txt, START-HERE.txt). An invitation (invite.json,
+#: invite_key) never comes with an update.
+$script:PackageFiles = @('Install.cmd','Update.cmd','Uninstall.cmd','DELFIN.ps1','Install.ps1','Uninstall.ps1','remote_launcher.py','remote_bootstrap.sh','Test-Launcher.ps1','README.md','DELFIN_logo.png','DELFIN.ico','START-HERE.txt','SHA256SUMS.txt')
+function Test-UpdatePackage([string]$zipPath, [string]$into) {
+    # Unpack the package into $into and check it before anything of it runs:
+    # only the known files, under windows-launcher/ only, each one matching
+    # the package's own SHA256SUMS.txt, every listed file present.
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $zip = [IO.Compression.ZipFile]::OpenRead($zipPath)
+    try {
+        $folder = Join-Path $into 'windows-launcher'
+        [void][IO.Directory]::CreateDirectory($folder)
+        foreach ($entry in $zip.Entries) {
+            if ($entry.FullName.EndsWith('/')) { continue }
+            if ($entry.FullName -notmatch '^windows-launcher/([A-Za-z0-9_.-]+)$' -or $script:PackageFiles -notcontains $Matches[1]) {
+                throw ('The update package holds an unexpected file: ' + $entry.FullName)
+            }
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, (Join-Path $folder $Matches[1]), $true)
+        }
+    } finally { $zip.Dispose() }
+    $sums = Join-Path $folder 'SHA256SUMS.txt'
+    if (-not (Test-Path -LiteralPath $sums)) { throw 'The update package has no checksums.' }
+    $listed = @{}
+    foreach ($row in (Get-Content -LiteralPath $sums)) {
+        if ($row -notmatch '^([0-9a-f]{64})  ([A-Za-z0-9_.-]+)$') { throw 'The update checksums are not readable.' }
+        $listed[$Matches[2]] = $Matches[1]
+    }
+    foreach ($file in (Get-ChildItem -LiteralPath $folder -File)) {
+        if ($file.Name -eq 'SHA256SUMS.txt') { continue }
+        if (-not $listed.ContainsKey($file.Name)) { throw ('Not in the checksums: ' + $file.Name) }
+        $hash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($hash -ne $listed[$file.Name]) { throw ('Checksum mismatch: ' + $file.Name) }
+    }
+    foreach ($name in $listed.Keys) {
+        if (-not (Test-Path -LiteralPath (Join-Path $folder $name))) { throw ('Missing from the package: ' + $name) }
+    }
+    foreach ($name in @('DELFIN.ps1','Install.ps1','remote_launcher.py','remote_bootstrap.sh')) {
+        if (-not $listed.ContainsKey($name)) { throw ('The package lacks ' + $name) }
+    }
+    return $folder
+}
+if ($Mode -eq 'Update') {
+    # "Update": the Windows package the connected server's DELFIN carries,
+    # over the same SSH login, checked, then installed by its own Install.ps1
+    # (saved connections kept). Nothing from the internet.
+    $Host.UI.RawUI.WindowTitle = 'DELFIN - Update'
+    $work = $null
+    try {
+        $all = @(Read-Profiles)
+        if ($ProfileId) { $all = @($all | Where-Object { $_.Id -eq $ProfileId }) }
+        if ($all.Count -eq 0) { throw 'No saved connection: connect once, then update.' }
+        $p = $all[0]
+        if ($all.Count -gt 1) {
+            Write-Host 'From which server should DELFIN take the update?'
+            for ($i = 0; $i -lt $all.Count; $i++) { Write-Host ('  ' + ($i + 1) + ') ' + $all[$i].Name) }
+            $pick = Read-Host 'Number'
+            $n = 0
+            if (-not [int]::TryParse($pick, [ref]$n) -or $n -lt 1 -or $n -gt $all.Count) { throw 'No server chosen.' }
+            $p = $all[$n - 1]
+        }
+        Check-Profile $p
+        $ssh = Join-Path $env:SystemRoot 'System32\OpenSSH\ssh.exe'
+        if (-not (Test-Path $ssh)) { throw 'Windows OpenSSH Client is missing. See README.' }
+        $identity = @()
+        $loginKey = $null
+        if ($p.RememberLogin) { try { $loginKey = Get-LoginKey } catch { $loginKey = $null } }
+        $publicLogin = ''
+        if ($loginKey) { $identity = @('-o','IdentitiesOnly=yes','-i',$loginKey.Key); $publicLogin = $loginKey.Public }
+        $version = Get-ScriptVersion
+        Write-Host ('Asking ' + $p.Target + ' for the current DELFIN app...')
+        Write-Host 'If asked: TYPE the password (paste with a right-click, not Ctrl+V).'
+        $output = ''
+        for ($attempt = 0; $attempt -lt 2; $attempt++) {
+            $remote = Get-RemoteCommand $p 'launcher-package' '' $publicLogin $version
+            $info = New-Object Diagnostics.ProcessStartInfo
+            $info.FileName = $ssh
+            $info.Arguments = ((@('-T') + @(Get-SSHOptions 'Copy') + $identity + @([string]$p.Target, $remote)) | ForEach-Object { Quote-NativeArgument $_ }) -join ' '
+            $info.UseShellExecute = $false
+            $info.RedirectStandardOutput = $true
+            $info.StandardOutputEncoding = [Text.UTF8Encoding]::new($false)
+            $run = [Diagnostics.Process]::Start($info)
+            $output = $run.StandardOutput.ReadToEnd()
+            $run.WaitForExit()
+            if ($run.ExitCode -eq 10 -and $output -match 'DELFIN_SCRIPTS_MISSING' -and $attempt -eq 0) {
+                Copy-ServerScripts ([string]$p.Target) $identity $version
+                continue
+            }
+            break
+        }
+        if ($output -notmatch 'DELFIN_PACKAGE_PATH:(/[A-Za-z0-9._/-]+/delfin-windows-launcher\.zip)\r?(\n|$)') {
+            throw 'The server named no DELFIN app package (an older server DELFIN, or none there).'
+        }
+        $remotePackage = $Matches[1]
+        $work = Join-Path ([IO.Path]::GetTempPath()) ('delfin-update-' + [guid]::NewGuid().ToString())
+        [void][IO.Directory]::CreateDirectory($work)
+        $zipPath = Join-Path $work 'package.zip'
+        # Copied as the app copies its server scripts: scp over the same login.
+        function Update-WorkerControls {}
+        $script:disconnectRequested = $false
+        $scp = Join-Path $env:SystemRoot 'System32\OpenSSH\scp.exe'
+        $code = Invoke-OpenSSH $scp (@('-q') + @(Get-SSHOptions 'Copy') + $identity + @(([string]$p.Target + ':' + $remotePackage), $zipPath))
+        if ($code -ne 0 -or -not (Test-Path -LiteralPath $zipPath)) { throw "The package could not be copied from the server (exit code $code)." }
+        if ((Get-Item -LiteralPath $zipPath).Length -gt 16MB) { throw 'The package is larger than any DELFIN app package.' }
+        $folder = Test-UpdatePackage $zipPath (Join-Path $work 'unpacked')
+        Write-Host 'Package checked: every file matches its checksum.' -ForegroundColor Green
+        $installed = Split-Path -Parent $PSCommandPath
+        $changed = @($script:PackageFiles | Where-Object {
+            $new = Join-Path $folder $_
+            $old = Join-Path $installed $_
+            (Test-Path -LiteralPath $new) -and $_ -ne 'SHA256SUMS.txt' -and $_ -ne 'START-HERE.txt' -and (
+                -not (Test-Path -LiteralPath $old) -or
+                (Get-FileHash -LiteralPath $new -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $old -Algorithm SHA256).Hash)
+        })
+        if ($changed.Count -eq 0) {
+            Write-Host 'DELFIN is up to date: the server has the same version.' -ForegroundColor Green
+        } else {
+            Write-Host ('A newer DELFIN app is available (' + $changed.Count + ' file(s) differ: ' + ($changed -join ', ') + ').')
+            Write-Host 'Installing closes DELFIN and its connections; a session kept on the server stays there.'
+            $answer = Read-Host 'Install it now? (y/N)'
+            if ($answer -eq 'y' -or $answer -eq 'Y') {
+                # Its own window: Install.ps1 closes every DELFIN window, this one included.
+                $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+                $installer = Join-Path $folder 'Install.ps1'
+                $arguments = (@('-NoProfile','-ExecutionPolicy','RemoteSigned','-File',$installer,'-CloseRunning','-StartAfter') | ForEach-Object { Quote-NativeArgument $_ }) -join ' '
+                Start-Process -FilePath $powershell -ArgumentList $arguments -WorkingDirectory $folder
+                $work = $null            # the installer still needs the files
+                return
+            }
+            Write-Host 'Not installed.'
+        }
+    } catch {
+        Write-Host $_.Exception.Message -ForegroundColor Red
+    } finally {
+        if ($work -and (Test-Path -LiteralPath $work)) { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+    [void](Read-Host 'Press Enter to close')
+    return
+}
+function Invoke-ServerRole($p, [string]$role, [string]$stdinText = '') {
+    # One short SSH connection that runs a bootstrap role on the server (the
+    # same login, the same copied scripts as the dashboard); its output, with
+    # a first copy of the scripts when the server has none of this version.
+    $ssh = Join-Path $env:SystemRoot 'System32\OpenSSH\ssh.exe'
+    if (-not (Test-Path $ssh)) { throw 'Windows OpenSSH Client is missing. See README.' }
+    $identity = @()
+    $loginKey = $null
+    if ($p.RememberLogin) { try { $loginKey = Get-LoginKey } catch { $loginKey = $null } }
+    $publicLogin = ''
+    if ($loginKey) { $identity = @('-o','IdentitiesOnly=yes','-i',$loginKey.Key); $publicLogin = $loginKey.Public }
+    $version = Get-ScriptVersion
+    $output = ''
+    for ($attempt = 0; $attempt -lt 2; $attempt++) {
+        $remote = Get-RemoteCommand $p $role '' $publicLogin $version
+        $info = New-Object Diagnostics.ProcessStartInfo
+        $info.FileName = $ssh
+        $info.Arguments = ((@('-T') + @(Get-SSHOptions 'Copy') + $identity + @([string]$p.Target, $remote)) | ForEach-Object { Quote-NativeArgument $_ }) -join ' '
+        $info.UseShellExecute = $false
+        $info.RedirectStandardInput = $true
+        $info.RedirectStandardOutput = $true
+        $info.StandardOutputEncoding = [Text.UTF8Encoding]::new($false)
+        $run = [Diagnostics.Process]::Start($info)
+        if ($stdinText) { $run.StandardInput.WriteLine($stdinText) }
+        $run.StandardInput.Close()
+        $output = $run.StandardOutput.ReadToEnd()
+        $run.WaitForExit()
+        if ($run.ExitCode -eq 10 -and $output -match 'DELFIN_SCRIPTS_MISSING' -and $attempt -eq 0) {
+            Copy-ServerScripts ([string]$p.Target) $identity $version
+            continue
+        }
+        break
+    }
+    return $output
+}
+if ($Mode -eq 'StopDashboard' -or $Mode -eq 'StopAgents') {
+    # "More > Stop the dashboard / Stop all agents": the server's own commands
+    # (delfin-voila stop, delfin-agent stop-all --yes), as the logged-in person.
+    $Host.UI.RawUI.WindowTitle = $(if ($Mode -eq 'StopDashboard') { 'DELFIN - Stop dashboard' } else { 'DELFIN - Stop all agents' })
+    try {
+        $matchingProfiles = @(Read-Profiles | Where-Object { $_.Id -eq $ProfileId })
+        if ($matchingProfiles.Count -ne 1) { throw 'Connection not found.' }
+        $p = $matchingProfiles[0]
+        Check-Profile $p
+        $role = if ($Mode -eq 'StopDashboard') { 'stop-dashboard' } else { 'stop-agents' }
+        Write-Host ('Connecting to ' + $p.Target + ' ...')
+        Write-Host 'If asked: TYPE the password (paste with a right-click, not Ctrl+V).'
+        $output = Invoke-ServerRole $p $role
+        $output -split "`n" | Where-Object { $_.Trim() -and $_ -notmatch '^DELFIN_' } | ForEach-Object { Write-Host $_.TrimEnd() }
+        if ($output -match 'DELFIN_ACTION_DONE') { Write-Host 'Done.' -ForegroundColor Green } else { Write-Host 'The server did not confirm it; read the lines above.' -ForegroundColor Yellow }
+    } catch {
+        Write-Host $_.Exception.Message -ForegroundColor Red
+    }
+    [void](Read-Host 'Press Enter to close')
+    return
+}
+if ($Mode -eq 'Claude') {
+    # "Connect Claude Code": make this PC's Claude key, register it through
+    # the normal login (the server takes it only when the person switched
+    # Claude Code access on in DELFIN's Settings), then tell Claude Code.
+    $Host.UI.RawUI.WindowTitle = 'DELFIN - Connect Claude Code'
+    try {
+        $matchingProfiles = @(Read-Profiles | Where-Object { $_.Id -eq $ProfileId })
+        if ($matchingProfiles.Count -ne 1) { throw 'Connection not found.' }
+        $p = $matchingProfiles[0]
+        Check-Profile $p
+        $ssh = Join-Path $env:SystemRoot 'System32\OpenSSH\ssh.exe'
+        if (-not (Test-Path $ssh)) { throw 'Windows OpenSSH Client is missing. See README.' }
+        $claudeKey = Get-ClaudeKey
+        $identity = @()
+        $loginKey = $null
+        if ($p.RememberLogin) { try { $loginKey = Get-LoginKey } catch { $loginKey = $null } }
+        $publicLogin = ''
+        if ($loginKey) { $identity = @('-o','IdentitiesOnly=yes','-i',$loginKey.Key); $publicLogin = $loginKey.Public }
+        $version = Get-ScriptVersion
+        Write-Host ('Registering Claude Code with DELFIN on ' + $p.Target)
+        Write-Host 'If asked: TYPE the password (paste with a right-click, not Ctrl+V).'
+        $output = ''
+        for ($attempt = 0; $attempt -lt 2; $attempt++) {
+            $remote = Get-RemoteCommand $p 'claude-enroll' '' $publicLogin $version
+            $info = New-Object Diagnostics.ProcessStartInfo
+            $info.FileName = $ssh
+            $info.Arguments = ((@('-T') + @(Get-SSHOptions 'Copy') + $identity + @([string]$p.Target, $remote)) | ForEach-Object { Quote-NativeArgument $_ }) -join ' '
+            $info.UseShellExecute = $false
+            $info.RedirectStandardInput = $true
+            $info.RedirectStandardOutput = $true
+            $info.StandardOutputEncoding = [Text.UTF8Encoding]::new($false)
+            $run = [Diagnostics.Process]::Start($info)
+            $run.StandardInput.WriteLine($claudeKey.Public)
+            $run.StandardInput.Close()
+            $output = $run.StandardOutput.ReadToEnd()
+            $run.WaitForExit()
+            if ($run.ExitCode -eq 10 -and $output -match 'DELFIN_SCRIPTS_MISSING' -and $attempt -eq 0) {
+                Copy-ServerScripts ([string]$p.Target) $identity $version
+                continue
+            }
+            break
+        }
+        if ($output -notmatch 'DELFIN_CLAUDE_ENROLLED:([a-z0-9_.-]+)') {
+            $output -split "`n" | Where-Object { $_ -match 'DELFIN:' } | ForEach-Object { Write-Host $_.Trim() -ForegroundColor Yellow }
+            throw 'Claude Code was not registered. Switch it on first: DELFIN dashboard > Settings > Claude Code access.'
+        }
+        Write-Host ('Registered on the server for: ' + $Matches[1]) -ForegroundColor Green
+        $name = Get-ClaudeServerName ([string]$p.Target)
+        $serverArgs = Get-ClaudeServerArgs ([string]$p.Target) $claudeKey.Key
+        # Claude Code's command: on PATH (an npm or native install), else the
+        # one the Claude desktop app keeps for its Code tab: %APPDATA%\Claude
+        # for the installer version, %LOCALAPPDATA%\Claude-Data\claude_<id>
+        # for the Store (MSIX) one, under a version and hash folder that
+        # changes with every update. The newest file wins.
+        $claudeExe = ''
+        $onPath = Get-Command claude -ErrorAction SilentlyContinue
+        if ($onPath) { $claudeExe = $onPath.Source }
+        if (-not $claudeExe) {
+            $places = @(Join-Path $env:APPDATA 'Claude\claude-code')
+            $places += @(Get-ChildItem -LiteralPath (Join-Path $env:LOCALAPPDATA 'Claude-Data') -Directory -Filter 'claude_*' -ErrorAction SilentlyContinue |
+                ForEach-Object { Join-Path $_.FullName 'claude-code' })
+            $bundled = $places | Where-Object { Test-Path -LiteralPath $_ } |
+                ForEach-Object { Get-ChildItem -LiteralPath $_ -Filter 'claude.exe' -Recurse -File -ErrorAction SilentlyContinue } |
+                Sort-Object LastWriteTime -Descending | Select-Object -First 1
+            if ($bundled) { $claudeExe = $bundled.FullName }
+        }
+        if ($claudeExe) {
+            & $claudeExe mcp remove $name -s user *> $null
+            & $claudeExe mcp add $name -s user '--' @serverArgs   # quoted: Windows PowerShell drops a bare --
+            if ($LASTEXITCODE -ne 0) { throw 'Claude Code did not take the entry (claude mcp add).' }
+            Write-Host ("Claude Code knows it now as '" + $name + "'. Start a new Claude Code session to use it.") -ForegroundColor Green
+        } else {
+            $command = 'claude mcp add ' + $name + ' -s user -- ' + (($serverArgs | ForEach-Object { Quote-NativeArgument $_ }) -join ' ')
+            Set-Clipboard -Value $command
+            Write-Host 'Claude Code (the claude command) was not found on this PC.' -ForegroundColor Yellow
+            Write-Host 'The line that adds DELFIN to it is on the clipboard; Claude Code itself can run it for you.'
+            Write-Host 'Its tools appear in a NEW Claude Code session; one that is open now does not see them.'
+        }
+    } catch {
+        Write-Host $_.Exception.Message -ForegroundColor Red
+    }
+    [void](Read-Host 'Press Enter to close')
+    return
+}
 
 if ($Mode -ne 'App') {
     # tmux draws with ANSI control sequences; Windows PowerShell 5.1 and
@@ -224,11 +551,53 @@ if ($Mode -ne 'App') {
         if ($p.RememberLogin) { try { $loginKey = Get-LoginKey } catch { $loginKey = $null } }
         $publicKey = ''
         $identity = @()
-        if ($loginKey) { $options += @('-i',$loginKey.Key); $identity = @('-i',$loginKey.Key); $publicKey = $loginKey.Public }
+        # IdentitiesOnly: offer THIS key and no other. Without it, -i adds
+        # the launcher's key to the agent's keys and every default
+        # ~/.ssh/id_* , and each one offered is one of the server's
+        # MaxAuthTries. On a hardened server (the lab Pi allows 3) the
+        # password prompt is then never reached, or the connection is cut
+        # with "Too many authentication failures" -- which reads exactly
+        # like a refused password. Measured 2026-11-19: that server offers
+        # publickey,password and allows three attempts.
+        if ($loginKey) { $options += @('-o','IdentitiesOnly=yes','-i',$loginKey.Key); $identity = @('-o','IdentitiesOnly=yes','-i',$loginKey.Key); $publicKey = $loginKey.Public }
+        # An invitation (Install.ps1 kept its key as invite-<id>.key): one
+        # short connection with that key, whose only power on the server is
+        # to add this PC's own key (delfin-people --enroll). Afterwards the
+        # invitation key is deleted and every login uses the PC's own key --
+        # no password, and no fingerprint question (the server's keys came
+        # with the invitation).
+        $inviteKeyFile = Join-Path $store ('invite-' + $p.Id + '.key')
+        if ($loginKey -and (Test-Path -LiteralPath $inviteKeyFile)) {
+            Write-Host 'Registering this PC with the server (once, no password needed)...'
+            $enrollInfo = New-Object Diagnostics.ProcessStartInfo
+            $enrollInfo.FileName = $ssh
+            $enrollArgs = @('-T') + @(Get-SSHOptions 'Copy') + @('-o','BatchMode=yes','-o','IdentitiesOnly=yes','-i',$inviteKeyFile,[string]$p.Target)
+            $enrollInfo.Arguments = ($enrollArgs | ForEach-Object { Quote-NativeArgument $_ }) -join ' '
+            $enrollInfo.UseShellExecute = $false
+            $enrollInfo.RedirectStandardInput = $true
+            $enrollInfo.RedirectStandardOutput = $true
+            $enrollInfo.RedirectStandardError = $true
+            $enrollProcess = [Diagnostics.Process]::Start($enrollInfo)
+            $enrollProcess.StandardInput.WriteLine($loginKey.Public)
+            $enrollProcess.StandardInput.Close()
+            $enrollOut = $enrollProcess.StandardOutput.ReadToEndAsync()
+            $enrollErr = $enrollProcess.StandardError.ReadToEndAsync()
+            if (-not $enrollProcess.WaitForExit(60000)) { $enrollProcess.Kill() }
+            if ($enrollOut.Result -match 'DELFIN_ENROLLED') {
+                Remove-Item -LiteralPath $inviteKeyFile -Force
+                Write-Host 'This PC is registered. From now on it logs in by itself.' -ForegroundColor Green
+            } else {
+                $detail = ([string]$enrollErr.Result).Trim()
+                if ($detail) { Write-Host $detail }
+                Write-Host 'The invitation could not be used (expired, used already, or the server is not reachable).' -ForegroundColor Yellow
+                Write-Host 'Ask whoever runs the server for a new one. Trying the normal login instead.'
+            }
+            $enrollProcess.Dispose()
+        }
         if ($Mode -eq 'Terminal') {
             Write-Host 'Working terminal. Password and OTP prompts are handled exclusively by OpenSSH.'
             Write-Host 'To paste a password here: right-click in this window. Ctrl+V does not paste into this console; it sends a control character, and the server sees a wrong password.'
-            $version = Sync-ServerScripts ([string]$p.Target) $identity
+            $version = Get-ScriptVersion
             $terminalCommand = Get-RemoteCommand $p 'terminal' '' $publicKey $version
             $terminalInfo = New-Object Diagnostics.ProcessStartInfo
             $terminalInfo.FileName = $ssh
@@ -238,23 +607,49 @@ if ($Mode -ne 'App') {
             $sshProcess = [Diagnostics.Process]::Start($terminalInfo)
             [string]$sshProcess.Id | Set-Content -LiteralPath $readyFile -Encoding ASCII
             $sshProcess.WaitForExit()
+            if ($sshProcess.ExitCode -eq 10 -and -not $disconnectRequested) {
+                $sshProcess.Dispose()
+                $sshProcess = $null
+                Copy-ServerScripts ([string]$p.Target) $identity $version
+                $sshProcess = [Diagnostics.Process]::Start($terminalInfo)
+                [string]$sshProcess.Id | Set-Content -LiteralPath $readyFile -Encoding ASCII
+                $sshProcess.WaitForExit()
+            }
             Write-Host "SSH ended (exit code $($sshProcess.ExitCode))."
         } else {
-            Write-Host 'Dashboard terminal: enter your password and OTP directly in OpenSSH.'
-            Write-Host 'To paste a password here: right-click in this window. Ctrl+V does not paste into this console; it sends a control character, and the server sees a wrong password.'
+            # The two things that make a first login fail for someone who
+            # did nothing wrong: pasting with Ctrl+V, which this console
+            # turns into a control character so that a CORRECT password is
+            # refused, and being asked two or three times -- one prompt per
+            # SSH connection (dashboard; on a new launcher version also copy
+            # and dashboard again) -- which reads as the password having been
+            # rejected. Both are said HERE, before the
+            # first prompt and short enough to be read, instead of in a
+            # paragraph among six other lines.
+            Write-Host ''
+            Write-Host '  The first time, you may be asked for the password up to three times. That is normal:' -ForegroundColor Cyan
+            Write-Host '  one question per connection, not a refusal.' -ForegroundColor Cyan
+            Write-Host '  TYPE the password. Ctrl+V does not work here - paste with a RIGHT-CLICK.' -ForegroundColor Cyan
+            if ($loginKey) { Write-Host '  After this once, this PC is known and no password is asked again.' -ForegroundColor Cyan }
+            Write-Host ''
+            Write-Host 'Password and OTP are handled by OpenSSH itself; this app never sees them.'
             Write-Host 'On first login, compare the host fingerprint with the official server fingerprint.'
-            if ($loginKey) { Write-Host 'Remember login ON: after this login the server knows this PC; the next connection needs no password (where the server allows keys).' }
-            $version = Sync-ServerScripts ([string]$p.Target) $identity
+            $version = Get-ScriptVersion
             $remote = Get-RemoteCommand $p 'dashboard' $tunnelPath $publicKey $version
             Write-Host 'The browser signs in automatically.'
             if ($p.KeepSession) {
-                Write-Host 'Keep session ON: close this SSH window or detach with Ctrl+B, then D. Reconnect: start the app again.'
+                Write-Host 'Keep dashboard ON: close this SSH window or detach with Ctrl+B, then D. Reconnect: start the app again.'
             } else {
-                Write-Host 'Keep session OFF: closing this SSH window stops a dashboard newly started by this connection.'
+                Write-Host 'Keep dashboard OFF: closing this SSH window stops a dashboard newly started by this connection,'
+                Write-Host 'unless Keep dashboard was switched on in the dashboard itself or another connection still uses it.'
                 Write-Host 'A dashboard that was already running keeps its existing lifetime settings.'
             }
-            Write-Host 'Ctrl+C in the dashboard explicitly stops it, even with Keep session ON.'
+            Write-Host 'The Keep dashboard switch in the dashboard (top right) decides from then on.'
+            Write-Host 'Ctrl+C in the dashboard explicitly stops it, even with Keep dashboard ON.'
             # Password/OTP use the inherited console; stdout is pumped without logging.
+            # At most two starts: the second follows a copy of the scripts.
+            $scriptsCopied = $false
+            while ($true) {
             $info = New-Object Diagnostics.ProcessStartInfo
             $info.FileName = $ssh
             $allArgs = @($options) + @([string]$p.Target, $remote)
@@ -266,6 +661,7 @@ if ($Mode -ne 'App') {
             [string]$sshProcess.Id | Set-Content -LiteralPath $readyFile -Encoding ASCII
             $browserReadyFile = Join-Path $store ('connection-' + $connection + '.browser-ready')
             $opened = $false
+            $scriptsMissing = $false
             while ($true) {
                 Update-WorkerControls
                 $readTask = $sshProcess.StandardOutput.ReadLineAsync()
@@ -274,6 +670,7 @@ if ($Mode -ne 'App') {
                 }
                 $line = $readTask.Result
                 if ($null -eq $line) { break }
+                if ($line -eq 'DELFIN_SCRIPTS_MISSING') { $scriptsMissing = $true; continue }
                 if ($line -match '^DELFIN_BROWSER:([A-Za-z0-9+/=]+)$') {
                     $url = Get-BrowserUrl $Matches[1] 0
                     $remoteUri = [Uri]$url
@@ -308,6 +705,18 @@ if ($Mode -ne 'App') {
                 }
                 [Console]::WriteLine($line)
             }
+            if ($scriptsMissing -and -not $opened -and -not $scriptsCopied -and -not $disconnectRequested) {
+                $sshProcess.WaitForExit()
+                if ($sshProcess.ExitCode -eq 10) {
+                    $sshProcess.Dispose()
+                    $sshProcess = $null
+                    Copy-ServerScripts ([string]$p.Target) $identity $version
+                    $scriptsCopied = $true
+                    continue
+                }
+            }
+            break
+            }
             if ($opened) {
                 # Read one decoded character so a short final marker cannot wait for a full buffer.
                 $closedMarker = 'DELFIN_CONNECTION_CLOSED:' + ([IO.Path]::GetFileName([IO.Path]::GetDirectoryName($tunnelPath)))
@@ -334,6 +743,48 @@ if ($Mode -ne 'App') {
             }
             $sshProcess.WaitForExit()
             Write-Host "SSH ended (exit code $($sshProcess.ExitCode))."
+            # The login was refused and the dashboard never opened. On a
+            # server that takes no passwords this is where a new person
+            # stops: the launcher registers a PC during its first PASSWORD
+            # login, so where there is none the key is added once you are
+            # in, and you get in with the key.
+            #
+            # The way out is for the server's owner to add this PC's public
+            # key, which means getting one line off this machine. Telling
+            # someone to open a console and print a file from a dotted
+            # folder is where that fails, so the line is put on their
+            # desktop as a file they can attach to a mail. The PUBLIC half
+            # only; the private key never leaves this PC.
+            if ($sshProcess.ExitCode -ne 0 -and -not $opened -and $loginKey) {
+                try {
+                    $note = Join-Path ([Environment]::GetFolderPath('Desktop')) 'DELFIN-key-for-the-server-owner.txt'
+                    $text = @(
+                        'The DELFIN launcher could not log in to ' + [string]$p.Target + '.',
+                        '',
+                        'If you were given no password, this PC is not known to the server yet.',
+                        'Send THIS FILE to whoever runs the server. It holds the public half of',
+                        'this PC''s key - it is not secret, and it is not your password.',
+                        '',
+                        'They add it with one command:',
+                        '',
+                        '    delfin-people --add-key ' + (Get-PersonName) + ' < this-file.txt',
+                        '',
+                        'Then start DELFIN again. No password will be needed.',
+                        '',
+                        $loginKey.Public) -join [Environment]::NewLine
+                    [IO.File]::WriteAllText($note, $text)
+                    Write-Host ''
+                    Write-Host '  The login was refused.' -ForegroundColor Yellow
+                    Write-Host '  If you were given no password, this PC is not known to the server.' -ForegroundColor Yellow
+                    Write-Host '  A file is now on your desktop:' -ForegroundColor Yellow
+                    Write-Host '    DELFIN-key-for-the-server-owner.txt' -ForegroundColor Yellow
+                    Write-Host '  Send it to whoever runs the server, then start DELFIN again.' -ForegroundColor Yellow
+                    Write-Host ''
+                } catch {
+                    Write-Host 'The login was refused, and this PC key could not be written to the desktop:'
+                    Write-Host $loginKey.Public
+                }
+            }
 
         }
 
@@ -367,6 +818,21 @@ function Disconnect-Owned([string]$profile = '') {
 }
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
+# BEGIN taskbar identity -- one of the package's two C# blocks (the other is in
+# Install.ps1); tests/test_windows_launcher.py allows C# only inside them.
+# Windows puts a window under the taskbar button of the app ID it carries.
+# Without one this window counts as powershell.exe: a pinned "Windows
+# PowerShell" lit up and the pinned DELFIN did not. One shell32 call that
+# names this process; the shortcuts carry the same ID (Install.ps1).
+$taskbarIdentity = 'DELFIN.SSHDashboard'
+try {
+    Add-Type -Namespace DelfinTaskbar -Name Window -MemberDefinition @'
+[DllImport("shell32.dll", CharSet = CharSet.Unicode, PreserveSig = false)]
+public static extern void SetCurrentProcessExplicitAppUserModelID(string appId);
+'@
+    [DelfinTaskbar.Window]::SetCurrentProcessExplicitAppUserModelID($taskbarIdentity)
+} catch { }
+# END taskbar identity
 if ($GuiSmokeTest) {
     $store = Join-Path $PSScriptRoot 'smoke-state'
     $profilesFile = Join-Path $store 'profiles.json'
@@ -393,198 +859,367 @@ try {
     $form.Text = 'DELFIN - SSH Dashboard'
     $form.ShowInTaskbar = $true
     $form.ShowIcon = $true
-    $form.ClientSize = New-Object Drawing.Size(590,480)
     $form.BackColor = [Drawing.Color]::White
     $form.Font = New-Object Drawing.Font('Segoe UI',9)
     $form.StartPosition = 'CenterScreen'
-    $form.FormBorderStyle = 'FixedDialog'
+    $form.FormBorderStyle = 'FixedSingle'
     $form.MaximizeBox = $false
+    $form.Icon = New-Object Drawing.Icon((Join-Path $PSScriptRoot 'DELFIN.ico'))
+    $tip = New-Object Windows.Forms.ToolTip
+    $tip.AutoPopDelay = 15000
+
+    # -- header: logo, name, Update app ------------------------------------------------------
     $logo = New-Object Windows.Forms.PictureBox
-    $logo.Location = New-Object Drawing.Point(20,10)
-    $logo.Size = New-Object Drawing.Size(85,85)
+    $logo.Location = New-Object Drawing.Point(20,14)
+    $logo.Size = New-Object Drawing.Size(60,60)
     $logo.SizeMode = 'Zoom'
     $logo.Image = [Drawing.Image]::FromFile((Join-Path $PSScriptRoot 'DELFIN_logo.png'))
     $form.Controls.Add($logo)
-    $form.Icon = New-Object Drawing.Icon((Join-Path $PSScriptRoot 'DELFIN.ico'))
     $heading = New-Object Windows.Forms.Label
     $heading.Text = 'DELFIN'
-    $heading.Font = New-Object Drawing.Font('Segoe UI',22,[Drawing.FontStyle]::Bold)
+    $heading.Font = New-Object Drawing.Font('Segoe UI',20,[Drawing.FontStyle]::Bold)
     $heading.ForeColor = [Drawing.Color]::FromArgb(0,80,110)
-    $heading.Location = New-Object Drawing.Point(125,15)
-    $heading.Size = New-Object Drawing.Size(400,42)
+    $heading.Location = New-Object Drawing.Point(92,14)
+    $heading.Size = New-Object Drawing.Size(300,38)
     $form.Controls.Add($heading)
     $subtitle = New-Object Windows.Forms.Label
-    $subtitle.Text = 'SSH access, dashboard and working terminal'
-    $subtitle.Location = New-Object Drawing.Point(128,65)
-    $subtitle.Size = New-Object Drawing.Size(420,25)
+    $subtitle.Text = 'Dashboard and agent on your servers'
+    $subtitle.ForeColor = [Drawing.Color]::FromArgb(84,110,122)
+    $subtitle.Location = New-Object Drawing.Point(95,52)
+    $subtitle.Size = New-Object Drawing.Size(300,20)
     $form.Controls.Add($subtitle)
-    $combo = New-Object Windows.Forms.ComboBox
-    $combo.Location = New-Object Drawing.Point(180,120)
-    $combo.Size = New-Object Drawing.Size(385,25)
-    $combo.DropDownStyle = 'DropDownList'
-    $form.Controls.Add($combo)
+    # Update: the app the selected server's DELFIN carries (Mode Update).
+    $updateButton = New-Object Windows.Forms.Button
+    $updateButton.Text = 'Update app'
+    $updateButton.Size = New-Object Drawing.Size(120,32)
+    $updateButton.Location = New-Object Drawing.Point(460,22)
+    $updateButton.UseVisualStyleBackColor = $true
+    $tip.SetToolTip($updateButton, 'Get the newer DELFIN app from the selected server. Every file is checked before it is installed; saved connections stay.')
+    $form.Controls.Add($updateButton)
+
+    # -- the servers: the saved connections, one picked; New adds one ---------------------------
+    $serverGroup = New-Object Windows.Forms.GroupBox
+    $serverGroup.Text = 'Server'
+    $serverGroup.Location = New-Object Drawing.Point(20,86)
+    $serverGroup.Size = New-Object Drawing.Size(560,198)
+    $form.Controls.Add($serverGroup)
+    $addressLabel = New-Object Windows.Forms.Label
+    $addressLabel.Text = 'Connections'
+    $addressLabel.Location = New-Object Drawing.Point(14,28)
+    $addressLabel.Size = New-Object Drawing.Size(130,22)
+    $serverGroup.Controls.Add($addressLabel)
+    $combo = New-Object Windows.Forms.ListBox
+    $combo.Location = New-Object Drawing.Point(150,25)
+    $combo.Size = New-Object Drawing.Size(290,84)
+    $combo.IntegralHeight = $false
+    $combo.DrawMode = 'OwnerDrawFixed'
+    $combo.ItemHeight = 20
+    $tip.SetToolTip($combo, 'Your saved connections (name@server). Double-click connects.')
+    $serverGroup.Controls.Add($combo)
+    $newButton = New-Object Windows.Forms.Button
+    $newButton.Text = 'New...'
+    $newButton.Location = New-Object Drawing.Point(452,24)
+    $newButton.Size = New-Object Drawing.Size(93,28)
+    $newButton.UseVisualStyleBackColor = $true
+    $tip.SetToolTip($newButton, 'Add a connection: name@server (a Pi, a server, a cluster login node).')
+    $serverGroup.Controls.Add($newButton)
+    $removeButton = New-Object Windows.Forms.Button
+    $removeButton.Text = 'Remove'
+    $removeButton.Location = New-Object Drawing.Point(452,58)
+    $removeButton.Size = New-Object Drawing.Size(93,28)
+    $removeButton.UseVisualStyleBackColor = $true
+    $tip.SetToolTip($removeButton, 'Takes the picked connection off this PC. Nothing on the server changes.')
+    $serverGroup.Controls.Add($removeButton)
+    $keepToggle = New-Object Windows.Forms.CheckBox
+    $keepToggle.Text = 'Keep dashboard running after disconnect'
+    $keepToggle.Checked = $true
+    $keepToggle.Location = New-Object Drawing.Point(150,118)
+    $keepToggle.Size = New-Object Drawing.Size(395,22)
+    $tip.SetToolTip($keepToggle, 'The starting value of Keep dashboard in the dashboard (top right); that switch decides from then on.')
+    $serverGroup.Controls.Add($keepToggle)
+    $workingToggle = New-Object Windows.Forms.CheckBox
+    $workingToggle.Text = 'Also open a working shell (Ctrl+B, then N)'
+    $workingToggle.Location = New-Object Drawing.Point(150,144)
+    $workingToggle.Size = New-Object Drawing.Size(395,22)
+    $serverGroup.Controls.Add($workingToggle)
+    $advancedLink = New-Object Windows.Forms.LinkLabel
+    $advancedLink.Text = 'Advanced options'
+    $advancedLink.Location = New-Object Drawing.Point(150,172)
+    $advancedLink.Size = New-Object Drawing.Size(200,20)
+    $serverGroup.Controls.Add($advancedLink)
+
+    # -- advanced options (hidden until asked for) ---------------------------------------------
+    $advancedGroup = New-Object Windows.Forms.GroupBox
+    $advancedGroup.Text = 'Advanced options'
+    $advancedGroup.Location = New-Object Drawing.Point(20,292)
+    $advancedGroup.Size = New-Object Drawing.Size(560,150)
+    $advancedGroup.Visible = $false
+    $form.Controls.Add($advancedGroup)
     $fields = @{}
-    $labels = @('SSH server / user@host','Working directory (optional)','DELFIN location (optional)','Starting port (0=Auto)')
-    $keys = @('Target','Directory','Executable','Port')
-    $advancedControls = @()
-    for ($i=0; $i -lt $keys.Count; $i++) {
+    $keys = @('Directory','Executable','Port')
+    $labels = @('Working directory','DELFIN location','Starting port (0 = auto)')
+    for ($i = 0; $i -lt $keys.Count; $i++) {
         $label = New-Object Windows.Forms.Label
         $label.Text = $labels[$i]
-        $row = if ($i -eq 0) { 160 } else { 285 + $i*40 }
-        $label.Location = New-Object Drawing.Point(15,$row)
-        $label.Size = New-Object Drawing.Size(165,25)
-        $form.Controls.Add($label)
+        $label.Location = New-Object Drawing.Point(14,(28 + $i*30))
+        $label.Size = New-Object Drawing.Size(135,22)
+        $advancedGroup.Controls.Add($label)
         $text = New-Object Windows.Forms.TextBox
-        $text.Location = New-Object Drawing.Point(180,$row)
-        $text.Size = New-Object Drawing.Size(385,25)
+        $text.Location = New-Object Drawing.Point(150,(25 + $i*30))
+        $text.Size = New-Object Drawing.Size(395,24)
         $fields[$keys[$i]] = $text
-        $form.Controls.Add($text)
-        if ($i -gt 0) { $advancedControls += @($label,$text) }
+        $advancedGroup.Controls.Add($text)
     }
     $fields.Port.Text = '0'
-    try { $script:profiles = @(Read-Profiles) } catch { [void][Windows.Forms.MessageBox]::Show('Could not load connections: ' + $_.Exception.Message,'DELFIN'); return }
-    $workingToggle = New-Object Windows.Forms.CheckBox
-    $workingToggle.Text = 'Working shell (Ctrl+B, then N)'
-    $workingToggle.Checked = $false
-    $workingToggle.Location = New-Object Drawing.Point(180,205)
-    $workingToggle.Size = New-Object Drawing.Size(380,25)
-    $form.Controls.Add($workingToggle)
-    $keepToggle = New-Object Windows.Forms.CheckBox
-    $keepToggle.Text = 'Keep session after disconnect'
-    $keepToggle.Location = New-Object Drawing.Point(180,245)
-    $keepToggle.Size = New-Object Drawing.Size(380,25)
-    $form.Controls.Add($keepToggle)
+    $tip.SetToolTip($fields.Directory, 'Optional. Where the dashboard starts on the server; empty: the default.')
+    $tip.SetToolTip($fields.Executable, 'Optional. A DELFIN checkout or Python environment on the server; empty: found by itself.')
     $rememberToggle = New-Object Windows.Forms.CheckBox
     $rememberToggle.Text = 'Remember login on this PC (SSH key)'
     $rememberToggle.Checked = $true
-    $rememberToggle.Location = New-Object Drawing.Point(180,445)
-    $rememberToggle.Size = New-Object Drawing.Size(380,25)
-    $form.Controls.Add($rememberToggle)
-    $advancedControls += @($rememberToggle)
-    $advanced = New-Object Windows.Forms.CheckBox
-    $advanced.Text = 'Advanced settings'
-    $advanced.Location = New-Object Drawing.Point(180,285)
-    $advanced.Size = New-Object Drawing.Size(360,25)
-    $form.Controls.Add($advanced)
+    $rememberToggle.Location = New-Object Drawing.Point(150,117)
+    $rememberToggle.Size = New-Object Drawing.Size(395,22)
+    $advancedGroup.Controls.Add($rememberToggle)
+
+    # -- actions: Connect above Disconnect, the status beside them ------------------------------
+    $connectButton = New-Object Windows.Forms.Button
+    $connectButton.Text = 'Connect'
+    $connectButton.Font = New-Object Drawing.Font('Segoe UI',10,[Drawing.FontStyle]::Bold)
+    $connectButton.Size = New-Object Drawing.Size(200,40)
+    $connectButton.UseVisualStyleBackColor = $true
+    $form.Controls.Add($connectButton)
+    $form.AcceptButton = $connectButton
+    $disconnectButton = New-Object Windows.Forms.Button
+    $disconnectButton.Text = 'Disconnect'
+    $disconnectButton.Size = New-Object Drawing.Size(200,32)
+    $disconnectButton.UseVisualStyleBackColor = $true
+    $form.Controls.Add($disconnectButton)
+    $moreButton = New-Object Windows.Forms.Button
+    $moreButton.Text = ([string][char]0x22EF) + '  More'
+    $moreButton.Size = New-Object Drawing.Size(110,32)
+    $moreButton.UseVisualStyleBackColor = $true
+    $tip.SetToolTip($moreButton, 'Stop the dashboard or all agents on the server, connect Claude Code.')
+    $form.Controls.Add($moreButton)
+    $script:connectionStatus = New-Object Windows.Forms.Label
+    $script:connectionStatus.Size = New-Object Drawing.Size(340,44)
+    $script:connectionStatus.Text = 'Not connected.'
+    $form.Controls.Add($script:connectionStatus)
+    $activeLabel = New-Object Windows.Forms.Label
+    $activeLabel.ForeColor = [Drawing.Color]::FromArgb(84,110,122)
+    $activeLabel.Size = New-Object Drawing.Size(340,20)
+    $form.Controls.Add($activeLabel)
+    $script:notice = ''
+    $script:noticeUntil = [DateTime]::MinValue
+
+    $moreMenu = New-Object Windows.Forms.ContextMenuStrip
+    $stopDashboardItem = $moreMenu.Items.Add('Stop the dashboard on this server')
+    $stopAgentsItem = $moreMenu.Items.Add('Stop all agents on this server')
+    [void]$moreMenu.Items.Add((New-Object Windows.Forms.ToolStripSeparator))
+    $claudeItem = $moreMenu.Items.Add('Connect Claude Code...')
+    $stopDashboardItem.ToolTipText = 'Ends your dashboard there the way Ctrl+C does; agent sessions with Keep session on go on in the agent service.'
+    $stopAgentsItem.ToolTipText = 'The emergency stop: ends every DELFIN agent of yours on that server (dashboards included). Cluster jobs keep running.'
+    $claudeItem.ToolTipText = 'Once per PC: lets Claude Code on this PC use your DELFIN agent there (switch it on first in the dashboard: Settings > Claude Code access).'
+
+    # -- state -----------------------------------------------------------------------------------
+    try { $script:profiles = @(Read-Profiles) } catch { [void][Windows.Forms.MessageBox]::Show('Could not load connections: ' + $_.Exception.Message,'DELFIN'); return }
     $script:selectedId = $null
-    foreach ($p in $script:profiles) { [void]$combo.Items.Add($p.Name) }
-    $combo.add_SelectedIndexChanged({
-        if ($combo.SelectedIndex -ge 0) {
-            $p = $script:profiles[$combo.SelectedIndex]
+    #: An address added with New and not connected yet (saved by Connect).
+    $script:pendingTarget = ''
+    $script:activeShown = ''
+    function Get-Typed { return ([string]$combo.SelectedItem).Trim() }
+    function Find-Profile([string]$target) { return ($script:profiles | Where-Object { [string]$_.Target -eq $target } | Select-Object -First 1) }
+    function Get-Active([string]$id) { return @($script:ownedConnections | Where-Object { -not $_.Worker.HasExited -and ($id -eq '' -or $_.Profile -eq $id) }) }
+    function Fill-Combo([string]$select = '') {
+        $combo.BeginUpdate()
+        $combo.Items.Clear()
+        foreach ($item in $script:profiles) { [void]$combo.Items.Add([string]$item.Target) }
+        if ($script:pendingTarget -and -not $combo.Items.Contains($script:pendingTarget)) { [void]$combo.Items.Add($script:pendingTarget) }
+        $combo.EndUpdate()
+        $index = if ($select) { $combo.Items.IndexOf($select) } else { -1 }
+        if ($index -lt 0 -and $combo.Items.Count -gt 0) { $index = 0 }
+        if ($index -ge 0) { $combo.SelectedIndex = $index }
+    }
+    function Ask-NewTarget {
+        # A small dialog for the address of a new connection; '' when cancelled.
+        Add-Type -AssemblyName Microsoft.VisualBasic
+        $value = [Microsoft.VisualBasic.Interaction]::InputBox('Address of the server, as name@host (for example jan@pi.example.org):', 'DELFIN - New connection', '')
+        return ([string]$value).Trim()
+    }
+    function Show-Profile {
+        # The saved settings of what is in the field, or a new connection's defaults.
+        $p = Find-Profile (Get-Typed)
+        if ($p) {
             $script:selectedId = $p.Id
-            foreach ($key in $keys) { $fields[$key].Text = [string]$p.$key }
+            $fields.Directory.Text = [string]$p.Directory
+            $fields.Executable.Text = [string]$p.Executable
+            $fields.Port.Text = [string]$p.Port
             $workingToggle.Checked = [bool]$p.OpenWorkingTerminal
             $keepToggle.Checked = [bool]$p.KeepSession
             $rememberToggle.Checked = [bool]$p.RememberLogin
-            $advanced.Checked = [bool]($p.Directory -or $p.Executable -or [int]$p.Port -ne 0)
+        } elseif ($script:selectedId) {
+            $script:selectedId = $null
+            foreach ($key in $keys) { $fields[$key].Text = '' }
+            $fields.Port.Text = '0'
+            $workingToggle.Checked = $false
+            $keepToggle.Checked = $true
+            $rememberToggle.Checked = $true
         }
-    })
-    $note = New-Object Windows.Forms.Label
-    $note.Text = 'Dashboard terminal stays visible. Ctrl+C stops the dashboard. Disconnect respects Keep session.'
-    $note.Location = New-Object Drawing.Point(15,370)
-    $note.Size = New-Object Drawing.Size(555,35)
-    $form.Controls.Add($note)
+        Update-Controls
+    }
     function Save-Current {
-        $id = $script:selectedId
-        if (-not $id) { $id = [guid]::NewGuid().ToString() }
-        $p = [pscustomobject]@{ Id=$id; Name=$fields.Target.Text.Trim(); Target=$fields.Target.Text.Trim(); Directory=$fields.Directory.Text.Trim(); Executable=$fields.Executable.Text.Trim(); Port=[int]$fields.Port.Text; KeepSession=$keepToggle.Checked; OpenWorkingTerminal=$workingToggle.Checked; RememberLogin=$rememberToggle.Checked }
+        $target = Get-Typed
+        $existing = Find-Profile $target
+        $id = if ($existing) { $existing.Id } else { [guid]::NewGuid().ToString() }
+        $port = 0
+        if (-not [int]::TryParse($fields.Port.Text.Trim(), [ref]$port)) { throw 'Starting port: a number (0 = auto).' }
+        $p = [pscustomobject]@{ Id=$id; Name=$target; Target=$target; Directory=$fields.Directory.Text.Trim(); Executable=$fields.Executable.Text.Trim(); Port=$port; KeepSession=$keepToggle.Checked; OpenWorkingTerminal=$workingToggle.Checked; RememberLogin=$rememberToggle.Checked }
         Check-Profile $p
         $script:profiles = @($script:profiles | Where-Object { $_.Id -ne $id }) + @($p)
         [void][IO.Directory]::CreateDirectory($store)
         ConvertTo-Json -InputObject @($script:profiles) | Set-Content -LiteralPath $profilesFile -Encoding UTF8
         $script:selectedId = $id
-        $combo.Items.Clear()
-        foreach ($item in $script:profiles) { [void]$combo.Items.Add($item.Name) }
-        $combo.SelectedIndex = $script:profiles.Count - 1
+        if ($script:pendingTarget -eq $target) { $script:pendingTarget = '' }
+        if (-not $combo.Items.Contains($target)) { [void]$combo.Items.Add($target) }
         return $id
     }
-    $actionButtons = @()
-    foreach ($spec in @(@('New',15),@('Save',130),@('Start / Reconnect',280))) {
-        $button = New-Object Windows.Forms.Button
-        $button.Text = $spec[0]
-        $button.Location = New-Object Drawing.Point($spec[1],420)
-        $button.Size = New-Object Drawing.Size($(if ($spec[1] -eq 280) { 285 } else { 105 }),35)
-        if ($spec[0] -eq 'New') {
-            $button.add_Click({ $script:selectedId=$null; $combo.SelectedIndex=-1; foreach ($key in $keys) { $fields[$key].Text='' }; $fields.Port.Text='0'; $advanced.Checked=$false; $workingToggle.Checked=$false; $keepToggle.Checked=$false; $rememberToggle.Checked=$true })
-        } elseif ($spec[0] -eq 'Save') {
-            $button.add_Click({ try { [void](Save-Current) } catch { [void][Windows.Forms.MessageBox]::Show($_.Exception.Message,'DELFIN') } })
-        } else {
-            $button.add_Click({
-                try {
-                    $active = @($script:ownedConnections | Where-Object { -not $_.Worker.HasExited })
-                    if ($active.Count) {
-                        $script:connectionStatus.Text = 'A connection is already active. Use the dashboard browser, or Disconnect first.'
-                        return
-                    }
-                    $id=Save-Current
-                    Start-Window 'Dashboard' $id ('SSH Dashboard - ' + $fields.Target.Text.Trim())
-                } catch { [void][Windows.Forms.MessageBox]::Show($_.Exception.Message,'DELFIN') }
-            })
+    function Remove-Current {
+        # Takes the connection off this PC: its saved entry and an unused
+        # invitation key. Nothing on the server changes; its owner revokes this
+        # PC's key there (delfin-launcher-<name>).
+        $p = Find-Profile (Get-Typed)
+        if (-not $p) {
+            # Added with New but never connected: only the list entry goes.
+            if ($script:pendingTarget -and $script:pendingTarget -eq (Get-Typed)) { $script:pendingTarget = ''; Fill-Combo; Show-Profile; return }
+            throw 'This address is not a saved connection.'
         }
-        $form.Controls.Add($button)
-        $actionButtons += $button
+        if (@(Get-Active $p.Id).Count) { throw 'Disconnect it first.' }
+        $answer = [Windows.Forms.MessageBox]::Show(('Remove the saved connection ' + $p.Target + ' from this PC?' + [Environment]::NewLine + 'Nothing on the server changes.'), 'DELFIN', [Windows.Forms.MessageBoxButtons]::YesNo, [Windows.Forms.MessageBoxIcon]::Question)
+        if ($answer -ne [Windows.Forms.DialogResult]::Yes) { return }
+        $script:profiles = @($script:profiles | Where-Object { $_.Id -ne $p.Id })
+        [void][IO.Directory]::CreateDirectory($store)
+        ConvertTo-Json -InputObject @($script:profiles) | Set-Content -LiteralPath $profilesFile -Encoding UTF8
+        $inviteKey = Join-Path $store ('invite-' + $p.Id + '.key')
+        if (Test-Path -LiteralPath $inviteKey) { Remove-Item -LiteralPath $inviteKey -Force }
+        $script:selectedId = $null
+        Fill-Combo
+        Show-Profile
+        $script:notice = 'Saved connection removed from this PC.'
+        $script:noticeUntil = [DateTime]::UtcNow.AddSeconds(6)
     }
-    $connectionButtons = @()
-    foreach ($label in @('Show terminal','Disconnect')) {
-        $control = New-Object Windows.Forms.Button
-        $control.Text = $label
-        $control.Size = New-Object Drawing.Size(160,30)
-        $control.Left = if ($label -eq 'Show terminal') { 15 } else { 190 }
-        if ($label -eq 'Disconnect') {
-            $control.add_Click({ Disconnect-Owned; $script:connectionStatus.Text = 'Disconnect requested...' })
-        } else {
-            $control.add_Click({
-                $active = @($script:ownedConnections | Where-Object { -not $_.Worker.HasExited })
-                if (-not $active.Count) { $script:connectionStatus.Text = 'No active SSH terminal to show.'; return }
-                # WScript.Shell.AppActivate: the worker's console by process ID,
-                # else by its window title (Windows Terminal hosts it elsewhere).
-                $shell = New-Object -ComObject WScript.Shell
-                $shown = $false
-                foreach ($item in $active) {
-                    if ($shell.AppActivate($item.Worker.Id) -or $shell.AppActivate($item.Title)) { $shown = $true }
-                }
-                $script:notice = if ($shown) { 'Terminal brought to the front. If it is minimized, click it in the taskbar.' } else { 'Windows could not bring the SSH terminal to the front; find it in the taskbar.' }
-                $script:noticeUntil = [DateTime]::UtcNow.AddSeconds(8)
-            })
+    function Confirm-Action([string]$text) {
+        return [Windows.Forms.MessageBox]::Show($text, 'DELFIN', [Windows.Forms.MessageBoxButtons]::OKCancel, [Windows.Forms.MessageBoxIcon]::Warning) -eq [Windows.Forms.DialogResult]::OK
+    }
+    function Run-Guarded([scriptblock]$action) {
+        try { & $action } catch { [void][Windows.Forms.MessageBox]::Show($_.Exception.Message,'DELFIN') }
+        Update-Controls
+    }
+    function Update-Controls {
+        # Each control only when it can do something: Connect for an address
+        # not connected yet, Disconnect for one that is, the server actions
+        # for a valid address.
+        $target = Get-Typed
+        $valid = $target -match '^[A-Za-z0-9_.@:-]+$' -and $target.Contains('@')
+        $p = Find-Profile $target
+        $active = @(if ($p) { Get-Active $p.Id })
+        $stopping = @($active | Where-Object { Test-Path -LiteralPath (Join-Path $store ('connection-' + $_.Connection + '.stop')) })
+        $ready = @($active | Where-Object { Test-Path -LiteralPath (Join-Path $store ('connection-' + $_.Connection + '.browser-ready')) })
+        $connectButton.Enabled = $valid -and $active.Count -eq 0
+        $disconnectButton.Enabled = $active.Count -gt 0 -and $stopping.Count -eq 0
+        $moreButton.Enabled = $valid
+        $stopDashboardItem.Enabled = $valid -and $active.Count -eq 0
+        $stopAgentsItem.Enabled = $valid
+        $claudeItem.Enabled = $valid
+        $removeButton.Enabled = [bool]$target -and $active.Count -eq 0
+        $updateButton.Enabled = $valid
+        foreach ($control in @($keepToggle,$workingToggle,$fields.Directory,$fields.Executable,$fields.Port,$rememberToggle)) { $control.Enabled = $active.Count -eq 0 }
+        $status = if (-not $target) { 'Add a server with New...' }
+                  elseif (-not $valid) { 'An address looks like name@server.' }
+                  elseif ($stopping.Count) { 'Disconnecting...' }
+                  elseif ($ready.Count) { 'Connected: the dashboard is open in your browser.' }
+                  elseif ($active.Count) { 'Connecting... Enter the password or OTP in the SSH window if asked.' }
+                  elseif ($p) { 'Not connected.' } else { 'A new connection: Connect saves it.' }
+        if ([DateTime]::UtcNow -lt $script:noticeUntil) { $status = $script:notice }
+        if ($script:connectionStatus.Text -ne $status) { $script:connectionStatus.Text = $status }
+        $all = @(Get-Active '')
+        $others = @($all | Where-Object { -not $p -or $_.Profile -ne $p.Id })
+        $shown = (@($all | ForEach-Object { [string]$_.Profile }) | Sort-Object) -join ','
+        if ($shown -ne $script:activeShown) { $script:activeShown = $shown; $combo.Invalidate() }
+        $activeLabel.Text = if ($others.Count -eq 1) { '1 other connection is open.' } elseif ($others.Count -gt 1) { "$($others.Count) other connections are open." } else { '' }
+    }
+
+    # -- what the controls do ---------------------------------------------------------------------
+    $combo.add_SelectedIndexChanged({ Show-Profile })
+    $combo.add_DrawItem({
+        param($sender, $e)
+        # Each connection, with a green "connected" beside the open ones.
+        $e.DrawBackground()
+        if ($e.Index -lt 0) { return }
+        $item = [string]$combo.Items[$e.Index]
+        $selected = ($e.State -band [Windows.Forms.DrawItemState]::Selected) -ne 0
+        $color = if ($selected) { [Drawing.SystemColors]::HighlightText } else { [Drawing.SystemColors]::WindowText }
+        $bounds = $e.Bounds
+        [Windows.Forms.TextRenderer]::DrawText($e.Graphics, $item, $combo.Font, (New-Object Drawing.Rectangle(($bounds.X + 4), $bounds.Y, ($bounds.Width - 90), $bounds.Height)), $color, [Windows.Forms.TextFormatFlags]'VerticalCenter, EndEllipsis')
+        $saved = Find-Profile $item
+        if ($saved -and @(Get-Active $saved.Id).Count) {
+            $mark = if ($selected) { $color } else { [Drawing.Color]::FromArgb(46,125,50) }
+            [Windows.Forms.TextRenderer]::DrawText($e.Graphics, ([string][char]0x25CF + ' connected'), $combo.Font, (New-Object Drawing.Rectangle(($bounds.Right - 88), $bounds.Y, 84, $bounds.Height)), $mark, [Windows.Forms.TextFormatFlags]'VerticalCenter, Right')
         }
-        $form.Controls.Add($control)
-        $connectionButtons += $control
+        $e.DrawFocusRectangle()
+    })
+    $combo.add_DoubleClick({ if ($connectButton.Enabled) { $connectButton.PerformClick() } })
+    $newButton.add_Click({
+        $target = Ask-NewTarget
+        if (-not $target) { return }
+        if ($target -notmatch '^[A-Za-z0-9_.-]+@[A-Za-z0-9.-]+$') { [void][Windows.Forms.MessageBox]::Show('An address looks like name@server.','DELFIN'); return }
+        if (-not (Find-Profile $target)) { $script:pendingTarget = $target }
+        Fill-Combo $target
+        Show-Profile
+    })
+    $advancedLink.add_LinkClicked({ Show-Advanced (-not $advancedGroup.Visible) })
+    $connectButton.add_Click({ Run-Guarded {
+        $id = Save-Current
+        if (@(Get-Active $id).Count) { return }
+        Start-Window 'Dashboard' $id ('SSH Dashboard - ' + (Get-Typed))
+    } })
+    $disconnectButton.add_Click({ Run-Guarded {
+        $p = Find-Profile (Get-Typed)
+        if ($p) { Disconnect-Owned $p.Id }
+    } })
+    $moreButton.add_Click({ $moreMenu.Show($moreButton, (New-Object Drawing.Point(0, $moreButton.Height))) })
+    $stopDashboardItem.add_Click({ Run-Guarded {
+        if (Confirm-Action ('Stop your dashboard on ' + (Get-Typed) + '?' + [Environment]::NewLine + 'Its windows end; agent sessions with Keep session on go on in the agent service.')) {
+            $id = Save-Current; Start-Window 'StopDashboard' $id 'DELFIN - Stop dashboard'
+        }
+    } })
+    $stopAgentsItem.add_Click({ Run-Guarded {
+        if (Confirm-Action ('Stop ALL your DELFIN agents on ' + (Get-Typed) + '?' + [Environment]::NewLine + 'Every dashboard kernel and agent of yours there ends. Cluster jobs keep running.')) {
+            $id = Save-Current; Start-Window 'StopAgents' $id 'DELFIN - Stop all agents'
+        }
+    } })
+    $claudeItem.add_Click({ Run-Guarded { $id = Save-Current; Start-Window 'Claude' $id 'DELFIN - Connect Claude Code' } })
+    $removeButton.add_Click({ Run-Guarded { Remove-Current } })
+    $updateButton.add_Click({ Run-Guarded { $id = Save-Current; Start-Window 'Update' $id 'DELFIN - Update' } })
+
+    function Show-Advanced([bool]$open) {
+        $advancedGroup.Visible = $open
+        $advancedLink.Text = if ($open) { 'Hide advanced options' } else { 'Advanced options' }
+        $top = if ($open) { 450 } else { 296 }
+        $connectButton.Location = New-Object Drawing.Point(20,$top)
+        $disconnectButton.Location = New-Object Drawing.Point(20,($top + 48))
+        $script:connectionStatus.Location = New-Object Drawing.Point(240,($top + 4))
+        $moreButton.Location = New-Object Drawing.Point(240,($top + 48))
+        $activeLabel.Location = New-Object Drawing.Point(360,($top + 54))
+        $form.ClientSize = New-Object Drawing.Size(600,($top + 100))
     }
-    $script:connectionStatus = New-Object Windows.Forms.Label
-    $script:connectionStatus.Left = 15
-    $script:connectionStatus.Size = New-Object Drawing.Size(555,30)
-    $script:connectionStatus.Text = 'Not connected.'
-    $script:notice = ''
-    $script:noticeUntil = [DateTime]::MinValue
-    $form.Controls.Add($script:connectionStatus)
     $statusTimer = New-Object Windows.Forms.Timer
     $statusTimer.Interval = 500
-    $statusTimer.add_Tick({
-        $active = @($script:ownedConnections | Where-Object { -not $_.Worker.HasExited })
-        if ($active.Count -eq 0) {
-            $script:connectionStatus.Text = if ($script:ownedConnections.Count) { 'Disconnected. Keep ON dashboards can remain on the server.' } else { 'Not connected.' }
-        } else {
-            $stopping = @($active | Where-Object { Test-Path -LiteralPath (Join-Path $store ('connection-' + $_.Connection + '.stop')) })
-            $ready = @($active | Where-Object { Test-Path -LiteralPath (Join-Path $store ('connection-' + $_.Connection + '.browser-ready')) })
-            if ($stopping.Count) { $script:connectionStatus.Text = 'Disconnecting SSH...' }
-            elseif ($ready.Count) { $script:connectionStatus.Text = 'Connected. Dashboard SSH terminal stays open for Ctrl+C.' }
-            else { $script:connectionStatus.Text = 'Connecting. Complete password/OTP in the SSH window.' }
-            if ([DateTime]::UtcNow -lt $script:noticeUntil) { $script:connectionStatus.Text = $script:notice }
-        }
-    })
+    $statusTimer.add_Tick({ Update-Controls })
     $statusTimer.Start()
+    # Closing the app ends its SSH windows; a dashboard kept on a server stays there.
     $form.add_FormClosing({ Disconnect-Owned; $statusTimer.Stop() })
-    function Show-Advanced {
-        foreach ($control in $advancedControls) { $control.Visible = $advanced.Checked }
-        $note.Location = New-Object Drawing.Point(15,$(if ($advanced.Checked) { 490 } else { 325 }))
-        foreach ($button in $actionButtons) { $button.Top = $(if ($advanced.Checked) { 540 } else { 375 }) }
-        foreach ($control in $connectionButtons) { $control.Top = $(if ($advanced.Checked) { 585 } else { 420 }) }
-        $script:connectionStatus.Top = $(if ($advanced.Checked) { 620 } else { 455 })
-        $form.ClientSize = New-Object Drawing.Size(590,$(if ($advanced.Checked) { 665 } else { 500 }))
-    }
-    $advanced.add_CheckedChanged({ Show-Advanced })
-    Show-Advanced
-    if ($combo.Items.Count -gt 0) { $combo.SelectedIndex=0 }
+    Fill-Combo
+    $p0 = Find-Profile (Get-Typed)
+    Show-Advanced ([bool]($p0 -and ($p0.Directory -or $p0.Executable -or [int]$p0.Port -ne 0)))
+    Show-Profile
     if ($GuiSmokeTest) {
         $smokeTimer = New-Object Windows.Forms.Timer
         $smokeTimer.Interval = 500

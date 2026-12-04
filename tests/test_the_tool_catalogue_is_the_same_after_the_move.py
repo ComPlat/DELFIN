@@ -1,11 +1,43 @@
-"""Characterization: the tool catalogue is byte-identical after the move.
+"""Characterization: the tool catalogue changes only on purpose.
 
-Pins the state computed on the base commit (s06 started at origin/main
-026eba8f08cce9a86daf7bf6139c54906428e6c3): tool names in order, a sha256 of
-the sorted-key JSON of the whole catalogue, and the schema-token
-measurements. The object-identity check (api_client._DOC_TOOLS_OPENAI is
-tool_catalog._DOC_TOOLS_OPENAI) only passes once the api_client patch is
-applied; until then it is reported skipped so this file runs green on base.
+Pins the catalogue's shape and content so that an unintended change is
+caught: tool names in order, a sha256 of the sorted-key JSON of the whole
+catalogue, and the schema-token measurements. The object-identity check
+(api_client._DOC_TOOLS_OPENAI is tool_catalog._DOC_TOOLS_OPENAI) only
+passes once the api_client patch is applied; until then it is reported
+skipped so this file runs green on base.
+
+Input: the built catalogue. Output: whether it equals the recorded
+baseline. Semantics: a drift detector, not a budget. The authority on the
+schema's token TOTAL is tests/test_tool_schema_budget.py, which ratchets
+it; this file only answers whether anything moved. Where both pin the same
+number they are two copies of one answer, and two copies drift -- so the
+constants below are a recorded baseline, not a second ceiling.
+
+Moving a constant here is permitted and requires the deliberate cause to
+be named in the commit that moves it. The baseline was first taken at
+origin/main 026eba8f08cce9a86daf7bf6139c54906428e6c3, when the question
+was whether a refactor had changed the catalogue. That refactor landed.
+The values were re-taken on 2026-11-20 because the sub-agent tool's
+description is now derived from the preset registry instead of written by
+hand, so its text changes whenever a preset is added: the token total
+moved 11,678 -> 11,718 (+40, measured) and the token estimate 11,766 ->
+11,806, which the budget test accounts for. The tool COUNT and the name
+order did not move, and those two pins still carry their original
+baseline.
+
+Re-taken again on 2026-11-26 (wave 58, package n1). THE DELIBERATE CAUSE:
+the ``subagent`` tool's description gained the sentence "resume_id resumes
+a finished run.", and the ``resume_id`` property text was shortened to pay
+for it ("sa_id of a FINISHED subagent to continue with its context
+replayed." -> "Finished run's sa_id."). Measured, not estimated: the
+catalogue total went 11,865 -> 11,862 and the estimate 11,954 -> 11,951,
+i.e. it is 3 tokens CHEAPER, and the count and the name order are unmoved.
+The reason the sentence belongs in the description at all: ``subagent`` is
+in ``_HOT_TOOL_NAMES``, so the description is the field every request
+carries, while a property description is only read by a model that already
+decided to look for it -- the arm measured that a capability living only
+in the property is a capability the model does not use.
 """
 import hashlib
 import json
@@ -14,16 +46,52 @@ import pytest
 
 from delfin.agent import api_client
 
-# --- pinned on base (origin/main 026eba8f08cce9a86daf7bf6139c54906428e6c3) ---
-PINNED_COUNT = 96
+# --- the recorded baseline; see the module docstring before moving one ---
+# count and name order: unmoved since origin/main 026eba8f0 until
+#   2026-11-23, when ONE tool was added: describe_native_tool; then
+#   2026-11-24, when ONE more was added: lab_run (the self-driving lab's
+#   first agent-facing entrance -- a whole workflow judged, then run by the
+#   one coordinator).
+# content and token figures: re-taken 2026-11-24 for that same cause.
+#
+# THE DELIBERATE CAUSE, as this file requires it to be named: the lab
+# specialist. Measured on the tree that ships it, in two parts: +9 tokens
+# for the preset (its name in the subagent_type enum and one more entry in
+# the derived writer list -- the same cost ANY added preset pays) and +198
+# for lab_run's own schema. This file's figures count the CATALOGUE; the
+# number that ships is ratcheted in
+# tests/test_tool_schema_budget.py::_SHIPPED_BUDGET, which did not move.
+#
+# RE-TAKEN AGAIN 2026-11-26 on the MERGED tree, one cause: the
+# `chemotion-eln` preset. The preset's NAME is what the derived `subagent`
+# description grows by, and it measures +8 tokens here -- estimate
+# 12,162 -> 12,170, report total 12,072 -> 12,080, and both digests with
+# them. The sibling ratchet tests/test_tool_schema_budget.py had already
+# been re-measured on the merged tree (_TOKEN_BUDGET = 12_080); this file
+# still carried the figure the ELN branch measured alone, so the two pins
+# asserted two different totals for one catalogue. A merge resolves a
+# numeric ceiling by measuring the result, not by keeping one branch's
+# number. COUNT (98) and name order did not move, and their pins are
+# untouched, because moving a name is a different act from adding a preset.
+#
+# RE-TAKEN 2026-11-27 on the merged tree, one cause: the subagent tool's
+# resume_id sentence was reworded (wave 58). Measured: estimate
+# 12,170 -> 12,167, report total 12,080 -> 12,077; COUNT and names unmoved.
+PINNED_COUNT = 98
 PINNED_NAMES_SHA256 = (
-    "7afa506ce5faf16ae47cb7b2b7957b3c6bf02a06e0672dd16bb9142167c528fb")
+    "7903960c5ec64ec468cbd81d93b4d3b4be10d1823ab2a4d7a18547fd5dfc449f")
+# Re-taken on 2026-12-03. THE DELIBERATE CAUSE: the ``lab_estop`` description
+# now says that a requested stop is made at once, without a question, and that
+# no module means all devices. Asked for "Not-Aus", a model asked which one and
+# stopped one module (the Pi). Measured: estimate 12,167 -> 12,168, report
+# total 12,077 -> 12,078;
+# the count and the name order are unmoved.
 PINNED_BLOB_SHA256 = (
-    "7cd398a3afeda3d1c53eed44f61030dafb3c0e382365a47c223fde2c385876be")
-PINNED_ESTIMATE = 11766
+    "dc5d802a265b474fc0be01ef78d57cf365e8f6508fe5f2d1edda2c39a13351f2")
+PINNED_ESTIMATE = 12168
 PINNED_REPORT_SHA256 = (
-    "18f870f3c973cea10f2bdca8cee9bce72713620551b7aae708a5d345b5660591")
-PINNED_REPORT_TOTAL_TOKENS = 11678
+    "ab8e4508eab4eb19aa14a10696c5b0eeb7a7ecc2acf14f62d6136f935222a685")
+PINNED_REPORT_TOTAL_TOKENS = 12078
 
 
 def _names_sha256() -> str:
@@ -90,7 +158,6 @@ def test_tool_catalog_imports_nothing_from_api_client():
     pytest.importorskip("delfin.agent.tool_catalog")
     import ast
     import pathlib
-    import sys
 
     import delfin.agent.tool_catalog as tc
 
@@ -105,4 +172,10 @@ def test_tool_catalog_imports_nothing_from_api_client():
             else:
                 mod = node.module or ""
             assert not mod.startswith("delfin.agent.api_client"), mod
-    assert "delfin.agent.api_client" not in sys.modules or True
+    # No bare `assert ... or True` here: this file's own module-level import of
+    # api_client (line 34, for the catalogue constants) puts it in
+    # `sys.modules` before this test runs, so the condition was always false
+    # and the line could never fail. The loop above is the real check -- it
+    # asserts the dependency DIRECTION from the source, per import node. A
+    # fresh-interpreter check would assert something this test cannot: that
+    # importing the catalogue pulls nothing in.

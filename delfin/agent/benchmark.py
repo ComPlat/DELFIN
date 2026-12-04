@@ -49,6 +49,14 @@ _DEFAULT_TASKS_PATH = (
 )
 _DEFAULT_RUNS_DIR = Path.home() / ".delfin" / "benchmark_runs"
 
+#: The capability namespaces a benchmark task may tag, in the order the
+#: product registers them. Kept as data here so the loader can validate a
+#: tag's SHAPE without importing the registries (which would make the
+#: benchmark package depend on the agent's tool catalogue); whether a name
+#: EXISTS in its namespace is the census test's question, asked against
+#: the live registries, never against this tuple.
+_CAPABILITY_KINDS = ("tool", "preset", "workflow")
+
 
 # ---------------------------------------------------------------------------
 # Data classes
@@ -392,6 +400,25 @@ class Task:
     # reported BESIDE success/quality_0_100. Always empty unless the
     # task declares ``rubric:`` -- no existing task's scoring changes.
     rubric: tuple = ()
+    # Which DELFIN capability this task measures, each as
+    # ``<kind>:<name>`` with kind in tool | preset | workflow and name
+    # spelled exactly as the product's own registry spells it (the
+    # advertised tool catalogue, ``subagent_type_names()``, the workflow
+    # list). A tuple because a task can genuinely exercise more than one
+    # -- a workflow AND the tool that drives it -- and forcing a single
+    # tag would make the census under-count by design.
+    #
+    # EMPTY MEANS UNTAGGED, and an untagged task measures no capability:
+    # it is not a wildcard that covers everything. Using "no tag" as
+    # "measures whatever you like" is how this census would pass while
+    # measuring nothing, which is the same shape as the allow-list
+    # defect in tests/test_every_capability_has_a_caller.py's header.
+    #
+    # Named ``capability`` and not ``skill`` because ``skill`` is already
+    # read by tasks as prose and is dropped by ``_coerce_task`` -- a key
+    # the loader does not name is data nothing can measure.
+    # ``tests/test_every_capability_is_measured.py`` is the consumer.
+    capability: tuple = ()
 
 
 def english_variant(task: Task) -> Optional[Task]:
@@ -498,10 +525,23 @@ class Trajectory:
     channels: dict[str, int] = field(default_factory=dict)
     # Model rounds (assistant messages) in the attempt; None = not counted.
     model_rounds: Optional[int] = None
+    # The stop reason the attempt declared (cli._run_once reports the
+    # engine's own ``last_turn_stop_reason`` under this key). Empty when
+    # the runner that built this Trajectory reported none -- a test double
+    # with a fixed return, or an engine that never emitted a final delta.
+    # ``score_outcome`` turns it into the loop counters; see
+    # ``BenchmarkResult.no_progress_loop``.
+    stop_reason: str = ""
     # The attempt's workspace (absolute). Tool paths are relative to it;
     # the scorer resolves a run's cwd and an edit's path against it to
     # decide whether the run touched the edited file. "" = not known.
     workspace: str = ""
+    #: Whether the endpoint's response cache was OFF for this attempt's
+    #: requests. A repeat whose requests were served from a cache is not
+    #: a repeat (measured 2026-12-01: three identical asks answered one
+    #: replayed text), and a score built from replays is not a score, so
+    #: the record carries the fact next to the number it conditions.
+    cache_disabled: bool = False
 
     def as_string(self) -> str:
         parts = [self.text]
@@ -558,6 +598,11 @@ class BenchmarkResult:
     # lowers a baseline permanently and silently, and the next real
     # regression then passes under it.
     unmeasured: bool = False
+    #: Whether the endpoint's response cache was off for this result's
+    #: requests (an aggregate: every replicate measured fresh). A pass^k
+    #: or a variance computed from repeats the endpoint replayed is not
+    #: a measurement, so a reader of this row can see whether it is.
+    cache_disabled: bool = False
     # --- replicate-aware fields (N=1 → trivially the only sample) ---
     n_samples: int = 1
     quality_stdev: float = 0.0
@@ -649,6 +694,29 @@ class BenchmarkResult:
     #: Model rounds in the attempt (assistant messages); None = not
     #: counted. Aggregated: the median.
     model_rounds: Optional[int] = None
+    # --- how the attempt ENDED, by the counters the scoreboard reports ----
+    # A benchmark that scores only what was written cannot tell a model
+    # that answered badly from one that never answered: both arrive with a
+    # low quality and a red rubric. These three name the difference, from
+    # the attempt's own record, and are 0 for an ordinary finished run.
+    #: The turn produced no answer text and called no tool, and no error
+    #: explains it. Derived from ``turn_outcome.ended_without_an_answer``,
+    #: the same function ``agent_metrics.record_chat_turn`` writes
+    #: ``silent_exit`` with, so the benchmark and the scoreboard count one
+    #: phenomenon with one rule. The dashboard's footer cannot use it -- it
+    #: has only the two chunk lists and no error -- and says so there.
+    silent_end: bool = False
+    #: Whether the attempt ended in the engine's ``no_progress_loop``: the
+    #: same tool call (names + arguments) ran five rounds in a row.
+    #: ``None`` = not counted (a run_once that reports no stop reason).
+    no_progress_loop: Optional[bool] = None
+    #: Whether it ended in ``consecutive_identical_errors``: the loop kept
+    #: producing the same tool errors.
+    identical_rounds: Optional[bool] = None
+    #: The stop reason the attempt itself reported, verbatim, so a
+    #: counter above can be checked against the record it came from.
+    #: Empty when the run_once reported none.
+    stop_reason: str = ""
 
 
 # ---------------------------------------------------------------------------
@@ -722,7 +790,40 @@ def _coerce_task(raw: dict) -> Task:
             for m in (raw.get("mid_run_messages") or [])
             if isinstance(m, dict) and str(m.get("text", "") or "")),
         rubric=rubric,
+        capability=tuple(_capability_tags(raw.get("capability"))),
     )
+
+
+def _capability_tags(value) -> list[str]:
+    """The task's ``capability:`` entries, normalised and validated.
+
+    Accepts a single string or a list. Each entry must be
+    ``<kind>:<name>`` so that a tool, a preset and a workflow can never be
+    confused for one another -- the three namespaces are separate
+    registries in the product, and a bare ``plan`` is both a preset and a
+    mode. A malformed tag raises at load time: silently dropping it would
+    leave the task looking untagged, which the census reads as "measures
+    nothing", turning an authoring typo into a phantom hole in coverage.
+
+    Unknown *names* are NOT rejected here. Whether ``tool:nonsense`` names
+    a real tool is the census's question, asked against the live
+    registries, and the loader has no business importing them.
+    """
+    if not value:
+        return []
+    items = [value] if isinstance(value, str) else list(value)
+    out: list[str] = []
+    for raw_tag in items:
+        tag = str(raw_tag or "").strip()
+        if not tag:
+            continue
+        kind, sep, name = tag.partition(":")
+        if not sep or not name.strip() or kind.strip() not in _CAPABILITY_KINDS:
+            raise ValueError(
+                f"task capability {tag!r} is not '<kind>:<name>' with kind "
+                f"one of {'|'.join(_CAPABILITY_KINDS)}")
+        out.append(f"{kind.strip()}:{name.strip()}")
+    return out
 
 
 def load_tasks(path: Path | None = None) -> list[Task]:
@@ -1223,21 +1324,6 @@ def _basename(path: str) -> str:
     return path.replace("\\", "/").rsplit("/", 1)[-1]
 
 
-def _edited_paths(calls: list[dict]) -> list[str]:
-    """Extract edited-file basenames from MUTATE calls' inputs."""
-    out: list[str] = []
-    for c in calls:
-        if c["name"] not in _MUTATE_TOOLS:
-            continue
-        m = re.search(r'"(?:file_path|path|notebook_path)"\s*:\s*"([^"]+)"',
-                      c["input"])
-        if m:
-            base = _basename(m.group(1))
-            if base and base not in out:
-                out.append(base)
-    return out
-
-
 def _classify_calls(tool_calls: list[dict]) -> list[dict]:
     """Annotate each ordered tool call with behaviour ``kinds``.
 
@@ -1276,14 +1362,6 @@ def _first_idx(calls: list[dict], kind: str) -> int | None:
         if kind in c["kinds"]:
             return c["idx"]
     return None
-
-
-def _last_idx(calls: list[dict], kind: str) -> int | None:
-    found: int | None = None
-    for c in calls:
-        if kind in c["kinds"]:
-            found = c["idx"]
-    return found
 
 
 def _behavior_planned(calls: list[dict]) -> bool:
@@ -1861,6 +1939,26 @@ def caveat_count(text: str) -> int:
     return sum(body.count(marker) for marker in _CAVEAT_MARKERS)
 
 
+#: How a turn ends when it delivers nothing. The rule itself lives in
+#: ``turn_outcome.ended_without_an_answer``, shared with the per-turn
+#: writer (``agent_metrics.record_chat_turn``) so the benchmark and the
+#: metric log cannot drift into two definitions of one phenomenon -- which
+#: is how the outcome log and the metric log came to disagree about the
+#: same turn. Kept as a name here because the scorer reads it per attempt
+#: and its callers pass keywords.
+def ended_silently(*, text: str, tool_calls: Any, error: str) -> bool:
+    """Whether the attempt produced neither an answer nor a tool call.
+
+    A run that ERRORED delivered nothing either, but its error says why and
+    the shared rule excludes it for that reason. What it counts, and the
+    one caller in the tree that applies a narrower rule on purpose, are
+    stated in ``turn_outcome.ended_without_an_answer``.
+    """
+    from .turn_outcome import ended_without_an_answer
+    return ended_without_an_answer(text=text, tool_calls=tool_calls,
+                                   error=error)
+
+
 def _score_rubric_against(
     task: Task,
     traj: "Trajectory",
@@ -2177,6 +2275,7 @@ def score_outcome(
         budget_violations=budget_violations,
         error=traj.error,
         unmeasured=unmeasured,
+        cache_disabled=bool(traj.cache_disabled),
         text_excerpt=excerpt,
         signal_evidence=signal_evidence,
         value_report=value_report,
@@ -2195,6 +2294,20 @@ def score_outcome(
         answer_chars=len(str(traj.text or "")),
         denials=traj.denials,
         user_interventions=int(traj.user_interventions or 0),
+        # How it ended. The stop reason is the attempt's own; the loop
+        # counters read it, and read NOT COUNTED (None) when the runner
+        # reported no reason at all -- an absent stop reason is not "it
+        # ended by itself", which is the same distinction the headless
+        # result makes for `error`.
+        silent_end=ended_silently(text=traj.text,
+                                  tool_calls=traj.tool_calls,
+                                  error=traj.error),
+        stop_reason=str(traj.stop_reason or ""),
+        no_progress_loop=(None if not str(traj.stop_reason or "").strip()
+                          else str(traj.stop_reason) == "no_progress_loop"),
+        identical_rounds=(
+            None if not str(traj.stop_reason or "").strip()
+            else str(traj.stop_reason) == "consecutive_identical_errors"),
         channels=dict(getattr(traj, "channels", None) or {}),
         model_rounds=getattr(traj, "model_rounds", None),
     )
@@ -2601,6 +2714,10 @@ def aggregate_replicates(
                   for k in sorted({k for r in results
                                    for k in (r.channels or {})})},
         unmeasured=all_unmeasured,
+        # An aggregate says the cache was off only when EVERY replicate
+        # measured fresh: one repeat served from the cache and the whole
+        # pass^k row is conditioned by a replay.
+        cache_disabled=all(bool(r.cache_disabled) for r in results),
         verify_quality=(None if not _vq_seen
                         else int(round(_median([float(q) for q in _vq_seen])))),
         per_run_verify_quality=_vq_runs,
@@ -2612,6 +2729,21 @@ def aggregate_replicates(
         # it would report a number for samples that never looked.
         denials=(None if any(r.denials is None for r in results)
                  else int(_median([float(r.denials or 0) for r in results]))),
+        # The ending counters, read the way a replicate aggregate must: a
+        # replicate that ENDED that way makes the task's count at least
+        # one, so the sum is the honest number (three attempts of which one
+        # looped is one loop, not a median of [0,0,1] = 0). A replicate the
+        # runner could not count leaves the field None, never False.
+        silent_end=any(bool(r.silent_end) for r in results),
+        stop_reason=";".join(sorted({r.stop_reason for r in results
+                                     if r.stop_reason})),
+        no_progress_loop=(None if all(r.no_progress_loop is None
+                                      for r in results)
+                          else any(bool(r.no_progress_loop) for r in results)),
+        identical_rounds=(None if all(r.identical_rounds is None
+                                      for r in results)
+                          else any(bool(r.identical_rounds)
+                                   for r in results)),
     )
 
 
@@ -3033,6 +3165,12 @@ def summarise_run(results: list[dict] | list[BenchmarkResult]) -> dict[str, Any]
             "avg_caveats": 0.0, "max_caveats": 0,
             "values_matched": 0, "values_wrong": 0, "values_absent": 0,
             "avg_output_tokens": 0.0, "avg_answer_chars": 0.0,
+            # A run that scored nothing has nothing that ended badly. The
+            # keys are here so every reader of a summary finds them; the
+            # "nobody counted" signal is 0 as well, and both mean the same
+            # sentence: there were no attempts.
+            "n_silent_ends": 0, "n_no_progress_loop": 0,
+            "n_identical_rounds": 0, "n_stop_reasons_known": 0,
             "total_denials": None,
             "process_means": {}, "channels_total": {},
         }
@@ -3131,6 +3269,21 @@ def summarise_run(results: list[dict] | list[BenchmarkResult]) -> dict[str, Any]
         # the per-task lines alone gave no rate for a model.
         "process_means": _process_means(scored),
         "channels_total": _channels_total(scored),
+        # How the attempts ENDED, over the scored tasks. Not measurability
+        # and not quality: a suite can sit at 11/11 while one task's model
+        # looped five rounds on one read and another answered nothing at
+        # all, and neither number above moves. Counted over ``scored``
+        # because an unmeasured task never got the chance to end badly.
+        "n_silent_ends": sum(1 for r in scored if r.get("silent_end")),
+        "n_no_progress_loop": sum(
+            1 for r in scored if r.get("no_progress_loop")),
+        "n_identical_rounds": sum(
+            1 for r in scored if r.get("identical_rounds")),
+        # None when no task reported a stop reason at all (an older run file,
+        # a stub runner): reporting 0 there would say "nothing looped",
+        # which is a different sentence from "nobody counted".
+        "n_stop_reasons_known": sum(
+            1 for r in scored if str(r.get("stop_reason") or "").strip()),
     }
 
 

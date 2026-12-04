@@ -31,7 +31,7 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from delfin.agent.model_capabilities import _KIT_BASE_URL
+from delfin.agent.model_capabilities import _BLABLADOR_BASE_URL, _KIT_BASE_URL
 
 __all__ = [
     "CheckResult",
@@ -43,6 +43,8 @@ __all__ = [
     "check_slurm",
     "check_kit_toolbox_key",
     "check_kit_toolbox_key_live",
+    "check_blablador_key_live",
+    "check_model_answers_live",
     "check_docs_index",
     "check_command_isolation",
     "check_no_exported_key",
@@ -60,6 +62,16 @@ _PROBE_TIMEOUT_S = 15
 
 # The KIT Toolbox model list endpoint, from the one constant that owns the URL.
 _KIT_MODELS_URL = _KIT_BASE_URL + "/models"
+
+#: The providers whose endpoint and key these live checks know, by the name
+#: a session uses (``--provider``): (base URL, credential name). One table
+#: for the key checks and the answer check, from the constants that own
+#: the URLs, so a provider cannot be checked at one address and used at
+#: another.
+_LIVE_PROVIDERS: dict[str, tuple[str, str]] = {
+    "kit": (_KIT_BASE_URL, "KIT_TOOLBOX_API_KEY"),
+    "blablador": (_BLABLADOR_BASE_URL, "BLABLADOR_API_KEY"),
+}
 
 
 @dataclass
@@ -279,56 +291,162 @@ def check_slurm() -> CheckResult:
     )
 
 
-def check_kit_toolbox_key_live(timeout_s: float = 15.0) -> CheckResult:
-    """Ask the KIT-Toolbox whether the stored key is still accepted.
+def _stored_key(name: str) -> str:
+    try:
+        from delfin.agent.credentials import load_credential
+        return str(load_credential(name) or "")
+    except Exception:
+        return os.environ.get(name, "")
 
-    Deliberately NOT part of run_all: it reaches the network, so it would
-    make every doctor run wait on a remote host and could hang one that
-    only wanted to know what is installed. Called when somebody asks.
 
-    Read-only -- it lists models and sends nothing. The key travels to the
-    endpoint it belongs to and nowhere else, and never appears in the
+def _key_live(check: str, models_url: str, key_name: str,
+              timeout_s: float) -> CheckResult:
+    """Whether the endpoint accepts the stored key: list its models.
+
+    Read-only -- it lists models and sends nothing. The key travels to
+    the endpoint it belongs to and nowhere else, and never appears in the
     result: an expired key and a wrong key are the same answer here, and
     printing either would put a secret in a log.
+
+    A key being ACCEPTED is not a model answering: on 2026-11-23 this
+    question had a yes while every Blablador model was refusing work.
+    ``check_model_answers_live`` asks the second question.
     """
     import json as _json
     import urllib.error
     import urllib.request
 
-    try:
-        from delfin.agent.credentials import load_credential
-        key = load_credential("KIT_TOOLBOX_API_KEY")
-    except Exception:
-        key = os.environ.get("KIT_TOOLBOX_API_KEY", "")
+    key = _stored_key(key_name)
     if not key:
         return CheckResult(
-            "kit_toolbox_key_live", MISSING,
-            "no KIT_TOOLBOX_API_KEY to check",
-            "delfin-agent credentials set KIT_TOOLBOX_API_KEY")
+            check, MISSING, f"no {key_name} to check",
+            f"delfin-agent credentials set {key_name}")
     request = urllib.request.Request(
-        _KIT_MODELS_URL,
-        headers={"Authorization": f"Bearer {key}"})
+        models_url, headers={"Authorization": f"Bearer {key}"})
     try:
         with urllib.request.urlopen(request, timeout=timeout_s) as answer:
             data = _json.loads(answer.read() or b"{}")
         count = len(data.get("data") or [])
-        return CheckResult("kit_toolbox_key_live", OK,
-                           f"accepted ({count} models offered)")
+        return CheckResult(check, OK, f"accepted ({count} models offered)")
     except urllib.error.HTTPError as exc:
         if exc.code in (401, 403):
             return CheckResult(
-                "kit_toolbox_key_live", MISSING,
+                check, MISSING,
                 f"the stored key is refused by the server (HTTP {exc.code})",
-                "delfin-agent credentials set KIT_TOOLBOX_API_KEY")
-        return CheckResult("kit_toolbox_key_live", MISSING,
+                f"delfin-agent credentials set {key_name}")
+        return CheckResult(check, MISSING,
                            f"the server answered HTTP {exc.code}")
     except Exception as exc:
         # Unreachable is not the same as refused, and saying so keeps
         # somebody from replacing a key that was never the problem.
         return CheckResult(
-            "kit_toolbox_key_live", MISSING,
+            check, MISSING,
             f"could not be checked: {type(exc).__name__}",
             "this says nothing about the key; check the connection first")
+
+
+def check_kit_toolbox_key_live(timeout_s: float = 15.0) -> CheckResult:
+    """Ask the KIT-Toolbox whether the stored key is still accepted.
+
+    Deliberately NOT part of run_all: it reaches the network, so it would
+    make every doctor run wait on a remote host and could hang one that
+    only wanted to know what is installed. ``delfin-agent doctor --live``
+    runs it.
+    """
+    return _key_live("kit_toolbox_key_live", _KIT_MODELS_URL,
+                     "KIT_TOOLBOX_API_KEY", timeout_s)
+
+
+def check_blablador_key_live(timeout_s: float = 15.0) -> CheckResult:
+    """Ask Blablador whether the stored key is still accepted.
+
+    The same question as KIT's, through the same function. On its own it
+    would have answered yes on the evening it mattered -- see
+    ``check_model_answers_live``.
+    """
+    base, name = _LIVE_PROVIDERS["blablador"]
+    return _key_live("blablador_key_live", base + "/models", name,
+                     timeout_s)
+
+
+def check_model_answers_live(provider: str, model: str,
+                             timeout_s: float = 30.0) -> CheckResult:
+    """Whether *model* on *provider* answers: one minimal prompt.
+
+    MEASURED 2026-11-23: twenty-two agents on Blablador ended on a reply
+    no model had produced -- "There's an issue with the selected model
+    ..." with 0 tokens -- while the key was ACCEPTED and the model was
+    LISTED. Neither of those is the question. A model that answers has
+    read the prompt, so the verdict is the prompt tokens the endpoint
+    reports, never the wording of its reply: a gateway's sentence changes,
+    a count does not. A reasoning model that spends a small budget before
+    writing a word has still read the prompt, and passes.
+
+    Unlike the key checks this SENDS something: "Reply with exactly: OK",
+    at most 64 tokens back. It is never part of a fast doctor run.
+    """
+    import json as _json
+    import urllib.error
+    import urllib.request
+
+    check = f"model_answers_live:{provider}"
+    if provider not in _LIVE_PROVIDERS:
+        return CheckResult(
+            check, MISSING,
+            f"no live check for provider {provider!r} "
+            f"(known: {', '.join(sorted(_LIVE_PROVIDERS))})")
+    base, key_name = _LIVE_PROVIDERS[provider]
+    key = _stored_key(key_name)
+    if not key:
+        return CheckResult(check, MISSING, f"no {key_name} to check",
+                           f"delfin-agent credentials set {key_name}")
+    body = _json.dumps({
+        "model": model,
+        "messages": [{"role": "user", "content": "Reply with exactly: OK"}],
+        "max_tokens": 64, "stream": False}).encode()
+    request = urllib.request.Request(
+        base + "/chat/completions", data=body,
+        headers={"Authorization": f"Bearer {key}",
+                 "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(request, timeout=timeout_s) as answer:
+            data = _json.loads(answer.read() or b"{}")
+    except urllib.error.HTTPError as exc:
+        if exc.code in (401, 403):
+            return CheckResult(
+                check, MISSING,
+                f"{model}: the stored key is refused (HTTP {exc.code})",
+                f"delfin-agent credentials set {key_name}")
+        return CheckResult(check, MISSING,
+                           f"{model}: the server answered HTTP {exc.code}")
+    except Exception as exc:
+        return CheckResult(
+            check, MISSING, f"{model}: could not be checked: "
+            f"{type(exc).__name__}",
+            "this says nothing about the key or the model; check the "
+            "connection first")
+    usage = data.get("usage") if isinstance(data, dict) else None
+    prompt_tokens = 0
+    if isinstance(usage, dict):
+        try:
+            prompt_tokens = int(usage.get("prompt_tokens") or 0)
+        except (TypeError, ValueError):
+            prompt_tokens = 0
+    if prompt_tokens > 0:
+        return CheckResult(check, OK,
+                           f"{model} answers ({prompt_tokens} prompt tokens)")
+    reply = ""
+    try:
+        reply = str(((data.get("choices") or [{}])[0].get("message") or {})
+                    .get("content") or "")
+    except Exception:
+        reply = ""
+    return CheckResult(
+        check, MISSING,
+        f"{model}: the endpoint answered without running the model (no "
+        f"prompt tokens reported); its reply was {reply[:160]!r}",
+        "usually the model is not being served right now: retry later, "
+        "or choose another model")
 
 
 def check_kit_toolbox_key() -> CheckResult:
@@ -463,6 +581,60 @@ def check_docs_index() -> CheckResult:
     return CheckResult("docs_index", OK, f"index present at {idx}")
 
 
+def _cluster_modules():
+    """The delfin.remote pieces the cluster check needs, or ImportError.
+
+    One named seam instead of four import statements inside the check, for
+    two reasons. It is the only thing that may raise ImportError for an
+    absent optional package, so the handler cannot silently swallow an
+    ImportError raised deeper in. And it is patchable: a test that has to
+    behave the same on a machine WITH the cluster tunnel and one without
+    replaces this function, where patching sys.modules does not work --
+    once delfin.remote.clusters has been imported, ``from delfin.remote
+    import clusters`` reads the attribute off the parent package and never
+    consults sys.modules again. Measured on CI 2026-11-19, where the
+    package is installed and a sys.modules-based test passed locally and
+    failed there.
+    """
+    from delfin.remote import clusters as _clusters
+    from delfin.remote import connection as _connection
+    from delfin.remote.errors import RemoteError, RemoteRefused
+    return _clusters, _connection, RemoteError, RemoteRefused
+
+
+def _clusters_without_the_tunnel(settings: dict | None,
+                                 exc: ImportError) -> list[CheckResult]:
+    """What to report when the cluster tunnel is not installed.
+
+    Nothing, unless ``remote.clusters`` names a cluster: a machine that does
+    not submit to one is complete without the package, and a report it
+    cannot act on is noise. Where a cluster IS configured the package is
+    needed, so the row says which package and how to get it -- never that
+    DELFIN crashed.
+
+    The settings are read here rather than through ``delfin.remote``, whose
+    import is the one that just failed.
+    """
+    if settings is None:
+        try:
+            from delfin.user_settings import load_settings
+            settings = load_settings()
+        except Exception:
+            settings = {}
+    remote = settings.get("remote") if isinstance(settings, dict) else None
+    block = remote.get("clusters") if isinstance(remote, dict) else None
+    if not isinstance(block, dict) or not block:
+        return []
+    named = ", ".join(sorted(str(k) for k in block))
+    return [CheckResult(
+        "clusters", MISSING,
+        f"{len(block)} cluster(s) configured ({named}), and the cluster "
+        f"tunnel is not installed: {exc}",
+        "install the cluster tunnel package, or remove remote.clusters from "
+        "~/.delfin_settings.json if you do not submit to a cluster",
+    )]
+
+
 def check_clusters(*, budget: bool = False, settings: dict | None = None,
                    ctun_config: str | os.PathLike | None = None) -> list[CheckResult]:
     """One result per cluster in ``remote.clusters`` (delfin.remote).
@@ -473,10 +645,20 @@ def check_clusters(*, budget: bool = False, settings: dict | None = None,
     "ok": logged in. Whether it is logged in is asked of the local control
     socket only; ``budget=True`` also runs the budget script over the open
     tunnel and reports what is left. No cluster configured: no results.
+
+    The cluster tunnel is an optional dependency. Where it is not installed
+    these imports raise, and before this was handled ``run_all`` caught the
+    ImportError and reported "clusters: check crashed ... report this as a
+    DELFIN bug" -- a machine that simply does not submit to a cluster was
+    told it had found a defect, and the three count assertions of
+    ``tests/test_delfin_doctor.py`` failed on every such machine. A missing
+    optional package is reported as missing, and only where the settings
+    actually name a cluster; otherwise there is nothing to say.
     """
-    from delfin.remote import clusters as _clusters
-    from delfin.remote import connection as _connection
-    from delfin.remote.errors import RemoteError, RemoteRefused
+    try:
+        _clusters, _connection, RemoteError, RemoteRefused = _cluster_modules()
+    except ImportError as exc:
+        return _clusters_without_the_tunnel(settings, exc)
 
     results: list[CheckResult] = []
     for name, cluster in _clusters.load(settings=settings,
@@ -522,11 +704,19 @@ def check_clusters(*, budget: bool = False, settings: dict | None = None,
 
 
 def run_all(scratch_dir: str | os.PathLike | None = None, *,
-            cluster_budget: bool = False) -> list[CheckResult]:
+            cluster_budget: bool = False, settings: dict | None = None,
+            ctun_config: str | os.PathLike | None = None) -> list[CheckResult]:
     """Run every check and return the results in a stable order.
 
     Never raises: a check that explodes is reported as "broken".
     ``cluster_budget`` also probes each logged-in cluster's budget.
+
+    ``settings`` and ``ctun_config`` are passed to :func:`check_clusters`,
+    which otherwise reads the live machine's configuration. A test that
+    asserts anything about the result set supplies them: without that seam
+    the number of rows, and whether they all pass, depended on whether the
+    person running the tests happens to have a cluster configured and
+    logged in.
     """
     checks = [
         check_orca,
@@ -550,7 +740,8 @@ def run_all(scratch_dir: str | os.PathLike | None = None, *,
                 f"check crashed: {exc}", "report this as a DELFIN bug",
             ))
     try:
-        results += check_clusters(budget=cluster_budget)
+        results += check_clusters(budget=cluster_budget, settings=settings,
+                                  ctun_config=ctun_config)
     except Exception as exc:  # defensive: the doctor must complete
         results.append(CheckResult(
             "clusters", BROKEN, f"check crashed: {exc}", "report this as a DELFIN bug"))

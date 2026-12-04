@@ -232,9 +232,15 @@ def _permissions(state: dict, token: str):
     from .file_confirm import FileConfirmBroker
     try:
         from . import kit_settings
-        persisted = ac._persisted_read_dirs(kit_settings.load())
+        settings = kit_settings.load(repo_dir=state.get("workspace") or None)
     except Exception:
-        persisted = ()
+        settings = None
+    persisted = ac._persisted_read_dirs(settings) if settings is not None else ()
+    # The persisted deny patterns and write scope narrow, so they hold on
+    # the CLI backends as on every chat-API provider; the persisted
+    # auto-allow patterns are not applied here.
+    _allow, deny_patterns, write_globs = ac._persisted_bash_and_write_scope(
+        settings, persisted_allow=False)
     session = []
     for d in state.get("session_read_dirs", []):
         try:
@@ -255,6 +261,8 @@ def _permissions(state: dict, token: str):
         read_only_workspace_dirs=tuple(
             Path(p) for p in state.get("read_only_dirs", [])),
         session_read_dirs=tuple(persisted) + tuple(session),
+        bash_deny_patterns=deny_patterns,
+        write_allow_globs=write_globs,
     )
     try:
         perms.denied_paths.update(state.get("denied_paths", []))
@@ -270,6 +278,33 @@ def _permissions(state: dict, token: str):
         except Exception:
             pass
     return perms
+
+
+def permissions_for(token: str):
+    """The policy this token's gate applies, or None when none is written.
+
+    Input: a gate token. Output: the same ``KitToolPermissions`` the hook
+    builds for the external agent's own tool calls, or None when no state
+    has been written for the token yet (no workspace is recorded, so there
+    is no boundary to enforce and nothing may be granted).
+
+    Exists for the one caller that is NOT the hook: a `!cmd` typed by the
+    person on a backend whose client carries no permissions object of its
+    own. The CLI backend's policy lives only in this state file, and a
+    second construction of it elsewhere would be a second place for the
+    boundary to drift. Returning the hook's own policy keeps the shell
+    escape and the model's tool calls on one set of rules.
+
+    An unreadable state file reads as absent and therefore grants nothing;
+    it does not read as "no restriction is recorded".
+    """
+    token = str(token or "")
+    if not token:
+        return None
+    state = _read_state(_state_path(token))
+    if not state.get("workspace"):
+        return None
+    return _permissions(state, token)
 
 
 #: At most this many URLs of each kind are kept in the state file.

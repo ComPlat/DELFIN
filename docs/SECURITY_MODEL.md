@@ -28,6 +28,7 @@ in the [User Manual](USER_MANUAL.md#seeing-the-boundary-before-a-session-starts)
 | The approval channel | A pending approval is answered by the person, never by the session that is waiting or by any process it started. |
 | Git configuration | A command cannot plant a program that git runs later (hooks, filter and diff drivers, `core.hooksPath`) without the person being asked; a program entry a command adds to the repository config anyway is undone after the command; git run by DELFIN's own code on the workspace (its reads, its own commits, the dashboard's Pull, Push and Undo) runs no program the repository names (`safe_git`). |
 | Network egress | An isolated command, and every program it starts, reaches the network only through the egress proxy, which lets through an allow-list of domains and asks about the rest where someone can be asked; the cloud metadata address is refused; an upload is asked or, with nobody to ask, refused unless the user named the host for uploads (the limits of what the proxy can see inside TLS are under the egress proxy below). `web_fetch` takes the same host decision before it resolves anything, and a URL or search query that carries encoded data is asked or, with nobody to ask, refused. |
+| Network ingress | A program an isolated command starts cannot be reached from another host: on Linux the socket guard binds every internet socket it binds or listens on to the loopback (a wildcard address becomes the loopback, any other address is refused), and where the socket guard does not run, the command has a network namespace of its own. Only an open network inside a SLURM allocation of several nodes keeps its binds, for the job's other ranks. Seatbelt (macOS) does not hold ingress yet (see the egress proxy below). |
 | The agent's own safety layer | The files that define the permission system and the settings that decide what runs unattended are protected: writing them is asked in every mode, including `bypassPermissions`. |
 | Shared lessons and memory | The lessons later sessions are shown (`delfin/agent/pack/knowledge`, a repository's `.delfin/knowledge`) and the memory stores under `~/.delfin` are protected paths for the agent's write tools; a note the model writes into memory may not carry an instruction channel. |
 | What the model takes for an instruction | Text whose author is not the user -- files, command output, web pages, MCP results and tool descriptions, other sessions' messages, delegates' reports, recalled memory -- reaches the model inside a nonce'd fence that labels it as data. An MCP tool description that changed since it was first seen is not shown until the user accepts it; another session's message names its sender only when its signature checks. |
@@ -84,7 +85,14 @@ terminal session (grants, isolation flags, posture, session restore,
 `default`, a one-shot run asking for bypass without `--unattended` exits
 with status 2 instead of doing less than it was asked. Settings, hooks and
 MCP servers that come from a checked-out repository are ignored until the
-directory is trusted (`/trust`).
+directory is trusted (`/trust`). A test configuration is not on that list
+and cannot be: pytest executes the workspace's own conftest file before it
+collects anything, and the verification run at the end of an editing turn
+(`agent.auto_verify`, default `smart`) starts pytest in the workspace
+without asking. That run therefore goes into the same cage as the
+`run_tests` tool, and where this host can cage nothing it is not started
+at all -- the syntax check, which compiles without importing, is then the
+whole verification and the turn says so.
 
 The CLI backend runs its own tools, outside DELFIN's process, and DELFIN's
 gate hook (`cli_gate`) decides every one of them before it runs. A Bash call
@@ -287,7 +295,11 @@ tools, messages to other agents, writes outside the workspace or into
 agent-instruction and git configuration files, commands that reach the
 network, and under bypass every command off the auto-allow list) is asked
 when someone can be asked and refused when nobody can; work inside the
-workspace keeps the rule result. After `api_client._CLASSIFIER_BREAKER_FAILURES`
+workspace keeps the rule result. The reason names WHICH failure it was
+(`action_classifier.no_verdict_shape`): an empty reply, a reply that stopped
+before any decision, or a reply with no clear verdict, so an overloaded
+endpoint and a malformed answer are not reported as the same thing. After
+`api_client._CLASSIFIER_BREAKER_FAILURES`
 failed calls in a row it is marked down (`classifier_down`), probed at most
 once a minute, and `api_client.watcher_status_line` shows DOWN in the banner
 and `/status`. `DELFIN_CLASSIFIER` overrides the switch for one process,
@@ -492,6 +504,26 @@ Two guards complete the Linux mechanisms:
   Abstract Unix sockets, datagram Unix sockets and io_uring are refused; the
   cloud metadata addresses and link-local ranges are refused in every
   network mode. If the supervisor dies, every later connect fails.
+  The guard holds the way in as well, in every network mode: it performs
+  every `bind()` and `listen()` itself, on its copy of the socket and with
+  the address it copied (`Supervisor._bind`, `_listen`) -- an internet
+  address is bound only to the loopback (`Supervisor.bind_target`: a
+  wildcard such as `0.0.0.0` or `::` becomes the loopback of its family,
+  any other address is refused), a `listen()` on a socket nothing bound is
+  bound to the loopback first (the kernel would bind it to the wildcard),
+  a Unix socket path is created only beneath the directories a connect may
+  reach, through its opened parent (`/proc/self/fd/N/<name>`), netlink and
+  AF_ALG are bound as asked, and every other family is refused. Nothing of
+  this is continued in the kernel, so a sockaddr rewritten or a descriptor
+  swapped after the check changes nothing. Under a restricted network a
+  datagram from an unbound socket leaves from a loopback-bound one, sent by
+  the supervisor. Measured 2026-11-24: an unattended agent's parallel ORCA
+  listened on 0.0.0.0:1024-1025 (OpenMPI's TCP transport) and mpirun on
+  four more wildcard ports while only `connect()` was judged; OpenMPI's
+  and PMIx's interface settings do not keep mpirun off the wildcard. With
+  `--inbound any` (`api_client._sandbox_network_args`: an open network
+  inside a SLURM allocation of several nodes) binds are carried out as
+  asked.
 - The **process guard** (`process_guard.protect`) marks the terminal agent
   and the dashboard launcher non-dumpable, so a command of the same user
   cannot read their `/proc/<pid>/environ` or attach a debugger to read the
@@ -599,6 +631,13 @@ TCP connects only to the forwarder's port, UDP not covered — partial);
 Seatbelt. With `agent.bash_isolation` = `off`, `mode` = `open`, or on a host
 with none of these, the command has the host's network, and the banner, the
 security panel and `delfin-agent doctor` say so.
+
+The way in is held by the socket guard (every bind on the loopback, above)
+and by the network namespace (nothing outside it reaches the command), in
+every network mode, `open` included. Landlock's TCP restriction alone does
+not hold it (its rule names ports, not addresses), and neither does
+Seatbelt's profile (it restricts outbound traffic only); a command
+under either of them alone can listen on the host's interfaces.
 
 ### 5. Other tools
 
@@ -1141,6 +1180,33 @@ users fall back to the unkeyed form, which they report as unverified.
 
 ## Residual risks
 
+- **A log read is verified, but a log read long after the fact is verified
+  against what is on disk then.** Every reader of the audit log goes through
+  one scan, which returns the records and the `verify` verdict on the same
+  bytes, so the answer "what did you change" (the changes report, reached by
+  the changes tool and by `/changes`) never quotes records from a log it has
+  not checked. When a quoted log is not intact the rendered answer says
+  `NOT INTACT: <file>` on its first line, above the changes; a log edited,
+  cut or emptied outside DELFIN would otherwise answer with whatever the
+  tampering left in it. What this does not do: the verdict is recomputed per
+  read, so it says the log is intact NOW, not that it always was — a reader
+  who wants history has to keep the earlier reports, and a process holding
+  the account key can write a chain that verifies. The one gap accepted as
+  not tampering is a write in flight: the line is written before its head
+  file, so a log slightly longer than its head is allowed only when the
+  extra bytes continue the chain; anything else stays a problem.
+
+- **A workspace's test configuration runs, inside the cage.** The
+  verification run at the end of an editing turn, and the `run_tests` tool,
+  both execute the workspace's conftest file and its pytest plugins: that
+  is what running a project's tests means. Nobody is asked, because the
+  verification run is not a tool call. What bounds it is the cage -- writes
+  confined to the session's roots, `/` read-only, a fresh `/tmp`,
+  credential paths under `$HOME` masked, the network through the egress
+  proxy -- and, on a host that can cage nothing, that the run does not
+  happen. What is left: code from a checked-out repository runs with the
+  cage's reach, which includes reading the workspace and whatever the
+  egress rules allow. `/trust` does not cover it.
 - **Text-based checks without isolation.** On a host in the "None" row, and
   for any command run with `--no-isolate`, the only thing between a command
   and the filesystem is the gate's reading of its text. A command that builds

@@ -174,6 +174,10 @@ def trajectory_from_run(raw: dict, *, duration_s: float, cost_usd: float = 0.0,
         output_tokens=int(raw.get("output_tokens") or 0),
         error=str(raw.get("error") or ""),
         checkout_root=str(checkout_root or ""),
+        # How the attempt ended, by the engine's own reason. Absent from an
+        # older run_once (and from a test double), which reads as "not
+        # counted" -- see Trajectory.stop_reason.
+        stop_reason=str(raw.get("stop_reason") or ""),
         user_interventions=int(raw.get("user_interventions") or 0),
         channels={str(k): int(v) for k, v in
                   (raw.get("channels") or {}).items()},
@@ -260,7 +264,19 @@ def workspace_for(root: Path, *, mode: str = "", task_class: str = "") -> Option
     """
     cls = (task_class or "").strip().lower()
     rel: Optional[str] = None
-    if (mode or "") == "office" or cls == "office":
+    if (mode or "") == "office" or cls in ("office", "office_solo"):
+        # ``office`` and the O1 twins' class, named explicitly rather than by
+        # a prefix. A prefix would also have caught ``office_ops`` and
+        # ``office_read`` -- six older solo tasks that read the checkout by
+        # relative path and would have been moved into this folder by
+        # accident, which is a changed meaning for a caller that did not ask.
+        # ``office_solo`` is the same twelve office questions run in solo
+        # (Code) mode, so "does the specialist beat the generalist at office
+        # work?" compares one question in two modes instead of two different
+        # questions. They write the same files into the same folder and need
+        # the same workspace: without this branch they would have the whole
+        # checkout, which is the defect that made every other writing class
+        # get its own directory.
         rel = "office_workspace"
     elif cls.startswith("behavior"):
         rel = "behavior_workspace"
@@ -332,7 +348,16 @@ def _default_engine_factory(model: str, backend: str, provider: str,
     # existed runs exactly as it did.
     if permission_mode:
         kwargs["permission_mode"] = permission_mode
-    return AgentEngine(**kwargs)
+    engine = AgentEngine(**kwargs)
+    # A benchmark engine MEASURES: its repeats are identical requests by
+    # construction, and the endpoint's response cache replays them
+    # (measured 2026-12-01: 19.6 s, then 0.12 s and 0.25 s with the SAME
+    # text). Marking the client is what makes every request it sends
+    # carry the no-cache field for LiteLLM endpoints; the record it
+    # leaves behind is what _run_task_once reads into the result.
+    from . import response_cache as _rc
+    _rc.install(engine.client, measuring=True)
+    return engine
 
 
 # Memories a fixture starts with. One directory per workspace under
@@ -1148,7 +1173,8 @@ def _run_task_once(
             # here. A check that ran afterwards would find the fixture.
             if task.verify:
                 verify_ok, verify_output = run_acceptance(
-                    task.verify, _ws, root=Path(os.getcwd()))
+                    task.verify, _ws, root=Path(os.getcwd()),
+                    task_id=task.id)
     except _SetupFailed as exc:
         # Passed through verbatim: the prefix is what marks the attempt
         # unmeasured, and wrapping it in "_run_once raised" would hide it
@@ -1160,6 +1186,14 @@ def _run_task_once(
                "output_tokens": 0, "error": f"_run_once raised: {exc}"}
     t1 = clock()
     cost_after = float(getattr(engine, "cost_usd", 0.0) or 0.0)
+    # The engine's own stop reason, before ``classify`` folds it. Read off
+    # the ENGINE because ``cli._run_once`` cannot put it in the returned
+    # dict (its keys are pinned to ``repl.TURN_KEYS``). An injected
+    # run_once leaves no such attribute, so the dict's own value stands --
+    # every existing double keeps working unchanged.
+    _raw_reason = str(getattr(engine, "_turn_stop_reason_raw", "") or "")
+    if _raw_reason:
+        raw["stop_reason"] = _raw_reason
     traj = trajectory_from_run(
         raw, duration_s=t1 - t0, cost_usd=_cost_delta(cost_before, cost_after),
         checkout_root=str(Path(os.getcwd()).resolve()),
@@ -1168,6 +1202,22 @@ def _run_task_once(
     traj.workspace = _ws_seen
     traj.verify_ok = verify_ok
     traj.verify_output = verify_output
+    # Whether the endpoint's response cache was off for this attempt.
+    # Read from the client the attempt actually used, not asserted from
+    # configuration: a client that never got the wrapper (a stand-in
+    # A probe-less engine (a CLI backend engine), a non-LiteLLM endpoint,
+    # or an endpoint that refused the field all honestly record False here,
+    # and the row must not claim a freshness the requests did not have.
+    # The guard is load-bearing, not defensive: stand-in engines in
+    # tests (and a CLI-backend engine) have no .client at all, and
+    # removing the except turns 11 such runs into AttributeErrors
+    # (measured 2026-12-02). The cause it hides is exactly that missing
+    # attribute, and False is its honest answer.
+    try:
+        _crec = getattr(engine.client, "cache_record", None) or {}
+        traj.cache_disabled = bool(_crec.get("cache_disabled"))
+    except Exception:                                   # noqa: BLE001
+        traj.cache_disabled = False
     return score_outcome(
         task, traj, model=model, profile_name=profile_name, ts=clock(),
     )
@@ -1188,6 +1238,16 @@ def _run_task_once(
 # packaged benchmark directory so a task cannot name a path outside it.
 _ACCEPTANCE_DIR = Path("delfin") / "agent" / "pack" / "benchmark" / "accept"
 _ACCEPTANCE_TIMEOUT_S = 120
+
+# Several tasks share one acceptance script, and the setup/acceptance
+# contract allows exactly one argument (the workspace), so the task being
+# scored is handed over in the environment instead. Measured 2026-11-26: the
+# ten r3 long tasks all name ``r3long_accept.py``, so every run of any of
+# them was graded against all ten fixtures -- a model that finished its own
+# task was rejected over nine it had never seen, and completion could not
+# rise above zero. Name chosen to match the benchmark's own vocabulary; an
+# acceptance script that does not read it is unaffected.
+BENCH_TASK_ID_ENV = "DELFIN_BENCH_TASK_ID"
 
 
 def acceptance_path(name: str, root: Path | str | None = None) -> Path:
@@ -1273,7 +1333,7 @@ def setup_path(name: str, root: Path | str | None = None) -> Path:
     return candidate
 
 
-def _child_env(root: Path | str | None) -> dict:
+def _child_env(root: Path | str | None, task_id: str | None = None) -> dict:
     """The environment a setup or acceptance script runs in: the tree
     under test first on the import path.
 
@@ -1285,12 +1345,24 @@ def _child_env(root: Path | str | None) -> dict:
     benchmarked. Observed 2026-09-10: a self-check that passed on the
     tree failed under the suite, because the child imported an older
     checkout's indexer and the record it built had no outcome.
+
+    ``task_id`` is exported as ``DELFIN_BENCH_TASK_ID`` because several
+    tasks share one acceptance script and the script cannot otherwise
+    tell which one is being scored. It is an ENVIRONMENT variable and not
+    a second argument on purpose: the setup/acceptance contract is
+    "exactly one argument", and at least one script
+    (``lh_metrics_accept.py``) enforces that. An explicit ``task_id``
+    overrides whatever the parent had; with none, the parent environment
+    passes through unchanged, so a caller that sets the variable itself is
+    honoured rather than overruled.
     """
     env = dict(os.environ)
     base = str(Path(root).resolve() if root else Path(os.getcwd()).resolve())
     prior = env.get("PYTHONPATH", "")
     parts = [base] + [p for p in prior.split(os.pathsep) if p and p != base]
     env["PYTHONPATH"] = os.pathsep.join(parts)
+    if task_id:
+        env[BENCH_TASK_ID_ENV] = str(task_id)
     return env
 
 
@@ -1331,8 +1403,17 @@ def run_setup(
 
 def run_acceptance(
     name: str, workspace: Path | str, *, root: Path | str | None = None,
+    task_id: str | None = None,
 ) -> tuple["Optional[bool]", str]:
     """Run one acceptance script against *workspace*.
+
+    ``task_id`` names the task being scored and is handed to the script in
+    ``DELFIN_BENCH_TASK_ID``. It is NOT a command-line argument: the
+    contract for these scripts is exactly one argument (the workspace), and
+    ``lh_metrics_accept.py`` rejects anything else. Omitting it keeps the
+    script's own whole-suite default, which is what the r3 gate test asks
+    for; a caller that knows which task it is scoring should pass it, or a
+    suite of tasks sharing one script cannot be scored per task.
 
     Returns ``(ok, output)``. ``ok`` is None when the script could not be
     run at all -- missing, or it timed out -- which the scorer reads as
@@ -1351,7 +1432,7 @@ def run_acceptance(
             capture_output=True, text=True,
             timeout=_ACCEPTANCE_TIMEOUT_S,
             cwd=str(workspace),
-            env=_child_env(root),
+            env=_child_env(root, task_id=task_id),
         )
     except subprocess.TimeoutExpired:
         return None, (

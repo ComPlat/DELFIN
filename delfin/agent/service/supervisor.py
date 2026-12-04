@@ -1065,6 +1065,7 @@ class Supervisor:
         attention = self.spawn(self._watch_attention())
         self._watch_now = asyncio.Event()
         cluster_jobs = self.spawn(self._watch_cluster_jobs())
+        heartbeat = self.spawn(self._watch_heartbeat())
         timed = self.spawn(self.schedules.run())
         try:
             await self.stopping.wait()
@@ -1073,6 +1074,7 @@ class Supervisor:
             idle.cancel()
             attention.cancel()
             cluster_jobs.cancel()
+            heartbeat.cancel()
             timed.cancel()
             self.server.close()
             # Said before anything closes: a window leaves (or, for a
@@ -1573,6 +1575,21 @@ class Supervisor:
             # second worker that would find the session's lock taken.
             latest = await asyncio.to_thread(past_sessions, str(cwd), "", 1)
             known = str(latest[0]["sessionId"]) if latest else ""
+            if not known:
+                # The store is on disk and a session's record reaches it
+                # after the turn that made it. Asked in that window --
+                # which is exactly what "continue right after starting" is
+                # -- the listing comes back empty and this started a SECOND
+                # session for a folder that already had one running. Rare,
+                # silent, and from the outside it reads as the agent having
+                # forgotten everything.
+                #
+                # The service knows what it hosts without consulting a
+                # file. It is asked only when the store answered nothing,
+                # so no other case changes: a store entry that names a
+                # session this service does not host still starts a fresh
+                # one, as before.
+                known = self._hosted_latest_for(cwd)
             if known and (known in self.sessions or known in self.dormant
                           or known in self._waking):
                 resume = known
@@ -1634,6 +1651,36 @@ class Supervisor:
         if worktree:
             out["worktree"] = worktree
         return out
+
+    def _hosted_latest_for(self, cwd: Path) -> str:
+        """The newest session this service hosts for exactly *cwd*, or "".
+
+        For ``continue`` when the session store has not answered yet: the
+        store is a file written after a turn, while this is what the
+        service is holding right now. Running sessions come first and the
+        newest of them wins (``started_at``); then a sleeping one, newest
+        last in insertion order, since a dormant record carries no start
+        time of its own.
+
+        Exactly *cwd*, not a folder below it: ``continue`` means the
+        folder's own latest session, and a session in a sub-directory is a
+        different session with a different workspace.
+        """
+        def same(value) -> bool:
+            try:
+                return Path(str(value or "")).resolve() == cwd.resolve()
+            except (OSError, ValueError):
+                return False
+
+        running = [(getattr(s, "started_at", 0.0), sid)
+                   for sid, s in self.sessions.items()
+                   if same(s.settings.get("cwd")
+                           or s.info.get("workspace"))]
+        if running:
+            return max(running)[1]
+        asleep = [sid for sid, rec in self.dormant.items()
+                  if same((rec.get("settings") or {}).get("cwd"))]
+        return asleep[-1] if asleep else ""
 
     def _sessions_in(self, path: Path) -> list[str]:
         """Ids of the running, starting and sleeping sessions whose folder
@@ -1858,6 +1905,7 @@ class Supervisor:
         info = {k: v for k, v in (params.get("info") or {}).items()
                 if k in ("provider", "model", "effort", "mode", "approval", "title",
                          "banner", "notices", "tasks", "auto", "background",
+                         "suggestions",
                          # The session's person, when it has one. A label,
                          # not a boundary; the header carries it along with
                          # the session id. Nothing filters on it yet.
@@ -2071,12 +2119,24 @@ class Supervisor:
         await self._refresh_attention(force=stale)
         return {"items": self.attention_items, "version": self.attention_version}
 
-    async def _m_attention_answer(self, _client: Client, params: dict) -> dict:
+    async def _m_attention_answer(self, client: Client, params: dict) -> dict:
         text = str(params["text"]).strip()
         if not text:
             raise _Refusal(protocol.INVALID_PARAMS, "an answer needs some text")
         done = await asyncio.to_thread(attention_feed.answer, str(params["id"]), text)
         await self._refresh_attention(force=True)
+        # The session that asked goes on with it now, if this service runs
+        # it (or keeps it asleep): an answer that only waited for the next
+        # prompt left the work standing until somebody typed one.
+        sid = str(done.get("sessionId") or "") if done.get("ok") else ""
+        if sid and (sid in self.sessions or sid in self.dormant):
+            try:
+                await self._forward(client, "session.prompt", {
+                    "sessionId": sid,
+                    "text": attention_feed.continuation(str(done.get("kind") or ""),
+                                                        str(done.get("title") or ""), text)})
+            except Exception:
+                pass            # answered all the same: the next prompt hands it over
         return {"ok": bool(done.get("ok")), "error": str(done.get("error") or "") or None}
 
     async def _m_attention_dismiss(self, _client: Client, params: dict) -> dict:
@@ -2134,6 +2194,30 @@ class Supervisor:
         # An agent item's workspace comes from this service's own sessions,
         # never from the window's params.
         return await asyncio.to_thread(clusters_feed.job_detail, params, self._summaries())
+
+    async def _watch_heartbeat(self) -> None:
+        """Keep the durable supervisor heartbeat fresh.
+
+        ``delfin-agent durable status`` (durable_host.cmd_durable) reports
+        the supervisor as alive only while this record is within
+        durable_host.FRESH_WINDOW_S of now -- so the record must be
+        rewritten more often than that. Interval: a fraction of the
+        window, never above it, so a slow tick cannot let the status go
+        stale between writes. Never raises out of the loop: a heartbeat
+        that cannot be written (read-only state tree, redirected store)
+        must not take the service down -- status then reports "not
+        fresh", which is the truthful answer.
+        """
+        from . import durable_host
+        every = min(30.0, durable_host.FRESH_WINDOW_S / 3.0)
+        while True:
+            try:
+                durable_host.write_supervisor_heartbeat(
+                    [s.id for s in self.sessions.values() if s.id],
+                    pid=os.getpid())
+            except Exception:
+                pass
+            await asyncio.sleep(every)
 
     async def _watch_cluster_jobs(self) -> None:
         """The jobs DELFIN submitted to its clusters, followed every
@@ -2733,8 +2817,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def main(argv: list[str] | None = None) -> int:
-    from .. import state_paths
+    from .. import install_env, state_paths
 
+    # A systemd unit or an sbatch script starts this process without
+    # cli.main: the box's security environment is read here as there.
+    install_env.shared_install_env()
     state_paths.scratch_state_from_environment()
     args = parse_args(argv)
     # The service runs every session's turns: never on a shared login node

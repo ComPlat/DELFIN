@@ -404,6 +404,21 @@ def _content_parts(content) -> list:
     return [{"type": "text", "text": text}] if text else []
 
 
+def is_continue_request(text: str) -> bool:
+    """Whether the message is the notice's own recommended action.
+
+    The truncation notice (api_client, finish_reason == "length") and the
+    engine's empty-turn notices both tell the user to send 'continue' to
+    resume. The re-attach keys on exactly that word, so a genuine new
+    question ("hm?", "why did it fail?") never picks up a held task it
+    did not ask for. Case and surrounding whitespace are the user's, not
+    the meaning: accepted bare, rejected with anything appended — a
+    sentence that happens to start with "continue" is a new instruction
+    and must not silently resume a held turn.
+    """
+    return str(text).strip().lower() == "continue"
+
+
 def _merge_user_rows(older: dict, newer: dict) -> dict:
     """One user row holding ``older`` then ``newer``, both intact.
 
@@ -664,6 +679,17 @@ class AgentEngine:
         self._non_billing_turns: int = 0
         self._unpriced_turns: int = 0
         self._unmeasured_budget_notice_shown: bool = False
+        # The same question for the dimension that replaced the price,
+        # because answering it with a 0 is the defect being fixed: a
+        # productive turn whose provider returned no input-token count
+        # adds +0 to token_usage, which the token fraction cannot tell
+        # from a short turn. 19 of 3,040 productive turns recorded on
+        # this host are such turns. _untokened_provider names who.
+        self._measured_token_turns: int = 0
+        self._untokened_turns: int = 0
+        self._untokened_provider: str = ""
+        self._last_turn_token_state: str = ""
+        self._unmeasured_token_notice_shown: bool = False
         # Budget notices already raised in the durable attention inbox,
         # by level. The prompt block below reaches the MODEL and the
         # per-turn breaker writes to the CHAT STREAM, so a run that hit
@@ -738,6 +764,10 @@ class AgentEngine:
         # id for those backends so tasks (and session save/load) scope per
         # session. CLI stays "" and gets its real id from the stream.
         self.session_id: str = self._fresh_session_id()
+        #: When the STORED session's heartbeat was last moved forward from
+        #: the per-tool-call tick (see _keep_presence_fresh). 0.0 means
+        #: never, so the first tool call of a session refreshes it.
+        self._last_session_heartbeat: float = 0.0
         self._sync_task_session()
         # One-shot: the open-foreign-tasks notice fires only on a session's
         # first prompt build (re-armed with the session in reset_cycle).
@@ -769,6 +799,14 @@ class AgentEngine:
         # text (see the empty-turn branch in stream_response); None after
         # any turn that answered.
         self.last_empty_turn: dict | None = None
+        # The user row the empty turn took back, held so the notices'
+        # recommended action ("send 'continue' to resume") can find it:
+        # without the hold, "continue" arrives as the FIRST message and
+        # the original task is gone (Pi session a2104cf08, 72 min
+        # without a task). Cleared when it is re-attached, and after any
+        # turn that answers — a held task must not leak into a later,
+        # unrelated turn.
+        self._held_unanswered_row: dict | None = None
         self._lock = threading.Lock()
         # Claim-grounding guard state (see _enforce_claim_grounding).
         # _claim_guard_active is the reentrancy latch: True only while the
@@ -951,14 +989,57 @@ class AgentEngine:
         (`!`, /git) shows it to a person, who has no context window to
         protect. The gate decides exactly as before.
         """
-        perms = self.kit_permissions
+        perms = self.kit_permissions or self._gate_of_an_external_backend()
         if perms is None:
             raise RuntimeError(
-                "this backend has no permission gate, so it has no shell")
+                "this backend has no permission gate, so it has no shell "
+                f"({type(getattr(self, 'client', None)).__name__}); "
+                "the OpenAI-compatible backend (provider kit or ollama) "
+                "and the CLI backend both have one")
         from .api_client import _doc_executor, output_for_a_person
         with output_for_a_person():
             return _doc_executor.execute(
                 "bash", {"command": str(command or "")}, perms)
+
+    def _gate_of_an_external_backend(self):
+        """The policy to run `!cmd` under when the client holds none.
+
+        Output: a ``KitToolPermissions``, or None when this backend has no
+        gate at all.
+
+        ``kit_permissions`` reads ``client._permissions``, which only the
+        OpenAI-compatible client carries. The CLI backend gates the model's
+        own tools too, but through ``cli_gate``: a PreToolUse hook that
+        reads its policy from a state file keyed by the client's token. So
+        `!` was unavailable on that backend although a gate was running --
+        and on the factory default at that, which is the CLI backend.
+
+        The policy is fetched from that state file rather than built here,
+        so the shell escape is bound by exactly what the model's own tool
+        calls are bound by. The command still goes through DELFIN's bash
+        executor, whose deny-list and secret scan the hook does not apply
+        to the external process, so `!` is gated at least as tightly as
+        that backend's own shell -- never more loosely.
+
+        None when no token, no written state or an unreadable one: each
+        means no boundary can be established, and the caller refuses.
+        """
+        client = getattr(self, "client", None)
+        token = str(getattr(client, "_gate_token", "") or "")
+        if not token:
+            return None
+        # The state is written when the confirm callback is set; a session
+        # that never set one has no file yet, and the workspace is what the
+        # boundary is made of.
+        try:
+            client._write_gate_state()
+        except Exception:
+            pass
+        try:
+            from . import cli_gate
+            return cli_gate.permissions_for(token)
+        except Exception:
+            return None
 
     # -- what a turn delegated ---------------------------------------------
 
@@ -1215,6 +1296,61 @@ class AgentEngine:
                               f"{exc}): {resolved}")
         return True, f"readable (no write access): {resolved}"
 
+    def remove_kit_read_dir(self, path) -> tuple[bool, str]:
+        """Take a read grant back: the stored list AND this session's.
+
+        The counterpart of ``add_kit_read_dir``, which writes the
+        directory to the user settings and, when KIT permissions are
+        active, adds it to ``perms.session_read_dirs``. The read gate
+        consults that tuple, not the file, so a revoke that rewrote only
+        the file would report success while the session kept reading there
+        until it ended.
+
+        Returns (ok, message). A directory that was granted in neither
+        place is reported as such: a withdrawal nobody asked for is not an
+        achievement, and answering it with a success hides a typo in the
+        path.
+        """
+        try:
+            resolved = Path(path).expanduser().resolve()
+        except Exception as exc:
+            return False, f"not a usable path: {exc}"
+        perms = self.kit_permissions
+        live = tuple(getattr(perms, "session_read_dirs", ()) or ())
+        in_session = resolved in live
+        try:
+            from . import kit_settings as _kit_settings
+            before = tuple(
+                _kit_settings.load(repo_dir=self.repo_dir).read_dirs)
+            _kit_settings.remove_read_dir(resolved)
+            after = tuple(
+                _kit_settings.load(repo_dir=self.repo_dir).read_dirs)
+        except Exception as exc:
+            return False, f"the stored settings could not be rewritten: {exc}"
+        if len(after) == len(before) and not in_session:
+            return False, f"not a granted read directory: {resolved}"
+        if in_session:
+            perms.session_read_dirs = tuple(
+                d for d in live if d != resolved)
+            self._tell_the_running_turn(
+                f"[permissions] The user just withdrew the read grant for "
+                f"{resolved}, mid-turn. It is no longer readable. Do not "
+                f"read there again; say what you cannot do without it.")
+        # Still listed after the removal? read_dirs are read from the
+        # user's file alone (kit_settings._merge lets a repository tighten,
+        # never widen), and remove_read_dir drops every entry equal to the
+        # resolved path -- so this means the stored entry is spelled
+        # differently there, e.g. written by hand as "~/data". The grant
+        # then returns on the next start, which is said rather than
+        # reported as a withdrawal that holds.
+        if str(resolved) in after:
+            return True, (
+                f"not readable for the rest of this session: {resolved}. "
+                "The stored settings still list it, under a spelling this "
+                "removal did not match, so it is granted again on the next "
+                "start; remove that entry to withdraw it for good.")
+        return True, f"no longer readable: {resolved}"
+
     def list_kit_workspace_dirs(self) -> list[str]:
         """Return all workspace roots the KIT agent may touch (as strings)."""
         perms = self.kit_permissions
@@ -1279,6 +1415,97 @@ class AgentEngine:
                     perms.bash_deny_patterns + (pattern,)
                 )
         return True, f"persisted {kind}-pattern: {pattern}"
+
+    def forget_kit_pattern(self, pattern: str, *,
+                           kind: str = "allow",
+                           scope: str = "user") -> tuple[bool, str]:
+        """Take a bash rule back: the stored settings AND this session's.
+
+        The counterpart of ``persist_kit_pattern``. That method writes the
+        rule to the settings file and applies it to the live permissions;
+        the gate matches against ``perms.bash_auto_allow_patterns`` /
+        ``bash_deny_patterns``, so a revoke that rewrote only the file
+        would leave the rule in force for the rest of the run.
+
+        A pattern DELFIN ships (``_BUILTIN_BASH_AUTO_ALLOW``) is refused
+        rather than dropped. It stands in no settings file, so nothing
+        could record its removal and the next session would apply it
+        again: a withdrawal that reports success and does not hold is
+        worse than a refusal that says why.
+
+        Returns (ok, message).
+        """
+        if kind not in {"allow", "deny"}:
+            return False, f"kind must be 'allow' or 'deny', got {kind!r}"
+        if not pattern:
+            return False, "pattern must be non-empty"
+        perms = self.kit_permissions
+        if perms is None:
+            return False, "KIT permissions are not active (provider != 'kit')."
+        attr = ("bash_auto_allow_patterns" if kind == "allow"
+                else "bash_deny_patterns")
+        live = tuple(getattr(perms, attr, ()) or ())
+        if kind == "allow":
+            from .api_client import _BUILTIN_BASH_AUTO_ALLOW
+            if pattern in _BUILTIN_BASH_AUTO_ALLOW:
+                return False, (
+                    f"{pattern!r} is a pattern DELFIN ships, not one that "
+                    "was granted here. It is in no settings file, so "
+                    "removing it would hold for this session only and come "
+                    "back on the next start. Deny it instead, which is "
+                    "recorded and outranks an auto-allow.")
+        try:
+            from . import kit_settings as _kit_settings
+            key = "allow_patterns" if kind == "allow" else "deny_patterns"
+            before = tuple(getattr(
+                _kit_settings.load(repo_dir=self.repo_dir), key))
+            _kit_settings.remove_pattern(
+                pattern, kind=kind, scope=scope, repo_dir=self.repo_dir)
+            after = tuple(getattr(
+                _kit_settings.load(repo_dir=self.repo_dir), key))
+        except Exception as exc:
+            return False, f"the stored settings could not be rewritten: {exc}"
+        if len(after) == len(before) and pattern not in live:
+            return False, f"not a granted {kind}-pattern: {pattern}"
+        # Is the rule still in force after the user-scope removal?
+        # kit_settings._merge lets a repository TIGHTEN only: the widening
+        # lists (allow_patterns, read_dirs, extra_workspace_dirs) are read
+        # from the user's file alone, so an allow rule cannot survive this.
+        # deny_patterns DO take the repository's entries, because they
+        # tighten -- so withdrawing a deny the repository also records
+        # leaves it in force, and the next start applies it again.
+        # Reporting that as a withdrawal full stop would be the half-truth
+        # this method exists to prevent.
+        still = pattern in after
+        if pattern in live:
+            setattr(perms, attr, tuple(p for p in live if p != pattern))
+            if kind == "allow":
+                self._tell_the_running_turn(
+                    f"[permissions] The user just withdrew the rule that "
+                    f"allowed {pattern!r}, mid-turn. Commands it covered "
+                    f"need a confirmation again. If you were about to run "
+                    f"one, ask for it rather than assuming it is free.")
+            else:
+                self._tell_the_running_turn(
+                    f"[permissions] The user just withdrew the rule that "
+                    f"denied {pattern!r}, mid-turn. It is no longer refused "
+                    f"outright, and the usual gate decides again.")
+        if still:
+            where = ""
+            if kind == "deny":
+                try:
+                    from . import kit_settings as _ks
+                    where = str(_ks.repo_settings_path(self.repo_dir) or "")
+                except Exception:
+                    where = ""
+            return True, (
+                f"withdrawn for this session only: {pattern} is still in "
+                "force after the removal"
+                + (f", because the deny list also takes this repository's "
+                   f"entries ({where})" if where else "")
+                + ". It applies again on the next start; remove it there to "
+                  "withdraw it for good.")
+        return True, f"withdrawn {kind}-pattern: {pattern}"
 
     def persist_kit_default_mode(self, mode: str, *,
                                  scope: str = "user") -> tuple[bool, str]:
@@ -2771,6 +2998,12 @@ class AgentEngine:
             try:
                 if (msg or {}).get("role") != "user":
                     continue
+                # A row the harness wrote (injected context, a wake-up, a
+                # summary) is not the person's words: since the tool-group
+                # route scans this text, such a row could widen the offered
+                # tools in the person's name (safety review of wave 45).
+                if is_harness_row(msg):
+                    continue
                 content = msg.get("content")
                 if isinstance(content, list):      # image + text blocks
                     content = " ".join(
@@ -2881,6 +3114,7 @@ class AgentEngine:
                     **self._prompt_build_args(
                         role, memory_context, task_text, live_state,
                         _perm_mode))
+                self._prompt_head_check(sections)
                 prompt, updates = self._held_system_prompt(
                     role, sections,
                     can_update="_steer" not in _last)
@@ -2956,6 +3190,65 @@ class AgentEngine:
             # before its first turn and would otherwise match itself.
             session_id=str(getattr(self, "session_id", "") or ""),
         )
+
+    def _prompt_head_check(self, sections: list) -> None:
+        """Run prompt_head's safety checks on the rows this turn composes.
+
+        The mount of the previously test-only module: every real turn
+        passes through here, so check_ordering / hostile_reach look at
+        the rows the engine actually built (PromptSection objects), not
+        at synthetic test rows. Findings are logged once per session and
+        kept on the engine for the turn's diagnostics; the check itself
+        never raises and never blocks the prompt.
+        """
+        try:
+            from . import prompt_head as _ph
+            problems = (_ph.check_ordering(sections)
+                        + _ph.hostile_reach(sections))
+            # Cross-turn: the shared prefix with the previous turn's rows
+            # is what a provider prefix cache can hit; a stable row after
+            # the first change is the finding.
+            last = getattr(self, "_prompt_head_last_sections", None)
+            report = _ph.stable_prefix_len(last, sections)
+            self._prompt_head_prefix = report
+            if last is not None and not report["rows_all_stable"]:
+                problems = problems + [
+                    f"stable row after the shared prefix at row "
+                    f"{report['first_change_row']} "
+                    f"({report['first_change_section']}) — the prefix "
+                    "cache cannot reach it"]
+            self._prompt_head_last_sections = list(sections)
+            self._prompt_head_findings = problems
+            if problems:
+                self._note_prompt_head(problems)
+        except Exception as exc:
+            # A failed check is not a clean head. An empty finding list
+            # here would report "nothing wrong with this turn's rows" for
+            # a turn whose rows nobody managed to read, which is the one
+            # answer this mount must never give.
+            self._prompt_head_findings = [
+                f"the request-head check itself failed: {exc!r}"]
+            self._note_prompt_head(self._prompt_head_findings)
+
+    def _note_prompt_head(self, problems: list) -> None:
+        """Log each DISTINCT request-head finding once per session.
+
+        A single boolean latch logged the first finding and silenced every
+        later one, including a different finding from a different cause --
+        and a reordering that breaks the fixed layer order appears on the
+        turn it happens, not on the first turn of the session.
+        """
+        seen = getattr(self, "_prompt_head_noted", None)
+        if not isinstance(seen, set):
+            seen = set()
+            self._prompt_head_noted = seen
+        fresh = [p for p in problems if p not in seen]
+        if not fresh:
+            return
+        seen.update(fresh)
+        import logging
+        logging.getLogger(__name__).warning(
+            "request-head invariants broken: %s", fresh)
 
     def _held_system_prompt(self, role: str, sections: list,
                             *, can_update: bool) -> tuple[str, list[str]]:
@@ -3434,6 +3727,17 @@ class AgentEngine:
         # has to be captured here.
         self._turn_is_bare_greeting = self.is_bare_greeting(user_message)
 
+        # The notices told the user to send 'continue' to resume; the
+        # held row from the empty turn is what "resume" means. Put it
+        # back in front of the continuation so the request carries the
+        # original task, then let _sanitize_messages merge the two user
+        # rows into one (both intact) — strict chat templates get their
+        # alternation, and the model gets the question it is resuming.
+        if (is_continue_request(user_message)
+                and self._held_unanswered_row is not None):
+            self.messages.append(self._held_unanswered_row)
+            self._held_unanswered_row = None
+
         _row = self._build_user_message(user_message, images)
         if _harness_turn:
             _row[HARNESS_KEY] = True
@@ -3580,6 +3884,15 @@ class AgentEngine:
                 getattr(self, "_cost_cap_value", 0.0) or 0.0)
         except Exception:
             pass
+        # ...and the per-turn INPUT-TOKEN breaker, the one dimension the
+        # cap above cannot express: on a model with no published rate
+        # _estimate_cost returns 0.0 on every round, so the dollar
+        # comparison passes however many tokens the turn carries.
+        try:
+            self.client.turn_token_cap = lambda: int(
+                getattr(self, "_token_cap_value", 0) or 0)
+        except Exception:
+            pass
         # ...and the RUN's wall-clock and spend ceilings, for the same
         # reason one level up: the gate above runs before a turn, and a
         # one-turn unattended run is a single turn of many rounds.
@@ -3605,6 +3918,11 @@ class AgentEngine:
             _kp = getattr(self, "kit_permissions", None)
             if _kp is not None:
                 _kp.agent_role = self.current_role or ""
+                # A lock kept over a mode switch is said once, not
+                # discovered later as an unexplained refusal.
+                _kept = getattr(_kp, "pop_lock_notice", lambda: "")()
+                if isinstance(_kept, str) and _kept:
+                    _notice(f"\n[{_kept}]\n")
         except Exception:
             pass
 
@@ -3642,6 +3960,11 @@ class AgentEngine:
         # Cleared per turn: a diagnostic left over from an earlier empty
         # turn must not be read as a report about this one.
         self.last_empty_turn = None
+        # The model's own answer of the last turn, before the harness adds
+        # its notes (hints, plan-mode sentence, verification caveats); None
+        # until a turn has run. A reader that wants the answer alone (the
+        # Claude Code door) takes it from here.
+        self.last_model_answer = None
         # The final stop_reason of the last turn, e.g. "length" when the
         # token ceiling cut it. The terminal REPL reads it to continue a
         # stalled turn (see stream_response's message_delta handling).
@@ -3684,6 +4007,35 @@ class AgentEngine:
         self._turn_start_cost = self.cost_usd
         self._cost_cap_hit = False
         self._cost_cap_value = self._cost_hard_cap()   # read once per turn
+        # The same snapshot for the dimension that is always measurable.
+        # The cost breaker above is inert on every model with no
+        # published rate -- _estimate_cost hands it 0.0 for ever -- so
+        # the pair exists for the breaker that is not.
+        try:
+            self._turn_start_input_tokens = int(
+                self.token_usage.get("input", 0) or 0)
+            self._turn_start_output_tokens = int(
+                self.token_usage.get("output", 0) or 0)
+        except Exception:
+            self._turn_start_input_tokens = 0
+            self._turn_start_output_tokens = 0
+        self._token_cap_hit = False
+        self._token_cap_value = self._token_hard_cap()  # read once per turn
+        # The model behind this turn's commits. Set here because this is the
+        # thread that runs the turn's tool calls and the trailer is carried
+        # in a context variable, and set per TURN rather than once per
+        # session because a successor switch changes the model mid-run: the
+        # trailer then names the model that actually produced the diff.
+        # Until this line existed, nothing in the product called the setter
+        # at all -- the whole rewrite path was unreachable and no commit
+        # ever carried the line (its own tests set the variable themselves,
+        # so they passed throughout).
+        try:
+            from .api_client import set_commit_trailer_model
+            set_commit_trailer_model(
+                str(getattr(self.client, "model", "") or ""))
+        except Exception:
+            pass
         # The live phase both indicators read (activity.py). Begun here,
         # immediately before the try whose finally ends it, so no exit
         # path leaves a surface showing a turn that is over.
@@ -4312,6 +4664,26 @@ class AgentEngine:
                     float(self.cost_usd) - float(self._turn_start_cost))
             except Exception:
                 pass
+            # ...and whether its SIZE could be measured. Same delta
+            # arithmetic over the same counter turn_metrics is written
+            # from (token_usage["input"]), so there is no second counter
+            # to drift: the dashboard's row and this gate read one
+            # number. ``produced`` keeps a 400 from the endpoint out of
+            # the unmeasured count -- such a turn measured nothing
+            # because nothing happened in it.
+            try:
+                _tok_delta = (int(self.token_usage.get("input", 0) or 0)
+                              - int(getattr(self, "_turn_start_input_tokens",
+                                            0) or 0))
+                self._note_turn_token_state(
+                    _tok_delta,
+                    produced=bool(
+                        chunks
+                        or int(self.token_usage.get("output", 0) or 0)
+                        > int(getattr(self, "_turn_start_output_tokens", 0)
+                              or 0)))
+            except Exception:
+                pass
             # Turn is over (normally or with a surfaced error) — the
             # mid-turn crash checkpoint is obsolete. Only an unclean
             # process death (which skips this finally) leaves one behind
@@ -4463,6 +4835,10 @@ class AgentEngine:
             if _turn_rows_kept:
                 self.messages.extend(_turn_rows_kept)
             self.messages.append({"role": "assistant", "content": full_response})
+            # The turn ANSWED: any row held for a re-attach is stale now —
+            # a held task must not leak into a later turn
+            # it was never asked about.
+            self._held_unanswered_row = None
 
             # Context usage tracking (Feature 4)
             self._record_context_usage(full_response)
@@ -4547,7 +4923,12 @@ class AgentEngine:
             # message back out, and say what was observed instead of
             # returning "" for the caller to interpret as an answer.
             _empty_turn = True
-            self._take_back_turn_row()
+            if self._take_back_turn_row():
+                # Hold the row so "continue" — the action the notices
+                # recommend — can re-attach it on the next send; without
+                # the hold the continuation arrives as the FIRST message
+                # and the task is gone (Pi session a2104cf08).
+                self._held_unanswered_row = _row
             _empty_elapsed = _time.monotonic() - _turn_t0
             if _sanitised_to_nothing:
                 full_response = (
@@ -4556,7 +4937,7 @@ class AgentEngine:
                     f"reasoning or tool-call markup, so nothing was left "
                     f"after cleaning — {_turn_tool_calls} tool call(s), "
                     f"{_empty_elapsed:.1f}s. Nothing was added to the "
-                    f"history, so your message is unchanged: send it again. "
+                    f"history: send 'continue' to resume it. "
                     f"This is a formatting fault at the serving layer, not "
                     f"a model that had nothing to say."
                 )
@@ -4566,7 +4947,7 @@ class AgentEngine:
                     f"answer text — {_thinking_chars} characters of "
                     f"reasoning, {_turn_tool_calls} tool call(s), "
                     f"{_empty_elapsed:.1f}s. Nothing was added to the "
-                    f"history, so your message is unchanged: send it again, "
+                                    f"history: send 'continue' to resume it, "
                     f"or switch model if this repeats (a model that answers "
                     f"on the reasoning channel only produces exactly this)."
                 )
@@ -4739,6 +5120,9 @@ class AgentEngine:
                     _announced = False
                 if not _announced:
                     self._stall_progress()
+
+        # Everything below appends the harness's notes to the answer.
+        self.last_model_answer = "" if self.last_empty_turn else full_response
 
         # Show-molecule steering: a finished answer that embeds a
         # hand-written 3D viewer (iframe / CDN viewer script) while the turn
@@ -6288,8 +6672,41 @@ class AgentEngine:
                 return
             from . import session_presence as _presence
             _presence.touch(key)
+            self._keep_stored_heartbeat_fresh()
         except Exception:
             pass
+
+    #: The stored session's heartbeat is moved forward at most this often.
+    #: session_presence.touch keeps a limiter of its own (60 s); this one
+    #: needs its own because session_store.touch_heartbeat rewrites the
+    #: whole record, and a tool call must not cost a file rewrite.
+    _SESSION_HEARTBEAT_S = 60.0
+
+    def _keep_stored_heartbeat_fresh(self) -> None:
+        """Move the STORED session's heartbeat forward, rate-limited.
+
+        ``delfin-agent sessions`` reads ``heartbeat_at`` as "last seen"
+        (cli_resume._load_row, and again in the roster at :218). Only a
+        save moved it, so a session working through one long turn was
+        listed as last seen when the turn began -- the presence record was
+        being refreshed beside it the whole time. Two records of the same
+        fact, one of them refreshed.
+
+        Never raises: its caller swallows, and a heartbeat that cannot be
+        written is a stale "last seen", not a failed turn.
+        """
+        session = str(self.session_id or "")
+        if not session:
+            return
+        now = _time.monotonic()
+        if now - self._last_session_heartbeat < self._SESSION_HEARTBEAT_S:
+            return
+        #: Set before the write, not after: a session that is not stored
+        #: yet returns False from every call, and retrying that on every
+        #: tool call would be the rewrite this limiter exists to avoid.
+        self._last_session_heartbeat = now
+        from . import session_store as _store
+        _store.touch_heartbeat(session)
 
     def _build_user_message(
         self, text: str, images: list[str] | None,
@@ -6662,6 +7079,50 @@ class AgentEngine:
     # block and to recognise a PRIOR summary on re-compaction so it isn't
     # re-truncated like a fresh user goal (which compounded loss).
     _SUMMARY_BLOCK_PREFIX = "[Conversation summary"
+    #: The recap row's WHOLE first line: what recognition must test for. The
+    #: row normally leads with the working-state block, so this header is
+    #: CONTAINED rather than leading, and a too-loose test would also accept a
+    #: tool result that merely quotes it.
+    #:
+    #: It equals session_store._SUMMARY_MARKER, the string the archive guard
+    #: reads, and a test pins the two together (they are separate literals only
+    #: because this is a class body, where session_store's own imports are not
+    #: yet bound). The header had drifted once already: the bare
+    #: _SUMMARY_BLOCK_PREFIX above is only the first line's OPENING, while the
+    #: row was written out in full as a literal, and the two stopped matching --
+    #: which is how one recognition site came to test a leading header the row
+    #: never has.
+    _SUMMARY_HEADER_LINE = (
+        "[Conversation summary — older messages compacted]")
+
+    @classmethod
+    def _is_recap_row(cls, text: object) -> bool:
+        """True when ``text`` is a recap row this class wrote.
+
+        Anchored on a WHOLE LINE: the row leads with the working-state block
+        in normal operation, so the header is contained, not leading -- but a
+        bare substring test would also accept a tool result that merely quotes
+        the marker (a grep hit, a test printing it, an adversarial page), and
+        then that row is removed from summarisation and its text becomes the
+        carried state. Measured 2026-12-02 on the bare `in` test: a quoted
+        marker became the recap and the real messages were never summarised.
+        """
+        if not isinstance(text, str):
+            return False
+        header = str(cls._SUMMARY_HEADER_LINE)
+        return any(line.strip() == header for line in text.splitlines())
+
+    @classmethod
+    def _recap_body(cls, text: str) -> str:
+        """The recap text that follows the header line in ``text``."""
+        if not isinstance(text, str):
+            return ""
+        header = str(cls._SUMMARY_HEADER_LINE)
+        lines = text.splitlines()
+        for i, line in enumerate(lines):
+            if line.strip() == header:
+                return "\n".join(lines[i + 1:]).strip()
+        return ""
 
     def _estimate_context_tokens(self) -> int:
         """Estimate the tokens in the NEXT request, not just self.messages.
@@ -6978,14 +7439,28 @@ class AgentEngine:
         for msg in old_msgs:
             role = msg.get("role", "")
             content = msg.get("content", "")
-            if isinstance(content, str) and content.lstrip().startswith(
-                    self._SUMMARY_BLOCK_PREFIX):
+            # Only a row this class wrote: a user-role row that is not a
+            # command result. Tool output arrives as a user row prefixed
+            # "[Command results]", and a command that prints the header on a
+            # line of its own (cat or grep -h of a saved session) would
+            # otherwise pass the whole-line test.
+            if (role == "user" and isinstance(content, str)
+                    and not self._is_machine_turn(msg)
+                    and self._is_recap_row(content)):
                 # A prior summary block is ALREADY a faithful recap of many
                 # messages. Re-summarising it compounds loss across repeated
                 # compactions on a long session, so carry it forward verbatim
                 # (header stripped) and summarise only the newer messages.
-                body = (content.split("\n", 1)[1].strip()
-                        if "\n" in content else content.strip())
+                #
+                # _is_recap_row, not a bare `in`: the row normally LEADS with
+                # the working-state block, so the header is contained rather
+                # than leading -- but a tool result that merely QUOTES the
+                # marker mid-text must not be mistaken for the project's own
+                # recap, or it is dropped from summarisation and its text
+                # becomes the carried state. The test is therefore on a whole
+                # LINE, and the body starts after that line (splitting on the
+                # row's first newline would carry the block itself).
+                body = self._recap_body(content)
                 if body:
                     carried_summary = body
                 continue
@@ -7277,14 +7752,12 @@ class AgentEngine:
                     # startswith check never fires -- the very erosion
                     # this branch exists to prevent, resurrected by the
                     # block's own header.
-                    if self._SUMMARY_BLOCK_PREFIX in text:
-                        # Strip everything up to and including the
-                        # summary header line, then the first newline
-                        # after it (the header itself).
-                        after = text.split(
-                            self._SUMMARY_BLOCK_PREFIX, 1)[1]
-                        body = after.split("\n", 1)[1].strip() \
-                            if "\n" in after else after.strip()
+                    if self._is_recap_row(text):
+                        # The body starts AFTER the header's own line. The
+                        # header is normally contained (the working-state
+                        # block leads the row), so this cannot simply drop the
+                        # row's first line -- that would carry the block.
+                        body = self._recap_body(text)
                         if len(body) > 3000:
                             body = body[:3000] + "\n... [older summary detail elided] ..."
                         if body:
@@ -7933,20 +8406,25 @@ class AgentEngine:
         the scheduler daemon per entry) overrides the settings values."""
         return self._budget_ledger()._run_budget()
 
-    def _run_ceiling_hit(self, spent_this_turn: float = 0.0) -> str:
+    def _run_ceiling_hit(self, spent_this_turn: float = 0.0,
+                         tokens_this_turn: int = 0) -> str:
         """The run ceiling a RUNNING turn has reached, or "".
 
         Input: what the running turn has spent so far (the client's
-        estimate; ``cost_usd`` holds the finished turns). Output: the
-        stop reason the turn ends with -- ``run_budget_s`` once the wall
-        clock since ``_run_started_at`` reaches ``run_budget_s``,
-        ``run_budget_usd`` once finished plus running spend reaches
-        ``run_budget_usd`` -- else "". The turn ceiling is not checked
+        estimate; ``cost_usd`` holds the finished turns) and the tokens
+        it has carried so far (``token_usage`` is only updated when the
+        turn ends). Output: the stop reason the turn ends with --
+        ``run_budget_s`` once the wall clock since ``_run_started_at``
+        reaches ``run_budget_s``, ``run_budget_usd`` once finished plus
+        running spend reaches ``run_budget_usd``,
+        ``run_budget_tokens`` once finished plus running tokens reach the
+        token ceiling -- else "". The turn ceiling is not checked
         here: it counts finished turns, which do not change mid-turn.
         Consulted by the client between tool rounds (``run_ceiling``);
         the 110 % gate before a turn stays. Never raises.
         """
-        return self._budget_ledger()._run_ceiling_hit(spent_this_turn)
+        return self._budget_ledger()._run_ceiling_hit(
+            spent_this_turn, tokens_this_turn)
 
     def _run_budget_turns(self) -> int:
         """Turn ceiling for this run — 0 disables it.
@@ -8052,8 +8530,52 @@ class AgentEngine:
         A quota-funded or locally served run is NOT this case: its zero is
         a measurement, its ceiling holds, and calling it unmeasured would
         be a false statement in the other direction.
+
+        False in a second case the token dimension made checkable: an
+        exact ``cost_usd`` of 0.00 after a material number of tokens. A
+        backend's reported spend outranks the rate card, which is right
+        for a subscription's real $0.00 and wrong for the identical 0.00
+        a backend reports when it observed nothing. See
+        ``BudgetLedger._usd_budget_enforced``.
         """
         return self._budget_ledger()._usd_budget_enforced()
+
+    def _usd_zero_is_unexplained(self) -> bool:
+        """Whether this run's $0.00 is the unexplained kind: no unpriced
+        turn, no non-billing provider, and a material token count behind
+        it. See ``BudgetLedger._usd_zero_is_unexplained``."""
+        return self._budget_ledger()._usd_zero_is_unexplained()
+
+    def _note_turn_token_state(self, input_delta: int = 0,
+                               produced: bool = True) -> None:
+        """Count the turn that just ran by whether its input size was
+        reported at all — the token twin of
+        :meth:`_note_turn_price_state`. See
+        ``BudgetLedger._note_turn_token_state``."""
+        self._budget_ledger()._note_turn_token_state(input_delta, produced)
+
+    def _token_budget_enforced(self) -> bool:
+        """Whether the configured token ceiling actually bounds this run.
+
+        False when a token ceiling is in force and at least one
+        productive turn reported no input count: that turn added 0 to the
+        sum the fraction is taken over, so the fraction undercounts the
+        run by an unknown amount. Exactly the shape of
+        :meth:`_usd_budget_enforced`, because an unavailable figure read
+        as zero is the same defect whichever dimension it is in.
+        """
+        return self._budget_ledger()._token_budget_enforced()
+
+    def _unmeasured_token_block(self) -> str:
+        """Say ONCE that the token ceiling is only partly measured, and
+        which provider left the count out."""
+        return self._budget_ledger()._unmeasured_token_block()
+
+    def _token_hard_cap(self) -> int:
+        """Per-turn input-token circuit-breaker in tokens, or 0. The twin
+        of :meth:`_cost_hard_cap`, which cannot fire on an unpriced
+        model. See ``BudgetLedger._token_hard_cap``."""
+        return self._budget_ledger()._token_hard_cap()
 
     def _unmeasured_budget_block(self) -> str:
         """Say ONCE that no monetary ceiling is in force, and what is.
@@ -8467,6 +8989,19 @@ class AgentEngine:
         _SessionField(
             "_unpriced_turns", "unpriced_turns", "state",
             lambda v: int(v or 0), lambda v: int(v or 0), lambda: 0),
+        # The token dimension's two counters, carried for exactly the
+        # reason above one level down: a resume that dropped them would
+        # restore a token total covering only the turns whose size was
+        # reported and hand it to the gates as if it covered the run.
+        _SessionField(
+            "_measured_token_turns", "measured_token_turns", "state",
+            lambda v: int(v or 0), lambda v: int(v or 0), lambda: 0),
+        _SessionField(
+            "_untokened_turns", "untokened_turns", "state",
+            lambda v: int(v or 0), lambda v: int(v or 0), lambda: 0),
+        _SessionField(
+            "_untokened_provider", "untokened_provider", "state",
+            lambda v: str(v or ""), lambda v: str(v or ""), lambda: ""),
         _SessionField(
             "_project_dir", "project_dir", "state",
             lambda v: str(v or ""), lambda v: str(v or ""), lambda: ""),

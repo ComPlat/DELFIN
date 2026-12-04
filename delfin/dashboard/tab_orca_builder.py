@@ -1,6 +1,7 @@
 """ORCA Input Builder tab: build, preview, and submit standalone ORCA jobs."""
 
 import re
+from . import output_guard
 import shutil
 import subprocess
 import tempfile
@@ -420,9 +421,9 @@ def create_tab(ctx):
     )
     orca_submit_btn = widgets.Button(description='SUBMIT ORCA JOB', button_style='success',
                                      layout=widgets.Layout(width='150px'))
-    orca_output = widgets.Output()
+    orca_output = output_guard.guarded_output()
 
-    orca_mol_output = widgets.Output(layout=widgets.Layout(
+    orca_mol_output = output_guard.guarded_output(layout=widgets.Layout(
         border='2px solid #1976d2', width='100%', min_height='560px', height='560px',
         overflow='hidden', box_sizing='border-box', padding='0', margin='0',
     ))
@@ -2359,8 +2360,9 @@ def create_tab(ctx):
                 pass
 
         started = time.monotonic()
+        from delfin.inbound_guard import guarded
         running = subprocess.Popen(
-            [orca, 'check.inp'], cwd=str(room),
+            guarded([orca, 'check.inp'], environment), cwd=str(room),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             env=environment,
