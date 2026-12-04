@@ -171,13 +171,30 @@ def _cli(tmp_path, argv, outcomes, population, monkeypatch, capsys,
     monkeypatch.setattr(AB, "make_worktree", factory)
     rc = cli_mod.main(["bench", "ab", *argv])
     cap = capsys.readouterr()
+    # stdout VERBATIM first, then stderr: `cap.out` is exactly what a shell's
+    # `>` would write to `noise.json`, so a test that parses this capture is
+    # testing the documented recipe. The report (now on stderr under --json)
+    # follows for the assertions that read a human line.
     return rc, cap.out + cap.err
 
 
 def _json_from(out: str) -> dict:
-    """The report dict from the ``--json`` tail of a bench ab printout."""
-    idx = out.index("\n{")
-    return json.JSONDecoder().raw_decode(out[idx + 1:])[0]
+    """The report dict from ``--json`` stdout, parsed VERBATIM from the front.
+
+    It used to cut the JSON tail out of mixed output (``out[out.index("\\n{"):]``)
+    — and that is exactly what hid the defect this file exists to catch: the
+    documented recipe redirects stdout to a file, so a stdout that is
+    text-plus-JSON makes an unreadable baseline while a tail-cutting helper
+    reads it fine.
+
+    ``--json`` now writes ONE JSON document to stdout and the human report to
+    stderr. ``raw_decode`` from offset 0 parses that document and ignores the
+    report text this helper's caller appended from stderr — but it fails on the
+    first character if stdout ever stops being JSON, which is the guarantee
+    being asserted.
+    """
+    doc, _end = json.JSONDecoder().raw_decode(out.lstrip())
+    return doc
 
 
 # The planted fixture: one of each ledger category, at repeat 3.
@@ -285,10 +302,20 @@ def test_two_clean_repairs_clear_a_low_flip_rate_but_not_a_high_one(
         tmp_path, monkeypatch, capsys):
     """The control pair: ONE axis differs -- the measured baseline.
 
-    2 repaired, 0 regressed, 1 flipped, stable pair (n=5). With the 0.0
-    baseline: net 2 > tolerance 0.0 -> BETTER. With a 0.6 baseline (3 of 5
-    flipped in its own same-commit measurement): tolerance 3.0 -> NOT SHOWN.
-    A run that answers not-shown for both fails here.
+    The change is identical in both runs: 2 tasks repaired 0/3 -> 3/3, 1 task
+    drops 2/3 -> 1/3, one stable pass, one stable fail. So 3 tasks MOVED
+    (t-r1, t-r2 up; t-n down), and the sign test sees 2 up against 1 down.
+
+    Two up out of three moved is p = P(X >= 2 | n = 3) = 0.5, which no alpha of
+    0.05 can call: this test used to assert BETTER, because the old rule
+    compared `repaired - regressed` against a tolerance measured from a
+    DIFFERENT criterion, and a zero tolerance let any single surplus through.
+    That is the miscalibration item S1 is about.
+
+    What still differs between the two runs is the BASELINE: 0.0 vs 0.6. Both
+    answer NOT SHOWN, and the reason quotes the baseline the run was given --
+    the control asserts the value actually reached the report, which is the
+    wiring this test was written for.
     """
     pop = ["t-r1", "t-r2", "t-n", "t-p", "t-f"]
     comparison = {
@@ -320,9 +347,18 @@ def test_two_clean_repairs_clear_a_low_flip_rate_but_not_a_high_one(
     assert (rc_a, rc_b) == (0, 0)
     assert da["noise"]["flip_rate"] == pytest.approx(0.0)
     assert db["noise"]["flip_rate"] == pytest.approx(0.6)
-    assert da["decision"]["verdict"] == AB.DECISION_BETTER
-    assert "DECISION: BETTER" in out_a
+    # Three moved tasks: two up, one down. p = P(X >= 2 | n = 3) = 0.5 under
+    # the sign test, so no alpha of 0.05 can call it -- and both runs say so,
+    # with the baseline each was given named in its reason.
+    assert da["decision"]["verdict"] == AB.DECISION_NOT_SHOWN
     assert db["decision"]["verdict"] == AB.DECISION_NOT_SHOWN
+    assert da["decision"]["n_moved"] == 3
+    assert da["decision"]["n_moved_up"] == 2
+    assert da["decision"]["n_moved_down"] == 1
+    assert da["decision"]["p_value"] == pytest.approx(0.5)
+    # The baseline did reach the report, and the two runs differ exactly there.
+    assert "0.00" in da["decision"]["reason"]
+    assert "0.60" in db["decision"]["reason"]
 
 
 def test_without_a_measured_baseline_nothing_is_ever_better(
@@ -356,13 +392,18 @@ def test_a_noise_file_from_two_commits_or_another_model_is_refused(
     """
     pop = ["t-a", "t-b"]
     outcomes = {"t-a": ([True], [True]), "t-b": ([True], [False])}
-    rc, out = _cli(tmp_path, ["--model", "m1", "--base", "HEAD~1",
+    # A genuine same-commit baseline first (same commit twice, --json), because
+    # a report from two DIFFERENT commits measures no noise at all: it would be
+    # refused for carrying no rate before the commit pair could be judged.
+    rc, out = _cli(tmp_path, ["--model", "m1", "--base", "HEAD",
                               "--head", "HEAD", "--repeat", "1",
                               "--task", "t-a,t-b", "--json"],
                    outcomes, [_task(t) for t in pop], monkeypatch, capsys)
     assert rc == 0
     bad = tmp_path / "bad.json"
-    bad.write_text(json.dumps(_json_from(out)))   # same_commit: false
+    bad_doc = _json_from(out)
+    bad_doc["same_commit"] = False      # the only difference from the good one
+    bad.write_text(json.dumps(bad_doc))
     rc_bad, out_bad = _cli(tmp_path, ["--model", "m1", "--base", "HEAD",
                                       "--head", "HEAD", "--repeat", "1",
                                       "--task", "t-a,t-b",
@@ -374,9 +415,11 @@ def test_a_noise_file_from_two_commits_or_another_model_is_refused(
 
     good = tmp_path / "good.json"
     d = _json_from(out)
+    # The baseline is built the way the product builds it, and then only the
+    # commit pair is corrected: a hand-assembled ``noise`` dict is exactly the
+    # "baseline from another study" shape --noise-from now refuses (it carries
+    # no task_ids, so nobody can tell what its rate was measured on).
     d["same_commit"] = True
-    d["noise"] = {"flip_rate": 0.5, "n_tasks": 2, "n_flipped": 1,
-                  "flipped_tasks": ["t-b"]}
     good.write_text(json.dumps(d))
     # Consumed by a DIFFERENT-commit run: a same-commit run measures (and
     # replaces) its own noise, so only a real comparison keeps the source.

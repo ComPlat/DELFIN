@@ -140,6 +140,44 @@ DECISION_BETTER = "better"
 DECISION_WORSE = "worse"
 DECISION_NOT_SHOWN = "not shown"
 
+#: The level the paired sign test decides at. Stated, not implied: 0.05 is the
+#: conventional two-word boundary between "shown" and "not shown", and a reader
+#: who wants a stricter study can read ``decision["p_value"]`` and apply their
+#: own. It is a module constant so the report and its tests name the same one.
+DECISION_ALPHA = 0.05
+
+#: The smallest number of MOVED tasks a one-sided sign test can call at
+#: ``DECISION_ALPHA``: 5 moved tasks with 5 up is p = 1/32 = 0.031, 4 moved with
+#: 4 up is p = 1/16 = 0.0625. Named so the refusal can tell a person their study
+#: is too small to decide, rather than leaving them with a silent "not shown".
+MIN_SIGNED_MOVES = 5
+
+#: The smallest baseline this instrument accepts. One task's flip rate is 0 or
+#: 1 -- one coin toss, not a rate -- so an ``--noise-from`` file measured on one
+#: task says nothing about how much the instrument churns.
+MIN_BASELINE_TASKS = 2
+
+
+def exact_sign_p(n_up: int, n_moved: int) -> float:
+    """One-sided exact sign-test p: this many (or more) upward moves out of n.
+
+    The paired sign test's null is that a moved task is equally likely to move
+    either way, so under it the number of upward moves is Binomial(n, 1/2) and
+    ``P(X >= n_up) = sum_{k=n_up}^{n} C(n,k) / 2**n``. Exact, not asymptotic:
+    at the sizes this instrument runs at a normal approximation is the thing
+    that made the old rule miscalibrated. Closed form, no RNG -- the same counts
+    always give the same p, so a report is reproducible without a seed.
+    """
+    n = int(n_moved)
+    k = int(n_up)
+    if n <= 0 or k <= 0:
+        return 1.0
+    if k > n:
+        return 0.0
+    tail = sum(math.comb(n, i) for i in range(k, n + 1))
+    return min(1.0, tail / 2.0 ** n)
+
+
 
 @dataclass
 class SideResult:
@@ -218,6 +256,23 @@ class TaskAB:
         if self.verdict == VERDICT_REGRESSED:
             return LEDGER_REGRESSED
         return LEDGER_FLIPPED
+
+    @property
+    def move(self) -> Optional[int]:
+        """How many attempts this task gained the head side, or None.
+
+        The signed difference in PASS COUNTS, not in rates: it is the quantity
+        the paired sign test ranks, and it needs both sides measured over the
+        SAME attempt count. A pair whose two sides ran a different number of
+        attempts (one stalled) carries no comparable move -- returning None
+        rather than a number computed across a shrinking denominator, because a
+        stall in the environment is not evidence about the model.
+        """
+        if not self.base.measured or not self.head.measured:
+            return None
+        if self.base.measured != self.head.measured:
+            return None
+        return self.head.n_pass - self.base.n_pass
 
     def as_dict(self) -> dict[str, Any]:
         lo, hi = self.interval
@@ -857,17 +912,54 @@ class ABReport:
         return out
 
     @property
-    def decision(self) -> dict[str, Any]:
-        """Is this change SHOWN to be better? A ledger rule, not a totals rule.
+    def moves(self) -> list[TaskAB]:
+        """The tasks that MOVED, compared over the same attempt count.
 
-        ``better`` needs ALL of: at least one stable repair, more repairs than
-        regressions, and a repair-minus-regression margin STRICTLY above the
-        noise tolerance ``flip_rate x n_compared`` -- the number of tasks the
-        same instrument flips on UNCHANGED code. Any condition missing (and a
-        missing noise baseline is always missing) answers
-        :data:`DECISION_NOT_SHOWN`: the change may be better, this measurement
-        did not show it. A same-commit run can never decide: by construction it
-        measures noise alone.
+        The population the sign test runs on. A task whose two sides ran a
+        different number of attempts is not here: its ``move`` is None, because
+        the difference was taken across a shrinking denominator (a stalled
+        attempt), which is an environment event, not a move.
+        """
+        return [t for t in self.tasks if t.move not in (None, 0)]
+
+    @property
+    def decision(self) -> dict[str, Any]:
+        """Is this change SHOWN to be better? A paired sign test, not a ratio.
+
+        The rule is an exact one-sided paired sign test over the per-task
+        differences in PASS COUNT: of the tasks that moved at all, how many
+        moved UP. Under "no effect" a moved task is equally likely to go either
+        way, so the number moving up is Binomial(n_moved, 1/2); ``better`` is
+        that count reaching ``DECISION_ALPHA``.
+
+        WHY THIS AND NOT A TOLERANCE. The rule this replaced compared
+        ``repaired - regressed`` against ``flip_rate x n``, where the flip rate
+        counted ANY change of a task's outcome multiset. That is a rate from a
+        different criterion than the one it gated, and a simulation
+        (``experiments/2026-12-04-paired-sign-test-for-bench-ab.md``, 3000
+        trials per cell) measured its failure: a real +0.5 pass-rate gain on 20%
+        of the tasks was called "better" 0.0% of the time at N=100 and N=200 --
+        the tolerance, at ~0.3n, sits above the number of repairs a repeat-3
+        ledger can ever show for an effect of that size. It is not blind to
+        everything (a fifth of all tasks jumping 0/3 -> 3/3 is still called 38%)
+        but it is blind to the realistic case. The same tolerance computed from
+        the LEDGER's own claim rate instead fires on 9-12% of UNCHANGED runs --
+        anti-conservative, because one or two unchanged-code claims divide down
+        to a tolerance below 1. The sign test measures 3.1% false-better at
+        N=100 on unchanged code and 59.6% power on that same +0.5 effect, at the
+        same 0.05 level.
+
+        ``worse`` is the same test in the other direction. Both need
+        ``MIN_SIGNED_MOVES`` moved tasks: below it no arrangement can reach
+        ``DECISION_ALPHA``, and the reason says so instead of leaving a person
+        with a bare "not shown". A same-commit run never decides -- by
+        construction it measures noise alone.
+
+        The noise baseline is still read and still reported: it is what tells a
+        reader the instrument's own churn, and a baseline that shows the
+        instrument drifting in one direction is a reason to distrust a one-sided
+        test, so the reason names it. It is no longer what the verdict is
+        computed from.
         """
         counts = self.ledger_counts
         repaired = counts.get(LEDGER_REPAIRED, 0)
@@ -875,49 +967,110 @@ class ABReport:
         n_compared = sum(v for k, v in counts.items()
                          if k != VERDICT_UNMEASURED)
         flip_rate = self.noise.get("flip_rate") if self.noise else None
+        moved = self.moves
+        n_moved = len(moved)
+        n_up = sum(1 for t in moved if (t.move or 0) > 0)
+        n_down = n_moved - n_up
+        p_up = exact_sign_p(n_up, n_moved)
+        p_down = exact_sign_p(n_down, n_moved)
         out: dict[str, Any] = {
             "verdict": DECISION_NOT_SHOWN,
             "repaired": repaired,
             "regressed": regressed,
             "n_compared": n_compared,
+            "method": ("exact one-sided paired sign test on per-task pass-count "
+                       "differences"),
+            "alpha": DECISION_ALPHA,
+            "n_moved": n_moved,
+            "n_moved_up": n_up,
+            "n_moved_down": n_down,
+            "n_abstained": sum(1 for t in self.tasks if t.move is None
+                               and t.base.measured and t.head.measured),
+            "p_value": p_up,
+            "p_value_worse": p_down,
+            "min_signed_moves": MIN_SIGNED_MOVES,
             "flip_rate": flip_rate,
             "tolerance": (None if flip_rate is None
                           else flip_rate * n_compared),
             "reason": "",
         }
         if self.base.commit and self.base.commit == self.head.commit:
+            out["verdict"] = DECISION_NOT_SHOWN
             out["reason"] = ("both sides are the SAME COMMIT: this run "
                              "measures sampling noise, not a change, and "
                              "cannot decide acceptance either way")
             return out
+        if self.repeat < 2:
+            # ARITHMETIC, not policy, and it comes BEFORE the baseline check:
+            # no command a person can run at repeat 1 will make a repair
+            # labelable, so this is the answer whatever else is missing.
+            # The ledger's repaired/regressed labels come from a Newcombe
+            # interval on the difference of pass rates, and at repeat 1 the only
+            # two possible moves are 0/1 -> 1/1 (-0.122, +1.000) and its mirror
+            # (+1.000, -0.122): both CONTAIN zero, so no task can ever be
+            # labelled repaired or regressed, and the report's ledger is always
+            # empty of claims. The sign test below would still fire on the
+            # pass-count moves, so a person who ran a one-attempt study would get
+            # a "better" whose supporting ledger says nothing -- the two halves
+            # of the report would disagree. Say which repeat is needed instead of
+            # leaving a person with a verdict whose evidence column is
+            # structurally empty.
+            out["reason"] = (
+                "repeat 1 cannot support a 'repaired' verdict: with one "
+                "attempt per side the only moves are 0/1 -> 1/1, whose "
+                "Newcombe interval is (-0.122, +1.000) and contains zero, so "
+                "the per-task ledger can never label a task repaired or "
+                "regressed. The sign test could still count the pass moves, "
+                "but its supporting ledger would be empty by construction. "
+                "Rerun at --repeat 3 or more: at repeat 2 only 0/2 -> 2/2 "
+                "(+0.070, +1.000) excludes zero, so 3 is the smallest count "
+                "where a realistic repair can be shown")
+            return out
         if flip_rate is None:
+            # Policy, not arithmetic: the sign test below is calibrated on its
+            # own, but a study that never measured its instrument's churn has
+            # no way to tell a drift from an effect, and this verb's contract
+            # is that acceptance rests on a measured noise baseline. Said as a
+            # command so the person can act on it.
             out["reason"] = (
                 "no measured noise baseline: rerun the same commit twice "
-                "(bench ab --base X --head X) and pass its report with "
-                "--noise-from; until the flip rate is known, no difference "
-                "is above it")
+                "(bench ab --base X --head X --json > noise.json) and pass that "
+                "file with --noise-from. The sign test can decide without one, "
+                "but acceptance here rests on a measured baseline: until the "
+                "instrument's own churn is known, a move cannot be told from a "
+                "drift")
             return out
-        net = repaired - regressed
-        tol = float(flip_rate) * n_compared
-        if net > 0 and net > tol:
+        if n_moved < MIN_SIGNED_MOVES:
+            out["reason"] = (
+                f"only {n_moved} task(s) moved (up {n_up}, down {n_down}); at "
+                f"least {MIN_SIGNED_MOVES} are needed before a sign test can "
+                f"reach p < {DECISION_ALPHA} at all (5 of 5 up is p = 1/32; 4 "
+                f"of 4 up is p = 1/16 and cannot decide). This is not a "
+                f"verdict about the change -- the study is too small to show "
+                f"one either way. The same-commit baseline measured "
+                f"{float(flip_rate):.2f} of tasks changing outcome on UNCHANGED "
+                f"code")
+            return out
+        if p_up < DECISION_ALPHA and n_up > n_down:
             out["verdict"] = DECISION_BETTER
-            out["reason"] = (f"{repaired} stable repairs beat {regressed} "
-                             f"regressions by {net}, above the noise "
-                             f"tolerance {tol:.2f} "
-                             f"(flip rate {float(flip_rate):.2f} x "
-                             f"{n_compared} compared tasks)")
-        elif net < 0 and -net > tol:
+            out["reason"] = (f"of {n_moved} tasks that moved, {n_up} moved up "
+                             f"against {n_down} down (exact sign test, p = "
+                             f"{p_up:.4f} < {DECISION_ALPHA})")
+        elif p_down < DECISION_ALPHA and n_down > n_up:
             out["verdict"] = DECISION_WORSE
-            out["reason"] = (f"{regressed} stable regressions outweigh "
-                             f"{repaired} repairs by {-net}, beyond the noise "
-                             f"tolerance {tol:.2f}")
+            out["reason"] = (f"of {n_moved} tasks that moved, {n_down} moved "
+                             f"DOWN against {n_up} up (exact sign test, p = "
+                             f"{p_down:.4f} < {DECISION_ALPHA})")
         else:
             out["reason"] = (
-                f"repaired {repaired}, regressed {regressed} (net {net:+d}) "
-                f"does not exceed the noise tolerance {tol:.2f} "
-                f"(flip rate {float(flip_rate):.2f} x {n_compared} compared "
-                f"tasks) -- the study this rule comes from measured that most "
-                f"accepted 'improvements' sat inside exactly this band")
+                f"of {n_moved} tasks that moved, {n_up} moved up against "
+                f"{n_down} down (exact sign test, p = {p_up:.4f}); the move "
+                f"is not more one-sided than chance at {DECISION_ALPHA}")
+        # Every reasoned answer carries the instrument's own churn: it is what a
+        # reader needs to judge how much of this movement means anything.
+        out["reason"] += (
+            f". The same-commit baseline measured {float(flip_rate):.2f} of "
+            f"tasks changing outcome on UNCHANGED code")
         return out
 
     def as_dict(self) -> dict[str, Any]:
@@ -1025,6 +1178,13 @@ def format_report(rep: ABReport) -> str:
     lines.append("  ledger: " + (_ledger_txt or "(empty)"))
     dec = rep.decision
     lines.append(f"  DECISION: {dec['verdict'].upper()} — {dec['reason']}")
+    # The sign test's own population, so the verdict can be re-derived by hand:
+    # moved up / moved down out of how many moved, and the p that came out.
+    lines.append(
+        f"  sign test: {dec['n_moved_up']} up, {dec['n_moved_down']} down, "
+        f"{dec['n_moved']} moved (p = {dec['p_value']:.4f}, alpha "
+        f"{dec['alpha']}); {dec['n_abstained']} task(s) abstained on an "
+        f"unequal attempt count")
     nz = rep.noise
     if nz.get("flip_rate") is not None:
         lines.append(f"  noise baseline: flip rate "
@@ -1062,31 +1222,71 @@ def measure_flip_rate(tasks: Sequence[TaskAB]) -> dict[str, Any]:
     """The noise a same-commit rerun shows: how many tasks flipped anyway.
 
     Under identical code, a task whose base and head outcomes differ flipped
-    for no reason but sampling -- that count IS the instrument's noise, and
-    it is the floor every later acceptance decision must clear. A task is
-    flipped when the two sides' outcome multisets differ; a task one side
-    never measured is excluded from the denominator rather than guessed in.
+    for no reason but sampling -- that count IS the instrument's noise, and it
+    is reported beside every acceptance verdict, so a reader can see how much
+    the instrument churns before believing any of it.
+
+    A pair whose two sides ran a DIFFERENT number of attempts ABSTAINS. It used
+    to count as a flip: ``[T,T,T]`` vs ``[T,T]`` differs as multisets only
+    because one attempt reached nothing, so the environment's stall was charged
+    to the model's noise and inflated the rate. An abstention is named in
+    ``abstained_tasks`` rather than dropped -- a stall must be visible in the
+    record, not silently removed from it -- and excluded from the denominator,
+    because a rate over pairs that were not measured over the same count is not
+    a rate of anything.
+
+    ``task_ids`` is the population the rate was measured ON. ``run`` checks a
+    later comparison against it: a floor from another task set is another
+    study's floor.
     """
     compared = [t for t in tasks
                 if t.base.measured and t.head.measured]
-    flipped = [t.task_id for t in compared
+    abstained = [t.task_id for t in compared
+                 if t.base.measured != t.head.measured]
+    comparable = [t for t in compared
+                  if t.base.measured == t.head.measured]
+    flipped = [t.task_id for t in comparable
                if sorted(t.base.passes) != sorted(t.head.passes)]
     return {
-        "flip_rate": (len(flipped) / len(compared)) if compared else None,
-        "n_tasks": len(compared),
+        "flip_rate": (len(flipped) / len(comparable)) if comparable else None,
+        "n_tasks": len(comparable),
+        "n_measured": len(compared),
         "n_flipped": len(flipped),
+        "n_abstained": len(abstained),
+        "abstained_tasks": abstained,
         "flipped_tasks": flipped,
+        "task_ids": [t.task_id for t in comparable],
         "source": "same-commit rerun",
     }
 
 
-def load_noise_baseline(path: Path | str, model: str) -> dict[str, Any]:
+def load_noise_baseline(path: Path | str, model: str, *,
+                        repeat: Optional[int] = None,
+                        seed: str = "",
+                        temperature: str = "") -> dict[str, Any]:
     """A recorded flip rate from a saved same-commit report, or AbRefused.
 
-    Refused, never approximated, when the file is not a noise baseline:
-    a baseline measured across two DIFFERENT commits contains real effects
-    and would inflate the tolerance until nothing could ever be accepted; a
-    baseline from another model is another instrument's noise.
+    Refused, never approximated, when the file is not a noise baseline FOR THIS
+    RUN. Each requirement answers a way a wrong baseline silently stood in for
+    the right one:
+
+    * same commit: a baseline measured across two DIFFERENT commits contains
+      real effects and would report the change itself as noise;
+    * same model: one instrument's flip rate is not another's;
+    * same repeat: the per-task outcomes a repeat-3 study labels depend on the
+      attempt count, so a floor measured at repeat 1 describes a different
+      measurement (and at repeat 1 no repair can be labelled at all);
+    * same seed and temperature: noise measured under one sampling is not noise
+      under another -- it is a different experiment;
+    * at least ``MIN_BASELINE_TASKS`` tasks: one task's flip rate is 0 or 1,
+      which is one coin toss, not a rate;
+    * a task set covering this comparison (a superset is the same study, only
+      wider): a floor measured on tasks this comparison does not run is another
+      study's floor.
+
+    Each refusal NAMES which requirement failed: a person fixing a refused
+    baseline needs to know which command to change, and "refused" alone sends
+    them to rewrite a file that was fine on the axis they guessed.
     """
     try:
         data = json.loads(Path(path).read_text(encoding="utf-8"))
@@ -1112,13 +1312,59 @@ def load_noise_baseline(path: Path | str, model: str) -> dict[str, Any]:
             f"--noise-from {str(path)!r} carries no recorded flip rate "
             "(an old report format, or nothing was measured). Re-measure it "
             "with this version: `bench ab --base X --head X --json`.")
+
+    def _mismatch(what: str, detail: str) -> AbRefused:
+        return AbRefused(
+            f"--noise-from {str(path)!r} does not match this comparison: "
+            f"{what} mismatch -- {detail}")
+
     base_model = str(data.get("model") or "")
     if model and base_model and base_model != model:
-        raise AbRefused(
-            f"--noise-from {str(path)!r} was measured with model "
-            f"{base_model!r}, this comparison uses {model!r}. One "
-            "instrument's flip rate is not another's.")
+        raise _mismatch("model",
+                        f"the baseline was measured with model "
+                        f"{base_model!r}, this comparison uses {model!r}. One "
+                        f"instrument's flip rate is not another's")
+    if repeat is not None:
+        base_repeat = data.get("repeat")
+        if base_repeat is None:
+            raise _mismatch(
+                "repeat", "the baseline records no repeat count; re-measure "
+                          "it with this version, which cannot check it")
+        if int(base_repeat) != int(repeat):
+            raise _mismatch(
+                "repeat",
+                f"the baseline was measured at repeat {base_repeat}, this "
+                f"comparison runs at repeat {repeat}. The per-task outcomes a "
+                f"comparison labels depend on the attempt count, so a floor "
+                f"from another repeat describes a different measurement")
+    base_seed = str(data.get("seed") or "")
+    if base_seed != str(seed or ""):
+        raise _mismatch("seed",
+                        f"the baseline ran with seed {base_seed!r}, this "
+                        f"comparison runs with seed {str(seed or '')!r}. Noise "
+                        f"measured under one sampling is not noise under "
+                        f"another")
+    base_temp = str(data.get("temperature") or "")
+    if base_temp != str(temperature or ""):
+        raise _mismatch("temperature",
+                        f"the baseline ran at temperature {base_temp!r}, this "
+                        f"comparison runs at {str(temperature or '')!r}")
+    n_tasks = noise.get("n_tasks")
+    if n_tasks is None or int(n_tasks) < MIN_BASELINE_TASKS:
+        raise _mismatch(
+            "n_tasks",
+            f"the baseline measured noise on {n_tasks} task(s); at least "
+            f"{MIN_BASELINE_TASKS} are needed before its rate means anything "
+            f"(one task's flip rate is 0 or 1, which is one coin toss, not a "
+            f"rate)")
+    base_ids = noise.get("task_ids")
+    if base_ids is None:
+        raise _mismatch("task set",
+                        "the baseline records no task ids; re-measure it with "
+                        "this version, which cannot check the task set without "
+                        "them")
     out = dict(noise)
+    out["_baseline_ids"] = [str(t) for t in base_ids]
     out["source"] = f"saved report {Path(path).name}"
     return out
 
@@ -1229,11 +1475,11 @@ def run(*,
             "own default, and two models measured against each other is not an "
             "A/B of the code.")
 
-    # Noise baseline: a saved flip rate is read BEFORE any work, so a file
-    # that is not one (different commits, another model) refuses the run
-    # instead of silently deciding "not shown" at the end.
-    baseline = load_noise_baseline(noise_from, model) if noise_from else None
-
+    # Noise baseline: a saved report is read BEFORE any attempt, so a file that
+    # is not a baseline FOR THIS RUN (different commits, another model, another
+    # repeat/seed/temperature, another task set) refuses the run instead of
+    # silently deciding "not shown" at the end. It is read after the sampling
+    # is resolved, because the sampling is one of the things it must match.
     # Seed: ask both sides for the same sampling. Read from the parent's own
     # configuration when the caller names none, so the number in the report is
     # the one the attempts were given rather than a guess.
@@ -1241,6 +1487,10 @@ def run(*,
     cfg = _sampling.configured()
     seed = str(seed or cfg.get("seed") or "")
     temperature = str(temperature or cfg.get("temperature") or "")
+
+    baseline = (load_noise_baseline(noise_from, model, repeat=repeat,
+                                    seed=seed, temperature=temperature)
+                if noise_from else None)
 
     if accounting is None:
         from .bench_holdout_glue import GlueAccounting
@@ -1316,6 +1566,24 @@ def run(*,
             + ". A comparison over an empty population reports a difference "
               "of zero and means nothing.")
 
+    # The baseline's rate was measured on ITS tasks. A comparison that includes
+    # a task the baseline never ran has no floor under it: the noise of that
+    # task was never measured. A SUPERSET baseline (wider than this run) is the
+    # same study, only wider, and stays accepted -- refusing it would make a
+    # broad measurement useless for every narrow comparison drawn from it.
+    if baseline is not None:
+        chosen_ids = {str(t.id) for t in chosen}
+        base_ids = set(baseline.get("_baseline_ids") or [])
+        missing = sorted(chosen_ids - base_ids)
+        if missing:
+            raise AbRefused(
+                f"--noise-from {noise_from!r} does not match this comparison: "
+                f"task set mismatch -- the baseline measured noise on "
+                f"{sorted(base_ids)}, which does not cover "
+                f"{', '.join(missing)}. A floor from another task set is "
+                f"another study's floor; measure it over the tasks you want "
+                f"to compare (`bench ab --base X --head X --json`).")
+
     # --- the two sides ----------------------------------------------------
     base_commit = resolve_commit(repo_path, base)
     head_commit = resolve_commit(repo_path, head)
@@ -1330,7 +1598,10 @@ def run(*,
                       unmatched_files=sorted(set(unmatched_files)),
                         selection="; ".join(selection_parts))
     if baseline is not None:
-        report.noise = dict(baseline)
+        # ``_baseline_ids`` is a field of the CHECK, not of the report: it stays
+        # out of the document a person reads and out of the saved baseline.
+        report.noise = {k: v for k, v in baseline.items()
+                        if k != "_baseline_ids"}
     if changed_for_impact:
         report.shared_impact = shared_component_impact(
             all_tasks, changed_for_impact,
