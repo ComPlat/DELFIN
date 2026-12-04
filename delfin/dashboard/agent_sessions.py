@@ -25,6 +25,8 @@ from typing import Any, Callable, Optional
 
 import ipywidgets as widgets
 
+from delfin.dashboard import agent_window as _agent_window
+
 _OPEN_SESSIONS_PATH = Path.home() / ".delfin" / "agent_open_sessions.json"
 # Each open session is a full agent tab with its own engine and timers.
 _MAX_OPEN = 8
@@ -2337,7 +2339,8 @@ class RunningPanel:
 
 def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = None,
                session_defaults: Optional[Callable[[], dict]] = None,
-               start_in: Optional[str] = None, hosting: Optional[dict] = None):
+               start_in: Optional[str] = None, hosting: Optional[dict] = None,
+               solo: str = ""):
     """Build the session list and reopen the sessions that were open.
 
     ``build`` makes one in-kernel session's tab from its context
@@ -2354,6 +2357,14 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
     that takes a session over runs the scripted engine).
     ``session_defaults``: the create settings of a new service session
     (``dashboard_session_settings`` by default). Returns ``(widget, refs)``.
+
+    ``solo``: the session id of a WINDOW OF ITS OWN (``agent_window``).
+    That window opens ONE session -- the one named -- and nothing else: no
+    second new session, no other session restored from this browser's last
+    visit, and no switch away from the one it was opened for. The session
+    itself is untouched by this: it is attached to where it already runs,
+    the same way ``open_live`` attaches this dashboard's own view, so the
+    other window keeps working on it (one session, two windows).
     """
     connector = _service_connector(service, explicit_build=build is not None)
     # The person's own service, started when a session first needs it (its
@@ -2755,6 +2766,37 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
         children.insert(at, switch)
         row.children = tuple(children)
 
+    def _add_own_window_link(rec: dict, *, row, after=None) -> None:
+        """'Open in its own window', in the session's control row.
+
+        The person's own click on a plain link (``agent_window``), so a
+        popup blocker has nothing to block. Only where a window of its own
+        can be opened: the session must be one windows ATTACH to -- a
+        session running in this kernel would be taken over by the second
+        window, which ends it here -- and this window must not be the solo
+        one already.
+        """
+        if row is None or solo:
+            return
+        sid = _session_id(rec)
+        if not sid or not (rec.get("live") or _hosted(rec)):
+            # An in-kernel session has no window to attach to: the second
+            # window would take it over and this one would lose it.
+            return
+        href = _agent_window.solo_url(sid)
+        markup = _agent_window.solo_link_html(href)
+        if not markup:
+            # No request URL to take the path from (a bare `python -
+            # m ...`, a test): the address would be a guess, and a link
+            # that does not open the same session is worse than none.
+            return
+        link = _classed(widgets.HTML(markup), "delfin-agent-own-window-cell")
+        rec["own_window_link"] = link
+        children = list(row.children)
+        at = children.index(after) + 1 if after in children else len(children)
+        children.insert(at, link)
+        row.children = tuple(children)
+
     def _add_close_ask(rec: dict) -> None:
         """Under the row, hidden until x is pressed on a running session
         with Keep session on: keep it running in the background, or end
@@ -3034,6 +3076,13 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
     def _persist() -> None:
         if view["restoring"]:
             return
+        if solo:
+            # A window of its own did not choose what this browser has
+            # open; it was told. Writing the list from here would replace
+            # the arrangement the other window owns with this window's one
+            # session, and the next dashboard start would reopen that and
+            # drop the rest.
+            return
         save_open_sessions([
             {"session_id": sid, "workspace": rec["workspace"],
              **({"live": True} if rec.get("live") else {}),
@@ -3218,6 +3267,8 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
         rec["tab"], rec["refs"] = tab, refs
         _add_keep_switch(rec, row=refs.get("controls"), after=refs.get("cancel_btn"),
                          on=_rec_kept(rec))
+        _add_own_window_link(rec, row=refs.get("controls"),
+                             after=rec.get("keep_switch"))
         shown = view["active"] == rec["key"]
         tab.layout.display = "" if shown else "none"
         stage.children = tuple(r["tab"] for r in sessions)
@@ -3278,6 +3329,8 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
         _add_close_ask(rec)
         _add_keep_switch(rec, row=refs.get("controls"), after=refs.get("cancel_btn"),
                          on=running_panel.keep_of(sid) if summary else True)
+        _add_own_window_link(rec, row=refs.get("controls"),
+                             after=rec.get("keep_switch"))
         sessions.append(rec)
         stage.children = tuple(r["tab"] for r in sessions)
         if show:
@@ -3363,6 +3416,14 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
             return rec
         if view["start_in_service"] or client is None:
             return open_live(sid)
+        if solo:
+            # A window of its own never takes a session over into its
+            # kernel. Its session belongs to the window that started it
+            # (or to the service), and taking it over would end it there --
+            # the person would see the conversation they are working in
+            # leave the window they are working in. It attaches instead,
+            # which is the whole point of the second window.
+            return open_live(sid)
         if LS.state_word(summary) in ("working", "needs you"):
             # Not cut off mid-turn: its view now, live, and the full chat
             # once the turn is over (_into_chat_when_idle, on the tick).
@@ -3422,7 +3483,15 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
         """A view that becomes the full chat once its session is free
         (_into_chat_when_idle). Kept by a dashboard kernel of this host
         (a closed window's): this dashboard waits for it, so the hand-over
-        leaves it here rather than putting it into the service first."""
+        leaves it here rather than putting it into the service first.
+
+        Never in a window of its own: that window's whole point is to be a
+        second view of a session that stays where it is, and taking it over
+        into this kernel would end it in the window the person is still
+        working in.
+        """
+        if solo:
+            return
         from delfin.dashboard import kept_agent_sessions as _K
         rec["into_chat"] = True
         rec.setdefault("await_since", __import__("time").monotonic())
@@ -3947,6 +4016,8 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
             rec["kept"] = False
         _add_keep_switch(rec, row=(refs or {}).get("control_row"),
                          after=(refs or {}).get("stop_button"), on=rec["kept"])
+        _add_own_window_link(rec, row=(refs or {}).get("control_row"),
+                             after=rec.get("keep_switch"))
         editing = {"on": False}
 
         def _open_rename(_b=None):
@@ -4550,8 +4621,14 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
 
     # -- start ------------------------------------------------------------------
 
-    rows = load_open_sessions()
-    wanted = (str(getattr(ctx, "initial_session_id", "") or "").strip()
+    # A window of its own restores nothing from the list: it was opened
+    # FOR one session, and a second one appearing beside it (another open
+    # session of this browser, or a fresh empty one) is exactly what the
+    # person did not ask for. The rows it would have restored are left to
+    # the window they came from.
+    rows = [] if solo else load_open_sessions()
+    wanted = (str(solo or "").strip()
+              or str(getattr(ctx, "initial_session_id", "") or "").strip()
               or os.environ.get("DELFIN_RESUME_SESSION", "").strip())
     if wanted == "latest":
         try:
@@ -4614,7 +4691,15 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
     except Exception:
         pass
     if not sessions:
-        open_session()
+        # A solo window asked for one session: when that one could not be
+        # opened (the service refused it, or it is gone), the window says
+        # so instead of quietly handing the person a new empty session --
+        # which would look like their conversation had been replaced.
+        if solo:
+            _say(f"Session {solo[:8]} could not be opened in this window. "
+                 "It may have ended; open it again from the other window.")
+        else:
+            open_session()
     # The one in front when it closed is in front again, loaded; else the
     # last one.
     in_front = next((r for r in sessions if front_sid and (
