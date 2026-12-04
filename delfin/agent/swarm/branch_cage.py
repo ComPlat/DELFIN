@@ -425,7 +425,9 @@ def _upstream_context():
     store, hostname checked -- an injected credential goes only to a
     server that proves the name. A test's stand-in replaces this."""
     import ssl
-    return ssl.create_default_context()
+    ctx = ssl.create_default_context()
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    return ctx
 
 
 def _mint_tls(names: Sequence[str], dest: str):
@@ -488,7 +490,8 @@ def _mint_tls(names: Sequence[str], dest: str):
         ctx.load_cert_chain(p["leaf.pem"], p["leaf.key"])
         ca = os.path.join(dest, "ca.pem")
         shutil.copyfile(p["ca.pem"], ca)
-        os.chmod(ca, 0o644)
+        # Public, but nobody outside the run needs it: owner and group only.
+        os.chmod(ca, 0o640)
         return ctx, ca
     except (OSError, subprocess.SubprocessError, ssl.SSLError) as exc:
         raise CageUnavailable(f"the forwarder's certificate could not be made "
