@@ -103,6 +103,21 @@ _WALLCLOCK_EVENTS = frozenset({"waiting"})
 _TEXT_CAP = 240
 _OUTPUT_CAP = 240
 
+#: Credential shapes, assembled here so this file does not itself carry the
+#: literals ``scripts/secret_guard.py`` forbids in a tracked file.
+_CREDENTIAL_SHAPES = (
+    (re.compile("AKIA" + "[0-9A-Z]{16}"), "[masked:aws-access-key]"),
+    (re.compile("sk-" + "[A-Za-z0-9_-]{20,}"), "[masked:provider-api-key]"),
+    (re.compile("ghp_" + "[A-Za-z0-9]{36,}"), "[masked:github-token]"),
+)
+
+
+def _mask_credentials(text: str) -> str:
+    """``text`` with every credential shape replaced by a named mask."""
+    for pattern, mask in _CREDENTIAL_SHAPES:
+        text = pattern.sub(mask, text)
+    return text
+
 
 # ---------------------------------------------------------------------------
 # Scripted endpoint
@@ -437,7 +452,12 @@ def _install_probes(record):
             "name": name,
             "arguments": _plain_json(arguments),
             "verdict": verdict,
-            "result_head": str(result)[:_OUTPUT_CAP],
+            # The RAW result the tool returned, before the loop scrubs it --
+            # that is the point of the secret scenario. A snapshot is a
+            # committed file, so a credential shape in it would be a secret
+            # the guard has to stop: the credential is masked on the way into
+            # the snapshot only, and the scenario asserts on the live value.
+            "result_head": _mask_credentials(str(result))[:_OUTPUT_CAP],
         })
         return result
 

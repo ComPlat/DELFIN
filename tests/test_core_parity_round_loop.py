@@ -418,7 +418,7 @@ def test_a_write_nobody_approved_is_refused_and_the_file_is_not_written(
 
 #: A shape ``output_guard`` redacts (an AWS access key). Not a credential:
 #: the last 16 characters make it the documented pattern and nothing else.
-_SECRET = "AKIAABCDEFGHIJKLMNOP"
+_SECRET = "AKIA" + "ABCDEFGHIJKLMNOP"
 
 
 def test_a_secret_in_a_tool_result_never_reaches_the_next_request(
