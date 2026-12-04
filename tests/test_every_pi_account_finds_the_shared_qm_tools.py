@@ -65,7 +65,7 @@ def test_the_door_takes_the_qm_root_from_roots_agent_env(tmp_path, monkeypatch):
     root = tmp_path / "opt-delfin"
     root.mkdir()
     (root / "agent.env").write_text("export DELFIN_QM_TOOLS_ROOT=/opt/delfin/qm_tools\n")
-    monkeypatch.setattr(gate, "_root_file", lambda path: True)
+    monkeypatch.setattr("delfin.agent.install_env._root_file", lambda path: True)
     env = {k: v for k, v in os.environ.items() if k != "DELFIN_QM_TOOLS_ROOT"}
     monkeypatch.setattr(gate.os, "environ", env)
     applied = gate.shared_install_env(root)

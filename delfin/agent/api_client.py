@@ -10277,6 +10277,15 @@ _DEFAULT_PATH_PROTECTED_GLOBS: tuple[str, ...] = (
     "**/.delfin/role_specs",
     ".delfin/role_specs/**",
     "**/.delfin/role_specs/**",
+    # Automations (automations.propose): script.py and test_replay.py are
+    # code the person later runs by name with ``automations run``. A write
+    # here is code the person runs without having seen it; a state root
+    # outside any ``.delfin`` directory is matched by its resolved path
+    # (``_is_automation_store_path``).
+    ".delfin/automations",
+    "**/.delfin/automations",
+    ".delfin/automations/**",
+    "**/.delfin/automations/**",
     # The user's settings file (user_settings.SETTINGS_FILE_NAME): it holds
     # the git roles and the approval posture. It lives in the home
     # directory, which is never a writable root, so the workspace boundary
@@ -10336,6 +10345,34 @@ def _is_role_spec_path(resolved) -> bool:
                  Path(os.path.realpath(str(resolved)))}
         roots: set[Path] = set()
         for r in _role_spec_roots():
+            roots |= {Path(os.path.abspath(str(r))),
+                      Path(os.path.realpath(str(r)))}
+        return any(c == r or r in c.parents for c in cands for r in roots)
+    except Exception:                                   # noqa: BLE001
+        return True
+
+
+def _automation_store_roots() -> tuple[Path, ...]:
+    """``~/.delfin/automations`` and ``<state root>/automations`` when
+    ``$DELFIN_STATE`` moves the state root elsewhere."""
+    roots = [Path.home() / ".delfin" / "automations"]
+    try:
+        from .state_paths import state_root
+        roots.append(Path(state_root()) / "automations")
+    except Exception:                                   # noqa: BLE001
+        pass
+    return tuple(roots)
+
+
+def _is_automation_store_path(resolved) -> bool:
+    """Whether a write to *resolved* writes into an automation store, by
+    the path as given or its real path. Never raises: an error answers
+    True, so the write is asked about rather than let through."""
+    try:
+        cands = {Path(os.path.abspath(str(resolved))),
+                 Path(os.path.realpath(str(resolved)))}
+        roots: set[Path] = set()
+        for r in _automation_store_roots():
             roots |= {Path(os.path.abspath(str(r))),
                       Path(os.path.realpath(str(r)))}
         return any(c == r or r in c.parents for c in cands for r in roots)
@@ -22647,7 +22684,8 @@ class _DocToolExecutor:
         except Exception:
             rel_str = path_arg.replace("\\", "/")
         is_protected = (perms.matches_path_protected(rel_str)
-                        or _is_role_spec_path(resolved))
+                        or _is_role_spec_path(resolved)
+                        or _is_automation_store_path(resolved))
         _low = rel_str.lower()
         _is_gitcfg = is_protected and any(
             fnmatch.fnmatchcase(_low, g.lower())
@@ -32991,8 +33029,10 @@ def _caged_readonly_paths(perms) -> list[str]:
                               .glob("*/memory"))
         except OSError:
             pass
-    # The role-spec directories and the user's skills, on the same terms.
+    # The role-spec directories, the automation stores and the user's
+    # skills, on the same terms.
     _stores += list(_role_spec_roots())
+    _stores += list(_automation_store_roots())
     _stores.append(Path.home() / ".delfin" / "skills")
     # A protected path that does not exist yet is not bound (_add skips
     # it), and a caged command could then create it: `mkdir -p
