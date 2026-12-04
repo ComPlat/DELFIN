@@ -264,49 +264,46 @@ def test_the_mounted_grant_is_what_admits_an_off_list_command(
     """Defect 2's mechanism: the settings file's grant has a CONSUMER.
 
     ``test_a_plain_ls_and_an_off_list_command_run_inside_the_attempt`` shows
-    the posture is admitted; this shows WHY -- the same run with the grant
-    deleted refuses the command. A permission file whose ``allow`` nothing
+    the posture is admitted; this shows WHY -- the product's own rule layer
+    with the grant in the file grants the call, and the same file with the
+    grant deleted grants nothing. A permission file whose ``allow`` nothing
     reads would pass the first test and fail this one.
     """
-    from delfin.agent import api_client as A, permission_rules as PR
+    from delfin.agent import permission_rules as PR
 
     assert _run(rig) == 0
     container_home = rig["home"] / "attempt" / "home"
-    settings = json.loads(
-        (container_home / "settings.json").read_text())
-    (container_home / ".delfin_settings.json").write_text(
-        json.dumps(settings), encoding="utf-8")
+    settings = json.loads((container_home / "settings.json").read_text())
+    mounted = container_home / ".delfin_settings.json"
+    mounted.write_text(json.dumps(settings), encoding="utf-8")
+    # The product reads the user's rules from $HOME/.delfin_settings.json. In
+    # the container HOME is /root and the file is mounted there; on this host
+    # the same file under the attempt home is that path.
     monkeypatch.setenv("HOME", str(container_home))
-
-    # Only where the command would RUN is the host's business; the permission
-    # gate in front of it is the product's and stays real.
-    monkeypatch.setattr(A.shutil, "which", lambda name, *a, **k: None)
-    monkeypatch.setattr(A, "_bash_isolation_argv",
-                        lambda cmd, cwd, perms, **k: ["/bin/bash", "-c", cmd])
 
     workspace = rig["home"] / "attempt" / "work"
     workspace.mkdir(parents=True, exist_ok=True)
-    executor = A._DocToolExecutor()
 
-    def admitted() -> bool:
+    def grant(cmd: str):
+        """The rule the product's rule layer returns for ``cmd``, or None."""
         PR._CACHE = {}
-        perms = A.KitToolPermissions(workspace=workspace, mode="acceptEdits")
-        perms.confirm_callback = None
-        raw = str(executor.execute("bash", {"command": "make -v"}, perms))
-        # The permission gate answers a refused call with ``{"error": ...}``
-        # and nothing else; an admitted one carries the command's result.
-        return "error" not in json.loads(raw)
+        return PR.allows(PR.load(container_home), "tool", "bash",
+                         {"command": cmd}, container_home)
 
-    assert admitted(), "the grant written by prepare() admits nothing"
+    rule = grant("make -v")
+    assert rule is not None, (
+        "the settings file prepare() wrote grants nothing: permissions.allow "
+        f"is {settings.get('permissions')}")
+    assert rule.kind == "tool" and rule.value == "bash", rule
 
-    # The control: with the grant gone the very same call is refused, so the
-    # admission above is the grant's doing and not the gate's default.
+    # The control: with the grant deleted the same call gets no rule at all.
+    # Without this the assertion above would pass on a gate that grants every
+    # command regardless of the file.
     settings["permissions"] = {"allow": []}
-    (container_home / ".delfin_settings.json").write_text(
-        json.dumps(settings), encoding="utf-8")
-    assert not admitted(), (
-        "an off-list command was admitted with no grant at all: the "
-        "assertion above measured nothing about the settings file")
+    mounted.write_text(json.dumps(settings), encoding="utf-8")
+    assert grant("make -v") is None, (
+        "a command was granted with an empty allow list: the assertion above "
+        "measured nothing about the settings file")
 
 
 def test_the_instruction_is_passed_after_a_double_dash(rig):
