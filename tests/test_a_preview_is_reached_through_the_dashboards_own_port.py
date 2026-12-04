@@ -89,10 +89,14 @@ _UPSTREAM = textwrap.dedent('''
 ''')
 
 
-def _free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+def _free_ports() -> tuple[int, int]:
+    # Hold both reservations together. Releasing the first socket before
+    # choosing the second lets the OS return the same port twice, sending
+    # the main-token request directly to the preview (HTTP 403).
+    with socket.socket() as upstream, socket.socket() as dashboard:
+        upstream.bind(("127.0.0.1", 0))
+        dashboard.bind(("127.0.0.1", 0))
+        return upstream.getsockname()[1], dashboard.getsockname()[1]
 
 
 def _wait_port(port: int, proc, timeout=60.0) -> None:
@@ -122,7 +126,7 @@ def servers(tmp_path, monkeypatch):
                 "JUPYTER_CONFIG_DIR": str(tmp_path / "jcfg"),
                 "JUPYTER_DATA_DIR": str(tmp_path / "jdata"),
                 "JUPYTER_RUNTIME_DIR": str(tmp_path / "jrun")})
-    up_port, main_port = _free_port(), _free_port()
+    up_port, main_port = _free_ports()
     log = tmp_path / "upstream.jsonl"
     script = tmp_path / "upstream.py"
     script.write_text(_UPSTREAM)
