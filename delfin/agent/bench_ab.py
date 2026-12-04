@@ -751,6 +751,85 @@ PROVIDER_KEY_NAMES: dict[str, str] = {
 DEFAULT_KEY_PROVIDER = "claude"
 
 
+#: The names ``bench ab --switch`` accepts: the behaviour switches a same-commit
+#: pair may move, each one a key some product reader actually answers to.
+#:
+#: WHY A REGISTRY AND NOT "ANY DELFIN_ KEY". The switch dict is applied to the
+#: side's worker environment LAST, after ``_child_env`` has built the isolation
+#: -- so ``--switch DELFIN_STATE=/home/x/.delfin`` would hand the attempt the
+#: real user state, and ``--switch PYTHONPATH=...`` would put another tree ahead
+#: of the side's own code and measure the wrong tree while reporting a clean
+#: pair. ``HOME`` does the same to the fresh home. A key is allowed only when
+#: a product reader turns something on or off by it AND it is none of the
+#: isolation's own keys; the tuple is checked against a real reader by
+#: ``tests/test_a_switch_pair_is_one_commit_and_keeps_the_isolation.py``.
+SWITCH_NAMES: tuple[str, ...] = (
+    # working_state.CANDIDATE_SWITCH, read by working_state._candidate_on and
+    # in_turn_compaction's candidate sections (dotted spelling: the bench arm
+    # sets the key it is given, and the reader accepts exactly this one).
+    "agent.compaction.candidate",
+    # api_client._resolve_auto_verify / _resolve_verify_nudge /
+    # _classifier_settings: the per-process behaviour overrides.
+    "DELFIN_AUTO_VERIFY",
+    "DELFIN_VERIFY_NUDGE",
+    "DELFIN_CLASSIFIER",
+    # context_window.capped_window: the operator's context ceiling.
+    "DELFIN_CONTEXT_WINDOW_CAP",
+)
+
+#: Keys the pair's OWN isolation depends on. A switch may never name one of
+#: them: each is either the fresh home, the side's import path, the process's
+#: command path, a state root, or the credential of the provider under test,
+#: and overriding any of them makes the attempt measure something other than
+#: the side's code -- or write into the real user's state.
+_SWITCH_FORBIDDEN_EXACT = frozenset({
+    "HOME", "PATH", "PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP",
+    "PYTHONDONTWRITEBYTECODE", "LANG", "LC_ALL", "SHELL", "TMPDIR",
+    "DELFIN_STATE", "DELFIN_SCRATCH_STATE", "DELFIN_AGENT_SERVICE_DIR",
+    "DELFIN_NO_BROWSER", "DELFIN_SETTINGS_DEFAULTS",
+})
+#: Prefixes no switch may name: the XDG roots (a redirected XDG_CONFIG_HOME
+#: is how a process finds another account's settings) and the credentials.
+_SWITCH_FORBIDDEN_PREFIX = ("XDG_",)
+_SWITCH_FORBIDDEN_SUFFIX = ("_API_KEY", "_TOKEN", "_SECRET")
+
+
+def switch_key_refusal(key: str, *, provider: str = "") -> str:
+    """Why ``key`` may not be a ``--switch`` axis, or "" when it may.
+
+    Three distinct causes, said apart because the advice differs:
+
+    * the pair's own isolation (``HOME``, ``PYTHONPATH``, ``PATH``, an XDG
+      root, a state root) -- the switch is applied after ``_child_env``, so
+      naming one would undo what the pair is built on;
+    * a credential -- including the very key of the provider under test,
+      which crosses on purpose and is not an axis to move;
+    * a name no product reader answers to -- a switch nothing reads is a
+      declared axis that cannot fail, which is the defect rule 5 names.
+    """
+    name = str(key or "").strip()
+    if not name:
+        return "an empty switch name is not a declared axis"
+    upper = name.upper()
+    if upper in _SWITCH_FORBIDDEN_EXACT or upper.startswith(_SWITCH_FORBIDDEN_PREFIX):
+        return (f"--switch {name} is refused: it is part of the pair's own "
+                "isolation, and the switch is applied after it is built. "
+                "Overriding it makes the attempt measure something other "
+                "than the side's code, or write into the real user's state")
+    if upper.endswith(_SWITCH_FORBIDDEN_SUFFIX) or upper in PROVIDER_KEY_NAMES.values():
+        where = ("" if not provider else
+                 f" ({provider} is the provider under test)")
+        return (f"--switch {name} is refused: it is a credential{where}, and a "
+                "credential is not a behaviour axis. The provider's own key "
+                "already crosses into both arms")
+    if name not in SWITCH_NAMES:
+        return (f"--switch {name} is refused: no product reader answers to it, "
+                "so the pair would differ in a key nothing reads and report a "
+                "difference of zero for an axis that never moved. Known "
+                f"switches: {', '.join(SWITCH_NAMES)}")
+    return ""
+
+
 def _child_env(worktree: Path, home: Path, seed: str,
                temperature: str, *, parent: Optional[dict] = None,
                provider: str = "", switch: Optional[dict] = None) -> dict[str, str]:
@@ -997,8 +1076,20 @@ def format_report(rep: ABReport) -> str:
                      "is a false positive by construction.")
     if rep.switch:
         axis = ", ".join(f"{k}={v}" for k, v in sorted(rep.switch.items()))
-        lines.append(f"  declared axis: switch {axis} — same commit, the "
-                     "sides differ in the switch and in nothing else")
+        # ``run`` refuses a switch pair whose sides resolve different commits,
+        # so a report built by ``run`` always reaches this with one commit.
+        # The sentence states what THIS report holds, though, because a caller
+        # can build an ABReport itself: claiming "same commit" from the mere
+        # presence of a switch is the very claim the gate now has to earn.
+        if d["same_commit"]:
+            lines.append(f"  declared axis: switch {axis} — same commit, the "
+                         "sides differ in the switch and in nothing else")
+        else:
+            lines.append(f"  declared axis: switch {axis} — ⚠️  THE SIDES ARE "
+                         f"DIFFERENT COMMITS ({rep.base.commit[:12]} vs "
+                         f"{rep.head.commit[:12]}), so they differ in the code "
+                         "as well and this is not a switch pair")
+
     lines.append(f"  model {rep.model or '<unset>'} · repeat {rep.repeat} per "
                  f"task per side · seed {rep.seed or '<provider default>'}"
                  f"{' · temperature ' + rep.temperature if rep.temperature else ''}")
@@ -1172,12 +1263,51 @@ def run(*,
                 "key or value is not a declared axis")
     # ONE axis. A same-commit pair with two switches would confound them:
     # a difference could not be attributed to either, and the one-instrument
-    # rule this form exists to keep would be broken silently.
+    # rule this form exists to keep would be broken silently. Checked BEFORE
+    # the per-key gate, so two axes are always answered as "two axes" even
+    # when one of the names is also unreadable.
     if len(switch) > 1:
         raise AbRefused(
             f"--switch declares {len(switch)} axes "
             f"({', '.join(sorted(switch))}); a pair compares ONE switch, so "
             "run one pair per switch")
+    # Each axis has to be a behaviour switch the product reads, and none of
+    # them may be a key the pair's own isolation rests on: _child_env applies
+    # the switch LAST, so HOME / PYTHONPATH / a state root named here would
+    # undo the fresh home or put another tree ahead of the side's code --
+    # measuring something other than the side's code while reporting a clean
+    # pair. A name nothing reads is the other half: an axis that cannot fail.
+    for key in sorted(switch):
+        why = switch_key_refusal(key, provider=provider)
+        if why:
+            raise AbRefused(why)
+
+    # A switch pair compares ONE switch on ONE commit, and this is checked
+    # BEFORE the selection: it is a property of the pair the person named, not
+    # of the task list, and a pair that cannot be a switch pair should be
+    # answered as that rather than with advice about task ids. Two different
+    # commits already differ in the code, so the report's "the sides differ in
+    # the switch and in nothing else" would be false about the pair it
+    # describes and a difference could be credited to neither. Both sides are
+    # named -- ref and abbreviated commit each -- because which ref is which is
+    # what a reader needs to fix the command. Nothing is created before this.
+    #
+    # ONLY when a switch was declared: a commit pair resolves its refs further
+    # down, as it always has, so which refusal a caller sees first is unchanged
+    # for every caller that does not use --switch.
+    if switch:
+        _base_commit = resolve_commit(repo_path, base)
+        _head_commit = resolve_commit(repo_path, head)
+        if _base_commit != _head_commit:
+            axis = ", ".join(f"{k}={v}" for k, v in sorted(switch.items()))
+            raise AbRefused(
+                f"--switch {axis} is only a same-commit pair's axis, and these "
+                f"are two different commits: {base!r} is {_base_commit[:12]}, "
+                f"{head!r} is {_head_commit[:12]}. The sides would differ in "
+                "the switch AND in the code, so a difference could be credited "
+                "to neither. Pin both sides to one commit (e.g. --base HEAD "
+                "--head HEAD) to measure the switch, or drop --switch to "
+                "compare the two commits")
 
     # --- task selection ---------------------------------------------------
     from . import benchmark as bm
