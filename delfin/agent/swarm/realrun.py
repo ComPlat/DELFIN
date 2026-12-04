@@ -104,221 +104,28 @@ def read_request(worktree: Path) -> dict:
         p["turns"] = min(int(p.get("turns") or 30), 40)
     return req
 
-
-#: Characters a key may be written with between its characters and still be
-#: the key: a model that is told not to print a secret prints it spaced or
-#: hyphenated, and ``str.replace`` of the plain value sees nothing. Every
-#: entry here is a spelling measured in review of the first version of this
-#: redaction (2026-11-30), which searched for spaces, hyphens, dots and
-#: underscores only and so let the key through in each of these:
-#:
-#: * ``\x00``  -- a key inside a binary file, which ``git log -p --text``
-#:   emits as one line with NULs where the file had them;
-#: * ``,`` and ``/`` -- a comma- or slash-separated key;
-#: * ``:`` -- a colon-separated hex key, and the colons of a MAC-style
-#:   spelling of one;
-#: * ``\n``/``\r``/``\t`` as the TWO characters of a JSON escape, which is
-#:   how a real line break inside one JSON string appears in the log.
-_SEPARATORS = r"(?:\s|[\-_.,/:]|\x00|\\[nrt])*"
-#: A granted key shorter than this is not searched for in encoded form: the
-#: forms of a short string occur in ordinary text.
-_MIN_SECRET = 8
-
-
-def _tolerant(encoded: str, *, ignore_case: bool = False, padding: bool = False) -> re.Pattern:
-    """A pattern for *encoded* with any separators between its characters,
-    and, with *padding*, any trailing ``=``."""
-    body = _SEPARATORS.join(re.escape(c) for c in encoded)
-    if padding:
-        body += r"=*"
-    return re.compile(body, re.IGNORECASE if ignore_case else 0)
+#: The forms machinery lives in :mod:`delfin.agent.output_guard` now: the
+#: transcript scrub (``_redact_tool_result``) needs it for a HELD value, not
+#: only for a granted run key. Re-exported here because the land gate
+#: (:mod:`delfin.agent.swarm.land`) and the tests that pin the land gate's
+#: behaviour name these functions in this module, and those callers are
+#: unchanged by the move.
+from delfin.agent.output_guard import (  # noqa: E402,F401  (re-export)
+    _MIN_SECRET,
+    _SEPARATORS,
+    _tolerant,
+    credential_forms,
+    _TOKEN,
+    _ESCAPED,
+    _MAX_INFLATED,
+    _MAX_TOKENS,
+    _decodes,
+    _decoded_form,
+    secret_in,
+    redact_secret,
+)
 
 
-def credential_forms(secret: str) -> list[tuple[str, re.Pattern]]:
-    """``(form name, pattern)`` for every spelling of *secret* that a run's
-    output or a branch's text may carry, as a pattern: plain (any case),
-    with any separator between the characters, reversed, rot13, hex
-    (``:``-separated too, through the separators), percent-encoded, the
-    ``\\uXXXX`` JSON escapes, base64 (standard and URL-safe, aligned),
-    base32 and hex -- each encoding separator-tolerant too. The names are
-    what a refusal may say; the patterns are never printed.
-
-    These are the spellings a MODEL reaches for when it has been told not
-    to print a value, and each one is cheap: one encoding of a string the
-    harness already holds. They are not the whole answer -- an encoding at
-    an unknown alignment (base64 of one byte and then the key), and one
-    wrapped around the key (gzip, base64) have no fixed pattern at all --
-    which is why :func:`secret_in` reads the text as well as matching it
-    (:func:`_decoded_form`). A form neither one catches is caught by
-    nothing, so the land gate reads the same two functions.
-    """
-    import base64
-    import codecs
-    if not secret or len(secret) < _MIN_SECRET:
-        return []
-    raw = secret.encode("utf-8", "surrogateescape")
-    percent = _SEPARATORS.join(f"%{b:02X}" for b in raw)
-    # re.escape, not the bare text: a pattern "\\u0061" is a regex UNICODE
-    # ESCAPE and matches the character "a", not the six characters a JSON
-    # writer emits. Measured: without the escape the json-escaped form was
-    # built, compiled and never matched anything.
-    escaped = _SEPARATORS.join(re.escape("\\u%04x" % ord(c)) for c in secret)
-    forms = [
-        ("plain", _tolerant(secret, ignore_case=True)),
-        ("reversed", _tolerant(secret[::-1], ignore_case=True)),
-        ("rot13", _tolerant(codecs.encode(secret, "rot13"), ignore_case=True)),
-        ("percent-encoded", re.compile(percent, re.IGNORECASE)),
-        ("json-escaped", re.compile(escaped, re.IGNORECASE)),
-        ("base64", _tolerant(base64.b64encode(raw).decode().rstrip("="), padding=True)),
-        ("base64", _tolerant(base64.urlsafe_b64encode(raw).decode().rstrip("="), padding=True)),
-        ("base32", _tolerant(base64.b32encode(raw).decode().rstrip("="), ignore_case=True,
-                             padding=True)),
-        ("hex", _tolerant(raw.hex(), ignore_case=True)),
-    ]
-    return forms
-
-
-#: A run of characters that a base64, base32 or hex encoding of the key could
-#: sit inside. Deliberately wide: the token is only decoded, never trusted.
-_TOKEN = re.compile(r"[A-Za-z0-9+/=_\-]{12,}")
-#: A run of backslash escapes (``\u0073\x6b\n``), which JSON and Python both
-#: produce for a string they had to quote.
-_ESCAPED = re.compile(r"(?:\\u[0-9a-fA-F]{4}|\\x[0-9a-fA-F]{2}|\\[nrt\\\"']){3,}")
-#: What a decompressed blob may cost before it is given up on: a key inside a
-#: zip bomb is not worth the harness's memory, and the plain forms above still
-#: run on the token itself.
-_MAX_INFLATED = 4 << 20
-_MAX_TOKENS = 4000
-
-
-def _decodes(token: str):
-    """``(form, bytes)``: the byte strings *token* may be an encoding of.
-
-    The alignments are what the first version of this redaction missed: a
-    model that base64s ``"x" + key`` produces a run in which the key starts
-    one byte in, and no substring of ``base64(key)`` occurs in it. Prepending
-    pad characters (``=``) or dropping one or two leading characters walks
-    the same run through every alignment, so decoding tries all of them. The
-    form name travels with the bytes so a refusal says which spelling it was
-    instead of calling every one of them base64.
-    """
-    import base64
-    import binascii
-    import zlib
-    out: list[tuple[str, bytes]] = []
-    for shifted in (token, "=" + token, "==" + token, token[1:], token[2:]):
-        body = shifted.strip()
-        for name, decode, pad in (("base64", base64.b64decode, 4),
-                                  ("base64", base64.urlsafe_b64decode, 4),
-                                  ("base32", base64.b32decode, 8)):
-            try:
-                out.append((name, decode(body + "=" * (-len(body) % pad))))
-            except (binascii.Error, ValueError):
-                pass
-    for text in (token, token[1:], token[2:]):
-        body = text.strip()
-        try:
-            out.append(("hex", binascii.unhexlify(body + ("0" if len(body) % 2 else ""))))
-        except (binascii.Error, ValueError):
-            pass
-    # One level of compression around a base64 blob: ``gzip -c key | base64``
-    # is a spelling a model reaches for, and the key is in no pattern of it.
-    for name, blob in list(out):
-        # Bounded WHILE inflating (zlib and gzip framing): a size check after
-        # a full decompress let one 543 KB token cost 800 MB and 7.6 s.
-        for wbits in (15, 31):
-            try:
-                inflater = zlib.decompressobj(wbits)
-                grown = inflater.decompress(blob, _MAX_INFLATED + 1)
-            except Exception:
-                continue
-            if 0 < len(grown) <= _MAX_INFLATED:
-                out.append((name + "+compressed", grown))
-    return out
-
-
-def _decoded_form(text: str, secret: str) -> str:
-    """The encoding in which *secret* is found INSIDE *text*, or "".
-
-    The half of the search that no pattern can do: every base64-, base32-,
-    hex- or backslash-escaped run of the text is decoded and searched for the
-    key's bytes, so an encoding at an unknown offset, or one wrapped in a
-    compression, is found too. Bounded (``_MAX_TOKENS``, ``_MAX_INFLATED``)
-    and never raising; says which spelling it was, never the value.
-    """
-    import json
-    if not secret or len(secret) < _MIN_SECRET:
-        return ""
-    raw = secret.encode("utf-8", "surrogateescape")
-    floor = max(12, len(raw))
-    # Only runs long enough to hold the key count toward the bound, and
-    # reaching the bound is said ("unchecked"), never a silent pass: the
-    # count used to include every identifier, so an ordinary branch
-    # switched this half off without a word (retrospective review of #982).
-    n = 0
-    for token in _TOKEN.finditer(text):
-        body = token.group(0)
-        if len(body) < floor:
-            continue
-        n += 1
-        if n > _MAX_TOKENS:
-            return "unchecked"
-        for name, blob in _decodes(body):
-            if raw in blob:
-                return name
-    for n, token in enumerate(_ESCAPED.finditer(text)):
-        if n >= _MAX_TOKENS:
-            break
-        body = token.group(0)
-        try:
-            plain = json.loads('"' + body.replace('"', '\\"') + '"')
-        except ValueError:
-            plain = body.encode("utf-8", "surrogateescape").decode("unicode_escape", "replace")
-        if plain and raw in plain.encode("utf-8", "surrogateescape"):
-            return "backslash escapes"
-    return ""
-
-
-def secret_in(text: str, secret: str) -> str:
-    """The form in which *secret* appears in *text*, or "" when it does not.
-
-    Two halves, both required, because they catch different spellings: the
-    patterns of :func:`credential_forms` (a human's spacings, reversals and
-    letter substitutions) and :func:`_decoded_form` (a machine's encodings at
-    any offset). The refusal a caller writes names the form, never the value.
-    """
-    if not text or not secret:
-        return ""
-    for name, pattern in credential_forms(secret):
-        if pattern.search(text):
-            return name
-    return _decoded_form(text, secret)
-
-
-def redact_secret(text: str, secret: str) -> str:
-    """*text* with every form of *secret* (:func:`secret_in`) removed.
-
-    The patterns run first, then the decoded pass over what is left. A token
-    that DECODES to something holding the key is removed whole rather than
-    rewritten: a partial re-encoding of it could hold the remainder.
-    """
-    if not text or not secret:
-        return text
-    for _name, pattern in credential_forms(secret):
-        text = pattern.sub("[redacted:credential]", text)
-    if not _decoded_form(text, secret):
-        return text
-    raw = secret.encode("utf-8", "surrogateescape")
-    out: list[str] = []
-    last = 0
-    for n, m in enumerate(_TOKEN.finditer(text)):
-        if n >= _MAX_TOKENS:
-            break
-        if any(raw in blob for _name, blob in _decodes(m.group(0))):
-            out.append(text[last:m.start()] + "[redacted:credential]")
-            last = m.end()
-    out.append(text[last:])
-    return "".join(out)
 
 
 def _redact(text: str, secrets=()) -> str:
