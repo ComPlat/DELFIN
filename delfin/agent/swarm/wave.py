@@ -1407,6 +1407,12 @@ def status(run: str) -> dict:
         a = st["agents"].get(tid)
         d = run_dir(run)
         marks = [m for m in ("asked", "realrun", "final") if (d / f"{tid}.{m}").exists()]
+        # A held-dirty member is shown as one: its row carries the marker that
+        # says why it is not final (state ``dirty``, below), so a person
+        # reading ``wave status`` sees the member the stage held rather than
+        # an "ended" row that looks like finished work.
+        if (d / f"{tid}.dirty").exists():
+            marks.append("dirty")
         # A person's stop is a mark of its own, and it outranks "ended":
         # both have a dead pid, and telling them apart is the whole point.
         held = stopped_by_a_person(run, tid)
