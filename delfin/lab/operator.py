@@ -122,7 +122,12 @@ def _run_for(module: str, snap: dict, checkpoints: list[dict], manifest):
         return {"run_id": run_id, "status": "unknown",
                 "log": [], "done": [], "pending": None}, "module lock"
     for cp in checkpoints:
-        if cp.get("status") in _LIVE and module in _modules_of(cp, manifest):
+        if cp.get("status") not in _LIVE:
+            continue
+        # A run whose workflow touches this module is this module's run: a
+        # run that waits for a person has not done the step it stopped at,
+        # and a run that has not reached this module shows nothing here.
+        if module in _modules_of(cp, manifest):
             return cp, "newest live run"
     return None, ""
 

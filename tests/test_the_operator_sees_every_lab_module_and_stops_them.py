@@ -173,8 +173,8 @@ def test_the_current_step_and_the_record_link_come_from_the_checkpoint(lab):
     assert hot["step"]["done"] == 1 and hot["step"]["steps"] == 2
     assert hot["step"]["record"].endswith("checkpoint.json"), (
         "a run that has not ended has a checkpoint, not a record")
-    # a module whose devices the run's steps do not name shows no run: the
-    # step is read from that module's own run, not from any live run
+    # a module this run never touched shows no run, even though the run is
+    # live and the module is in the manifest
     assert _row(refs["lab_state"]["doc"], "lamp")["step"]["run_id"] == ""
 
 
