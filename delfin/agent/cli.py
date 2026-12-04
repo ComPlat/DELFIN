@@ -3127,6 +3127,31 @@ def _run_oracle_subcommand(args: argparse.Namespace) -> int:
     return 1 if report.of(reference_oracle.DIFFERS) else 0
 
 
+def _run_chemdarwin_subcommand(args: argparse.Namespace) -> int:
+    """The `chemdarwin` subcommand: the seams another team's swarm extends.
+
+    One measured candidate per invocation (package cf2's minimal working
+    path end to end): cli.main reaches the oracle seam, the seam answers
+    one of its three outcomes, and the exit code says which -- 0 measured,
+    1 failed with its reason, 3 skipped because there was nothing to
+    measure with. A skip is its own exit code so a scripting caller can
+    tell "the candidate is bad" from "this node has no chemistry stack"
+    without parsing the line.
+    """
+    from .chemdarwin.oracle import XtbOracle
+
+    oracle = XtbOracle(property_name=args.property)
+    result = oracle.measure(args.workspace or ".", geometry=Path(args.geometry))
+    if result.ok:
+        print(f"{result.property_name}: {result.value!r}")
+        return 0
+    if result.skipped:
+        print(f"SKIPPED: {result.error}", file=sys.stderr)
+        return 3
+    print(f"FAILED: {result.error}", file=sys.stderr)
+    return 1
+
+
 def _run_replay_subcommand(args: argparse.Namespace) -> int:
     """The `replay` subcommand body: check one run manifest.
 
@@ -6655,6 +6680,25 @@ def build_parser() -> argparse.ArgumentParser:
         "--json", action="store_true",
         help="The report as JSON instead of lines")
     oracle_p.set_defaults(func=_run_oracle_subcommand)
+
+    # chemdarwin — the seams another team's swarm extends (package cf2).
+    # The oracle half is the minimal working path end to end: cli.main
+    # reaches XtbOracle, which answers one of its three outcomes.
+    chem_p = sub.add_parser(
+        "chemdarwin",
+        help="ChemDarwin foundation seams (measure one candidate with xTB)")
+    chem_p.add_argument(
+        "geometry",
+        help="Path to the candidate's geometry file (.xyz)")
+    chem_p.add_argument(
+        "--workspace", default="",
+        help="Run directory for the measurement (default: the current "
+             "directory)")
+    chem_p.add_argument(
+        "--property", default="homo_lumo_gap_eV",
+        help="Which declared property to answer (homo_lumo_gap_eV, "
+             "energy_Eh)")
+    chem_p.set_defaults(func=_run_chemdarwin_subcommand)
 
     # verify — check a stored run manifest against what derives again now.
     #
