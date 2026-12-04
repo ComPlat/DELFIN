@@ -147,6 +147,33 @@ def test_the_dry_run_prints_the_sequence_and_sends_nothing(finished, eln,
     assert doc["state"] == "planned"
 
 
+def test_the_dry_run_note_names_a_command_that_exists(finished, capsys):
+    """What the dry run tells a person to do next has to be a real command.
+
+    It said "Drop ``--dry-run``" -- a flag neither entry point has (the
+    command's switch is ``--send``, the tool's argument ``dry_run``). A person
+    following that sentence gets "unrecognized arguments" and concludes the
+    upload is broken. Measured against the CLI's OWN parser, so the note cannot
+    drift from the flags again.
+    """
+    from delfin.lab import cli
+
+    assert cli.main(["upload", "run-1"]) == 0
+    note = json.loads(capsys.readouterr().out).get("note") or ""
+    assert "--send" in note, note
+
+    # every `--flag` the note names is one this parser accepts
+    import re
+    named = set(re.findall(r"--[a-z][a-z-]+", note))
+    assert named, note
+    parser = cli.build_parser()
+    sub = next(a for a in parser._actions
+               if getattr(a, "choices", None) and "upload" in a.choices)
+    accepted = {o for act in sub.choices["upload"]._actions
+                for o in act.option_strings}
+    assert named <= accepted, (named - accepted, sorted(accepted))
+
+
 # ---------------------------------------------------------------------------
 # 2. The tool a model reaches: files one approval, sends nothing
 # ---------------------------------------------------------------------------

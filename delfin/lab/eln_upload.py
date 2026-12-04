@@ -356,9 +356,15 @@ def upload(run_id: str, *, collection_id: int = 1, approval: str = "",
             code="refused_already_uploaded", doc=doc)
 
     if dry_run:
+        # Two callers reach this and they spell the flag differently: the
+        # command is `lab upload --send`, the tool argument is `dry_run: false`.
+        # The note names the command and the argument it corresponds to rather
+        # than a `--dry-run` flag neither of them has.
         return {"dry_run": True, "sent": 0, "run_id": run_id, "doc": doc,
-                "note": ("nothing was sent and nothing was filed. Drop "
-                         "--dry-run to file the approval this sequence needs.")}
+                "note": ("nothing was sent and nothing was filed. Run "
+                         "`delfin-agent lab upload RUN_ID --send` (or the tool "
+                         "with dry_run=false) to file the approval this "
+                         "sequence needs.")}
 
     if client is None:
         client = eln_tools._client(transport)
