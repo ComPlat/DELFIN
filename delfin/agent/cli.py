@@ -7006,6 +7006,12 @@ def build_parser() -> argparse.ArgumentParser:
     bench_ab.add_argument(
         "--temperature", default="",
         help="Sampling temperature asked of BOTH sides")
+    bench_ab.add_argument(
+        "--switch", default=[], action="append", dest="ab_switch",
+        help=("Declared axis KEY=VALUE: the pair runs on the SAME commit "
+              "with this environment key set (e.g. --switch "
+              "agent.compaction.candidate=1 vs no switch). Repeatable. The "
+              "sides differ in the switch and in nothing else"))
     bench_ab.add_argument("--json", action="store_true",
                           help="Also emit the raw measurement as JSON")
     bench_ab.set_defaults(bench_action="ab")
