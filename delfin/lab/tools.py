@@ -145,8 +145,19 @@ def execute(name: str, arguments: dict, permissions=None) -> str:
     kernel.heartbeat(actor)
     if name == "lab_devices":
         from . import estop
+        # The operator's view (delfin/lab/operator.py) is the same read: one
+        # definition, so what the model sees and what the Lab tab shows cannot
+        # drift. `device_rows` carries the per-device state, current step,
+        # last readback, interlocks and pending approvals; `devices` keeps the
+        # shape callers already read.
+        from . import operator as _operator
+        doc = _operator.view(kernel=kernel)
         return json.dumps({"devices": kernel.devices(),
-                           "estop": estop.status()}, default=str)
+                           "estop": estop.status(),
+                           "device_rows": doc.get("devices") or [],
+                           "modules": doc.get("modules") or [],
+                           "pinned": doc.get("pinned"),
+                           "error": doc.get("error")}, default=str)
     if name == "lab_read":
         return json.dumps(kernel.read(str(args.get("device") or ""), actor),
                           default=str)
