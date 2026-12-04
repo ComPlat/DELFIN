@@ -15,7 +15,6 @@ surfaces, not of user traffic.
 | `role` | can the prompt loader compose this role? | `PromptLoader.role_exists` — the entrance `delfin-agent prompt-size --role` uses |
 | `native` | how many native tools are offered, or `all` | `api_client._role_allowlist(preset)` over the catalogue; `all` = the preset has NO allowlist and is offered the whole surface |
 | `mcp` | how many MCP tools resolve | namespaced names whose availability resolves |
-| `resume` | can a follow-up reach it with its context | the `subagent` gate accepts `resume_id` + `prompt` alone |
 | `load` | does the preset record a load problem | `subagents.PRESET_LOAD_PROBLEMS` |
 
 `chosen` (whether the generalist picks the right specialist) is the second
@@ -29,28 +28,28 @@ role-scoped entrance refuses it. That was the state of five presets before
 this report existed.
 
 
-| specialist | department | prompt role | native | mcp | resume | load |
-|---|---|---|---|---|---|---|
-| `chemistry-reviewer` | - | yes | 20 | 0 | **no** | ok |
-| `chemotion-eln` | lab | yes | 11 | 7 | **no** | ok |
-| `code-reviewer` | - | yes | 30 | 0 | **no** | ok |
-| `data-extractor` | - | yes | 22 | 0 | **no** | ok |
-| `explore` | - | yes | 30 | 0 | **no** | ok |
-| `friction-analyst` | - | yes | 19 | 0 | **no** | ok |
-| `general-purpose` | - | yes | all | 135 | **no** | ok |
-| `irc-checker` | reactivity | yes | 19 | 0 | **no** | ok |
-| `lab-specialist` | - | yes | 15 | 0 | **no** | ok |
-| `metal-smiles-builder` | structure | yes | 5 | 2 | **no** | ok |
-| `method-researcher` | - | yes | 19 | 0 | **no** | ok |
-| `method-reviewer` | - | yes | 17 | 7 | **no** | ok |
-| `plan` | - | yes | 30 | 0 | **no** | ok |
-| `reactivity-department` | reactivity | yes | 10 | 0 | **no** | ok |
-| `security-reviewer` | - | yes | 19 | 0 | **no** | ok |
-| `swarm-lead` | - | yes | 18 | 0 | **no** | ok |
-| `ts-finder` | reactivity | yes | 19 | 0 | **no** | ok |
-| `verifier` | - | yes | 21 | 0 | **no** | ok |
-| `workflow-operator` | - | yes | 16 | 24 | **no** | ok |
-| `xyz-editor` | structure | yes | 5 | 18 | **no** | ok |
+| specialist | department | prompt role | native | mcp | load |
+|---|---|---|---|---|---|
+| `chemistry-reviewer` | - | yes | 20 | 0 | ok |
+| `chemotion-eln` | lab | yes | 11 | 7 | ok |
+| `code-reviewer` | - | yes | 30 | 0 | ok |
+| `data-extractor` | - | yes | 22 | 0 | ok |
+| `explore` | - | yes | 30 | 0 | ok |
+| `friction-analyst` | - | yes | 19 | 0 | ok |
+| `general-purpose` | - | yes | all | 135 | ok |
+| `irc-checker` | reactivity | yes | 19 | 0 | ok |
+| `lab-specialist` | - | yes | 15 | 0 | ok |
+| `metal-smiles-builder` | structure | yes | 5 | 2 | ok |
+| `method-researcher` | - | yes | 19 | 0 | ok |
+| `method-reviewer` | - | yes | 17 | 7 | ok |
+| `plan` | - | yes | 30 | 0 | ok |
+| `reactivity-department` | reactivity | yes | 10 | 0 | ok |
+| `security-reviewer` | - | yes | 19 | 0 | ok |
+| `swarm-lead` | - | yes | 18 | 0 | ok |
+| `ts-finder` | reactivity | yes | 19 | 0 | ok |
+| `verifier` | - | yes | 21 | 0 | ok |
+| `workflow-operator` | - | yes | 16 | 24 | ok |
+| `xyz-editor` | structure | yes | 5 | 18 | ok |
 
 ## Reading the table
 
@@ -116,4 +115,4 @@ Over `tests/fixtures/specialist_routing_w43s1.yaml` (30 labelled rows, German an
 - 147 objective-check accept wrappers exist in `delfin/agent/pack/benchmark/accept/`.
 - Specialists the labelled set gives own-domain rows: `chemistry-reviewer`, `code-reviewer`, `data-extractor`, `explore`, `friction-analyst`, `general-purpose`, `irc-checker`, `metal-smiles-builder`, `method-researcher`, `method-reviewer`, `plan`, `reactivity-department`, `security-reviewer`, `swarm-lead`, `ts-finder`, `verifier`, `workflow-operator`, `xyz-editor`.
 - Without a labelled row (coverage hole in the labelled set, not a measured failure): `chemotion-eln`, `lab-specialist`.
-- Usefulness WITH a model is not measurable in the cage (no key) and is never printed as a pass; the real-run probes in `scratch/PR.md` carry that measurement.
+- Usefulness WITH a model is not measurable in the cage (no key) and is never printed as a pass; a real run against a model, named in the pull request, is what carries that measurement.
