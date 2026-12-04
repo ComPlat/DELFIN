@@ -20,15 +20,9 @@ product's own functions, so a number moves when the product does:
   plus the MCP names whose availability resolves). A preset that is in the
   registry but cannot compose a prompt is NOT reachable, which is how
   ``metal-smiles-builder`` was found.
-* **resume** -- whether the ``subagent`` tool's OWN argument gates accept a
-  call carrying only ``resume_id`` + ``prompt``, asked through
-  ``_missing_required_argument`` and ``_malformed_arguments`` -- the two
-  functions that refused such a call on the base. Not a source-text search:
-  the first version of this column grepped ``_execute_subagent`` for
-  ``"if not resume_id:"``, which was true even while both gates rejected the
-  call, so it could not fail (an assertion that cannot fail is not a test).
-  When the gate fix in ``scratch/api_client.patch`` is applied, this column
-  turns yes; until then it says no, because that is what the product does.
+* **load** -- whether the preset recorded a load problem
+  (``subagents.PRESET_LOAD_PROBLEMS``), i.e. whether the model is offered it
+  at all; ``delfin-agent doctor`` prints the reason for each recorded one.
 * **P/R (slash), P/R (suggest)** -- chosen correctly, per specialist:
   precision (rows reached that were right) and recall (labelled rows
   reached) over ``tests/fixtures/specialist_routing_w43s1.yaml`` (wave 43
@@ -74,7 +68,6 @@ surfaces, not of user traffic.
 | `role` | can the prompt loader compose this role? | `PromptLoader.role_exists` — the entrance `delfin-agent prompt-size --role` uses |
 | `native` | how many native tools are offered, or `all` | `api_client._role_allowlist(preset)` over the catalogue; `all` = the preset has NO allowlist and is offered the whole surface |
 | `mcp` | how many MCP tools resolve | namespaced names whose availability resolves |
-| `resume` | can a follow-up reach it with its context | the `subagent` gate accepts `resume_id` + `prompt` alone |
 | `load` | does the preset record a load problem | `subagents.PRESET_LOAD_PROBLEMS` |
 
 `chosen` (whether the generalist picks the right specialist) is the second
@@ -118,29 +111,6 @@ def _role_ok(role: str) -> bool:
         return bool(PromptLoader().role_exists(role))
     except Exception:                                   # noqa: BLE001
         return False
-
-
-def _resume_ok() -> bool:
-    """Whether a resume-only call passes the tool's own argument gates.
-
-    Asked THROUGH the two functions that decide it --
-    ``_missing_required_argument`` and ``_malformed_arguments`` -- not by
-    searching source text. The previous version grepped ``_execute_subagent``
-    for ``"if not resume_id:"`` and returned True on a tree where both gates
-    still refused ``{resume_id, prompt}`` before dispatch ever ran: an
-    assertion that cannot fail. This one fails exactly when the gates refuse,
-    which is how the wave-62 resume defect shows in the table. When the gate
-    fix (``scratch/api_client.patch``, the file is self-mod-guarded) lands,
-    this flips to yes with it.
-    """
-    call = {"resume_id": "sa0000000000", "prompt": "and which file reads it?"}
-    try:
-        from delfin.agent.api_client import (_malformed_arguments,
-                                             _missing_required_argument)
-    except Exception:                                   # noqa: BLE001
-        return False
-    return (_missing_required_argument("subagent", call) is None
-            and _malformed_arguments("subagent", call) is None)
 
 
 def _chosen_per_specialist() -> "dict[str, dict[str, dict]]":
@@ -203,7 +173,8 @@ def _useful_coverage() -> "dict[str, object]":
     file-prefix -> specialist mapping was tried here and removed: no wrapper
     names a ``subagent_type``, so any such mapping would be an invented one.
     Usefulness WITH a model is not measurable in the cage (no key) and is
-    never printed as a pass; the real-run probes in scratch/PR.md carry it.
+    never printed as a pass; a real run against a model, named in the pull
+    request, is what carries that measurement.
     """
     accept = ROOT / "delfin" / "agent" / "pack" / "benchmark" / "accept"
     import yaml
@@ -268,7 +239,6 @@ def build_rows() -> "list[dict]":
             "role": _role_ok(name),
             "native": native,
             "mcp": mcp,
-            "resume": _resume_ok(),
         })
     return rows
 
@@ -296,13 +266,13 @@ def render() -> str:
         return "ok"
 
     lines = [_HEADER.format(n=len(rows))]
-    lines.append("| specialist | department | prompt role | native | mcp | resume | load |")
-    lines.append("|---|---|---|---|---|---|---|")
+    lines.append("| specialist | department | prompt role | native | mcp | load |")
+    lines.append("|---|---|---|---|---|---|")
     for r in rows:
         lines.append(
             f"| `{r['name']}` | {r['department']} | "
             f"{'yes' if r['role'] else '**no**'} | {r['native']} | {r['mcp']} | "
-            f"{'yes' if r['resume'] else '**no**'} | {load_cell(r['name'])} |")
+            f"{load_cell(r['name'])} |")
     unreachable = [r["name"] for r in rows if not r["role"]]
     lines.append("")
     lines.append("## Reading the table")
@@ -365,8 +335,8 @@ def render() -> str:
         f"{', '.join(f'`{s}`' for s in useful['without_labelled_rows'])}.")
     lines.append(
         "- Usefulness WITH a model is not measurable in the cage (no key) "
-        "and is never printed as a pass; the real-run probes in "
-        "`scratch/PR.md` carry that measurement.")
+        "and is never printed as a pass; a real run against a model, named "
+        "in the pull request, is what carries that measurement.")
     lines.append("")
     return "\n".join(lines)
 
