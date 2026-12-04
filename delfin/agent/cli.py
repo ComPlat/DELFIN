@@ -3307,6 +3307,10 @@ def cmd_bench(args: argparse.Namespace) -> int:
     if action == "ab":
         return _cmd_bench_ab(args)
 
+    if action == "public-terminal":
+        from .bench_public import cli_public_terminal as _pt
+        return _pt.cli(args)
+
     if action == "list":
         tasks = _bm.load_tasks()
         if not tasks:
@@ -7009,6 +7013,12 @@ def build_parser() -> argparse.ArgumentParser:
     bench_ab.add_argument("--json", action="store_true",
                           help="Also emit the raw measurement as JSON")
     bench_ab.set_defaults(bench_action="ab")
+
+    # Terminal-task suites (public benchmarks): the whole action lives in
+    # bench_public, which owns its own package. Two lines here by design —
+    # a registration and a dispatch — so the bench surface stays readable.
+    from .bench_public import cli_public_terminal as _pt
+    _pt.add_parser(bench_sub)
 
     bench.set_defaults(func=cmd_bench, bench_action="run")
 
