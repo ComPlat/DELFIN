@@ -237,24 +237,29 @@ def discover_commands(workspace: Path | str | None = None) -> list[SlashTemplate
 
 
 def shadow_notices(workspace: Path | str | None) -> list[str]:
-    """One line per trusted project command refused for having the name of
-    a built-in. Empty when there is none.
+    """One line per project command withheld for taking a built-in's name.
 
-    A guard the user cannot see is one they will work around, and a
-    ``/delegate`` that quietly expanded to something else would be
-    indistinguishable from one that never existed. The wording is the
-    skills loader's, for the same reason.
+    Reads the files without honouring them -- safe on a workspace nobody
+    trusts -- so the reason a command the user wrote does nothing is
+    visible before any trust decision, exactly as `skills.shadow_notices`
+    reports a refused project skill. A guard the user cannot see is one
+    they will work around: a ``/delegate`` that quietly expanded to
+    something else must not be indistinguishable from one that never
+    existed.
     """
     if not workspace:
         return []
-    project = _project_commands_dir(workspace)
-    if project is None:
+    d = Path(workspace) / ".delfin" / "commands"
+    try:
+        if not d.is_dir():
+            return []
+        paths = command_files_in(d, Path(workspace))
+    except OSError:
         return []
-    builtins = _builtin_names()
     refused: list[str] = []
-    for p in command_files_in(project, Path(workspace)):
+    for p in paths:
         tpl = _load_one(p)
-        if tpl is not None and tpl.name.lower() in builtins:
+        if tpl is not None and tpl.name.lower() in _builtin_names():
             refused.append(tpl.name)
     return [
         f"project slash command '/{name}' in .delfin/commands was NOT "
