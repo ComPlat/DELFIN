@@ -103,6 +103,37 @@ def test_ci_is_accepted_and_ends_with_a_step_time_table(bare_home, tmp_path):
     assert rows[-1][2] == "printing the summary"
 
 
+def test_ci_step_table_agrees_with_the_announcements(bare_home, tmp_path):
+    """Item 4: the --ci step table carries the announced numbers.
+
+    RED on the base (origin/land/w115, measured): the announcements ran
+    1..9 while the table printed 1..10 with its own index -- its row 1
+    was "reading the options", a step never announced. GREEN here: the
+    table takes its number from STEP_NO, the same source the announcement
+    uses, so the two agree one-for-one.
+    """
+    proc = _run(["--dry-run", "--ci", "--profile", "core", "--no-orca",
+                 "--no-openmpi", "--yes"],
+                bare_home, prefix=tmp_path / "software")
+    assert proc.returncode == 0, proc.stderr[-400:]
+    announced = STEP_LINE.findall(proc.stdout)
+    assert announced, f"no announced steps:\n{proc.stdout[-600:]}"
+    table = TABLE_LINE.findall(proc.stdout)
+    assert table, f"no step table rows:\n{proc.stdout[-900:]}"
+    # One source: every table row's number and name equal the announcement
+    # with the same number, and no row exists that was never announced.
+    announced_by_no = {int(n): name for n, name in announced}
+    for no, secs, name in table:
+        assert int(no) in announced_by_no, (
+            f"table row step {no} ({name}) was never announced")
+        assert name == announced_by_no[int(no)], (
+            f"table row step {no} is {name!r}, announced as "
+            f"{announced_by_no[int(no)]!r}")
+    assert int(table[-1][0]) == max(announced_by_no), (
+        f"table ends at step {table[-1][0]}, announced up to "
+        f"{max(announced_by_no)}")
+
+
 def test_ci_failure_names_the_step_it_died_in(tmp_path):
     """Under --ci, a failure that names only its reason also names its step."""
     home = tmp_path / "home"

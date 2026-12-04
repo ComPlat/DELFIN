@@ -89,7 +89,12 @@ STEP_T0="$(date +%s)"
 STEP_NO=0
 close_step() {
   [ "${CI_MODE:-0}" = 1 ] || return 0
-  STEP_ROWS+=("$(( $(date +%s) - STEP_T0 ))s|$STEP")
+  # STEP_NO 0 is "reading the options": the state before the first step
+  # is announced. It is named in the failure message (die path) but is
+  # not a numbered step, so it takes no table row -- the table shows
+  # exactly the announced numbers and names, one source: STEP_NO.
+  [ "${STEP_NO:-0}" -gt 0 ] || return 0
+  STEP_ROWS+=("$(( $(date +%s) - STEP_T0 ))s|$STEP_NO|$STEP")
 }
 # step NAME: announce and time a step. In --dry-run and --ci mode every step is
 # announced, so --dry-run alone already prints the ordered plan of the profile.
@@ -114,10 +119,13 @@ on_exit() {
   if [ "${CI_MODE:-0}" = 1 ] && [ ${#STEP_ROWS[@]} -gt 0 ]; then
     close_step
     log "---- steps ----"
-    local i=0 row
+    local row no
     for row in "${STEP_ROWS[@]}"; do
-      i=$((i + 1))
-      log "step $i  ${row%%|*}  ${row#*|}"
+      # row is "<seconds>s|<STEP_NO>|<step name>"; the table prints the
+      # same number the announcement used, so the plan and the table
+      # agree one-for-one.
+      no="${row#*|}"; no="${no%%|*}"
+      log "step ${no}  ${row%%|*}  ${row##*|}"
     done
   fi
   # die() names the reason but stays silent about the place; on_exit names the
