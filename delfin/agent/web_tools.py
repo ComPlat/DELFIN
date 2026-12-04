@@ -497,6 +497,22 @@ def _fetch_bytes(url: str, timeout_s: int,
     return body, ctype
 
 
+def _fetch_index(url: str, timeout_s: float):
+    """GET a documentation search index (up to a few MB of JSON): the same
+    URL and redirect checks as ``_fetch_bytes``, with a cap that fits a
+    manual's index instead of a page. Returns (body, content_type)."""
+    err = _check_url(url)
+    if err:
+        raise urllib.error.URLError(err)
+    req = urllib.request.Request(url, headers={"User-Agent": _user_agent_for(url),
+                                               "Accept": "*/*"})
+    with _guarded_opener().open(req, timeout=timeout_s) as resp:
+        return resp.read(_INDEX_MAX_BYTES + 1), resp.headers.get("Content-Type", "")
+
+
+_INDEX_MAX_BYTES = 8 * 1024 * 1024
+
+
 def _html_to_text(body: bytes) -> str:
     """Minimal HTML → plain text. Drops <script>/<style> and tags."""
     try:
@@ -934,6 +950,39 @@ def _is_connection_reset(exc: BaseException) -> bool:
     return "connection reset" in text or "errno 104" in text or "econnreset" in text
 
 
+def _relevant(query: str, hits: list[dict]) -> list[dict]:
+    from . import search_sources as _ss
+    return _ss.relevant(query, hits)
+
+
+def _gather_and_rank(query: str, max_results: int, timeout_s: int) -> tuple[list[dict], str]:
+    """The keyless sources of ``search_sources`` and the two indexes for the
+    whole *query*, at once; the ranked hits and the kinds of source they came
+    from, joined by "+". ([], "") when the new sources found nothing: the
+    two indexes then answer as before, with their narrowing."""
+    from . import search_sources as _ss
+
+    def fetch(url, t):
+        if url.endswith("searchindex.js"):
+            return _fetch_index(url, t)
+        return _fetch_bytes(url, t)
+
+    found = _ss.gather(query, fetch, lambda: _request_timeout(timeout_s), max_results)
+    pool = [h for hits in found.values() for h in hits]
+    if not pool:
+        return [], ""
+    for h in _wikipedia_search(query, max_results, timeout_s):
+        pool.append({**h, "source": "wikipedia"})
+    pool += _openalex_search(query, max_results, timeout_s)
+    ranked = _ss.rank(query, pool, max_results)
+    kinds: list[str] = []
+    for h in ranked:
+        k = str(h.get("source", "")).split(":", 1)[0]
+        if k and k not in kinds:
+            kinds.append(k)
+    return ranked, "+".join(kinds)
+
+
 @_within_one_time_limit
 def web_search(query: str, *, max_results: int = 8,
                timeout_s: int = _DEFAULT_TIMEOUT_S) -> dict:
@@ -1045,6 +1094,14 @@ def web_search(query: str, *, max_results: int = 8,
             hits = ia[:max_results]
             source = "duckduckgo-instant-answer"
     if not hits:
+        # A person whose search engine refuses goes to the program's manual
+        # and to what others asked before (search_sources): asked together
+        # with OpenAlex and Wikipedia, and what they all found is ordered by
+        # how much of the question each hit names. Only when none of it
+        # names anything does the narrowing below begin.
+        hits, source = _gather_and_rank(query, max_results, timeout_s) or ([], source)
+        source = source or "duckduckgo-html"
+    if not hits:
         # A second and a third backend, keyless and answering from here
         # and from the cluster while DuckDuckGo challenged every query
         # (2026-09-11, HTTP 202 on all three of its endpoints). OpenAlex
@@ -1063,8 +1120,8 @@ def web_search(query: str, *, max_results: int = 8,
             # everyday question with whatever papers share a word ("Was ist
             # eine Glovebox" -> two syntheses, Pi 2026-12-04), Wikipedia
             # alone has no papers for a scientific one.
-            papers = _openalex_search(attempt, max_results, timeout_s)
-            articles = _wikipedia_search(attempt, max_results, timeout_s)
+            papers = _relevant(attempt, _openalex_search(attempt, max_results, timeout_s))
+            articles = _relevant(attempt, _wikipedia_search(attempt, max_results, timeout_s))
             if papers and articles:
                 take = max(1, (max_results + 1) // 2)
                 hits = (articles[:take] + papers)[:max_results]

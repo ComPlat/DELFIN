@@ -2262,3 +2262,15 @@ def offered_tool_names(tools) -> list:
                 names.extend(w.strip().rstrip(".")
                              for w in line.split(",") if w.strip())
     return names
+
+
+@pytest.fixture(autouse=True)
+def _no_live_web_metasearch(monkeypatch):
+    """The web metasearch (ddgs, the optional ``web`` extra) reaches the
+    large search engines directly, not through a patchable fetch. No test
+    may: where the library is installed it is replaced by a silent one."""
+    try:
+        from delfin.agent import search_sources
+    except Exception:
+        return
+    monkeypatch.setattr(search_sources, "metasearch", lambda *a, **k: [])
