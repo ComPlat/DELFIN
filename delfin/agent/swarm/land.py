@@ -1374,7 +1374,7 @@ def with_members_section(pr_text: str, section: str) -> str:
     return (out + ("\n\n" + rest if rest else "")) + "\n"
 
 
-def _foundation_gate_line(wt: Path) -> list[str]:
+def _foundation_gate_line(wt: Path, base: str = "") -> list[str]:
     """The foundation gate's recorded verdict, as ONE advisory line.
 
     This is the gate's first consumer in the product. Until now `bench gate`
@@ -1391,6 +1391,18 @@ def _foundation_gate_line(wt: Path) -> list[str]:
     line says the gate was not asked. That is the honest report, and it is why
     the line starts with "foundation gate: not measured" rather than staying
     silent.
+
+    WHY THE RECORD IS BOUND TO A COMMIT, AND WHAT THAT CLOSES. The record is a
+    file in the member's own tree, so the member can write it: measured state
+    before this check was `foundation gate: PASS` printed for a branch whose
+    commit had never been measured, from a hand-written
+    ``test-evidence/foundation-gate.json``. Two fields make that a lie that
+    cannot be told quietly: ``head_commit`` must be the commit the worktree is
+    ON (``git rev-parse HEAD``) and ``base_commit`` must be a commit the land's
+    base actually contains (an ancestor-or-equal). Anything else -- a record
+    that measured another commit, a base that is not this one's, a record from
+    before the fields existed -- is printed as ``stale`` and its verdict is
+    NOT printed, so the line can no longer be read as a verdict on this code.
 
     The record is written by `bench_gate.write_record` under
     ``test-evidence/foundation-gate.json``; it is read through the same
@@ -1414,6 +1426,10 @@ def _foundation_gate_line(wt: Path) -> list[str]:
         # does not parse" and "there is no file" are different states, and a
         # silent [] for the first would read as the second.
         return [f"foundation gate: record unreadable ({type(exc).__name__})"]
+    bind = _gate_record_stale(wt, base or "origin/main", body)
+    if bind:
+        return [f"foundation gate: stale ({bind}) -- the record was not "
+                f"measured on this commit, so it is not a verdict on it"]
     verdict = str(body.get("verdict") or "UNKNOWN")
     pop = body.get("population") or {}
     return [f"foundation gate: {verdict} (exit {body.get('exit_code', '?')}, "
@@ -1421,7 +1437,71 @@ def _foundation_gate_line(wt: Path) -> list[str]:
             f"{pop.get('measured', '?')}/{pop.get('tasks', '?')} tasks measured, "
             f"{pop.get('refused', 0)} refused, "
             f"{body.get('head_ref') or 'branch'} vs "
-            f"{body.get('base_ref') or 'base'}) -- advisory, not a blocker"]
+            f"{body.get('base_ref') or 'base'}, "
+            f"measured at {(str(body.get('head_commit') or ''))[:12]}) "
+            f"-- advisory, not a blocker"]
+
+
+def _gate_record_stale(wt: Path, base: str, body: dict) -> str:
+    """Why this record was not measured on the tree it sits in, or ``""``.
+
+    Two questions, and both are answered by git rather than by the record's
+    own claim about itself, because the record is the thing under suspicion.
+
+    ``head_commit`` -- the commit the gate measured -- must be the worktree's
+    HEAD, or an ancestor of it with NOTHING but the record committed since.
+    The second half is not a loophole, it is what an honest record looks like:
+    the gate runs on a clean tree, writes ``test-evidence/foundation-gate.json``
+    into it, and the member then commits that file -- so by the time the land
+    stage reads the record, HEAD has necessarily moved one commit past the one
+    the gate measured. Demanding equality would make every honestly-produced
+    record read as stale, and a check that always fires is switched off. What
+    is refused is the case the defect was: a record naming a commit that
+    changed the product, so the verdict is about code this branch is not.
+
+    ``base_commit`` must be a commit ``base`` contains (ancestor-or-equal,
+    since a base that has moved forward is still the baseline the branch was
+    measured against). A record measured against some other base says nothing
+    about this branch's standing and is not a verdict on it.
+
+    The reason is a short phrase so the printed line stays one line, and it
+    carries the sha the record claims whenever the record claims one.
+    """
+    head = str(body.get("head_commit") or "").strip()
+    if not head:
+        return "the record carries no head_commit"
+    on_disk = git(["rev-parse", "HEAD"], wt).stdout.strip()
+    if not on_disk:
+        return "the worktree's HEAD cannot be read"
+    resolved = git(["rev-parse", "--verify", "--quiet", f"{head}^{{commit}}"],
+                   wt).stdout.strip()
+    if not resolved:
+        return f"measured {head[:12]}, which is not a commit here"
+    if resolved != on_disk:
+        # Not this commit. It is still this branch's record only if it is an
+        # ancestor and the commits after it touched the record alone -- and
+        # ``scratch/``, which `check` itself does not count as the branch's
+        # content (see the dirty-tree rule above): the member's PR text is
+        # written and committed around the same time as the record.
+        behind = git(["merge-base", "--is-ancestor", resolved, "HEAD"], wt)
+        if behind.returncode != 0:
+            return f"measured {resolved[:12]}, which is not on this branch"
+        touched = git(["diff", "--name-only", f"{resolved}..HEAD"],
+                      wt).stdout.split()
+        other = [f for f in touched
+                 if f != GATE_RECORD and not f.startswith("scratch/")]
+        if other:
+            return (f"measured {resolved[:12]}, and "
+                    f"{resolved[:12]}..HEAD also changed {other[0]}")
+    base_commit = str(body.get("base_commit") or "").strip()
+    if not base_commit:
+        return "the record carries no base_commit"
+    # ``merge-base --is-ancestor`` answers with the exit code and nothing else,
+    # which is what makes it usable here: git answers 1 for "no".
+    done = git(["merge-base", "--is-ancestor", base_commit, base], wt)
+    if done.returncode != 0:
+        return (f"measured against {base_commit[:12]}, which {base} does not "
+                f"contain")
 
 
 def check(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = "") -> tuple[bool, str]:
@@ -1489,7 +1569,7 @@ def check(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = "") 
     if why:
         return False, why
     return True, " | ".join(results + ["every package proved"]
-                            + _foundation_gate_line(wt))
+                            + _foundation_gate_line(wt, base))
 
 
 # ---------------------------------------------------------------------------
