@@ -30,8 +30,6 @@ from __future__ import annotations
 import json
 from types import SimpleNamespace
 
-import pytest
-
 import delfin.agent.api_client as ac
 from delfin.agent import subagents as SA
 
