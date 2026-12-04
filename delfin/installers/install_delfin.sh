@@ -13,6 +13,8 @@
 #   bash install_delfin.sh --all               everything, ML stacks included
 #   bash install_delfin.sh --only crest,gxtb,ketcher
 #   bash install_delfin.sh --dry-run           print the plan, change nothing
+#   bash install_delfin.sh --ci                every failure names the step it
+#                                              died in; end with a step table
 #   bash install_delfin.sh --update            pull DELFIN, update it and every
 #                                              installed tool
 #   bash install_delfin.sh --repair            check everything and fix what is
@@ -44,6 +46,10 @@
 #   --extras LIST     pip extras for DELFIN (default: agent,docs; add pdf for
 #                     the PDF viewer, PyMuPDF, AGPL-3.0)
 #   --dry-run         print what would be done and change nothing
+#   --ci              continuous-integration mode: each step is announced by
+#                     number and name, every failure names the step it happened
+#                     in, and the run ends with a table of every step and its
+#                     seconds (DELFIN_CI=1 works as well)
 #   --list            print every tool that can be installed, by group
 #   --update          update instead of install (--only limits it)
 #   --repair          repair instead of install (--only limits it)
@@ -75,6 +81,27 @@ STEP="reading the options"
 LOG_FILE=""
 EXPECTED_EXIT=0
 TEE_PIDS=()
+# --ci bookkeeping: one row per step with the seconds it took, printed when the
+# run ends (success or failure) so a person reading CI logs sees where the time
+# went and where the run stopped. A step is closed when the next one starts.
+STEP_ROWS=()
+STEP_T0="$(date +%s)"
+STEP_NO=0
+close_step() {
+  [ "${CI_MODE:-0}" = 1 ] || return 0
+  STEP_ROWS+=("$(( $(date +%s) - STEP_T0 ))s|$STEP")
+}
+# step NAME: announce and time a step. In --dry-run and --ci mode every step is
+# announced, so --dry-run alone already prints the ordered plan of the profile.
+step() {
+  close_step
+  STEP="$1"
+  STEP_T0="$(date +%s)"
+  STEP_NO=$((STEP_NO + 1))
+  if [ "$DRY_RUN" = 1 ] || [ "${CI_MODE:-0}" = 1 ]; then
+    log "step $STEP_NO: $STEP"
+  fi
+}
 # The tee processes of the log (start_log) are waited for, so nothing they
 # still hold is printed after the shell prompt has come back.
 end_log() {
@@ -84,6 +111,24 @@ end_log() {
 }
 on_exit() {
   local status="$1"
+  if [ "${CI_MODE:-0}" = 1 ] && [ ${#STEP_ROWS[@]} -gt 0 ]; then
+    close_step
+    log "---- steps ----"
+    local i=0 row
+    for row in "${STEP_ROWS[@]}"; do
+      i=$((i + 1))
+      log "step $i  ${row%%|*}  ${row#*|}"
+    done
+  fi
+  # die() names the reason but stays silent about the place; on_exit names the
+  # step only for unexpected exits. In --ci mode a CI reader needs both, so the
+  # die path gets its step line here. The final FAILED exit (tools that failed
+  # although the run itself completed) is not a step failure: the summary above
+  # already names those.
+  if [ "$status" -ne 0 ] && [ "$EXPECTED_EXIT" = 1 ] && [ "${CI_MODE:-0}" = 1 ] \
+      && [ "$STEP" != "printing the summary" ]; then
+    printf '[delfin-install] step "%s" failed (exit %s); the steps after it were not run.\n' "$STEP" "$status" >&2
+  fi
   if [ "$status" -ne 0 ] && [ "$EXPECTED_EXIT" != 1 ]; then
     if [ "$status" -ge 128 ]; then
       printf '[delfin-install] ERROR: stopped (signal %s) while %s.\n' "$((status - 128))" "$STEP" >&2
@@ -109,6 +154,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROFILE="${DELFIN_INSTALL_PROFILE:-standard}"
 ONLY="${DELFIN_INSTALL_ONLY:-}"
 DRY_RUN=0
+CI_MODE="${DELFIN_CI:-0}"
 LIST_ONLY=0
 MODE=install
 ASSUME_YES="${DELFIN_ASSUME_YES:-0}"
@@ -157,6 +203,7 @@ while [ $# -gt 0 ]; do
     --extras)    [ $# -ge 2 ] || die "--extras needs a list (may be empty)"; DELFIN_EXTRAS="$2"; shift 2 ;;
     --extras=*)  DELFIN_EXTRAS="${1#*=}"; shift ;;
     --dry-run)   DRY_RUN=1; shift ;;
+    --ci)        CI_MODE=1; shift ;;
     --list)      LIST_ONLY=1; shift ;;
     --update)    MODE=update; shift ;;
     --repair)    MODE=repair; shift ;;
@@ -452,7 +499,7 @@ ensure_venv() {
   fi
 
   if [ "$reuse" != 1 ]; then
-    STEP="creating the Python for DELFIN's venv"
+    step "creating the Python for DELFIN's venv"
     [ -n "$BASE_PYTHON" ] || bootstrap_python
     if [ -e "$VENV_DIR" ]; then
       aside="$VENV_DIR.before-$(date +%Y%m%d-%H%M%S)"
@@ -470,7 +517,7 @@ ensure_venv() {
     fi
   fi
   VENV_PY="$VENV_DIR/bin/python"
-  STEP="installing DELFIN into $VENV_DIR (pip)"
+  step "installing DELFIN into $VENV_DIR (pip)"
   log "installing DELFIN into $VENV_DIR"
   "$VENV_PY" -m pip install --upgrade pip wheel
   "$VENV_PY" -m pip install -e "$spec"
@@ -863,11 +910,11 @@ main() {
     catalog --list
     return 0
   fi
-  STEP="checking this machine"
+  step "checking this machine"
   [ "$(uname -s)" = Linux ] || die "this installer supports Linux"
   [ "$(uname -m)" = x86_64 ] || warn "the prebuilt tools are x86_64 builds; on $(uname -m) some will not install"
   resolve_repo
-  STEP="reading DELFIN's list of tools"
+  step "reading DELFIN's list of tools"
   select_tools
   local scheduler="none" scope
   if have sbatch; then scheduler="SLURM"; fi
@@ -877,26 +924,34 @@ main() {
   esac
   if [ -n "$ONLY" ]; then scope="$scope, only $ONLY"; fi
   log "plan: $scope | prefix $PREFIX | checkout $DELFIN_REPO | scheduler $scheduler"
-  STEP="checking what this run needs"
+  step "checking what this run needs"
   preflight
   confirm_all
   start_log
-  STEP="fetching DELFIN"
+  step "fetching DELFIN"
   ensure_repo
-  STEP="updating the checkout"
+  step "updating the checkout"
   if [ "$MODE" = update ]; then pull_checkout; fi
-  STEP="setting up DELFIN's venv"
+  step "setting up DELFIN's venv"
   ensure_venv
   if [ "$DRY_RUN" != 1 ]; then mkdir -p "$DELFIN_CALC_DIR" "$DELFIN_ARCHIVE_DIR"; fi
-  STEP="looking for ORCA"
-  find_orca
-  STEP="setting up OpenMPI"
-  if ! ensure_openmpi; then FAILED+=("openmpi"); fi
-  STEP="installing the tools"
+  if [ "$WANT_ORCA" = 1 ]; then
+    step "looking for ORCA"
+    find_orca
+  else
+    log "ORCA: not looked for (--no-orca)"
+  fi
+  if [ "$WANT_OPENMPI" = 1 ]; then
+    step "setting up OpenMPI"
+    if ! ensure_openmpi; then FAILED+=("openmpi"); fi
+  else
+    log "OpenMPI: not set up (--no-openmpi)"
+  fi
+  step "installing the tools"
   run_tools
-  STEP="writing the settings and ~/.delfin_env.sh"
+  step "writing the settings and ~/.delfin_env.sh"
   write_settings_and_env
-  STEP="printing the summary"
+  step "printing the summary"
   summary
   if [ ${#FAILED[@]} -gt 0 ]; then
     EXPECTED_EXIT=1
