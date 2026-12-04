@@ -13,7 +13,8 @@ whose behaviour nobody had seen.
 
     {"probes": [{"name": "inline-xyz", "prompt": "...", "workspace": "empty" | "repo",
                  "turns": 20}],
-     "provider": "kit", "model": "..."}      # default: the member's own
+     "provider": "kit", "model": "...",      # default: the member's own
+     "grants": ["eln-test"]}                 # optional: operator grants by name
 
 At most three probes; a name is ``[a-z0-9-]{1,40}``; a prompt at most 2000
 characters; at most 40 turns. Output: ``scratch/realrun/<probe>-<side>.jsonl``
@@ -24,33 +25,70 @@ tokens, seconds and error per probe and side, then each final answer.
 The side's code is the member's, so each run starts in the branch cage
 (``branch_cage.run``): the run's HOME and workspace are its only writable
 trees, the code copy is read-only, the person's home and its secrets are
-absent, and the environment holds the provider key and nothing else of
-the harness's. The network is the cage's own: the run reaches the
-provider's endpoint (``provider_endpoint``) through the cage's forwarder
-and nothing else -- not a service on the host's loopback, not another
-host. A provider whose endpoint is not known here gets no run. The key
-is in the run's environment because the run's own client sends it; what
-the key can reach is the endpoint alone.
+absent, and the environment holds nothing of the harness's. The network
+is the cage's own: the run reaches the provider's endpoint
+(``provider_endpoint``) through the cage's forwarder and nothing else --
+not a service on the host's loopback, not another host. A provider whose
+endpoint is not known here gets no run.
+
+The run holds no credential. What a branch's code can read it can print,
+encode and commit, and a redaction of the output has to recognise every
+encoding to stop it -- which no redaction can (a review on 2026-12-04 got
+a granted token through 19 of 22 encodings it tried). So the provider key
+never enters the cage: the run's client is given a placeholder
+(:data:`PLACEHOLDER`) under the key's name, and the cage's forwarder
+answers the endpoint itself (``branch_cage.Injection``), drops whatever
+credential header the run sent, adds the real key and sends the request
+on, over TLS of its own, verifying the provider's certificate. It sends
+on only the provider API calls a run makes (:func:`provider_routes`:
+chat completions and the model list; the messages API for Anthropic),
+POST and GET. The key exists in this process alone. Redaction of the
+output (:func:`_redact`) stays, as a second line behind that, not as the
+reason a key does not leave.
 
 Each run is ``python -P -m delfin.agent.cli chat`` with ``PYTHONPATH`` on
 the side's code copy, checked to import from there: ``-P`` because a
 ``repo`` workspace is itself a copy of the repository, which ``python
 -m`` would otherwise put first on the path (all six runs of one member
-were refused by that check, 2026-11-24). The key is read with DELFIN's
-own loader in this process and given to the child in its environment
-only; DELFIN copies it into the child's HOME, which is why that HOME is
-always removed.
+were refused by that check, 2026-11-24).
+
+Grants. A probe that must reach a service besides the model -- the group's
+ELN test instance -- asks for an operator's grant by name (``"grants"``).
+A grant is defined in the operator's settings only,
+``agent.swarm.realrun_grants`` (:func:`resolve_grants`), and is honoured
+only for the runs its ``waves`` list names, for the members its optional
+``members`` list names, and only with credential names from
+:data:`GRANTABLE_CREDENTIALS`, a table in code that no setting widens:
+never a model key, a GitHub token or SSH material. A granted credential is
+spent the way the model key is: the forwarder answers the grant's hosts
+itself, adds the credential's header (``Authorization: Bearer`` for the
+ELN), passes only the routes the credential's table entry lists (the ELN
+tools' routes; never the token, user or admin endpoints) and relays no
+response that carries the value back in any spelling
+:func:`secret_in` knows. The run gets the credential's name with a
+placeholder value, so its client's code path runs. Each grant used or
+refused is recorded in the run's events, by name; no value is ever
+recorded.
+
+Temporary trees. Each run's HOME and workspace live under
+``<tmp>/delfin-realrun-*`` and are removed when the run ends; a harness
+killed in the middle leaves them, so :func:`sweep_stale` removes such
+trees once they are old and no process uses them (each wave start and
+each tick).
 """
 from __future__ import annotations
 
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import tempfile
 import time
 from pathlib import Path
+from types import MappingProxyType
+from urllib.parse import urlsplit
 
 from . import wave
 
@@ -64,6 +102,240 @@ PROVIDER_KEYS = {"kit": "KIT_TOOLBOX_API_KEY", "blablador": "BLABLADOR_API_KEY",
 #: (``api_client.create_client``); the two hosted ones are the client's.
 _FIXED_ENDPOINTS = {"openai": "https://api.openai.com/v1",
                     "anthropic": "https://api.anthropic.com/v1"}
+
+
+#: What a caged run holds where a credential would be: the variable is set,
+#: so the client's code path runs, and the value is worth nothing.
+PLACEHOLDER = "delfin-realrun-placeholder-not-a-credential"
+
+#: How the forwarder spends each provider's key: the header and its form.
+_PROVIDER_HEADER = {"kit": ("Authorization", "Bearer {}"),
+                    "blablador": ("Authorization", "Bearer {}"),
+                    "openai": ("Authorization", "Bearer {}"),
+                    "anthropic": ("x-api-key", "{}")}
+#: The API calls a run makes, below the endpoint's own path: the
+#: OpenAI-compatible client (``api_client.OpenAIClient``: chat completions;
+#: ``model_capabilities._models_url``: the model list) and the Anthropic one.
+_OPENAI_ROUTES = (("POST", "/chat/completions"), ("GET", "/models"))
+_ANTHROPIC_ROUTES = (("POST", "/messages"), ("POST", "/messages/count_tokens"),
+                     ("GET", "/models"))
+
+
+def provider_routes(provider: str, endpoint: str) -> tuple:
+    """``(METHOD, path regex)`` pairs the forwarder sends on to *provider*'s
+    *endpoint*; the endpoint's path is their prefix."""
+    base = re.escape(urlsplit(endpoint).path.rstrip("/"))
+    table = _ANTHROPIC_ROUTES if provider == "anthropic" else _OPENAI_ROUTES
+    return tuple((m, base + re.escape(p)) for m, p in table)
+
+
+#: The ELN routes a granted ELN token is spent on: the reads the ELN tools
+#: make and the writes ``eln_write`` makes after a person's approval
+#: (``eln_routes.ELN_ROUTES``). Never ``authentication/token`` (mints a
+#: token), the user, admin and ui_state endpoints, or the deleting ones.
+_ELN_ROUTES = (("GET", "/api/v1/collections"),
+               ("POST", "/api/v1/search/[a-z_]+"),
+               ("POST", "/api/v1/samples"),
+               ("POST", "/api/v1/reactions"),
+               ("POST", "/api/v1/research_plans"),
+               ("POST", "/api/v1/attachments/upload_chunk"),
+               ("POST", "/api/v1/attachments/upload_chunk_complete"),
+               ("POST", "/api/v1/attachments"))
+
+#: The credential NAMES an operator's grant may hand a real run, and how
+#: the forwarder spends each one: header, form, routes. A table in code,
+#: never a setting: no grant can name a model key (the run's own provider
+#: key is spent apart, :data:`PROVIDER_KEYS`), a GitHub token or SSH
+#: material. ``CHEMOTION_USER`` was here while the value went into the
+#: run's HOME; the forwarder needs the token alone (``eln_api``: every
+#: call is ``Authorization: Bearer``), so the user name is not granted.
+GRANTABLE_CREDENTIALS = MappingProxyType({
+    "CHEMOTION_API_TOKEN": MappingProxyType(
+        {"header": "Authorization", "form": "Bearer {}", "routes": _ELN_ROUTES}),
+})
+#: The variables a grant may set in the run's environment: addresses, never
+#: secrets (:func:`resolve_grants` refuses a value holding a granted one).
+GRANTABLE_ENV = frozenset({"DELFIN_ELN_URL"})
+#: Grants one request may name.
+MAX_GRANTS = 4
+_HOST_LABEL = re.compile(r"^(?!-)[a-z0-9-]{1,63}(?<!-)$")
+
+
+def grant_host(entry) -> tuple[str, int]:
+    """``(host, port)`` of one host a grant names: ``"name"`` or
+    ``"name:port"`` (443 by default). No scheme, path, user part or
+    wildcard; an IP literal only as written. Raises ``ValueError``."""
+    import ipaddress
+    text = str(entry or "").strip()
+    if (not text or len(text) > 260 or "://" in text
+            or any(c in text for c in "*/@?#\\%") or any(c.isspace() for c in text)):
+        raise ValueError(f"{text[:80]!r} is not a host name")
+    parts = urlsplit("//" + text)
+    port = parts.port                 # ValueError for a bad port
+    if port is None:
+        if text.endswith(":"):
+            raise ValueError(f"{text[:80]!r} names no port after its colon")
+        port = 443
+    elif port == 0:
+        raise ValueError(f"{text[:80]!r}: port 0 is not a port")
+    host = parts.hostname or ""
+    try:
+        return str(ipaddress.ip_address(host)), port
+    except ValueError:
+        pass
+    labels = host.split(".")
+    if len(host) > 253 or len(labels) < 2 or not all(_HOST_LABEL.match(x) for x in labels):
+        raise ValueError(f"{text[:80]!r} is not a host name")
+    return host, port
+
+
+def _requested_grants(req: dict) -> tuple[list[str], list[str]]:
+    """The grant names *req* asks for, and notes on what was dropped. A
+    definition written into realrun.json is never read: only its name."""
+    raw = req.get("grants") if isinstance(req, dict) else None
+    notes: list[str] = []
+    if isinstance(raw, dict):
+        notes.append("realrun.json defines grants; a grant is the operator's, so "
+                     "only the names were read")
+        raw = list(raw)
+    if raw is None:
+        return [], notes
+    if not isinstance(raw, list):
+        return [], notes + ["realrun.json's grants is not a list of names; none was asked for"]
+    names: list[str] = []
+    for item in raw:
+        name = str(item) if isinstance(item, str) else ""
+        if not _NAME.match(name):
+            notes.append("an entry of grants is not a grant name [a-z0-9-]{1,40}")
+        elif name not in names:
+            names.append(name)
+    if len(names) > MAX_GRANTS:
+        notes.append(f"at most {MAX_GRANTS} grants; the rest were not asked for")
+        names = names[:MAX_GRANTS]
+    return names, notes
+
+
+def _holds(text: str, secret: str) -> bool:
+    if not secret:
+        return False
+    return secret in text or bool(len(secret) >= _MIN_SECRET and secret_in(text, secret))
+
+
+def _member_listed(tid: str, members) -> bool:
+    """Whether a grant's ``members`` entry names *tid*: an exact task id,
+    or a prefix written with a trailing ``*`` (``"p1-*"``)."""
+    for m in members:
+        m = str(m)
+        if m.endswith("*") and len(m) > 1 and tid.startswith(m[:-1]):
+            return True
+        if m == tid:
+            return True
+    return False
+
+
+def resolve_grants(run_name: str, requested, *, member: str = "",
+                   provider_key: str = "") -> dict:
+    """What the operator grants member *member* of run *run_name* of the
+    grants *requested*.
+
+    Input: the grant names the member asked for; the operator's
+    ``agent.swarm.realrun_grants`` (``wave.settings``, the operator's own
+    settings file -- nothing the member wrote is read). A grant is honoured
+    whole or not at all: it must exist there, list *run_name* in its
+    ``waves``, list *member* in its ``members`` when it has that key (an
+    exact task id, or a prefix ending in ``*``), name one credential from
+    :data:`GRANTABLE_CREDENTIALS` that is stored for the operator, only
+    hosts :func:`grant_host` accepts, and only variables in
+    :data:`GRANTABLE_ENV` whose values hold no granted credential (nor
+    *provider_key*).
+
+    Output: ``{"credentials": {NAME: value}, "hosts": [(host, port)],
+    "inject": [(host, port, NAME)], "env": {NAME: value}, "used": [{"grant",
+    "credentials", "hosts"}], "refused": [{"grant", "why"}]}``. ``inject``
+    says which credential the forwarder adds for which host; ``used`` and
+    ``refused`` carry names only; the values are in ``credentials`` alone."""
+    out: dict = {"credentials": {}, "hosts": [], "inject": [], "env": {}, "used": [],
+                 "refused": []}
+    try:
+        table = wave.settings().get("realrun_grants") or {}
+    except Exception:
+        table = {}
+    if not isinstance(table, dict):
+        table = {}
+    from delfin.agent.credentials import load_credential
+    for name in requested:
+        spec = table.get(name)
+        why = ""
+        creds: dict[str, str] = {}
+        hosts: list[tuple[str, int]] = []
+        env: dict[str, str] = {}
+        if not isinstance(spec, dict):
+            why = "no grant of this name in the operator's settings (agent.swarm.realrun_grants)"
+        else:
+            waves = spec.get("waves")
+            members = spec.get("members")
+            cnames = spec.get("credentials") or []
+            if not isinstance(waves, list) or run_name not in [str(w) for w in waves]:
+                why = f"the grant does not list the run {run_name} in its waves"
+            elif members is not None and not (isinstance(members, list) and members):
+                why = "the grant's members is not a list of task ids"
+            elif members is not None and not _member_listed(str(member), members):
+                why = f"the grant does not list the member {str(member)[:60]} in its members"
+            elif not isinstance(cnames, list) or not cnames:
+                why = "the grant names no credential list"
+            else:
+                for c in cnames:
+                    c = str(c)
+                    if c not in GRANTABLE_CREDENTIALS:
+                        why = (f"{c[:60]} is not a grantable credential (grantable: "
+                               + ", ".join(sorted(GRANTABLE_CREDENTIALS)) + ")")
+                        break
+                    value = load_credential(c) or ""
+                    if not value:
+                        why = f"{c} is not stored for the operator on this host"
+                        break
+                    creds[c] = value
+            if not why and len(creds) > 1:
+                why = ("the grant names more than one credential; a grant spends one, "
+                       "added to every request to its hosts")
+            if not why:
+                for h in spec.get("hosts") or []:
+                    try:
+                        hosts.append(grant_host(h))
+                    except ValueError as exc:
+                        why = f"host {exc}"
+                        break
+                if not why and not hosts:
+                    why = "the grant names no host to spend its credential at"
+            if not why and any(h in out["hosts"] for h in hosts):
+                why = "a host of this grant is already another grant's"
+            if not why:
+                held = [provider_key, *out["credentials"].values(), *creds.values()]
+                given = spec.get("env") or {}
+                if not isinstance(given, dict):
+                    why = "the grant's env is not a mapping"
+                for k, v in (given.items() if not why else ()):
+                    k, v = str(k), v if isinstance(v, str) else None
+                    if k not in GRANTABLE_ENV:
+                        why = (f"{k[:60]} is not a grantable variable (grantable: "
+                               + ", ".join(sorted(GRANTABLE_ENV)) + ")")
+                    elif v is None or len(v) > 2000 or any(ord(ch) < 32 for ch in v):
+                        why = f"{k}'s value is not one line of text"
+                    elif any(_holds(v, s) for s in held):
+                        why = f"{k}'s value holds a granted credential; a variable is never a secret"
+                    if why:
+                        break
+                    env[k] = v
+        if why:
+            out["refused"].append({"grant": name, "why": why})
+            continue
+        out["credentials"].update(creds)
+        out["hosts"] += [h for h in hosts if h not in out["hosts"]]
+        out["inject"] += [(h, p, c) for h, p in hosts for c in sorted(creds)]
+        out["env"].update(env)
+        out["used"].append({"grant": name, "credentials": sorted(creds),
+                            "hosts": [f"{h}:{p}" for h, p in hosts]})
+    return out
 
 
 def provider_endpoint(provider: str) -> str:
@@ -176,6 +448,30 @@ def credential_forms(secret: str) -> list[tuple[str, re.Pattern]]:
         ("hex", _tolerant(raw.hex(), ignore_case=True)),
     ]
     return forms
+
+
+def credential_spellings(secret: str) -> list[tuple[str, str]]:
+    """``(form name, text)``: the spellings :func:`credential_forms`
+    matches, in the same order, each as one string with no separator. The
+    forwarder's stream seeks them in the relayed text with its separators
+    taken out (``branch_cage._Spread``): a pattern needs the spread value
+    inside one window, a plain search on the stripped text does not."""
+    import base64
+    import codecs
+    if not secret or len(secret) < _MIN_SECRET:
+        return []
+    raw = secret.encode("utf-8", "surrogateescape")
+    return [
+        ("plain", secret),
+        ("reversed", secret[::-1]),
+        ("rot13", codecs.encode(secret, "rot13")),
+        ("percent-encoded", "".join(f"%{b:02X}" for b in raw)),
+        ("json-escaped", "".join("\\u%04x" % ord(c) for c in secret)),
+        ("base64", base64.b64encode(raw).decode().rstrip("=")),
+        ("base64", base64.urlsafe_b64encode(raw).decode().rstrip("=")),
+        ("base32", base64.b32encode(raw).decode().rstrip("=")),
+        ("hex", raw.hex()),
+    ]
 
 
 #: A run of characters that a base64, base32 or hex encoding of the key could
@@ -327,6 +623,13 @@ def _redact(text: str, secrets=()) -> str:
     removed. *secrets* are the keys this run was granted; the plain value of
     a held credential is removed either way."""
     for secret in sorted(set(s for s in secrets if s), key=len, reverse=True):
+        if len(secret) < _MIN_SECRET:
+            # Too short for the encoded forms (a granted user name): the
+            # value itself, where it stands as a word.
+            if len(secret) >= 3:
+                text = re.sub(r"(?<![A-Za-z0-9])" + re.escape(secret) + r"(?![A-Za-z0-9])",
+                              "[redacted:credential]", text)
+            continue
         text = redact_secret(text, secret)
     try:
         from delfin.agent.bug_report import redact_for_report
@@ -403,12 +706,74 @@ def _summary(log) -> dict:
             "answer": (result.get("text") or "")[-1200:], "error": (result.get("error") or "")[:300]}
 
 
+def injections(provider: str, endpoint: str, key: str, grants: dict | None = None) -> list:
+    """The forwarder's :class:`branch_cage.Injection` list for one run: the
+    model *endpoint* with *key* (when there is one) on the provider's routes,
+    streamed and cut where the key appears; each granted ``(host, port, NAME)`` with its credential on the
+    routes :data:`GRANTABLE_CREDENTIALS` lists for NAME, buffered and
+    scanned for the value in every spelling :func:`secret_in` knows. The
+    ELN routes are prefixed with the path of the grant's ``DELFIN_ELN_URL``
+    when that URL names the host. Raises ``ValueError`` when a grant names
+    the model endpoint itself."""
+    from .branch_cage import Injection, _endpoint_address
+    grants = grants or {}
+    out: list = []
+    ep = _endpoint_address(endpoint)
+    if key and provider in _PROVIDER_HEADER:
+        header, form = _PROVIDER_HEADER[provider]
+        out.append(Injection(ep[0], ep[1], header=header, value=form.format(key),
+                             secret=key, routes=provider_routes(provider, endpoint),
+                             tls=urlsplit(endpoint).scheme == "https", stream=True,
+                             scan=lambda text, _v=key: secret_in(text, _v),
+                             spellings=[t for _, t in credential_spellings(key)]))
+    creds = grants.get("credentials") or {}
+    eln = urlsplit(str((grants.get("env") or {}).get("DELFIN_ELN_URL") or ""))
+    for host, port, name in grants.get("inject") or []:
+        if (str(host).lower(), int(port)) == (ep[0].lower(), ep[1]):
+            raise ValueError(f"a grant names the model endpoint {host}:{port}; its "
+                             "credential is the provider key's alone")
+        use = GRANTABLE_CREDENTIALS[name]
+        value = str(creds[name])
+        prefix = ""
+        try:
+            if (eln.hostname or "").lower() == str(host).lower() and (eln.port or 443) == port:
+                prefix = re.escape(eln.path.rstrip("/"))
+        except ValueError:
+            prefix = ""
+        out.append(Injection(host, port, header=use["header"], value=use["form"].format(value),
+                             secret=value, routes=[(m, prefix + p) for m, p in use["routes"]],
+                             scan=lambda text, _v=value: secret_in(text, _v)))
+    return out
+
+
 def _one(probe: dict, side: str, code: Path, provider: str, model: str, key: str,
-         out: Path, *, worktree: Path | None = None) -> dict:
+         out: Path, *, worktree: Path | None = None, grants: dict | None = None) -> dict:
     """One probe on one side; the row ``_summary`` makes of its log. The log
     is written below ``worktree`` (``scratch/realrun/<probe>-<side>.jsonl``)
-    through ``member_files``; without a worktree, below ``out`` itself."""
+    through ``member_files``; without a worktree, below ``out`` itself.
+    ``grants`` is :func:`resolve_grants`' answer: its hosts and the model
+    endpoint are answered by the cage's forwarder, which adds *key* and the
+    granted credentials (:func:`injections`); the run's environment holds
+    the credentials' names with :data:`PLACEHOLDER` values, and the
+    grants' variables."""
     from .branch_cage import remove_tree
+    grants = grants or {}
+    creds = {str(k): str(v) for k, v in (grants.get("credentials") or {}).items() if v}
+    granted_env = {str(k): str(v) for k, v in (grants.get("env") or {}).items()}
+    secrets = (key, *creds.values())
+    endpoint = provider_endpoint(provider)
+    if not endpoint:
+        return {"error": f"the run was not started: no endpoint is known for the "
+                         f"provider {provider!r}, so the cage has nowhere to forward to"}
+    try:
+        inject = injections(provider, endpoint, key, grants)
+    except ValueError as exc:
+        return {"error": f"the run was not started: {exc}"}
+    # Names only, with values worth nothing: the run's client sends them and
+    # the forwarder replaces them (``branch_cage.Injection``).
+    placeholders = {name: PLACEHOLDER for name in
+                    ([PROVIDER_KEYS[provider]] if key and provider in PROVIDER_KEYS else [])
+                    + sorted(creds)}
     # Not TemporaryDirectory: its cleanup recurses, and the run writes here.
     tmp = Path(tempfile.mkdtemp(prefix="delfin-realrun-"))
     try:
@@ -422,16 +787,10 @@ def _one(probe: dict, side: str, code: Path, provider: str, model: str, key: str
         # the branch cage: its HOME and workspace the only writable trees,
         # the code read-only, the person's home and its secrets absent. The
         # network is the cage's own, with a forwarder to the provider's
-        # endpoint and to nothing else; the provider key is the one
-        # variable handed in on purpose.
-        endpoint = provider_endpoint(provider)
-        if not endpoint:
-            return {"error": f"the run was not started: no endpoint is known for the "
-                             f"provider {provider!r}, so the cage has nowhere to forward to"}
+        # endpoint (and a grant's hosts) and to nothing else, which holds
+        # every credential the run uses; the run holds placeholders.
         base_env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"),
                     "LANG": "C.UTF-8", "PYTHONPATH": str(code)}
-        grant = ({PROVIDER_KEYS[provider]: key}
-                 if key and provider in PROVIDER_KEYS else None)
         # systemd-run (wave._scoped) reaches the user manager through these;
         # the cage removes them before the run starts.
         outer = {name: os.environ[name] for name in ("XDG_RUNTIME_DIR",
@@ -441,8 +800,10 @@ def _one(probe: dict, side: str, code: Path, provider: str, model: str, key: str
         def caged(cmd, *, timeout, wrap=None):
             from . import branch_cage
             return branch_cage.run(cmd, worktree=ws, read=[code], home=home,
-                                   base_env=base_env, env={"DELFIN_NO_BROWSER": "1"},
-                                   grant=grant, endpoint=endpoint, cwd=ws,
+                                   base_env=base_env,
+                                   env={**granted_env, "DELFIN_NO_BROWSER": "1"},
+                                   grant=placeholders or None, endpoint=endpoint,
+                                   inject=inject, cwd=ws,
                                    timeout=timeout, wrap=wrap, outer_env=outer)
 
         from .branch_cage import CageUnavailable
@@ -455,7 +816,7 @@ def _one(probe: dict, side: str, code: Path, provider: str, model: str, key: str
         if not where.stdout.strip().startswith(os.path.realpath(code)):
             return {"error": "the run imported DELFIN from elsewhere: "
                              + _redact(where.stdout.strip() or where.stderr[-200:],
-                                       secrets=(key,))}
+                                       secrets=secrets)}
         cmd = [sys.executable, "-P", "-m", "delfin.agent.cli", "chat", "-p", probe["prompt"],
                "--cwd", str(ws), "--provider", provider, "--model", model,
                "--permission-mode", "default", "--unattended", "--isolate",
@@ -472,13 +833,12 @@ def _one(probe: dict, side: str, code: Path, provider: str, model: str, key: str
         except subprocess.TimeoutExpired as exc:
             text = (exc.stdout or "") if isinstance(exc.stdout, str) else ""
             text += "\n(timed out after 1500 s)"
-        # Every form of the granted key goes before anything reaches the
-        # member's tree: the run's output is the model's and the member's to
-        # read, commit and quote, so a key that survives here in any
-        # spelling leaves the host with the branch. Reassembled FIRST: a
-        # key the model printed arrives one token per event, and a redaction
-        # of each event on its own sees no key at all.
-        text = _redact(_reassemble(text), secrets=(key,))
+        # A second line, not the first: the run never held a key (the
+        # forwarder adds them), so its output cannot carry one; the forms
+        # this removes are what an output might hold if that ever failed.
+        # Reassembled FIRST: text the model printed arrives one token per
+        # event, and a redaction of each event on its own sees nothing.
+        text = _redact(_reassemble(text), secrets=secrets)
         # Into the member's worktree through member_files: a link planted at
         # the log's name would otherwise take the write wherever it points.
         from . import member_files
@@ -514,6 +874,14 @@ def run(run_name: str, tid: str) -> dict:
         from delfin.agent.credentials import load_credential
         key = load_credential(PROVIDER_KEYS[provider]) or ""
     repo = Path(st.get("repo") or ".")
+    asked, grant_notes = _requested_grants(req)
+    grants = resolve_grants(run_name, asked, member=tid, provider_key=key)
+    for g in grants["used"]:
+        wave.record(run_name, "realrun_grant", tid, grant=g["grant"], outcome="granted",
+                    credentials=g["credentials"], hosts=g["hosts"])
+    for g in grants["refused"]:
+        wave.record(run_name, "realrun_grant", tid, grant=g["grant"], outcome="refused",
+                    why=g["why"])
     from . import member_files
     out = wt / "scratch" / "realrun"
     member_files.mkdir(wt, "scratch/realrun")      # never over a link of the member's
@@ -529,17 +897,29 @@ def run(run_name: str, tid: str) -> dict:
         for probe in req["probes"]:
             for side in sides:
                 row = _one(probe, side, Path(codes) / side, provider, model, key, out,
-                           worktree=wt)
+                           worktree=wt, grants=grants)
                 rows.append({"probe": probe["name"], "side": side, **row})
     finally:
         remove_tree(codes)
-    granted = (key,)
+    granted = (key, *grants["credentials"].values())
     key = ""
+    grants["credentials"] = {}
     lines = [f"# Real runs for {run_name}/{tid}", "",
              f"{provider} / {model}; each probe on the base ({sides['base']}) and on the "
-             "branch HEAD, fresh HOME and workspace each.", "",
-             "| probe | side | stop | tool calls | in tok | out tok | s | error |",
-             "|---|---|---|---|---|---|---|---|"]
+             "branch HEAD, fresh HOME and workspace each.", ""]
+    for g in grants["used"]:
+        lines.append(f"Grant {g['grant']}: granted -- credential "
+                     f"{', '.join(g['credentials'])}, added by the harness's forwarder to "
+                     f"requests to {', '.join(g['hosts']) or '(none)'} (https upstream); the "
+                     "run itself holds a placeholder.")
+    for g in grants["refused"]:
+        lines.append(f"Grant {g['grant']}: NOT granted, the probes ran without it -- {g['why']}.")
+    for note in grant_notes:
+        lines.append(f"Grants: {note}.")
+    if grants["used"] or grants["refused"] or grant_notes:
+        lines.append("")
+    lines += ["| probe | side | stop | tool calls | in tok | out tok | s | error |",
+              "|---|---|---|---|---|---|---|---|"]
     for r in rows:
         lines.append(f"| {r['probe']} | {r['side']} | {r.get('stop')} | {r.get('tools')} | "
                      f"{r.get('in')} | {r.get('out')} | {r.get('s')} | "
@@ -552,3 +932,97 @@ def run(run_name: str, tid: str) -> dict:
     wave.record(run_name, "realrun", tid, rows=[{k: r.get(k) for k in ("probe", "side", "stop", "tools", "error")}
                                                 for r in rows])
     return {"run": run_name, "id": tid, "rows": rows, "summary": str(out / "summary.md")}
+
+
+def known_secrets() -> tuple:
+    """Every value a real run's harness may hold: each provider's key and
+    each grantable credential, as stored for the operator. For redacting a
+    text that was made outside :func:`run` (a refusal it raised)."""
+    from delfin.agent.credentials import load_credential
+    out = []
+    for name in (*PROVIDER_KEYS.values(), *GRANTABLE_CREDENTIALS):
+        try:
+            value = load_credential(name) or ""
+        except Exception:
+            value = ""
+        if value:
+            out.append(value)
+    return tuple(out)
+
+
+def redact_note(text) -> str:
+    """*text* through :func:`_redact` with :func:`known_secrets`: what the
+    stage says to a member about a run that failed."""
+    try:
+        return _redact(str(text), secrets=known_secrets())
+    except Exception:
+        return "(the reason could not be shown)"
+
+
+#: A real run's temporary tree older than this, and used by no process, is
+#: a leftover of a harness that was stopped in the middle (a run's own
+#: limit is 1500 s).
+STALE_SECONDS = 6 * 3600
+
+
+def _paths_in_use() -> set:
+    """The directories and files live processes of this host hold: each
+    one's working directory, root and open descriptors, resolved. What
+    cannot be read (another account's processes) is left out."""
+    held: set = set()
+    try:
+        pids = [p for p in os.listdir("/proc") if p.isdigit()]
+    except OSError:
+        return held
+    for pid in pids:
+        base = f"/proc/{pid}"
+        links = [f"{base}/cwd", f"{base}/root"]
+        try:
+            links += [f"{base}/fd/{fd}" for fd in os.listdir(f"{base}/fd")]
+        except OSError:
+            pass
+        for link in links:
+            try:
+                target = os.readlink(link)
+            except OSError:
+                continue
+            if target.startswith("/"):
+                held.add(target.split(" (deleted)")[0])
+    return held
+
+
+def sweep_stale(*, max_age_s: float = STALE_SECONDS, tmp=None, now=None) -> list[str]:
+    """Remove the ``delfin-realrun-*`` trees under *tmp* (default: the
+    temporary directory) that this account owns, that are older than
+    *max_age_s* and that no live process uses (:func:`_paths_in_use`).
+    Returns the paths removed; never raises. A run's trees are removed when
+    it ends; these are the ones a killed harness left, with a run's HOME
+    and copies of the member's code in them."""
+    removed: list[str] = []
+    try:
+        base = Path(tmp or tempfile.gettempdir())
+        now = time.time() if now is None else now
+        uid = os.getuid()
+        old = []
+        for p in base.glob("delfin-realrun-*"):
+            try:
+                st = os.lstat(p)
+            except OSError:
+                continue
+            if (stat.S_ISDIR(st.st_mode) and st.st_uid == uid
+                    and now - st.st_mtime > max_age_s):
+                old.append(str(p))
+        if not old:
+            return removed
+        held = _paths_in_use()
+        from .branch_cage import remove_tree
+        for p in old:
+            real = os.path.realpath(p)
+            if any(h == real or h.startswith(real + "/") for h in held):
+                continue
+            remove_tree(p)
+            if not os.path.lexists(p):
+                removed.append(p)
+    except Exception:
+        pass
+    return removed
