@@ -607,7 +607,72 @@ def _openalex_search(query: str, max_results: int, timeout_s: int) -> list[dict]
     return hits
 
 
+def _wikipedia_fulltext(query: str, lang: str, max_results: int,
+                        timeout_s: int) -> list[dict]:
+    """Articles whose TEXT matches, from one Wikipedia's search API.
+
+    The opensearch below matches title prefixes only: "Chemotion ELN" finds
+    nothing there, while the full-text search finds the article that lists
+    Chemotion (measured from the Pi, 2026-12-04)."""
+    try:
+        url = f"https://{lang}.wikipedia.org/w/api.php?" + urllib.parse.urlencode({
+            "action": "query", "list": "search", "srsearch": query,
+            "srlimit": max(1, min(int(max_results), 10)), "srprop": "snippet",
+            "format": "json"})
+        body = _fetch_bytes(url, timeout_s)[0]
+        found = json.loads(body.decode("utf-8", errors="replace"))["query"]["search"]
+    except Exception:
+        return []
+    hits: list[dict] = []
+    for item in found if isinstance(found, list) else []:
+        title = str((item or {}).get("title") or "").strip()
+        if not title:
+            continue
+        snippet = _html.unescape(re.sub(r"<[^>]+>", "", str(item.get("snippet") or "")))
+        hits.append({
+            "title": title,
+            "url": f"https://{lang}.wikipedia.org/wiki/"
+                   + urllib.parse.quote(title.replace(" ", "_")),
+            "snippet": snippet.strip()[:300], "source": "wikipedia"})
+    return hits
+
+
 def _wikipedia_search(query: str, max_results: int, timeout_s: int) -> list[dict]:
+    """Wikipedia articles for *query* (no key): full text in the English
+    and the German Wikipedia, then title prefixes."""
+    for lang in ("en", "de"):
+        hits = _wikipedia_fulltext(query, lang, max_results, timeout_s)
+        if hits:
+            return hits
+    return _wikipedia_titles(query, max_results, timeout_s)
+
+
+#: Words a narrowed query leaves out: they find everything or nothing.
+_FILLER = frozenset("""
+the and for with from that this what which who how why when where about into
+der die das den dem des ein eine einer eines und oder mit von für fuer über
+ueber wie was wer warum wann wo ist sind auf aus bei zum zur im in an zu
+erzähl erzaehl mir mich bitte tell me please explain erklär erklaer
+hallo hello
+""".split())
+
+
+def _narrower(query: str) -> list[str]:
+    """Shorter versions of *query* to try when it finds nothing: its first
+    three content words, then its first one. A question written out in full
+    ("Chemotion ELN elektronisches Laborbuch open source KIT ...") matches
+    no keyless index as a whole; its leading terms usually name the thing."""
+    words = [w for w in re.findall(r"[\w.+-]+", query)
+             if len(w) > 2 and w.lower() not in _FILLER]
+    out: list[str] = []
+    for n in (3, 1):
+        cand = " ".join(words[:n])
+        if cand and cand.lower() != query.strip().lower() and cand not in out:
+            out.append(cand)
+    return out
+
+
+def _wikipedia_titles(query: str, max_results: int, timeout_s: int) -> list[dict]:
     """Article titles and links from Wikipedia's opensearch (no key)."""
     try:
         url = "https://en.wikipedia.org/w/api.php?" + urllib.parse.urlencode({
@@ -872,6 +937,7 @@ def web_search(query: str, *, max_results: int = 8,
             break
 
     source = "duckduckgo-html"
+    narrowed = ""
     if not hits:
         ia = _ddg_instant_answer(query, timeout_s)
         if ia:
@@ -884,13 +950,32 @@ def web_search(query: str, *, max_results: int = 8,
         # is the scholarly index a scientific question wants first;
         # Wikipedia's opensearch covers names and concepts. Each result
         # says which index it came from.
-        fallback = _openalex_search(query, max_results, timeout_s)
-        if fallback:
-            hits, source = fallback, "openalex"
-        else:
-            fallback = _wikipedia_search(query, max_results, timeout_s)
-            if fallback:
-                hits, source = fallback, "wikipedia"
+        #
+        # A long question finds nothing in either as a whole (Pi,
+        # 2026-12-04: "Chemotion ELN elektronisches Laborbuch open source
+        # KIT ..." -> no result, and the person got "search unavailable").
+        # Then its leading terms are tried, and the result says so.
+        started = time.monotonic()
+        for attempt in [query, *_narrower(query)]:
+            if attempt != query and time.monotonic() - started > 2 * timeout_s:
+                break
+            # Both indexes, articles first: OpenAlex alone answers an
+            # everyday question with whatever papers share a word ("Was ist
+            # eine Glovebox" -> two syntheses, Pi 2026-12-04), Wikipedia
+            # alone has no papers for a scientific one.
+            papers = _openalex_search(attempt, max_results, timeout_s)
+            articles = _wikipedia_search(attempt, max_results, timeout_s)
+            if papers and articles:
+                take = max(1, (max_results + 1) // 2)
+                hits = (articles[:take] + papers)[:max_results]
+                source = "wikipedia+openalex"
+            elif papers or articles:
+                hits = (papers or articles)[:max_results]
+                source = "openalex" if papers else "wikipedia"
+            if hits:
+                if attempt != query:
+                    narrowed = attempt
+                break
 
     if not hits:
         # "No results" and "the search engine refused to answer" look the
@@ -927,5 +1012,14 @@ def web_search(query: str, *, max_results: int = 8,
                 "query": query, "results": [], "result_count": 0,
                 "source": "duckduckgo-unavailable", "http_status": status}
 
-    return {"query": query, "results": hits, "result_count": len(hits),
-            "source": source}
+    out = {"query": query, "results": hits, "result_count": len(hits),
+           "source": source}
+    if narrowed:
+        out["searched_for"] = narrowed
+        out["note"] = (f"Nothing matched the whole query; these results are "
+                       f"for {narrowed!r}. The full web search was not "
+                       "available (the search engine refused automated "
+                       "requests), so these come from "
+                       + {"openalex": "OpenAlex", "wikipedia": "Wikipedia"}.get(
+                           source, "Wikipedia and OpenAlex") + ".")
+    return out
