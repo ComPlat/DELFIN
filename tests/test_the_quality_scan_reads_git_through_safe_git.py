@@ -92,8 +92,9 @@ def test_export_rev_reads_the_revision_through_safe_git(repo, observed):
         tree = quality.export_rev(repo, "HEAD", Path(room) / "head")
         assert (tree / "delfin" / "app.py").read_text().count("def ") == 2, \
             "the extracted tree is not the HEAD revision"
-    assert any(c[:1] == ["archive"] for c in calls), \
-        f"export_rev never called safe_git.run: {calls}"
+    assert any(c[:1] == ["ls-tree"] for c in calls) and any(
+        c[:1] == ["cat-file"] for c in calls), \
+        f"export_rev never read the tree through safe_git.run: {calls}"
     assert not plain, f"export_rev ran git outside safe_git: {plain}"
 
 

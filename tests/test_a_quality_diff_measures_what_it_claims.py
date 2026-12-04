@@ -576,3 +576,55 @@ def test_an_unknown_metrics_action_is_still_refused(capsys):
     with pytest.raises(SystemExit) as exc:
         cli.main(["metrics", "no-such-action-xyz"])
     assert exc.value.code == 2
+
+
+# ---------------------------------------------------------------------------
+# the branch cannot edit the measurement of itself
+# ---------------------------------------------------------------------------
+
+def test_export_ignore_in_the_branch_does_not_hide_its_own_change(
+        repo, tmp_path, capsys):
+    """A committed ``.gitattributes`` line ``<file> export-ignore`` made
+    ``git archive`` drop that file from the exported HEAD side, so a branch
+    could remove its own new callables (and dead names) from the diff its
+    PR carries, still reported as measured (review of #1006).
+
+    Input that fails it: exporting a revision with ``git archive``.
+    """
+    (repo / "delfin" / "agent" / "hidden.py").write_text(
+        '"""a new module"""\n\n\ndef hidden_new_one():\n    return 1\n')
+    (repo / ".gitattributes").write_text(
+        "delfin/agent/hidden.py export-ignore\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "C: a new callable, hidden from git archive")
+    rc, out, err = _main(["metrics", "diff", "main", "topic",
+                          "--root", str(repo),
+                          "--bench-history", str(tmp_path / "nohistory")],
+                         capsys)
+    assert rc == 0, err
+    import re as _re
+    added = _re.search(r"callables removed: \d+\s+\|\s+added: (\d+)", out)
+    assert added and int(added.group(1)) >= 1, out
+
+
+def test_an_unreadable_coverage_file_is_named_when_no_python_changed(
+        repo, tmp_path, capsys):
+    """``metrics diff`` with an unreadable ``--coverage`` exits "a side was
+    not measured (see above)"; when no Python file changed, the coverage
+    line used to say only "no Python file changed", so nothing above named
+    the cause (review of #1006)."""
+    _git(repo, "checkout", "-q", "topic")
+    (repo / "notes.txt").write_text("not python\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "D: no python")
+    rc, out, err = _main(["metrics", "diff", "topic~1", "topic",
+                          "--root", str(repo),
+                          "--coverage", str(tmp_path / "missing.json"),
+                          "--bench-history", str(tmp_path / "nohistory")],
+                         capsys)
+    assert rc != 0, out
+    lines = out.splitlines()
+    at = next(i for i, ln in enumerate(lines) if "coverage of touched files" in ln)
+    section = "\n".join(lines[at:at + 3])
+    assert "no Python file changed" not in section, out
+    assert "unreadable" in section or "not measured" in section, out

@@ -2,7 +2,7 @@
 
 The quality report is the instrument a reviewer uses to ask what a branch
 did to reachability, dead names, coverage and the benchmark. It only reads
-(a ``git archive`` of two revisions, a scan, a stored history) and prints.
+(two revisions read out of git, a scan, a stored history) and prints.
 An agent could not run it unasked: the bash gate classifies every
 ``delfin-agent`` subcommand by NAME, and a name that is not in
 ``_AGENT_READ_ONLY_SUBCOMMANDS`` is asked.
@@ -16,11 +16,8 @@ These tests hold both halves of that:
   the patterns the gate builds are asserted for ``report``/``diff`` and
   against ``record``/``compare``/``show``.
 
-The gate entry lives in ``delfin/agent/api_client.py``, the agent's own
-safety layer, which a session may not edit. It is carried as an unapplied
-patch in ``scratch/api_client.patch`` (one hunk, verified to apply); until
-a person applies it, the ``report|diff`` half is xfail-marked with the
-reason, so the state is visible rather than silently green or silently red.
+The gate entry lives in ``delfin/agent/api_client.py``
+(``_AGENT_READ_ONLY_SUBCOMMANDS``), the agent's own safety layer.
 """
 
 from __future__ import annotations
@@ -33,23 +30,6 @@ from pathlib import Path
 import pytest
 
 from delfin.agent import api_client, cli
-
-PATCH = Path(__file__).resolve().parents[1] / "scratch" / "api_client.patch"
-
-
-def _report_admitted() -> bool:
-    """Whether the gate's own patterns already admit the report."""
-    pat = api_client._delfin_cli_read_only_patterns(r"delfin-agent", r"delfin")
-    return any(re.search(p, "delfin-agent metrics report") for p in pat)
-
-
-needs_gate_entry = pytest.mark.xfail(
-    not _report_admitted(),
-    reason=("the gate entry is unapplied: apply scratch/api_client.patch to "
-            "delfin/agent/api_client.py (the self-modification guard blocks "
-            "an agent from editing its own safety layer)"),
-    strict=False)
-
 
 def _tree_digest(root: Path) -> str:
     """Every file's path and content under *root*, as one hash."""
@@ -147,7 +127,6 @@ def test_the_report_leaves_the_tree_and_the_history_untouched(repo, tmp_path,
 # the gate entry itself
 # ---------------------------------------------------------------------------
 
-@needs_gate_entry
 @pytest.mark.parametrize("command", [
     "delfin-agent metrics report",
     "delfin-agent metrics report --root /tmp/x",
@@ -184,54 +163,3 @@ def test_the_acting_metrics_commands_are_still_asked(command):
     assert not any(re.search(p, command) for p in pat), (
         f"the gate now runs {command!r} unasked; only report|diff were "
         "proven read-only here")
-
-
-GATE_ENTRY = ('diff --git a/delfin/agent/api_client.py '
-              'b/delfin/agent/api_client.py\n'
-              '--- a/delfin/agent/api_client.py\n'
-              '+++ b/delfin/agent/api_client.py\n'
-              '@@ -3717,6 +3717,16 @@\n'
-              '     ("gate\\\\s+explain", _GATE_FLAGS,\n'
-              '      _GATE_VALUED + ("--tool", "--path", "--content"), True),\n'
-              '     ("report", ("--json",), ("--session", "--since", '
-              '"--name"), False),\n'
-              '+    # `metrics report|diff` are the quality report: two git\n'
-              '+    # archives, a scan and a print -- proven read-only by\n'
-              '+    # this test file (tree and history byte-identical after\n'
-              '+    # the product command). `record` writes a row and stays\n'
-              '+    # asked; so do `show`/`compare`, which this entry vouches\n'
-              '+    # for nothing about.\n'
-              '+    ("metrics\\\\s+report", (),\n'
-              '+     ("--root", "--tree", "--coverage", "--bench-history"), '
-              'False),\n'
-              '+    ("metrics\\\\s+diff", (),\n'
-              '+     ("--root", "--tree", "--coverage", "--bench-history"), '
-              'True),\n'
-              '     ("watch", ("--denied",), ("--session", "--seconds", '
-              '"--since"), False),\n'
-              '     ("where", ("--ssh-config",), (), False),\n'
-              '     ("sessions", ("--load",), ("--limit", "--watch"), '
-              'False),\n')
-
-
-def test_the_gate_patch_is_wellformed_and_ready(tmp_path):
-    """The unapplied entry is a real patch against the file it names.
-
-    A patch file nobody can apply is a note, not a change. The entry the
-    person has to apply (the self-modification guard blocks an agent from
-    editing its own safety layer) is carried HERE, as the exact hunk, and
-    this asserts it is a unified diff naming ``delfin/agent/api_client.py``
-    that ``git apply --check`` accepts against the repository -- so the
-    person who applies it is not handed a stale hunk. If main moves and the
-    context no longer matches, this goes red, which is the point.
-    """
-    patch = tmp_path / "api_client.patch"
-    patch.write_text(GATE_ENTRY)
-    assert GATE_ENTRY.startswith("diff --git a/delfin/agent/api_client.py")
-    assert 'metrics\\\\s+report' in GATE_ENTRY, GATE_ENTRY
-    assert 'metrics\\\\s+diff' in GATE_ENTRY, GATE_ENTRY
-    check = subprocess.run(
-        ["git", "apply", "--check", str(patch)],
-        cwd=Path(__file__).resolve().parents[1],
-        capture_output=True, text=True)
-    assert check.returncode == 0, check.stderr

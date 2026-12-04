@@ -58,7 +58,6 @@ the population is refused, not measured.
 from __future__ import annotations
 
 import json
-import tarfile
 import tempfile
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
@@ -311,8 +310,13 @@ def merge_base(repo: "Path | str", base_rev: str, head_rev: str) -> str:
 def export_rev(repo: "Path | str", rev: str, dest: "Path | str") -> Path:
     """Extract revision *rev* of *repo* into *dest* (read-only).
 
-    ``git archive`` so the tree holds exactly what the commit holds: the
-    working tree's uncommitted files must not leak into a BASE side.
+    The blobs of the commit's tree, written one by one: exactly what the
+    commit holds, so the working tree's uncommitted files never leak into
+    a BASE side. Not ``git archive``: it honours the tree's own
+    ``.gitattributes``, and one committed ``export-ignore`` line let a
+    branch drop its own new dead names and callables from the diff its PR
+    carries (measured in the review of #1006). Regular files only -- no
+    symlink, no submodule, no path that leaves *dest*.
 
     *dest* is the caller's: the extraction is a whole checkout (118 MB for
     this tree), so whoever asked for it decides when it goes. The only
@@ -322,21 +326,44 @@ def export_rev(repo: "Path | str", rev: str, dest: "Path | str") -> Path:
     """
     dest = Path(dest)
     dest.mkdir(parents=True, exist_ok=True)
+    root = dest.resolve()
     # Through safe_git, like every other git read in delfin/: the repository
     # this scans is one DELFIN does not control, and a plain subprocess would
     # run whatever its configuration and attributes name.
-    proc = safe_git.run(["archive", "--format=tar", rev], str(repo),
+    proc = safe_git.run(["ls-tree", "-r", "-z", "--full-tree", rev], str(repo),
                         text=False, timeout=GIT_TIMEOUT_S)
     if proc.returncode != 0:
         raise ValueError(
-            "git archive " + rev + " failed: "
+            "git ls-tree " + rev + " failed: "
             + proc.stderr.decode(errors="replace")[:300])
-    import io
-    with tarfile.open(fileobj=io.BytesIO(proc.stdout)) as tar:
-        try:
-            tar.extractall(dest, filter="data")
-        except TypeError:                       # older tarfile: no filter kw
-            tar.extractall(dest)
+    wanted: list[tuple[str, Path]] = []
+    for entry in proc.stdout.split(b"\0"):
+        if not entry:
+            continue
+        meta, _, name = entry.partition(b"\t")
+        mode, kind, sha = meta.decode().split()
+        if kind != "blob" or mode not in ("100644", "100755"):
+            continue                    # symlinks and submodules stay out
+        rel = name.decode("utf-8", errors="surrogateescape")
+        target = (dest / rel).resolve()
+        if root not in target.parents:
+            raise ValueError(f"git ls-tree {rev}: a path leaves the export: {rel!r}")
+        wanted.append((sha, target))
+    batch = safe_git.run(["cat-file", "--batch"], str(repo), text=False,
+                         input="".join(f"{sha}\n" for sha, _ in wanted).encode(),
+                         timeout=GIT_TIMEOUT_S)
+    if batch.returncode != 0:
+        raise ValueError(
+            "git cat-file " + rev + " failed: "
+            + batch.stderr.decode(errors="replace")[:300])
+    out, at = batch.stdout, 0
+    for sha, target in wanted:
+        nl = out.index(b"\n", at)
+        size = int(out[at:nl].split()[2])
+        start = nl + 1
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(out[start:start + size])
+        at = start + size + 1
     return dest
 
 
@@ -459,10 +486,13 @@ def touched_coverage_lines(repo: "Path | str", base_rev: str, head_rev: str,
                 + (proc.stderr or "")[:120] + ")"]
     touched = [f for f in proc.stdout.splitlines()
                if f.endswith(".py")]
+    if snap_head.coverage is None:
+        # Before the "nothing changed" answer: an unreadable coverage file
+        # is what makes the diff exit "not measured", and the line has to
+        # say so (review of #1006).
+        return ["  coverage of touched files: " + snap_head.coverage_note]
     if not touched:
         return ["  coverage of touched files: no Python file changed"]
-    if snap_head.coverage is None:
-        return ["  coverage of touched files: " + snap_head.coverage_note]
     out = []
     for f in touched[:DISPLAY_CAP]:
         pct = next((p for k, p in snap_head.coverage.items()
