@@ -67,6 +67,7 @@ import dataclasses
 import json
 import os
 import re
+import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -2343,12 +2344,36 @@ class _LoadProblemRecord(dict):
             # a later read try again.
             _LoadProblemRecord._refreshed = False
             return
+        # Rebuild into a COLLECTOR first, not into this record. Clearing
+        # before the rebuild and rebuilding into ``self`` was the defect:
+        # an exception mid-rebuild left the record empty (no reason
+        # anywhere), and the rebuilt registry was discarded, so a user
+        # preset that the half-built import had refused -- a tools line
+        # naming a tool the incomplete vocabulary did not know yet --
+        # stayed missing from SUBAGENT_PRESETS while the record, correctly
+        # re-checked against the complete vocabulary, no longer said why.
+        module = sys.modules[__name__]
+        collector: dict = {}
+        original = module.PRESET_LOAD_PROBLEMS
+        module.PRESET_LOAD_PROBLEMS = collector
+        try:
+            rebuilt = _build_preset_registry()
+        except Exception:                               # noqa: BLE001
+            # The rebuild failed: keep the import-time verdict whole rather
+            # than an emptied record, and let a later read try again.
+            module.PRESET_LOAD_PROBLEMS = original
+            _LoadProblemRecord._refreshed = False
+            return
+        module.PRESET_LOAD_PROBLEMS = original
         dict.clear(self)
-        # Repopulates this record through the same code path that filled it
-        # at import; the returned registry is already bound in
-        # SUBAGENT_PRESETS, and a pack preset is kept whether or not it is
-        # valid, so this changes the record and nothing else.
-        _build_preset_registry()
+        dict.update(self, collector)
+        # The rebuilt registry replaces the live one: it is the same build,
+        # run with the complete tool vocabulary, so a preset the import-time
+        # pass refused for a phantom unknown tool is now present. The object
+        # is updated in place, keeping every existing importer's reference
+        # (the same contract reload_subagent_presets keeps).
+        SUBAGENT_PRESETS.clear()
+        SUBAGENT_PRESETS.update(rebuilt)
 
     def __setitem__(self, key, value):
         # A rebuild writes through this record; it must not trigger another
@@ -2365,7 +2390,10 @@ class _LoadProblemRecord(dict):
 
     def __bool__(self):
         self._refresh()
-        return dict.__bool__(self)
+        # dict has no ``__bool__`` slot (it inherits ``__len__``), so the
+        # old ``dict.__bool__(self)`` raised AttributeError on the first
+        # ``if PRESET_LOAD_PROBLEMS:``.
+        return dict.__len__(self) > 0
 
     def __contains__(self, key):
         self._refresh()
