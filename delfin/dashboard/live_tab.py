@@ -123,7 +123,7 @@ _LIVE_CSS = """<style>
   border: 2px solid #93c5fd; border-top-color: #1d4ed8;
   animation: delfin-live-spin 0.9s linear infinite; }
 @keyframes delfin-live-spin { to { transform: rotate(360deg); } }
-.delfin-live-head { align-items: center; gap: 6px; padding: 2px 2px 4px; }
+.delfin-live-head { align-items: stretch; gap: 6px; padding: 2px 2px 4px; }
 .delfin-live-name { font-size: 14px; font-weight: 600; color: #0f172a; }
 .delfin-live-where { font-size: 12px; color: #64748b; }
 .delfin-live-chip { display: inline-block; padding: 0 7px; border-radius: 9px;
