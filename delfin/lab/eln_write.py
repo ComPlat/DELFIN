@@ -110,6 +110,24 @@ def draft_body(element: str, fields: dict) -> dict:
     collection = data.pop("collection_id", None)
     if collection is not None:
         out["collection_id"] = collection
+    if "scheme_check" in data:
+        # The RDKit verdict is DELFIN's own record, not a Chemotion field:
+        # the create endpoints accept name/collection_id/materials/body,
+        # never a verdict. Passing it through sent the whole dict to the
+        # server, and -- worse -- made the verdict FORGEABLE: fields came
+        # from the tool call, so a caller could put {"ok": true} in them
+        # and the ledger would file scheme_checked: true for a scheme
+        # nobody checked. The verdict now travels to the writer through a
+        # separate, caller-unreachable channel (create_draft's
+        # scheme_verdict argument, set by eln_tools._draft after the real
+        # check), and this body carries only API fields.
+        raise WriteRefused(
+            "fields carries scheme_check, which is not an API field: the "
+            "create endpoint would get a verdict it does not understand. "
+            "The scheme verdict belongs to the scheme argument of "
+            "eln_draft, which files it in the local record; it is not "
+            "something a caller can assert in fields.",
+            code="refused_not_api_field")
     if kind == "reaction":
         materials = data.pop("materials", None)
         if isinstance(materials, dict) and materials:
@@ -172,7 +190,8 @@ def _now() -> float:
 
 
 def file_request(*, digest_: str, person: str, session: str,
-                 element: str, body: dict, base_url: str) -> dict:
+                 element: str, body: dict, base_url: str,
+                 scheme_verdict: Optional[dict] = None) -> dict:
     """File (or return the still-pending) request for this exact write."""
     from . import store
     now = _now()
@@ -193,11 +212,6 @@ def file_request(*, digest_: str, person: str, session: str,
             "created": now, "expires": now + TTL_S, "status": "pending",
             "approver": "", "mac": "",
         }
-        # A draft whose structures were read off a page/figure and checked
-        # (eln_tools._draft refuses an unchecked one): the record the
-        # person runs `eln show` on names the source, so the approval is
-        # given knowing where the structures came from and that they were
-        # RDKit-checked (the full verdict travels in the body itself).
         # An attachment: the person approving it sees which file it is
         # (the model chooses the filename separately; the record used to
         # name only that, so 'ir_spectrum.csv' could carry any file).
@@ -205,10 +219,17 @@ def file_request(*, digest_: str, person: str, session: str,
         if isinstance(att, dict):
             rec["attachment"] = {k: att.get(k) for k in
                                  ("source", "bytes", "sha256", "element_id")}
-        check = body.get("scheme_check")
-        if isinstance(check, dict):
-            rec["scheme_source"] = str(check.get("source") or "")
-            rec["scheme_checked"] = bool(check.get("ok"))
+        if isinstance(scheme_verdict, dict):
+            # A draft whose structures were read off a page/figure and
+            # checked by the REAL path (eln_tools._draft refuses an
+            # unchecked one, and draft_body refuses a caller-supplied
+            # scheme_check key, so nothing here is forgeable): the record
+            # the person runs `eln show` on names the source, so the
+            # approval is given knowing where the structures came from and
+            # that they were RDKit-checked. The verdict itself is not in
+            # the sent body -- it is not a Chemotion field.
+            rec["scheme_source"] = str(scheme_verdict.get("source") or "")
+            rec["scheme_checked"] = bool(scheme_verdict.get("ok"))
         ledger[rid] = rec
         return dict(rec)
 
@@ -312,7 +333,8 @@ def pending() -> list[dict]:
 
 def create_draft(client: "eln_api.Client", element: str, fields: dict,
                  *, approval: str = "", person: str = "",
-                 session: str = "") -> dict:
+                 session: str = "",
+                 scheme_verdict: Optional[dict] = None) -> dict:
     """Create one DRAFT, but only against a person's approval.
 
     Two calls, deliberately. Without ``approval`` the request is FILED and
@@ -334,7 +356,8 @@ def create_draft(client: "eln_api.Client", element: str, fields: dict,
 
     if not approval:
         rec = file_request(digest_=digest_, person=who, session=sid,
-                           element=kind, body=body, base_url=client.base_url)
+                           element=kind, body=body, base_url=client.base_url,
+                           scheme_verdict=scheme_verdict)
         raise WriteRefused(
             f"needs a person's approval. It would write "
             f"{describe(kind, body)} to {eln_api.display_url(client.base_url)}"
