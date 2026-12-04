@@ -24,6 +24,7 @@ cached; only the message still streaming is rendered again.
 """
 
 from __future__ import annotations
+from . import output_guard
 
 import html
 import json
@@ -403,7 +404,7 @@ def build_live_tab(client: LS.LiveClient, sid: str, *, attached: Optional[dict] 
     composer = _classed(widgets.VBox([input_box, composer_bar]), "delfin-agent-composer")
     input_area = _classed(widgets.VBox([composer]), "delfin-agent-input-area")
 
-    scripts = widgets.Output()
+    scripts = output_guard.guarded_output()
     if page_scripts:
         with scripts:
             from IPython.display import Javascript, display

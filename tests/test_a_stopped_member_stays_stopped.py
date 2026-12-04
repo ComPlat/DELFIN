@@ -330,10 +330,13 @@ def test_resume_after_the_stop_is_lifted_starts_the_member(waves):
     """
     _start_like_the_service("s9", [_task("arm", "work")], waves["repo"])
     _wait_ended("s9", "arm")
+    before = wave.load_state("s9")["agents"]["arm"]["pid"]
     out = _cli("resume", "s9", "arm", "--note", "carry on")
     assert out.get("resumed") is True, out
+    # A new launch, not a still-living process: the stand-in can end before
+    # this line on a loaded runner (main CI, 2026-12-03).
     a = wave.load_state("s9")["agents"]["arm"]
-    assert wave.alive(a["pid"])
+    assert a["pid"] != before and a.get("resumes", 0) >= 1, a
 
 
 def test_a_person_lifts_a_stop_with_after_stop_and_then_the_stage_goes_on(waves):

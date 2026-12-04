@@ -1,6 +1,7 @@
 """Remote Archive tab: browse a configured remote archive over SSH."""
 
 from __future__ import annotations
+from . import output_guard
 
 import base64
 import csv as _csv
@@ -635,7 +636,7 @@ def create_tab(ctx):
         ),
         layout=widgets.Layout(flex="1 1 auto", min_width="0", overflow_x="hidden"),
     )
-    viewer_output = widgets.Output(
+    viewer_output = output_guard.guarded_output(
         layout=widgets.Layout(
             width="100%",
             border="2px solid #1976d2",

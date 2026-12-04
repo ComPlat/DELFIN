@@ -3534,6 +3534,8 @@ _TOOL_CATALOG: list[dict] = [
      "summary": "Verify Multiwfn/CENSO/ANMR/morfeus availability."},
     {"name": "result_checks", "category": "checks",
      "summary": "Validate a finished run and a chemistry answer's numbers."},
+    {"name": "check_scheme", "category": "checks",
+     "summary": "RDKit-check a reaction scheme read off a page/picture (read-only)."},
     {"name": "mlp_setup_probe", "category": "checks",
      "summary": "Probe GPU partitions, CUDA, ORCA, conda and MLIP envs (read-only)."},
     {"name": "mlp_setup_plan", "category": "checks",

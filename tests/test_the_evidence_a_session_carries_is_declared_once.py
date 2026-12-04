@@ -405,6 +405,19 @@ _NOT_CARRIED = {
     # the prompt whole on its first turn; carrying it would hold message
     # references that do not survive serialisation.
     "_held_prompt",
+    # The user row an empty turn took back, held so the exact 'continue'
+    # the notice recommends re-attaches it. Held IN MEMORY: the surfaces
+    # that show the empty-turn notice (the live dashboard session, the CLI
+    # REPL) deliver that 'continue' to the same engine object, which is
+    # what the incident's tests pin. An engine REBUILT from the stored
+    # session loses the hold -- but the store lost the row to the
+    # take-back already on origin/main (the engine_messages in the field
+    # report started with 'continue'), so a rebuild is no worse through
+    # this attribute than without it. Carrying it through the store (one
+    # _SessionField; a message row is JSON-safe {role, content}) is the
+    # strictly-better follow-up; it was drafted, and the safety layer
+    # refused an agent writing its own file, so it awaits a person.
+    "_held_unanswered_row",
 }
 
 

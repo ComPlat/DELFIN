@@ -76,6 +76,10 @@ PROBES: Dict[str, Dict[str, Any]] = {
         'answers': [
             {'args': ['in.xyz', '--gfn', '2', '--sp'], 'energy': -5.0703,
              'what': 'GFN2 single point on water'},
+            # The energy can be right and the gradients wrong (6.7.1 from
+            # conda-forge on aarch64): then only an optimisation tells.
+            {'args': ['in.xyz', '--gfn', '2', '--opt'], 'energy': -5.0705,
+             'what': 'GFN2 optimisation of water'},
             {'args': ['in.xyz', '--gfnff', '--sp'], 'energy': -0.3273,
              'what': 'GFN-FF single point on water'},
         ],
