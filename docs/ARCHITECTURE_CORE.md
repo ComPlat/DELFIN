@@ -12,8 +12,8 @@ extractions happen in later waves, each pinned by characterization tests.
 
 | module | lines | top-level symbols | funcs > 300 L | module-level mutable state | fan-in (files importing) |
 |---|---|---|---|---|---|
-| `delfin/agent/api_client.py` | 39,249 | 922 | 9 | 51 | 614 |
-| `delfin/agent/engine.py` | 10,520 | 48 | 3 | 8 | 192 |
+| `delfin/agent/api_client.py` | 39,337 | 925 | 9 | 51 | 614 |
+| `delfin/agent/engine.py` | 10,576 | 48 | 3 | 8 | 194 |
 | `delfin/agent/cli.py` | 8,339 | 145 | 3 | 0 | 116 |
 | `delfin/agent/repl.py` | 5,269 | 48 | 1 | 1 | 71 |
 | `delfin/agent/subagents.py` | 6,632 | 224 | 1 | 13 | 58 |
@@ -33,10 +33,10 @@ today, which is exactly what the extraction plan separates.
 
 The biggest single hotspots (line ranges from the same measurement):
 
-- `_DocToolExecutor` — api_client.py:17662–30668 (13,007 L, 33 % of the file)
-- `AgentEngine` — engine.py:503–10520 (10,018 L, 95 % of the file)
-- `OpenAIClient.stream_message` — api_client.py:35116 (~3,478 L)
-- `OpenAIClient` — api_client.py:34296–38593 (4,298 L)
+- `_DocToolExecutor` — api_client.py:17731–30744 (13,014 L, 33 % of the file)
+- `AgentEngine` — engine.py:503–10576 (10,074 L, 95 % of the file)
+- `OpenAIClient.stream_message` — api_client.py:35204 (~3,478 L)
+- `OpenAIClient` — api_client.py:34384–38681 (4,298 L)
 - `build_parser` — cli.py:6349 (1,882 L)
 - `stream_response` — engine.py:3382 (~1,793 L)
 - `run_subagent` — subagents.py:5214 (~696 L)
@@ -48,16 +48,16 @@ package brief. Public = has fan-in from other files in the measurement.
 
 | responsibility | where (file:lines) | public surface used elsewhere | security-sensitive |
 |---|---|---|---|
-| provider adapters (transport per backend) | `CLIClient` api_client.py:274–843; `APIClient` :850–1069; `OpenAIClient` :34296–38593; `CodexCLIClient` :38638–38848; factory `create_client` | `create_client` (25 files), `OpenAIClient` (17), `StreamEvent` (72) | outbound request construction |
+| provider adapters (transport per backend) | `CLIClient` api_client.py:274–843; `APIClient` :850–1069; `OpenAIClient` :34384–38681; `CodexCLIClient` :38726–38936; factory `create_client` | `create_client` (25 files), `OpenAIClient` (17), `StreamEvent` (72) | outbound request construction |
 | message normalisation | `_BaseClient` api_client.py:129–188 + `StreamEvent` :59–122; engine.py `_content_parts` :400, `_merge_user_rows` :422, `_added_lines` :454 | `StreamEvent` (72 files) | — |
-| streaming / round loop | `stream_message` per adapter (api_client.py:154/453/946/35116/38707); engine `stream_response` :3382–~5175 | via clients + `AgentEngine` (167 files) | — |
-| tool schemas & deferral | schema dicts inside `OpenAIClient` region (api_client.py:34296–38593); `ToolSurfaceContext` :12789–12827 | `ToolSurfaceContext` (11 files) | which tools join the request |
-| tool dispatch / executors | `_DocToolExecutor` api_client.py:17662–30668 (singleton `_doc_executor`); `_ShellDirWalk` :1454–1709; `_bash_isolation_argv` :33021–33404 | `_DocToolExecutor` (125 files), `_doc_executor` (110) | executes arbitrary tool bodies |
-| permission & approval decisions | `KitToolPermissions` api_client.py:11030–11992; `_LocalProjectConsent` :10814–10840; `_bash_outside_reads` :1942–2126; `_bash_write_targets` :2913–3262; `_GateRound` :34275–34293; engine `_migrate_mode` :71 | `KitToolPermissions` (297 files — widest fan-in in the core) | the gate itself |
-| secret scrubbing | `_scrubbed_bash_env` api_client.py:31801; `_redact_tool_result` :32002 | internal | key material leaving the process |
-| endpoint gate | backend admission around `BackendRefused` api_client.py:39079; engine `_granted_dir_note` :382, `_capped_context_window` :392 | internal | path/host admission |
+| streaming / round loop | `stream_message` per adapter (api_client.py:154/453/946/35204/38795); engine `stream_response` :3382–~5175 | via clients + `AgentEngine` (167 files) | — |
+| tool schemas & deferral | schema dicts inside `OpenAIClient` region (api_client.py:34384–38681); `ToolSurfaceContext` :12847–12885 | `ToolSurfaceContext` (11 files) | which tools join the request |
+| tool dispatch / executors | `_DocToolExecutor` api_client.py:17731–30744 (singleton `_doc_executor`); `_ShellDirWalk` :1454–1709; `_bash_isolation_argv` :33109–33492 | `_DocToolExecutor` (125 files), `_doc_executor` (110) | executes arbitrary tool bodies |
+| permission & approval decisions | `KitToolPermissions` api_client.py:11088–12050; `_LocalProjectConsent` :10872–10898; `_bash_outside_reads` :1942–2126; `_bash_write_targets` :2913–3262; `_GateRound` :34363–34381; engine `_migrate_mode` :71 | `KitToolPermissions` (297 files — widest fan-in in the core) | the gate itself |
+| secret scrubbing | `_scrubbed_bash_env` api_client.py:31889–31994; `_redact_tool_result` :32090–32117 | internal | key material leaving the process |
+| endpoint gate | backend admission around `BackendRefused` api_client.py:39167; engine `_granted_dir_note` :382, `_capped_context_window` :392 | internal | path/host admission |
 | context assembly & compaction | engine `_compaction_status_line` :1843, `_compact_history` :7543, `compact_for_next_role` :10137; `is_continue_request` :407 | via `AgentEngine` | — |
-| session persistence | engine `_load_settings` :27 + state/transcript members of `AgentEngine` (engine.py:503–10520); repl `Transcript` repl.py:89–403 | via `AgentEngine` | settings can carry credentials — keep behind the scrubbers |
+| session persistence | engine `_load_settings` :27 + state/transcript members of `AgentEngine` (engine.py:503–10576); repl `Transcript` repl.py:89–403 | via `AgentEngine` | settings can carry credentials — keep behind the scrubbers |
 
 Module-level mutable state to watch (51 in api_client.py, 8 in engine.py,
 13 in subagents.py): caches and registries mutated at runtime — every one
@@ -67,7 +67,7 @@ into an explicit service; the JSON report lists them per file.
 ## 3. Extraction plan (ordered, one swarm package per step)
 
 Rules every step obeys: keep a compatibility re-export at the old name
-(`from delfin.agent.<new> import X  # noqa: F401`) so the 614/192-file
+(`from delfin.agent.<new> import X  # noqa: F401`) so the 614/194-file
 fan-in never changes in one wave; characterization tests record the
 behaviour BEFORE the move (call through `cli.main` / the tool dispatch,
 not the helper); nothing that co-changes (section 1 pairs) moves together.
@@ -79,8 +79,8 @@ not the helper); nothing that co-changes (section 1 pairs) moves together.
    NOT move: `KitToolPermissions` (different responsibility).
 2. **`delfin/agent/shell_sandbox.py` — bash analysis.**
    `_bash_outside_reads`, `_bash_write_targets`, `_bash_isolation_argv`,
-   `_ShellDirWalk`, `_SedBody` (api_client.py:12113–12182, 1454–1709,
-   1942–2126, 2913–3262, 33021–33404). Pure functions over argv/text;
+   `_ShellDirWalk`, `_SedBody` (api_client.py:12171–12240, 1454–1709,
+   1942–2126, 2913–3262, 33109–33492). Pure functions over argv/text;
    13-file fan-in. Pin: gate tests driving `bash` through the tool
    dispatch. Must NOT move with them: the executor that calls them.
 3. **`delfin/agent/permissions.py` — the permission decision.**
