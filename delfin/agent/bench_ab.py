@@ -1000,18 +1000,21 @@ class ABReport:
                              "measures sampling noise, not a change, and "
                              "cannot decide acceptance either way")
             return out
-        if self.repeat < 2 and n_moved:
-            # ARITHMETIC, not policy. The ledger's repaired/regressed labels
-            # come from a Newcombe interval on the difference of pass rates,
-            # and at repeat 1 the only two possible moves are 0/1 -> 1/1
-            # (-0.122, +1.000) and its mirror (+1.000, -0.122): both CONTAIN
-            # zero, so no task can ever be labelled repaired or regressed, and
-            # the report's ledger is always empty of claims. The sign test
-            # below would still fire on the pass-count moves, so a person who
-            # ran a one-attempt study would get a "better" whose supporting
-            # ledger says nothing -- the two halves of the report would
-            # disagree. Say which repeat is needed instead of leaving a person
-            # with a verdict whose evidence column is structurally empty.
+        if self.repeat < 2:
+            # ARITHMETIC, not policy, and it comes BEFORE the baseline check:
+            # no command a person can run at repeat 1 will make a repair
+            # labelable, so this is the answer whatever else is missing.
+            # The ledger's repaired/regressed labels come from a Newcombe
+            # interval on the difference of pass rates, and at repeat 1 the only
+            # two possible moves are 0/1 -> 1/1 (-0.122, +1.000) and its mirror
+            # (+1.000, -0.122): both CONTAIN zero, so no task can ever be
+            # labelled repaired or regressed, and the report's ledger is always
+            # empty of claims. The sign test below would still fire on the
+            # pass-count moves, so a person who ran a one-attempt study would get
+            # a "better" whose supporting ledger says nothing -- the two halves
+            # of the report would disagree. Say which repeat is needed instead of
+            # leaving a person with a verdict whose evidence column is
+            # structurally empty.
             out["reason"] = (
                 "repeat 1 cannot support a 'repaired' verdict: with one "
                 "attempt per side the only moves are 0/1 -> 1/1, whose "
