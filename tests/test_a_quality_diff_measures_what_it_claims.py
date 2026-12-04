@@ -503,6 +503,46 @@ def test_a_missing_history_directory_is_not_measured(repo, tmp_path, capsys):
     assert f"not measured: no history at {missing}" in out, out
 
 
+def test_the_coverage_section_says_not_measured_in_its_own_words(
+        repo, tmp_path, capsys):
+    """The COVERAGE section itself carries the "not measured" the module promises.
+
+    Measured on the branch before this fix: with an unreadable ``--coverage``
+    the section printed ``coverage file unreadable (...)`` with no
+    ``not measured`` prefix, and the existing assertion passed only because
+    the BENCHMARK section happened to say ``not measured: no history at ...``
+    -- a different section, a different measurement. A reader skimming the
+    coverage half was told nothing was measured only by a line in the next
+    block. A Cobertura file that lists no ``class`` elements had the worse
+    variant of the same defect: ``{}`` went to the renderer, which printed
+    ``mean per-file: 0.0% over 0 files (measured)`` for a file it read but
+    could measure nothing from.
+
+    Input that fails it: a note without the prefix, or an empty dict returned
+    where ``None`` is meant -- either makes the section print a number.
+    """
+    rc, out, err = _main(["metrics", "report", "--root", str(repo),
+                          "--coverage", str(tmp_path / "missing.json"),
+                          "--bench-history", str(tmp_path / "nohistory")],
+                         capsys)
+    section = out.split("## coverage (fast suite)", 1)[1].split("## benchmark", 1)[0]
+    assert rc != 0, out
+    assert "not measured" in section, section
+    assert "unreadable" in section, section
+    assert "0.0% over 0 files" not in section, section
+
+    empty_xml = tmp_path / "empty-coverage.xml"
+    empty_xml.write_text('<?xml version="1.0" ?><coverage></coverage>')
+    rc, out, err = _main(["metrics", "report", "--root", str(repo),
+                          "--coverage", str(empty_xml),
+                          "--bench-history", str(tmp_path / "nohistory")],
+                         capsys)
+    section = out.split("## coverage (fast suite)", 1)[1].split("## benchmark", 1)[0]
+    assert "not measured" in section, section
+    assert "0.0% over 0 files" not in section, section
+    assert "(measured)" not in section, section
+
+
 # ---------------------------------------------------------------------------
 # control that passes on both sides
 # ---------------------------------------------------------------------------

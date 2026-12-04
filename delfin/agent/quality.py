@@ -136,7 +136,7 @@ class Snapshot:
         return sorted(n for n in self.defs if n not in unreached)
 
 
-def _coverage_from_xml(text: str) -> "tuple[dict[str, float], str]":
+def _coverage_from_xml(text: str) -> "tuple[dict[str, float] | None, str]":
     """``{file: percent}`` from the nightly CI's Cobertura ``coverage.xml``.
 
     ``.github/workflows/ci.yml`` writes ``coverage.xml`` (``coverage xml``)
@@ -147,7 +147,7 @@ def _coverage_from_xml(text: str) -> "tuple[dict[str, float], str]":
     try:
         root = ET.fromstring(text)
     except ET.ParseError as exc:
-        return {}, f"coverage XML unreadable ({exc})"
+        return None, f"not measured: coverage XML unreadable ({exc})"
     out: dict[str, float] = {}
     for cls in root.iter("class"):
         name = cls.get("filename") or ""
@@ -158,7 +158,9 @@ def _coverage_from_xml(text: str) -> "tuple[dict[str, float], str]":
             out[name] = float(rate) * 100.0
         except ValueError:
             continue
-    return out, ("" if out else "coverage XML lists no files")
+    if not out:
+        return None, "not measured: coverage XML lists no files"
+    return out, ""
 
 
 def _coverage_from_json(path: Path) -> "tuple[dict[str, float] | None, str]":
@@ -171,18 +173,18 @@ def _coverage_from_json(path: Path) -> "tuple[dict[str, float] | None, str]":
     try:
         text = path.read_text(errors="replace")
     except OSError as exc:
-        return None, (f"coverage file unreadable ({exc.__class__.__name__}: "
-                      f"{exc})")
+        return None, (f"not measured: coverage file unreadable "
+                      f"({exc.__class__.__name__}: {exc})")
     stripped = text.lstrip()
     if stripped.startswith("<"):
         return _coverage_from_xml(text)
     try:
         data = json.loads(text)
     except json.JSONDecodeError as exc:
-        return None, f"coverage file is neither JSON nor XML ({exc})"
+        return None, f"not measured: coverage file is neither JSON nor XML ({exc})"
     files = data.get("files")
     if not isinstance(files, dict):
-        return None, "coverage JSON has no 'files' block"
+        return None, "not measured: coverage JSON has no 'files' block"
     out: dict[str, float] = {}
     for name, info in files.items():
         try:
@@ -190,7 +192,7 @@ def _coverage_from_json(path: Path) -> "tuple[dict[str, float] | None, str]":
         except (KeyError, TypeError, ValueError):
             continue
     if not out:
-        return None, "coverage JSON lists no files"
+        return None, "not measured: coverage JSON lists no files"
     return out, ""
 
 
