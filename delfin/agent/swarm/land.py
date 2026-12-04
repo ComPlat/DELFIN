@@ -42,6 +42,7 @@ import re
 import socket
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import NamedTuple, Optional
 
@@ -78,6 +79,22 @@ FORBIDDEN_PREFIXES = tuple(_S.get("land_forbidden_paths") or ("delfin/orca_knowl
 #: already redacted correctly. A segment has to hold a letter or a
 #: digit to be a name.
 HOME_PATH = re.compile(r"/home/(?=[A-Za-z0-9_.-]*[A-Za-z0-9])[A-Za-z0-9_.-]+")
+
+
+def _public_text_leak(text: str) -> str:
+    """Why *text* may not go into a PR body, or "" when it may.
+
+    Everything the lander publishes is public, and two of the things it
+    publishes are text that came from somewhere else: the member's
+    scratch/PR.md and the quality diff's callable names and raw git
+    stderr. Both are held to the same rule here, so the second cannot be
+    the one that was forgotten.
+    """
+    if HOME_PATH.search(text):
+        return "it carries a home path"
+    if HOME.name and HOME.name in text:
+        return "it carries the local user's name"
+    return ""
 
 
 def sh(args, cwd=None, timeout=1800):
@@ -2532,21 +2549,48 @@ def land(runs=None, *, dry_run: bool = True, only=None, log=print) -> list[dict]
                 continue
             # The reviewer gets the quality diff with the PR: reachability,
             # dead names, touched-file coverage and the benchmark delta
-            # between the base and this branch -- the same text
-            # ``delfin-agent quality diff`` prints (one mechanism,
+            # between the merge base and this branch -- the same text
+            # ``delfin-agent metrics diff`` prints (one mechanism,
             # delfin/agent/quality.diff_revs_text). Both sides are git
-            # archives, so the member's uncommitted files are in neither.
-            # An attachment that cannot be produced never blocks a landing:
-            # the log says so and the PR opens without the section.
+            # archives, so the member's uncommitted files are in neither,
+            # and both temp trees are removed inside that function.
+            #
+            # The text is PUBLIC (it goes into the PR body), so it gets the
+            # same check the member's PR.md text got above: a home path or
+            # the local user's name in it is a refusal of the ATTACHMENT,
+            # not of the landing -- the branch may still land, the PR opens
+            # with the member's own text and the log says why.
+            #
+            # It costs wall time (measured ~40 s on this tree: two git
+            # archives plus two scans), so it sits AFTER the push and after
+            # every gate, it never fails a landing, and its duration is
+            # logged for whoever wonders where a landing's minute went.
+            qd_started = time.monotonic()
             try:
                 from ..quality import diff_revs_text
-                qd = diff_revs_text(wt, str(base), "HEAD")
-                member_files.write_text(wt, "scratch/QUALITY_DIFF.md",
-                                        qd + "\n")
-                body = body + "\n\n---\n\n## quality diff\n\n" + qd
+                qd, qd_measured = diff_revs_text(wt, str(base), "HEAD")
             except Exception as exc:
                 log(f"{run}/{tid}: quality diff not attached "
                     f"({type(exc).__name__}: {str(exc)[:160]})")
+            else:
+                leak = _public_text_leak(qd)
+                if leak:
+                    log(f"{run}/{tid}: quality diff dropped from the PR body "
+                        f"({leak}); the branch itself is unaffected")
+                else:
+                    try:
+                        member_files.write_text(wt, "scratch/QUALITY_DIFF.md",
+                                                qd + "\n")
+                    except OSError as exc:
+                        log(f"{run}/{tid}: quality diff not kept in the "
+                            f"worktree ({type(exc).__name__}: "
+                            f"{str(exc)[:120]})")
+                    body = body + "\n\n---\n\n## quality diff\n\n" + qd
+                if not qd_measured:
+                    log(f"{run}/{tid}: the quality diff says a side was not "
+                        "measured (see the section)")
+                log(f"{run}/{tid}: quality diff took "
+                    f"{time.monotonic() - qd_started:.1f} s")
             # The body goes to gh from a file of the harness's own (0600,
             # outside the worktree, removed afterwards): gh follows links,
             # and a file in the member's tree is the member's to swap.

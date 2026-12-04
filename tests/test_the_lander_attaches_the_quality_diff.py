@@ -42,6 +42,24 @@ RUN = "night9"
 TID = "n9a"
 
 _OLD_TEST = "def test_already_passing():\n    assert True\n"
+
+#: The scan is defined on a population; the worktree has to BE one for the
+#: attached section to be a measurement rather than "not measured".
+FILLER_N = 320
+
+
+def _filler_source() -> str:
+    lines = ['"""filler: reached through one dispatch dict"""', ""]
+    for i in range(FILLER_N):
+        lines.append(f"def reached_{i}():")
+        lines.append(f"    return {i}")
+        lines.append("")
+    lines.append("DISPATCH = {")
+    for i in range(FILLER_N):
+        lines.append(f'    "reached_{i}": reached_{i},')
+    lines.append("}")
+    lines.append("")
+    return "\n".join(lines)
 _NEW_TEST = "def test_the_change():\n    assert 1 + 1 == 2\n"
 
 
@@ -69,6 +87,17 @@ def swarm(tmp_path, monkeypatch):
         monkeypatch.setenv(k, v)
     _git("init", "-q", "-b", "main", cwd=wt)
     (wt / "scratch" / ".gitignore").write_text("*\n")
+    # The diff the lander attaches is a MEASURED one only for a tree that is
+    # the population the scan is defined on (module-level callables above
+    # ``commit_metrics._MIN_DEFINITIONS``): a worktree of two files would
+    # give "not measured" and the section would say so instead of the
+    # contract lines these tests read.
+    (wt / "delfin" / "agent").mkdir(parents=True)
+    (wt / "tests" / "fixtures").mkdir()
+    (wt / "delfin" / "__init__.py").write_text("")
+    (wt / "delfin" / "agent" / "__init__.py").write_text("")
+    (wt / "delfin" / "agent" / "filler.py").write_text(_filler_source())
+    (wt / "tests" / "fixtures" / "unmounted_capabilities.txt").write_text("")
     (wt / "tests" / "test_old.py").write_text(_OLD_TEST)
     _git("add", "-A", cwd=wt)
     _git("commit", "-qm", "base", cwd=wt)
