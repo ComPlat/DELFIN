@@ -200,7 +200,7 @@ test instance, not a production one.
 A run's HOME, workspace and code copies live in `<tmp>/delfin-realrun-*`
 and are removed when it ends. A harness killed mid-run leaves them; each
 wave start and each tick removes such trees once they are older than six
-hours and no process uses them (`realrun.sweep_stale`).
+hours and no process uses them (`realrun.sweep_stale_run_dirs`).
 
 ## Lessons the tools now carry
 
