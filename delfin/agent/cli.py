@@ -8340,15 +8340,26 @@ def cmd_automations(args) -> int:
             print(f"no automation {name!r}: the manual way stands "
                   "(eln_find / eln_read / eln_draft step by step)")
             return 1
-        import importlib.util
         try:
+            # Only the code propose generated runs, from the bytes that
+            # were checked (automations.load_pinned); anything else is
+            # refused before a line of it executes.
+            module = am.load_pinned(auto, "script.py",
+                                    "delfin_automation_" + name)
+        except am.CodeRefused as exc:
+            am.record_fallback(name, why=f"refused: {exc}",
+                               version=auto.version)
+            print(f"automation {name} refused ({exc}); "
+                  "the manual way stands")
+            return 1
+        except Exception as exc:  # broken at load: record why
             # Loading the module runs its top level: a script broken or
             # hostile at import time is a failure to RECORD, not a
             # traceback out of the CLI (PR #1000 review SHOULD-FIX 5).
-            spec = importlib.util.spec_from_file_location(
-                "delfin_automation_" + name, auto.path / "script.py")
-            module = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(module)
+            am.record_fallback(name, why=str(exc), version=auto.version)
+            print(f"automation {name} failed ({exc}); the manual way stands")
+            return 1
+        try:
             results = module.run(arguments)
         except Exception as exc:  # the manual way stands: record why
             am.record_fallback(name, why=str(exc), version=auto.version)

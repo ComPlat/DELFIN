@@ -13,6 +13,9 @@ plus a skill that calls it, stored per person under
     test_replay.py   the replay test, run on the two real sessions
     version          plain integer, monotonically bumped on re-propose
     provenance.json  the session ids the automation was learned from
+    code.sha256.json the digests of script.py and test_replay.py as
+                     propose wrote them; run, verify and accept refuse
+                     code that differs
     runs.jsonl       one row per use, or per fallback to the manual way
 
 Storage follows the skills' own convention (``state_root()``, so
@@ -24,6 +27,7 @@ person accepts it — the same rule ``skill_proposals`` keeps for skills
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from dataclasses import dataclass, field
@@ -165,6 +169,79 @@ def automations_dir() -> Path:
 #: leading dot, no shell metacharacters — the same discipline the skill
 #: loader applies to skill directories.
 _NAME_RE = re.compile(r"^[a-z][a-z0-9-]{2,63}$")
+
+
+#: The stored files that are executed (``run`` and ``verify``), pinned by
+#: digest when ``propose`` writes them.
+_CODE_FILES = ("script.py", "test_replay.py")
+_PIN_FILE = "code.sha256.json"
+
+
+class CodeRefused(ValueError):
+    """The stored code is not the code propose generated."""
+
+
+def _digest(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _pin_code(path: Path) -> None:
+    """Record what propose generated, so a later change is seen."""
+    pins = {f: _digest(path / f) for f in _CODE_FILES}
+    (path / _PIN_FILE).write_text(json.dumps(pins, indent=2),
+                                  encoding="utf-8")
+
+
+def _pinned_source(auto: "Automation", f: str) -> bytes:
+    """The bytes of *f* when they are the code propose generated.
+
+    The store is a directory the person's own account can write, and
+    ``run`` executes ``script.py`` in the person's process: a file that
+    was replaced or edited after propose (by hand, by a tool, by a model
+    with a granted state root) is refused instead of run unseen. A file
+    that is a link is refused too: its content can change without the
+    store changing. Raises CodeRefused naming why.
+    """
+    try:
+        pins = json.loads((auto.path / _PIN_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raise CodeRefused("its code carries no digest from propose; "
+                          "propose it again") from None
+    p = auto.path / f
+    try:
+        data = b"" if p.is_symlink() else p.read_bytes()
+    except OSError:
+        data = b""
+    if not (data and isinstance(pins, dict)
+            and pins.get(f) == hashlib.sha256(data).hexdigest()):
+        raise CodeRefused(f"its {f} is not the code propose generated")
+    return data
+
+
+def code_changed(auto: "Automation") -> str:
+    """Why the automation's code is not the code propose generated, or ''."""
+    try:
+        for f in _CODE_FILES:
+            _pinned_source(auto, f)
+    except CodeRefused as exc:
+        return str(exc)
+    return ""
+
+
+def load_pinned(auto: "Automation", f: str, module_name: str):
+    """Execute *f* as a module from the bytes that were checked.
+
+    Compiled from those bytes, not imported from the path: an import
+    would read the file a second time and would prefer a ``__pycache__``
+    entry whose header matches the source's size and mtime (measured: a
+    planted ``.pyc`` ran while ``script.py`` still held the pinned text).
+    """
+    import types
+    source = _pinned_source(auto, f)
+    module = types.ModuleType(module_name)
+    module.__file__ = str(auto.path / f)
+    exec(compile(source, str(auto.path / f), "exec"), module.__dict__)
+    return module
 
 
 @dataclass
@@ -321,7 +398,7 @@ def propose(name: str, sequence: str, sessions: list[str], *,
     of the same name bumps the version and appends to the provenance,
     never overwriting.
     """
-    if not _NAME_RE.match(name or ""):
+    if not _NAME_RE.fullmatch(name or ""):
         raise ValueError(f"invalid automation name: {name!r}")
     path = automations_dir() / name
     path.mkdir(parents=True, exist_ok=True)
@@ -346,6 +423,7 @@ def propose(name: str, sequence: str, sessions: list[str], *,
         encoding="utf-8")
     (path / "test_replay.py").write_text(_write_test(name, sequence,
         provenance), encoding="utf-8")
+    _pin_code(path)
     (path / "version").write_text(str(version), encoding="utf-8")
     (path / "provenance.json").write_text(
         json.dumps({"sessions": provenance, "sequence": sequence,
@@ -366,7 +444,7 @@ def get_automation(name: str) -> Automation | None:
     is not an automation name reads as "none" — the CLI answers "no
     automation" and the manual way stands, not a traversal.
     """
-    if not _NAME_RE.match(name or ""):
+    if not _NAME_RE.fullmatch(name or ""):
         return None
     path = _automations_dir() / name
     if not path.is_dir():
@@ -418,7 +496,7 @@ def list_automations() -> list[Automation]:
 def record_run(name: str, *, ok: bool, why: str = "",
                used: bool = True, version: int = 0) -> None:
     """One run row, or one fallback row: append-only JSONL, never rewritten."""
-    if not _NAME_RE.match(name or ""):
+    if not _NAME_RE.fullmatch(name or ""):
         raise ValueError(f"invalid automation name: {name!r}")
     path = _automations_dir() / name / "runs.jsonl"
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -450,11 +528,10 @@ def replay_automation(name: str) -> list[str]:
     auto = get_automation(name)
     if auto is None:
         raise ValueError(f"no automation {name!r}")
-    import importlib.util
-    spec = importlib.util.spec_from_file_location(
-        "delfin_replay_" + name, auto.path / "test_replay.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    try:
+        module = load_pinned(auto, "test_replay.py", "delfin_replay_" + name)
+    except CodeRefused as exc:
+        raise ValueError(f"automation {name!r} refused: {exc}") from None
     module.main()
     return [f"{s}: replayed" for s in auto.provenance]
 
@@ -474,6 +551,9 @@ def accept(name: str) -> Path:
     auto = get_automation(name)
     if auto is None:
         raise ValueError(f"no automation {name!r}")
+    changed = code_changed(auto)
+    if changed:
+        raise ValueError(f"automation {name!r} refused: {changed}")
     skill_md = auto.path / "SKILL.md"
     try:
         text = skill_md.read_text(encoding="utf-8")

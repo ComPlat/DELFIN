@@ -103,6 +103,9 @@ def test_a_script_failing_at_import_records_the_fallback(home, capsys):
     _propose(home)
     script = home / "state" / "automations" / "auto-el" / "script.py"
     script.write_text("import delfin_no_such_module_xyz\n", encoding="utf-8")
+    # A script that is broken as generated: re-pinned, so the digest check
+    # (which refuses a script changed after propose) lets it reach the load.
+    am._pin_code(script.parent)
     try:
         code = agent_cli.main(["automations", "run", "auto-el"])
     except Exception as exc:                       # the base behaviour
