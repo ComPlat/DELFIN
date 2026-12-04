@@ -144,6 +144,53 @@ def registered_here() -> list[dict]:
     return out
 
 
+def hidden(pid: int) -> bool:
+    """A live process of this user whose /proc entry this process cannot
+    see: a protected (non-dumpable) process where /proc is mounted
+    ``hidepid=invisible``. Linux only; False for a pid that is gone or not
+    this user's, and for one whose /proc entry reads."""
+    if not sys.platform.startswith("linux"):
+        return False
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return False
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    try:
+        Path(f"/proc/{pid}/stat").read_text()
+    except (FileNotFoundError, PermissionError):
+        return True
+    except OSError:
+        return False
+    return False
+
+
+def hidden_record(pid: int, kind: Optional[str] = None) -> Optional[dict]:
+    """What a protected process registered about itself, for a pid that is
+    alive, this user's and hidden from /proc -- the one answer left about
+    such a process. None for a visible process (ask /proc), a record of
+    another pid or another account, or one of another *kind*."""
+    if not hidden(pid):
+        return None
+    try:
+        rec = json.loads(_record_path(int(pid)).read_text(encoding="utf-8"))
+        if int(rec.get("pid") or 0) != int(pid):
+            return None
+        if rec.get("uid") not in (None, -1) and hasattr(os, "getuid") \
+                and int(rec["uid"]) != os.getuid():
+            return None
+    except (OSError, ValueError, TypeError, AttributeError):
+        return None
+    if kind is not None and rec.get("kind") != kind:
+        return None
+    return rec
+
+
 def uid_of(pid: int) -> Optional[int]:
     """The real uid of ``pid`` from /proc/<pid>/status, which stays readable
     for a non-dumpable process (its /proc directory belongs to root)."""
