@@ -313,9 +313,18 @@ def test_the_run_row_records_the_arm_as_plain(tmp_path, endpoint):
 
 def test_the_other_arm_is_named_and_not_silently_run_as_plain(
         tmp_path, endpoint):
-    """--arm delfin is P2.1's route; it must refuse, not mislabel."""
+    """--arm delfin is the suite's route; it must not run the plain loop.
+
+    The two packages met in one command, so ``--arm delfin`` now EXISTS
+    (it runs the issue-patch suite, which needs ``--instances``). What the
+    control arm still has to guarantee is that asking for the other arm
+    never silently executes this one: the endpoint must receive nothing,
+    and the failure must name the selector the delfin arm needs.
+    """
     ep = endpoint([{"text": "should never be reached"}])
     rc, _workspace, runs = _run(tmp_path, ep, extra=("--arm", "delfin"))
-    assert rc == 2, f"--arm delfin should refuse with 2, got {rc}"
+    assert rc == 2, f"--arm delfin without --instances should exit 2, got {rc}"
     assert not ep.bodies, (
         "the delfin arm ran the plain loop instead of refusing")
+    assert not list(runs.glob("*.jsonl")), (
+        "the plain arm wrote a run file for --arm delfin")
