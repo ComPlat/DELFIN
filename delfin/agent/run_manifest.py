@@ -244,6 +244,18 @@ def _model(unresolved: list[str], report: Any,
         _unresolved(unresolved, "model.sampling_source")
     switches = (settings or {}).get("model_switches")
     out["switches"] = list(switches) if switches else []
+    # What the endpoint's response cache was asked to do for this run,
+    # and whether a retry re-sent a request already answered -- a
+    # replayed answer is not model progress, and a pass^k built on
+    # replays is not a measurement (measured 2026-12-01: 19.6 s, then
+    # 0.12 s and 0.25 s with the SAME text). Both arrive from the
+    # client's own records via the session-end stage; None says no
+    # client carried them, which the reader can tell from a forgotten
+    # field because the key is always present.
+    _rc = (settings or {}).get("response_cache")
+    out["response_cache"] = _rc if isinstance(_rc, dict) else None
+    _ir = (settings or {}).get("identical_retry")
+    out["identical_retry"] = _ir if isinstance(_ir, dict) else None
     return out
 
 

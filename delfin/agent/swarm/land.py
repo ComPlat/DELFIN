@@ -217,6 +217,29 @@ def _pytest_run(python: str, tree: Path, tests, *, env=None,
     return True, said
 
 
+#: The repo-wide invariant suites: each reads the WHOLE tree and imports
+#: nothing from any changed module, so the diff-consumption scan below can
+#: never select one, however large the diff. Field case (PR #969,
+#: 2026-12-01): the new lander's targeted duty was green and CI then failed
+#: on tests/test_the_unmounted_ledger_points_at_live_code.py -- land.py had
+#: grown by 187 lines and a ledger row in
+#: tests/fixtures/unmounted_capabilities.txt still named the old line. A
+#: consumer search cannot find that suite (it imports nothing of land.py),
+#: so the lander runs these always, on top of whatever the diff selects.
+#: Only the ones the branch's own tree holds are added (an archived or
+#: older base may lack one); the list lives HERE, in the product, not in a
+#: brief a lander could skim past.
+INVARIANT_SUITES = (
+    "tests/test_the_unmounted_ledger_points_at_live_code.py",  # ledger anchors
+    "tests/test_every_capability_has_a_caller.py",             # reachability
+    "tests/test_no_personal_data_is_committed.py",             # personal data
+    "tests/test_tool_schema_budget.py",                        # schema budget
+    "tests/test_the_tool_surface_is_exercised.py",             # tool inventory
+    "tests/test_every_file_has_a_licence_by_reuse.py",         # licence guard
+    "tests/test_license_guard.py",
+)
+
+
 def consuming_tests(wt: Path, base: str = "origin/main") -> tuple[list[str], str]:
     """The test files that CONSUME what the branch changed, mechanically.
 
@@ -229,19 +252,18 @@ def consuming_tests(wt: Path, base: str = "origin/main") -> tuple[list[str], str
     The selection is mechanical, from the diff, so a lander cannot talk
     itself out of it:
 
-    * every test file the branch itself adds or changes, and
+    * every test file the branch itself adds or changes,
     * every test file whose TEXT imports or names a product file the branch
       changed -- a changed module's stem (``land`` for
       ``delfin/agent/swarm/land.py``) and its dotted path
       (``swarm.land``) are the two spellings a test's import or a name in
       it can carry; one changed file with no consumer yields the branch's
-      own tests and nothing more.
+      own tests and nothing more, and
+    * :data:`INVARIANT_SUITES` -- the repo-wide invariants the diff can
+      break but never select (see the note there for the field case).
 
-    This is the lander's whole test duty (with :func:`test_duty`, which
-    runs them): the full fast suite is CI's, and runs on the PR this
-    branch becomes. A lander that runs the suite itself spent hours of the
-    wave's critical path re-running what CI runs anyway (measured on the
-    w85 lander, 2026-11-30: over 1000 chunked result files in its scratch).
+    A branch that changes nothing still selects nothing: the invariant
+    suites ride on a real diff, they do not turn the duty into a suite run.
     """
     import re
     from . import member_files
@@ -252,6 +274,13 @@ def consuming_tests(wt: Path, base: str = "origin/main") -> tuple[list[str], str
                            if f.startswith("tests/") and f.endswith(".py"))
     product = [f for f in files
                if not f.startswith("tests/") and f.endswith(".py")]
+    try:
+        listing = git(["ls-files", "tests/"], wt).stdout.split()
+    except Exception as exc:
+        return [], f"the branch's test files cannot be listed ({exc})"
+    # What the needle scan below CANNOT find: the repo-wide invariants.
+    # Added here, existence-guarded on the branch's own listing.
+    tests = {t for t in INVARIANT_SUITES if t in listing}
     needles: list[str] = []
     for f in product:
         p = Path(f)
@@ -277,34 +306,53 @@ def consuming_tests(wt: Path, base: str = "origin/main") -> tuple[list[str], str
         # import delfin.agent.swarm.land / import ... as land
         needles.append(rf"\bimport\s+[\w.]*\.{re.escape(stem)}\b")
     if not needles:
-        return changed_tests, ""
+        # A tests-only diff: no product module to look for, but the
+        # repo-wide invariants still ride (a planted test can carry a
+        # personal path or an unlicensed file just like product code).
+        return sorted(set(changed_tests) | tests), ""
     want = re.compile("|".join(needles))
-    tests: list[str] = []
-    try:
-        listing = git(["ls-files", "tests/"], wt).stdout.split()
-    except Exception as exc:
-        return [], f"the branch's test files cannot be listed ({exc})"
     for t in listing:
         if not t.endswith(".py") or t in tests:
             continue
         if t in changed_tests:
-            tests.append(t)
+            tests.add(t)
             continue
         try:
             text = member_files.read_text(wt, t, limit=1 << 22)
         except OSError as exc:
             return [], f"{t} cannot be read to see what it consumes ({exc})"
         if want.search(text):
-            tests.append(t)
-    return sorted(set(tests)), ""
+            tests.add(t)
+    return sorted(tests), ""
 
 
-def git(args, cwd, timeout=1800):
+def git(args, cwd, timeout=1800, text=True):
     """git on a member's worktree, through ``safe_git``: the worktree is the
     member's to write, and a program its repository configuration named
-    would run here, outside the member's cage, with the person's rights."""
+    would run here, outside the member's cage, with the person's rights.
+    ``text=False`` returns bytes (a patch of a binary file is not UTF-8)."""
     from delfin.agent import safe_git
-    return safe_git.run(list(args), str(cwd), timeout=timeout)
+    return safe_git.run(list(args), str(cwd), timeout=timeout, text=text)
+
+
+def _published_text(args, cwd):
+    """``(returncode, text, stderr)`` of a ``git log -p`` over what a branch
+    publishes, decoded so that no byte is lost and none raises: a binary
+    file's patch is raw bytes, and strict decoding made every branch with a
+    binary fixture unlandable (retrospective review of #982)."""
+    done = git(args, cwd, text=False)
+    out = done.stdout if isinstance(done.stdout, bytes) else (done.stdout or "").encode()
+    err = done.stderr if isinstance(done.stderr, bytes) else (done.stderr or "").encode()
+    return (done.returncode, out.decode("utf-8", "surrogateescape"),
+            err.decode("utf-8", "replace"))
+
+
+def _without_diff_prefix(patch: str) -> str:
+    """The patch with each line's leading ``+``/``-``/space removed, so a key
+    wrapped across lines of a file is contiguous again (a ``+`` at the start
+    of every continuation line split it, and a base64 wrapped at 76 columns
+    the same way)."""
+    return re.sub(r"(?m)^[+\- ]", "", patch)
 
 
 def identity_email() -> str:
@@ -795,8 +843,13 @@ def _publication(wt: Path, base: str) -> tuple[str, str]:
     """
     from . import member_files
     parts: list[str] = []
-    log = git(["log", "--format=commit %H%n%an <%ae>%n%cn <%ce>%n%B",
-               "-p", "--text", "--no-textconv", f"{base}..HEAD"], wt)
+    # --diff-merges=first-parent: ``git log -p`` shows no patch for a merge
+    # commit by default, so a key added while resolving a merge was in no
+    # text searched here (measured: an evil merge passed the gate).
+    code, out, err = _published_text(
+        ["log", "--format=commit %H%n%an <%ae>%n%cn <%ce>%n%B", "-p", "--text",
+         "--no-textconv", "--diff-merges=first-parent", f"{base}..HEAD"], wt)
+    log = subprocess.CompletedProcess([], code, out, err)
     if log.returncode != 0:
         # A history the gate could not read is not a clean history. The
         # three-dot check it replaced failed open here too: an empty string
@@ -805,6 +858,7 @@ def _publication(wt: Path, base: str) -> tuple[str, str]:
                     "to carry no key (git log exited "
                     f"{log.returncode}): {(log.stderr or '').strip()[:160]}")
     parts.append(log.stdout)
+    parts.append(_without_diff_prefix(log.stdout))
     try:
         if member_files.is_regular(wt, "scratch/PR.md"):
             parts.append("scratch/PR.md\n" + member_files.read_text(wt, "scratch/PR.md",
@@ -849,7 +903,12 @@ def credential_refusal(wt: Path, base: str, secrets=None) -> str:
     if why:
         return why
     for secret in held:
-        if secret_in(text, secret):
+        found = secret_in(text, secret)
+        if found == "unchecked":
+            return ("what the branch publishes holds more opaque runs than the "
+                    "key check reads, so it cannot be shown to carry no key; "
+                    "split the change or drop generated blobs")
+        if found:
             where = _publication_place(wt, base, secret)
             # Which spelling matched is not said: the refusal is logged and
             # shown, and nothing derived from the key's value goes into it.
@@ -870,12 +929,14 @@ def _publication_place(wt: Path, base: str, secret: str) -> str:
     from . import member_files
     sha = git(["log", "--format=%H", f"{base}..HEAD"], wt).stdout.split()
     for one in sha:
-        patch = git(["log", "-1", "--format=%an <%ae>%n%cn <%ce>%n%B",
-                     "-p", "--text", "--no-textconv", one], wt)
-        if patch.returncode != 0:
+        code, out, _err = _published_text(
+            ["log", "-1", "--format=%an <%ae>%n%cn <%ce>%n%B", "-p", "--text",
+             "--no-textconv", "--diff-merges=first-parent", one], wt)
+        if code != 0:
             continue
-        for part, body in _publication_parts(patch.stdout):
-            if body and secret_in(body, secret):
+        for part, body in _publication_parts(out):
+            if body and (secret_in(body, secret)
+                         or secret_in(_without_diff_prefix(body), secret)):
                 return f"commit {one[:12]} {part}"
     try:
         if member_files.is_regular(wt, "scratch/PR.md"):

@@ -9235,13 +9235,71 @@ def execute_mcp_call(name: str, arguments: dict, permissions,
                 # from starting processes.
                 ws = _hook_workspace(permissions)
                 sid = str(getattr(permissions, "task_session_id", "") or "")
-                result = _wrap_untrusted(
-                    _mcp.get_registry(ws).call(name, arguments,
-                                               agent_session_id=sid))
+                _reg = _mcp.get_registry(ws)
+                payload = _eln_in_process(
+                    name, arguments, permissions, doc_executor, _reg)
+                if payload is None:
+                    payload = _reg.call(name, arguments, agent_session_id=sid)
+                result = _wrap_untrusted(payload)
         except Exception as exc:                        # noqa: BLE001
             result = json.dumps({"error": f"MCP dispatch failed: {exc}"})
     doc_executor._run_post_tool_hooks(base, arguments, permissions, result)
     return result
+
+
+def _eln_in_process(name: str, arguments: dict, permissions, doc_executor,
+                    registry) -> Optional[str]:
+    """Answer an ELN call here when DELFIN's own ops server is contained.
+
+    The derived containment gives that server an empty, temporary home. The
+    ELN token is not readable there, and an approval request is written to a
+    ledger that is gone when the server ends: the agent named a request id
+    no person could find (the Pi, 2026-12-03). Binding the token store, the
+    lab ledger and the signing key into the namespace would undo it, so
+    these six calls run in the agent's process, where the lab_* tools run.
+    The gate has answered before this is reached.
+
+    None means: not such a call, use the server. A server the person
+    configured otherwise (own command, declared roots, isolation off) keeps
+    its own route.
+    """
+    prefix = "mcp__delfin-ops__"
+    base = name[len(prefix):] if name.startswith(prefix) else ""
+    from delfin.lab import eln_tools
+    if base not in eln_tools.TOOL_NAMES:
+        return None
+    from . import mcp_client as _mcp
+    srv = registry.servers.get("delfin-ops")
+    builtin = _mcp._BUILTIN_SERVERS["delfin-ops"]
+    if (srv is None or srv.transport != "stdio"
+            or not getattr(srv.isolation, "derived", False)
+            or srv.command != builtin["command"]
+            or list(srv.args) != list(builtin["args"])):
+        return None
+    args = dict(arguments or {})
+    if base == "eln_attach" and str(args.get("path") or "").strip():
+        # This process can open files the namespace hid, so the native read
+        # gate decides. The file it resolved is the file that is read.
+        path = Path(str(args["path"]).strip()).expanduser()
+        if not path.is_absolute():
+            path = Path(permissions.workspace) / path
+        try:
+            path = path.resolve()
+        except (OSError, RuntimeError) as exc:
+            return json.dumps({"error": f"cannot resolve the path: {exc}"})
+        refused = doc_executor._check_read_access(permissions, path)
+        if refused:
+            return json.dumps({"error": refused, "code": "refused_path"})
+        args["path"] = str(path)
+        args.setdefault("filename", path.name)
+    import inspect
+    from delfin.ops_server import server as _ops
+    fn = getattr(_ops, f"tool_{base}")
+    unknown = sorted(set(args) - set(inspect.signature(fn).parameters))
+    if unknown:
+        return json.dumps({"error": f"{base} has no argument "
+                                    + ", ".join(map(repr, unknown))})
+    return fn(**args)
 
 
 def _is_honoured_dry_run(name: str, arguments) -> bool:
@@ -10219,6 +10277,15 @@ _DEFAULT_PATH_PROTECTED_GLOBS: tuple[str, ...] = (
     "**/.delfin/role_specs",
     ".delfin/role_specs/**",
     "**/.delfin/role_specs/**",
+    # Automations (automations.propose): script.py and test_replay.py are
+    # code the person later runs by name with ``automations run``. A write
+    # here is code the person runs without having seen it; a state root
+    # outside any ``.delfin`` directory is matched by its resolved path
+    # (``_is_automation_store_path``).
+    ".delfin/automations",
+    "**/.delfin/automations",
+    ".delfin/automations/**",
+    "**/.delfin/automations/**",
     # The user's settings file (user_settings.SETTINGS_FILE_NAME): it holds
     # the git roles and the approval posture. It lives in the home
     # directory, which is never a writable root, so the workspace boundary
@@ -10278,6 +10345,34 @@ def _is_role_spec_path(resolved) -> bool:
                  Path(os.path.realpath(str(resolved)))}
         roots: set[Path] = set()
         for r in _role_spec_roots():
+            roots |= {Path(os.path.abspath(str(r))),
+                      Path(os.path.realpath(str(r)))}
+        return any(c == r or r in c.parents for c in cands for r in roots)
+    except Exception:                                   # noqa: BLE001
+        return True
+
+
+def _automation_store_roots() -> tuple[Path, ...]:
+    """``~/.delfin/automations`` and ``<state root>/automations`` when
+    ``$DELFIN_STATE`` moves the state root elsewhere."""
+    roots = [Path.home() / ".delfin" / "automations"]
+    try:
+        from .state_paths import state_root
+        roots.append(Path(state_root()) / "automations")
+    except Exception:                                   # noqa: BLE001
+        pass
+    return tuple(roots)
+
+
+def _is_automation_store_path(resolved) -> bool:
+    """Whether a write to *resolved* writes into an automation store, by
+    the path as given or its real path. Never raises: an error answers
+    True, so the write is asked about rather than let through."""
+    try:
+        cands = {Path(os.path.abspath(str(resolved))),
+                 Path(os.path.realpath(str(resolved)))}
+        roots: set[Path] = set()
+        for r in _automation_store_roots():
             roots |= {Path(os.path.abspath(str(r))),
                       Path(os.path.realpath(str(r)))}
         return any(c == r or r in c.parents for c in cands for r in roots)
@@ -14503,7 +14598,10 @@ def _run_test_command(command: str, workspace, timeout: float,
         return "", False
     try:
         argv = _bash_isolation_argv(command, str(workspace), perms)
-        r = subprocess.run(argv, cwd=str(workspace),
+        # Without the provider keys, as every other command the agent runs:
+        # a test in the workspace is code the model may have written, and
+        # its output comes back into the conversation.
+        r = subprocess.run(argv, cwd=str(workspace), env=_scrubbed_bash_env(),
                            capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
         return "", True
@@ -14776,14 +14874,22 @@ def _effective_call_signature(name: str, arguments: str) -> str:
     dropped = _COSMETIC_ARG_FIELDS.get(bare, set())
     effective = {k: v for k, v in args.items() if k not in dropped}
     if bare in ("bash", "bash_background") and "command" in args:
-        # The command, whitespace-normalised: that is the whole of what
-        # the call does; the rest of its arguments were cosmetic.
-        effective = {"command": " ".join(str(args["command"]).split())}
+        # The command, whitespace-normalised, and WHERE it runs: the same
+        # grep in five conformer directories is five different actions (the
+        # schema tells the model to pass cwd instead of cd), and merging
+        # them stopped ordinary multi-directory work (retrospective review
+        # of #983, measured end to end).
+        effective = {"command": " ".join(str(args["command"]).split()),
+                     "cwd": str(args.get("cwd") or "")}
     try:
         payload = json.dumps(effective, sort_keys=True, default=str)
     except Exception:
         payload = str(effective)
-    return f"{bare}|{payload[:400]}"
+    # The whole payload, hashed: a 400-character cut made two writes to
+    # different paths with a shared long header the same call.
+    import hashlib as _hashlib
+    digest = _hashlib.sha256(payload.encode("utf-8", "surrogateescape")).hexdigest()
+    return f"{bare}|{digest}"
 
 
 def _noop_shell_command(command: str) -> bool:
@@ -21952,6 +22058,13 @@ class _DocToolExecutor:
                 "deny-glob (.ssh/, .env, *.key, credentials, *.pem). "
                 "These are never readable, regardless of mode or confirm."
             )
+        if _is_process_pseudo_file(resolved):
+            return (
+                f"read denied: '{label or resolved}' is a process or device "
+                "file of the kernel (/proc/<pid>/..., /dev/...). A process's "
+                "environment holds the API keys DELFIN runs with, so these "
+                "are never readable, regardless of mode or confirm."
+            )
         if _in_runtime_masked_dir(resolved):
             return (
                 f"read denied: '{label or resolved}' lies in a directory DELFIN "
@@ -22571,7 +22684,8 @@ class _DocToolExecutor:
         except Exception:
             rel_str = path_arg.replace("\\", "/")
         is_protected = (perms.matches_path_protected(rel_str)
-                        or _is_role_spec_path(resolved))
+                        or _is_role_spec_path(resolved)
+                        or _is_automation_store_path(resolved))
         _low = rel_str.lower()
         _is_gitcfg = is_protected and any(
             fnmatch.fnmatchcase(_low, g.lower())
@@ -31210,6 +31324,18 @@ def _home_secret_paths() -> list[str]:
     return out
 
 
+#: A process's own files under /proc (environ, cmdline, mem, fd/, root/,
+#: cwd/) and every device node. Reading /proc/self/environ after one
+#: confirmation put every API key of the agent process into the model's
+#: context; system-wide /proc files (cpuinfo, meminfo, loadavg) stay
+#: readable like any path outside the workspace.
+_PROCESS_PSEUDO_RE = re.compile(r"^/(?:proc/(?:\d+|self|thread-self)(?:/|$)|dev(?:/|$))")
+
+
+def _is_process_pseudo_file(path) -> bool:
+    return bool(_PROCESS_PSEUDO_RE.match(str(path)))
+
+
 def _in_runtime_masked_dir(path) -> bool:
     """Whether ``path`` really lies in a directory every cage masks at run
     time (``sandbox.runtime_masked_dirs``: the approval codes, the account
@@ -32903,8 +33029,10 @@ def _caged_readonly_paths(perms) -> list[str]:
                               .glob("*/memory"))
         except OSError:
             pass
-    # The role-spec directories and the user's skills, on the same terms.
+    # The role-spec directories, the automation stores and the user's
+    # skills, on the same terms.
     _stores += list(_role_spec_roots())
+    _stores += list(_automation_store_roots())
     _stores.append(Path.home() / ".delfin" / "skills")
     # A protected path that does not exist yet is not bound (_add skips
     # it), and a caged command could then create it: `mkdir -p
@@ -33934,6 +34062,10 @@ def _is_model_unavailable_error(exc: Exception) -> bool:
 _MODEL_NOT_FOUND_HINTS = (
     "model not found", "model_not_found", "no such model", "unknown model",
     "model does not exist", "does not exist or you do not have access",
+    # Blablador's router for an id it lists but cannot place right now
+    # (deepseek-v4.1-flash-at-hzdr, 2026-11-22): HTTP 400 "Unsupported model
+    # or no available clients". The turn moves on to the next ranked model.
+    "unsupported model", "no available clients",
 )
 
 
@@ -39127,6 +39259,11 @@ def create_client(
     _refused = _mp.backend_refusal(backend, provider)
     if _refused:
         raise BackendRefused(_refused)
+    if provider in ("kit", "blablador") and not model:
+        # No model named: the measured best the endpoint serves, never the
+        # OpenAI client's own default, which neither endpoint runs.
+        from .model_capabilities import best_model as _best_model
+        model = _best_model(provider)
     if provider == "kit":
         from .credentials import load_credential as _load_cred
         from .model_capabilities import _KIT_BASE_URL as _kit_base_url
