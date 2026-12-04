@@ -45,6 +45,66 @@ STORES = ("memory", "lessons", "knowledge", "skill_proposals")
 
 WRONG_LESSON_NOTE = "wrong — kept out of every prompt"
 
+#: Where the person's own knowledge verdicts live (per person: under the
+#: home the store reads at call time — never in the installed pack). The
+#: shared pack is public content tracked in git; one person's click must
+#: not rewrite it, so the verdict lands here instead.
+WRONG_VERDICTS_PATH = Path.home() / ".delfin" / "knowledge" / "wrong_verdicts.json"
+
+
+def _atomic_write_json(path: Path, data: dict) -> None:
+    """The store's own atomic JSON write (bash_jobs' — the codebase's
+    established crash-safe pattern, reused rather than redefined)."""
+    from delfin.agent.bash_jobs import _atomic_write_json as _write
+    _write(path, data)
+
+
+def _now_iso() -> str:
+    import datetime as _dt
+    return _dt.datetime.now().isoformat()
+
+
+def _record_person_verdict(slug: str, layer: str) -> None:
+    """Record the person's verdict for a GLOBAL knowledge entry under
+    ``~/.delfin`` — the pack itself is never written. Called by
+    ``mark_wrong`` when the entry lives in the installed shared layer;
+    per-person, so nobody else's install and nobody else's checkout sees
+    this click."""
+    try:
+        data = {}
+        if WRONG_VERDICTS_PATH.exists():
+            try:
+                loaded = json.loads(
+                    WRONG_VERDICTS_PATH.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    data = loaded
+            except (OSError, ValueError):
+                data = {}
+        data[str(slug)] = {"wrong": True, "layer": str(layer),
+                           "recorded_at": _now_iso()}
+        WRONG_VERDICTS_PATH.parent.mkdir(parents=True, exist_ok=True)
+        _atomic_write_json(WRONG_VERDICTS_PATH, data)
+    except OSError:
+        pass
+
+
+def _insert_wrong_line(raw: str) -> str:
+    """Insert ``wrong: true`` into the RAW entry text (frontmatter kept
+    byte-for-byte, unknown keys and the tail beyond any read limit kept).
+    The rewrite-from-parse path loses both; this inserts one line."""
+    text = raw if raw.endswith("\n") else raw + "\n"
+    if text.startswith("---\n"):
+        end = text.find("\n---", 4)
+        if end > 0:
+            return (text[:end] + "\nwrong: true" + text[end:])
+    return "---\nwrong: true\n---\n" + text
+
+
+def _remove_wrong_line(raw: str) -> str:
+    """Remove the ``wrong: true`` line the verdict insert added (unmark)."""
+    lines = raw.splitlines()
+    return "\n".join(l for l in lines if l.strip() != "wrong: true") + "\n"
+
 
 def _memory_store():
     from delfin.agent import memory_store
@@ -280,12 +340,23 @@ def edit_entry(store: str, entry_id, new_text: str, *,
         if les is None:
             return {"ok": False, "old": ""}
         old = les.text
+        # The pre-image is the WHOLE store file, not one lesson's text:
+        # undo of this edit must restore lessons.json as it was, and a
+        # journal holding only the edited lesson's text would leave undo
+        # writing that text over the whole store — the lenient read then
+        # returns nothing and the next propose starts from an empty store
+        # (every other lesson lost). Same shape as delete_entry below.
+        pre_store = _read_text(kp.store_path())
         # The person's own rewording, taken as given (the store's edit
-        # contract: the text is theirs, evidence stays a pointer). The
-        # store's own edit also lifts a REJECTED status back to PRIVATE:
-        # rewording a wrong-marked lesson is how the person retracts it.
-        kp.edit(entry_id, title=new_text.strip()[:100])
-        _journal(session_id, kp.store_path(), old, _read_text(kp.store_path()))
+        # contract: the text is theirs, evidence stays a pointer) — split
+        # into the lesson's fields, because the edited text is the whole
+        # "Situation/Lesson/Why" wording, not a title. The store's own
+        # edit also lifts a REJECTED status back to PRIVATE: rewording a
+        # wrong-marked lesson is how the person retracts it.
+        situation, lesson, why = kp._split(new_text)
+        kp.edit(entry_id, situation=situation, lesson=lesson, why=why)
+        _journal(session_id, kp.store_path(), pre_store,
+                 _read_text(kp.store_path()))
         _audit(store, "edit", entry_id, old, who)
         return {"ok": True, "old": old}
     if store == "memory":
@@ -299,6 +370,12 @@ def edit_entry(store: str, entry_id, new_text: str, *,
                     return {"ok": False, "old": "",
                             "reason": "marked wrong — clear the verdict first"}
                 old = rec["body"]
+                # The pre-image is the raw FILE text (frontmatter included)
+                # read BEFORE the edit: undo must restore name, type,
+                # created_at, source, anchors, wrong and the MEMORY.md
+                # hook — a bare body written over the composed file strips
+                # every field and the recall pointer with it.
+                pre_text = _read_text(rec["path"])
                 # The store's own in-place edit (never dedup, never a
                 # second file): the entry keeps its name, created_at and
                 # source while body, description and index hook follow the
@@ -312,7 +389,7 @@ def edit_entry(store: str, entry_id, new_text: str, *,
                             "reason": f"store refused: {exc}"}
                 if updated is None:
                     return {"ok": False, "old": ""}
-                _journal(session_id, rec["path"], old,
+                _journal(session_id, rec["path"], pre_text,
                          _read_text(rec["path"]))
                 _audit(store, "edit", entry_id, old, who)
                 return {"ok": True, "old": old}
@@ -432,7 +509,12 @@ def mark_wrong(store: str, entry_id, *, who: str = "person",
         if les is None:
             return {"ok": False}
         old = les.status
+        # Journaled like the edit above, so "Undo last" reverts THIS
+        # verdict and not some unrelated earlier entry.
+        pre_store = _read_text(kp.store_path())
         kp.set_status(entry_id, kp.REJECTED, note=WRONG_LESSON_NOTE)
+        _journal(session_id, kp.store_path(), pre_store,
+                 _read_text(kp.store_path()))
         _audit(store, "mark_wrong", entry_id, f"status={old}", who)
         return {"ok": True}
     if store == "memory":
@@ -446,9 +528,10 @@ def mark_wrong(store: str, entry_id, *, who: str = "person",
             if rec["file"] == entry_id:
                 target_path = rec["path"]
                 old_text = _read_text(target_path)
+                rec_scope = rec["scope"]
                 break
         rec = ms.set_memory_wrong(workspace or ".", entry_id,
-                                  wrong=True, scope="all")
+                                wrong=True, scope=rec_scope)
         if rec is None:
             return {"ok": False}
         new_text = _read_text(target_path) if target_path else ""
