@@ -352,15 +352,13 @@ def worktree_of_tree(repo, tree: str, dest) -> None:
     branch, no reflog entry that a person reads); it exists so both sides of the
     comparison are trees a test can call git in.
     """
-    import os
     from delfin.agent import safe_git
     ident = {"GIT_AUTHOR_NAME": "delfin land-test", "GIT_AUTHOR_EMAIL": "land-test@invalid",
              "GIT_COMMITTER_NAME": "delfin land-test",
              "GIT_COMMITTER_EMAIL": "land-test@invalid"}
-    env = dict(os.environ, **ident)
-    made = subprocess.run(["git", "commit-tree", tree, "-m",
-                           "the bundle merged with current main (land-test)"],
-                          cwd=str(repo), capture_output=True, text=True, env=env)
+    made = safe_git.run(["commit-tree", tree, "-m",
+                         "the bundle merged with current main (land-test)"],
+                        repo, timeout=120, env=ident)
     if made.returncode != 0:
         raise RuntimeError(f"git commit-tree failed: {(made.stderr or '')[-200:]!r}")
     worktree_of_ref(repo, made.stdout.strip(), dest)
@@ -374,11 +372,11 @@ def drop_worktree(repo, dest) -> None:
     registration of any worktree whose directory is already gone, which is what
     a run ended halfway leaves behind.
     """
+    from delfin.agent import safe_git
     for args in (["worktree", "remove", "--force", str(dest)],
                  ["worktree", "prune"]):
         try:
-            subprocess.run(["git", *args], cwd=str(repo), capture_output=True,
-                           text=True, timeout=120)
+            safe_git.run(args, repo, timeout=120)
         except (OSError, subprocess.SubprocessError):
             pass
 
