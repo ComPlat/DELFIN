@@ -3307,6 +3307,13 @@ def cmd_bench(args: argparse.Namespace) -> int:
     if action == "ab":
         return _cmd_bench_ab(args)
 
+    if action == "public-issue":
+        from . import cli_bench_public as _cbp
+        verb = getattr(args, "public_issue_action", "") or "run"
+        if verb == "report":
+            return _cbp.report_public_issue(args)
+        return _cbp.run_public_issue(args)
+
     if action == "list":
         tasks = _bm.load_tasks()
         if not tasks:
@@ -7009,6 +7016,78 @@ def build_parser() -> argparse.ArgumentParser:
     bench_ab.add_argument("--json", action="store_true",
                           help="Also emit the raw measurement as JSON")
     bench_ab.set_defaults(bench_action="ab")
+
+    # bench public-issue — an external instance file becomes benchmark tasks
+    # (package p21). The verb lives in cli_bench_public so this file gains one
+    # parser block and one dispatch line and nothing else.
+    bench_pi = bench_sub.add_parser(
+        "public-issue",
+        help=("Run an external issue-patch instance file as benchmark tasks: "
+              "each attempt's git diff becomes a prediction line for the "
+              "dataset's own harness, and no correctness is judged here"),
+    )
+    bench_pi_sub = bench_pi.add_subparsers(dest="public_issue_action",
+                                           required=False)
+
+    bench_pi_run = bench_pi_sub.add_parser(
+        "run", help="Run a subset of an instance file against one model")
+    bench_pi_run.add_argument("--instances", required=True,
+                              help="Instance file (JSONL or JSON)")
+    bench_pi_run.add_argument("--subset-seed", type=int, default=0,
+                              dest="subset_seed",
+                              help=("Seed of the subset draw (default: 0). The "
+                                    "instances are sorted by id first, so the "
+                                    "same seed and n give the same subset"))
+    bench_pi_run.add_argument("--n", type=int, default=0,
+                              help="How many instances to draw (default: all)")
+    bench_pi_run.add_argument("--model", required=True,
+                              help="Model name")
+    bench_pi_run.add_argument("--backend", default="", choices=["", "api",
+                                                               "cli"])
+    bench_pi_run.add_argument("--provider", default="",
+                              help="claude / openai / kit / blablador")
+    bench_pi_run.add_argument("--repeats", type=int, default=1,
+                              help=("N attempts per instance, for pass@k and "
+                                    "pass^k (default: 1)"))
+    bench_pi_run.add_argument("--predictions", default="",
+                              help=("Prediction JSONL to append to (default: a "
+                                    "file under the system temp directory)"))
+    bench_pi_run.add_argument("--cache-dir", default="", dest="cache_dir",
+                              help=("Local mirror cache holding "
+                                    "<owner>__<repo>.git (default: "
+                                    "$DELFIN_PUBLIC_BENCH_CACHE)"))
+    bench_pi_run.add_argument("--work-dir", default="", dest="work_dir",
+                              help=("Where attempt homes are kept (default: a "
+                                    "fresh temp directory)"))
+    bench_pi_run.add_argument("--max-tool-calls", type=int, default=150,
+                              dest="max_tool_calls")
+    bench_pi_run.add_argument("--max-duration-s", type=float, default=2400.0,
+                              dest="max_duration_s")
+    bench_pi_run.set_defaults(public_issue_action="run")
+
+    bench_pi_report = bench_pi_sub.add_parser(
+        "report",
+        help=("Join the external harness' results with the prediction files "
+              "into a markdown and JSON report (never writes inside a repo)"),
+    )
+    bench_pi_report.add_argument(
+        "--results", action="append", default=[],
+        help=("The harness' results file for an arm; repeat once per arm "
+              "(one or two arms)"),
+    )
+    bench_pi_report.add_argument(
+        "--predictions", action="append", default=[],
+        help="Prediction JSONL, one per arm in the same order as --results",
+    )
+    bench_pi_report.add_argument(
+        "--run", action="append", default=[],
+        help=("The bench run JSONL, one per arm in the same order (tokens and "
+              "wall time come from it)"),
+    )
+    bench_pi_report.add_argument("--out", required=True,
+                                 help="Report path outside any checkout")
+    bench_pi_report.add_argument("--title", default="")
+    bench_pi_report.set_defaults(public_issue_action="report")
 
     bench.set_defaults(func=cmd_bench, bench_action="run")
 
