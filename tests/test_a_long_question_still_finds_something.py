@@ -12,7 +12,7 @@ import urllib.parse
 from delfin.agent import web_tools as w
 
 _CHALLENGE = (b"<html><body>anomaly</body></html>", "text/html", 202)
-_NICOLE = ("Chemotion ELN elektronisches Laborbuch open source KIT Stuttgart "
+_LONG_QUESTION = ("Chemotion ELN elektronisches Laborbuch open source KIT Stuttgart "
            "Ruby on Rails MongoDB")
 
 
@@ -89,13 +89,13 @@ def test_a_long_question_is_tried_by_its_leading_terms_and_says_so(monkeypatch):
         return _nothing(kind, q)
     fetch, _ = _backends(answer)
     monkeypatch.setattr(w, "_fetch_bytes", fetch)
-    out = w.web_search(_NICOLE)
+    out = w.web_search(_LONG_QUESTION)
     assert not out.get("error"), out
     assert out["searched_for"] == "Chemotion ELN elektronisches"
     assert "Chemotion ELN elektronisches" in out["note"] and "Wikipedia" in out["note"]
-    assert out["query"] == _NICOLE
+    assert out["query"] == _LONG_QUESTION
     # The whole question first, in every index, before any shorter one.
-    first_short = next(i for i, (_, q) in enumerate(asked) if q != _NICOLE)
+    first_short = next(i for i, (_, q) in enumerate(asked) if q != _LONG_QUESTION)
     assert {k for k, q in asked[:first_short]} == {"openalex", "wiki-en", "wiki-de", "titles"}
 
 
@@ -124,7 +124,167 @@ def test_filler_words_are_not_what_is_searched_for():
 def test_nothing_anywhere_is_still_a_refusal_not_an_empty_answer(monkeypatch):
     fetch, calls = _backends(_nothing)
     monkeypatch.setattr(w, "_fetch_bytes", fetch)
-    out = w.web_search(_NICOLE)
+    out = w.web_search(_LONG_QUESTION)
     assert out.get("error") and "anti-bot challenge" in out["error"]
     # Bounded: the whole question and two shorter ones, four requests each.
     assert len([c for c in calls if "duckduckgo" not in c]) <= 12
+
+
+# ---------------------------------------------------------------------------
+# One time limit for the whole search
+# ---------------------------------------------------------------------------
+#
+# A narrowed attempt is up to four requests (OpenAlex, two full-text
+# searches, the title search). Checking the clock only before a shorter
+# query starts let one search run 5.8 s at timeout_s=1 (about 87 s at the
+# default 15 s). Every request now gets what is left of one limit.
+
+def _slow_backends(whole_query_answers_empty):
+    """DuckDuckGo refuses at once; every keyless index waits out the
+    timeout it is given and fails -- or, with *whole_query_answers_empty*,
+    answers the whole query empty after 0.45 of the timeout."""
+    import time
+
+    sent = []
+
+    def fetch(url, timeout_s, want_status=False, headers=None):
+        if "duckduckgo.com/html" in url:
+            return _CHALLENGE
+        if "api.duckduckgo.com" in url:
+            return (b"{}", "application/json", 200)
+        sent.append(url)
+        q = _q(url, "search") or _q(url, "srsearch")
+        if whole_query_answers_empty and q == _LONG_QUESTION:
+            time.sleep(0.45 * timeout_s)
+            if "api.openalex.org" in url:
+                return (b'{"results": []}', "application/json", 200)
+            if _q(url, "list") == "search":
+                return (_fulltext(), "application/json", 200)
+            return (json.dumps([q, [], [], []]).encode(), "application/json", 200)
+        time.sleep(timeout_s)
+        raise TimeoutError("timed out")
+    return fetch, sent
+
+
+def _timed_search(monkeypatch, fetch, timeout_s=1):
+    import time
+
+    monkeypatch.setattr(w, "_fetch_bytes", fetch)
+    monkeypatch.setattr(w, "_keyed_search", lambda q, m, t: ([], "", ""))
+    t0 = time.monotonic()
+    out = w.web_search(_LONG_QUESTION, timeout_s=timeout_s)
+    return out, time.monotonic() - t0
+
+
+def test_a_search_whose_indexes_all_time_out_ends_at_its_limit(monkeypatch):
+    fetch, sent = _slow_backends(whole_query_answers_empty=False)
+    out, wall = _timed_search(monkeypatch, fetch)
+    assert wall <= 2 * 1 + 0.5, (wall, len(sent))
+    assert len(sent) <= 3, sent
+    assert out.get("error") and "time limit" in out["error"], out
+
+
+def test_a_slow_empty_answer_leaves_no_time_for_four_more_requests(monkeypatch):
+    fetch, sent = _slow_backends(whole_query_answers_empty=True)
+    out, wall = _timed_search(monkeypatch, fetch)
+    assert wall <= 2 * 1 + 0.5, (wall, len(sent))
+    assert len(sent) <= 6, sent
+    assert out.get("error") and "time limit" in out["error"], out
+
+
+def test_what_was_found_before_the_limit_is_returned_and_says_so(monkeypatch):
+    """OpenAlex answers, Wikipedia never does: the papers come back, with a
+    note that not every index was asked."""
+    import time
+
+    def fetch(url, timeout_s, want_status=False, headers=None):
+        if "duckduckgo.com/html" in url:
+            return _CHALLENGE
+        if "api.duckduckgo.com" in url:
+            return (b"{}", "application/json", 200)
+        if "api.openalex.org" in url:
+            return (json.dumps({"results": [
+                {"title": "Synthese", "doi": "https://doi.org/10.1/x",
+                 "primary_location": {}, "authorships": []}]}).encode(),
+                "application/json", 200)
+        time.sleep(timeout_s)
+        raise TimeoutError("timed out")
+    out, wall = _timed_search(monkeypatch, fetch)
+    assert wall <= 2 * 1 + 0.5, wall
+    assert [h["title"] for h in out["results"]] == ["Synthese"]
+    assert "time limit" in out["note"], out
+
+
+# ---------------------------------------------------------------------------
+# The note names the reason the web search gave nothing
+# ---------------------------------------------------------------------------
+
+def _narrowing_answer(kind, q):
+    if kind == "wiki-en" and q == "Chemotion ELN elektronisches":
+        return _fulltext("List of electronic laboratory notebook software packages")
+    return _nothing(kind, q)
+
+
+def test_a_refused_web_search_is_called_refused(monkeypatch):
+    fetch, _ = _backends(_narrowing_answer)
+    monkeypatch.setattr(w, "_fetch_bytes", fetch)
+    out = w.web_search(_LONG_QUESTION)
+    assert "refused automated requests" in out["note"], out
+
+
+def test_a_web_search_that_found_nothing_is_not_called_refused(monkeypatch):
+    refusing, _ = _backends(_narrowing_answer)
+
+    def fetch(url, timeout_s, want_status=False):
+        if "duckduckgo.com/html" in url:
+            return (b"<html><body>No results found.</body></html>", "text/html", 200)
+        return refusing(url, timeout_s, want_status)
+    monkeypatch.setattr(w, "_fetch_bytes", fetch)
+    out = w.web_search(_LONG_QUESTION)
+    assert out["searched_for"] == "Chemotion ELN elektronisches"
+    assert "refused" not in out["note"], out["note"]
+    assert "found nothing" in out["note"], out["note"]
+
+
+# ---------------------------------------------------------------------------
+# Wikimedia and OpenAlex are told which tool is calling
+# ---------------------------------------------------------------------------
+
+def _sent_user_agent(monkeypatch, url):
+    seen = {}
+
+    class _Resp:
+        headers = {"Content-Type": "application/json"}
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self, n):
+            return b"{}"
+
+    class _Opener:
+        def open(self, req, timeout):
+            seen["ua"] = req.get_header("User-agent")
+            return _Resp()
+    monkeypatch.setattr(w, "_guarded_opener", lambda: _Opener())
+    w._fetch_bytes(url, 1)
+    return seen["ua"]
+
+
+def test_wikimedia_and_openalex_get_a_tool_user_agent_with_a_contact(monkeypatch):
+    for url in ("https://en.wikipedia.org/w/api.php?action=query",
+                "https://de.wikipedia.org/w/api.php?action=query",
+                "https://api.openalex.org/works?search=x"):
+        ua = _sent_user_agent(monkeypatch, url)
+        assert ua.startswith("DELFIN/"), (url, ua)
+        assert "https://github.com/ComPlat/DELFIN" in ua, (url, ua)
+        assert "Chrome" not in ua and "@" not in ua, (url, ua)
+
+
+def test_duckduckgo_keeps_the_browser_shaped_user_agent(monkeypatch):
+    ua = _sent_user_agent(monkeypatch, "https://duckduckgo.com/html/?q=x")
+    assert ua == w._USER_AGENT and "Chrome/" in ua
