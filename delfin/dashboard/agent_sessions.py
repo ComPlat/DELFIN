@@ -4672,7 +4672,14 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
         open_session(target)
 
     def _hide_consent(_btn=None) -> None:
-        replace_children(consent_box, ())
+        # The row is assembled once and only hidden: Continue and Cancel are
+        # permanent -- replace_children would close them, and the next Start
+        # would put them back dead (widget_lifecycle closes what a swap
+        # drops). The question line above them may go: it is rebuilt per
+        # start, so it is dropped through replace_children, which closes it.
+        replace_children(consent_box,
+                         tuple(w for w in consent_box.children
+                               if isinstance(w, widgets.Button)))
         consent_box.layout.display = "none"
         start_btn.layout.display = ""
 
