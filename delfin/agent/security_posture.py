@@ -506,6 +506,41 @@ def start_refusal(*, perms=None, unattended: bool, source: str,
     return _refusal_text(blocking, source, excused)
 
 
+def cage_demand_refusal(*, who: str, perms=None,
+                        settings: Optional[dict] = None,
+                        unattended: bool = True) -> str:
+    """The refusal for a start that PROMISED the cage, or "" when it holds.
+
+    ``start_refusal`` answers what an unattended start *needs*; this answers
+    what a start *asked for*. They are different questions: a run may need
+    nothing beyond the audit log and still promise ``--isolate``, or be a
+    ``bypassPermissions`` task at the door whose whole meaning is that the
+    cage is what holds it. Without this, such a start was told the cage was
+    missing and then ran anyway, weaker than it said.
+
+    Only ``filesystem_cage`` is demanded -- that is the promise being made.
+    The person's exception (``agent.security_posture.allow_missing``) is the
+    same one ``start_refusal`` reads, so there is one way to accept a gap and
+    one place it is recorded.
+    """
+    try:
+        layers = posture(perms, unattended=unattended, source=who)
+    except Exception:                            # noqa: BLE001
+        return ""
+    cage = next((l for l in layers if l.key == "filesystem_cage"), None)
+    if cage is None or not cage.missing:
+        return ""
+    excused = set(exceptions_in_settings(settings))
+    if cage.key in excused:
+        _record_exception([cage], who, log=True)
+        return ""
+    demanded = Layer(cage.key, cage.label, cage.state, cage.detail,
+                     required=True,
+                     required_because=f"{who} promised confinement: without "
+                     "a layer the commands it runs are held by nothing")
+    return _refusal_text([demanded], who, excused)
+
+
 def _refusal_text(blocking: list[Layer], source: str,
                   excused: set[str]) -> str:
     head = ("REFUSED: this %s was started with nobody at it, and "
