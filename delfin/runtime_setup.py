@@ -36,6 +36,15 @@ _ORCA_VERSION_RE = re.compile(r"orca[_-]?(\d+(?:[_\.-]\d+)*)", re.IGNORECASE)
 _XTB4STDA_RUNTIME_FILES = (".xtb4stdarc", ".param_stda1.xtb", ".param_stda2.xtb")
 _TURBOMOLE_COMMAND_NAMES = ("ridft", "dscf", "define")
 
+#: The extras both installers below pass. 1.5.0 moved the chemistry stack out
+#: of the core dependencies into [chem] and kept it whole in [full]: an install
+#: that asks for less ships a dashboard whose own start imports rdkit,
+#: ipywidgets, voila and the rest (measured: 66 distributions, of which
+#: [agent,docs] reaches 8). Both buttons rewrite the environment DELFIN itself
+#: runs in, so they ask for what today's environment has -- `[full]`, which the
+#: tests hold to the dashboard's start closure.
+_INSTALL_EXTRAS = "full"
+
 # xtb4stda is a Fortran binary with an 80-character path limit for
 # XTB4STDAHOME.  If the real path exceeds 60 characters we create a
 # short symlink at ~/.delfin_xtb4stda to stay within the limit.
@@ -832,8 +841,8 @@ echo "Creating fresh venv ..."
 echo "Upgrading pip + wheel ..."
 "{repo_root / '.venv' / 'bin' / 'python'}" -m pip install --upgrade pip wheel
 
-echo "Installing DELFIN (pip install -e .[agent,docs]) ..."
-"{repo_root / '.venv' / 'bin' / 'python'}" -m pip install -e "{repo_root}[agent,docs]"
+echo "Installing DELFIN (pip install -e .[{_INSTALL_EXTRAS}]) ..."
+"{repo_root / '.venv' / 'bin' / 'python'}" -m pip install -e "{repo_root}[{_INSTALL_EXTRAS}]"
 
 mkdir -p "{repo_root / '.runtime_cache'}"
 
@@ -1429,7 +1438,7 @@ def run_pip_install_editable() -> subprocess.CompletedProcess[str]:
         )
 
     return subprocess.run(
-        [python_bin, "-m", "pip", "install", "-e", ".[agent,docs]"],
+        [python_bin, "-m", "pip", "install", "-e", f".[{_INSTALL_EXTRAS}]"],
         cwd=str(repo_root),
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,

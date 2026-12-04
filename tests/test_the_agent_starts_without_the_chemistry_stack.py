@@ -318,9 +318,13 @@ def test_one_turn_finishes_without_the_chemistry_stack(tmp_path):
 # ---------------------------------------------------------------------------
 
 def test_the_delfin_cli_names_the_chem_extra_instead_of_a_traceback(tmp_path):
+    # A RUN, not `--version`: the version is answered without the stack (see
+    # test_the_version_is_answered_without_the_chemistry_stack), so it is no
+    # longer an example of a command that needs it. A bare `delfin` is: it
+    # starts a calculation, which is what the hint is about.
     payload = _run(tmp_path, step="delfin_cli", body=textwrap.dedent('''\
         from delfin.main import main
-        rc = main(["--version"])
+        rc = main([])
         print("RC", rc)
     '''))
     assert "raised" not in payload, payload
@@ -364,3 +368,46 @@ def test_the_module_imports_without_the_chemistry_stack(tmp_path, module):
         f"{module} does not import without the chemistry stack: "
         f"{payload.get('raised')}")
     assert f"IMPORTED {module}" in payload["stdout"], payload["stdout"]
+
+
+# ---------------------------------------------------------------------------
+# `delfin --version` needs no chemistry stack (RED on the baseline)
+# ---------------------------------------------------------------------------
+
+def test_the_version_is_answered_without_the_chemistry_stack(tmp_path):
+    """`delfin --version` is a question about the install, not a run.
+
+    On an agent-only install (the stack in ``[chem]``) it used to answer with
+    a ModuleNotFoundError traceback, because ``cli.main`` imported everything
+    it binds -- `delfin/uv_vis_spectrum.py` and its numpy import among them --
+    before argparse could see the flag. The version lives in
+    ``delfin/__init__.py``, which imports nothing.
+
+    Before: exit 3 and the chemistry hint, which is the answer to a different
+    question; on `origin/main`: a traceback. After: the version, exit 0. The
+    control beside it holds that the hint keeps working for a real run.
+    """
+    payload = _run(tmp_path, step="version", body=textwrap.dedent('''\
+        from delfin.main import main
+        rc = main(["--version"])
+        print("RC", rc)
+    '''))
+    assert "raised" not in payload, payload
+    lines = payload["stdout"].strip().splitlines()
+    assert lines == [f"DELFIN {_PROJECT['version']}", "RC 0"], lines
+    assert payload["stderr"] == "", payload["stderr"]
+
+
+def test_the_version_the_cli_prints_is_the_one_the_parser_prints(tmp_path):
+    """The two spellings of the version cannot drift apart.
+
+    ``cli.main`` answers ``--version`` before the parser exists; the parser's
+    own ``action="version"`` is what ``delfin --help`` advertises. With the
+    stack installed both are reachable, and they must render the same string.
+    """
+    from delfin import __version__
+    from delfin.cli_helpers import _build_parser
+
+    action = next(a for a in _build_parser()._actions
+                  if "--version" in (a.option_strings or []))
+    assert action.version == f"DELFIN {__version__}"

@@ -1677,6 +1677,18 @@ def main(argv: list[str] | None = None) -> int:
 
         return _chain_main(arg_list[1:])
 
+    if arg_list and arg_list[0] in {"--version", "-V"}:
+        # Answered from delfin/__init__.py, BEFORE the parser and everything it
+        # binds are imported. `--version` is a question about the install, not a
+        # run: on an agent-only install (the chemistry stack in `[chem]`, not in
+        # the core requirements) the full loader below raises ModuleNotFoundError
+        # and the question went unanswered. cli_helpers' argparse action renders
+        # the same string; a test holds the two to each other.
+        from delfin import __version__
+
+        print(f"DELFIN {__version__}")
+        return 0
+
     _load_full_cli_dependencies()
 
     if arg_list and arg_list[0] == "cleanup":
