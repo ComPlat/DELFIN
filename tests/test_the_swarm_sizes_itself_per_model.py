@@ -334,10 +334,11 @@ def test_a_saturated_model_loses_cap_and_its_start_goes_to_the_sibling(swarm):
     moved = wave.load_state("r2")["agents"]["q1"]["task"]
     assert moved["model"] != M_HZDR, moved
     assert moved["model"] in (M_GLM, M_MISTRAL), moved
-    events = [json.loads(x) for x in
-              (wave.run_dir("r2") / "events.jsonl").read_text().splitlines() if x.strip()]
+    # Read through the product's own reader, which is what `wave watch`, the
+    # MCP verb and a person's terminal all see -- not the raw file.
+    seen = wave.events("r2")["events"]
     assert any(e.get("kind") == "rerouted" and e.get("id") == "q1"
-               and e.get("asked") == M_HZDR for e in events), events[-4:]
+               and e.get("asked") == M_HZDR for e in seen), seen[-4:]
     wave.stop("r2")
     wave.stop("r1")
 
