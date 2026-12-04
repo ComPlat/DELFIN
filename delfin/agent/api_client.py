@@ -14854,7 +14854,7 @@ def _results_signature(results) -> str:
     try:
         core = "|".join(_VOLATILE_RESULT_FIELDS.sub('"…"', str(r))
                         for r in results)
-        return hashlib.sha1(core.encode("utf-8", "replace")).hexdigest()
+        return hashlib.sha256(core.encode("utf-8", "replace")).hexdigest()
     except Exception:
         return ""
 
