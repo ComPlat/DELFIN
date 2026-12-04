@@ -666,6 +666,127 @@ def test_the_merge_never_touches_the_bundles_own_branch(repo):
     assert not (repo.wt / ".git" / "MERGE_HEAD").exists()
 
 
+def test_a_file_main_cannot_collect_is_not_blamed_on_the_bundle(repo):
+    """A test main cannot even COLLECT is not 'yours' -- the false-blame direction.
+
+    main is itself broken in an existing consumer: the module raises at import,
+    and pytest then ABORTS THE WHOLE RUN ("Interrupted: 1 error during
+    collection"), so the control report has one module-level error and NO
+    per-test verdict at all -- measured, not assumed. Read naively ("not failed
+    on the base" = "did not fail on the base"), every merged-side failure
+    becomes a blocking "fails only once merged with current main" against a
+    bundle that touched nothing there.
+
+    Failing input: `own` = every merged-side failure the control has no case
+    for. The duty must blame nobody when the control gave no per-test verdict.
+    """
+    repo.change("delfin/mod.py", "def decide(value):\n    return value + 5\n")
+    repo.change("tests/test_new.py",
+                "from delfin.mod import decide\n\n"
+                "def test_decide_adds_five():\n    assert decide(1) == 7\n")
+    repo.commit()
+    # main moves on and BREAKS its own existing consumer at import time.
+    repo.advance_main("tests/test_old.py",
+                      "raise RuntimeError('main cannot import this module')\n\n\n"
+                      "def test_old_asserts_something_false():\n    assert False\n")
+    result = landcheck.run(repo.wt, repo.base, caged_pytest=_real_pytest,
+                           cage=(True, ""))
+    # The control produced no per-test verdict for the existing consumer: the
+    # only thing it could say is that main's own file is broken.
+    assert result["control_tests"], result["control_tests"]
+    # Nothing in that file is blamed on the bundle -- main broke it.
+    blamed = [n for n in result["own"] if "test_old" in n]
+    assert not blamed, (
+        "main's own collection error was blamed on the bundle: "
+        f"{blamed} (unmeasured_on_base={result.get('unmeasured_on_base')})")
+
+
+def test_a_test_skipped_on_the_base_is_not_a_pass_there(repo):
+    """A test SKIPPED on main never ran, so it is not evidence of anything.
+
+    A module-level `pytest.skip` is a shape 12+ test files here already use. It
+    must be reported as "not red on the base" -- it is not red because it did
+    not run -- and the finding must SAY it was skipped, so a person reading it
+    does not conclude the test passed on main.
+
+    Failing input: a `cases()` that folds `<skipped/>` into "ok" and a finding
+    that prints the bare id.
+    """
+    repo.change("delfin/mod.py", "def decide(value):\n    return value + 3\n")
+    repo.change("tests/test_new.py",
+                "import pytest\n\n"
+                "pytest.skip('not wired yet', allow_module_level=True)\n\n\n"
+                "def test_decide_adds_three():\n    assert decide(1) == 4\n")
+    repo.commit()
+    result = landcheck.run(repo.wt, repo.base, caged_pytest=_real_pytest,
+                           cage=(True, ""))
+    entries = [e for e in result["not_red"] if "test_decide_adds_three" in e["test"]]
+    assert entries, result["not_red"]
+    assert entries[0].get("state") == "skip", entries
+    findings = [f for f in result["findings"] if "test_decide_adds_three" in f]
+    assert findings and "SKIPPED" in findings[0], findings
+
+
+def test_a_reason_in_pr_md_explains_a_not_red_test_and_nothing_else_does(repo):
+    """Item 2's escape hatch: a stated reason, for THAT test, in PR.md.
+
+    "allowed only with a one-line reason in PR.md" -- so the reason is read from
+    the lander's own pull-request text and must NAME the test. A blanket
+    sentence explains no particular test and does not lift the finding.
+
+    Failing input: a reason matched by substring over the whole file, or a
+    reason that never reaches `blocking_findings`.
+    """
+    repo.change("delfin/mod.py", "def decide(value):\n    return value + 4\n")
+    repo.change("tests/test_new.py",
+                "from delfin.mod import decide\n\n"
+                "def test_decide_is_its_input():\n    assert decide(1) == 1\n")
+    repo.commit()
+    # The reason is present, but it does not name the test: no help.
+    repo.change("scratch/PR.md", "# Bundle\n\nAll new tests pin existing behaviour.\n")
+    result = landcheck.run(repo.wt, repo.base, caged_pytest=_real_pytest,
+                           cage=(True, ""))
+    node = [e for e in result["not_red"] if "test_decide_is_its_input" in e["test"]]
+    assert node, result["not_red"]
+    assert node[0]["reason"] == "", node
+    assert any("not red on the base" in f for f in result["findings"]), result["findings"]
+
+    # Now the reason NAMES it, and the task's own words are used: it pins
+    # existing behaviour, so a green-on-main test is legitimate.
+    repo.change("scratch/PR.md",
+                "# Bundle\n\n- tests/test_new.py::test_decide_is_its_input: "
+                "pins a behaviour main already has\n")
+    result = landcheck.run(repo.wt, repo.base, caged_pytest=_real_pytest,
+                           cage=(True, ""))
+    node = [e for e in result["not_red"] if "test_decide_is_its_input" in e["test"]]
+    assert node[0]["reason"].startswith("pins a behaviour"), node
+    assert not [f for f in result["findings"] if "not red on the base" in f], \
+        result["findings"]
+
+
+def test_a_product_change_with_no_added_test_is_not_a_clean_mutant_run(repo):
+    """`0 survived` must never be printed when no mutant was ever APPLIED.
+
+    A bundle that changes a security-relevant module's decisions and adds no
+    test function leaves the mutation gate with nothing to judge it by.
+    Reporting an empty survivor list then reads as "every mutant was killed",
+    which is the opposite of what happened: none was tried.
+
+    Failing input: a gate that reports only the survivors it found.
+    """
+    repo.change("delfin/safe.py",
+                "LIMIT = 1\n\n\ndef allowed(n):\n    if n < LIMIT:\n"
+                "        return True\n    return False\n")
+    repo.commit()
+    result = landcheck.run(repo.wt, repo.base, caged_pytest=_real_pytest,
+                           cage=(True, ""))
+    assert result["mutants_chosen"], result
+    assert result["mutants_applied"] == 0, result
+    assert any("mutation gate measured nothing" in f
+               for f in result["findings"]), result["findings"]
+    assert result["ok"] is False, result
+
+
 def test_a_test_the_base_does_not_have_is_not_blamed_on_the_bundle(repo):
     """The CONTROL must not be handed a test file main does not have.
 

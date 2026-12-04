@@ -633,6 +633,39 @@ def write_result(worktree, result: dict) -> str:
     return RESULT_REL
 
 
+def not_red_reasons(worktree, nodes) -> dict[str, str]:
+    """The one-line reasons the lander wrote in ``scratch/PR.md``, by test id.
+
+    Item 2 allows a test that is green on the base only with a stated reason
+    (a pin of existing behaviour, say). The reason is read from the lander's
+    own pull-request text, through ``swarm.member_files`` -- the same walk every
+    other harness read of a member's worktree takes -- and it must NAME the
+    test: a blanket sentence about all new tests explains nothing about any
+    one of them.
+
+    A line qualifies when it contains the node id and, after it, a separator
+    and at least four characters of text. Nothing here judges whether the
+    reason is a good one; it records that the lander said something specific,
+    and puts it in front of the person reading the report.
+    """
+    from . import member_files
+    try:
+        text = member_files.read_text(worktree, "scratch/PR.md", limit=1 << 20)
+    except OSError:
+        return {}
+    got: dict[str, str] = {}
+    for node in nodes:
+        for line in text.splitlines():
+            at = line.find(node)
+            if at < 0:
+                continue
+            said = line[at + len(node):].lstrip(" \t:—-–,;")
+            if len(said.strip()) >= 4:
+                got[node] = " ".join(said.split())[:200]
+                break
+    return got
+
+
 def blocking_findings(result: dict) -> list[str]:
     """The findings that stop a landing, each as one line a member can act on.
 
@@ -658,11 +691,23 @@ def blocking_findings(result: dict) -> list[str]:
         out.append(f"fails only once merged with current main: {node}")
     for node in result.get("not_red") or []:
         if not node.get("reason"):
-            out.append(f"not red on the base: {node['test']}")
+            if node.get("state") == "skip":
+                out.append(f"not red on the base: {node['test']} (it is SKIPPED "
+                           f"there, so it never ran on the base either)")
+            else:
+                out.append(f"not red on the base: {node['test']}")
     for m in result.get("survived") or []:
         if m.get("blocking"):
             out.append(f"a security-relevant mutant survived: {m['file']}:"
                        f"{m['line']} {m['kind']}")
+    # "0 survived" is only good news when mutants were actually TRIED. A bundle
+    # that changes a product file and adds no test function leaves the gate with
+    # nothing to judge it by, and reporting the empty survivor list reads as
+    # "every mutant was killed" -- the opposite of what happened.
+    if (result.get("mutants_chosen") and not result.get("mutants_applied")
+            and result.get("added_tests") == []):
+        out.append("the mutation gate measured nothing: the bundle adds no test "
+                   "function, so no mutant could be judged (not a pass)")
     for p in result.get("pins_lines") or []:
         out.append(f"pins lines: {p['test']} (fails when a line is inserted "
                    f"above the file it reads)")
@@ -745,6 +790,12 @@ def run(wt, base: str = "origin/main", *, run: str = "", tid: str = "",
             drop_worktree(Path(wt), d)
             _remove_tree(d)
     result["seconds"] = round(time.monotonic() - started, 1)
+    # Only NOW: a reason is the lander's, and the lander writes PR.md after it
+    # is told what to explain. Reading it here (not inside _measure) means the
+    # same code path reads it for the stage and for the terminal verb.
+    reasons = not_red_reasons(wt, [n["test"] for n in result.get("not_red") or []])
+    for node in result.get("not_red") or []:
+        node["reason"] = reasons.get(node["test"], "")
     result["ok"] = not blocking_findings(result)
     result["findings"] = blocking_findings(result)
     _record(run, tid, result)
@@ -752,44 +803,96 @@ def run(wt, base: str = "origin/main", *, run: str = "", tid: str = "",
 
 
 def cases(report) -> dict[str, str]:
-    """A JUnit report as ``{classname.name: "ok" | "fail"}``.
+    """A JUnit report as ``{classname.name: "ok" | "fail" | "skip"}``.
 
     A case with a ``failure`` OR an ``error`` child is ``fail``: a test that
     ERRORS at import on the base -- a name main does not have -- is red, which
     is exactly what "this test needed the change" means.
+
+    ``skip`` is its own state, not ``ok``: a skipped test did NOT pass, it did
+    not run (a module-level guard is a shape 12+ test files here use). Folding
+    it into ``ok`` made the red-on-base check report a test that never executed
+    as evidence that the change was not needed.
     """
     import xml.etree.ElementTree as ET
     root = ET.parse(str(report)).getroot()
     got: dict[str, str] = {}
     for tc in root.iter("testcase"):
-        got[f"{tc.get('classname', '')}.{tc.get('name', '')}"] = (
-            "fail" if (tc.find("failure") is not None
-                       or tc.find("error") is not None) else "ok")
+        if tc.find("failure") is not None or tc.find("error") is not None:
+            state = "fail"
+        elif tc.find("skipped") is not None:
+            # A skip is not a pass: the test did not run. Kept distinct so the
+            # red-on-base check can say "skipped on the base" instead of
+            # treating the absence of an execution as evidence.
+            state = "skip"
+        else:
+            state = "ok"
+        got[f"{tc.get('classname', '')}.{tc.get('name', '')}"] = state
     return got
+
+
+def _file_of(case: str) -> str:
+    """The test FILE a JUnit ``classname.name`` case belongs to.
+
+    A classname is the module path with dots (``tests.dir.test_x``); this turns
+    it back into the path reading order uses (``tests/dir/test_x.py``) so it can
+    be compared with a diff's file names.
+    """
+    module, _, _name = case.rpartition(".")
+    return module.lstrip(".").replace(".", "/") + ".py"
 
 
 def subtree_case(got: dict[str, str], node: str) -> str:
     """The JUnit state of pytest node id ``node`` in ``got``, or "".
 
-    A node id is ``tests/dir/test_x.py::TestC::test_y``; a JUnit classname is
-    the file as a dotted module plus the class (``tests.dir.test_x.TestC``).
-    Matching on the bare function NAME would collide across files, so the match
-    is the dotted module the node id names:
-    ``<module>[.<class>].<function>`` -- and the file must be the same one.
+    A node id is ``tests/dir/test_x.py::TestC::test_y``; the JUnit case is
+    ``classname.name``, where the classname is the file as a dotted module plus
+    the class. Matching on the bare function NAME would collide across files,
+    so the whole dotted path is reconstructed and compared with the module the
+    node id names.
+
+    Two shapes the report actually uses, both measured on real pytest output:
+
+    * a function: classname ``tests.test_new``, name ``test_y`` (and
+      ``test_y[1]`` for a parametrized case -- the bracket suffix is part of the
+      NAME, so it is stripped before comparing);
+    * a COLLECTION-time outcome (a module-level ``raise`` or ``pytest.skip``):
+      pytest records ONE case for the file, and its classname is the package
+      (``.tests`` -- with a leading dot) while its name is the module
+      (``test_new``). No function-level case exists in that report, so the
+      function the node id names was never collected: the module's own state is
+      what happened to every test in it.
+
+    Before this, a parametrized case never matched (its name kept the bracket)
+    and a module-level skip matched nothing at all, so a skipped test was
+    invisible rather than reported as skipped.
     """
     file_part, _, rest = node.strip().partition("::")
-    wanted = file_part.replace("/", ".").removesuffix(".py")
+    wanted = file_part.replace("/", ".").removesuffix(".py").lstrip(".")
     if not rest:
         return ""
+    func = rest.rsplit("::", 1)[-1].split("[")[0]
     state = ""
     for key, value in got.items():
-        module, _, name = key.rpartition(".")
-        if name != rest.rsplit("::", 1)[-1]:
-            continue
-        if module == wanted or module.startswith(wanted + "."):
+        full = key.lstrip(".")
+        if full == wanted or full == ".".join(wanted.split(".")[-2:]):
+            # A whole-file, collection-time outcome: classname is the package
+            # (".tests") and name is the module ("test_old"), so the key is the
+            # file's dotted path WITHOUT leading directories
+            # ("tests.test_old" -> "test_old" loses the package, so the last two
+            # segments are what a top-level tests/ file gives).
             if value == "fail":
                 return "fail"
-            state = value
+            state = state or value
+            continue
+        if not full.startswith(wanted + "."):
+            continue
+        tail = full[len(wanted) + 1:]
+        if tail.rsplit(".", 1)[-1].split("[")[0] != func:
+            continue
+        if value == "fail":
+            return "fail"
+        state = value
     return state
 
 
@@ -910,8 +1013,27 @@ def _measure(wt, base: str, result: dict, *, timeout: int, cap: float,
         on_base = pytest_dir(Path(base_dir), present, "base", limit=left() * 0.4)
         result["control_tests"] = present
         result["control_missing"] = sorted(set(tests) - set(present))
-        result["own"] = sorted(n for n, s in on_merged.items()
-                               if s == "fail" and on_base.get(n) != "fail")
+        # A test is "yours" when it fails only on the merged tree AND the base
+        # could have measured it. Two ways the base cannot:
+        #  * main cannot COLLECT the file (a module-level error, an import main
+        #    lacks): there is no case at all, and reading that absence as "did
+        #    not fail on the base" turned main's own breakage into a blocking
+        #    finding against a bundle that touched nothing in it -- the
+        #    false-blame direction this gate must never get wrong;
+        #  * the case was SKIPPED there, so no verdict exists either.
+        # A test file the bundle ADDS is different: the base does not have the
+        # file, and a failure in it is the bundle's -- that is w62, the case this
+        # whole check exists for.
+        added_files = (set(added_or_changed_tests(wt, base))
+                       - set(result["control_tests"]))
+        result["unmeasured_on_base"] = sorted(
+            n for n, s in on_merged.items()
+            if s == "fail" and on_base.get(n) not in ("ok", "fail")
+            and _file_of(n) not in added_files)
+        result["own"] = sorted(
+            n for n, s in on_merged.items()
+            if s == "fail" and (on_base.get(n) == "ok"
+                                or _file_of(n) in added_files))
         result["pre_existing"] = sorted(n for n, s in on_merged.items()
                                         if s == "fail" and on_base.get(n) == "fail")
 
@@ -924,8 +1046,13 @@ def _measure(wt, base: str, result: dict, *, timeout: int, cap: float,
             mixture = _base_with_branch_tests(wt, base, dirs)
             got = pytest_dir(Path(mixture), added, "notred", limit=left() * 0.3)
             for node in added:
-                if subtree_case(got, node) in ("ok", "pass", "skip"):
-                    result["not_red"].append({"test": node, "reason": ""})
+                state = subtree_case(got, node)
+                if state == "skip":
+                    result["not_red"].append({
+                        "test": node, "reason": "", "state": "skip"})
+                elif state in ("ok", "pass"):
+                    result["not_red"].append({"test": node, "reason": "",
+                                              "state": "pass"})
 
         # (4a) the mutation gate, on the tests the bundle adds.
         chosen = mutants(Path(wt), base)
