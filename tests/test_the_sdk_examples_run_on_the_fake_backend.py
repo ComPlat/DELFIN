@@ -104,6 +104,34 @@ def test_the_service_example_hosts_a_session_over_the_wire(example, extra,
                 f"{example} did not print {line!r}; stdout was:\n{proc.stdout}")
 
 
+def test_the_service_example_leaves_no_temporary_dir_behind(tmp_path):
+    """Item 2: over_the_service.py removes its sdk-service-example-* dir.
+
+    RED on the base (origin/land/w115, measured in a control worktree):
+    the example creates the directory with mkdtemp and never deletes it,
+    so every run leaves one sdk-service-example-* entry behind.
+    GREEN with the try/finally cleanup in the example.
+
+    The scan diffs the inherited TMPDIR before and after the run, so
+    leftovers from earlier runs are not counted against this one, and
+    the example's environment is not modified (a private TMPDIR stops
+    the service from starting: RuntimeError exit 1, measured).
+    """
+    shared_tmp = Path(os.environ.get("TMPDIR", "/tmp"))
+    before = {p.name for p in shared_tmp.iterdir()
+              if p.name.startswith("sdk-service-example-")}
+    proc = _run("over_the_service.py", ["--fake"], tmp_path, timeout=120)
+    assert proc.returncode == 0, (
+        f"over_the_service.py exited {proc.returncode}:\n"
+        f"{proc.stdout}\n{proc.stderr}")
+    after = {p.name for p in shared_tmp.iterdir()
+             if p.name.startswith("sdk-service-example-")}
+    leaked = sorted(after - before)
+    assert leaked == [], (
+        "the example left its temporary directory behind: "
+        + ", ".join(leaked))
+
+
 def test_the_examples_are_listed_and_documented():
     """docs/SDK.md names every example, so the page cannot drift from the
     folder silently."""
