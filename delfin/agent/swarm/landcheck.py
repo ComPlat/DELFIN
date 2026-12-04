@@ -224,7 +224,51 @@ def _new_paths(wt, base: str, rev: str = "HEAD") -> frozenset[str]:
     return frozenset((got.stdout or "").split())
 
 
-def merged_tree(wt, base: str, rev: str = "HEAD") -> dict:
+def refresh_base(wt, base: str = "origin/main", *, timeout: int = 120) -> dict:
+    """Bring ``base`` up to date with its remote, and say whether it worked.
+
+    Input: the bundle's worktree and the ref to merge in (``origin/main``).
+    Output: ``{"ok", "ref", "remote", "before", "after", "why"}``.
+
+    ``origin/main`` is a remote-tracking ref: it names main as of the last
+    ``git fetch``, not as it is now. The wave fetches once when it starts
+    (``wave.refresh_harness``), so a lander that runs the next day compares
+    against an old base -- the stale-base comparison w62 was refused for, in
+    the very check meant to replace it. The ref is therefore fetched here,
+    per land, before it is merged: a ref copied by hand (a test, a bundle with
+    no remote) keeps its value and is reported as not refreshed, never as
+    current.
+
+    Only the remote's own refspec is fetched -- no ``--tags``, no refspec the
+    caller names -- and a failure to reach the remote is a RESULT, not an
+    exception: the merge still runs, on the ref as it stands, and
+    ``refreshed["ok"] is False`` says so.
+    """
+    out = {"ok": False, "ref": base, "remote": "", "before": "", "after": "",
+           "why": ""}
+    out["before"] = (_git(["rev-parse", "--verify", "-q", base], wt).stdout or "").strip()
+    remote, _, branch = base.partition("/")
+    if not branch:
+        out["why"] = f"{base} names no remote-tracking branch to refresh"
+        return out
+    out["remote"] = remote
+    r = _git(["fetch", "--quiet", "--no-tags", remote, f"refs/heads/{branch}:refs/remotes/{base}"],
+             wt, timeout=timeout)
+    if r.returncode != 0:
+        said = " ".join(((r.stderr or "") or (r.stdout or "")).split())[:200]
+        out["why"] = (f"the base could not be refreshed from {remote}"
+                      + (f" ({said})" if said else "")
+                      + "; it is the ref as of the last fetch")
+        out["after"] = out["before"]
+        return out
+    out["after"] = (_git(["rev-parse", "--verify", "-q", base], wt).stdout or "").strip()
+    out["ok"] = bool(out["after"])
+    if not out["ok"]:
+        out["why"] = f"{remote} answered but {base} still does not resolve"
+    return out
+
+
+def merged_tree(wt, base: str = "origin/main", rev: str = "HEAD") -> dict:
     """Current ``base`` merged into the bundle's HEAD, as a tree object.
 
     Input: the worktree and the ref to merge in (``origin/main``).
@@ -237,10 +281,18 @@ def merged_tree(wt, base: str, rev: str = "HEAD") -> dict:
     so the branch itself is never modified (the defect this replaces: the
     comparison ran on a stale base, and a report that was red against current
     main passed).
+
+    "CURRENT" is the point: the ref is refreshed from its remote first
+    (:func:`refresh_base`). Without that, ``origin/main`` is main as of the
+    LAST fetch -- the wave's start -- and a main that moved during the wave is
+    exactly the stale base w62 was refused for. A ref that cannot be refreshed
+    (no remote, no network) is reported in ``refreshed`` so the sentence
+    "merged with current main" is never claimed for a ref nobody refreshed.
     """
+    refreshed = refresh_base(wt, base)
     head = (_git(["rev-parse", rev], wt).stdout or "").strip()
     if not head:
-        return {"ok": False, "tree": "", "conflicts": [],
+        return {"ok": False, "tree": "", "conflicts": [], "refreshed": refreshed,
                 "why": "the branch has no HEAD to merge"}
     r = _git(["merge-tree", "--write-tree", "--name-only", base, rev], wt)
     lines = (r.stdout or "").splitlines()
@@ -254,14 +306,16 @@ def merged_tree(wt, base: str, rev: str = "HEAD") -> dict:
                                                      "warning:", "error:")):
                 conflicts.append(line.strip())
         return {"ok": False, "tree": tree, "conflicts": sorted(set(conflicts)),
+                "refreshed": refreshed,
                 "why": (f"{base} no longer merges into this bundle "
                         f"({len(set(conflicts))} file(s))")}
     if not tree:
         said = " ".join((r.stderr or "").split())[:200]
-        return {"ok": False, "tree": "", "conflicts": [],
+        return {"ok": False, "tree": "", "conflicts": [], "refreshed": refreshed,
                 "why": ("git merge-tree wrote no tree"
                         + (f": {said}" if said else ""))}
-    return {"ok": True, "tree": tree, "conflicts": [], "why": ""}
+    return {"ok": True, "tree": tree, "conflicts": [], "why": "",
+            "refreshed": refreshed}
 
 
 def worktree_of_ref(repo, ref: str, dest) -> None:

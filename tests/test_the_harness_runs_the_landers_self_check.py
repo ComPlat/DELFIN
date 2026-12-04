@@ -572,6 +572,78 @@ def test_a_bundle_that_conflicts_with_current_main_reports_the_files(repo):
     assert findings and "delfin/mod.py" in findings[0], findings
 
 
+def test_the_base_is_fetched_so_current_main_means_current(repo):
+    """CURRENT main is fetched per land, not as of the wave's start.
+
+    ``origin/main`` is a remote-tracking ref and the wave fetches it once, when
+    it starts (``wave.refresh_harness``); a lander that runs a day later
+    otherwise merges main as it was then -- the stale-base comparison w62 was
+    refused for, inside the check meant to replace it.
+
+    Failing input: a merge that reads the local ref without fetching. Before
+    the fix the merged tree is the OLD main's and carries no ``refreshed``.
+    """
+    # A real remote to fetch from: the bundle's repository pushed to a bare
+    # copy, so `git fetch origin` has somewhere to go.
+    origin = repo.root / "origin.git"
+    _git("init", "-q", "--bare", str(origin), cwd=repo.root)
+    _git("remote", "add", "origin", str(origin), cwd=repo.wt)
+    _git("push", "-q", "origin", "main", cwd=repo.wt)
+
+    repo.change("delfin/mod.py", "def decide(value):\n    return value + 1\n")
+    repo.change("tests/test_new.py", "def test_new():\n    assert True\n")
+    repo.commit()
+
+    stale = _git("rev-parse", "refs/remotes/origin/main", cwd=repo.wt).stdout.strip()
+
+    # main moves on IN THE REMOTE, after the bundle last fetched -- pushed from
+    # another clone, so this repository's tracking ref is NOT touched. That is
+    # exactly the window between a wave's start and its lander.
+    other = repo.root / "other"
+    _git("clone", "-q", str(origin), str(other), cwd=repo.root)
+    # Start from the remote's main, so the new commit EXTENDS that history and
+    # the push is a fast-forward. (`-B main` here would start an unborn branch
+    # whose commit is a root, and the push would be refused.)
+    _git("checkout", "-q", "origin/main", cwd=other)
+    (other / "delfin").mkdir(exist_ok=True)
+    (other / "delfin" / "moved_on.py").write_text("MOVED = 1\n")
+    _git("add", "-A", cwd=other)
+    _git("commit", "-qm", "main moved on", cwd=other)
+    _git("push", "-q", "origin", "HEAD:main", cwd=other)
+    assert _git("rev-parse", "refs/remotes/origin/main",
+                cwd=repo.wt).stdout.strip() == stale
+
+    refreshed = landcheck.refresh_base(repo.wt, repo.base)
+    assert refreshed["ok"], refreshed
+    assert refreshed["before"] == stale, refreshed
+    assert refreshed["after"] != stale, refreshed
+    assert refreshed["after"] == _git("rev-parse", "refs/remotes/origin/main",
+                                      cwd=repo.wt).stdout.strip()
+
+    merged = landcheck.merged_tree(repo.wt, repo.base)
+    assert merged["ok"], merged
+    assert merged["refreshed"]["ok"], merged
+    # The merged tree carries main's NEW file: that is what "current" means.
+    tree = _git("ls-tree", "-r", "--name-only", merged["tree"], cwd=repo.wt).stdout
+    assert "delfin/moved_on.py" in tree, tree
+
+
+def test_an_unreachable_remote_is_reported_and_never_called_current(repo):
+    """A ref nobody could refresh is not reported as current.
+
+    Failing input: a fetch whose failure is swallowed. ``ok`` is False and the
+    sentence says the ref is as of the last fetch, so "merged with current
+    main" is never printed for a ref nobody refreshed.
+    """
+    _git("remote", "add", "origin", str(repo.root / "nowhere.git"), cwd=repo.wt)
+    refreshed = landcheck.refresh_base(repo.wt, repo.base)
+    assert refreshed["ok"] is False, refreshed
+    assert "as of the last fetch" in refreshed["why"], refreshed
+    merged = landcheck.merged_tree(repo.wt, repo.base)
+    assert merged["ok"], merged
+    assert merged["refreshed"]["ok"] is False, merged
+
+
 def test_the_merge_never_touches_the_bundles_own_branch(repo):
     """The merged tree is a git OBJECT: the branch, its index and its worktree
     are untouched, which is why the comparison can run on the current main
