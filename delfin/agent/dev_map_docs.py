@@ -8,11 +8,12 @@ while a test that appeared to pin them checked only 18 of 41 citations.
 
 A symbol is cited by NAME and spent as ````name`` in its module`` -- never
 by line number and never with a line count. A line number is wrong the
-moment anyone inserts a line above it, and one blank line costs every
-citation below it (measured: 118 of 337 commits in a month touched one of
-these five files, so a third of all work would have tripped a line pin).
-The module-named citation survives every edit that does not delete the
-symbol, which is exactly the guarantee the plan needs.
+moment anyone inserts a line above it. Measured on this tree, 376 of the
+3,154 commits in the month to 2026-12-04 touched one of these five files,
+and one blank line at the top of `api_client.py` invalidates 17 of the 18
+citations the old span pin could parse. The module-named citation survives
+every edit that does not delete the symbol, which is exactly the guarantee
+the plan needs.
 
 ``delfin-dev map --write-docs`` calls :func:`rewrite_document`. The text
 between the markers is replaced; everything outside them is prose a person

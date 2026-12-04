@@ -17,9 +17,13 @@ Two properties make the numbers trustworthy, and both were bought with a
 measured defect:
 
 - **A symbol is cited by name, never by line.** A line range is wrong the
-  moment a line is inserted above it, and 118 of 337 commits in one month
-  touched one of these five files — a line pin would have failed about a
-  third of all work. The check that guards this document
+  moment a line is inserted above it. Measured on this tree, 376 of the
+  3,154 commits in the month to 2026-12-04 touched one of these five files
+  (`git log --since=2026-11-04 --until=2026-12-04 --oneline -- <five>`),
+  and one blank line at the top of `api_client.py` invalidates 17 of the
+  18 citations the old span pin could parse — so that pin would have gone
+  red for a fifth of all work, for a reason that means nothing. The check
+  that guards this document
   (`tests/test_the_core_map_names_only_symbols_that_exist.py`) therefore
   asserts that each named symbol exists in the named module, and it stays
   green when a blank line moves everything in `api_client.py`.
