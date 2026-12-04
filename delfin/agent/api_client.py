@@ -14382,6 +14382,18 @@ def _artifact_checkable(path: str) -> bool:
         return str(path).endswith(".py")
 
 
+def _test_python() -> str:
+    """The interpreter of an automatic test run, quoted for a shell.
+
+    DELFIN's own, as ``run_tests`` uses. A bare ``python`` is whatever the
+    cage's PATH names first: on the Pi the system's, without pytest, so a
+    green edit was reported as failed and the model looked for a venv until
+    its time was up (2026-12-03).
+    """
+    import shlex
+    return shlex.quote(sys.executable or "python")
+
+
 def _detect_test_command(workspace) -> str:
     """A fast pytest command if the workspace clearly has a Python test setup,
     else "". Looks for a tests/ dir with test_*.py, or top-level test_*.py /
@@ -14395,7 +14407,7 @@ def _detect_test_command(workspace) -> str:
         tdir = ws / "tests"
         has = (tdir.is_dir() and any(tdir.glob("test_*.py"))) \
             or any(ws.glob("test_*.py")) or (ws / "conftest.py").is_file()
-        return "python -m pytest -x -q" if has else ""
+        return f"{_test_python()} -m pytest -x -q" if has else ""
     except Exception:
         return ""
 
@@ -14548,7 +14560,8 @@ def _scoped_test_cmd_for_edits(edited_paths: list, scope) -> str:
     files = _related_test_files(edited_paths, scope)
     if not files:
         return ""
-    return "python -m pytest -x -q " + " ".join(shlex.quote(f) for f in files)
+    return (f"{_test_python()} -m pytest -x -q "
+            + " ".join(shlex.quote(f) for f in files))
 
 
 def _auto_verify_confinement(perms) -> str:
@@ -20197,7 +20210,7 @@ class _DocToolExecutor:
                 summary = (
                     f"created {self._display_path(full, perms)} — "
                     f"{result['rows']} rows x {result['columns']} columns")
-                notes: list[str] = []
+                notes: list[str] = list(result.get("notes", []))
             else:
                 result = _office.edit_sheet(
                     full, edits=edits, append_rows=append_rows,

@@ -2070,6 +2070,55 @@ def _value_for_a_numeric_column(value: Any, column: str) -> tuple[Any, str]:
     return number, ""
 
 
+# A count or an amount as a model spells it. Not a leading zero (a postcode,
+# an article number), not a plus sign (a phone number), not twelve digits and
+# more (a barcode): those are labels, and a number would lose characters.
+_PLAIN_AMOUNT_RE = re.compile(r"-?(?:0|[1-9]\d{0,10})(?:[.,]\d+)*\Z")
+
+
+def _numbers_in_new_rows(rows: list) -> tuple[list, list[str]]:
+    """``(rows, notes)`` for rows that make a NEW table.
+
+    A model sends 3 as "3". Stored as text it looks right and SUM adds it as
+    0 (the Pi, 2026-12-03). A column whose every value below its first row is
+    such a text becomes numbers; one that mixes them with words stays as it
+    was sent, and a column that reads two ways stays text and is named.
+    """
+    rows = [list(r) for r in rows]
+    notes: list[str] = []
+    for col in range(max((len(r) for r in rows), default=0)):
+        cells = [(i, r[col]) for i, r in enumerate(rows)
+                 if col < len(r) and r[col] is not None
+                 and str(r[col]).strip() != ""
+                 and not (isinstance(r[col], str) and r[col].startswith("="))]
+        # The first row is the header: it never decides and never changes
+        # unless the column is numbers from its first row on.
+        body = [(i, v) for i, v in cells if i > 0]
+        texts = [(i, v.strip()) for i, v in body if isinstance(v, str)]
+        if not texts or not all(_PLAIN_AMOUNT_RE.match(v) for _, v in texts):
+            continue
+        if any(isinstance(v, bool) or not isinstance(v, (int, float, str))
+               for _, v in body):
+            continue
+        head = rows[0][col] if col < len(rows[0]) else None
+        if isinstance(head, str) and _PLAIN_AMOUNT_RE.match(head.strip()):
+            texts = [(0, head.strip()), *texts]
+            head = column_letter(col + 1)
+        label = _fmt(head) or column_letter(col + 1)
+        convention, reason = detect_number_convention([v for _, v in texts])
+        if convention == AMBIGUOUS:
+            notes.append(
+                f"column {label!r} was stored as TEXT, so a formula over it "
+                f"counts it as 0: {reason}. Write the values as numbers.")
+            continue
+        parsed = [(i, parse_number(v, convention)) for i, v in texts]
+        if any(n is None for _, n in parsed):
+            continue
+        for i, number in parsed:
+            rows[i][col] = int(number) if number == int(number) else number
+    return rows, notes
+
+
 def edit_sheet(
     path: Any,
     *,
@@ -2242,6 +2291,11 @@ def edit_sheet(
                 target_row = int(ws.max_row or 0) + 1
                 for column, value in record.items():
                     col_index = named[str(column).strip().lower()] + 1
+                    if _column_is_numeric(ws, col_index, target_row):
+                        value, type_note = _value_for_a_numeric_column(
+                            value, str(column))
+                        if type_note:
+                            type_notes.append(type_note)
                     ws.cell(row=target_row, column=col_index).value = value
                     if isinstance(value, str) and value.startswith("="):
                         wrote_formula = True
@@ -2259,6 +2313,10 @@ def edit_sheet(
             if not isinstance(new_row, (list, tuple)):
                 raise OfficeError(
                     f"each appended row must be a list, got {new_row!r}")
+        if new_sheet and append_rows:
+            append_rows, new_notes = _numbers_in_new_rows(append_rows)
+            type_notes.extend(new_notes)
+        for new_row in append_rows or []:
             # An empty new sheet reports max_row 1, yet append writes its
             # first row to row 1: the row append will use is the count of
             # rows it has written, so a new sheet starts at 1.
@@ -2266,6 +2324,16 @@ def edit_sheet(
                        else int(ws.max_row or 0) + 1)
             if not appended:
                 first_appended = _target
+            if not new_sheet:
+                # Same hazard as a changed cell: a number column stays one.
+                new_row = list(new_row)
+                for _i, _v in enumerate(new_row):
+                    if _column_is_numeric(ws, _i + 1, _target):
+                        new_row[_i], type_note = _value_for_a_numeric_column(
+                            _v, _fmt(ws.cell(row=1, column=_i + 1).value)
+                            or column_letter(_i + 1))
+                        if type_note:
+                            type_notes.append(type_note)
             ws.append(list(new_row))
             for _c, _v in enumerate(new_row, start=1):
                 appended_cells.append({
@@ -2349,6 +2417,7 @@ def create_sheet(
         raise OfficeError("rows must be a list of lists")
 
     kind = document_kind(p)
+    notes: list[str] = []
     p.parent.mkdir(parents=True, exist_ok=True)
     if kind == "csv":
         delimiter = "\t" if p.suffix.lower() == ".tsv" else ","
@@ -2365,6 +2434,7 @@ def create_sheet(
         wb = openpyxl.Workbook()
         ws = wb.active
         ws.title = str(sheet_name or "Sheet1")[:31]
+        rows, notes = _numbers_in_new_rows(rows)
         for row in rows:
             ws.append(list(row))
         wb.save(p)
@@ -2377,6 +2447,7 @@ def create_sheet(
         "kind": kind,
         "rows": len(rows),
         "columns": max((len(r) for r in rows), default=0),
+        "notes": notes,
     }
 
 
