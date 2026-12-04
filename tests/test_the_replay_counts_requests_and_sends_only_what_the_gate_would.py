@@ -506,19 +506,38 @@ def test_the_cap_depends_on_the_models_and_the_repeats_actually_asked():
 
 
 def test_the_unmounted_fixture_comment_matches_the_number_it_cites():
-    """'2229 -> 2237' was really 2184 -> 2237.
+    """The comment's OLD number was wrong: it said 2229, the row was at 2184.
 
-    The comment records why a line left the list, and the number beside it is
-    the line it is about; a reader checking the fixture against the code must
-    not find two numbers that disagree. Asserted as the pair, so the test
-    fails on the base where the first is 2229.
+    The comment records why a row left the list, and the number beside it is the
+    line the row was at; a reader checking the fixture against the code must not
+    find two numbers that disagree. Measured in history:
+    `46788c559^` holds `land.py:2184`, so 2229 names a line that never held this
+    row. The test pins the OLD end to the history and the NEW end to where the
+    definition actually is, so growing the file cannot make the comment stale
+    again without this failing.
     """
+    import re
     from pathlib import Path
 
+    defs = [n for n, ln in enumerate(
+        Path("delfin/agent/swarm/land.py").read_text().splitlines(), 1)
+        if ln.startswith("def calibration_record(")]
+    assert len(defs) == 1, f"calibration_record is defined at {defs}"
+    here = defs[0]
+
     text = Path("tests/fixtures/unmounted_capabilities.txt").read_text()
-    line = next((ln for ln in text.splitlines() if "-> 2237" in ln), "")
-    assert "2184 -> 2237" in line, f"the comment's arithmetic is wrong: {line!r}"
-    assert "2229 -> 2237" not in text
+    comment = next(ln for ln in text.splitlines()
+                   if "instruction gained" in ln)
+    said = re.search(r"(\d+)\s*->\s*(\d+)", comment)
+    assert said, f"the comment cites no pair: {comment!r}"
+    assert said.group(1) == "2184", (
+        f"the comment's old line is {said.group(1)}; the row was at 2184")
+    assert int(said.group(2)) == here, (
+        f"the comment says the row moved to {said.group(2)}, "
+        f"but calibration_record is at {here}")
+    assert "2229" not in text, "2229 names a line that never held this row"
+    assert f"land.py:{here}" in text, (
+        f"the row's anchor does not name {here}")
 
 
 # --- the corpus is what the bundle holds ------------------------------------
