@@ -465,9 +465,17 @@ def test_the_counts_still_match_what_was_measured():
     # of the classes workspace_for deliberately does NOT map, so every attempt
     # would have ended "setup script could not run" and been scored as never
     # put -- measured, not assumed.
+    # other 108 -> 110 on 2026-12-03 (package p32, wave 113): the two
+    # tasks_w28_lh.yaml SHORT long-horizon tasks (lh-short-code-fact,
+    # lh-short-decision-binds). Both declare task_class long_horizon, so they
+    # land in "other" exactly as the six long lh tasks already do -- the
+    # bucket this count exists to notice. Neither declares a setup that writes
+    # outside its own workspace: setup/lh_seed_short_{code_fact,decision_binds}
+    # .py write facts.txt, .longhorizon_task.json and CONTROL.txt into the
+    # workspace they are handed.
     assert counts == {"office": 28, "office_solo": 12, "behavior": 18,
                       "generic_project": 24, "science": 63,
-                      "chemistry": 33, "generalist": 26, "other": 108}, counts
+                      "chemistry": 33, "generalist": 26, "other": 110}, counts
 
 
 # ---------------------------------------------------------------------------
