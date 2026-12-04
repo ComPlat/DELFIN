@@ -190,10 +190,11 @@ def _submit_step_slurm(args, cores: int, extra: dict) -> int:
     # Preserve nested dictionaries/lists and literal strings in a JSON snapshot.
     job_name = f"delfin-{args.step_name}"
     directory = Path(args.work_dir or '.').resolve()
-    directory.mkdir(parents=True, exist_ok=True)
-    script_path = directory / f'{job_name}_slurm.sh'
-    if script_path.exists():
-        script_path = directory / f'{job_name}_{uuid.uuid4().hex[:12]}_slurm.sh'
+    # Submission files and scheduler logs must never populate the adapter's
+    # directory: prediction and dynamics adapters require a fresh directory.
+    submission_parent = directory.parent if args.work_dir else directory
+    submission = submission_parent / '.delfin-submissions' / f'{job_name}_{uuid.uuid4().hex}'
+    script_path = submission / f'{job_name}_slurm.sh'
     parameters = script_path.with_suffix('.params.json')
     try:
         payload = json.dumps(extra, indent=2, allow_nan=False)
@@ -236,14 +237,14 @@ def _submit_step_slurm(args, cores: int, extra: dict) -> int:
 #SBATCH --cpus-per-task={cores}
 #SBATCH --threads-per-core=1
 #SBATCH --time={time_limit}
-{memory_line}{resource_lines}#SBATCH --output={job_name}_%j.out
-#SBATCH --error={job_name}_%j.err
+{memory_line}{resource_lines}
 
 set -euo pipefail
 cd {shlex.quote(str(Path.cwd()))}
 export OMP_NUM_THREADS={cores} OPENBLAS_NUM_THREADS={cores} MKL_NUM_THREADS={cores}
 exec {step_cmd}
 """
+    submission.mkdir(parents=True, exist_ok=False)
     with parameters.open('x') as stream:
         stream.write(payload)
     with script_path.open('x') as stream:
@@ -253,6 +254,8 @@ exec {step_cmd}
     # one, bwUniCluster among them; with several it starts where there is room
     # first.
     cmd = sbatch_command(sbatch, script_path)
+    cmd[1:1] = [f'--output={submission / (job_name + "_%j.out")}',
+                f'--error={submission / (job_name + "_%j.err")}']
     result = subprocess.run(cmd, capture_output=True, text=True)
     if result.returncode == 0:
         print(f"SLURM job submitted: {result.stdout.strip()}")

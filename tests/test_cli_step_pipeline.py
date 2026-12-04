@@ -350,7 +350,12 @@ def test_slurm_preserves_parameters_resources_and_failure_exit(tmp_path, monkeyp
         assert cli_step._submit_step_slurm(args, 4, parameters) == 0
         assert cli_step._submit_step_slurm(args, 4, parameters) == 0
     assert submitted[0][-1] != submitted[1][-1]
+    assert not directory.exists()
     script = Path(submitted[0][-1])
+    for flag in ('--output=', '--error='):
+        log = Path(next(arg[len(flag):] for arg in submitted[0] if arg.startswith(flag)))
+        assert log.parent == script.parent
+        assert not log.is_relative_to(directory)
     text = script.read_text()
     assert '#SBATCH --gres=gpu:1' in text and '#SBATCH --mem=4096M' in text
     assert '#SBATCH --partition=gpu_test' in text

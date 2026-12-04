@@ -372,3 +372,37 @@ def test_a_missing_backbone_is_reported_through_the_design_step(tmp_path):
     assert not result.ok
     assert 'missing_backbone.pdb' in result.error
     assert not (tmp_path / 'run/sequence_set.json').exists()
+
+
+@pytest.mark.parametrize('directory_mode', ['new', 'empty', 'automatic'])
+def test_slurm_submission_leaves_design_directory_ready(design, tmp_path, monkeypatch, directory_mode):
+    """Replay the submitted CLI with a synthetic engine, without a scheduler."""
+    import shlex
+    from delfin import cli_step, slurm_submit
+
+    monkeypatch.chdir(tmp_path)
+    directory = tmp_path / 'design with spaces'
+    if directory_mode == 'empty':
+        directory.mkdir()
+    args = SimpleNamespace(step_name='proteinmpnn_design', geometry=None,
+                           work_dir=None if directory_mode == 'automatic' else str(directory),
+                           slurm_partition='cpu_test', slurm_gpus=0, slurm_memory_mb=2048)
+    parameters = json.loads(json.dumps(design.params, default=str))
+    submitted = []
+    with monkeypatch.context() as patch:
+        patch.setattr('shutil.which', lambda name: '/synthetic/sbatch')
+        patch.setattr(slurm_submit, 'sbatch_command', lambda binary, script: [binary, str(script)])
+        patch.setattr(subprocess, 'run', lambda command, **kwargs: submitted.append(command) or
+                      SimpleNamespace(returncode=0, stdout='synthetic submission', stderr=''))
+        assert cli_step._submit_step_slurm(args, 1, parameters) == 0
+    assert not directory.exists() or not any(directory.iterdir())
+    script = Path(submitted[0][-1])
+    # Model the scheduler opening its logs before it starts the adapter.
+    for flag in ('--output=', '--error='):
+        log = Path(next(arg[len(flag):] for arg in submitted[0] if arg.startswith(flag)))
+        log.write_text('synthetic scheduler log')
+    command = next(line for line in script.read_text().splitlines() if line.startswith('exec '))
+    argv = shlex.split(command)[1:]
+    assert argv[1:3] == ['-m', 'delfin.cli_step']
+    assert cli_step.main(argv[3:]) == 0
+    assert len(design.calls) == 1

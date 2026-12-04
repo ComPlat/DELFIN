@@ -1,7 +1,7 @@
 # Biomolecular workflow foundation: managed docking and checked protein design
 
-Prepared locally for the existing draft PR #746. New local commits await explicit
-push approval. No Ready-for-review or merge authorization is implied.
+Current scope for draft PR #746. Publication of the review fixes is authorized;
+the PR remains Draft and is not authorized for merge.
 
 The foundation makes biomolecular operations composable through DELFIN's shared
 `run_step`, typed DAG, installer, process tracking, artifact validation and resume
@@ -27,7 +27,7 @@ They do not add seven inference engines. The tested design→ESMFold→model sel
 Explicit protein FASTA headers resolve overlapping nucleotide/amino-acid alphabets
 while retaining invalid-residue and untyped-ambiguity checks.
 
-Validation on the final local implementation: **869 passed, 8 skipped** across
+Validation on the final local implementation: **872 passed, 8 skipped** across
 53 test files, including 55 design/worker/conversion/workflow tests. Required lint,
 both JavaScript viewer checks, generated connectivity-map validation and
 `git diff --check` pass. The public design `run_step` regression fails on unchanged
@@ -43,3 +43,13 @@ execution bindings, and the documented chemistry, periodic/NPT, QM/MM and recove
 gaps remain open. This is not a claim of complete QM parity or production
 scientific validation. Details and provisioning contracts are in
 INSTALLATION.md, PROTEIN_DESIGN.md and ACCEPTANCE.md.
+
+Review correction: Slurm scripts, parameter snapshots and scheduler logs now live
+in a unique sibling submission directory, leaving explicit adapter work directories
+empty until execution. Three regression cases replay the generated CLI through
+ProteinMPNN with synthetic engine boundaries (new, existing empty and automatic
+work directories). They fail against the previous submission implementation and
+pass with this fix. The focused CLI/design suite passes 89 tests; viewer checks
+and the full 53-file suite pass. Metadata was generated from this checkout in a
+temporary directory; no installed package was modified. Current-head GitHub CI
+must be checked separately after publication.

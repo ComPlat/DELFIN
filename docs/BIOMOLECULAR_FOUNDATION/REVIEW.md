@@ -279,3 +279,15 @@ Auch transitive, unveränderlich SHA-256-gepinnte Umgebungs-Locks müssen für d
 Conda-basierten Rezepte gesondert nachgewiesen werden: Versions-Solverrezepte
 allein sind kein solcher Nachweis. Die nativen GNINA-/smina-Artefakte haben bereits
 fest eingetragene SHA-256-Werte. Vollständige Parität wird nicht behauptet.
+
+
+#### Slurm review correction (2026-12-04)
+
+Submission scripts, JSON parameters and scheduler logs are stored outside the
+adapter work directory. This preserves the fresh-directory contracts of
+ProteinMPNN, ESMFold and OpenMM. A synthetic ProteinMPNN regression replays the
+submitted CLI for new, empty and automatic directories, including scheduler log
+creation. All three cases fail against the old submission function and pass here.
+The focused suite passes 89 tests; the full 53-file review suite passes 872 tests
+with 8 skips using checkout-generated distribution metadata. Viewer checks and
+required lint pass. No real scheduler job or scientific engine was launched.

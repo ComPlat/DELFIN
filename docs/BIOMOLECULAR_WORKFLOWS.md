@@ -484,7 +484,13 @@ GPU requests require an explicit partition; this does not add GPU support to
 CPU-only adapters. Module/tool version probes and provisioning occur within the
 compute job. Script generation snapshots nested parameters as JSON, quotes shell
 arguments, preserves the submission working directory and returns the step's
-actual exit code. Existing submission files are not overwritten. Slurm job IDs
+actual exit code. Script, parameter snapshot and scheduler logs are kept together
+in a unique `.delfin-submissions/<job>_<id>/` directory beside the explicit
+`--work-dir` (or under the submission directory when work_dir is automatic).
+The adapter directory is left untouched until execution, preserving the empty-
+directory contracts of ProteinMPNN, ESMFold and OpenMM. Scheduler log paths are
+passed as separate sbatch arguments, including when paths contain spaces.
+Existing submission files are not overwritten. Slurm job IDs
 are printed by the existing CLI; native scheduler status/cancellation remain
 available through DELFIN's existing scheduler integration. No real job was
 submitted during development.
