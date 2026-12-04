@@ -1307,7 +1307,15 @@ _CHECK_ATTRS: tuple[tuple[str, str], ...] = (
     ("terminal window", "_check_tui"),
     ("MLIP", "_check_mlip"),
     ("provider live", "_check_provider_live"),
+    ("integration live", "_check_integration_live"),
 )
+
+#: Header of every row :func:`_check_integration_live` emits. The group name
+#: in :data:`_CHECK_ATTRS` is fixed (``prerequisites._slug`` keys proposals on
+#: it), so the rows' own identity carries the integration: ``"integration
+#: live eln"``, ``"integration live xtb"``. Read by the report and by the
+#: inventory, and what ``doctor --live <name>`` selects.
+INTEGRATION_LIVE = "integration live"
 
 
 def _check_mlip(ctx: dict) -> list[dict]:
@@ -1437,12 +1445,86 @@ def _check_provider_live(ctx: dict) -> list[dict]:
     return rows or [_row("provider live", WARN,
                          "no stored provider key to check")]
 
+def _check_integration_live(ctx: dict) -> list[dict]:
+    """Every external integration, asked once for real, through its own
+    production transport.
+
+    Why this exists, measured 2026-12-04: ``delfin/lab/eln_api._urlopen_send``
+    sent every non-loopback request through ``urllib.request.open``, which
+    does not exist.  The ELN client had NEVER reached a real server, and
+    every one of its tests was green because each one answered a fake on
+    ``127.0.0.1``.  No probe in the product asked the question, so nothing
+    could notice.  ``integration_probes`` now asks it for each integration
+    -- through the SAME function a real call goes through: the ELN's
+    ``Client.collections``, the provider's ``_models_url`` and
+    ``_http_get_json``, ``safe_git.run``, ``qm_runtime.run_tool``.
+
+    Only on the network/real path (``delfin-agent doctor --live``).  On a
+    fast run it is one row that says the question exists and how to ask it
+    -- a check nobody is told about is a check nobody runs.
+
+    Three outcomes, and the middle one is why this is safe to run on any
+    host:
+
+    - NOT CONFIGURED is a PASS.  No ELN address, no xtb, no service
+      listening is not a fault; it is a fact about this machine, and a
+      ``doctor --live`` that exited non-zero on it would be unusable
+      everywhere it was not yet set up.  The row still says what it would
+      take to configure it.
+    - a probe that ran and did not answer is a FAIL, naming the error
+      class and what to fix.
+    - a probe that answered is a PASS carrying the answer (models listed,
+      collections found, the H2 energy).
+
+    ``ctx["probes"]`` narrows the run to named integrations (that is what
+    ``doctor --live NAME`` passes).  A name that is not a probe becomes one
+    FAIL row here rather than an empty report: a typo must not read as a
+    clean run of nothing.
+    """
+    if ctx.get("fast", True):
+        return [_row(
+            INTEGRATION_LIVE, PASS,
+            "integrations not asked (fast mode); `delfin-agent doctor "
+            "--live all` asks each one for real, through the transport it "
+            "actually uses",
+            setting=None)]
+
+    from . import integration_probes as _probes
+
+    selection = str(ctx.get("probes") or "all")
+    try:
+        outcomes = _probes.probe(selection)
+    except ValueError as exc:
+        return [_row(INTEGRATION_LIVE, FAIL, str(exc),
+                     "run `delfin-agent doctor --live all` to ask every "
+                     "integration")]
+    rows: list[dict] = []
+    for outcome in outcomes:
+        detail = f"{outcome.name}: {outcome.detail}"
+        if outcome.seconds:
+            detail += f" ({outcome.seconds:.2f} s)"
+        if outcome.status == _probes.OK:
+            rows.append(_row(f"{INTEGRATION_LIVE} {outcome.name}", PASS, detail))
+        elif outcome.status == _probes.NOT_CONFIGURED:
+            # Not a fault: an integration this host has not been given. The
+            # row opens with the package's own word for it, so a reader (and
+            # a grep over the report) sees the three outcomes the same way
+            # on every integration instead of a sentence to parse.
+            rows.append(_row(f"{INTEGRATION_LIVE} {outcome.name}", PASS,
+                             f"not configured: {outcome.detail}", outcome.fix))
+        else:
+            cls = f" [{outcome.error}]" if outcome.error else ""
+            rows.append(_row(f"{INTEGRATION_LIVE} {outcome.name}", FAIL,
+                             detail + cls, outcome.fix))
+    return rows
+
 
 def run_doctor(
     workspace: str | Path | None = None,
     *,
     settings: dict | None = None,
     fast: bool = True,
+    probes: str = "all",
 ) -> list[dict]:
     """Run every health check; never raises.
 
@@ -1450,11 +1532,20 @@ def run_doctor(
     rows in a stable order.  A probe that raises becomes a single FAIL
     row for its group so one broken subsystem cannot hide the rest of
     the report.
+
+    ``probes`` narrows the integration probes (the live rows
+    ``_check_integration_live`` runs): ``"all"``, the default, asks every
+    one, and a comma-separated list of names asks those. It has no effect
+    on ``fast=True``, which touches no network and starts nothing. The
+    default is the whole set on purpose: a caller that only wants one
+    integration names it, and a caller that says nothing gets the answer
+    to the question ``doctor --live`` exists to ask.
     """
     ctx: dict = {
         "workspace": str(workspace) if workspace else "",
         "settings": settings or {},
         "fast": bool(fast),
+        "probes": str(probes or "all"),
     }
     module = sys.modules[__name__]
     results: list[dict] = []

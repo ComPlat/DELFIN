@@ -966,6 +966,13 @@ USER_STATE_RESOLVERS: tuple[tuple[str, str, str], ...] = (
     # pass rate there is indistinguishable from a real one, and the store
     # is append-only, so nothing later removes it.
     ("delfin.agent.bench_history", "default_root", "bench_history"),
+    # What each external integration answered when it was last probed live.
+    # A test run's stub answers ("3 models", "0 collections") would land in
+    # the file the x1 inventory reads as evidence that the integration has
+    # reached the real thing -- the one question the store exists to answer,
+    # and one a fixture can answer falsely.
+    ("delfin.agent.integration_probes", "_STORE_PATH",
+     "integration_probes.json"),
 )
 
 #: Constants that point into the user's real ``~/.delfin`` DELIBERATELY:
