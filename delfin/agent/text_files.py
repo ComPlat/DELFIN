@@ -385,6 +385,11 @@ def write_text_file(
     # generation deleted before this write even existed).
     if like is not None and like.raw_bytes:
         _stage_pre_image(target, like.raw_bytes)
+    else:
+        # A create replaced nothing: drop a pre-image an earlier write left
+        # staged for this path (its journal record failed before taking
+        # it), so no later writer can consume it as its own.
+        pre_write_bytes(target)
     return notes
 
 

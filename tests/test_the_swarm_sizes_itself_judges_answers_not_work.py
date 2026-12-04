@@ -313,6 +313,22 @@ def test_a_members_own_rate_limit_still_steps_down(swarm):
     assert out["target"] == 8, out
 
 
+def test_a_members_own_delegation_is_the_swarms_evidence(swarm):
+    """A member delegates; its ``explore`` child keeps the run as
+    ``workflow_id`` and names its own type (attribution.with_subagent), on
+    the same key. Its 429 is the swarm's load: with the join on the exact
+    ``(run, member)`` pair it was ignored and the swarm held (review of
+    #1018). The run decides, not the child's name."""
+
+    swarm["settings"](autoscale={"interval_s": 60, "min": 1, "max": 100})
+    swarm["members"](tids=tuple(f"m{i}" for i in range(12)))
+    swarm["seed"](12, clean=3)
+    swarm["turn"](member_="explore", total_ms=2_000, error="429 Too Many Requests")
+    out = guard.tick()["autoscale"]
+    assert out["rate_limits"] == 1, out
+    assert out["decision"] == "down", out
+
+
 # -- item 3: the stored target is always within [min, max] --------------------------------
 
 def test_a_stored_target_above_the_max_is_brought_down_to_it(swarm):

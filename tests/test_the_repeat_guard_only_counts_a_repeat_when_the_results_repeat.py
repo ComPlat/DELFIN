@@ -139,14 +139,6 @@ def _poll_growing_log(messages):
     return {"text": "polled to the end: the log reached its full length"}
 
 
-@pytest.mark.xfail(
-    strict=False,
-    reason="needs patches/api_client.round-results-and-noop-table.patch, "
-           "which this branch SHIPS UNAPPLIED: delfin/agent/api_client.py is "
-           "part of the agent's own safety layer and the Self-Modification "
-           "Guard refuses an in-session edit of it. Non-strict on purpose: a "
-           "strict marker would turn the FIXED state red, so applying the "
-           "documented repair would fail the suite that asks for it.")
 def test_polling_a_growing_log_with_one_command_is_not_stopped(
         monkeypatch, tmp_path):
     """A repeated call with NEW output is progress: the guard must not fire.
@@ -203,12 +195,6 @@ def _escalating_timeout(messages):
     return {"text": "finished with raised timeouts"}
 
 
-@pytest.mark.xfail(
-    strict=False,
-    reason="needs patches/api_client.round-results-and-noop-table.patch, "
-           "which this branch SHIPS UNAPPLIED (the guard refuses an "
-           "in-session edit of api_client.py). Non-strict: the marker must "
-           "not turn the repaired state red.")
 def test_raising_the_timeout_is_not_counted_as_a_repeat(monkeypatch, tmp_path):
     """RED on origin/main: timeout_s is dropped as cosmetic, so escalating
     the wait counts as 5 identical rounds and stops. GREEN after the fix:
@@ -265,10 +251,6 @@ _NOOP_TABLE = [
 ]
 
 
-_PATCH_PENDING = {"/bin/true", "true 1", "true && true", "pwd", "date",
-                  "echo $HOME"}
-
-
 @pytest.mark.parametrize("command,expected,why", _NOOP_TABLE,
                           ids=[row[0] for row in _NOOP_TABLE])
 def test_noop_classifier_table(command, expected, why):
@@ -277,23 +259,10 @@ def test_noop_classifier_table(command, expected, why):
     counted)."""
     from delfin.agent import api_client as A
 
-    if command in _PATCH_PENDING and \
-            A._noop_shell_command(command) is not expected:
-        pytest.xfail(
-            "needs patches/api_client.round-results-and-noop-table.patch, "
-            "which this branch SHIPS UNAPPLIED (the guard refuses an "
-            "in-session edit of api_client.py). Non-strict: the row passes "
-            "and is reported xpass once the documented repair is applied.")
     assert A._noop_shell_command(command) is expected, (
         f"{command!r} -> expected {expected} ({why})")
 
 
-@pytest.mark.xfail(
-    strict=False,
-    reason="needs patches/api_client.round-results-and-noop-table.patch, "
-           "which this branch SHIPS UNAPPLIED (the guard refuses an "
-           "in-session edit of api_client.py). Non-strict: the marker must "
-           "not turn the repaired state red.")
 def test_only_new_noop_words_are_stopped(monkeypatch, tmp_path):
     """All rounds no-ops built ONLY from the newly covered rows: the base
     never recognises them (it runs to the scripted end), the branch's

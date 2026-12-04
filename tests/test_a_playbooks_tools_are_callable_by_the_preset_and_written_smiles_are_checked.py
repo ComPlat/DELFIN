@@ -180,6 +180,21 @@ def test_the_mismatch_refusal_needs_no_eln_server(home, monkeypatch):
     assert out.get("code") == "scheme_mismatch", out
 
 
+@pytest.mark.parametrize("materials", [
+    {"products": [{"SMILES": "CCOc1ccccc1"}]},
+    {"products": [{"molecule": {"smiles": "CCOc1ccccc1"}}]},
+    {"products": [{"cano_smiles": "CCOc1ccccc1"}]},
+    {"products": {"p1": {"smiles": "CCOc1ccccc1"}}},
+], ids=["upper-case key", "nested molecule", "cano_smiles", "dict of dicts"])
+def test_a_smiles_spelled_another_way_is_still_compared(home, materials):
+    """The comparison read only the key ``smiles`` at the first level, so the
+    same unchecked structure spelled any other way filed under the checked
+    flag (measured in the review of #1018: needs_approval, scheme_checked
+    true). Every spelling is compared."""
+    out = _draft_call(FakeELN(), scheme=VALID_SCHEME, materials=materials)
+    assert out.get("code") == "scheme_mismatch", out
+
+
 def test_control_materials_the_scheme_covers_still_file_normally(home):
     """The behaviour every caller relies on: materials drawn from the
     checked scheme (here one re-ordered spelling, canonicalised to the

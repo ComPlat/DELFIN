@@ -196,12 +196,14 @@ def _records(since: float, until: float) -> list[dict]:
     """Every turn/request record a swarm member wrote in ``(since, until]``.
 
     A member's row names the run and the member it served, and only rows
-    whose ``(workflow_id, subagent_name)`` is a member in some run's state
-    join the evidence. ``subagent_name`` alone is not the test: ordinary
-    sessions' sub-agents set it too (``subagents.py``), and a side session's
-    429 must not shrink the swarm (review 2026-12-03). The tick shares this
-    home with those sessions; their turns say nothing about the swarm's
-    capacity.
+    whose ``workflow_id`` is a run in some state join the evidence -- a
+    member's own rows and its delegations' (``attribution.with_subagent``
+    keeps the run and names the child type, and a 429 from a member's
+    ``explore`` child is the swarm's load on the same key). ``subagent_name``
+    alone is not the test: ordinary sessions' sub-agents set it too
+    (``subagents.py``) with no run, and a side session's 429 must not
+    shrink the swarm (review 2026-12-03). The tick shares this home with
+    those sessions; their turns say nothing about the swarm's capacity.
 
     A file not written since ``since`` cannot hold a row from the window, so
     the scan is over recently touched files only -- this runs once per
@@ -209,7 +211,7 @@ def _records(since: float, until: float) -> list[dict]:
     """
     from delfin.agent import turn_metrics as tm
     root = Path(getattr(tm, "_DIR"))
-    _idx = _member_index()
+    _runs = {run for run, _tid in _member_index()}
     out: list[dict] = []
     try:
         files = list(root.glob("*.jsonl"))
@@ -235,8 +237,7 @@ def _records(since: float, until: float) -> list[dict]:
                 continue
             if not isinstance(e, dict):
                 continue
-            if (str(e.get("workflow_id") or ""),
-                    str(e.get("subagent_name") or "")) not in _idx:
+            if str(e.get("workflow_id") or "") not in _runs:
                 continue
             try:
                 ts = float(e.get("ts") or 0)

@@ -343,12 +343,31 @@ def _materials_beyond_checked_scheme(materials, verdict) -> list:
         for entry in (verdict.get("species") or {}).get(side, []):
             if entry.get("ok"):
                 checked.add(entry.get("canonical_smiles") or entry["smiles"])
+    def _smiles_in(node, depth=0):
+        # Every SMILES a row carries, however it is spelled or nested:
+        # `smiles`, `SMILES`, `cano_smiles`, `{"molecule": {"smiles": ...}}`.
+        # Reading only the key `smiles` let a differently spelled one pass
+        # under the checked flag (review of #1018).
+        if depth > 6:
+            return
+        if isinstance(node, dict):
+            for k, v in node.items():
+                if isinstance(v, str) and "smiles" in str(k).lower():
+                    yield v
+                elif isinstance(v, (dict, list, tuple)):
+                    yield from _smiles_in(v, depth + 1)
+        elif isinstance(node, (list, tuple)):
+            for v in node:
+                yield from _smiles_in(v, depth + 1)
+
     out: list = []
     for value in materials.values():
         rows = value if isinstance(value, (list, tuple)) else [value]
+        found = [r for r in rows if isinstance(r, str)]
         for row in rows:
-            smiles = row.get("smiles") if isinstance(row, dict) else (
-                row if isinstance(row, str) else None)
+            if isinstance(row, (dict, list, tuple)):
+                found.extend(_smiles_in(row))
+        for smiles in found:
             if not isinstance(smiles, str) or not smiles.strip():
                 continue
             entry = scheme_check._species(smiles)

@@ -185,3 +185,15 @@ def test_a_read_does_not_keep_the_files_bytes_resident(home, ws):
             "cache after one read_file")
     finally:
         big.unlink(missing_ok=True)
+
+
+def test_a_create_drops_a_pre_image_left_staged_for_its_path(tmp_path):
+    """An edit stages its pre-image for the journal; when the journal record
+    fails before taking it (its directory could not be made), the bytes
+    stay staged. A later create of the same path replaced nothing, and must
+    not leave them for the next writer to take as its own (review of #1018)."""
+    from delfin.agent import text_files as tf
+    target = tmp_path / "notes.txt"
+    tf._stage_pre_image(target, b"bytes of an earlier generation\n")
+    tf.write_text_file(target, "a new file\n")
+    assert tf.pre_write_bytes(target) == b""
