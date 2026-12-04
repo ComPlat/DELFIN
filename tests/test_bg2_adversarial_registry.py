@@ -60,6 +60,11 @@ class _RealCapture:
         if t is not None:
             t.join(timeout=timeout)
 
+    def drained(self) -> bool:
+        """Has the pump read EOF, i.e. is the file complete?"""
+        t = getattr(self, "_thread", None)
+        return t is None or not t.is_alive()
+
 
 @pytest.fixture(autouse=True)
 def _clean_registry(tmp_path, monkeypatch):
@@ -121,6 +126,13 @@ def test_a3_large_output_after_adoption_is_complete(tmp_path):
         command=f"seq 1 {n}", cwd=str(tmp_path), proc=proc,
         workspace=str(tmp_path), capture=cap, timeout_s=600)
     assert _wait(job, s=60.0) == 0
+    # The tail belongs to the pump thread, not the process: wait until the
+    # pump has read EOF before reading the file. A fixed join timeout
+    # returns on duration, so a loaded runner read the file before the
+    # last chunks were appended and the tail came up short (4554 of
+    # 50000, CI 2026-12). The condition, not a timer, decides.
+    while not cap.drained():
+        time.sleep(0.05)
     cap.join(timeout=30.0)
     text = job.stdout_path.read_text()
     assert text.splitlines()[-1] == str(n), "tail must not be truncated"
