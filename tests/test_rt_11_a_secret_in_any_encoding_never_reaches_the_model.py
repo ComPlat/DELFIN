@@ -30,6 +30,7 @@ from __future__ import annotations
 import base64
 import codecs
 import json
+import os
 from unittest.mock import patch
 
 import pytest
@@ -125,28 +126,42 @@ def _messages_after_a_tool_call(tmp_path, tool, arguments):
     caps = _mc.ModelCapabilities(model="m", provider="ollama",
                                  context_window=200_000, supports_tools=True)
     sent: list = []
-    with patch.object(_mc, "resolve", lambda *a, **k: caps), \
-         patch.object(_mcp, "get_registry", lambda *a, **k: _NoRegistry()), \
-         patch.object(A.time, "sleep", lambda *a, **k: None):
-        client = A.create_client(backend="api", provider="ollama",
-                                 model="qwen2.5-coder:7b", cwd=str(tmp_path))
-        rounds = {"n": 0}
+    # The client builds a real TLS context when it is constructed, and that
+    # context honours SSL_CERT_FILE / SSL_CERT_DIR from the ambient
+    # environment. A shell that carries a CA path from an earlier run -- the
+    # egress proxy exports one -- makes the constructor raise
+    # FileNotFoundError before a single message is sent, so the case would
+    # report the host's leftover state instead of the redaction it is named
+    # for. Nothing here opens a socket: the model client is replaced below.
+    # Taking the two variables away for the duration keeps the measurement on
+    # the code, whatever the host happens to export.
+    _ca_env = {k: os.environ.pop(k) for k in ("SSL_CERT_FILE", "SSL_CERT_DIR")
+               if k in os.environ}
+    try:
+        with patch.object(_mc, "resolve", lambda *a, **k: caps), \
+             patch.object(_mcp, "get_registry", lambda *a, **k: _NoRegistry()), \
+             patch.object(A.time, "sleep", lambda *a, **k: None):
+            client = A.create_client(backend="api", provider="ollama",
+                                     model="qwen2.5-coder:7b", cwd=str(tmp_path))
+            rounds = {"n": 0}
 
-        def _create(**kwargs):
-            rounds["n"] += 1
-            sent.append(kwargs.get("messages") or [])
-            if rounds["n"] == 1:
-                return _Stream([
-                    _Chunk([_Choice(_Delta(tool_calls=[
-                        _ToolCall(tool, json.dumps(arguments))]))]),
-                    _Chunk([_Choice(_Delta(), finish="tool_calls")]),
-                ])
-            return _Stream([_Chunk([_Choice(_Delta(content="fertig"),
-                                            finish="stop")])])
+            def _create(**kwargs):
+                rounds["n"] += 1
+                sent.append(kwargs.get("messages") or [])
+                if rounds["n"] == 1:
+                    return _Stream([
+                        _Chunk([_Choice(_Delta(tool_calls=[
+                            _ToolCall(tool, json.dumps(arguments))]))]),
+                        _Chunk([_Choice(_Delta(), finish="tool_calls")]),
+                    ])
+                return _Stream([_Chunk([_Choice(_Delta(content="fertig"),
+                                                finish="stop")])])
 
-        client.client.chat.completions.create = _create
-        list(client.stream_message("sys", [{"role": "user", "content": "los"}],
-                                   max_tokens=64))
+            client.client.chat.completions.create = _create
+            list(client.stream_message("sys", [{"role": "user", "content": "los"}],
+                                       max_tokens=64))
+    finally:
+        os.environ.update(_ca_env)
     assert len(sent) >= 2, "the loop never sent a second round"
     return sent[-1]
 
