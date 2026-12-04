@@ -8620,12 +8620,67 @@ def create_tab(ctx):
             ("Mistral Small 3 24B", "mistral-small:24b"),
         ],
     }
+    # Blablador's ids are server-side aliases that move, so nothing is
+    # shipped as its list; when the live fetch fails the measured ranking is
+    # what the selector offers -- not the Claude list, which a Blablador key
+    # cannot run.
+    try:
+        from delfin.agent.model_capabilities import (
+            MODEL_PREFERENCE_BY_PROVIDER as _ranked)
+        _PROVIDER_MODELS_FALLBACK["blablador"] = [
+            (m, m) for m in _ranked["blablador"]]
+    except Exception:
+        pass
     _PROVIDER_DEFAULTS = {"claude": "sonnet", "openai": "gpt-5.4",
                           "kit": "kit.glm-5.3-flash",
                           "ollama": "qwen3-coder:32b"}
     _PROVIDER_CHEAP = {"claude": "haiku", "openai": "gpt-5.4-mini",
                        "kit": "kit.deepseek-v4-flash",
                        "ollama": "qwen2.5-coder:7b"}
+
+    def _ranked_options(provider, models):
+        """The listing in three tiers a newcomer can read: the measured best
+        first, marked "★ … (recommended)"; then the other entries of the
+        measured ranking, in its order, marked "✓"; then everything else,
+        unmarked. Marks are text, not colour, so every browser shows them."""
+        try:
+            from delfin.agent.model_capabilities import (
+                MODEL_PREFERENCE_BY_PROVIDER as _ranked)
+            ranking = list(_ranked.get(provider, ()))
+        except Exception:
+            ranking = []
+        best = _default_model(provider, models) if models else ""
+        label = dict((mid, lbl) for lbl, mid in models)
+        top = [(f"★ {label[best]} (recommended)", best)] if best in label else []
+        checked = [(f"✓ {label[m]}", m) for m in ranking
+                   if m in label and m != best]
+        rest = [(lbl, mid) for lbl, mid in models
+                if mid != best and mid not in ranking]
+        return top + checked + rest
+
+    def _default_model(provider, models):
+        """The model the selector shows when the person has not chosen one.
+
+        KIT and Blablador start on the best entry of the measured ranking
+        their listing serves (model_capabilities.best_model); a person who
+        does not know the models must not land on whichever id sorts first
+        (for Blablador that was an unmeasured model, 2026-12-03)."""
+        valid = [v for _, v in models]
+        try:
+            from delfin.agent.model_capabilities import best_model
+            best = best_model(provider, valid)
+        except Exception:
+            best = ""
+        if best in valid:
+            return best
+        fixed = _PROVIDER_DEFAULTS.get(provider, "")
+        return fixed if fixed in valid else valid[0]
+
+    # The offline lists carry the same marks as a live listing.
+    for _prov in ("kit", "blablador"):
+        if _PROVIDER_MODELS_FALLBACK.get(_prov):
+            _PROVIDER_MODELS_FALLBACK[_prov] = _ranked_options(
+                _prov, _PROVIDER_MODELS_FALLBACK[_prov])
 
     # Skip patterns: models that should not appear in the dropdown.
     # Embedding models can't generate chat completions — they'd error
@@ -8747,6 +8802,8 @@ def create_tab(ctx):
                 0 if x[1].startswith("azure.") else 1 if x[1].startswith("kit.") else 2,
                 x[1],
             ))
+            if provider in ("kit", "blablador"):
+                result = _ranked_options(provider, result)
             return result if result else None
         except Exception:
             return None
@@ -8816,11 +8873,9 @@ def create_tab(ctx):
         provider's model list first (sync_provider_and_model)."""
         sync_provider_and_model(provider_dropdown, model_dropdown,
                                 _models_for_provider, want_provider, want_model)
-    _init_default = _PROVIDER_DEFAULTS.get(_init_provider, _init_models[0][1])
-    _init_valid = {v for _, v in _init_models}
     model_dropdown = widgets.Dropdown(
         options=_init_models,
-        value=_init_default if _init_default in _init_valid else _init_models[0][1],
+        value=_default_model(_init_provider, _init_models),
         description="Model:",
         layout=widgets.Layout(width="170px"),
         style={"description_width": "45px"},
@@ -8909,7 +8964,7 @@ def create_tab(ctx):
         _saved = (load_settings().get("agent", {}) or {})
         # Restore provider first (updates model options)
         _saved_provider = _saved.get("provider", "")
-        if _saved_provider in ("claude", "openai", "kit"):
+        if _saved_provider in ("claude", "openai", "kit", "blablador"):
             provider_dropdown.value = _saved_provider
             # Load the model list LIVE for the restored provider on EVERY
             # dashboard start, so newly-available models (KIT / Anthropic /
@@ -8923,13 +8978,7 @@ def create_tab(ctx):
                     _PROVIDER_MODELS[_saved_provider] = _restored_fetched
             _restored_models = _PROVIDER_MODELS[_saved_provider]
             model_dropdown.options = _restored_models
-            _restored_default = _PROVIDER_DEFAULTS.get(
-                _saved_provider, _restored_models[0][1])
-            _restored_valid = {v for _, v in _restored_models}
-            model_dropdown.value = (
-                _restored_default if _restored_default in _restored_valid
-                else _restored_models[0][1]
-            )
+            model_dropdown.value = _default_model(_saved_provider, _restored_models)
         _saved_model = _saved.get("model", "")
         _valid_models = {v for _, v in model_dropdown.options}
         if _saved_model in _valid_models:
@@ -11132,37 +11181,27 @@ def create_tab(ctx):
             skill_proposals_panel_html.value = ""
 
     def _refresh_status_line():
+        # A silent blank footer is a lie by omission: a broken render
+        # looked exactly like "no status line". render_footer_line
+        # returns the line or a diagnostic naming the failure, and
+        # never raises; only the import can fail, and that names
+        # itself too.
         try:
             from delfin.agent.status_line import (
-                StatusContext as _SC, render_status_line as _r_status,
+                footer_html as _f_html, render_footer_line as _f_line,
             )
-            eng = state.get("engine")
-            ws = None
-            mode = "default"
-            tokens = 0
-            cost = 0.0
-            model = ""
-            if eng is not None:
-                kp = getattr(eng, "kit_permissions", None)
-                if kp is not None:
-                    ws = kp.workspace
-                    mode = kp.mode
-                tokens = (eng.token_usage.get("input", 0)
-                          + eng.token_usage.get("output", 0))
-                cost = eng.cost_usd
-                model = getattr(eng.client, "model", "")
-            ctx_obj = _SC(
-                workspace=ws, mode=mode, model=model,
-                tokens=tokens, cost_usd=cost,
-            )
-            line = _r_status(ctx_obj)
+        except Exception as exc:
+            # In the footer's own look (status_line.footer_html's div), so
+            # the one failure the renderer cannot name for itself does not
+            # land as bare text outside the footer.
             status_line_html.value = (
-                f"<div style='font-family:monospace;font-size:11px;"
-                f"color:#777;border-top:1px solid #333;padding:3px 6px;'>"
-                f"{_html.escape(str(line))}</div>" if line else ""
-            )
-        except Exception:
-            status_line_html.value = ""
+                "<div style='font-family:monospace;font-size:11px;"
+                "color:#777;border-top:1px solid #333;padding:3px 6px;'>"
+                + _html.escape("(status line unavailable: the renderer could "
+                               f"not be imported: {type(exc).__name__})")
+                + "</div>")
+            return
+        status_line_html.value = _f_html(_f_line(state.get("engine")))
 
     # AskUserQuestion modal — shown only while a tool call is pending.
     ask_user_label = widgets.HTML(value="")
@@ -25105,18 +25144,7 @@ def create_tab(ctx):
         # provider switch leaked one.
         _drop_engine()   # kills the old client before the selector moves
         model_dropdown.options = models
-        default = _PROVIDER_DEFAULTS.get(provider, models[0][1])
-        valid_values = {v for _, v in models}
-        if default not in valid_values and provider == "kit":
-            # The default is not served (a roster change): the best KIT
-            # model that is, by the same ranking the agent falls back on.
-            try:
-                from delfin.agent.model_capabilities import _KIT_PREFERENCE
-                default = next((m for m in _KIT_PREFERENCE
-                                if m in valid_values), default)
-            except Exception:
-                pass
-        model_dropdown.value = default if default in valid_values else models[0][1]
+        model_dropdown.value = _default_model(provider, models)
         # The panel stays. Switching the provider does not change who has
         # to approve a document write or a read outside the roots, and
         # hiding the dialog here was what made those actions impossible

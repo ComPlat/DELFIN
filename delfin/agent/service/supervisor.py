@@ -2817,8 +2817,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def main(argv: list[str] | None = None) -> int:
-    from .. import state_paths
+    from .. import install_env, state_paths
 
+    # A systemd unit or an sbatch script starts this process without
+    # cli.main: the box's security environment is read here as there.
+    install_env.shared_install_env()
     state_paths.scratch_state_from_environment()
     args = parse_args(argv)
     # The service runs every session's turns: never on a shared login node
