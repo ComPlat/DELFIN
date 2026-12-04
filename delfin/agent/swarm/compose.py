@@ -430,12 +430,27 @@ scratch/arms/<pkg>-int/realrun/). Bundle what their reports say should land:
    (collected with its scratch/): take the arm branch it names, with the
    tests it lists, in place of the integrator's empty branch, and say in
    the report that the package landed from its arm.
-3. Run the land stage's TEST DUTY, not the full suite. The stage provides
-   it as code: `delfin-agent swarm wave land-test {run} zz-land` selects the
-   tests that CONSUME the bundle's change (mechanically from the diff),
-   runs them once on the bundle and once on {base} (the control), and
-   compares test by test -- a failure present on both sides is pre-existing,
-   not yours. Fix what is yours, record what was already red.
+3. ASK for the land stage's TEST DUTY; do not run tests yourself. Your sandbox
+   cannot build the cage the duty needs (a nested unprivileged namespace
+   refuses `--unshare-net`), so a lander that runs a hand-picked selection is
+   the lander that missed the failures CI then showed (2026-12-03, twice).
+   Write `{{"base": "{base}"}}` into scratch/landtest.json and end your turn.
+   The land stage runs, in its own process, caged (the same
+   `delfin-agent swarm wave land-test {run} zz-land` route a person uses):
+     - the tests that CONSUME the bundle's change, on the bundle MERGED WITH
+       CURRENT {base} and on {base} as the control (a stale base hid a report
+       that was red against current main);
+     - every test FUNCTION the bundle adds, on {base} with {base}'s product
+       code -- one that passes there measured nothing;
+     - one mutation at a time of the decisive lines the bundle changed, judged
+       by the tests it adds;
+     - one blank line at the top of every file it changes, to find a test that
+       pins line numbers.
+   You are resumed with its findings. Fix them, or -- for a finding that is not
+   a defect -- put a one-line reason in scratch/PR.md: an id that is green on
+   the base is allowed only with its reason, a surviving mutant only off a
+   security-relevant line. Then end your turn again; the duty re-runs on what
+   you leave, and the stage does not mark you final on a branch it refuses.
    The FULL test suite is CI's: it runs on the PR this branch becomes, and
    PR.md says so -- a lander that runs it itself spent hours of the wave's
    critical path re-running what CI runs anyway (measured on the w85
@@ -443,9 +458,9 @@ scratch/arms/<pkg>-int/realrun/). Bundle what their reports say should land:
 4. Ask for real runs (REAL RUNS below) that cover the wave's centre.
 5. When resumed: finish scratch/PR.md as the pull-request text -- title,
    one row per package (landed or not, commits, measured effect), the
-   test duty's numbers with their control, the real-runs table, and a line
-   saying the full suite is CI's. No account names, home paths, host names
-   or person names in it.
+   self-check's numbers with their control (scratch/landtest/result.json),
+   the real-runs table, and a line saying the full suite is CI's. No account
+   names, home paths, host names or person names in it.
 
 THE LANDING RULES -- each one is a landing that measured its absence:
 
