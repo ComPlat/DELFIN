@@ -35,6 +35,8 @@ from .plugin_contract import (
     ROLE_ID_PATTERN,
     name_ok,
     validate,
+    write_golden_snapshots,
+    schema_snapshot_path,
 )
 
 
@@ -225,5 +227,16 @@ def main(args) -> int:  # argparse.Namespace from cli.py's parser block
         for line in list_plugins(Path.cwd()):
             print(line)
         return 0
-    print("plugins: unknown action (validate | list)")
+    if action == "snapshot":
+        # The regeneration half of the compatibility promise: the loaders
+        # moved, so the goldens are re-derived HERE and committed with the
+        # CONTRACT_VERSION bump that says the meaning changed. The drift
+        # test only compares, so without a caller the documented
+        # "regenerate the derived schemas" step had no way to be run.
+        write_golden_snapshots()
+        print(f"wrote contract version {CONTRACT_VERSION} snapshots to "
+              f"{schema_snapshot_path()}")
+        print("commit them together with the CONTRACT_VERSION bump")
+        return 0
+    print("plugins: unknown action (validate | list | snapshot)")
     return 1

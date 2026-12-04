@@ -7854,6 +7854,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Print the skill dirs and MCP/hooks paths this workspace "
              "and HOME load (read-only)")
     plugins_list_p.set_defaults(func=_cmd_plugins)
+    plugins_snapshot_p = plugins_sub.add_parser(
+        "snapshot",
+        help="Re-derive the contract goldens from the loaders and write "
+             "them (a loader change that moves the contract: run this, "
+             "then commit the snapshots with the CONTRACT_VERSION bump)")
+    plugins_snapshot_p.set_defaults(func=_cmd_plugins)
 
     # jobs — the cluster's jobs, read-only, without starting a session.
     # Same query and watch files the monitor daemon uses (cli_jobs is
