@@ -186,6 +186,12 @@ def run_entry(
     from .cli import _run_once, _save_session
 
     workspace = Path(str(entry.workspace)).expanduser()
+    if settings is None:
+        try:
+            from delfin.user_settings import load_settings
+            settings = load_settings()
+        except Exception:
+            settings = {}
     factory = engine_factory or _default_engine_factory
     engine = factory(str(workspace), settings)
     # An entry's own budget is the run's USD ceiling (one scheduled run is
@@ -221,10 +227,18 @@ def run_entry(
     # instead of running it with less protection than the person believes.
     # Raised, so the scheduler counts it as a failed fire (and disables the
     # entry at its third) rather than recording a silent success.
+    #
+    # ``asked_mode`` is the mode the settings asked for, read the same way
+    # the mode itself was resolved: ``apply_at_start`` above has already
+    # lowered a bypass start to ``default`` on a host where no layer holds,
+    # and judged by the lowered mode the cage this check exists for would
+    # never be required. ``cli.cmd_run`` passes the asked mode from its
+    # arguments for the same reason.
     from . import security_posture as _posture
     _refusal = _posture.start_refusal(
         perms=getattr(engine, "kit_permissions", None),
-        unattended=True, source="a schedule", settings=settings)
+        unattended=True, source="a schedule", settings=settings,
+        asked_mode=scheduled_permission_mode(settings))
     if _refusal:
         raise RuntimeError(_refusal)
     header = "[scheduled:%s]%s" % (
