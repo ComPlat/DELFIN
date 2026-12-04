@@ -1,0 +1,53 @@
+"""``delfin-agent chemdarwin run`` — the package's CLI entry point.
+
+Reached through ``delfin/cli.py``, which routes ``chemdarwin`` here after
+``cli.main`` dispatches on the first argument. This module owns the
+argument surface for the subcommand: ``--oracle`` (a registered oracle
+name), ``--budget`` (the hard call budget), ``--seed`` (the run's RNG
+seed) and ``--out`` (the output directory; ``run.json`` is written there).
+
+The record written here is the package's ``run.json`` — the same schema
+``tests/test_chemdarwin_conformance.py`` checks.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+
+from .run import Run, RunConfig, run_record
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="chemdarwin",
+        description="Seeded, deterministic graph GA over registered "
+                    "operators and oracles.",
+    )
+    sub = parser.add_subparsers(dest="subcommand", required=True)
+    run = sub.add_parser("run", help="run one GA")
+    run.add_argument("--oracle", required=True,
+                     help="registered oracle name, e.g. qed")
+    run.add_argument("--budget", type=int, required=True,
+                     help="hard cap on real oracle evaluations")
+    run.add_argument("--seed", type=int, required=True,
+                     help="the run's RNG seed")
+    run.add_argument("--out", required=True,
+                     help="directory the run record is written to")
+    return parser
+
+
+def run_cli(argv: list[str]) -> int:
+    """Entry point behind ``delfin-agent chemdarwin ...``."""
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    config = RunConfig(seed=args.seed, budget=args.budget,
+                       oracle=args.oracle,
+                       seeds=["CCO", "c1ccccc1", "CC(=O)O", "CCCO"])
+    record = Run(config).execute()
+    out_dir = Path(args.out)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    path = run_record(record, out_dir)
+    print(f"chemdarwin run written: {path}")
+    return 0
