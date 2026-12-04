@@ -7174,6 +7174,15 @@ def build_parser() -> argparse.ArgumentParser:
     eln_p.add_argument("eln_args", nargs=argparse.REMAINDER)
     eln_p.set_defaults(func=cmd_eln)
 
+    # automations — a process the agent repeated twice, scripted once and
+    # reused (delfin/agent/automations.py). propose | list | run | verify.
+    auto_p = sub.add_parser(
+        "automations",
+        help="Automations: propose <name> SEQ A B | list | run NAME | "
+             "verify NAME (delfin-agent automations --help)")
+    auto_p.add_argument("automations_args", nargs=argparse.REMAINDER)
+    auto_p.set_defaults(func=cmd_automations)
+
     # usage — a read-only report by attribution (molecule / workflow / task
     # / agent). Light: it reads two local JSONL stores and prints a table,
     # so it stays on whatever node it was typed on (see hpc_guard).
@@ -8268,6 +8277,137 @@ def cmd_eln(args) -> int:
                or 0)
 
 
+def cmd_automations(args) -> int:
+    """``delfin-agent automations ...``: the automation network.
+
+    ``propose NAME SESSION_A SESSION_B`` detects the shared process of two
+    real sessions and writes the script, the skill and the replay test;
+    ``list`` prints one row per stored automation; ``run NAME`` runs the
+    WHOLE process in one call and records the run (or, on failure, the
+    reason and the manual way it fell back to); ``verify NAME`` re-runs
+    the replay test the proposal was proved with.
+    """
+    from . import automations as am
+
+    rest = list(getattr(args, "automations_args", None) or [])
+    action = rest[0] if rest else ""
+
+    if action == "propose":
+        if len(rest) != 4:
+            print("usage: automations propose NAME SESSION_A SESSION_B  "
+                  "(the two sessions the same process was recorded in)")
+            return 2
+        name, session_a, session_b = rest[1], rest[2], rest[3]
+        sequence = am.detect_automation(session_a, session_b)
+        if not sequence:
+            print(f"no shared process in {session_a} / {session_b}: "
+                  "no automation proposed")
+            return 1
+        auto = am.propose(name, sequence, [session_a, session_b])
+        print(f"proposed {auto.name} v{auto.version}: {auto.sequence} "
+              f"(from {auto.provenance[0]}, {auto.provenance[1]})")
+        return 0
+
+    if action == "list":
+        rows = am.list_automations()
+        if not rows:
+            print("no automations stored")
+            return 0
+        for auto in rows:
+            print(f"{auto.name}  v{auto.version}  {auto.sequence}  "
+                  f"runs: {len(auto.runs())}  from: {', '.join(auto.provenance)}")
+        return 0
+
+    if action == "run":
+        if len(rest) < 2:
+            print("usage: automations run NAME [KEY=VALUE ...]")
+            return 2
+        name = rest[1]
+        # KEY=VALUE parameters, no shell: a plain split on the first
+        # '='. The parser never set automation_arguments (PR #1000
+        # review probe C), so the stored process could not receive its
+        # parameters at all; this is the one route that fills the dict.
+        arguments: dict[str, str] = {}
+        for item in rest[2:]:
+            key, sep, value = item.partition("=")
+            if not sep or not key:
+                print(f"usage: automations run NAME [KEY=VALUE ...] "
+                      f"(not {item!r})")
+                return 2
+            arguments[key] = value
+        auto = am.get_automation(name)
+        if auto is None:
+            print(f"no automation {name!r}: the manual way stands "
+                  "(eln_find / eln_read / eln_draft step by step)")
+            return 1
+        try:
+            # Only the code propose generated runs, from the bytes that
+            # were checked (automations.load_pinned); anything else is
+            # refused before a line of it executes.
+            module = am.load_pinned(auto, "script.py",
+                                    "delfin_automation_" + name)
+        except am.CodeRefused as exc:
+            am.record_fallback(name, why=f"refused: {exc}",
+                               version=auto.version)
+            print(f"automation {name} refused ({exc}); "
+                  "the manual way stands")
+            return 1
+        except Exception as exc:  # broken at load: record why
+            # Loading the module runs its top level: a script broken or
+            # hostile at import time is a failure to RECORD, not a
+            # traceback out of the CLI (PR #1000 review SHOULD-FIX 5).
+            am.record_fallback(name, why=str(exc), version=auto.version)
+            print(f"automation {name} failed ({exc}); the manual way stands")
+            return 1
+        try:
+            results = module.run(arguments)
+        except Exception as exc:  # the manual way stands: record why
+            am.record_fallback(name, why=str(exc), version=auto.version)
+            print(f"automation {name} failed ({exc}); the manual way stands")
+            return 1
+        am.record_run(name, ok=True, used=True, version=auto.version)
+        print(f"automation {name} v{auto.version} ran {auto.sequence}: "
+              f"{len(results)} steps in one call")
+        return 0
+
+    if action == "verify":
+        if len(rest) != 2:
+            print("usage: automations verify NAME")
+            return 2
+        name = rest[1]
+        auto = am.get_automation(name)
+        if auto is None:
+            print(f"no automation {name!r}")
+            return 1
+        # The stored replay test runs FOR REAL: its assertions decide.
+        try:
+            am.replay_automation(name)
+        except Exception as exc:
+            print(f"{name}: replay refused — {exc}")
+            return 1
+        print(f"{auto.name} v{auto.version} verified against "
+              f"{len(auto.provenance)} real sessions")
+        return 0
+
+    if action == "accept":
+        if len(rest) != 2:
+            print("usage: automations accept NAME")
+            return 2
+        try:
+            final = am.accept(rest[1])
+        except Exception as exc:
+            print(f"accept refused: {exc}")
+            return 1
+        print(f"automation {rest[1]} is live: its skill was installed to "
+              f"{final} — the skill catalogue now names it")
+        return 0
+
+    print("usage: automations propose NAME A B | list | run NAME | "
+          "verify NAME | accept NAME")
+    return 2
+
+
+
 def main(argv: list[str] | None = None) -> int:
     # A probe or an interview driven through here is nobody's session:
     # with DELFIN_SCRATCH_STATE set it keeps its history, memory, profile
@@ -8282,6 +8422,16 @@ def main(argv: list[str] | None = None) -> int:
     # process ever runs inherits the run it belongs to. An interactive session
     # sets neither variable and nothing changes for it (delfin.agent.attribution).
     _process_attribution()
+    # THE SECURITY ENVIRONMENT OF THE BOX, whatever shell started this process:
+    # the shared installation's root-owned agent.env (MCP isolation, sandbox
+    # keys, tool roots) and settings-defaults.json, applied allow-listed and
+    # only when not already set. Read here, before any parser work, so every
+    # start holds it: an interactive shell, a non-interactive one (sshd runs a
+    # forced command outside .bashrc's interactive guard), cron, a timer, a
+    # service. Found 2026-12-01: until now only the SSH door set them for
+    # itself (delfin/agent/install_env.py is the one reader the door calls too).
+    from . import install_env as _install_env
+    _install_env.shared_install_env()
     parser = build_parser()
     argv = list(sys.argv[1:] if argv is None else argv)
     args = parser.parse_args(_route_argv(argv, _subcommand_names(parser)))
