@@ -461,18 +461,6 @@ _MUTATING_FORMS = (
 )
 
 
-def mutation_pattern(name: str) -> re.Pattern:
-    """Regex matching a write to *name* in any of the forms the code uses."""
-    n = re.escape(name)
-    return re.compile(
-        rf"(?:^|[^\w.]){n}\s*\[[^\]]*\]\s*(?:[-+*/|&]?=)(?!=)"        # x[k] = v
-        rf"|(?:^|[^\w.]){n}\s*(?:[-+*/|&]?=)(?!=)"                    # x = v, x += v
-        rf"|(?:^|[^\w.]){n}{_MUTATING_FORMS}"                          # x.append(..
-        rf"|^\s*global\s+[^\n]*\b{n}\b"                                # global x
-        rf"|del\s+{n}\b"                                               # del x
-    )
-
-
 def reach_in_names(scanned: dict[str, "ModuleMap"]) -> set[str]:
     """Names that code reaches INTO as ``X.attr``, anywhere in the tree.
 
@@ -1096,19 +1084,6 @@ def git_hunks(repo, rel_path, max_commits):
                 ranges.append((start, start + max(count, 1) - 1))
         out.append((sha, ranges))
     return out
-
-
-def git_dates(repo, shas):
-    if not shas:
-        return {}
-    res = _git(repo, ["show", "-s", "--date=short", "--format=%H %ad", *shas])
-    dates = {}
-    if res.returncode == 0:
-        for ln in res.stdout.splitlines():
-            parts = ln.split(" ", 1)
-            if len(parts) == 2:
-                dates[parts[0]] = parts[1]
-    return dates
 
 
 def _git_stage(repo, targets, max_commits):
