@@ -366,7 +366,7 @@ def test_stale_real_run_trees_are_swept_once_old_and_unused(tmp_path):
     os.utime(young, (t + 3600 * 6 - 60, t + 3600 * 6 - 60))
     proc = subprocess.Popen(["sleep", "60"], cwd=held / "home")
     try:
-        removed = realrun.sweep_stale(tmp=base, now=t + 3600 * 6 + 1)
+        removed = realrun.sweep_stale_run_dirs(tmp=base, now=t + 3600 * 6 + 1)
     finally:
         proc.kill()
         proc.wait()
@@ -380,7 +380,7 @@ def test_stale_real_run_trees_are_swept_once_old_and_unused(tmp_path):
 def test_the_tick_and_a_wave_start_sweep(monkeypatch):
     from delfin.agent.swarm import guard
     calls: list = []
-    monkeypatch.setattr(realrun, "sweep_stale", lambda **k: calls.append("swept") or [])
+    monkeypatch.setattr(realrun, "sweep_stale_run_dirs", lambda **k: calls.append("swept") or [])
     assert wave._sweep_real_runs() == [] and calls == ["swept"]
 
     class Past(Exception):

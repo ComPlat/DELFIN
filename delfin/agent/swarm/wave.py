@@ -1027,11 +1027,11 @@ def _refuse_on_a_login_node() -> None:
 
 def _sweep_real_runs() -> list:
     """The real runs' leftover temporary trees removed
-    (``realrun.sweep_stale``); never raises. Called at each wave start and
+    (``realrun.sweep_stale_run_dirs``); never raises. Called at each wave start and
     on each tick (``guard``)."""
     try:
         from . import realrun
-        return realrun.sweep_stale()
+        return realrun.sweep_stale_run_dirs()
     except Exception:
         return []
 

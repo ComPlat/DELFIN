@@ -72,7 +72,7 @@ recorded.
 
 Temporary trees. Each run's HOME and workspace live under
 ``<tmp>/delfin-realrun-*`` and are removed when the run ends; a harness
-killed in the middle leaves them, so :func:`sweep_stale` removes such
+killed in the middle leaves them, so :func:`sweep_stale_run_dirs` removes such
 trees once they are old and no process uses them (each wave start and
 each tick).
 """
@@ -991,7 +991,7 @@ def _paths_in_use() -> set:
     return held
 
 
-def sweep_stale(*, max_age_s: float = STALE_SECONDS, tmp=None, now=None) -> list[str]:
+def sweep_stale_run_dirs(*, max_age_s: float = STALE_SECONDS, tmp=None, now=None) -> list[str]:
     """Remove the ``delfin-realrun-*`` trees under *tmp* (default: the
     temporary directory) that this account owns, that are older than
     *max_age_s* and that no live process uses (:func:`_paths_in_use`).
