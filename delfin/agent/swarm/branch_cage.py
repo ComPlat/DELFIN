@@ -188,12 +188,24 @@ class _Buffered:
 
 #: Request headers the forwarder never passes on from a caged command to an
 #: injected target: every way a credential is sent (the injection adds its
-#: own), and the hop-by-hop headers whose framing is the forwarder's.
+#: own), the hop-by-hop headers whose framing is the forwarder's, and the
+#: ones that change what the upstream thinks the request is: a Rails
+#: upstream (``Rack::MethodOverride``) takes the METHOD from the override
+#: headers, so a POST on an allowed route would be a DELETE there; the
+#: forwarding and rewrite headers name another host, client or path.
 _DROP_REQUEST = frozenset({
     "authorization", "x-api-key", "api-key", "proxy-authorization", "cookie",
     "proxy-connection", "connection", "keep-alive", "te", "trailer",
     "transfer-encoding", "upgrade", "host", "content-length", "accept-encoding",
-    "expect"})
+    "expect", "x-http-method-override", "x-http-method", "x-method-override",
+    "forwarded", "x-real-ip", "x-original-url", "x-rewrite-url"})
+#: Request header name prefixes dropped the same way (``X-Forwarded-Host``,
+#: ``-For``, ``-Proto``, ``-Prefix`` and the rest).
+_DROP_REQUEST_PREFIXES = ("x-forwarded-",)
+#: A header name as HTTP defines it (a token). Any other byte in a name
+#: (``Authorization\x00``) makes it a name the strip does not compare, and
+#: one an upstream that cleans names could read as a credential.
+_HEADER_NAME = re.compile(r"^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
 #: Response headers whose framing is the forwarder's own.
 _DROP_RESPONSE = frozenset({
     "connection", "keep-alive", "proxy-authenticate", "proxy-connection", "te",
@@ -204,8 +216,139 @@ _MAX_BODY = 32 << 20
 #: request for minutes before its first byte (bounded by the run's timeout).
 _UPSTREAM_SECONDS = 1800.0
 #: A path segment a route may name; no ``%`` (an encoded ``/`` or ``..``
-#: would mean one thing here and another upstream) and no dot segments.
-_PATH = re.compile(r"^(?:/[A-Za-z0-9._~:@!$&'()*+,;=-]+)+/?$")
+#: would mean one thing here and another upstream), no dot segments, and no
+#: ``;``: a path parameter, where a Java or Rails-era router cuts the path
+#: (``/allowed;/../admin`` is ``/allowed`` here and something else there).
+_PATH = re.compile(r"^(?:/[A-Za-z0-9._~:@!$&'()*+,=-]+)+/?$")
+
+
+def _json_body(types: Sequence[str]) -> bool:
+    """Whether a request's ``Content-Type`` headers declare one JSON body.
+    The ELN and model clients send nothing else (``eln_api._transfer``,
+    the provider SDKs); a form body -- or one without a type, which Rack
+    parses as a form -- may carry ``_method`` and change the method."""
+    if len(types) != 1:
+        return False
+    media = types[0].split(";", 1)[0].strip().lower()
+    return media == "application/json" or (
+        media.startswith("application/") and media.endswith("+json"))
+
+
+def _compressed_start(data: bytes) -> bool:
+    """Whether ``data`` begins the way a gzip or a zlib stream does: such a
+    body is compressed whatever its ``Content-Encoding`` says, and no scan
+    reads through it."""
+    return data[:2] == b"\x1f\x8b" or (
+        data[:1] == b"\x78" and data[1:2] in (b"\x01", b"\x5e", b"\x9c", b"\xda"))
+
+
+class _RawInflate:
+    """A body read as a raw deflate stream as it arrives -- the compression
+    with no header and no first bytes to know it by -- so that what it
+    inflates to is scanned like the body. Text that is not deflate fails
+    within its first bytes (measured: 4 to 17 on JSON and event-stream
+    text) and is read no further; ``over`` once the inflated size passes
+    ``limit``."""
+
+    _PIECE = 64
+
+    def __init__(self, limit: int) -> None:
+        import zlib
+        self._d = zlib.decompressobj(-15)
+        self.live = True
+        self.over = False
+        self.size = 0
+        self.limit = limit
+
+    def feed(self, data: bytes) -> bytes:
+        import zlib
+        out = []
+        while self.live and data:
+            # In pieces: zlib raises at the first bad byte and drops what
+            # that one call inflated, so one piece is all an error can hide.
+            piece, data = data[:self._PIECE], data[self._PIECE:]
+            try:
+                got = self._d.decompress(piece)
+            except zlib.error:
+                self.live = False
+                break
+            self.size += len(got)
+            out.append(got)
+            if self.size > self.limit:
+                self.over, self.live = True, False
+                break
+            if self._d.eof:
+                # A second stream may follow the first.
+                data = self._d.unused_data + data
+                self._d = zlib.decompressobj(-15)
+        return b"".join(out)
+
+
+class _Spread:
+    """The spellings of a value, sought in the whole stream relayed so far
+    with every separator ``realrun.secret_in`` tolerates taken out
+    (whitespace, ``-_.,/:``, NUL, ``\\n \\r \\t``), case ignored. A value
+    spread with separator runs wider than the held-back window is in no
+    window; here it is found before its last character goes out. Keeps
+    only a tail of the stripped stream: the longest spelling and a margin."""
+
+    _DROPPED = frozenset("-_.,/:\x00")
+
+    def __init__(self, spellings: Sequence[str]) -> None:
+        import codecs
+        self._decoder = codecs.getincrementaldecoder("utf-8")
+        self.targets = [t for t in {self._strip(s.lower(), False)[0] for s in spellings} if t]
+        self._width = max((len(t) for t in self.targets), default=0) + 64
+        self._tail = ""
+        self._rest = b""
+        self._escape = False
+
+    @classmethod
+    def _strip(cls, text: str, escape: bool) -> tuple[str, bool]:
+        """``(text without separators, whether it ends in a lone \\)``;
+        ``escape``: the text before it ended in one."""
+        out = []
+        i = 0
+        if escape and text:
+            if text[0] in "nrt":
+                i = 1
+            else:
+                out.append("\\")
+        escape = False
+        while i < len(text):
+            c = text[i]
+            if c == "\\":
+                if i + 1 == len(text):
+                    escape = True
+                elif text[i + 1] in "nrt":
+                    i += 1
+                else:
+                    out.append(c)
+            elif not (c.isspace() or c in cls._DROPPED):
+                out.append(c)
+            i += 1
+        return "".join(out), escape
+
+    def _text(self, data: bytes, final: bool) -> tuple[str, bytes]:
+        dec = self._decoder("replace")
+        text = dec.decode(self._rest + data, final)
+        return text, (b"" if final else dec.getstate()[0])
+
+    def seen(self, pending: bytes) -> bool:
+        """Whether a spelling is whole in what was relayed plus ``pending``."""
+        if not self.targets:
+            return False
+        stripped = self._strip(self._text(pending, True)[0], self._escape)[0]
+        hay = (self._tail + stripped).lower()
+        return any(t in hay for t in self.targets)
+
+    def relayed(self, sent: bytes) -> None:
+        """``sent`` went out: it joins the stripped tail."""
+        if not self.targets:
+            return
+        text, self._rest = self._text(sent, False)
+        stripped, self._escape = self._strip(text, self._escape)
+        self._tail = (self._tail + stripped.lower())[-self._width:]
 
 
 class Injection:
@@ -223,16 +366,21 @@ class Injection:
     relayed or refused) unless ``stream``: a model's answer arrives over
     minutes, so it is relayed as it comes, with the last
     ``8 * len(secret) + 64`` bytes held back until the next read and the
-    stream cut where the value appears in any form that fits that window.
-    Values never appear in a ``repr``."""
+    stream cut where the value appears in any form that fits that window,
+    or where one of ``spellings`` (the value itself when none are given)
+    is whole in everything relayed so far with its separators taken out
+    (:class:`_Spread`). On both paths a compressed answer is refused: a
+    ``Content-Encoding`` other than identity, a body that starts as gzip
+    or zlib does, and a body whose raw-deflate reading holds the value
+    (:class:`_RawInflate`). Values never appear in a ``repr``."""
 
     __slots__ = ("host", "port", "tls", "header", "value", "routes", "secret", "scan",
-                 "stream")
+                 "stream", "spellings")
 
     def __init__(self, host: str, port: int, *, header: str, value: str,
                  routes: Sequence, secret: str, tls: bool = True,
                  scan: Optional[Callable[[str], str]] = None,
-                 stream: bool = False) -> None:
+                 stream: bool = False, spellings: Sequence[str] = ()) -> None:
         self.host = str(host).lower()
         self.port = int(port)
         if not 0 < self.port < 65536:
@@ -248,6 +396,7 @@ class Injection:
             raise ValueError("an injection names the routes it serves")
         self.scan = scan
         self.stream = bool(stream)
+        self.spellings = tuple(str(x) for x in spellings) or (self.secret,)
 
     def __repr__(self) -> str:
         return (f"Injection({self.host}:{self.port}, header={self.header}, "
@@ -410,13 +559,18 @@ def _serve_injected(sock, inj: Injection, data: bytes, connector: Callable,
         if not target.startswith("/") or "#" in target:
             raise ValueError("the request target is not a path")
         headers: list[tuple[str, str]] = []
+        types: list[str] = []
         length = None
         for line in lines[1:]:
             if not line or line[0] in " \t" or ":" not in line:
                 raise ValueError("malformed header line")
             name, _, value = line.partition(":")
             name, value = name.strip(), value.strip()
+            if not _HEADER_NAME.match(name):
+                raise ValueError("a header name that is not a token")
             low = name.lower()
+            if low == "content-type":
+                types.append(value)
             if low == "content-length":
                 if length is not None or not value.isdigit():
                     raise ValueError("Content-Length missing a number or given twice")
@@ -424,7 +578,8 @@ def _serve_injected(sock, inj: Injection, data: bytes, connector: Callable,
             elif low == "transfer-encoding":
                 _answer(sock, 411, "a request body to this target needs a Content-Length")
                 return
-            if low not in _DROP_REQUEST and low != inj.header.lower():
+            if (low not in _DROP_REQUEST and not low.startswith(_DROP_REQUEST_PREFIXES)
+                    and low != inj.header.lower()):
                 headers.append((name, value))
     except ValueError as exc:
         _answer(sock, 400, str(exc))
@@ -453,6 +608,14 @@ def _serve_injected(sock, inj: Injection, data: bytes, connector: Callable,
     except OSError:
         return
     body = body[:length]
+    # Refused once read whole: a refusal sent before the body would meet a
+    # client still sending it.
+    if body and not _json_body(types):
+        why = (f"blocked: a {method} body to {inj.host}:{inj.port} that is not one "
+               "JSON body (a form body may carry _method)")
+        note(why)
+        _answer(sock, 415, why)
+        return
     hc = None
     try:
         try:
@@ -492,15 +655,26 @@ def _serve_injected(sock, inj: Injection, data: bytes, connector: Callable,
         kept = [(k, v) for k, v in resp.getheaders() if k.lower() not in _DROP_RESPONSE]
         status = f"HTTP/1.1 {resp.status} {resp.reason}\r\n"
         no_body = resp.status in (204, 304) or 100 <= resp.status < 200
+        # Encoded, the body is read by no scan: refused on both paths.
+        enc = (resp.getheader("Content-Encoding") or "identity").strip().lower()
         if not inj.stream:
             got = resp.read(_MAX_BODY + 1)
             if len(got) > _MAX_BODY:
                 _answer(sock, 502, "the response was too large to be checked; not relayed")
                 return
-            enc = (resp.getheader("Content-Encoding") or "identity").strip().lower()
             top = (status + "".join(f"{k}: {v}\r\n" for k, v in kept)).encode(
                 "latin-1", "replace")
-            form = inj.leaked(top + b"\r\n" + got) if enc == "identity" else "an encoded body"
+            raw = _RawInflate(_MAX_BODY)
+            inflated = raw.feed(got)
+            if enc != "identity":
+                form = "an encoded body"
+            elif _compressed_start(got):
+                form = "a compressed body"
+            elif raw.over:
+                form = "a deflated body too large to be checked"
+            else:
+                form = inj.leaked(top + b"\r\n" + got) or (
+                    inj.leaked(inflated) and "a deflated body")
             if form:
                 why = (f"the response from {inj.host}:{inj.port} carried the run's "
                        f"credential ({form}); it was not relayed")
@@ -509,6 +683,12 @@ def _serve_injected(sock, inj: Injection, data: bytes, connector: Callable,
                 return
             sock.sendall(top + (b"" if no_body else f"Content-Length: {len(got)}\r\n".encode())
                          + b"Connection: close\r\n\r\n" + got)
+            return
+        if enc != "identity":
+            why = (f"the response from {inj.host}:{inj.port} was encoded ({enc[:40]}); "
+                   "it was not relayed")
+            note(why)
+            _answer(sock, 502, why)
             return
         out = (status + "".join(f"{k}: {v}\r\n" for k, v in kept)).encode("latin-1", "replace")
         if inj.leaked(out):
@@ -523,19 +703,33 @@ def _serve_injected(sock, inj: Injection, data: bytes, connector: Callable,
         # encoding of it) split over two reads is seen whole before any of
         # it goes out.
         keep = 8 * len(inj.secret.encode("utf-8", "surrogateescape")) + 64
-        held = b""
+        held = start = inflated = b""
+        raw = _RawInflate(_MAX_BODY)
+        spread = _Spread(inj.spellings)
         while True:
             chunk = resp.read1(65536)
             if chunk:
                 held += chunk
-            if inj.leaked(held):
+                start = (start + chunk)[:2]
+                # The raw-deflate reading, scanned in a window of its own.
+                inflated = inflated[-keep:] + raw.feed(chunk)
+            if len(start) == 2 and _compressed_start(start):
+                form = "a compressed body"
+            elif raw.over:
+                form = "a deflated body too large to be checked"
+            elif inj.leaked(held) or spread.seen(held):
+                form = "the value"
+            else:
+                form = "a deflated body" if raw.size and inj.leaked(inflated) else ""
+            if form:
                 # Cut, not finished: the command sees a broken answer
                 # rather than one with the value taken out.
                 note(f"the response from {inj.host}:{inj.port} carried the run's "
-                     "credential; the stream was cut")
+                     f"credential ({form}); the stream was cut")
                 return
             send, held = ((held[:-keep], held[-keep:]) if chunk and keep else (held, b""))
             if send:
+                spread.relayed(send)
                 sock.sendall(b"%x\r\n" % len(send) + send + b"\r\n")
             if not chunk:
                 break

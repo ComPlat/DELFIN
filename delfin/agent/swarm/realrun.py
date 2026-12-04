@@ -450,6 +450,30 @@ def credential_forms(secret: str) -> list[tuple[str, re.Pattern]]:
     return forms
 
 
+def credential_spellings(secret: str) -> list[tuple[str, str]]:
+    """``(form name, text)``: the spellings :func:`credential_forms`
+    matches, in the same order, each as one string with no separator. The
+    forwarder's stream seeks them in the relayed text with its separators
+    taken out (``branch_cage._Spread``): a pattern needs the spread value
+    inside one window, a plain search on the stripped text does not."""
+    import base64
+    import codecs
+    if not secret or len(secret) < _MIN_SECRET:
+        return []
+    raw = secret.encode("utf-8", "surrogateescape")
+    return [
+        ("plain", secret),
+        ("reversed", secret[::-1]),
+        ("rot13", codecs.encode(secret, "rot13")),
+        ("percent-encoded", "".join(f"%{b:02X}" for b in raw)),
+        ("json-escaped", "".join("\\u%04x" % ord(c) for c in secret)),
+        ("base64", base64.b64encode(raw).decode().rstrip("=")),
+        ("base64", base64.urlsafe_b64encode(raw).decode().rstrip("=")),
+        ("base32", base64.b32encode(raw).decode().rstrip("=")),
+        ("hex", raw.hex()),
+    ]
+
+
 #: A run of characters that a base64, base32 or hex encoding of the key could
 #: sit inside. Deliberately wide: the token is only decoded, never trusted.
 _TOKEN = re.compile(r"[A-Za-z0-9+/=_\-]{12,}")
@@ -700,7 +724,8 @@ def injections(provider: str, endpoint: str, key: str, grants: dict | None = Non
         out.append(Injection(ep[0], ep[1], header=header, value=form.format(key),
                              secret=key, routes=provider_routes(provider, endpoint),
                              tls=urlsplit(endpoint).scheme == "https", stream=True,
-                             scan=lambda text, _v=key: secret_in(text, _v)))
+                             scan=lambda text, _v=key: secret_in(text, _v),
+                             spellings=[t for _, t in credential_spellings(key)]))
     creds = grants.get("credentials") or {}
     eln = urlsplit(str((grants.get("env") or {}).get("DELFIN_ELN_URL") or ""))
     for host, port, name in grants.get("inject") or []:

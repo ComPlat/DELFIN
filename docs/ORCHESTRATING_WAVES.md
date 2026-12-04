@@ -168,7 +168,9 @@ Limits:
 
 - Honoured only for the runs named in `waves` and, when `members` is
   given, only for those members (an exact task id, or a prefix written
-  with a trailing `*`); whole or not at all. A grant a member writes into
+  with a trailing `*`); whole or not at all. The prefix is plain text:
+  `p2*` also names `p20` and `p2x`, so end it with a separator (`p2-*`).
+  A grant a member writes into
   its own files is never read; the summary says why a grant was not
   given, and the probes then run without it.
 - One credential per grant, from a fixed table in code

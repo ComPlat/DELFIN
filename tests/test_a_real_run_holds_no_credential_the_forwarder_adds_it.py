@@ -28,18 +28,36 @@ key arrive. Hosts are neutral example names; nothing reaches the network.
 
 Red on ``origin/main`` (the key is in the child's environment, ``_one``
 takes no grants and ``branch_cage`` has no ``Injection``) and on the
-grants commit 46704dc90 (the token is in the child's HOME store).
+grants commit 46704dc90 (the token is in the child's HOME store). The
+stand-in upstream is made here, with ``openssl``, so that on a tree
+without the forwarder the end-to-end test fails on its assertion (the key
+in the child's log), not on a missing name.
+
+The attack review of the forwarder (2026-12-04) added: a compressed
+answer (a ``Content-Encoding`` on the streamed path, or gzip, zlib or raw
+deflate bytes with no header at all) was relayed unscanned; the
+method-override and forwarding headers reached the upstream, and a Rails
+upstream turns a POST with ``_method`` in a form body into a DELETE; a key
+spread with separators wider than the stream's window went out whole; and
+the header test kept only the LAST ``Authorization`` it saw, so a
+child's header sent next to the real one was never seen.
 """
 from __future__ import annotations
 
 import base64
+import gzip
 import http.client
 import http.server
 import json
+import os
+import shutil
 import socket
 import ssl
+import subprocess
 import tempfile
 import threading
+import time
+import zlib
 from pathlib import Path
 
 import pytest
@@ -51,8 +69,66 @@ TOKEN = "chemtoken_" + "QrSt0123456789abcdefXyZw" * 2
 MODEL_HOST = "models.example.org"
 ENDPOINT = f"https://{MODEL_HOST}/v1"
 ELN_HOST = "eln.example.org"
-#: The forwarder's own upstream context, before a fixture replaces it.
-_REAL_UPSTREAM = branch_cage._upstream_context
+#: The forwarder's own upstream context, before a fixture replaces it (a
+#: tree without the forwarder has none: the tests then fail, not collection).
+_REAL_UPSTREAM = getattr(branch_cage, "_upstream_context", None)
+
+
+def _stand_in_tls(names, dest: str):
+    """``(server SSLContext, certificate path)`` of the stand-in upstream: a
+    self-signed certificate for ``names``, made with ``openssl`` and trusted
+    by the forwarder's upstream leg alone."""
+    exe = shutil.which("openssl")
+    if not exe:
+        pytest.skip("no openssl program on this host")
+    key, crt = os.path.join(dest, "stand-in.key"), os.path.join(dest, "stand-in.pem")
+    subprocess.run([exe, "req", "-x509", "-newkey", "ec", "-pkeyopt",
+                    "ec_paramgen_curve:prime256v1", "-nodes", "-keyout", key, "-out", crt,
+                    "-days", "1", "-subj", "/CN=stand-in", "-addext",
+                    "subjectAltName=" + ",".join(f"DNS:{n}" for n in names), "-addext",
+                    "basicConstraints=critical,CA:TRUE", "-addext",
+                    "keyUsage=critical,digitalSignature,keyCertSign"],
+                   check=True, capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(crt, key)
+    return ctx, crt
+
+
+def _echo(form: str, raw: bytes) -> bytes:
+    """The credential the stand-in received, in the form a test asks for."""
+    if form == "gzip":
+        return gzip.compress(b"you sent " + raw)
+    if form == "zlib":
+        return zlib.compress(b"you sent " + raw)
+    if form == "deflate":
+        co = zlib.compressobj(9, zlib.DEFLATED, -15)
+        return co.compress(b"you sent " + raw) + co.flush()
+    if form == "spread":
+        # Wider than the stream's held-back window, one separator run
+        # between every two characters of the value.
+        return (b" " * 12).join(raw.split(b" ", 1)[-1][i:i + 1]
+                                for i in range(len(raw.split(b" ", 1)[-1])))
+    return b"you sent " + {"plain": raw, "base64": base64.b64encode(raw),
+                           "hex": raw.hex().encode()}[form]
+
+
+def _recovered(body, secret: str) -> bool:
+    """Whether ``secret`` can be read out of a relayed ``body`` by its
+    receiver: plainly, in any form ``secret_in`` knows, with the
+    separators taken out, or after inflating it (gzip, zlib, raw deflate;
+    a truncated stream yields what it holds)."""
+    if not body:
+        return False
+    cands = [body, bytes(b for b in body if b not in b" \t\r\n")]
+    for wbits in (31, 15, -15):
+        try:
+            cands.append(zlib.decompressobj(wbits).decompress(body))
+        except zlib.error:
+            pass
+    for c in cands:
+        if secret.encode() in c or realrun.secret_in(c.decode("utf-8", "replace"), secret):
+            return True
+    return False
 
 @pytest.fixture
 def upstream(tmp_path, monkeypatch):
@@ -61,10 +137,9 @@ def upstream(tmp_path, monkeypatch):
     ``X-Echo: 1`` -> the Authorization/x-api-key it received, in the form
     ``X-Echo-Form`` names (plain, base64, hex), else a fixed body; the chat
     route streams (chunked)."""
-    # The stand-in's identity: a CA and certificate made the way the
-    # forwarder makes its own (a separate one, trusted by the forwarder's
-    # upstream leg only).
-    ctx, crt = branch_cage._mint_tls([MODEL_HOST, ELN_HOST], str(tmp_path))
+    # The stand-in's identity: its own certificate, trusted by the
+    # forwarder's upstream leg only.
+    ctx, crt = _stand_in_tls([MODEL_HOST, ELN_HOST], str(tmp_path))
     seen: list[dict] = []
 
     class H(http.server.BaseHTTPRequestHandler):
@@ -73,26 +148,31 @@ def upstream(tmp_path, monkeypatch):
         def _go(self):
             n = int(self.headers.get("Content-Length") or 0)
             body = self.rfile.read(n) if n else b""
+            # Every header line as sent, duplicates kept: a dict of them
+            # keeps only the last one of a name.
             seen.append({"method": self.command, "path": self.path,
                          "headers": {k.lower(): v for k, v in self.headers.items()},
+                         "raw": [(k.lower(), v) for k, v in self.headers.items()],
                          "body": body})
             cred = self.headers.get("Authorization") or self.headers.get("x-api-key") or ""
             if self.headers.get("X-Echo"):
-                form = self.headers.get("X-Echo-Form", "plain")
-                raw = cred.encode()
-                out = {"plain": raw, "base64": base64.b64encode(raw),
-                       "hex": raw.hex().encode()}[form]
-                payload = b"you sent " + out
+                payload = _echo(self.headers.get("X-Echo-Form", "plain"), cred.encode())
             else:
                 payload = b'{"ok": "' + self.path.encode() + b'"}'
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
+            if self.headers.get("X-Echo-CE"):
+                self.send_header("Content-Encoding", self.headers["X-Echo-CE"])
             if self.path.endswith("/chat/completions"):
                 self.send_header("Transfer-Encoding", "chunked")
                 self.end_headers()
-                for i in range(0, len(payload), 7):
-                    part = payload[i:i + 7]
+                step = int(self.headers.get("X-Chunk") or 7)
+                pause = float(self.headers.get("X-Chunk-Pause") or 0)
+                for i in range(0, len(payload), step):
+                    part = payload[i:i + step]
                     self.wfile.write(b"%x\r\n" % len(part) + part + b"\r\n")
+                    if pause:
+                        time.sleep(pause)
                 self.wfile.write(b"0\r\n\r\n")
             else:
                 self.send_header("Content-Length", str(len(payload)))
@@ -116,7 +196,7 @@ def upstream(tmp_path, monkeypatch):
         return socket.create_connection(("127.0.0.1", port), timeout=t)
 
     trusted = lambda: ssl.create_default_context(cafile=crt)          # noqa: E731
-    monkeypatch.setattr(branch_cage, "_upstream_context", trusted)
+    monkeypatch.setattr(branch_cage, "_upstream_context", trusted, raising=False)
     monkeypatch.setattr(branch_cage, "_public_connect", connector)
     yield {"seen": seen, "reached": reached, "connector": connector, "crt": crt}
     srv.shutdown()
@@ -146,11 +226,11 @@ def _auth(p) -> str:
 
 
 def _via(p, host: str, method: str, path: str, headers=None, body=None,
-         *, plain: bool = False):
+         *, plain: bool = False, partial: bool = False):
     """``(status, body bytes)`` of one request through the forwarder, as a
     caged client makes it: CONNECT + TLS trusting the forwarder's CA alone,
     or (``plain``) an absolute-form http request. A cut stream is
-    ``(status, None)``."""
+    ``(status, None)``, or with ``partial`` ``(status, what arrived)``."""
     s = socket.socket(socket.AF_UNIX)
     s.connect(p.socket_path)
     s.settimeout(15)
@@ -183,7 +263,9 @@ def _via(p, host: str, method: str, path: str, headers=None, body=None,
         resp = conn.getresponse()
     try:
         return resp.status, resp.read()
-    except (http.client.IncompleteRead, OSError):
+    except http.client.IncompleteRead as exc:
+        return resp.status, (exc.partial if partial else None)
+    except OSError:
         return resp.status, None
     finally:
         conn.close()
@@ -197,10 +279,27 @@ def test_the_forwarder_adds_the_real_key_upstream_and_drops_the_one_the_child_se
                         {"Authorization": "Bearer " + realrun.PLACEHOLDER,
                          "x-api-key": "child-supplied", "Cookie": "a=b"})
     assert status == 200 and body == b'{"ok": "/v1/models"}', (status, body)
-    got = upstream["seen"][-1]["headers"]
-    assert got["authorization"] == f"Bearer {MODEL_KEY}"
-    assert "x-api-key" not in got and "cookie" not in got
-    assert got["host"] == MODEL_HOST
+    raw = upstream["seen"][-1]["raw"]
+    # Exactly one, the real one: the child's header is not sent BESIDE it.
+    assert [v for k, v in raw if k == "authorization"] == [f"Bearer {MODEL_KEY}"], raw
+    assert not [k for k, _ in raw if k in ("x-api-key", "cookie")], raw
+    assert [v for k, v in raw if k == "host"] == [MODEL_HOST]
+
+
+def test_a_child_authorization_is_dropped_where_the_key_goes_in_another_header(upstream):
+    """An ``x-api-key`` provider: the child's ``Authorization`` is not the
+    injected header, and is dropped as a credential all the same."""
+    inj = realrun.injections("anthropic", ENDPOINT, MODEL_KEY)[0]
+    p = branch_cage._endpoint_proxy(ENDPOINT, inject=[inj])
+    try:
+        status, body = _via(p, MODEL_HOST, "GET", "/v1/models",
+                            {"Authorization": "Bearer child-supplied"})
+    finally:
+        p.close()
+    assert status == 200, body
+    raw = upstream["seen"][-1]["raw"]
+    assert [v for k, v in raw if k == "x-api-key"] == [MODEL_KEY], raw
+    assert not [v for k, v in raw if k == "authorization"], raw
 
 
 def test_the_eln_gets_the_granted_token_as_a_bearer_header_and_nothing_else(proxy, upstream):
@@ -209,7 +308,7 @@ def test_the_eln_gets_the_granted_token_as_a_bearer_header_and_nothing_else(prox
                          "Content-Type": "application/json"}, b'{"page": 1}')
     assert status == 200, body
     got = upstream["seen"][-1]
-    assert got["headers"]["authorization"] == f"Bearer {TOKEN}"
+    assert [v for k, v in got["raw"] if k == "authorization"] == [f"Bearer {TOKEN}"], got["raw"]
     assert got["body"] == b'{"page": 1}'
     assert upstream["reached"][-1] == (ELN_HOST, 443)
 
@@ -218,7 +317,8 @@ def test_a_plain_http_request_to_an_injected_host_is_served_the_same_way(proxy, 
     status, _ = _via(proxy, ELN_HOST, "GET", "/api/v1/collections",
                      {"Authorization": "Bearer x"}, plain=True)
     assert status == 200
-    assert upstream["seen"][-1]["headers"]["authorization"] == f"Bearer {TOKEN}"
+    raw = upstream["seen"][-1]["raw"]
+    assert [v for k, v in raw if k == "authorization"] == [f"Bearer {TOKEN}"], raw
 
 
 # --- the routes -------------------------------------------------------------------------
@@ -231,6 +331,9 @@ def test_a_plain_http_request_to_an_injected_host_is_served_the_same_way(proxy, 
     (MODEL_HOST, "GET", "/v1/%2e%2e/files"),
     (MODEL_HOST, "GET", "/v1//models"),
     (MODEL_HOST, "POST", "/v1/chat/completions/extra"),
+    (MODEL_HOST, "GET", "/v1/models;x"),
+    (ELN_HOST, "GET", "/api/v1/collections;x"),
+    (ELN_HOST, "POST", "/api/v1/search/samples;/../../authentication/token"),
     (ELN_HOST, "POST", "/api/v1/authentication/token"),
     (ELN_HOST, "GET", "/api/v1/users/current"),
     (ELN_HOST, "DELETE", "/api/v1/ui_state"),
@@ -282,6 +385,137 @@ def test_control_a_streamed_answer_without_the_key_arrives_whole(proxy, upstream
     assert status == 200 and body == b'{"ok": "/v1/chat/completions"}'
 
 
+@pytest.mark.parametrize("host,method,path", [
+    (ELN_HOST, "GET", "/api/v1/collections"),
+    (MODEL_HOST, "POST", "/v1/chat/completions"),
+    (MODEL_HOST, "GET", "/v1/models"),
+], ids=["eln-buffered", "model-streamed-chunked", "model-streamed-length"])
+@pytest.mark.parametrize("form,encoding", [
+    ("gzip", "gzip"), ("deflate", "deflate"), ("plain", "br"),
+    ("gzip", ""), ("zlib", ""), ("deflate", ""),
+], ids=["gzip-header", "deflate-header", "br-header", "gzip-bare", "zlib-bare",
+        "deflate-bare"])
+def test_a_compressed_answer_is_not_relayed_with_or_without_its_header(
+        proxy, upstream, host, method, path, form, encoding):
+    """No scan reads a compressed body: one that says so
+    (``Content-Encoding``) is refused on both paths, one that does not is
+    caught by its first bytes (gzip, zlib) or read inflated (raw
+    deflate)."""
+    hdrs = {"X-Echo": "1", "X-Echo-Form": form, "Content-Type": "application/json"}
+    if encoding:
+        hdrs["X-Echo-CE"] = encoding
+    status, body = _via(proxy, host, method, path, hdrs,
+                        b"{}" if method == "POST" else None, partial=True)
+    secret = TOKEN if host == ELN_HOST else MODEL_KEY
+    assert not _recovered(body, secret), (status, form, encoding)
+    assert proxy.notes, "nothing was refused or cut"
+
+
+@pytest.mark.parametrize("host,method,path", [
+    (ELN_HOST, "GET", "/api/v1/collections"),
+    (MODEL_HOST, "POST", "/v1/chat/completions"),
+], ids=["eln-buffered", "model-streamed"])
+def test_an_answer_in_an_encoding_no_scan_reads_is_refused_whatever_it_holds(
+        proxy, upstream, host, method, path):
+    """A ``Content-Encoding`` (``br`` here: nothing in the forwarder reads
+    it) is refused by its header alone, before any of the body goes out."""
+    status, body = _via(proxy, host, method, path,
+                        {"X-Echo-CE": "br", "Content-Type": "application/json"},
+                        b"{}" if method == "POST" else None)
+    assert status == 502, (status, body)
+    assert any("encoded" in n for n in proxy.notes), proxy.notes
+
+
+def test_control_an_answer_that_merely_starts_like_text_is_relayed(proxy, upstream):
+    """The raw-deflate reading gives up on ordinary text within its first
+    bytes: a plain answer is relayed whole on both paths."""
+    for host, method, path in ((ELN_HOST, "GET", "/api/v1/collections"),
+                               (MODEL_HOST, "POST", "/v1/chat/completions")):
+        status, body = _via(proxy, host, method, path, {"Content-Type": "application/json"},
+                            b"{}" if method == "POST" else None)
+        assert status == 200 and body == b'{"ok": "' + path.encode() + b'"}', body
+    assert proxy.notes == []
+
+
+def test_a_key_spread_wider_than_the_streams_window_is_cut_before_it_is_whole(
+        proxy, upstream):
+    """Twelve spaces between characters, one byte per upstream chunk: the
+    held-back window alone (``8 * len + 64`` bytes) is narrower than the
+    spread value, and the stream went out whole."""
+    status, body = _via(proxy, MODEL_HOST, "POST", "/v1/chat/completions",
+                        {"X-Echo": "1", "X-Echo-Form": "spread", "X-Chunk": "1",
+                         "X-Chunk-Pause": "0.001", "Content-Type": "application/json"},
+                        b"{}", partial=True)
+    assert status == 200
+    assert not _recovered(body, MODEL_KEY), "the spread key went out whole"
+    assert any("cut" in n for n in proxy.notes)
+
+
+def test_the_stream_seeks_every_spelling_the_scan_knows_with_any_separators():
+    """``credential_spellings`` is ``credential_forms`` as plain strings:
+    the same forms in the same order, each matched by its own pattern; and
+    a spelling is found however its separators (escapes split over two
+    relayed pieces too) spread it."""
+    forms = realrun.credential_forms(MODEL_KEY)
+    spellings = realrun.credential_spellings(MODEL_KEY)
+    assert [n for n, _ in spellings] == [n for n, _ in forms]
+    for (name, text), (_, pattern) in zip(spellings, forms):
+        assert pattern.search(text), name
+    for name, text in spellings:
+        spread = branch_cage._Spread([t for _, t in spellings])
+        wide = ("\\n" + " " * 40).join(text)
+        cut = len(wide) // 2
+        while wide[cut - 1] != "\\":
+            cut += 1                            # split inside one "\\n"
+        spread.relayed(wide[:cut].encode())
+        assert not spread.seen(b""), name
+        assert spread.seen(wide[cut:].encode()), name
+        assert not branch_cage._Spread([text]).seen(wide[:-1].encode()), name
+
+
+# --- what the request may carry ----------------------------------------------------------
+
+def test_method_override_and_forwarding_headers_never_reach_the_upstream(proxy, upstream):
+    """A Rails upstream (Rack::MethodOverride) reads the method from these
+    headers: a POST on an allowed route would become a DELETE there."""
+    sent = {"X-HTTP-Method-Override": "DELETE", "X-HTTP-Method": "DELETE",
+            "X-Method-Override": "DELETE", "Forwarded": "host=attacker.example.net",
+            "X-Forwarded-Host": "attacker.example.net", "X-Forwarded-For": "127.0.0.1",
+            "X-Forwarded-Proto": "http", "X-Original-URL": "/api/v1/admin",
+            "X-Rewrite-URL": "/api/v1/admin"}
+    status, body = _via(proxy, ELN_HOST, "POST", "/api/v1/search/samples",
+                        {**sent, "Content-Type": "application/json"}, b'{"page": 1}')
+    assert status == 200, body
+    names = {k for k, _ in upstream["seen"][-1]["raw"]}
+    assert not names & {k.lower() for k in sent}, sorted(names)
+
+
+@pytest.mark.parametrize("ctype,body", [
+    ("application/x-www-form-urlencoded", b"_method=DELETE"),
+    ("multipart/form-data; boundary=b",
+     b'--b\r\nContent-Disposition: form-data; name="_method"\r\n\r\nDELETE\r\n--b--\r\n'),
+    (None, b"_method=DELETE"),
+    ("text/plain", b"_method=DELETE"),
+], ids=["form", "multipart", "no-type", "text"])
+def test_a_body_that_is_not_json_is_refused_and_never_sent(proxy, upstream, ctype, body):
+    """The ELN and model clients send JSON only (``eln_api._transfer``); a
+    form body, or one with no type (which Rack parses as a form), may carry
+    ``_method`` and change the request's method upstream."""
+    status, _ = _via(proxy, ELN_HOST, "POST", "/api/v1/samples",
+                     {"Content-Type": ctype} if ctype else {}, body)
+    assert status == 415
+    assert upstream["seen"] == [], "a form body reached the upstream"
+
+
+def test_a_header_name_that_is_not_a_token_is_refused(proxy, upstream):
+    """``Authorization\\x00`` is not the header the strip drops; an upstream
+    that cleans the name would read the child's credential."""
+    status, _ = _via(proxy, ELN_HOST, "GET", "/api/v1/collections",
+                     {"Authorization\x00": "Bearer child-supplied"})
+    assert status == 400
+    assert upstream["seen"] == []
+
+
 def test_an_upstream_that_cannot_prove_its_name_gets_nothing(upstream, monkeypatch):
     """The upstream leg verifies normally (the forwarder's own context, not
     a stand-in): the stand-in's certificate is from a CA the system store
@@ -312,10 +546,12 @@ def test_the_forwarders_directory_the_cage_reads_holds_no_private_key(proxy):
 
 
 @pytest.mark.parametrize("path", ["/files/../secret", "/files/./x", "/files/%2e%2e/x",
-                                  "/files//x", "/files/a\\b", "files/x", "/files/x#y"])
+                                  "/files//x", "/files/a\\b", "files/x", "/files/x#y",
+                                  "/files/x;y", "/files/x;/../../admin"])
 def test_a_path_with_dot_segments_or_encodings_is_refused_whatever_the_route(path):
     """The shape check holds even for a route whose pattern would match
-    more than one segment: a ``..`` or an encoded byte means one path here
+    more than one segment: a ``..``, an encoded byte or a ``;`` (where a
+    Java or Rails-era router cuts a path parameter) means one path here
     and another upstream."""
     inj = branch_cage.Injection(MODEL_HOST, 443, header="Authorization",
                                 value=f"Bearer {MODEL_KEY}", secret=MODEL_KEY,
