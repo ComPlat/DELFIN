@@ -136,15 +136,29 @@ Merging stays with a person.
 
 ## Real-run grants
 
-A real run gets the model key and a way to the model's endpoint, nothing
-else. A probe that must reach one more service (an ELN test instance)
-asks for an operator's grant by name in `scratch/realrun.json`
+A real run runs the member's branch code, so it holds no credential at
+all -- not the model key, not a granted one. The cage's forwarder holds
+them: the child is given the credential's name with a placeholder value,
+and the forwarder answers the model endpoint (and each granted host)
+itself, drops whatever credential header the child sent, adds the real
+one, and sends the request on over TLS of its own that verifies the
+upstream certificate. Only the listed API calls pass: for the model, chat
+completions and the model list (POST, GET); for the ELN, the routes the
+ELN tools use -- never the token, user, admin or deleting endpoints. A
+response that carries the value back (in any spelling `secret_in` knows)
+is not relayed; a streamed model answer is cut there. The child trusts the
+forwarder's CA for this one run and nothing else; the CA's key never
+leaves the harness process.
+
+A probe that must reach one more service (an ELN test instance) asks for
+an operator's grant by name in `scratch/realrun.json`
 (`"grants": ["eln-test"]`). The grant itself lives only in the operator's
 settings, `agent.swarm.realrun_grants`:
 
 ```json
 {"agent": {"swarm": {"realrun_grants": {"eln-test": {
   "waves": ["w155", "w156"],
+  "members": ["eln1", "p2-*"],
   "credentials": ["CHEMOTION_API_TOKEN"],
   "hosts": ["eln.example.org"],
   "env": {"DELFIN_ELN_URL": "https://eln.example.org"}}}}}}
@@ -152,24 +166,39 @@ settings, `agent.swarm.realrun_grants`:
 
 Limits:
 
-- Honoured only for the runs named in `waves`, and whole or not at all. A
-  grant a member writes into its own files is never read; the summary says
-  why a grant was not given, and the probes then run without it.
-- Credential names come from a fixed list in code
-  (`realrun.GRANTABLE_CREDENTIALS`: `CHEMOTION_API_TOKEN`,
-  `CHEMOTION_USER`). Model keys, GitHub tokens and SSH material can never
-  be granted. Values are read from the operator's credential store.
-- A value goes into the run's temporary HOME credential store only, never
-  into its environment, argv, workspace or the member's tree. That HOME is
-  removed after the run, and every output is redacted of the value in
-  every spelling `credential_forms` knows.
-- `hosts`: exact names (optionally `name:port`, default 443), https only,
-  no wildcards, no scheme or path; an IP literal only as written. The
-  forwarder still refuses private and loopback addresses.
+- Honoured only for the runs named in `waves` and, when `members` is
+  given, only for those members (an exact task id, or a prefix written
+  with a trailing `*`); whole or not at all. A grant a member writes into
+  its own files is never read; the summary says why a grant was not
+  given, and the probes then run without it.
+- One credential per grant, from a fixed table in code
+  (`realrun.GRANTABLE_CREDENTIALS`: `CHEMOTION_API_TOKEN`, spent as
+  `Authorization: Bearer`). Model keys, GitHub tokens and SSH material
+  can never be granted. Values are read from the operator's credential
+  store and stay in the harness process.
+- `hosts`: exact names (optionally `name:port`, default 443; port 0 and an
+  empty port are refused), no wildcards, no scheme or path; an IP literal
+  only as written. Upstream is https only, and the forwarder still refuses
+  private and loopback addresses. A grant cannot name the model endpoint.
 - `env`: only `realrun.GRANTABLE_ENV` names, and never a value that holds
   a granted credential.
 - Each grant given or refused is an event (`realrun_grant`) with its name,
   the credential names and the hosts, and never a value.
+
+What holds, and what does not. The child never has a secret, so nothing
+it prints, encodes or commits can carry one. The run's output is still
+redacted (`credential_forms`, `secret_in`) and so is a refusal the stage
+passes to the member, but only as a second line: redaction cannot
+recognise every encoding (a review on 2026-12-04 got a value through 19 of
+22 encodings when the child did hold it), so it is not what keeps a key
+in. What the design does not prevent: a run may SPEND a granted credential
+on the routes listed, including the ELN writes the tools make -- grant a
+test instance, not a production one.
+
+A run's HOME, workspace and code copies live in `<tmp>/delfin-realrun-*`
+and are removed when it ends. A harness killed mid-run leaves them; each
+wave start and each tick removes such trees once they are older than six
+hours and no process uses them (`realrun.sweep_stale`).
 
 ## Lessons the tools now carry
 

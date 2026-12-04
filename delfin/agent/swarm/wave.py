@@ -1025,6 +1025,17 @@ def _refuse_on_a_login_node() -> None:
 
 # -- the verbs ---------------------------------------------------------------------
 
+def _sweep_real_runs() -> list:
+    """The real runs' leftover temporary trees removed
+    (``realrun.sweep_stale``); never raises. Called at each wave start and
+    on each tick (``guard``)."""
+    try:
+        from . import realrun
+        return realrun.sweep_stale()
+    except Exception:
+        return []
+
+
 def start(run: str, tasks: list[dict], repo: str | Path, *, parallel: int | None = None,
           wait: bool = True, poll_s: float = 30.0) -> dict:
     """Start the run's tasks as they become ready, at most ``parallel`` at a
@@ -1032,6 +1043,7 @@ def start(run: str, tasks: list[dict], repo: str | Path, *, parallel: int | None
     started. A task already in the state is not started twice, so a start
     after an interruption continues. Returns ``{"started": [...], "waiting": [...]}``."""
     _refuse_on_a_login_node()
+    _sweep_real_runs()
     tasks = validate_tasks(tasks)
     repo = Path(repo).resolve()
     _git(repo, "rev-parse", "--git-dir")

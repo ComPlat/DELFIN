@@ -1,29 +1,35 @@
-"""An operator's grant gives a real run one service's credential, and no more.
+"""An operator's grant lets a real run use one service's credential -- and
+the run never holds it, nor the model key.
 
 A member whose change talks to an electronic lab notebook can only show it
-working against a real ELN instance. ``realrun`` gives a real run the model
-key alone, and egress to the model's endpoint alone, so such a probe had no
-way to authenticate and nowhere to connect. ``agent.swarm.realrun_grants``
-in the OPERATOR's settings names, per grant, the runs it is for, the
-credential names (from a list in code), the hosts and the non-secret
-variables. Measured here through ``realrun.run`` -- the stage's entry --
-with the cage (``branch_cage.run``) as the one stub, because what is under
-test is what the harness hands the cage, not the cage itself:
+working against a real ELN instance. ``agent.swarm.realrun_grants`` in the
+OPERATOR's settings names, per grant, the runs (``waves``) and optionally
+the members (``members``) it is for, the credential name (from a table in
+code), the hosts and the non-secret variables. Measured here through
+``realrun.run`` -- the stage's entry -- with the cage (``branch_cage.run``)
+as the one stub, because what is under test is what the harness hands the
+cage:
 
-* a grant listed for the run puts its credential into the run's HOME store
-  and nowhere else (argv, environment, workspace, the member's tree);
-* the forwarder's allow-list is the endpoint plus the grant's hosts, exactly,
-  and a granted host is reached over https (``CONNECT``) only;
-* a grant for another run, one only the member's realrun.json defines, and
-  one naming a model key are refused, and the summary says why;
+* neither the model key nor a granted value is in anything the child gets:
+  argv, environment, HOME, workspace, the member's tree. The child gets the
+  credentials' NAMES with a placeholder; the forwarder (``inject``) holds
+  the values and adds them upstream (the forwarder itself:
+  test_a_real_run_holds_no_credential_the_forwarder_adds_it.py);
+* the forwarder answers exactly the endpoint and the grant's hosts;
+* a grant for another run or another member, one only the member's
+  realrun.json defines, and one naming a model key are refused, and the
+  summary says why;
 * a value the model prints, in the spellings ``credential_forms`` covers,
-  reaches no summary, log or event; the events name the grant, never a value;
-* the run's HOME is gone afterwards.
+  reaches no summary, log or event (a second line: the run cannot print a
+  value it never had); the events name the grant, never a value;
+* a refusal the stage hands the member is redacted of every held key;
+* the run's temporary trees are removed, and a killed harness's leftovers
+  are swept once old and unused.
 
-Red on ``origin/main``: no grant is read, so the credential never reaches
-the run and no summary names a grant; the forwarder takes no ``hosts``; and
-a granted value the model prints in base64 or hex survives the redaction.
-Hosts here are neutral example names.
+Red on ``origin/main``: the model key is the child's ``grant=`` variable and
+no grant is read; red on 46704dc90: the granted token is in the child's
+HOME store and the model key in its environment. Hosts are neutral
+example names.
 """
 from __future__ import annotations
 
@@ -141,59 +147,65 @@ def _chat_calls(stage) -> list[dict]:
     return [c for c in stage["calls"] if "delfin.agent.cli" in c["cmd"]]
 
 
-def test_a_grant_listed_for_the_run_puts_its_credential_into_the_runs_home_only(stage):
+def _injected(call) -> dict:
+    """``{(host, port): Injection}`` the call handed the cage's forwarder."""
+    return {(i.host, i.port): i for i in (call["kw"].get("inject") or [])}
+
+
+def test_a_granted_credential_is_spent_by_the_forwarder_and_the_run_gets_its_name(stage):
     stage["cfg"]["realrun_grants"] = _grants()
     summary = stage["go"]({"grants": ["eln-test"]})
     chats = _chat_calls(stage)
     assert len(chats) == 2, "one run on the base, one on the branch"
     for c in chats:
-        assert (c["store"] or {}).get("CHEMOTION_API_TOKEN") == TOKEN, \
-            "the granted credential is not in the run's HOME store"
+        assert c["store"] is None, "a credential store was written into the run's HOME"
+        inj = _injected(c)
+        assert inj[(ELN_HOST, 443)].value == f"Bearer {TOKEN}"
+        assert inj[(ELN_HOST, 443)].header == "Authorization"
+        assert c["kw"]["grant"] == {"KIT_TOOLBOX_API_KEY": realrun.PLACEHOLDER,
+                                    "CHEMOTION_API_TOKEN": realrun.PLACEHOLDER}
         assert c["kw"]["env"].get("DELFIN_ELN_URL") == ELN_URL
     assert "Grant eln-test: granted" in summary
     assert "CHEMOTION_API_TOKEN" in summary
 
 
-def test_a_granted_value_is_in_no_argv_environment_workspace_or_member_file(stage):
-    stage["cfg"]["realrun_grants"] = _grants()
-    stage["go"]({"grants": ["eln-test"]})
+@pytest.mark.parametrize("granted", [True, False])
+def test_no_real_value_is_in_the_childs_argv_environment_home_or_workspace(stage, granted):
+    """What ``_one`` hands the cage, every call (the import check and the
+    run, base and branch): the model key and the granted token are in none
+    of it. On main the key was the child's ``grant=`` variable; on the
+    grants commit the token was in the child's HOME store."""
+    if granted:
+        stage["cfg"]["realrun_grants"] = _grants()
+    stage["go"]({"grants": ["eln-test"]} if granted else {})
     assert _chat_calls(stage), "no run was started"
     for c in stage["calls"]:
         kw = c["kw"]
-        assert TOKEN not in " ".join(c["cmd"]), "the value is in the child's argv"
-        for name in ("env", "grant", "base_env", "outer_env"):
-            assert TOKEN not in json.dumps(kw.get(name) or {}), f"the value is in {name}"
-        for path, text in c["files"].items():
-            assert TOKEN not in text, f"the value is in {path}"
-    # The provider key is still the one variable handed in on purpose.
-    assert _chat_calls(stage)[0]["kw"]["grant"] == {"KIT_TOOLBOX_API_KEY": MODEL_KEY}
+        argv = " ".join(c["cmd"])
+        for value, what in ((MODEL_KEY, "model key"), (TOKEN, "granted token")):
+            assert value not in argv, f"the {what} is in the child's argv"
+            for name in ("env", "grant", "base_env", "outer_env"):
+                assert value not in json.dumps(kw.get(name) or {}), f"the {what} is in {name}"
+            assert value not in json.dumps(c["store"] or {}), f"the {what} is in its HOME"
+            for path, text in c["files"].items():
+                assert value not in text, f"the {what} is in {path}"
+    # The key is the forwarder's: it adds it to the endpoint's requests.
+    inj = _injected(_chat_calls(stage)[0])
+    assert inj[("models.example.org", 443)].value == f"Bearer {MODEL_KEY}"
 
 
-def test_the_forwarder_list_is_the_endpoint_and_the_grants_hosts_exactly(stage):
+def test_the_forwarder_answers_the_endpoint_and_the_grants_hosts_exactly(stage):
     stage["cfg"]["realrun_grants"] = _grants()
     stage["go"]({"grants": ["eln-test"]})
     for c in stage["calls"]:
         assert c["kw"]["endpoint"] == ENDPOINT
-        assert list(c["kw"]["hosts"]) == [(ELN_HOST, 443)]
-
-
-def test_the_forwarder_lets_a_granted_host_through_over_https_only():
-    proxy = branch_cage._endpoint_proxy(ENDPOINT, hosts=[(ELN_HOST, 443)],
-                                        connector=lambda *a: None)
-    try:
-        assert proxy.decide("models.example.org", 443)[0] == "allow"
-        assert proxy.decide(ELN_HOST, 443, method="CONNECT")[0] == "allow"
-        assert proxy.decide(ELN_HOST, 443, method="GET")[0] == "deny"
-        assert proxy.decide(ELN_HOST, 8443, method="CONNECT")[0] == "deny"
-        assert proxy.decide("sub." + ELN_HOST, 443, method="CONNECT")[0] == "deny"
-        assert proxy.decide("other.example.org", 443, method="CONNECT")[0] == "deny"
-    finally:
-        proxy.close()
+        assert set(_injected(c)) == {("models.example.org", 443), (ELN_HOST, 443)}
 
 
 @pytest.mark.parametrize("entry", ["*.example.org", "https://eln.example.org",
                                    "eln.example.org/api", "user@eln.example.org",
-                                   "localhost", "eln.example.org:99999"])
+                                   "localhost", "eln.example.org:99999",
+                                   "eln.example.org:0", "eln.example.org:"])
 def test_a_host_that_is_not_one_exact_name_is_refused(entry):
     with pytest.raises(ValueError):
         realrun.grant_host(entry)
@@ -207,10 +219,22 @@ def test_an_ip_literal_is_reached_only_as_written():
 def test_a_grant_is_refused_for_a_run_it_does_not_list(stage):
     stage["cfg"]["realrun_grants"] = _grants(waves=["w999"])
     summary = stage["go"]({"grants": ["eln-test"]})
-    assert all(c["store"] is None for c in _chat_calls(stage)), "the credential reached the run"
-    assert all(not c["kw"].get("hosts") for c in stage["calls"])
+    assert all((ELN_HOST, 443) not in _injected(c) for c in stage["calls"])
     assert "Grant eln-test: NOT granted" in summary
     assert f"does not list the run {RUN}" in summary
+
+
+@pytest.mark.parametrize("members,granted", [
+    ([TID], True), (["p1-*"], True), (["p*"], True),
+    (["p1"], False), (["p2-*"], False), (["p1-eln-x"], False), ([], False), ("p1-eln", False)])
+def test_a_grant_that_names_members_is_for_those_members_only(stage, members, granted):
+    stage["cfg"]["realrun_grants"] = _grants(members=members)
+    summary = stage["go"]({"grants": ["eln-test"]})
+    got = [(ELN_HOST, 443) in _injected(c) for c in _chat_calls(stage)]
+    assert got == [granted, granted], summary
+    if not granted:
+        assert "Grant eln-test: NOT granted" in summary
+        assert "members" in summary
 
 
 def test_a_grant_only_the_members_realrun_json_defines_is_refused(stage):
@@ -219,8 +243,7 @@ def test_a_grant_only_the_members_realrun_json_defines_is_refused(stage):
     (stage["wt"] / ".delfin" / "settings.json").write_text(json.dumps(
         {"agent": {"swarm": {"realrun_grants": member_defined}}}))
     summary = stage["go"]({"grants": member_defined, "realrun_grants": member_defined})
-    assert all(c["store"] is None for c in _chat_calls(stage)), "the credential reached the run"
-    assert all(not c["kw"].get("hosts") for c in stage["calls"])
+    assert all((ELN_HOST, 443) not in _injected(c) for c in stage["calls"])
     assert "Grant eln-test: NOT granted" in summary
     assert "operator's settings" in summary
 
@@ -229,15 +252,29 @@ def test_a_grant_naming_a_model_key_is_refused_whole(stage):
     stage["cfg"]["realrun_grants"] = _grants(
         credentials=["CHEMOTION_API_TOKEN", "KIT_TOOLBOX_API_KEY"])
     summary = stage["go"]({"grants": ["eln-test"]})
-    assert all(c["store"] is None for c in _chat_calls(stage)), "part of the grant was honoured"
+    assert all((ELN_HOST, 443) not in _injected(c) for c in stage["calls"]), \
+        "part of the grant was honoured"
     assert "KIT_TOOLBOX_API_KEY is not a grantable credential" in summary
     assert MODEL_KEY not in summary
+
+
+def test_the_user_name_is_no_longer_grantable(stage):
+    stage["cfg"]["realrun_grants"] = _grants(credentials=["CHEMOTION_USER"])
+    summary = stage["go"]({"grants": ["eln-test"]})
+    assert "CHEMOTION_USER is not a grantable credential" in summary
+
+
+def test_a_grant_on_the_model_endpoint_starts_no_run(stage):
+    stage["cfg"]["realrun_grants"] = _grants(hosts=["models.example.org"])
+    summary = stage["go"]({"grants": ["eln-test"]})
+    assert not _chat_calls(stage)
+    assert "names the model endpoint" in summary
 
 
 def test_a_variable_holding_a_granted_value_refuses_the_grant(stage):
     stage["cfg"]["realrun_grants"] = _grants(env={"DELFIN_ELN_URL": f"{ELN_URL}/?t={TOKEN}"})
     summary = stage["go"]({"grants": ["eln-test"]})
-    assert all(c["store"] is None for c in _chat_calls(stage))
+    assert all((ELN_HOST, 443) not in _injected(c) for c in stage["calls"])
     assert all(TOKEN not in json.dumps(c["kw"]["env"]) for c in stage["calls"])
     assert "a variable is never a secret" in summary
 
@@ -284,5 +321,81 @@ def test_control_a_request_without_grants_runs_as_before(stage):
     for c in chats:
         assert c["store"] is None
         assert c["kw"]["endpoint"] == ENDPOINT
-        assert not c["kw"].get("hosts")
-        assert c["kw"]["grant"] == {"KIT_TOOLBOX_API_KEY": MODEL_KEY}
+        assert set(_injected(c)) == {("models.example.org", 443)}
+        assert c["kw"]["grant"] == {"KIT_TOOLBOX_API_KEY": realrun.PLACEHOLDER}
+
+
+# --- a refusal the stage passes on --------------------------------------------------
+
+def test_a_refusal_the_stage_hands_the_member_is_redacted_of_every_held_key(
+        stage, tmp_path, monkeypatch):
+    from delfin.agent.swarm import stages
+    notes: list[str] = []
+
+    def boom(run, tid):
+        raise wave.WaveError(f"upstream said {MODEL_KEY} and {base64.b64encode(TOKEN.encode()).decode()}")
+
+    monkeypatch.setattr(realrun, "run", boom)
+    monkeypatch.setattr(wave, "run_dir", lambda run: tmp_path)
+    monkeypatch.setattr(wave, "resume", lambda run, tid, note, **k: (
+        notes.append(note), {"resumed": True})[1])
+    monkeypatch.setattr(stages, "_mark", lambda *a, **k: None)
+    stages._real_run_then_resume(RUN, TID, set())
+    assert notes and "could not be run" in notes[0]
+    assert MODEL_KEY not in notes[0]
+    assert realrun.secret_in(notes[0], TOKEN) == "" and realrun.secret_in(notes[0], MODEL_KEY) == ""
+
+
+# --- leftovers of a killed harness ---------------------------------------------------
+
+def test_stale_real_run_trees_are_swept_once_old_and_unused(tmp_path):
+    base = tmp_path / "tmp"
+    base.mkdir()
+    old = base / "delfin-realrun-abc"
+    held = base / "delfin-realrun-held"
+    young = base / "delfin-realrun-new"
+    other = base / "something-else"
+    link = base / "delfin-realrun-link"
+    for d in (old, held, young, other):
+        (d / "home" / ".delfin").mkdir(parents=True)
+        (d / "home" / ".delfin" / "credentials.json").write_text("{}")
+    link.symlink_to(other)
+    t = 1_000_000_000
+    for d in (old, held, other, base / "delfin-realrun-link"):
+        os.utime(d, (t, t), follow_symlinks=False)
+    os.utime(young, (t + 3600 * 6 - 60, t + 3600 * 6 - 60))
+    proc = subprocess.Popen(["sleep", "60"], cwd=held / "home")
+    try:
+        removed = realrun.sweep_stale(tmp=base, now=t + 3600 * 6 + 1)
+    finally:
+        proc.kill()
+        proc.wait()
+    assert removed == [str(old)]
+    assert not old.exists()
+    assert held.exists(), "a tree a live process uses was removed"
+    assert young.exists(), "a tree younger than the bound was removed"
+    assert other.exists() and link.is_symlink(), "something not a real run's tree was removed"
+
+
+def test_the_tick_and_a_wave_start_sweep(monkeypatch):
+    from delfin.agent.swarm import guard
+    calls: list = []
+    monkeypatch.setattr(realrun, "sweep_stale", lambda **k: calls.append("swept") or [])
+    assert wave._sweep_real_runs() == [] and calls == ["swept"]
+
+    class Past(Exception):
+        pass
+
+    def past(*a, **k):
+        raise Past()
+
+    # Each entry sweeps before its first step of its own.
+    monkeypatch.setattr(guard, "_load", past)
+    with pytest.raises(Past):
+        guard._tick(False)
+    assert calls == ["swept", "swept"]
+    monkeypatch.setattr(wave, "_refuse_on_a_login_node", lambda: None)
+    monkeypatch.setattr(wave, "validate_tasks", past)
+    with pytest.raises(Past):
+        wave.start("w1", [], ".")
+    assert calls == ["swept", "swept", "swept"]
