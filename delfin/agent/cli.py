@@ -7821,9 +7821,12 @@ def build_parser() -> argparse.ArgumentParser:
     trace_p.set_defaults(func=cmd_trace)
 
     # plugins — validate a plugin directory against the pinned contract,
-    # or list what this workspace and HOME load. Read-only: validate
-    # reads, list reads; nothing is written (cli_plugins is the surface,
-    # plugin_contract the pinned schema set).
+    # list what this workspace and HOME load, or re-derive the contract
+    # snapshot. Read-only EXCEPT `snapshot`, which writes the derived
+    # snapshot into its --out directory (default: a fresh temp dir) and
+    # never into the package: the tracked goldens are only ever replaced
+    # by a person's commit. cli_plugins is the surface, plugin_contract
+    # the pinned schema set.
     def _cmd_plugins(args):
         from delfin.agent import cli_plugins
         return cli_plugins.main(args)
@@ -7856,9 +7859,16 @@ def build_parser() -> argparse.ArgumentParser:
     plugins_list_p.set_defaults(func=_cmd_plugins)
     plugins_snapshot_p = plugins_sub.add_parser(
         "snapshot",
-        help="Re-derive the contract goldens from the loaders and write "
-             "them (a loader change that moves the contract: run this, "
-             "then commit the snapshots with the CONTRACT_VERSION bump)")
+        help="Re-derive the contract snapshot (schemas + loader-derived "
+             "patterns) and write it into --out (default: a fresh temp "
+             "dir). Never writes the tracked goldens: diff the result "
+             "against delfin/agent/pack/contract and commit it with the "
+             "CONTRACT_VERSION bump")
+    plugins_snapshot_p.add_argument(
+        "--out", default="", metavar="DIR",
+        help="Directory to write the derived snapshot into. Refused (exit "
+             "1, nothing written) when DIR is the tracked golden directory "
+             "and the contract moved without a CONTRACT_VERSION bump")
     plugins_snapshot_p.set_defaults(func=_cmd_plugins)
 
     # jobs — the cluster's jobs, read-only, without starting a session.

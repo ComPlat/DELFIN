@@ -8,11 +8,19 @@ validate` so you can check your plugin directory before DELFIN — or
 another person — ever loads it.
 
 The contract lives in `delfin/agent/plugin_contract.py` as six JSON-Schema
-snapshots (`SCHEMAS`), derived from the loaders' own definitions. The goldens
-under `delfin/agent/pack/contract/*.schema.json` pin them: CI compares the
-derived schema with the committed golden, so a loader change that moves the
-contract turns red until the snapshot is re-committed and
+snapshots (`SCHEMAS`) plus the loader definitions behind them, derived from
+the loaders' own source rather than copied. The goldens under
+`delfin/agent/pack/contract/*.schema.json` pin both halves: CI compares the
+derived contract with the committed golden, so a loader change that moves
+the contract turns red until the snapshot is re-committed and
 `CONTRACT_VERSION` is bumped.
+
+That comparison is the pin, so nothing in the product writes those files.
+`delfin-agent plugins snapshot` re-derives them to a temporary directory
+(or `--out DIR`) for you to diff and commit by hand, with the bump. A
+command that could overwrite the goldens would make a loader change go red
+once and green again with the version unchanged — a pin nobody decided to
+move.
 
 Validation uses `structured_output.validate_json_schema`, the same
 dependency-free subset validator DELFIN uses for model structured output.
@@ -135,6 +143,9 @@ describe.
   red until the snapshot is re-derived, committed AND `CONTRACT_VERSION`
   is bumped in the same commit. Bumping the version says "the meaning
   changed"; not bumping it says "the meaning is what v1 said".
+  `plugins snapshot --out DIR` writes the re-derived files; copy the ones
+  you mean to change into `delfin/agent/pack/contract/` yourself, so the
+  commit that moves the pin is a deliberate one.
 - A plugin validated against v1 keeps loading on v1. A version bump means
   a plugin may need a check before it still loads — run `plugins validate`
   again in your CI after upgrading.
