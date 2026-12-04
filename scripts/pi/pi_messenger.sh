@@ -6,13 +6,28 @@
 #                             [--lang=de|en] [--no-phone-sessions]
 #                             [--no-nftables] [--uninstall]
 #   sudo bash pi_messenger.sh --verify | --people | --revoke=NAME | --revoke-owner
+#                             | --revoke-account=NAME
 #
 # --pair pairs the account owner's phone: the phone is sent a 6-digit code
 # that is typed here before it may do anything (--verify asks for it later
 # when the terminal was closed). Everyone else pairs their own phone in
 # their session with /pair, no admin needed. --people lists every person's
 # phones; --revoke=NAME unpairs person NAME's phones, --revoke-owner the
-# account owner's. These change nothing else and install nothing.
+# account owner's, --revoke-account=NAME the phones of the person with the
+# Linux account NAME. These change nothing else and install nothing.
+#
+# One Linux account per person (/etc/delfin/accounts.conf, delfin-accounts):
+# the bridge and the agent service of the service account run the shared
+# installation (DELFIN_SHARED_ROOT/.venv, its agent.env), and every person
+# gets a bridge of their own, delfin-messenger-bridge@<name>, running with
+# their uid: its socket in /run/delfin-messenger-bridge-<name> (<name>:
+# delfin-gw 2750, so the gateway reaches it and no other person does). The
+# gateway routes each phone only to its own person's bridge
+# (delfin/messenger/accounts.py). delfin-accounts enables, stops and removes
+# the per-person bridges (add, lock, unlock, remove, bridges); a person's
+# agent service, when down, is started for their phone by
+# delfin-account-start (root, root-owned code, the request file's owner
+# only). No TCP port is added: Unix sockets only.
 #
 # --name=LABEL names this installation on the phone: the bot is
 # DELFIN-<LABEL>, every chat carries it (default: the short host name;
@@ -83,6 +98,7 @@ GW_USER="delfin-gw"
 # Where the systemd units live; overridable for tests and for systems whose
 # unit dir lies elsewhere (a bind mount, a container image).
 UNIT_DIR="${MESSENGER_UNIT_DIR:-/etc/systemd/system}"
+TMPFILES_DIR="${MESSENGER_TMPFILES_DIR:-/etc/tmpfiles.d}"
 PREFIX="${MESSENGER_PREFIX:-/opt/delfin-messenger}"
 STATE_DIR="${MESSENGER_STATE_DIR:-/var/lib/delfin-messenger}"
 ETC_DIR="${MESSENGER_ETC_DIR:-/etc/delfin-messenger}"
@@ -91,10 +107,26 @@ NFT_CONF="${MESSENGER_NFTABLES_CONF:-/etc/nftables.conf}"
 NFT_BIN=""
 SERVICE_USER="${MESSENGER_SERVICE_USER:-delfin}"
 SERVICE_HOME="${MESSENGER_SERVICE_HOME:-$(getent passwd "${SERVICE_USER}" 2>/dev/null | cut -d: -f6)}"
+# One Linux account per person: the shared installation every account runs
+# (delfin-deploy keeps it current), from /etc/delfin/accounts.conf.
+ACCOUNTS_CONF="${DELFIN_ACCOUNTS_CONF:-/etc/delfin/accounts.conf}"
+SHARED_ROOT=""
+if [ -f "${ACCOUNTS_CONF}" ]; then
+  SHARED_ROOT="$(sed -n 's/^DELFIN_SHARED_ROOT=//p' "${ACCOUNTS_CONF}" | head -n 1)"
+  printf '%s' "${SHARED_ROOT}" | grep -Eq '^/[A-Za-z0-9._/-]+$' || SHARED_ROOT=""
+fi
 # The bridge and the agent service run the service user's own DELFIN (the
-# Pi's ~/delfin/.venv), so both speak the service's protocol; without it
-# the bridge falls back to the gateway venv and no service unit is written.
-USER_PYTHON="${SERVICE_HOME:+${SERVICE_HOME}/delfin/.venv/bin/python}"
+# Pi's ~/delfin/.venv; on a box with one account per person the shared
+# installation's, which deploys update), so both speak the service's
+# protocol; without it the bridge falls back to the gateway venv and no
+# service unit is written.
+if [ -n "${SHARED_ROOT}" ]; then
+  USER_PYTHON="${SHARED_ROOT}/.venv/bin/python"
+  AGENT_ENV="${SHARED_ROOT}/agent.env"
+else
+  USER_PYTHON="${SERVICE_HOME:+${SERVICE_HOME}/delfin/.venv/bin/python}"
+  AGENT_ENV="${SERVICE_HOME}/delfin/agent.env"
+fi
 if [ -n "${MESSENGER_BRIDGE_PYTHON:-}" ]; then
   BRIDGE_PYTHON="${MESSENGER_BRIDGE_PYTHON}"
 elif [ -n "${USER_PYTHON}" ] && [ -x "${USER_PYTHON}" ]; then
@@ -141,6 +173,7 @@ for arg in "$@"; do
     --people) action=people ;;
     --revoke=*) action=revoke; revoke_who="${arg#--revoke=}" ;;
     --revoke-owner) action=revoke; revoke_who="--owner" ;;
+    --revoke-account=*) action=revoke; revoke_who="--account=${arg#--revoke-account=}" ;;
     --no-phone-sessions) want_phone_sessions=0 ;;
     --name=*) label="${arg#--name=}" ;;
     --lang=de|--lang=en) lang="${arg#--lang=}" ;;
@@ -302,6 +335,7 @@ Environment=DELFIN_MESSENGER_SOCKET=${BRIDGE_SOCKET}
 Environment=DELFIN_MESSENGER_DIR=${STATE_DIR}/pairing
 Environment=DELFIN_MESSENGER_LABEL=${label}
 Environment=DELFIN_MESSENGER_LANG=${lang}
+$(account_bridges_env)
 $(whisper_env)
 ExecStart=${PREFIX}/bin/venv/bin/python -m delfin.messenger run
 Restart=on-failure
@@ -339,7 +373,7 @@ After=network-online.target
 User=${SERVICE_USER}
 WorkingDirectory=${SERVICE_HOME}
 # agent.env holds the sandbox settings the terminal wrapper sources too.
-ExecStart=/bin/bash -c '[ -f ${SERVICE_HOME}/delfin/agent.env ] && . ${SERVICE_HOME}/delfin/agent.env; exec ${BRIDGE_PYTHON} -P -m delfin.agent.service.supervisor --idle-exit 315360000'
+ExecStart=/bin/bash -c '[ -f ${AGENT_ENV} ] && . ${AGENT_ENV}; exec ${BRIDGE_PYTHON} -P -m delfin.agent.service.supervisor --idle-exit 315360000'
 # A service a terminal started first holds the host: this one exits 0 then
 # and takes over once that one ends.
 Restart=always
@@ -395,6 +429,116 @@ RestrictRealtime=yes
 RestrictAddressFamilies=AF_UNIX
 MemoryMax=64M
 EOF
+}
+
+account_bridges_env() {
+  # The per-person bridges' socket directories (accounts.py ROOT_ENV).
+  [ -n "${SHARED_ROOT}" ] && printf 'Environment=DELFIN_MESSENGER_ACCOUNT_BRIDGES=/run\n'
+  return 0
+}
+
+# One Linux account per person: every person's own bridge, as that person.
+# The instance's home and phone folder come from a drop-in delfin-accounts
+# writes (10-account.conf: ReadWritePaths=<home>, DELFIN_MESSENGER_WORKSPACES);
+# systemd's %h is root's home in a system unit, never the person's. The
+# ExecCondition (root, root-owned code) lets only an active member of
+# delfin-people start; a locked account (expiry reached) is skipped.
+account_bridge_unit() {
+  cat <<EOF
+[Unit]
+Description=DELFIN messenger bridge of %i (their own account)
+After=network.target
+ConditionPathExists=${UNIT_DIR}/delfin-messenger-bridge@%i.service.d/10-account.conf
+
+[Service]
+User=%i
+ExecCondition=+${PREFIX}/bin/venv/bin/python -I -m delfin.messenger.people may-bridge %i
+# The socket's directory: the person's, group delfin-gw, setgid -- the
+# gateway reaches the socket; no other person enters the directory.
+ExecStartPre=+/usr/bin/install -d -m 2750 -o %i -g ${GW_USER} /run/delfin-messenger-bridge-%i
+ExecStartPre=+/bin/rm -f /run/delfin-messenger-bridge-%i/messenger.sock
+ExecStopPost=+/bin/rm -f /run/delfin-messenger-bridge-%i/messenger.sock
+Environment=DELFIN_MESSENGER_PEER_UID=$(id -u "${GW_USER}")
+Environment=DELFIN_MESSENGER_SOCKET=/run/delfin-messenger-bridge-%i/messenger.sock
+Environment=DELFIN_MESSENGER_ACCOUNT_STARTS=/run/delfin-account-start
+ExecStart=${SHARED_ROOT}/.venv/bin/python -m delfin.agent.service.bridge
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=-/run/delfin-messenger-bridge-%i -/run/delfin-account-start
+# The person's agent service socket is in the host's per-user /tmp directory.
+PrivateTmp=no
+PrivateDevices=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX
+
+[Install]
+WantedBy=multi-user.target
+EOF
+}
+
+# A person's agent service exits when idle; their bridge then leaves
+# /run/delfin-account-start/start-<name> (root:delfin-people 1730: persons
+# may create files, nobody lists or removes another's). The starter starts
+# the service of each file's OWNER, and only for an active person.
+account_start_path_unit() {
+  cat <<EOF
+[Unit]
+Description=Start a person's own DELFIN agent service for their phone (one account per person)
+
+[Path]
+PathExistsGlob=/run/delfin-account-start/start-*
+Unit=delfin-account-start.service
+
+[Install]
+WantedBy=multi-user.target
+EOF
+}
+
+account_start_unit() {
+  cat <<EOF
+[Unit]
+Description=Start the requested persons' own DELFIN agent services
+
+[Service]
+Type=oneshot
+ExecStart=${PREFIX}/bin/venv/bin/python -I -m delfin.messenger.people start-accounts /run/delfin-account-start ${SHARED_ROOT}
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/run/delfin-account-start
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictAddressFamilies=AF_UNIX
+MemoryMax=64M
+EOF
+}
+
+account_start_tmpfiles() {
+  printf '# Written by scripts/pi/pi_messenger.sh: account persons ask for their own\n'
+  printf '# agent service here (delfin-account-start.path).\n'
+  printf 'd /run/delfin-account-start 1730 root delfin-people -\n'
+}
+
+install_account_units() {
+  [ -n "${SHARED_ROOT}" ] || return 0
+  if [ ! -x "${SHARED_ROOT}/.venv/bin/python" ]; then
+    say "no ${SHARED_ROOT}/.venv yet: no per-person bridges (deploy DELFIN, then re-run)"
+    return 0
+  fi
+  getent group delfin-people >/dev/null || groupadd --system delfin-people
+  account_bridge_unit > "${UNIT_DIR}/delfin-messenger-bridge@.service"
+  account_start_unit > "${UNIT_DIR}/delfin-account-start.service"
+  account_start_path_unit > "${UNIT_DIR}/delfin-account-start.path"
+  install -d -m 0755 -o root -g root "${TMPFILES_DIR}"
+  account_start_tmpfiles > "${TMPFILES_DIR}/delfin-account-start.conf"
+  systemd-tmpfiles --create "${TMPFILES_DIR}/delfin-account-start.conf" 2>/dev/null \
+    || install -d -m 1730 -o root -g delfin-people /run/delfin-account-start
 }
 
 phone_env() {
@@ -494,6 +638,7 @@ install_units() {
     rm -f "${UNIT_DIR}/delfin-messenger-bridge.service.d/group.conf"
     rmdir "${UNIT_DIR}/delfin-messenger-bridge.service.d" 2>/dev/null || true
     gateway_unit > "${UNIT_DIR}/delfin-messenger-gateway.service"
+    install_account_units
   else
     say "no gateway venv under ${PREFIX}/bin/venv -- skipping the gateway unit (install DELFIN for ${GW_USER} first, then re-run)"
   fi
@@ -514,6 +659,14 @@ install_units() {
       systemctl restart "${unit}.service"
     fi
   done
+  if [ -f "${UNIT_DIR}/delfin-account-start.path" ]; then
+    systemctl enable --now delfin-account-start.path
+  fi
+  if [ -f "${UNIT_DIR}/delfin-messenger-bridge@.service" ]; then
+    # Every active person's own bridge (and none for a locked one).
+    DELFIN_ACCOUNTS_CONF="${ACCOUNTS_CONF}" MESSENGER_UNIT_DIR="${UNIT_DIR}" \
+      bash "${HERE}/delfin_accounts.sh" bridges || say "per-person bridges: see the lines above"
+  fi
   say "units installed and started"
 }
 
@@ -555,6 +708,15 @@ uninstall() {
   rm -f "${UNIT_DIR}/delfin-agent-service.service"
   systemctl disable --now delfin-person-start.path 2>/dev/null || true
   rm -f "${UNIT_DIR}/delfin-person-start.path" "${UNIT_DIR}/delfin-person-start.service"
+  local instance
+  for instance in $(systemctl list-units --all --plain --no-legend 'delfin-messenger-bridge@*.service' 2>/dev/null | awk '{print $1}'); do
+    systemctl disable --now "${instance}" 2>/dev/null || true
+  done
+  rm -rf "${UNIT_DIR}"/delfin-messenger-bridge@*.service.d
+  rm -f "${UNIT_DIR}/delfin-messenger-bridge@.service"
+  systemctl disable --now delfin-account-start.path 2>/dev/null || true
+  rm -f "${UNIT_DIR}/delfin-account-start.path" "${UNIT_DIR}/delfin-account-start.service" \
+    "${TMPFILES_DIR}/delfin-account-start.conf"
   systemctl disable --now simplex-chat-daemon.service 2>/dev/null || true
   rm -f "${UNIT_DIR}/delfin-messenger-gateway.service"
   rm -f "${UNIT_DIR}/simplex-chat-daemon.service"
@@ -663,7 +825,10 @@ case "${action}" in
     [ -x "${PREFIX}/bin/venv/bin/python" ] || die "the messenger is not installed (run without --${action} first)"
     if [ "${action}" = revoke ]; then
       [ -n "${revoke_who}" ] || die "--revoke=NAME, or --revoke-owner for the account owner"
-      as_gateway revoke "${revoke_who}"
+      case "${revoke_who}" in
+        --account=*) as_gateway revoke --account "${revoke_who#--account=}" ;;
+        *) as_gateway revoke "${revoke_who}" ;;
+      esac
     else
       as_gateway "${action}"
     fi

@@ -417,7 +417,14 @@ class Bridge:
             # a missing socket.
             attempts = 0
             while True:
-                self._connect_service()
+                if self._wakes_own_service():
+                    # An account person's bridge: their agent service exits
+                    # when idle and is started for the phone (_client). Its
+                    # absence is the normal state, never a reason to exit.
+                    if not await self._await_own_service(serving):
+                        return
+                else:
+                    self._connect_service()
                 attempts += 1
                 self._pump_task = self._loop.run_in_executor(
                     None, self._pump_service)
@@ -435,7 +442,7 @@ class Bridge:
                     except Exception:
                         pass
                     self._service = None
-                if attempts > self.SERVICE_RECONNECTS:
+                if attempts > self.SERVICE_RECONNECTS and not self._wakes_own_service():
                     raise ConnectionError(
                         "agent service connection closed "
                         f"{attempts} times; giving up")
@@ -450,6 +457,33 @@ class Bridge:
                 self._service.close()
             if self._pump_task is not None:
                 await self._pump_task
+
+    #: How often an account bridge looks whether its person's service is up.
+    OWN_SERVICE_LOOK_S = 5.0
+
+    def _wakes_own_service(self) -> bool:
+        """The owner's context of an account person's bridge (one Linux
+        account per person): its service is started on demand."""
+        from delfin.messenger import people
+        return not self.person and people.account_wakes()
+
+    async def _await_own_service(self, serving) -> bool:
+        """(Account bridge.) Until the person's service is connected --
+        by this look or by a phone's command (_client) -- look again every
+        OWN_SERVICE_LOOK_S. False once the gateway side ended."""
+        while True:
+            client = self._service
+            if client is not None and not getattr(client, "closed", False):
+                return True
+            try:
+                self._connect_service()
+                return True
+            except OSError:
+                self._service = None
+            done, _ = await asyncio.wait([serving], timeout=self.OWN_SERVICE_LOOK_S)
+            if serving in done:
+                serving.result()
+                return False
 
     def _pump_service(self):
         """Thread: shorten and fan out what the service sends. The client
@@ -600,11 +634,13 @@ class Bridge:
         return None
 
     def _client(self):
-        if self._service is None or (self.person and getattr(self._service, "closed", False)):
+        wakes = bool(self.person) or self._wakes_own_service()
+        if self._service is None or (wakes and getattr(self._service, "closed", False)):
             try:
                 self._connect_service()
             except OSError:
-                if not self.person:
+                self._service = None
+                if not wakes:
                     raise
                 # A person's service exits when idle: started for the phone
                 # the way their windows start it (people.request_start), in
@@ -627,7 +663,7 @@ class Bridge:
         if not self._may_start_person_service():
             return False
         thread = threading.Thread(target=self._start_person_service, daemon=True,
-                                  name=f"person-start-{self.person}")
+                                  name=f"person-start-{self.person or 'account'}")
         self._start_thread = thread
         thread.start()
         return True
@@ -655,12 +691,14 @@ class Bridge:
         """(In its own thread.) Start this person's agent service and
         connect to it; audited. True once connected."""
         from delfin.messenger import audit, people
-        if not people.request_start(self.person):
+        who = self.person or "this account"
+        asked = people.request_start(self.person) if self.person else people.request_account_start()
+        if not asked:
             audit.event("messenger_service_start_refused",
-                        f"agent service of {self.person}: start refused or failed", blocked=True)
+                        f"agent service of {who}: start refused or failed", blocked=True)
             return False
         audit.event("messenger_service_started",
-                    f"agent service of {self.person} started for the phone")
+                    f"agent service of {who} started for the phone")
         deadline = time.monotonic() + people.START_WAIT_S
         while True:
             try:

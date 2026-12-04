@@ -151,6 +151,80 @@ is not a real, owned `~/people/<name>` is refused before anything runs.
 What a person of people mode cannot do from the phone: schedules and
 workspace freedom profiles stay the account owner's (one store per account).
 
+## One Linux account per person
+
+On a box where every person has a Linux account of their own
+(`scripts/pi/delfin_accounts.sh`, the Pi's accounts variant) people mode's
+application boundary becomes the operating system's. One SimpleX daemon and
+one gateway serve everybody, as before; each person gets a **bridge of their
+own**, running with their uid:
+
+- `delfin-messenger-bridge@<name>.service` (a root system template, so no
+  linger is needed): `User=<name>`, the shared installation's Python, the
+  person's home writable through a drop-in `delfin-accounts` writes (systemd's
+  `%h` is root's home in a system unit), the usual sandbox
+  (`ProtectSystem=strict`, `ProtectHome=read-only`, `NoNewPrivileges`,
+  `RestrictAddressFamilies=AF_UNIX`). An `ExecCondition` (root, root-owned
+  code: `python -m delfin.messenger.people may-bridge <name>`) lets only an
+  active member of `delfin-people` start -- a locked account (expiry date
+  reached) does not run one even when started by hand.
+- Its socket: `/run/delfin-messenger-bridge-<name>/messenger.sock`, the
+  directory `<name>:delfin-gw 2750`. The gateway's group reaches it; no other
+  person can even list the directory. The bridge admits only the gateway's
+  uid (`DELFIN_MESSENGER_PEER_UID`); the person's own processes get no answer
+  either, so nothing of the person's (an agent's shell command) can act as
+  "the phone".
+- The gateway binds a person's phone to the key `acct:<name>`, a key no
+  people-mode name can be (`:` is not allowed in those): a people-mode person
+  called like an account never shares its phones. Every command for
+  `acct:<name>` goes to that person's bridge only, with the person field taken
+  off -- in their own bridge they are the owner: their home, their agent
+  service, their records (`delfin/messenger/accounts.py`). Before a command is
+  sent, the bridge must prove who it is: its directory a real directory of the
+  account's uid, closed to others, and the process listening on the socket
+  running as that uid (`SO_PEERCRED`). An account that is not an active
+  member of `delfin-people` has no bridge for the gateway, whatever its
+  directory says. A command for an account never falls back to the service
+  account's bridge.
+- A pairing poll asks every bridge; what a person's bridge finds for its own
+  owner is tagged `acct:<name>`, anything else it reports is dropped.
+- `/pair` in the person's own dashboard, TUI or `delfin-agent messenger pair`
+  writes the request into their own `~/.delfin/messenger_pairing` and opens
+  the door in their own runtime directory, exactly as before; their bridge
+  collects it. The dashboard finds "is a messenger here" through the person's
+  own socket (the service account's directory is closed to them); when their
+  bridge is not running it says so and names the unit, instead of the old
+  "not running" for a bridge that ran for another account.
+- `neu NAME` from the phone starts the session in the person's own agent
+  service, in `~/DELFIN-Handy/NAME` of their own home. When their service is
+  down, their bridge leaves `/run/delfin-account-start/start-<name>`
+  (`root:delfin-people 1730`: persons create files, nobody lists or removes
+  another's); the path unit `delfin-account-start` runs the root starter
+  (root-owned code, hardened), which starts the supervisor of the shared
+  installation as a transient unit `delfin-account-<name>` with the person's
+  uid -- for the request file's OWNER only, and only for an active person.
+  An account bridge keeps serving while the person's service is down.
+- Approvals, `hol`, files, forum: everything goes through the person's own
+  bridge, so a phone's decision reaches only its own person's requests.
+- Schedules stay unavailable from the phone of a person (as in people mode).
+
+Who does what: `pi_messenger.sh` installs the template, the starter units and
+the tmpfiles line when `/etc/delfin/accounts.conf` exists, and sets the
+gateway's `DELFIN_MESSENGER_ACCOUNT_BRIDGES=/run`. `delfin-accounts add` and
+`unlock` start a person's bridge; `lock` and `remove` stop and disable it
+before the person's processes are killed, then unpair the person's phones
+(the gateway's own CLI, `revoke --account NAME`; the gateway removes them
+from their chats). `delfin-accounts bridges` brings every person in step and
+runs after `pi_messenger.sh` and after every `delfin-deploy`, so the bridges
+run the new code. The admin unpairs one person by hand with
+`pi_messenger.sh --revoke-account=NAME`. No TCP port is added anywhere: the
+bridges, the starter and the routing use Unix sockets only.
+
+A real run on a test host -- two throw-away accounts, the real units, the
+person's own `delfin-agent messenger pair`, the root starter and the real
+gateway with a fake SimpleX daemon -- is `scripts/pi/messenger_accounts_realrun.sh`
+(it refuses a host with `/etc/delfin/accounts.conf` or a messenger unit).
+
 ## Sessions and the phone
 
 Type `/sync` in each desired TUI or dashboard session.
