@@ -647,7 +647,17 @@ def advance(run: str, busy: set | None = None, *, start_real_run=None) -> list[d
         # never discarded. ``scratch/`` is excluded (the reports live there)
         # and so is everything .gitignore covers -- both by the one
         # ``git status`` in ``uncommitted``.
-        loose = uncommitted(wt)
+        # An ending that submitted NOTHING (``empty``/``max_tokens``) and left
+        # no report is the deliverable path's below, not this one's: its note
+        # says "commit your work after each step" and names the report the
+        # role owes, and that note must reach the member first. Measured:
+        # running this block ahead of it took the w100 reviewer's own resume
+        # away (its stand-in writes a file outside scratch/, as a member that
+        # answered nothing could). A member that ends unanswered WITH its
+        # report is a plain ending and is checked here like any other.
+        deferred = (res.get("stop_reason") in _UNANSWERED_STOPS
+                    and not wave._member_file(wt, _deliverable(tid)))
+        loose = [] if deferred else uncommitted(wt)
         if loose:
             if not (d / f"{tid}.dirty_resumed").exists():
                 _mark(run, tid, "dirty_resumed", "\n".join(loose) + "\n")
