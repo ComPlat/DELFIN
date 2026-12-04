@@ -694,6 +694,28 @@ class BenchmarkResult:
     #: Model rounds in the attempt (assistant messages); None = not
     #: counted. Aggregated: the median.
     model_rounds: Optional[int] = None
+    #: Which arm produced this row: "plain" for the four-tool control, ""
+    #: for DELFIN's own agent (the default every existing caller keeps).
+    #:
+    #: It is on the ROW and not only in the run header because the two arms
+    #: of one comparison are written by two invocations: a comparison that
+    #: reads the header of a single file cannot say which of the two rows it
+    #: is looking at, and two run files can be compared whose headers were
+    #: never checked against each other (paired_compare.identity_mismatch
+    #: reads the OWNER of each row from here). Empty means "not stamped",
+    #: which is what every run written before this field existed reads as.
+    arm: str = ""
+    #: The endpoint that served this attempt (e.g. the base URL the client
+    #: was built with), recorded per attempt for the same reason as ``arm``:
+    #: each run file's header describes only its own file, so the pair's
+    #: identity check reads the ROWS. Empty = not recorded, which is silent,
+    #: not a difference (see ``paired_compare.identity_mismatch``).
+    endpoint: str = ""
+    #: The endpoint provider named for the attempt (openai / kit / ...),
+    #: recorded with ``endpoint`` for the same reason and read by the same
+    #: check. A model name is not an endpoint: two providers can serve one
+    #: name from checkpoints that differ.
+    provider: str = ""
     # --- how the attempt ENDED, by the counters the scoreboard reports ----
     # A benchmark that scores only what was written cannot tell a model
     # that answered badly from one that never answered: both arrive with a

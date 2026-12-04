@@ -6,15 +6,31 @@ to one ``add_parser`` block plus one dispatch line (both named in the package
 brief; ``cli.py`` is not a protected path, but a small edit there is easier to
 review than a large one).
 
-What an attempt is
-==================
+Two arms, one command
+=====================
 
-One :class:`~delfin.agent.benchmark.Task` from
-:func:`~delfin.agent.bench_public.issue_patch_suite.to_tasks`, run through
-:func:`delfin.agent.benchmark_runner.run_suite` -- the product's own runner, so
-the fixture guard, the scratch home, the acceptance script and the run record
-are all the existing machinery. This module adds only what an instance needs on
-top of that:
+``bench public-issue run --arm delfin`` (the default for an instance file) runs
+the issue-patch suite below: every attempt is an ordinary
+:class:`~delfin.agent.benchmark.Task` from
+:func:`~delfin.agent.bench_public.issue_patch_suite.to_tasks`, executed by the
+product's own :func:`delfin.agent.benchmark_runner.run_suite`, and each
+attempt's ``git diff`` becomes one prediction line for the dataset's harness.
+
+``bench public-issue run --arm plain`` runs the CONTROL arm: the same model on
+the same endpoint, driven by the bare four-tool loop in
+:mod:`delfin.agent.bench_public.plain_loop` instead of DELFIN's engine. The
+scaffold cannot be switched off piecewise, so a comparison of scaffolds needs
+a separate minimal loop; calling that loop the control is only honest if it
+differs from DELFIN in the scaffold and in nothing else.
+
+Both arms record ``arm`` on every run row, and the plain arm also records
+``endpoint`` and ``provider``, because
+:func:`delfin.agent.paired_compare.identity_mismatch` reads the ROWS of two
+run files -- an arm that stamped its identity only in the file's header would
+be compared silently on fields it never filled.
+
+What an attempt is (``--arm delfin``)
+=====================================
 
 * a per-attempt HOME, exported as ``$DELFIN_PUBLIC_BENCH_ATTEMPT_HOME``, so the
   setup script can write the container settings where the attempt will read
@@ -47,11 +63,12 @@ distinction is the whole point of the exit code, and the test that pins it is
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
 import tempfile
 from pathlib import Path
-from typing import Callable, Iterable
+from typing import Any, Callable, Iterable, Sequence
 
 from .bench_public import issue_patch_suite as suite
 from .bench_public.issue_patch_suite import (
@@ -77,6 +94,24 @@ PROVIDER_KEY_NAMES: dict[str, str] = {
 }
 DEFAULT_KEY_PROVIDER = "claude"
 
+#: The arms of the public benchmark. ``plain`` is the control, ``delfin`` the
+#: issue-patch suite above.
+ARMS: tuple[str, ...] = ("plain", "delfin")
+
+
+
+_DESCRIPTION = """\
+Run the public-issue benchmark against one of two arms.
+
+  --arm delfin  an external instance file as benchmark tasks; each attempt's
+                git diff becomes a prediction line (default)
+  --arm plain   the control: four tools, one committed prompt, no DELFIN
+                behaviour (delfin/agent/bench_public/plain_loop.py)
+
+Both arms put the same model, on the same endpoint, against the same tasks.
+A comparison between them is a comparison of scaffolds, which is why the arm
+is recorded on every row rather than inferred from the file.
+"""
 
 def attempt_home_root(work_dir: Path) -> Path:
     """Where attempt homes live: one per task id, under the run's work dir.
@@ -383,12 +418,259 @@ def report_public_issue(args: argparse.Namespace) -> int:
         print(f"wrote {path}")
     return 0
 
+def read_task_file(path: str | Path) -> list[Any]:
+    """Read a JSON task file and coerce its rows with the product's own
+    task loader.
+
+    The file is a JSON list, or a JSON object with a ``tasks`` list -- the
+    same shape ``benchmark.load_tasks`` reads for YAML, expressed in JSON
+    because a benchmark dataset arrives as data rather than as a checked-in
+    suite. The rows are coerced by ``benchmark._coerce_task``, which is
+    what makes a signal, a rubric or a value behave exactly as it does for
+    a packaged task; a second coercion here would be a second meaning for
+    the same file.
+
+    A row that cannot become a Task is an error naming the row, not a
+    skip: silently dropping it would run a suite whose size nobody chose.
+    """
+    from delfin.agent import benchmark as _bm
+
+    p = Path(path).expanduser()
+    try:
+        raw = json.loads(p.read_text(encoding="utf-8"))
+    except OSError as exc:
+        raise ValueError(f"cannot read the task file {p}: {exc}") from exc
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"the task file {p} is not JSON: {exc}") from exc
+    rows = raw.get("tasks") if isinstance(raw, dict) else raw
+    if not isinstance(rows, list):
+        raise ValueError(f"{p}: expected a list of tasks, or an object with "
+                         "a 'tasks' list")
+    tasks = []
+    for i, row in enumerate(rows):
+        if not isinstance(row, dict):
+            raise ValueError(f"{p}: task {i} is not an object")
+        if not str(row.get("id") or "").strip():
+            raise ValueError(f"{p}: task {i} has no id")
+        try:
+            tasks.append(_bm._coerce_task(row))
+        except (TypeError, ValueError, KeyError) as exc:
+            raise ValueError(f"{p}: task {i} ({row.get('id')!r}) is not a "
+                             f"benchmark task: {exc}") from exc
+    return tasks
+
+def _plain_arm(tasks: Sequence[Any], *, model: str, provider: str,
+               api_key: str, base_url: str, workspace: Path,
+               max_tokens: int) -> list[Any]:
+    """Score every task against the control arm."""
+    from delfin.agent import benchmark as _bm
+    from delfin.agent import benchmark_runner as _br
+    from delfin.agent.bench_public import plain_loop
+
+    results = []
+    for task in tasks:
+        ws = workspace / str(task.id)
+        ws.mkdir(parents=True, exist_ok=True)
+        try:
+            raw = plain_loop.run_once(
+                task.prompt, workspace=ws, model=model, provider=provider,
+                api_key=api_key, base_url=base_url,
+                max_turns=int(getattr(task, "max_tool_calls", 20) or 20),
+                max_tokens=max_tokens or 4096)
+        except Exception as exc:                  # a broken arm is measured
+            raw = {"text": "", "tool_calls": [], "tool_results": [],
+                   "error": f"plain arm failed: {exc}", "arm": "plain",
+                   "stop_reason": "error"}
+        traj = _br.trajectory_from_run(
+            raw, duration_s=0.0, checkout_root=str(ws))
+        result = _bm.score_outcome(task, traj, model=model,
+                                   profile_name="plain")
+        # The arm and the endpoint identity on the row.
+        # benchmark_runner's factory path sets the arm from the engine;
+        # this path has to set it itself, or the row would be
+        # indistinguishable from a DELFIN arm's. The endpoint travels on
+        # the row for the same reason: paired_compare.identity_mismatch
+        # reads the ROWS of the two run files (each file's header describes
+        # only itself), so an arm that did not stamp its endpoint here
+        # would compare silently on a field it never filled.
+        try:
+            result.arm = "plain"
+            result.endpoint = str(raw.get("endpoint") or "")
+            result.provider = str(raw.get("provider") or "")
+        except AttributeError:
+            pass
+        results.append(result)
+    return results
+
+
+def _run_plain_arm(args: argparse.Namespace) -> int:
+    """``bench public-issue run --arm plain`` -- one arm, one run file."""
+    from delfin.agent import benchmark as _bm
+
+    if not str(getattr(args, "tasks_file", "") or "").strip():
+        print("ERROR: --tasks-file is required for --arm plain (a JSON file of "
+              "tasks; the dataset is input, never part of this repository)",
+              file=sys.stderr)
+        return 2
+    try:
+        tasks = read_task_file(args.tasks_file)
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    if not tasks:
+        print("ERROR: the task file names no tasks", file=sys.stderr)
+        return 2
+
+    workspace = Path(args.workspace).expanduser().resolve()
+    workspace.mkdir(parents=True, exist_ok=True)
+    try:
+        results = _plain_arm(
+            tasks, model=args.model,
+            # The control arm's own default provider; an empty --provider
+            # keeps the plain loop on the provider it documents.
+            provider=str(getattr(args, "provider", "") or "openai"),
+            api_key=getattr(args, "api_key", "") or "",
+            base_url=getattr(args, "base_url", "") or "",
+            workspace=workspace,
+            max_tokens=int(getattr(args, "max_tokens", 0) or 0))
+    except Exception as exc:
+        print(f"ERROR: the plain arm did not run: {exc}", file=sys.stderr)
+        return 1
+
+    runs_dir = (Path(args.runs_dir).expanduser().resolve()
+                if getattr(args, "runs_dir", "") else None)
+    out = _bm.write_run(results, model=args.model, runs_dir=runs_dir,
+                        run_args={"arm": "plain",
+                                  "tasks_file": str(args.tasks_file)})
+    passed = sum(1 for r in results if r.success)
+    print(f"arm plain: {passed}/{len(results)} passed")
+    print(f"run file: {out}")
+    return 0
+
+
+
+def configure_parser(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
+    """Give *parser* the ``public-issue`` subcommands.
+
+    cli.py calls this on its ``bench public-issue`` subparser, the same way it
+    calls ``cli_swarm.configure_parser`` on ``swarm``: the body lives in this
+    module, owned and tested here, and cli.py carries only the call.
+
+    ``run`` takes the arms' flags together. ``--instances`` and ``--tasks-file``
+    are both optional at the parser level and required by the arm that reads
+    them, so each arm names its own missing selector instead of argparse
+    rejecting the other arm's command line.
+    """
+    parser.description = _DESCRIPTION
+    sub = parser.add_subparsers(dest="public_issue_action", metavar="ACTION")
+
+    run = sub.add_parser(
+        "run",
+        help="Run one arm: an instance file (delfin) or a task file (plain)")
+    run.add_argument(
+        "--arm", default="delfin", choices=list(ARMS),
+        help=("Which arm: 'delfin' runs the issue-patch suite (default), "
+              "'plain' the four-tool control. Both run the same model on the "
+              "same endpoint"))
+    run.add_argument(
+        "--instances", default="",
+        help="Instance file (JSONL or JSON) -- --arm delfin")
+    run.add_argument(
+        "--tasks-file", default="", dest="tasks_file",
+        help=("JSON file of tasks (a list, or an object with a 'tasks' list) "
+              "-- --arm plain. The dataset is INPUT: it is never part of this "
+              "repository"))
+    run.add_argument("--subset-seed", type=int, default=0,
+                     dest="subset_seed",
+                     help=("Seed of the subset draw (default: 0). The "
+                           "instances are sorted by id first, so the same seed "
+                           "and n give the same subset"))
+    run.add_argument("--n", type=int, default=0,
+                     help="How many instances to draw (default: all)")
+    run.add_argument("--model", required=True, help="Model name")
+    run.add_argument("--backend", default="", choices=["", "api", "cli"])
+    run.add_argument("--provider", default="",
+                     help=("claude / openai / kit / blablador (--arm plain "
+                           "defaults to openai)"))
+    run.add_argument("--base-url", default="", dest="base_url",
+                     help=("The endpoint. Defaults to the named provider's "
+                           "own, which is how the two arms are kept on one "
+                           "endpoint"))
+    run.add_argument("--api-key", default="", dest="api_key",
+                     help="Credential (default: the stored one)")
+    run.add_argument("--max-tokens", type=int, default=0, dest="max_tokens")
+    run.add_argument("--repeats", type=int, default=1,
+                     help=("N attempts per instance, for pass@k and pass^k "
+                           "(default: 1)"))
+    run.add_argument("--predictions", default="",
+                     help=("Prediction JSONL to append to (default: a file "
+                           "under the system temp directory)"))
+    run.add_argument("--cache-dir", default="", dest="cache_dir",
+                     help=("Local mirror cache holding <owner>__<repo>.git "
+                           "(default: $DELFIN_PUBLIC_BENCH_CACHE)"))
+    run.add_argument("--work-dir", default="", dest="work_dir",
+                     help=("Where attempt homes are kept (default: a fresh "
+                           "temp directory)"))
+    run.add_argument("--workspace", default="./plain_arm",
+                     help=("Directory the control arm works in (default: "
+                           "./plain_arm)"))
+    run.add_argument("--runs-dir", default="", dest="runs_dir",
+                     help="Where the plain arm's run file goes")
+    run.add_argument("--max-tool-calls", type=int, default=150,
+                     dest="max_tool_calls")
+    run.add_argument("--max-duration-s", type=float, default=2400.0,
+                     dest="max_duration_s")
+    run.set_defaults(public_issue_action="run")
+
+    report = sub.add_parser(
+        "report",
+        help=("Join the external harness' results with the prediction files "
+              "into a markdown and JSON report (never writes inside a repo)"))
+    report.add_argument(
+        "--results", action="append", default=[],
+        help=("The harness' results file for an arm; repeat once per arm "
+              "(one or two arms)"))
+    report.add_argument(
+        "--predictions", action="append", default=[],
+        help="Prediction JSONL, one per arm in the same order as --results")
+    report.add_argument(
+        "--run", action="append", default=[],
+        help=("The bench run JSONL, one per arm in the same order (tokens and "
+              "wall time come from it)"))
+    report.add_argument("--out", required=True,
+                        help="Report path outside any checkout")
+    report.add_argument("--title", default="")
+    report.set_defaults(public_issue_action="report")
+    return parser
+
+
+def run_public_issue_or_plain(args: argparse.Namespace) -> int:
+    """``bench public-issue run``: dispatch on ``--arm``.
+
+    One command, two arms. The arm decides which selector is required, so a
+    missing ``--tasks-file`` on the control arm and a missing ``--instances``
+    on the suite each name themselves.
+    """
+    arm = str(getattr(args, "arm", "") or "").strip().lower()
+    if arm not in ARMS:
+        print(f"ERROR: --arm takes one of {', '.join(ARMS)}; got {arm!r}",
+              file=sys.stderr)
+        return 2
+    if arm == "plain":
+        return _run_plain_arm(args)
+    return run_public_issue(args)
+
+
 
 __all__ = [
+    "ARMS",
     "PROVIDER_KEY_NAMES",
     "attempt_home_root",
+    "configure_parser",
     "export_attempt_env",
+    "read_task_file",
     "report_public_issue",
     "run_public_issue",
+    "run_public_issue_or_plain",
     "single_instance_map",
 ]

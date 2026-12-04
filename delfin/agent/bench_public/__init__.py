@@ -17,6 +17,13 @@ What this package adds
     The output side: read the harness's resolved-ids file and the prediction
     files, and report a resolved rate with an interval, pass@k and pass^k over
     repeats, tokens and wall time.
+``plain_loop``
+    The control arm: the same model on the same endpoint, driven by a bare
+    four-tool chat loop instead of DELFIN's engine. It exists because the
+    scaffold cannot be "switched off" piecewise -- a comparison that needs the
+    engine without its behaviour needs a separate, minimal loop, and calling
+    that loop the control is only honest if it differs from DELFIN in the
+    scaffold and in nothing else.
 
 Two rules this package keeps on purpose
 ---------------------------------------
