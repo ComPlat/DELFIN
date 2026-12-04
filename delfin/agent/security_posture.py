@@ -1,0 +1,628 @@
+"""Which protection layers are active on THIS host, in THIS mode, and what an
+unattended start requires of them.
+
+Input: the same functions the product decides with -- never a second probe:
+
+* filesystem cage   ``isolation_posture.isolation_status`` (which reads the
+                    ``--isolate``/``--no-isolate`` setting and the host's
+                    bubblewrap / Landlock / Seatbelt probes);
+* network           ``api_client.child_network_enforcement`` (the probes
+                    ``_bash_isolation_argv`` picks its wrapper from);
+* MCP isolation     ``mcp_isolation.builtin_isolation_enabled``;
+* credentials       ``credentials.keyring_status`` and
+                    ``process_guard.is_protected``;
+* approvals         the session's mode and who could answer
+                    (``boundaries.default_asker``);
+* audit log         ``audit_log._default_log_path`` + ``audit_log.verify``.
+
+Output: one ``Layer`` per protection (``active`` / ``degraded`` /
+``unavailable``, with the reason), ``format_posture`` for a person,
+``posture_report`` for ``--json``, and ``start_refusal`` -- the one check the
+unattended entry points call before their first turn.
+
+Semantics. Until this module existed the effective protection was documented
+(docs/SECURITY_MODEL.md) and probed per subsystem, but nothing stated it in
+one place, and an unattended start could run with a weaker layer than the
+person believed: ``apply_at_start`` lowers a ``bypassPermissions`` start to
+``default`` without a layer and the run continues, which is right for a
+person who typed the command and wrong for a swarm member, a scheduled fire
+or the SSH door -- nobody typed those, and nobody reads the banner.
+
+So two layers are REQUIRED by a start that has nobody at it:
+
+* ``audit_log`` -- always. An unattended run whose actions cannot be
+  recorded afterwards is a run nobody can review; the log is the only
+  evidence that survives the process.
+* ``filesystem cage`` -- when the start asks for ``bypassPermissions``
+  (``all_free``) AND the machine started it (swarm member, the remote door,
+  a schedule). Bypass asks nothing per command, so where no layer holds a
+  command the only thing left is a reading of its text, and nobody is
+  watching. Reaching it from a terminal takes two flags typed together and
+  stays as it was (``isolation_posture.apply_at_start``): the person
+  decided, and that path already records what it did.
+
+The other four are reported, not required, each for a stated reason
+(``_NOT_REQUIRED``): MCP containment is opt-in by design, the credential
+store has a documented 0600-file fallback, the network layer holds the egress
+proxy rather than nothing, and the approval layer is exactly what an
+unattended run replaces.
+
+A person may accept a missing required layer in the settings
+(``agent.security_posture.allow_missing``: a list of layer keys). Every start
+that runs under such an exception writes it to the audit log and records a
+blocked ``posture_exception`` event, so the exception is visible afterwards
+-- an exception nobody can find is the silent downgrade this replaces.
+
+Rejected: a refusal computed from the environment alone. The mode, the
+isolation setting and the required set belong to the session, and a check
+that guessed them would refuse runs the product would have run.
+Rejected: refusing an attended start. A person at a terminal is told, which
+is what ``apply_at_start`` already does; a refusal there would stop work
+somebody is watching.
+Cost: the isolation, network and keyring probes, each cached per process
+(the keyring one behind its own timeout); one settings read; the audit
+chain is read only when the log is small (``_CHAIN_SCAN_LIMIT``).
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Iterable, Optional
+
+#: The layers this report knows, in the order it prints them.
+LAYERS: tuple[tuple[str, str], ...] = (
+    ("filesystem_cage", "filesystem cage"),
+    ("network", "command network"),
+    ("mcp_isolation", "MCP process isolation"),
+    ("credentials", "credential isolation"),
+    ("approvals", "approval enforcement"),
+    ("audit_log", "audit log"),
+)
+
+ACTIVE = "active"
+DEGRADED = "degraded"
+UNAVAILABLE = "unavailable"
+
+#: The settings key that carries a person's accepted exceptions.
+SETTING = "security_posture"
+
+#: A required layer whose absence a person may accept in the settings.
+#: ``approvals`` is not here: an unattended run does not ask, so there is
+#: nothing to accept. Neither are the reported-only layers.
+_MAY_BE_EXCUSED = ("filesystem_cage", "audit_log")
+
+#: Why a layer is reported but not required of an unattended start. Every
+#: one of them is a decision, not an omission: a required set wide enough to
+#: include them would refuse every unattended run on a default install.
+_NOT_REQUIRED = {
+    "network": ("holds the egress proxy for a command's own sockets, not "
+                "nothing; a host without it still has the domain rules"),
+    "mcp_isolation": ("opt-in by design (agent.mcp_isolation); turning it on "
+                      "for every host would contain servers nobody meant to "
+                      "contain"),
+    "credentials": ("the store falls back to a 0600 file with a stated "
+                    "reason; the key never reaches a command either way"),
+    "approvals": ("an unattended run is the case where nobody is asked; the "
+                  "mode's own rules are what is left"),
+}
+
+#: Read the audit chain only up to this many bytes: a posture check must not
+#: parse a week of records on every unattended start.
+_CHAIN_SCAN_LIMIT = 4_000_000
+
+#: At most this many chain problems are listed; the total is always printed.
+_PROBLEMS_SHOWN = 2
+
+
+@dataclass(frozen=True)
+class Layer:
+    """One protection: its state here, why, and whether this start needs it.
+
+    ``state`` is ``active`` (holds), ``degraded`` (partly, or holds with an
+    accepted gap) or ``unavailable`` (does not hold). ``required`` and
+    ``required_because`` are about THIS start: a layer can be unavailable and
+    not required, and then the start goes ahead.
+    """
+
+    key: str
+    label: str
+    state: str
+    detail: str
+    required: bool = False
+    required_because: str = ""
+
+    @property
+    def missing(self) -> bool:
+        return self.state == UNAVAILABLE
+
+    def line(self) -> str:
+        """One line, as ``security posture`` prints it."""
+        mark = {"active": "active", "degraded": "DEGRADED",
+                "unavailable": "UNAVAILABLE"}.get(self.state, self.state)
+        need = "  [required here]" if self.required and self.missing else ""
+        return f"{self.label:<22} {mark:<12} {self.detail}{need}"
+
+
+# ---------------------------------------------------------------------------
+# The six probes, each the product's own
+# ---------------------------------------------------------------------------
+
+def _filesystem_cage(perms) -> Layer:
+    from . import isolation_posture as IP
+    status = IP.isolation_status(perms)
+    if status.isolated:
+        return Layer("filesystem_cage", "filesystem cage", ACTIVE,
+                     f"{status.layer} holds each command a shell starts")
+    if status.refuses:
+        return Layer("filesystem_cage", "filesystem cage", DEGRADED,
+                     "no layer here, and confinement is promised, so every "
+                     f"shell command is refused ({status.reason})")
+    return Layer("filesystem_cage", "filesystem cage", UNAVAILABLE,
+                 f"nothing holds a shell command ({status.reason})")
+
+
+def _network() -> Layer:
+    try:
+        from .api_client import child_network_enforcement
+        state = child_network_enforcement()
+    except Exception as exc:                     # noqa: BLE001
+        return Layer("network", "command network", UNAVAILABLE,
+                     f"not verified: {type(exc).__name__}: {exc}")
+    layer = str(state.get("layer") or "")
+    notice = str(state.get("notice") or "")
+    if state.get("enforced") and not state.get("partial"):
+        return Layer("network", "command network", ACTIVE,
+                     f"{layer}: {notice}" if layer else notice)
+    if state.get("enforced"):
+        return Layer("network", "command network", DEGRADED,
+                     f"{layer} holds part of it: {notice}")
+    return Layer("network", "command network", UNAVAILABLE,
+                 notice or f"layer is {layer or 'none'}")
+
+
+def _mcp_isolation() -> Layer:
+    try:
+        from . import mcp_isolation
+        on = mcp_isolation.builtin_isolation_enabled()
+    except Exception as exc:                     # noqa: BLE001
+        return Layer("mcp_isolation", "MCP process isolation", UNAVAILABLE,
+                     f"not verified: {type(exc).__name__}: {exc}")
+    if on:
+        return Layer("mcp_isolation", "MCP process isolation", ACTIVE,
+                     'agent.mcp_isolation = "builtin": a server runs in its '
+                     "own namespace")
+    return Layer("mcp_isolation", "MCP process isolation", UNAVAILABLE,
+                 'agent.mcp_isolation = "off" (the shipped default): a server '
+                 "runs as an ordinary process")
+
+
+def _credentials() -> Layer:
+    try:
+        from .credentials import keyring_status
+        kr = keyring_status()
+    except Exception as exc:                     # noqa: BLE001
+        kr = {"usable": False, "backend": "",
+              "reason": f"{type(exc).__name__}: {exc}"}
+    guard = ""
+    try:
+        from . import process_guard
+        guard = ("this process is not dumpable" if process_guard.is_protected()
+                 else "this process is readable by its own commands")
+    except Exception:                            # noqa: BLE001
+        guard = "the process guard could not be read"
+    if kr.get("usable"):
+        return Layer("credentials", "credential isolation", ACTIVE,
+                     f"{kr.get('backend') or 'a keyring backend'}; {guard}")
+    return Layer("credentials", "credential isolation", DEGRADED,
+                 f"{kr.get('reason') or 'no keyring'}; the store is a 0600 "
+                 f"file; {guard}")
+
+
+def _approvals(perms) -> Layer:
+    mode = str(getattr(perms, "mode", "") or "")
+    try:
+        from .boundaries import default_asker
+        asker = default_asker(bool(getattr(perms, "supervised", False)))
+    except Exception:                            # noqa: BLE001
+        asker = "unknown"
+    who = {"terminal": "the person at this terminal",
+           "approvals": "whoever answers the approvals directory",
+           "nobody": "nobody"}.get(asker, asker)
+    if not mode:
+        return Layer("approvals", "approval enforcement", DEGRADED,
+                     "no session mode is in force; nothing states what would "
+                     "be asked")
+    if mode == "bypassPermissions":
+        return Layer("approvals", "approval enforcement", DEGRADED,
+                     f"mode {mode} asks nothing per command; the deny list "
+                     "and the allow list still hold, nobody is asked")
+    return Layer("approvals", "approval enforcement", ACTIVE,
+                 f"mode {mode}: a command off the allow list is asked "
+                 f"({who}); with nobody to ask it is refused")
+
+
+def _audit_log() -> Layer:
+    try:
+        from . import audit_log
+        path = Path(audit_log._default_log_path())
+    except Exception as exc:                     # noqa: BLE001
+        return Layer("audit_log", "audit log", UNAVAILABLE,
+                     f"not verified: {type(exc).__name__}: {exc}")
+    where = _tilde(path)
+    writable, why = _writable(path)
+    if not writable:
+        return Layer("audit_log", "audit log", UNAVAILABLE,
+                     f"{where} cannot be written: {why}")
+    try:
+        size = path.stat().st_size if path.exists() else 0
+    except OSError:
+        size = 0
+    if size > _CHAIN_SCAN_LIMIT:
+        return Layer("audit_log", "audit log", ACTIVE,
+                     f"{where} is writable; the chain was not read "
+                     f"({size} bytes, over the {_CHAIN_SCAN_LIMIT}-byte "
+                     "posture limit -- `delfin-agent audit verify`)")
+    try:
+        report = audit_log.verify(path)
+    except Exception as exc:                     # noqa: BLE001
+        return Layer("audit_log", "audit log", ACTIVE,
+                     f"{where} is writable; the chain could not be read "
+                     f"({type(exc).__name__}: {exc})")
+    problems = list(report.get("problems") or [])
+    records = int(report.get("records") or 0)
+    if problems:
+        shown = "; ".join(
+            f"line {p.get('line')}: {p.get('kind')}" for p in problems[:_PROBLEMS_SHOWN])
+        more = (f" and {len(problems) - _PROBLEMS_SHOWN} more"
+                if len(problems) > _PROBLEMS_SHOWN else "")
+        return Layer("audit_log", "audit log", DEGRADED,
+                     f"{len(problems)} problem(s) in {records} record(s) at "
+                     f"{where} ({shown}{more}) -- an edited, removed or "
+                     "inserted line\n`delfin-agent audit verify`")
+    return Layer("audit_log", "audit log", ACTIVE,
+                 f"{where} is writable, chain intact ({records} record(s))")
+
+
+def _writable(path: Path) -> tuple[bool, str]:
+    """Can this path be written? A path whose directory does not exist is
+    writable when its nearest existing ancestor is (the writer creates it).
+
+    Read-only on purpose: probing by creating the file would make a report
+    change the thing it reports on.
+    """
+    probe = path.parent
+    while True:
+        if probe.exists():
+            break
+        if probe.parent == probe:
+            return False, "no existing ancestor directory"
+        probe = probe.parent
+    if not probe.is_dir():
+        return False, f"{_tilde(probe)} is not a directory"
+    if not os.access(probe, os.W_OK):
+        return False, f"{_tilde(probe)} is not writable by this account"
+    return True, ""
+
+
+def _tilde(path: Path) -> str:
+    """``~/x`` for a path under the home directory, else the path itself.
+
+    A report is a thing people paste; an account name in it names an account.
+    """
+    try:
+        return "~/" + str(Path(path).relative_to(Path.home()))
+    except Exception:                            # noqa: BLE001
+        return str(path)
+
+
+# ---------------------------------------------------------------------------
+# The report
+# ---------------------------------------------------------------------------
+
+def posture(perms=None, *, unattended: bool = False,
+            source: str = "", asked_mode: str = "") -> list[Layer]:
+    """Every layer's state here, in ``LAYERS`` order, with what this start
+    requires marked. Never raises.
+
+    ``perms`` is the session's permission object (its mode and whether a
+    person could answer); ``unattended`` and ``source`` decide which layers
+    are required -- see :func:`_required`.
+
+    ``asked_mode`` is the mode the start ASKED FOR, when it differs from
+    ``perms.mode``. It matters because ``isolation_posture.apply_at_start``
+    lowers a ``bypassPermissions`` start without a layer to ``default``
+    before this check runs: judged by ``perms.mode`` alone the bypass the
+    caller asked for is invisible, and the run would be allowed at a weaker
+    mode than the one that was refused -- the silent downgrade this module
+    exists to stop.
+    """
+    built = [_filesystem_cage(perms), _network(), _mcp_isolation(),
+             _credentials(), _approvals(perms), _audit_log()]
+    needs = _required(unattended=unattended, source=source, perms=perms,
+                      asked_mode=asked_mode)
+    order = {key: i for i, (key, _label) in enumerate(LAYERS)}
+    out = []
+    for layer in built:
+        why = needs.get(layer.key, "")
+        out.append(Layer(layer.key, layer.label, layer.state, layer.detail,
+                         required=bool(why), required_because=why))
+    out.sort(key=lambda l: order.get(l.key, len(order)))
+    return out
+
+
+def _required(*, unattended: bool, source: str, perms,
+              asked_mode: str = "") -> dict[str, str]:
+    """Which layers THIS start needs, and the one-line reason each."""
+    if not unattended:
+        return {}
+    mode = asked_mode or str(getattr(perms, "mode", "") or "")
+    needs = {"audit_log": ("an unattended run leaves no transcript of its "
+                           "own, so the log is the only evidence it can be "
+                           "reviewed from")}
+    if mode == "bypassPermissions" and source not in ("", "person"):
+        needs["filesystem_cage"] = (
+            f"{source} started this run without a person at it, in "
+            "bypassPermissions, which asks nothing per command: without a "
+            "layer only a reading of the command's text holds it")
+    return needs
+
+
+def missing_required(layers: Iterable[Layer]) -> list[Layer]:
+    """The required layers that do not hold, in report order."""
+    return [l for l in layers if l.required and l.missing]
+
+
+def format_posture(layers: list[Layer], *, header: str = "") -> str:
+    """The report as a person reads it: one line per layer, then what an
+    unattended start would do with them."""
+    lines = []
+    if header:
+        lines.append(header)
+    width = max((len(l.label) for l in layers), default=0)
+    for layer in layers:
+        mark = {ACTIVE: "active", DEGRADED: "DEGRADED",
+                UNAVAILABLE: "UNAVAILABLE"}.get(layer.state, layer.state)
+        lines.append(f"{layer.label:<{width}}  {mark:<12} {layer.detail}")
+    missing = missing_required(layers)
+    lines.append("")
+    if missing:
+        lines.append("an unattended start is REFUSED here: "
+                     + ", ".join(l.label for l in missing))
+    else:
+        lines.append("an unattended start is not refused by any layer here")
+    return "\n".join(lines)
+
+
+def posture_report(perms=None, *, unattended: bool = False,
+                   source: str = "", asked_mode: str = "") -> dict:
+    """``--json``: the same rows, as data."""
+    layers = posture(perms, unattended=unattended, source=source,
+                     asked_mode=asked_mode)
+    return {
+        "unattended": bool(unattended),
+        "source": source,
+        "mode": str(getattr(perms, "mode", "") or ""),
+        "asked_mode": asked_mode or str(getattr(perms, "mode", "") or ""),
+        "layers": [{"key": l.key, "layer": l.label, "state": l.state,
+                    "detail": l.detail, "required": l.required,
+                    "required_because": l.required_because}
+                   for l in layers],
+        "missing_required": [l.key for l in missing_required(layers)],
+    }
+
+
+# ---------------------------------------------------------------------------
+# What an unattended entry point calls
+# ---------------------------------------------------------------------------
+
+def source_of_this_process() -> str:
+    """Who started this process, as far as the environment says.
+
+    ``swarm member`` and ``the remote door`` are the two that start an agent
+    process without a person at it -- ``swarm/wave.py:_launch`` sets
+    ``DELFIN_SWARM_RUN``, ``remote_gate.start_task`` sets
+    ``DELFIN_REMOTE_CLIENT``. Anything else is ``person``.
+    """
+    if (os.environ.get("DELFIN_SWARM_RUN") or "").strip():
+        return "swarm member"
+    if (os.environ.get("DELFIN_REMOTE_CLIENT") or "").strip():
+        return "the remote door"
+    return "person"
+
+
+def unattended_here(*, force: bool = False) -> bool:
+    """Whether a start from this process has nobody at it, by the rule the
+    entry points apply: ``--unattended``, or no terminal on stdin, or a
+    process something other than a person started (a swarm member, the door).
+
+    The same test ``cmd_run`` makes for its ceilings, so a report cannot say
+    an unattended start is fine while the start itself would be refused.
+    """
+    if force:
+        return True
+    if source_of_this_process() != "person":
+        return True
+    try:
+        import sys
+        return not sys.stdin.isatty()
+    except Exception:                            # noqa: BLE001
+        return True
+
+
+def exceptions_in_settings(settings: Optional[dict] = None) -> list[str]:
+    """The layer keys the person accepted running without. Never raises.
+
+    Unknown keys are dropped here and named by ``start_refusal`` in its
+    record: a key that names no layer excuses nothing.
+    """
+    try:
+        if settings is None:
+            from delfin.user_settings import load_settings
+            settings = load_settings() or {}
+        block = ((settings.get("agent") or {}).get(SETTING) or {})
+        raw = block.get("allow_missing") or []
+        if isinstance(raw, str):
+            raw = [raw]
+        known = {key for key, _l in LAYERS}
+        return [str(k).strip() for k in raw
+                if str(k).strip() in known]
+    except Exception:                            # noqa: BLE001
+        return []
+
+
+def start_refusal(*, perms=None, unattended: bool, source: str,
+                  settings: Optional[dict] = None,
+                  asked_mode: str = "", log: bool = True) -> str:
+    """The refusal text for this start, or "" when it may go ahead.
+
+    Reads the same detectors ``security posture`` prints. When a required
+    layer does not hold the start is refused, naming that layer and the way
+    out; when the person accepted it in the settings the start goes ahead and
+    the exception is written to the audit log and recorded as a blocked
+    ``posture_exception`` -- once per start, not once per command.
+
+    ``asked_mode`` carries the mode the caller asked for where something
+    already changed ``perms.mode`` (``apply_at_start`` lowering bypass to
+    ``default``); without it the refusal would be judged against the lowered
+    mode and never fire.
+    """
+    if not unattended:
+        return ""
+    try:
+        layers = posture(perms, unattended=True, source=source,
+                         asked_mode=asked_mode)
+    except Exception:                            # noqa: BLE001
+        return ""
+    missing = missing_required(layers)
+    if not missing:
+        return ""
+    excused = set(exceptions_in_settings(settings))
+    blocking = [l for l in missing if l.key not in excused]
+    if not blocking:
+        _record_exception(missing, source, log=log)
+        return ""
+    return _refusal_text(blocking, source, excused)
+
+
+def cage_demand_refusal(*, who: str, perms=None,
+                        settings: Optional[dict] = None,
+                        unattended: bool = True) -> str:
+    """The refusal for a start that PROMISED the cage, or "" when it holds.
+
+    ``start_refusal`` answers what an unattended start *needs*; this answers
+    what a start *asked for*. They are different questions: a run may need
+    nothing beyond the audit log and still promise ``--isolate``, or be a
+    ``bypassPermissions`` task at the door whose whole meaning is that the
+    cage is what holds it. Without this, such a start was told the cage was
+    missing and then ran anyway, weaker than it said.
+
+    Only ``filesystem_cage`` is demanded -- that is the promise being made.
+    The person's exception (``agent.security_posture.allow_missing``) is the
+    same one ``start_refusal`` reads, so there is one way to accept a gap and
+    one place it is recorded.
+    """
+    try:
+        layers = posture(perms, unattended=unattended, source=who)
+    except Exception:                            # noqa: BLE001
+        return ""
+    cage = next((l for l in layers if l.key == "filesystem_cage"), None)
+    if cage is None or not cage.missing:
+        return ""
+    excused = set(exceptions_in_settings(settings))
+    if cage.key in excused:
+        _record_exception([cage], who, log=True)
+        return ""
+    demanded = Layer(cage.key, cage.label, cage.state, cage.detail,
+                     required=True,
+                     required_because=f"{who} promised confinement: without "
+                     "a layer the commands it runs are held by nothing")
+    return _refusal_text([demanded], who, excused)
+
+
+def _refusal_text(blocking: list[Layer], source: str,
+                  excused: set[str]) -> str:
+    head = ("REFUSED: this %s was started with nobody at it, and "
+            % ("run" if source in ("", "person") else source)
+            + ("the layer it needs does not hold here: "
+               if len(blocking) == 1 else
+               "the layers it needs do not hold here: "))
+    lines = [head.rstrip()]
+    for layer in blocking:
+        lines.append(f"  {layer.label}: {layer.detail}")
+        lines.append(f"    why this run needs it: {layer.required_because}")
+    lines.append("  nothing was run and no turn was made.")
+    excused_here = [k for k in sorted(excused) if k in _MAY_BE_EXCUSED]
+    if excused_here:
+        # A person who accepted one layer is told the OTHER one is what
+        # stopped the run: otherwise the refusal reads as if it ignored the
+        # exception they wrote.
+        lines.append("  your settings accept " + ", ".join(excused_here)
+                     + "; " + ", ".join(l.key for l in blocking)
+                     + " is not among them.")
+    lines.append(
+        "  To fix it: " + "; ".join(
+            _fix_for(l) for l in blocking) + ".")
+    lines.append(
+        "  Or accept it for this account in the settings "
+        f'(agent.{SETTING}.allow_missing, a list of layer keys: '
+        + ", ".join(f'"{l.key}"' for l in blocking)
+        + "). Every start that then runs without it is written to the audit "
+          "log and recorded as a posture_exception.")
+    return "\n".join(line for line in lines if line)
+
+
+_FIXES = {
+    "audit_log": ("make the directory holding the audit log writable, or "
+                  "move the home directory"),
+    "filesystem_cage": ("install bubblewrap, run on a kernel with Landlock "
+                        "(Linux 5.13+), or start the run in acceptEdits or "
+                        "default instead of bypassPermissions"),
+}
+
+
+def _fix_for(layer: Layer) -> str:
+    return _FIXES.get(layer.key, "see `delfin-agent security posture`")
+
+
+def _record_exception(missing: list[Layer], source: str, *, log: bool) -> None:
+    """One line in the audit log and one blocked event per excused start."""
+    detail = ("; ".join(f"{l.key} accepted missing ({l.detail})"
+                        for l in missing))
+    try:
+        from . import security_events
+        security_events.record("posture_exception", source,
+                               detail[:300], blocked=True)
+    except Exception:                            # noqa: BLE001
+        pass
+    if not log:
+        return
+    try:
+        from . import audit_log
+        audit_log.append({"tool": "security_posture",
+                          "decision": "exception",
+                          "layers": [l.key for l in missing],
+                          "source": source,
+                          "detail": detail[:400]})
+    except Exception:                            # noqa: BLE001
+        pass
+
+
+def _enforced_refusal(engine, *, unattended: bool,
+                      source: str = "") -> str:
+    """``start_refusal`` for a built engine, reading its own mode.
+
+    The one shape every entry point shares, so a caller cannot forget to pass
+    the mode or the source.
+    """
+    perms = getattr(engine, "kit_permissions", None)
+    return start_refusal(perms=perms, unattended=unattended,
+                         source=source or source_of_this_process())
+
+
+__all__ = [
+    "LAYERS", "ACTIVE", "DEGRADED", "UNAVAILABLE", "SETTING", "Layer",
+    "posture", "posture_report", "format_posture", "missing_required",
+    "start_refusal", "source_of_this_process", "exceptions_in_settings",
+]
