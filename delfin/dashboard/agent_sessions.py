@@ -288,6 +288,22 @@ _SIDEBAR_CSS = """<style>
 .jupyter-button.delfin-keep-session.mod-active::after { left: 21px; }
 .jupyter-button.delfin-keep-session:disabled { opacity: .55; }
 .jupyter-button.delfin-keep-session i { display: none; }
+/* New window: a link (the person's own click opens it, so no popup blocker
+   stops it) drawn as the button beside Keep session -- same height, border
+   and type, with the "opens elsewhere" icon. */
+.delfin-agent-own-window-cell, .delfin-agent-own-window-cell .widget-html-content {
+    margin: 0; flex: 0 0 auto; display: flex; align-items: center; }
+a.delfin-agent-own-window { display: inline-flex; align-items: center; gap: 6px;
+    height: 28px; padding: 0 12px; box-sizing: border-box; border-radius: 999px;
+    border: 1px solid #d1d5db; background: #ffffff; color: #1f2937;
+    font: 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    line-height: 26px; white-space: nowrap; text-decoration: none;
+    transition: background .15s, border-color .15s; }
+a.delfin-agent-own-window svg { color: #475569; flex: 0 0 auto; }
+a.delfin-agent-own-window:hover { background: #f1f5f9; border-color: #94a3b8;
+    color: #0f172a; }
+a.delfin-agent-own-window:focus-visible { outline: 2px solid #93c5fd;
+    outline-offset: 1px; }
 /* Open a saved session: a search field whose list pops over the page
    and closes after a choice or Esc. _RESUME_KEYS_JS moves the list to the
    page's body while it is shown: inside the agent tab a fixed element is
@@ -1981,7 +1997,7 @@ def dashboard_session_settings() -> dict:
         saved = {}
     out: dict = {}
     provider = str(saved.get("provider") or "")
-    if provider in ("claude", "openai", "kit"):
+    if provider in ("claude", "openai", "kit", "blablador"):
         out["provider"] = provider
     for key in ("model", "effort", "mode"):
         if str(saved.get(key) or "").strip():
@@ -2776,7 +2792,7 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
         window, which ends it here -- and this window must not be the solo
         one already.
         """
-        if row is None or solo:
+        if row is None or solo or rec.get("own_window_link") is not None:
             return
         sid = _session_id(rec)
         if not sid or not (rec.get("live") or _hosted(rec)):
@@ -2893,6 +2909,12 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
         rec["host_why"] = ""
         rec["keep_sent"] = (bool(rec.get("kept")), _time.monotonic() + 5.0)
         _show_keep(rec, bool(rec.get("kept")))
+        # A session started here can be opened in a second window once the
+        # service hosts it -- after its first message, which is when it has
+        # an id. Its row was built before that, so the control comes now.
+        _refs = rec.get("refs") or {}
+        _add_own_window_link(rec, row=_refs.get("control_row") or _refs.get("controls"),
+                             after=rec.get("keep_switch"))
 
     def _follow_service_keep(rec: dict) -> None:
         """Keep session switched in another window (the terminal's /keep, a
@@ -4602,7 +4624,9 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
         or in the service, it is left to the caller: the view laid out as
         the full chat, then the chat in its place. True when a row was made."""
         from delfin.dashboard import kept_agent_sessions as _K
-        if view["start_in_service"]:
+        if view["start_in_service"] or solo:
+            # A window of its own takes nothing over (the window it came
+            # from, or the service, keeps the session); it only attaches.
             return False                # those stay in the service's view
         sid = row["session_id"]
         where = _K.where_kept(sid)

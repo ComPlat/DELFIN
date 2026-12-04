@@ -355,6 +355,10 @@ def create_dashboard(backend='auto', calc_dir=None, orca_base=None, *,
     _explicit_only = str(only or "").strip().lower() if only is not None else None
     if _explicit_only is not None or agent_session:
         _solo_sid = str(agent_session or "").strip()
+        if not _agent_window.session_id_ok(_solo_sid):
+            # The caller route takes the same ids the URL route does: a
+            # value the URL would refuse never names a session file here.
+            _solo_sid = ""
         _solo = (_explicit_only == _agent_window.SOLO_ONLY and bool(_solo_sid))
     else:
         _solo = bool(_window.get("solo"))

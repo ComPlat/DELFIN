@@ -173,7 +173,9 @@ def solo_url(session: str = "", *, request_url: str = "",
         path = urlsplit(url).path or ""
     except ValueError:
         return ""
-    if not path:
+    if not path.startswith("/") or path.startswith("//"):
+        # `//host/...` is a protocol-relative address: the link would leave
+        # this server for whatever host the path names.
         return ""
     # The page's own path is the dashboard's; a solo request rides on it.
     # The session id is quoted: it is opaque, and a value with a ``&`` in
@@ -192,33 +194,40 @@ def solo_link_html(href: str, *, title: str = "") -> str:
     """
     if not href:
         return ""
-    tip = title or ("Open this session in its own window, beside this one: "
-                    "the same session, so a message in either appears in both")
+    tip = title or ("Open this session in a new window, beside this one: "
+                    "the whole agent tab, on the same session, so a message "
+                    "in either appears in both")
+    # Drawn as a button (agent_sessions._SIDEBAR_CSS, beside Keep session);
+    # the icon is the usual "opens elsewhere" square with an arrow.
+    icon = ('<svg aria-hidden="true" width="13" height="13" viewBox="0 0 16 16" '
+            'fill="none" stroke="currentColor" stroke-width="1.6" '
+            'stroke-linecap="round" stroke-linejoin="round">'
+            '<path d="M9 2.5h4.5V7"/><path d="M13.5 2.5 7.5 8.5"/>'
+            '<path d="M12 9.5v3.25c0 .41-.34.75-.75.75h-8a.75.75 0 0 1-.75-.75v-8'
+            'c0-.41.34-.75.75-.75H6.5"/></svg>')
     return (
         f'<a class="delfin-agent-own-window" href="{html.escape(href, quote=True)}"'
         f' target="_blank" rel="noopener noreferrer"'
         f' title="{html.escape(tip, quote=True)}">'
-        '\u29c9 <span>Open in its own window</span></a>'
+        f'{icon}<span>New window</span></a>'
     )
 
 
 def solo_css() -> str:
-    """The layout of a solo window: the chat, at full height.
+    """The layout of a solo window: the whole agent tab, at full height.
 
     One rule for the tab bar, and nothing else about height. The agent tab
     already sizes itself from a MEASURED value: ``tab_agent._MEASURE_AGENT_TOP_JS``
     writes ``--delfin-agent-top`` from the agent root's real top edge and
-    ``.delfin-agent-root`` takes ``calc(100vh - var(--delfin-agent-top) - 6px)``
-    (tab_agent.py:1271). That is correct with a tab bar and without one, so a
-    rule here that subtracted the tab bar again would subtract it twice --
-    and a guessed number in place of a measurement is exactly what the
-    measuring script exists to avoid.
+    ``.delfin-agent-root`` takes ``calc(100vh - var(--delfin-agent-top) - 6px)``,
+    which is correct with a tab bar and without one, so a rule here that
+    subtracted the tab bar again would subtract it twice.
 
     So this only removes what a one-tab page does not need: the bar itself
     (a bar with one tab is a label the header already says, and it costs the
-    chat 32 px), its top border, and the splitter that resizes a sidebar the
-    solo page does not have. The measuring script then sets the top to the
-    agent root's real position and the chat fills the rest of the viewport.
+    chat 32 px) and its top border. The agent tab stays whole -- the session
+    list, its splitter, new and saved sessions -- because the window is the
+    agent tab, not one chat.
 
     Every rule is scoped to ``delfin-solo-agent``, a class only a solo page's
     roots carry, so none of it can reach a normal dashboard.
@@ -230,8 +239,5 @@ def solo_css() -> str:
         f".{SOLO_PAGE_CLASS} .jupyter-widgets.jupyter-widget-tab"
         f".delfin-dashboard-tabs > .lm-TabBar {{ display:none !important; }}"
         f".{SOLO_PAGE_CLASS} .delfin-dashboard-tabs {{ border-top:0 !important; }}"
-        # The splitter belongs to the sidebar that was not built.
-        f".{SOLO_PAGE_CLASS} .delfin-splitter-host "
-        "{ display:none !important; width:0 !important; }"
         "</style>"
     )

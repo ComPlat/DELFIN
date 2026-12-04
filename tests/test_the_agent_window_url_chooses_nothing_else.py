@@ -35,7 +35,8 @@ import pytest
 SID = "0123456789abcdef0123456789abcdef"
 
 
-def _build(tmp_path, *, request_url: str | None, explicit: str = ""):
+def _build(tmp_path, *, request_url: str | None, explicit: str = "",
+           explicit_sid: str = ""):
     """Run `create_dashboard` in a child and report what it built.
 
     ``explicit`` (``"only"``/``"session"``) forces the arguments instead of
@@ -62,7 +63,7 @@ def _build(tmp_path, *, request_url: str | None, explicit: str = ""):
         "import json\n"
         "import delfin.dashboard as d\n"
         "d.display = lambda *a, **k: None\n"
-        + ("kw = {'only': 'agent', 'agent_session': %r}\n" % SID
+        + ("kw = {'only': 'agent', 'agent_session': %r}\n" % (explicit_sid or SID)
            if explicit else "kw = {}\n")
         + "ctx = d.create_dashboard(backend='local', **kw)\n"
         "print(json.dumps({\n"
@@ -87,6 +88,11 @@ def test_a_valid_request_builds_the_agent_tab_alone(tmp_path):
                                        f"?only=agent&agent={SID}")
     assert got["ids"] == ["agent"], got
     assert got["solo_agent"] == SID, got
+    # A value the URL route refuses builds the whole dashboard here too:
+    # '../../planted' read a file outside the sessions directory before.
+    bad = _build(tmp_path, request_url=None, explicit="only",
+                 explicit_sid="../../planted")
+    assert len(bad["ids"]) > 1 and bad["solo_agent"] is None, bad
 
 
 def test_the_whole_dashboard_is_built_without_a_solo_request(tmp_path):
@@ -141,3 +147,8 @@ def test_the_caller_route_is_allow_listed_too(tmp_path):
     # page. What it must never do is carry an invalid id into the page.
     assert got["ids"] == ["agent"], got
     assert got["solo_agent"] == SID, got
+    # A value the URL route refuses builds the whole dashboard here too:
+    # '../../planted' read a file outside the sessions directory before.
+    bad = _build(tmp_path, request_url=None, explicit="only",
+                 explicit_sid="../../planted")
+    assert len(bad["ids"]) > 1 and bad["solo_agent"] is None, bad

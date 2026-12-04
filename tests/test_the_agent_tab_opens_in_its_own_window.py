@@ -105,6 +105,18 @@ def test_the_link_is_the_persons_own_click():
     assert "window.open" not in markup
     assert "<script" not in markup
     assert W.solo_link_html("") == ""
+    # Drawn as the button beside Keep session (agent_sessions._SIDEBAR_CSS).
+    assert 'class="delfin-agent-own-window"' in markup and "<svg" in markup
+    from delfin.dashboard import agent_sessions as AS
+    assert "a.delfin-agent-own-window {" in AS._SIDEBAR_CSS
+
+
+def test_a_path_with_two_leading_slashes_gives_no_address():
+    """`//evil.example/...` as the page's path would make a protocol-relative
+    link to another host; such a page gets no link at all."""
+    assert W.solo_url(SID, request_url="http://h//evil.example/voila/render/d.ipynb") == ""
+    assert W.solo_url(SID, request_url="http://h:8888/voila/render/d.ipynb").startswith(
+        "/voila/render/d.ipynb?")
 
 
 def test_the_solo_rules_are_scoped_to_the_solo_page():
@@ -140,6 +152,13 @@ def test_the_solo_page_does_not_guess_a_height():
     css = W.solo_css()
     assert "100vh" not in css, css
     assert "--delfin-agent-top" not in css, css
+
+
+def test_the_solo_window_is_the_whole_agent_tab():
+    """The window is the agent tab, not one chat: the session list keeps its
+    splitter; only the dashboard's tab bar is hidden."""
+    css = W.solo_css()
+    assert "splitter" not in css, css
 
 
 # -- the page that is built -------------------------------------------------------
@@ -285,6 +304,50 @@ def test_a_session_of_this_kernel_gets_no_control(monkeypatch):
     assert opened, "no session was opened at all; the check would be vacuous"
     for rec in opened:
         assert rec.get("own_window_link") is None
+
+
+def test_a_session_started_here_gets_the_control_once_the_service_hosts_it(
+        monkeypatch):
+    """A new session runs in this kernel and has no id until its first
+    message; the service hosts it on the next tick, and only then can a
+    second window attach. Its row was built before that, so the control
+    must come with the hosting -- built only with the row, it never
+    appeared for a session started here (measured in the real page)."""
+    monkeypatch.setenv("VOILA_REQUEST_URL", "http://h:8888/voila/render/d.ipynb")
+    from delfin.agent.service import host as service_host
+    from delfin.dashboard import hosted_sessions
+    from delfin.dashboard.context import DashboardContext
+    from delfin.dashboard import agent_sessions as AS
+
+    class _Host:
+        """The TabHost surface _host_rec uses: started and hosting."""
+        hosted, why, title = True, "", ""
+
+        def __init__(self, *a, **k):
+            pass
+
+        def start(self):
+            return True
+
+        def __getattr__(self, name):
+            return lambda *a, **k: None
+
+    monkeypatch.setattr(hosted_sessions, "TabHost", _Host)
+    monkeypatch.setattr(service_host, "hosting_available", lambda hello: True)
+    ctx = DashboardContext()
+    ctx.agent_workspace = "/w"
+    widget, refs = AS.create_tab(ctx, service=lambda: _Client(), start_in="kernel")
+    rec = refs["sessions"]()[0]
+    assert not rec.get("live"), "the session must be this kernel's own"
+    assert rec.get("own_window_link") is None, "no id yet, so no window to open"
+    rec["refs"]["state"]["active_session_id"] = SID      # its first message
+    refs["refresh"]()
+    link = rec.get("own_window_link")
+    assert link is not None, "hosted, but the row offers no window"
+    assert f"agent={SID}" in link.value
+    refs["refresh"]()
+    controls = rec["refs"]["control_row"].children
+    assert sum(c is link for c in controls) == 1, "the control was added twice"
 
 
 def test_the_control_needs_an_address(ctx, monkeypatch):
