@@ -132,6 +132,48 @@ def test_the_service_example_leaves_no_temporary_dir_behind(tmp_path):
         + ", ".join(leaked))
 
 
+def test_resume_and_fork_leaves_the_real_store_alone(tmp_path, monkeypatch):
+    """Item 1: resume_and_fork.py --fake, run as documented, writes no
+    session into the user's real ~/.delfin/agent_sessions.
+
+    RED on the base (origin/land/w115, measured twice): the example
+    resolves every sink from the ambient HOME, so the run wrote two
+    session .json files plus a .lock into the real store. GREEN with the
+    temporary state home in the example.
+    """
+    # The documented run: `python examples/sdk/resume_and_fork.py --fake`
+    # from an ambient HOME. No DELFIN_SCRATCH_STATE redirect here -- the
+    # base defect is measured with the environment a person has, not the
+    # suite's isolation (child_env already redirects the sinks, which is
+    # why the suite alone shows no leak).
+    run_home = tmp_path / "home"
+    run_home.mkdir()
+    env = {k: v for k, v in os.environ.items() if k != "DELFIN_SCRATCH_STATE"}
+    env["HOME"] = str(run_home)
+    env["PYTHONPATH"] = str(REPO)
+    proc = subprocess.run(
+        [sys.executable, str(EXAMPLES / "resume_and_fork.py"), "--fake"],
+        capture_output=True, text=True, timeout=90,
+        cwd=str(REPO), env=env)
+    # The store a person's real ~/.delfin/agent_sessions stands in for.
+    real_store = run_home / ".delfin" / "agent_sessions"
+    assert proc.returncode == 0, (
+        f"resume_and_fork.py exited {proc.returncode}:\n"
+        f"{proc.stdout}\n{proc.stderr}")
+    # The documented output still happens: the scripted session is saved,
+    # resumed under the same id and forked under a new one.
+    assert "saved session " in proc.stdout, (
+        f"the example did not save a session; stdout was:\n{proc.stdout}")
+    assert "same id: True" in proc.stdout, (
+        f"the resume did not keep the id; stdout was:\n{proc.stdout}")
+    assert "new id: True" in proc.stdout, (
+        f"the fork did not mint a new id; stdout was:\n{proc.stdout}")
+    # The guarantee: the real store stays untouched.
+    leaked = sorted(str(p) for p in real_store.rglob("*")) if real_store.exists() else []
+    assert leaked == [], (
+        "the example wrote into the real store: " + ", ".join(leaked))
+
+
 def test_the_examples_are_listed_and_documented():
     """docs/SDK.md names every example, so the page cannot drift from the
     folder silently."""

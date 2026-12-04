@@ -16,18 +16,21 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 
-def worker(fake: bool, cwd: Path, extra: list[str]) -> subprocess.Popen:
+def worker(fake: bool, cwd: Path, extra: list[str], env: dict) -> subprocess.Popen:
     cmd = [sys.executable, "-m", "delfin.agent.service.worker",
            "--cwd", str(cwd), *extra]
     if fake:
         cmd += ["--fake"]
     return subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                            text=True)
+                            text=True, env=env)
 
 
 def send(stdin, msg_id: int, method: str, params: dict) -> None:
@@ -72,8 +75,20 @@ def main() -> int:
 
     workspace = Path(args.cwd or Path.cwd()).resolve()
 
+    # The worker resolves every sink from $HOME (state_paths.py reads it
+    # at import), so run as documented the two sessions land in the
+    # operator's real ~/.delfin/agent_sessions -- measured, that is the
+    # defect. A temporary state home keeps the person's store untouched:
+    # the scratch dir is removed at the end, after its own line says
+    # where the state was.
+    state_home = Path(tempfile.mkdtemp(prefix="sdk-example-state-"))
+    print(f"state home for this run: {state_home}")
+    env = dict(os.environ)
+    env["HOME"] = str(state_home)
+    env["DELFIN_SCRATCH_STATE"] = str(state_home)
+
     # 1. A scripted session, saved to the store at its end.
-    saved = worker(args.fake, workspace, ["--fake-save"])
+    saved = worker(args.fake, workspace, ["--fake-save"], env)
     send(saved.stdin, 1, "initialize", {"protocolVersion": 1})
     init = response(saved, 1)
     session_id = init["result"]["session"]["sessionId"]
@@ -84,7 +99,7 @@ def main() -> int:
     print(f"saved session {session_id[:8]}")
 
     # 2. Resume it: same id, same store, the history kept.
-    resumed = worker(args.fake, workspace, ["--resume", session_id])
+    resumed = worker(args.fake, workspace, ["--resume", session_id], env)
     send(resumed.stdin, 1, "initialize", {"protocolVersion": 1})
     resumed_init = response(resumed, 1)
     resumed_id = resumed_init["result"]["session"]["sessionId"]
@@ -96,7 +111,7 @@ def main() -> int:
 
     # 3. Fork it: a copy under a new id; the original stays.
     forked = worker(args.fake, workspace,
-                    ["--resume", session_id, "--fork-session"])
+                    ["--resume", session_id, "--fork-session"], env)
     send(forked.stdin, 1, "initialize", {"protocolVersion": 1})
     forked_init = response(forked, 1)
     forked_id = forked_init["result"]["session"]["sessionId"]
@@ -104,6 +119,9 @@ def main() -> int:
           f"(new id: {forked_id != session_id})")
     send(forked.stdin, 2, "session.shutdown", {})
     forked.stdin.close()
+    # The scratch state home is the example's own: the person's real
+    # ~/.delfin keeps none of it, whatever the run did above.
+    shutil.rmtree(state_home, ignore_errors=True)
     return forked.wait()
 
 
