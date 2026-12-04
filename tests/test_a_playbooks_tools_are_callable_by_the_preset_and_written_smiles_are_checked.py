@@ -252,3 +252,84 @@ def test_control_a_plain_draft_still_carries_only_api_fields(home):
     body = out["draft"]["body"]
     assert body["name"] == "t" and body["collection_id"] == 3
     assert "scheme_check" not in body
+
+
+# ---------------------------------------------------------------------------
+# the documented JSON-string shape of `materials` through the MCP entry point
+# ---------------------------------------------------------------------------
+
+def test_materials_passed_as_the_documented_json_string_are_still_checked(home):
+    """``tool_eln_draft`` documents ``materials`` as a JSON object STRING, so
+    that is the shape a specialist sends. The mismatch check must see the
+    SMILES in it and refuse; the draft must not be filed empty.
+
+    Falsifying input: materials given as ``'{"products": [{"smiles":
+    "CCOc1ccccc1"}]}'`` -- the documented shape -- against a scheme whose
+    product is ``CCc1ccccc1``. Found by a real run of the product: the
+    string reached ``_draft`` unparsed, ``_materials_beyond_checked_scheme``
+    returned [] for it, and ``draft_body`` then dropped it, so the draft was
+    filed with NO materials and NO refusal -- quieter than a wrong draft.
+    """
+    from delfin.ops_server import server
+    out = json.loads(server.tool_eln_draft(
+        element="reaction", name="t", collection_id=3,
+        materials=json.dumps({"products": [{"smiles": "CCOc1ccccc1"}]}),
+        scheme=json.dumps(VALID_SCHEME)))
+    assert out.get("code") == "scheme_mismatch", out
+    assert "CCOc1ccccc1" in json.dumps(out)
+
+
+def test_control_materials_as_the_documented_json_string_still_file_normally(home):
+    """The documented string shape that the scheme covers keeps working:
+    the parse must not turn a legitimate string into a refusal, and the
+    materials must reach the draft body."""
+    from delfin.ops_server import server
+    out = json.loads(server.tool_eln_draft(
+        element="reaction", name="t", collection_id=3,
+        materials=json.dumps({"reactants": [7, 8]}),
+        scheme=json.dumps(VALID_SCHEME)))
+    assert out.get("code") == "needs_approval", out
+    assert out["draft"]["body"].get("materials") == {"reactants": [7, 8]}, out
+
+
+def test_a_materials_string_that_is_not_json_is_refused_not_silently_dropped(home):
+    """A malformed materials string is a caller error with an answer, like a
+    malformed ``scheme`` (``code: bad_scheme``), never a draft filed without
+    the materials the person was shown a count of."""
+    from delfin.ops_server import server
+    out = json.loads(server.tool_eln_draft(
+        element="reaction", name="t", collection_id=3,
+        materials="{not json", scheme=json.dumps(VALID_SCHEME)))
+    assert out.get("code") == "bad_materials", out
+    assert "draft" not in out, out
+
+
+def test_the_writer_refuses_a_non_object_materials_from_any_route(home):
+    """Defence in depth behind the entry point: a non-object ``materials``
+    reaching ``draft_body`` directly is refused with ``bad_materials``, not
+    dropped. This is the second route -- ``eln_tools.execute`` is public --
+    and before the fix it silently produced an empty draft here.
+
+    Falsifying input: ``materials='{"reactants": [7]}'`` as a STRING passed
+    straight to the executor, bypassing ``tool_eln_draft``.
+    """
+    from delfin.lab import eln_tools
+    out = json.loads(eln_tools.execute("eln_draft", {
+        "element": "reaction", "name": "t", "collection_id": 3,
+        "materials": '{"reactants": [7]}',
+        "scheme": VALID_SCHEME}, None))
+    assert out.get("code") == "bad_materials", out
+    # The executor's refusal envelope always carries a ``draft`` key; the
+    # contract is that no draft BODY was built, so nothing can be approved.
+    assert not (out.get("draft") or {}).get("body"), out
+
+
+def test_control_an_empty_vessel_draft_is_still_legal(home):
+    """The behaviour the writer must keep: NO materials at all is a legal
+    draft -- a person may want the empty vessel first -- so the new refusal
+    must fire on a wrong shape only, never on absence."""
+    from delfin.lab import eln_tools
+    out = json.loads(eln_tools.execute("eln_draft", {
+        "element": "reaction", "name": "t", "collection_id": 3}, None))
+    assert out.get("code") == "needs_approval", out
+    assert "materials" not in out["draft"]["body"], out

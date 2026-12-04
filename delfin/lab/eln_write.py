@@ -132,6 +132,21 @@ def draft_body(element: str, fields: dict) -> dict:
         materials = data.pop("materials", None)
         if isinstance(materials, dict) and materials:
             out["materials"] = materials
+        elif materials:
+            # A non-empty materials that is not an object is REFUSED, never
+            # dropped: dropping it filed a draft with no materials while the
+            # caller believed it had supplied them, and the scheme-mismatch
+            # guard -- which reads this value -- had already seen nothing to
+            # compare, so it certified an empty draft. That happened through
+            # the documented JSON-string shape before the entry point parsed
+            # it; a second route to this function must not reopen it.
+            raise WriteRefused(
+                "materials must be a JSON object (for example "
+                '{"reactants": [{"smiles": "..."}]}); a reaction draft '
+                "cannot carry it in any other shape, and it is not dropped "
+                "silently because the approval a person signs shows the "
+                "material counts.",
+                code="bad_materials")
         # A reaction with no materials is still a legal draft on the
         # server (its materials are an empty list); it is NOT treated as
         # an error, because a person may want the empty vessel first.
