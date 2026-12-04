@@ -327,12 +327,52 @@ def _shell_output(payload: dict) -> "str | None":
     """
     if "exit_code" not in payload:
         return None
+    # The reader rule is TerminalAgent._shell_lines' (repl.py): a refusal
+    # names itself first -- api_client puts the reason the command never
+    # ran ("the sandbox could not be applied, so the command did not
+    # run ...") in `error`, with both halves blank. Measured on the
+    # branch that shipped the unwrap: that payload drew "(no output)"
+    # and the reason was nowhere on screen.
+    if payload.get("error"):
+        code = payload.get("exit_code")
+        refused = "refused: " + _WS_RE.sub(
+            " ", str(payload["error"]).strip())
+        if code not in (0, None):
+            refused += f"\n(exit {code})"
+        return refused
     if not any(field in payload for field in _SHELL_FIELDS):
         return None
     parts = [payload.get(field) for field in _SHELL_FIELDS]
     if not all(isinstance(p, str) for p in parts if p is not None):
         return None
-    return "\n".join(p for p in parts if p is not None and p.strip())
+    joined = "\n".join(p for p in parts if p is not None and p.strip())
+    code = payload.get("exit_code")
+    if not joined.strip():
+        if code not in (0, None):
+            # `false`, a grep with no match: the exit code is the ONLY
+            # thing the command said. meta.ok stays True for a non-zero
+            # exit, so a row without the marker hides the failure.
+            joined = f"(exit {code})"
+        else:
+            # Both halves blank on a SUCCESSFUL command: if another
+            # carrying field holds content, that is the answer -- the
+            # old single-field unwrap answers for it (measured:
+            # {"exit_code": 0, "stderr": "", "result": "42"} drew
+            # "(no output)" where the blank halves won the race).
+            others = [payload[f] for f in _CARRYING_FIELDS if f in payload]
+            if any(isinstance(v, str) and v.strip() for v in others):
+                return None
+    elif code not in (0, None):
+        joined += f"\n(exit {code})"
+    notes = payload.get("notes")
+    if isinstance(notes, (list, tuple)) and notes:
+        # IO2 warn findings ride in the result so they are not silent.
+        note_lines = [f"note: {_WS_RE.sub(' ', str(n).strip())}"
+                      for n in notes if str(n).strip()]
+        if note_lines:
+            joined = "\n".join(([joined] if joined.strip() else [])
+                               + note_lines)
+    return joined
 
 
 def _envelope_carrying(output: str) -> str | None:
@@ -806,14 +846,25 @@ def tool_result_line(name: str, output: str, *, meta: dict | None = None,
         # A one-line JSON envelope whose packaging neither unwrap could
         # recover -- the head slice destroyed the middle, so the line the
         # reader sees is no longer valid JSON and the payload inside it
-        # is gone. Only the SHELL-envelope shape (it names a carrying
-        # field) reaches this branch: JSON that carries no output-like
-        # field is data, not packaging, and a lone flag is not a payload --
-        # both keep the count-and-tail behaviour above. Showing the
-        # destroyed packaging would name fields the answer is not in
-        # ("exit_code", "elapsed_s"); say what happened instead.
-        if any(f'"{field}"' in output for field in _CARRYING_FIELDS):
-            return ("  ⎿ " + theme.red(
+        # is gone. Only a DESTROYED envelope reaches this branch: if the
+        # text still parses, its data is readable and the count-and-tail
+        # path below shows it -- the unwraps above declined it for a
+        # reason (data with no single carrying field, a null value),
+        # not because the packaging was destroyed. Measured on the
+        # branch that shipped this guard: intact payloads
+        # ({"result": -76.4, "units": "Eh"}, {"output": null}, ...) were
+        # hidden behind this line, because the old test was a substring
+        # match that never asked whether the JSON was still valid.
+        try:
+            json.loads(output)
+            parses = True
+        except ValueError:
+            parses = False
+        if not parses and (
+                any(f'"{field}"' in output for field in _CARRYING_FIELDS)
+                or '"exit_code"' in output):
+            # A cut is a display limit, not an error: dim, not red.
+            return ("  ⎿ " + theme.dim(
                 "result packaging cut for display — payload not shown "
                 "here; /trace has the full result"))
 
