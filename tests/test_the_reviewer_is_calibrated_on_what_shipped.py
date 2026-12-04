@@ -141,7 +141,12 @@ def test_the_corpus_is_the_merges_the_deep_reviews_named():
     scores nothing.
     """
     defects = replay.items("defect")
-    assert len(defects) == 7, f"{len(defects)} defect items; the protocol names 7"
+    # The population grew with the second deep-review set (2026-12-03/04): the
+    # seven the first protocol named plus the six two independent reviewers
+    # found in ONE diff. Asserted as a floor and a per-item property rather
+    # than the count alone, because a count that is only compared to itself
+    # says nothing about the matcher.
+    assert len(defects) >= 13, f"{len(defects)} defect items; 13 are labelled"
     for item in defects:
         assert item.files, f"{item.id}: no file to match a finding against"
         assert item.mechanisms, f"{item.id}: no mechanism to match a claim against"
@@ -220,7 +225,7 @@ def test_the_replay_runs_through_the_swarm_command(tmp_path, monkeypatch):
     assert rc == 0
     rec = json.loads(out.read_text())
     got = rec["models"]["alias-test"]
-    assert got["of"] == 7 and got["controls"] >= 3
+    assert got["of"] == len(replay.items("defect")) and got["controls"] >= 5
     assert got["caught"] == 1, got
     assert got["false_findings"] == 0, got
     assert rec["requests"] == len(replay.ITEMS), "one repeat replays every item once"

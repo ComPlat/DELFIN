@@ -2942,6 +2942,24 @@ def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     dry_run = "--push" not in argv
     argv = [a for a in argv if a not in ("--dry-run", "--push")]
+    if "--write-corpus-bundle" in argv:
+        # The shipped bundle is what lets the replay run in a tree with no
+        # history (a real-run workspace is a git archive copy). Generated here,
+        # from the history, so the two cannot drift without the change
+        # appearing in the diff.
+        from . import replay
+        i = argv.index("--write-corpus-bundle")
+        rest = [a for a in argv[i + 1:] if not a.startswith("-")]
+        rev = rest[0] if rest else "origin/main"
+        try:
+            got = replay.write_bundle(base_rev=rev)
+        except RuntimeError as exc:
+            print(f"the corpus bundle was not written: {exc}", flush=True)
+            return 1
+        print(f"wrote {replay.REPLAY_BUNDLE}: {got['diffs']} diffs, "
+              f"{got['prompts']} instruction(s), {got['bytes']} bytes",
+              flush=True)
+        return 0
     if "--replay" in argv:
         # The calibration re-run the corpus forces (``corpus_digest`` covers
         # REVIEW_SYSTEM, so a changed instruction invalidates every stored

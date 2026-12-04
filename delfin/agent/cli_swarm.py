@@ -296,6 +296,12 @@ def configure_parser(
                         "instruction REV carries and the current one; report "
                         "recall before -> after beside what each cost "
                         "(default REV: origin/main)")
+    w.add_argument("--write-corpus-bundle", nargs="?", const="origin/main",
+                   default=None, metavar="REV",
+                   help="Regenerate the shipped corpus bundle (the diffs and "
+                        "the instruction at REV) from this checkout's history, "
+                        "so --replay and --compare run in a tree with no "
+                        "history, such as a real run's workspace")
     w = wsub.add_parser("land-test",
                         help="Run the lander's test duty: the tests that consume "
                              "the change, branch and base, compared test by test")
@@ -354,6 +360,8 @@ def _cmd_wave(args: argparse.Namespace) -> int:
         return 0
     if verb == "land":
         from .swarm import land
+        if args.write_corpus_bundle is not None:
+            return land.main(["--write-corpus-bundle", args.write_corpus_bundle])
         if args.replay is not None:
             argv = ["--replay", *args.replay, "--repeats", str(args.repeats)]
             if args.compare is not None:

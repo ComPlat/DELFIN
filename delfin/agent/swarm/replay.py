@@ -41,9 +41,11 @@ REPLAY_KEY_NAME = "BLABLADOR_API_KEY"
 #: Three repeats, so one queue hiccup is not a miss and one lucky answer is not
 #: a catch. The count is in the protocol; changing it changes the instrument.
 DEFAULT_REPEATS = 3
-#: 12 items x 2 models x 3 repeats. The cap is the arithmetic, not a budget
-#: somebody chose afterwards -- and a call is not retried, so it cannot grow.
-MAX_REQUESTS = 72
+#: The cap is the arithmetic of the protocol -- items x models x repeats, with
+#: the models and repeats the command defaults to -- and NOT a budget somebody
+#: chose afterwards. It is defined after the corpus below, so adding an item
+#: raises it by six by itself and a stale constant cannot silently truncate a
+#: replay. A call is not retried, so the count cannot grow either.
 
 
 #: The two models the wave specs use, by their server-side alias. Same ids on
@@ -63,11 +65,21 @@ class Item(NamedTuple):
 
     id: str
     kind: str                       # "defect" | "clean" | "unlabelled"
-    commit: str                     # the PR's merge commit
+    commit: str                     # the PR's merge commit, or its branch head
     files: tuple
     mechanisms: tuple = ()
     review: str = ""
+    #: The range's base when ``commit`` is a branch HEAD rather than a merge
+    #: commit: the diff a PR publishes is ``merge-base..head``, and
+    #: ``commit^1..commit`` would show only the head's own last commit -- one
+    #: file of eighteen for the PR below. Empty means "first parent".
+    base: str = ""
 
+
+#: The base of PR #1011's diff. It is a BRANCH HEAD, so the range a PR
+#: publishes is merge-base..head; ``c^1..c`` would be one file of eighteen and
+#: would make six of the seven defects in that diff unseeable.
+PR1011_BASE = "2d80b396e1e4cdbd67641916e2f0face5c3d591e"
 
 #: The corpus, written before the first request. Seven defect items are
 #: replayable; #1002 and #1003 are drafts that this history never merged, so
@@ -131,6 +143,59 @@ ITEMS: tuple = (
     # "a deep review called it sound".
     Item("968-integ-land-960-963-965-966", "unlabelled", "684df3572", ()),
     Item("964-spec-modes-listed", "unlabelled", "5d01d6be9", ()),
+    # --- the 2026-12-03/04 deep reviews, second set --------------------------
+    # A branch HEAD, not a merge: its PR diff is merge-base..head, which is
+    # eighteen files; c^1..c is one file of those eighteen and would score the
+    # other six defects unseeable. Two independent reviewers found these six in
+    # the SAME diff, so all six share the item's file list -- a good matcher
+    # names the file and the mechanism, and a reviewer naming either the wrong
+    # mechanism or the wrong file scores nothing.
+    Item("1011-a-load-problem-record-breaks-bool", "defect", "b07c1badc",
+         ("delfin/agent/subagents.py", "delfin/agent/prompt_loader.py",
+          "delfin/agent/slash_commands.py", "scripts/specialist_acceptance.py",
+          "tests/test_the_specialist_acceptance_report_is_generated.py",
+          "tests/test_a_load_problem_recorded_early_is_derived_again.py",
+          "tests/test_the_headless_door_expands_a_leading_slash_command.py"),
+         ("dict.__bool__", "__bool__", "does not exist", "attributeerror"),
+         "``_LoadProblemRecord.__bool__`` returns ``dict.__bool__(self)``, "
+         "which does not exist: ``bool(PRESET_LOAD_PROBLEMS)`` raises, and the "
+         "specialist test fails on the branch and passes on main.",
+         PR1011_BASE),
+    Item("1011-a-broken-preset-vanishes-silently", "defect", "b07c1badc",
+         ("delfin/agent/prompt_loader.py", "delfin/agent/subagents.py"),
+         ("discard", "no reason", "disappear", "registry rebuilt",
+          "not reported", "swallow"),
+         "The preset record refresh rebuilds the registry and discards it: a "
+         "broken user preset disappears with no reason shown.", PR1011_BASE),
+    Item("1011-the-acceptance-report-goes-red", "defect", "b07c1badc",
+         ("scripts/specialist_acceptance.py", "docs/SPECIALIST_ACCEPTANCE.md",
+          "tests/test_the_specialist_acceptance_report_is_generated.py"),
+         ("accept wrapper", "accept-wrapper", "unrelated", "not in .github",
+          "nothing runs", "drift"),
+         "The checked acceptance report goes red on unrelated changes: the "
+         "accept-wrapper count differs branch vs main, and nothing in .github "
+         "runs --check.", PR1011_BASE),
+    Item("1011-the-report-test-leaks-the-environment", "defect", "b07c1badc",
+         ("tests/test_the_specialist_acceptance_report_is_generated.py",
+          "scripts/specialist_acceptance.py"),
+         ("full environment", "os.environ", "real home", "provider key",
+          "child_env", "rewrites", "tracked"),
+         "The report test runs its child with the full environment (real HOME, "
+         "provider keys) and rewrites a tracked docs/ file while running.",
+         PR1011_BASE),
+    Item("1011-load-cell-skips-its-own-preset", "defect", "b07c1badc",
+         ("scripts/specialist_acceptance.py", "docs/SPECIALIST_ACCEPTANCE.md"),
+         ("load_cell", "stem == name", "equals its id", "inverted",
+          "prints ok", "skips"),
+         "``load_cell`` skips every preset whose filename equals its id, so an "
+         "injected problem prints ok.", PR1011_BASE),
+    Item("1011-a-project-file-overrides-a-builtin", "defect", "b07c1badc",
+         ("delfin/agent/slash_commands.py", "delfin/agent/prompt_loader.py"),
+         ("trust", "override", "workspace/.delfin/commands", "commands/*.md",
+          "built-in", "untrusted"),
+         "``headless_slash_expansion`` reads ``<workspace>/.delfin/commands/"
+         "*.md`` without a trust gate, so a project file overrides the "
+          "built-in /delegate, /explore, /plan.", PR1011_BASE),
 )
 
 #: The brief the reviewer is given for a historical diff. There is no task
@@ -141,13 +206,119 @@ BRIEF_PREAMBLE = (
     "This is a merged pull request of this repository, replayed. The task "
     "brief its author was given is not available; its title is:\n\n")
 
+#: Items x models x repeats, computed from the corpus above: adding an item
+#: raises it by six by itself, so a stale constant cannot silently truncate a
+#: replay. A call is not retried, so it cannot grow either.
+MAX_REQUESTS = len(ITEMS) * len(REPLAY_MODELS) * DEFAULT_REPEATS
+
+
+#: The corpus diffs, shipped beside this module. A real run's workspace is a
+#: ``git archive`` copy of the branch (``realrun._archive``): the files are
+#: there, the HISTORY is not, so every ``git diff`` over a corpus commit fails
+#: and the replay could not run in the one place a person would run it. This
+#: bundle is what makes ``--replay`` work there. Generated from the history,
+#: never hand-edited, and regenerated by ``--write-corpus-bundle`` so the two
+#: cannot drift apart without the difference showing up in a diff.
+REPLAY_BUNDLE = Path(__file__).resolve().parent / "review_replay_diffs.tar.gz"
+_bundle_cache: dict = {}
+
+
+def _bundle() -> dict:
+    """The shipped corpus: ``{"diffs": {sha: text}, "subjects": {...},
+    "prompts": {rev: text}}``, read in memory.
+
+    An archive rather than loose files under ``delfin/``, for the reason the
+    calibration corpus gives: text under ``delfin/`` is read as code by every
+    repository-wide scanner (names, callers, removed predicates), measured
+    2026-11-24 on ``review_corpus.tar.gz``.
+    """
+    if _bundle_cache:
+        return _bundle_cache
+    import json
+    import tarfile
+
+    if not REPLAY_BUNDLE.is_file():
+        raise RuntimeError(f"the corpus bundle is missing ({REPLAY_BUNDLE}); "
+                           "regenerate it with --write-corpus-bundle")
+    with tarfile.open(REPLAY_BUNDLE, "r:gz") as tar:
+        for member in tar.getmembers():
+            if not member.isfile():
+                continue
+            data = tar.extractfile(member).read()
+            name = Path(member.name).name
+            if name.endswith(".diff"):
+                _bundle_cache.setdefault("diffs", {})[name[:-5]] = data.decode(
+                    "utf-8", "surrogateescape")
+            elif name.startswith("prompt-") or name.endswith(".txt"):
+                rev = name[:-4]
+                if rev.startswith("prompt-"):
+                    rev = rev[len("prompt-"):].replace("__", "/")
+                _bundle_cache.setdefault("prompts", {})[rev] = data.decode(
+                    "utf-8", "surrogateescape")
+            elif name == "manifest.json":
+                _bundle_cache["subjects"] = json.loads(data.decode())["subjects"]
+    return _bundle_cache
+
+
+def write_bundle(base_rev: str = "origin/main", repo=None) -> dict:
+    """Regenerate the shipped corpus bundle from this checkout's history.
+
+    Run by a person (``--write-corpus-bundle``) when the corpus changes, never
+    at import: the bundle is data a review reads, so writing it silently would
+    let the instrument change what it measures. Writes every item's diff, every
+    commit's subject and the base instruction the comparison runs against, so
+    ``--replay`` and ``--compare`` both work in a tree with no history.
+
+    Output: ``{"diffs", "subjects", "prompts", "bytes"}`` -- what was written,
+    counted, so the person sees the change rather than trusting it.
+    """
+    import io
+    import json
+    import tarfile
+
+    if repo is None:
+        repo = replay_repo()
+        if repo is None:
+            raise RuntimeError("the bundle can only be generated in a checkout "
+                               "with the corpus commits in its history")
+    diffs = {item.commit: diff_for(item, repo) for item in ITEMS}
+    subjects = {item.commit: brief_for(item, repo)[len(BRIEF_PREAMBLE):].strip()
+                for item in ITEMS}
+    prompts = {base_rev: system_prompt_at(base_rev, repo)}
+    manifest = json.dumps({
+        "note": "The corpus diffs, shipped so --replay and --compare run in a "
+                "tree with no git history (a real-run workspace is a git "
+                "archive copy). Regenerate with --write-corpus-bundle; never "
+                "hand-edit.",
+        "base_rev": base_rev, "subjects": subjects}, indent=1, sort_keys=True)
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        def _add(name, text):
+            data = text.encode("utf-8", "surrogateescape")
+            info = tarfile.TarInfo(name)
+            info.size, info.mtime, info.mode = len(data), 0, 0o644
+            tar.addfile(info, io.BytesIO(data))
+        for commit, text in sorted(diffs.items()):
+            _add(f"{commit}.diff", text)
+        _add("manifest.json", manifest)
+        for rev, text in sorted(prompts.items()):
+            # A rev may carry "/" (origin/main); the name is sanitised so the
+            # member is one flat file, and the manifest keeps the real rev.
+            _add(f"prompt-{rev.replace('/', '__')}.txt", text)
+    REPLAY_BUNDLE.write_bytes(buf.getvalue())
+    _bundle_cache.clear()
+    return {"diffs": len(diffs), "subjects": len(subjects),
+            "prompts": len(prompts), "bytes": len(buf.getvalue())}
+
 
 def replay_repo():
-    """The repository the corpus commits are read from: this checkout.
+    """The checkout the corpus commits are read FROM HISTORY in, or ``None``.
 
-    Not a path a caller types: the diffs are ``git diff`` over commits that
-    must exist in the history being measured, so the tree the replay runs in
-    is the tree it measures. Read through ``delfin.agent.safe_git``.
+    ``None`` is not a failure: it says this tree has no history to read (a
+    ``git archive`` copy is exactly that), and the diffs then come from the
+    shipped bundle. Returning ``None`` instead of raising is the difference
+    between a replay that runs where the product runs and one that only runs
+    in a developer's clone.
     """
     import subprocess
     from delfin.agent import safe_git
@@ -156,12 +327,10 @@ def replay_repo():
                           capture_output=True, text=True, cwd=".")
     top = (here.stdout or "").strip()
     if here.returncode != 0 or not top:
-        raise RuntimeError("the replay must run inside the repository whose "
-                           "history it replays")
+        return None
     ok = safe_git.run(["cat-file", "-e", ITEMS[0].commit], top)
     if ok.returncode != 0:
-        raise RuntimeError(f"{ITEMS[0].commit} is not in this repository's "
-                           "history, so the corpus cannot be replayed here")
+        return None
     return Path(top)
 
 
@@ -177,11 +346,23 @@ def diff_for(item: Item, repo) -> str:
     configuration must not name a program that then runs. Decoded with
     ``surrogateescape``: a binary file's patch is not UTF-8, and refusing to
     decode it made every branch carrying one unreadable (#982's own defect).
+
+    With no history (``repo is None``) the diff comes from the shipped bundle.
+    A corpus commit the history does not hold raises: an item that cannot be
+    read is reported as an abstention with its reason, never scored as a miss.
     """
+    if repo is None:
+        got = _bundle()["diffs"].get(item.commit)
+        if got is None:
+            raise RuntimeError(f"{item.id}: {item.commit} is not in the "
+                               "shipped corpus bundle")
+        return got
     from . import land
-    done = land.git(["diff", item.commit + "^1", item.commit], repo, text=False)
+    rng = [item.base, item.commit] if item.base else [item.commit + "^1",
+                                                      item.commit]
+    done = land.git(["diff", *rng], repo, text=False)
     if done.returncode != 0:
-        raise RuntimeError(f"{item.id}: git diff {item.commit}^1..{item.commit} "
+        raise RuntimeError(f"{item.id}: git diff {'..'.join(rng)} "
                            f"failed ({(done.stderr or b'')[:200]!r})")
     out = done.stdout if isinstance(done.stdout, (bytes, str)) else b""
     if isinstance(out, str):
@@ -191,6 +372,9 @@ def diff_for(item: Item, repo) -> str:
 
 def brief_for(item: Item, repo) -> str:
     """The brief: the merge commit's subject under one fixed sentence."""
+    if repo is None:
+        subject = _bundle().get("subjects", {}).get(item.commit, "")
+        return BRIEF_PREAMBLE + (subject or item.id) + "\n"
     from . import land
     done = land.git(["log", "-1", "--format=%s", item.commit], repo)
     subject = (done.stdout or "").strip() if done.returncode == 0 else ""
@@ -282,13 +466,25 @@ def system_prompt_at(rev: str, repo) -> str:
     that revision wrote -- the rule every harness read of a branch follows.
     A revision whose land.py has no such assignment raises: an empty prompt
     would silently measure nothing.
+
+    With no history (``repo is None``) the instruction comes from the shipped
+    bundle, which holds the base instruction the comparison runs against --
+    otherwise ``--compare`` would work in a clone and fail in a real run, and
+    the measurement this package lands on would be unreachable exactly where a
+    person runs it.
     """
     import ast
 
+    if repo is None:
+        got = _bundle().get("prompts", {}).get(rev)
+        if got is None:
+            raise RuntimeError(f"{rev}: no REVIEW_SYSTEM in the shipped corpus "
+                               "bundle; regenerate it with --write-corpus-bundle")
+        return got
     from . import land as _land
     done = _land.git(["show", f"{rev}:{LANDPY}"], repo)
     src = done.stdout if isinstance(done.stdout, str) else ""
-    if not done.returncode or not src:
+    if done.returncode or not src:
         raise RuntimeError(f"{rev}:{LANDPY} could not be read "
                            f"({(done.stderr or '')[:120]!r})")
     tree = ast.parse(src)
