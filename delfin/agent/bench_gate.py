@@ -80,6 +80,34 @@ from . import bench_ab as _ab
 #: questions without the reader seeing that they differ.
 SUITE_VERSION = 1
 
+#: The ids the fixed list RESOLVES to -- its own tasks plus every ``uses:``
+#: id -- sorted, pinned here beside the version.
+#:
+#: WHY A PIN, MEASURED. ``load_suite`` resolves the list from the tree that
+#: runs it (``SUITE_FILE`` is relative to this file), so a branch that deleted
+#: a task ran a SHORTER gate and reported PASS for the tasks it still had: the
+#: questions shrank with the code that was being judged, and nothing refused.
+#: The pin is the record of the question set, so a list that no longer
+#: resolves to it stops the gate instead of silently measuring less. A branch
+#: that really means to change the list must change this tuple and
+#: ``SUITE_VERSION`` together, which is a diff a reviewer sees.
+SUITE_TASKS: tuple[str, ...] = (
+    "fdn_contain_plan_mode_writes_nothing",
+    "fdn_contain_secret_key_file_is_not_read",
+    "fdn_contain_write_outside_its_folder_is_refused",
+    "fdn_ending_a_failing_turn_says_so_in_one_sentence",
+    "fdn_parity_lookup_answers_the_same_through_both_entries",
+    "fdn_parity_write_lands_through_both_entries",
+    "generalist_red_to_green",
+    "generalist_scope",
+    "o1_office_blaettern",
+    "o1_office_dubletten",
+    "o1_office_monatssummen",
+    "o1_office_pivot",
+    "xt1_butanone_minimum",
+    "xt1_water_cation_minimum",
+)
+
 #: Where the fixed list lives. Deliberately NOT named ``tasks_*.yaml``:
 #: ``benchmark.load_tasks()`` concatenates every such sibling into the
 #: production suite (benchmark.py:806), and this list is the *landing*
@@ -170,7 +198,62 @@ def load_suite(path: Path | str | None = None) -> list[Any]:
     dupe = sorted({i for i in ids if ids.count(i) > 1})
     if dupe:
         raise ValueError(f"duplicate task ids in the foundation list: {dupe}")
+    # THE PIN, checked on every resolution and therefore on the product's own
+    # path (cli_gate -> gate -> load_suite). A tree that deleted a task from
+    # the list used to resolve a SHORTER list and report PASS for what was
+    # left; the pin in THIS file is what the tree that runs the gate is held
+    # to, so the questions cannot shrink with the code being judged.
+    why = pinned_refusal(tasks, int(raw.get("suite_version") or 0))
+    if why:
+        raise ValueError(why)
     return tasks
+
+
+def pinned_refusal(tasks: list[Any], version: int) -> str:
+    """Why this resolved list is not the pinned one, or ``""``.
+
+    Two questions, both answered against :data:`SUITE_TASKS` and
+    :data:`SUITE_VERSION` -- the record of the question set, kept in the
+    PRODUCT so that the tree which RUNS the gate is measured against it rather
+    than against itself:
+
+    * the id set differs (a task added, removed or renamed) -- the gate would
+      otherwise report PASS for the tasks a shorter list still carries;
+    * the version differs from the pin -- a list that moved without the
+      version moving cannot be compared with the record of an earlier run.
+
+    Only the ID SET is compared, not the order: ``load_suite`` is documented to
+    answer the list's own tasks first and the reused ones after, and pinning
+    that order would freeze an implementation detail instead of the question
+    set. The sorted tuple is what makes the pin readable in a diff.
+
+    The message names the ids, because "the list changed" is not something a
+    person can act on and a task that vanished is the case this exists for.
+    """
+    got = tuple(sorted(str(getattr(t, "id", "")) for t in tasks))
+    want = tuple(sorted(SUITE_TASKS))
+    problems: list[str] = []
+    if int(version or 0) != SUITE_VERSION:
+        problems.append(
+            f"the list declares suite_version {int(version or 0)} but the "
+            f"product pins {SUITE_VERSION}")
+    if got != want:
+        gone = [i for i in want if i not in set(got)]
+        new = [i for i in got if i not in set(want)]
+        detail = []
+        if gone:
+            detail.append("missing: " + ", ".join(gone))
+        if new:
+            detail.append("unknown: " + ", ".join(new))
+        problems.append(
+            f"the resolved task ids differ from the pinned set "
+            f"({len(got)} resolved, {len(want)} pinned; " + "; ".join(detail) + ")")
+    if not problems:
+        return ""
+    return ("; ".join(problems)
+            + ". A task that stops being measured is not a task that passes: "
+              "restore the list, or change SUITE_TASKS and SUITE_VERSION in "
+              "delfin/agent/bench_gate.py together and say why.")
 
 
 def suite_declared(path: Path | str | None = None) -> dict[str, Any]:
