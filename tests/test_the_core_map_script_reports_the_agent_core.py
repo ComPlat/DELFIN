@@ -49,6 +49,8 @@ def _fixture_repo(tmp_path: Path) -> Path:
         "_CACHE = {}\n"
         "_DERIVED = {k: k for k in range(3)}\n"
         "_CONST = 42\n"
+        "_FILLED = {}\n"
+        "_FILLED['k'] = 1\n"
         "\n"
         "class Thing:\n"
         "    def method(self):\n"
@@ -72,14 +74,26 @@ def test_the_script_reports_symbols_mutables_and_big_functions(tmp_path):
         capture_output=True, text=True, timeout=300)
     assert res.returncode == 0, res.stderr
     rep = json.loads(res.stdout)
-    assert rep["schema"] == "delfin-core-map/1"
+    # Schema 2: fan-in is counted by imported name and split by role, the
+    # import graph separates import-time from deferred edges, and state is
+    # classified instead of counted. `mutable_state` and `symbols` keep
+    # their names, so a reader of the old report still finds them.
+    assert rep["schema"] == "delfin-core-map/2"
     (rec,) = rep["files"]
     names = {s["name"] for s in rec["symbols"]}
     assert {"_CACHE", "_DERIVED", "_CONST", "Thing", "short",
             "long_fn"} <= names
     mut = {m["name"] for m in rec["mutable_state"]}
-    # the dict literal and the dict comprehension count; the int does not
-    assert {"_CACHE", "_DERIVED"} <= mut and "_CONST" not in mut
+    # The distinction this measurement exists to make: a container literal
+    # nothing ever writes afterwards is a constant table, not runtime
+    # state. `_FILLED` IS written after it is bound, so it is the only
+    # mutable one; the int is not a container at all.
+    assert mut == {"_FILLED"}, mut
+    kinds = {e["name"]: e["kind"] for e in rec["state"]["entries"]}
+    assert kinds["_FILLED"] == "mutable-container"
+    assert kinds["_CACHE"] == "constant-table"
+    assert kinds["_DERIVED"] == "constant-table"
+    assert kinds["_CONST"] == "constant"
     big = {b["name"]: b["lines"] for b in rec["big_functions"]}
     assert "long_fn" in big and big["long_fn"] > 300
     assert "short" not in big
