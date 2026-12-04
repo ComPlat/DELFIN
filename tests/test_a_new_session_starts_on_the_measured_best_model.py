@@ -77,12 +77,18 @@ def _dropdown(widget, description):
     return found[0]
 
 
-def _tab(tmp_path, monkeypatch, *, served):
+def _tab(tmp_path, monkeypatch, *, served, saved=None,
+         keys=("BLABLADOR_API_KEY",), switch=True):
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     (tmp_path / "home").mkdir()
-    for name in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "KIT_TOOLBOX_API_KEY"):
+    for name in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "KIT_TOOLBOX_API_KEY",
+                 "BLABLADOR_API_KEY", "DELFIN_SETTINGS_DEFAULTS"):
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("BLABLADOR_API_KEY", "test-key")
+    for name in keys:
+        monkeypatch.setenv(name, "test-key")
+    if saved is not None:
+        (tmp_path / "home" / ".delfin_settings.json").write_text(
+            json.dumps({"agent": saved}))
 
     def _urlopen(req, *a, **k):
         url = req.full_url if hasattr(req, "full_url") else str(req)
@@ -98,8 +104,10 @@ def _tab(tmp_path, monkeypatch, *, served):
     ctx.run_js = lambda script: None
     widget, _refs = T.create_tab(ctx)
     provider = _dropdown(widget, "Provider:")
-    if provider.value != "blablador":
+    if switch and provider.value != "blablador":
         provider.value = "blablador"
+    if not switch:
+        return provider, _dropdown(widget, "Model:")
     return _dropdown(widget, "Model:")
 
 
@@ -127,3 +135,35 @@ def test_offline_the_dashboard_offers_the_ranking_not_the_claude_list(
     assert model.value == RANKED[0]
     assert model.options[0][0].startswith("★ ")
     assert all(lbl.startswith("✓ ") for lbl, _ in model.options[1:])
+
+
+def test_a_saved_choice_wins_over_the_recommendation(tmp_path, monkeypatch):
+    """The ranking fills an empty choice; it never replaces one the person
+    saved -- even when the saved model is not the ranking's head."""
+    provider, model = _tab(tmp_path, monkeypatch, served=LISTING,
+                           saved={"provider": "blablador", "model": RANKED[1]},
+                           switch=False)
+    assert provider.value == "blablador"
+    assert model.value == RANKED[1]
+
+
+def test_a_saved_blablador_provider_is_restored_beside_a_kit_key(
+        tmp_path, monkeypatch):
+    """With a KIT and a Blablador key, a saved Blablador choice used to
+    open on KIT: the restore list named claude, openai and kit only."""
+    provider, model = _tab(tmp_path, monkeypatch, served=LISTING,
+                           saved={"provider": "blablador", "model": "alias-eve"},
+                           keys=("KIT_TOOLBOX_API_KEY", "BLABLADOR_API_KEY"),
+                           switch=False)
+    assert provider.value == "blablador"
+    assert model.value == "alias-eve"
+
+
+def test_the_routers_refusal_moves_the_turn_to_the_next_model():
+    """deepseek-v4.1-flash-at-hzdr is in the ranking; when the router lists
+    it but cannot place it (HTTP 400 "Unsupported model or no available
+    clients", measured 2026-11-22), the turn must fall back, not end."""
+    class _E(Exception):
+        status_code = 400
+    exc = _E("Error code: 400 - {'error': 'Unsupported model or no available clients'}")
+    assert A._is_model_not_found_error(exc)

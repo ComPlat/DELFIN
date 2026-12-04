@@ -8964,7 +8964,7 @@ def create_tab(ctx):
         _saved = (load_settings().get("agent", {}) or {})
         # Restore provider first (updates model options)
         _saved_provider = _saved.get("provider", "")
-        if _saved_provider in ("claude", "openai", "kit"):
+        if _saved_provider in ("claude", "openai", "kit", "blablador"):
             provider_dropdown.value = _saved_provider
             # Load the model list LIVE for the restored provider on EVERY
             # dashboard start, so newly-available models (KIT / Anthropic /

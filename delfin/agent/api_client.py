@@ -34022,6 +34022,10 @@ def _is_model_unavailable_error(exc: Exception) -> bool:
 _MODEL_NOT_FOUND_HINTS = (
     "model not found", "model_not_found", "no such model", "unknown model",
     "model does not exist", "does not exist or you do not have access",
+    # Blablador's router for an id it lists but cannot place right now
+    # (deepseek-v4.1-flash-at-hzdr, 2026-11-22): HTTP 400 "Unsupported model
+    # or no available clients". The turn moves on to the next ranked model.
+    "unsupported model", "no available clients",
 )
 
 
