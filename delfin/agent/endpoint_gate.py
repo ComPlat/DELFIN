@@ -671,6 +671,20 @@ def halve_for_exception(exc: BaseException) -> bool:
     return False
 
 
+def _daily_body_of(exc: Optional[BaseException]) -> str:
+    """The exception text a daily request quota 429 was answered with, or
+    "" when *exc* is no such answer. Never raises."""
+    try:
+        if exc is None:
+            return ""
+        from .daily_quota import DAILY_QUOTA_429_MARKER
+        if DAILY_QUOTA_429_MARKER not in str(exc).lower():
+            return ""
+        return str(exc)
+    except Exception:
+        return ""
+
+
 def report_result(gate: Optional["EndpointGate"], *,
                   base_url: str = "", model: str = "",
                   exception: Optional[BaseException] = None,
@@ -681,13 +695,39 @@ def report_result(gate: Optional["EndpointGate"], *,
     the round failed (halve when it was congestion); otherwise a first
     byte within :data:`_QUICK_SUCCESS_S` counts toward the climb.  Never
     raises.
+
+    The provider's DAILY REQUEST quota rides along here because this is
+    the one function the round loop calls with every request's outcome
+    (api_client's gate slot hands its result in on every exit path).
+    Two things happen on a daily-quota 429, neither of which the
+    congestion path may do:
+
+    * the shared counter is corrected from the endpoint's own numbers
+      (field case 2026-12-01: nothing counted the 2,000/day key, so the
+      swarm only learned the quota was gone by every member dying on it);
+    * the adaptive limit is NOT halved. The key is spent, not the
+      endpoint congested -- halving punished every later request for
+      hours over a ceiling that a backoff cannot outlast.
     """
     if not isinstance(gate, EndpointGate) or not gate.enabled:
         return
     dirpath = gate._dir()
     if dirpath is None:
         return
+    # The daily request quota sees this outcome first (see the docstring).
+    try:
+        from . import daily_quota as _daily
+        if exception is not None:
+            body = _daily_body_of(exception)
+            if body:
+                # The retry-path call passes base_url; the single-release
+                # `finally` does not -- the gate carries the same URL.
+                _daily.correct_from_429("", base_url or gate.base_url, body)
+    except Exception:
+        pass
     halve = exception is not None and halve_for_exception(exception)
+    if halve and _daily_body_of(exception):
+        halve = False                      # spent key, not congestion
     quick = (exception is None
              and first_byte_s is not None
              and first_byte_s <= _QUICK_SUCCESS_S)
@@ -730,7 +770,22 @@ def for_client(base_url: str, model: str,
     engine (``set_process_interactive``); a caller may also pass it per
     request. An attended TUI, dashboard or phone/messenger session reserves
     the gate's lowest slot, so a person never queues behind headless runs
-    on the same endpoint key."""
+    on the same endpoint key.
+
+    The provider's DAILY REQUEST quota counts the request HERE, at the one
+    place every request round passes through on its way out (the package
+    that gates the request is the package that knows a request is being
+    made; api_client calls this per round and cannot be edited from a
+    contained session). Counting is shared through the runtime dir like
+    the gate state, and it never gates the request itself: a broken
+    counter answers None and the round goes on -- the endpoint stays the
+    authority, and its daily-429 corrects the count (report_result).
+    """
+    try:
+        from . import daily_quota as _daily
+        _daily.count("", base_url)
+    except Exception:
+        pass
     if interactive is _MISSING:
         interactive = _process_interactive
     try:
