@@ -1,9 +1,22 @@
 #!/usr/bin/env python3
-"""Write the specialists' acceptance report into docs/ from the live registry.
+"""Write the specialists' acceptance report into docs/ from the shipped registry.
 
     python3 scripts/specialist_acceptance.py            # write docs/
     python3 scripts/specialist_acceptance.py --check    # fail if docs/ is stale
     python3 scripts/specialist_acceptance.py --stdout    # print, write nothing
+    python3 scripts/specialist_acceptance.py --measure   # print the volatile
+                                                         # measurements
+
+The checked file is the report; ``--measure`` is the instrument. Which number
+belongs where is decided by ONE question: does adding something this report
+does not describe change it? A checked file that goes red when a catalogue
+tool, an MCP tool or a routing row is added is a gate that fails for the wrong
+reason, and it stops being read. So the checked file holds only what states a
+fact about the shipped specialists, and the surfaces and routing scores are
+printed on demand by ``--measure``.
+
+``--file PATH`` lets ``--check`` compare a copy, which is how a test checks
+this file without rewriting the tracked one.
 
 WHY A COMMAND AND NOT A TABLE SOMEONE EDITS. The report used to be prose, and
 prose drifts: a preset renamed, a tool surface narrowed, an id that stops
@@ -12,13 +25,12 @@ resolving as a role -- none of it shows up in a hand-maintained table.
 the file in the same commit or fails.
 
 WHAT EACH COLUMN IS, AND WHAT IT IS NOT. Every column is derived from the
-product's own functions, so a number moves when the product does:
+product's own functions, and each one states a fact about a shipped
+specialist -- not about the catalogue, the MCP servers or the labelled set:
 
-* **reachable** -- ``PromptLoader.role_exists`` for the id (the entrance
-  ``delfin-agent prompt-size --role`` uses) and the tools the delegation tool
-  actually offers (``api_client._role_allowlist`` over the native catalogue
-  plus the MCP names whose availability resolves). A preset that is in the
-  registry but cannot compose a prompt is NOT reachable, which is how
+* **prompt role** -- ``PromptLoader.role_exists`` for the id (the entrance
+  ``delfin-agent prompt-size --role`` uses). A preset that is in the registry
+  but cannot compose a prompt is NOT reachable, which is how
   ``metal-smiles-builder`` was found.
 * **resume** -- whether the ``subagent`` tool's OWN argument gates accept a
   call carrying only ``resume_id`` + ``prompt``, asked through
@@ -29,24 +41,30 @@ product's own functions, so a number moves when the product does:
   call, so it could not fail (an assertion that cannot fail is not a test).
   When the gate fix in ``scratch/api_client.patch`` is applied, this column
   turns yes; until then it says no, because that is what the product does.
-* **P/R (slash), P/R (suggest)** -- chosen correctly, per specialist:
-  precision (rows reached that were right) and recall (labelled rows
-  reached) over ``tests/fixtures/specialist_routing_w43s1.yaml`` (wave 43
-  s1's labelled set, German and English), through the two real entries --
-  ``slash_commands.builtin_subagent_command`` and
-  ``subagents.suggest_specialist`` -- reusing the adapters from
-  ``scripts/routing_matrix_w43s1.py``, not a second scorer. Recall's
-  denominator is the row's LABEL POPULATION; ``n/a`` means no labelled
-  row exists for that specialist -- a coverage hole in the labelled set,
-  not a measured failure, and the row says so rather than printing 0.00.
-* **useful** -- wave-52 harness coverage: how many objective-check accept
-  wrappers carry this specialist as their subject. Coverage is reported;
-  running them against a model is the real-run probe. A missing harness is
-  UNMEASURED here, never a pass -- no number is printed that no run made.
+* **load** -- the product's own ``subagents.validate_preset`` run over that
+  preset's SHIPPED file. A preset whose filename stem equals its id is
+  checked like every other one; the previous version skipped exactly those,
+  so an injected bad tool on ``chemistry-reviewer`` printed ``ok``.
+* **department** -- the frontmatter field of the shipped file, so a file in a
+  home directory that shadows a shipped id cannot change the row.
 
-The population of every number is the shipped registry on THIS tree
-(``subagents.SUBAGENT_PRESETS``); nothing here is a statement about how often
-users ask for any specialist.
+WHY ``native``/``mcp`` AND THE P/R TABLES ARE NOT HERE. Every one of them
+moves when something this report does not describe changes: a catalogue tool,
+an MCP registration, a routing row. Checked, they turned the file red on
+changes that left every specialist exactly as capable as before -- measured
+on the base, where a single added file in ``accept/``, a single added ops tool
+and a single added routing row each made ``--check`` exit 1. They are printed
+by ``--measure`` instead, from the same adapters (``slash_commands.
+builtin_subagent_command`` and ``subagents.suggest_specialist``, reused from
+``scripts/routing_matrix_w43s1.py`` rather than written again). Recall's
+denominator there is the row's LABEL POPULATION; ``n/a`` means no labelled
+row exists for that specialist -- a coverage hole in the labelled set, not a
+measured failure, and the row says so rather than printing 0.00.
+
+The population of the checked table is the presets the PRODUCT ships on this
+tree (the built-ins plus ``delfin/agent/pack/agents/*_subagent.md``), never a
+preset in ``~/.delfin/subagents/``; nothing here is a statement about how
+often users ask for any specialist.
 """
 from __future__ import annotations
 
@@ -63,26 +81,22 @@ Generated by `python3 scripts/specialist_acceptance.py`. Do not edit by hand:
 `--check` fails CI when this file disagrees with the registry, so a change that
 makes a row worse updates the file in the same commit or fails.
 
-Population: the {n} presets in `subagents.SUBAGENT_PRESETS` on the tree this
-command ran against. The counts are properties of the registry and its tool
-surfaces, not of user traffic.
+Population: the {n} shipped presets on the tree this command ran against (the
+Python built-ins and `delfin/agent/pack/agents/*_subagent.md`). A preset in
+`~/.delfin/subagents/` is not part of it. Each column states a fact about a
+shipped specialist, so this file does not change when a catalogue tool, an
+MCP tool or a routing row is added; those are printed by `--measure`.
 
 ## What each column is
 
 | column | question | how it is read |
 |---|---|---|
-| `role` | can the prompt loader compose this role? | `PromptLoader.role_exists` — the entrance `delfin-agent prompt-size --role` uses |
-| `native` | how many native tools are offered, or `all` | `api_client._role_allowlist(preset)` over the catalogue; `all` = the preset has NO allowlist and is offered the whole surface |
-| `mcp` | how many MCP tools resolve | namespaced names whose availability resolves |
+| `department` | which department the preset belongs to | the shipped file's frontmatter |
+| `prompt role` | can the prompt loader compose this role? | `PromptLoader.role_exists` — the entrance `delfin-agent prompt-size --role` uses |
 | `resume` | can a follow-up reach it with its context | the `subagent` gate accepts `resume_id` + `prompt` alone |
-| `load` | does the preset record a load problem | `subagents.PRESET_LOAD_PROBLEMS` |
+| `load` | does its shipped file record a load problem | `subagents.validate_preset` over that file |
 
-`chosen` (whether the generalist picks the right specialist) is the second
-table below, per entry, computed by this command from
-`tests/fixtures/specialist_routing_w43s1.yaml` through the same adapters
-`scripts/routing_matrix_w43s1.py` uses — one scorer, one source per number.
-
-A row with `role = no` is a specialist the product offers for delegation and
+A row with `prompt role = no` is a specialist the product offers for delegation and
 cannot compose a prompt for: the delegate path would run it while every
 role-scoped entrance refuses it. That was the state of five presets before
 this report existed.
@@ -223,17 +237,52 @@ def _useful_coverage() -> "dict[str, object]":
     }
 
 
-def _shipped_names() -> "set[str]":
-    """The preset ids defined by the product, not by this machine's home.
+def _pack_agents_dir() -> pathlib.Path:
+    """The shipped specialist files, located from the measured TREE.
 
-    Two sources: the Python built-ins, and the ids the packaged
-    ``pack/agents/*_subagent.md`` files declare. A user preset in
-    ``~/.delfin/subagents/`` is excluded, which is what keeps this report
-    identical on two machines and lets ``--check`` be a CI gate.
+    ``ROOT/delfin/agent/pack/agents`` for this checkout, falling back to the
+    imported package's directory only when the tree has no pack (a wheel
+    install, where ROOT is a zip-safe path). Both are the product's own
+    files; the tree wins so that a measurement is a statement about the
+    tree the command ran against, exactly as ``commit_metrics`` reads its
+    MCP surfaces from ``tree_root`` rather than from the import.
+
+    Measured 2026-12-04: reading the import's directory while the rest of
+    the command read ROOT made a fault injected into a copy of the tree
+    invisible, and the copy then agreed with a report it should have
+    contradicted -- the same "installed copy, not your tree" failure the
+    MCP half of this file already documents.
     """
     from delfin.agent import subagents as SA
-    ids: set[str] = set(SA._BUILTIN_PRESETS)
-    pack_dir = pathlib.Path(SA.__file__).resolve().parent / "pack" / "agents"
+    in_tree = (ROOT / "delfin" / "agent" / "pack" / "agents")
+    if in_tree.is_dir():
+        return in_tree
+    return pathlib.Path(SA.__file__).resolve().parent / "pack" / "agents"
+
+
+def _shipped_presets() -> "dict[str, dict]":
+    """The presets the PRODUCT ships, and their shipped fields.
+
+    Built from the two shipped sources only, so no field in the checked
+    report can follow a file in ``~/.delfin/subagents/``: the Python
+    built-ins, and the packaged ``pack/agents/*_subagent.md`` frontmatter
+    (read through the product's own ``_parse_frontmatter``).
+
+    Why not ``subagents.SUBAGENT_PRESETS``: that registry is the LIVE one,
+    and a user directory is allowed to shadow a shipped id. A shadowing
+    ``irc-checker_subagent.md`` in a home directory replaced the row's
+    department, and the doc then differed between two machines with the
+    same tree -- which is what made ``--check`` useless as a gate. Measured
+    on the base: a shadowing ``explore`` preset turned ``--check`` red.
+    """
+    from delfin.agent import subagents as SA
+    out: dict[str, dict] = {}
+    for name, preset in SA._BUILTIN_PRESETS.items():
+        out[name] = {
+            "department": preset.department or "-",
+            "filename": "",
+        }
+    pack_dir = _pack_agents_dir()
     for path in sorted(pack_dir.glob("*_subagent.md")):
         try:
             from delfin.agent.skills import _parse_frontmatter
@@ -243,67 +292,123 @@ def _shipped_names() -> "set[str]":
         name = (meta.get("name") or "").strip()
         if not name:
             name = path.stem.replace("_subagent", "")
-        if name and not name.startswith("_"):
-            ids.add(name)
-    return ids
+        if not name or name.startswith("_"):
+            continue
+        # A pack preset may not override a built-in; if a name is declared
+        # by two files the built-in stands, as it does in the registry.
+        out.setdefault(name, {
+            "department": (meta.get("department") or "").strip() or "-",
+            "filename": path.name,
+        })
+    return out
+
+
+def _shipped_load_problems(filename: str) -> "list[str] | None":
+    """A shipped file's OWN load problems, by the product's own rule.
+
+    ``subagents.validate_preset`` over the file, with the product's
+    ``_OVERRIDE_PROBLEMS`` removed -- and that removal is not a suppression.
+    It is the same classification ``_build_preset_registry`` makes: a pack
+    preset is loaded with ``allow_override=False``, so an "overrides" verdict
+    can never keep one out of the registry; and since ``validate_preset``
+    judges "overrides" against the LIVE registry and the INSTALLED package's
+    pack directory, that verdict is an artifact of the process, not of the
+    file being read. Measured: run against a copy of the tree, the shipped
+    ``smiles-builder_subagent.md`` (whose declared id is
+    ``metal-smiles-builder``) reported "overrides an existing pack preset",
+    because the registry already held its own id.
+
+    Everything else ``validate_preset`` reports is kept, including its
+    advisory problems: a shipped preset with an empty description is a real
+    defect of that file and deserves the row.
+    """
+    from delfin.agent import subagents as SA
+    try:
+        problems = SA.validate_preset(str(_pack_agents_dir() / filename))
+    except Exception:                                   # noqa: BLE001
+        return None
+    skip = tuple(getattr(SA, "_OVERRIDE_PROBLEMS", ()))
+    return [p for p in problems if not any(s in p for s in skip)]
+
+
+def _load_cell(problems: "list[str] | tuple[str, ...] | None") -> str:
+    """The ``load`` cell for one shipped preset: its own problems, or ``ok``.
+
+    The problems come from the product's own ``validate_preset`` run over
+    that preset's SHIPPED file, found by the id its frontmatter declares.
+    Two properties follow, and both were broken before:
+
+    * a preset whose filename stem equals its id is checked like every other
+      one. The previous version read the live registry's
+      ``PRESET_LOAD_PROBLEMS`` and skipped any file whose stem matched the
+      id it was looking for (``if stem == name ...: continue``, inverted), so
+      the one row a person most likely looks at was the one row never
+      looked at: an injected bad tool on ``chemistry-reviewer`` printed
+      ``ok``. Measured on the base; this version prints the problem.
+    * the answer does not depend on this machine. ``PRESET_LOAD_PROBLEMS``
+      is the LIVE registry's record, which includes a preset a person
+      dropped into ``~/.delfin/subagents/`` -- and it is replaced by a
+      rebuild whose keys are the same either way. Derived from the shipped
+      file, the cell is the same on two machines with the same tree.
+    """
+    if not problems:
+        return "ok"
+    return "**" + "; ".join(problems)[:60] + "**"
 
 
 def build_rows() -> "list[dict]":
-    from delfin.agent import subagents as SA
+    """One row per SHIPPED preset, with the stable fields only.
+
+    Iterating the shipped map rather than the live registry is what keeps a
+    preset in a home directory out of the checked file, and reading the
+    department from the shipped source is what keeps a home file from
+    shadowing a shipped row's field.
+
+    ``native``/``mcp`` are deliberately NOT here: both move when a catalogue
+    tool, an MCP tool or a routing row is added anywhere in the product, and
+    a checked file that goes red on an unrelated change stops being a gate
+    and starts being noise. They are printed by :func:`render_measure`.
+    """
+    shipped = _shipped_presets()
     rows = []
-    for name in sorted(SA.SUBAGENT_PRESETS):
-        if name not in _shipped_names():
-            # A preset a person dropped into ~/.delfin/subagents/ is a real
-            # specialist for them, but it is not one the PRODUCT ships and
-            # its presence depends on that machine's home directory. The
-            # report is about what ships, so a user preset is skipped rather
-            # than making the doc differ between two machines.
-            continue
-        preset = SA.SUBAGENT_PRESETS[name]
-        native, mcp = _tool_surfaces(name)
+    for name, fields in sorted(shipped.items()):
+        problems: "list[str] | None" = None
+        if fields.get("filename"):
+            problems = _shipped_load_problems(fields["filename"])
         rows.append({
             "name": name,
-            "department": preset.department or "-",
-            "enabled": preset.enabled_setting or "-",
+            "department": fields["department"],
             "role": _role_ok(name),
-            "native": native,
-            "mcp": mcp,
             "resume": _resume_ok(),
+            "load": _load_cell(problems),
         })
     return rows
 
 
 def render() -> str:
-    from delfin.agent import subagents as SA
-    rows = build_rows()
-    load_problems = {k.split("/")[-1]: v
-                     for k, v in SA.PRESET_LOAD_PROBLEMS.items()}
+    """The CHECKED report: shipped content only, nothing that drifts.
 
-    def load_cell(name: str) -> str:
-        for filename, problems in load_problems.items():
-            stem = filename.replace("_subagent.md", "").replace(".md", "")
-            if stem == name or problems is None:
-                continue
-            # The file may declare a name its filename does not carry.
-            try:
-                from delfin.agent.skills import _parse_frontmatter
-                path = pathlib.Path(SA.__file__).resolve().parent / "pack" / "agents" / filename
-                meta, _ = _parse_frontmatter(path.read_text(encoding="utf-8"))
-                if (meta.get("name") or "").strip() == name:
-                    return "**" + "; ".join(problems)[:60] + "**"
-            except Exception:                           # noqa: BLE001
-                continue
-        return "ok"
+    Every value here is a statement about the specialists the product
+    ships: can a prompt be composed for it, can a follow-up reach it, does
+    its own file record a load problem, which department it belongs to.
+    Adding a catalogue tool, an MCP tool or a routing row changes none of
+    them, so an unrelated change cannot turn this file red.
+
+    The measurements that DO move with those surfaces are in
+    :func:`render_measure` and are not checked.
+    """
+    rows = build_rows()
 
     lines = [_HEADER.format(n=len(rows))]
-    lines.append("| specialist | department | prompt role | native | mcp | resume | load |")
-    lines.append("|---|---|---|---|---|---|---|")
+    lines.append("| specialist | department | prompt role | resume | load |")
+    lines.append("|---|---|---|---|---|")
     for r in rows:
         lines.append(
             f"| `{r['name']}` | {r['department']} | "
-            f"{'yes' if r['role'] else '**no**'} | {r['native']} | {r['mcp']} | "
-            f"{'yes' if r['resume'] else '**no**'} | {load_cell(r['name'])} |")
+            f"{'yes' if r['role'] else '**no**'} | "
+            f"{'yes' if r['resume'] else '**no**'} | {r['load']} |")
     unreachable = [r["name"] for r in rows if not r["role"]]
+    loaded_bad = [r["name"] for r in rows if r["load"] != "ok"]
     lines.append("")
     lines.append("## Reading the table")
     lines.append("")
@@ -314,9 +419,46 @@ def render() -> str:
         lines.append(f"- Not resolvable as a role: {', '.join(unreachable)}. "
                      "A delegate can run these while a role-scoped entrance "
                      "refuses them; that is a defect, not a design.")
-    lines.append("- `enabled` names a department switch for the presets that "
-                 "ship behind one; a switch that is off removes the preset "
-                 "from the registry entirely, so it is absent from this table.")
+    lines.append(f"- `{len(loaded_bad)}` preset(s) whose own shipped file "
+                 "records a load problem"
+                 + (f": {', '.join(loaded_bad)}." if loaded_bad else "."))
+    lines.append("- A department switch that is off removes its presets from "
+                 "the registry entirely, so they are absent from this table "
+                 "rather than shown as unreachable.")
+    lines.append("- The tool-surface counts and the labelled-set routing "
+                 "precision/recall move with every catalogue tool, MCP tool "
+                 "and routing row the product gains, so they are measured "
+                 "on demand (`--measure`) instead of being checked here: "
+                 "a gate that goes red on an unrelated change is noise.")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def render_measure() -> str:
+    """The VOLATILE measurements: printed, never checked.
+
+    These answer real questions -- how much surface a specialist is offered,
+    how the two product entries score against the labelled set, how many
+    objective-check wrappers exist -- and every one of them moves when
+    something unrelated to this report changes. That is exactly why they
+    cannot be part of the file ``--check`` compares: a value that must be
+    regenerated by a change it does not describe is a gate that fails for
+    the wrong reason, which is how a checked report stops being read.
+
+    Nothing here is a statement about a machine: the surfaces are read from
+    the tree's own catalogue and the two MCP server sources, and the routing
+    rows from the tree's fixture.
+    """
+    rows = build_rows()
+    lines = ["# Specialist measurements (not checked)", "",
+             "Generated by `python3 scripts/specialist_acceptance.py "
+             "--measure`. Nothing here is compared by `--check`: these "
+             "numbers move with the catalogue, the MCP servers and the "
+             "labelled set, on purpose and often.", "",
+             "| specialist | native | mcp |", "|---|---|---|"]
+    for r in rows:
+        native, mcp = _tool_surfaces(r["name"])
+        lines.append(f"| `{r['name']}` | {native} | {mcp} |")
     lines.append("")
 
     # --- chosen correctly: per specialist, per entry (the wave-43 set) ---
@@ -377,23 +519,37 @@ def main(argv: "list[str] | None" = None) -> int:
                     help="exit 1 if the file on disk differs from the registry")
     ap.add_argument("--stdout", action="store_true",
                     help="print the report, write nothing")
+    ap.add_argument("--measure", action="store_true",
+                    help="print the volatile measurements (surfaces, "
+                         "routing precision/recall, harness coverage), "
+                         "write nothing; never checked")
+    ap.add_argument("--file", metavar="PATH", default=None,
+                    help="compare against this file instead of docs/ "
+                         "(with --check), so a test can check a COPY")
     args = ap.parse_args(argv)
 
+    if args.measure:
+        sys.stdout.write(render_measure())
+        return 0
+
     text = render()
+    target = pathlib.Path(args.file) if args.file else OUT
     if args.stdout:
         sys.stdout.write(text)
         return 0
     if args.check:
-        if not OUT.is_file():
-            print(f"{OUT} is missing; run without --check to write it",
+        if not target.is_file():
+            print(f"{target} is missing; run without --check to write it",
                   file=sys.stderr)
             return 1
-        if OUT.read_text(encoding="utf-8") != text:
-            print(f"{OUT} is stale; run without --check to regenerate it",
+        if target.read_text(encoding="utf-8") != text:
+            print(f"{target} is stale; run without --check to regenerate it",
                   file=sys.stderr)
             return 1
-        print(f"{OUT} matches the registry")
+        print(f"{target} matches the registry")
         return 0
+    if args.file:
+        ap.error("--file is only meaningful with --check")
     OUT.write_text(text, encoding="utf-8")
     print(f"wrote {OUT}")
     return 0
