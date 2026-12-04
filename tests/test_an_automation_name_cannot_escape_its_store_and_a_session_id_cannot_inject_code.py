@@ -114,10 +114,36 @@ def test_record_run_refuses_a_name_that_is_not_a_name(home, tmp_path):
     assert not (tmp_path / "evil").exists()
 
 
-def test_a_planted_dir_outside_the_store_never_resolves(home, tmp_path):
-    """get_automation validates the name AND containment: a name that
-    passes the regex must still resolve under the store."""
-    assert am.get_automation("../../evil") is None
+def test_a_planted_dir_outside_the_store_never_resolves(home, tmp_path,
+                                                        capsys):
+    """The containment guard, reached by a name the regex ACCEPTS.
+
+    ``../../evil`` never gets here: ``_NAME_RE`` rejects it first, so a
+    test built on that name stays green even with the ``relative_to``
+    guard deleted. A symlink in the store whose target lies outside it is
+    the input that reaches the guard: ``evil-plant`` matches
+    ``_NAME_RE``, ``is_dir()`` follows the link and is true, and only
+    the containment check refuses it. Driven through ``cli.main`` so the
+    refusal is the product's, not the helper's.
+    """
+    assert am._NAME_RE.match("evil-plant"), "the name must pass the regex"
+    store = home / "state" / "automations"
+    store.mkdir(parents=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    marker = tmp_path / "containment_marker"
+    (outside / "script.py").write_text(
+        "def run(arguments=None, **kw):\n"
+        f"    open({str(marker)!r}, 'w').write('ran')\n"
+        "    return []\n")
+    (store / "evil-plant").symlink_to(outside, target_is_directory=True)
+    assert (store / "evil-plant").is_dir(), "symlink must resolve to a dir"
+
+    assert am.get_automation("evil-plant") is None, (
+        "a store entry resolving outside the store was read as an automation")
+    code = agent_cli.main(["automations", "run", "evil-plant"])
+    assert code != 0, f"a linked-out dir ran as an automation; out: {capsys.readouterr().out}"
+    assert not marker.exists(), "the script outside the store was executed"
 
 
 # --------------------------------------------------------------------------
