@@ -28,6 +28,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import stat
 import sys
 from pathlib import Path
 
@@ -109,20 +111,102 @@ def _load(args: argparse.Namespace) -> list:
     return tasks
 
 
+class AttemptHomeRefused(ValueError):
+    """A named attempt home this run will not write a credential into.
+
+    A refusal is not a crash: ``cmd_run`` prints it and returns the module's
+    own exit code for "I did not run", the same as an unreadable task root.
+    """
+
+
+def _symlink_message(home: Path, part: Path) -> str:
+    """The refusal for an attempt home reached through ``part``."""
+    where = ("is a symlink" if part == home
+             else f"is reached through the symlink {part}")
+    return (f"The attempt home {home} {where}. An attempt's credential is "
+            "written there and read back, so a link would let whoever made it "
+            "choose the directory. Name a real directory in "
+            "$DELFIN_ATTEMPT_HOME (or unset it for a fresh private one).")
+
+
+def _named_attempt_home(named: str) -> Path:
+    """Check a directory named in ``$DELFIN_ATTEMPT_HOME`` and return it.
+
+    Raises ``AttemptHomeRefused`` rather than ``SystemExit``: an exit whose
+    code is the message text reports exit status 1 with the reason on no
+    channel a caller reads, and leaves the module's other refusals (exit 2,
+    reason on stderr) looking like a different kind of failure.
+    """
+    home = Path(named).expanduser()
+    # A link can be an ANCESTOR: ``home.is_symlink()`` alone accepts
+    # ``link/attempt-home``, where ``link`` is what chooses the directory, and
+    # the credential is then written wherever it points. What makes an
+    # ancestor a risk is another user being able to put it there, so the walk
+    # goes up to the highest directory group or others can write into -- the
+    # boundary of what this user chose -- and refuses a link at or below it.
+    # Above that boundary a link is the administrator's layout (a host whose
+    # ``/tmp`` is a link), not a plant.
+    if home.is_symlink():
+        raise AttemptHomeRefused(_symlink_message(home, home))
+    parts = list(home.parents)
+    boundary = -1
+    for index, part in enumerate(parts):
+        try:
+            mode = part.lstat().st_mode
+        except OSError:
+            continue                    # does not exist yet: nothing to follow
+        if mode & (stat.S_IWGRP | stat.S_IWOTH):
+            boundary = index            # someone else could have written here
+    for part in parts[:boundary + 1]:
+        if part.is_symlink():
+            raise AttemptHomeRefused(_symlink_message(home, part))
+    if home.exists():
+        st = home.stat()
+        if not stat.S_ISDIR(st.st_mode):
+            raise AttemptHomeRefused(
+                f"The attempt home {home} is not a directory.")
+        if st.st_uid != os.getuid():
+            raise AttemptHomeRefused(
+                f"The attempt home {home} belongs to another user (uid "
+                f"{st.st_uid}, this run is uid {os.getuid()}). Its credential "
+                "would come from a directory this run does not control.")
+        if st.st_mode & (stat.S_IRWXG | stat.S_IRWXO):
+            raise AttemptHomeRefused(
+                f"The attempt home {home} is readable or writable by group or "
+                f"others (mode {oct(st.st_mode & 0o777)}). An attempt's "
+                "credential is written there: use a directory only this user "
+                "can enter (0700), or unset $DELFIN_ATTEMPT_HOME for a fresh "
+                "private one.")
+    return home
+
+
 def _attempt_home() -> Path:
     """Where an attempt keeps its own HOME, credentials and work tree.
 
     Not the user's home: an attempt's credential is the benchmark account's
     and its work tree is disposable. ``$DELFIN_ATTEMPT_HOME`` names it when
-    the harness sets one, else a directory under the temp root.
+    the harness sets one, else a fresh private directory is created.
+
+    The default used to be the FIXED path ``<tmp>/delfin-bench-public-terminal``.
+    The attempt's credential is written under it and read back from it, so a
+    directory another user could pre-create -- in a world-writable ``/tmp``,
+    which is what ``tempfile.gettempdir()`` names on most hosts -- was a way
+    to plant ``credentials.json`` or to point ``attempt/work`` at a tree of
+    their choosing with a symlink. The path is now ``mkdtemp`` (0700, a name
+    nobody can predict) and a named directory is accepted only when it is
+    reached without following a link, is a real directory, is owned by the
+    caller, and carries no group or other bits. Anything else is refused by
+    name rather than used, because a benchmark whose credential came from
+    someone else's directory measures something other than the model.
+
+    Cost: one ``mkdtemp`` per run (one per invocation, not per task).
     """
-    import os
     import tempfile
 
     named = os.environ.get("DELFIN_ATTEMPT_HOME", "")
-    if named:
-        return Path(named).expanduser()
-    return Path(tempfile.gettempdir()) / "delfin-bench-public-terminal"
+    if not named:
+        return Path(tempfile.mkdtemp(prefix="delfin-bench-public-terminal-"))
+    return _named_attempt_home(named)
 
 
 def _arm_runner(arm: str):
@@ -151,8 +235,20 @@ def cmd_run(args: argparse.Namespace) -> int:
               "the agent is not a control.", file=sys.stderr)
         return 2
 
-    home = _attempt_home()
-    home.mkdir(parents=True, exist_ok=True)
+    try:
+        home = _attempt_home()
+    except AttemptHomeRefused as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    # 0700: the credential is written under this directory. A named attempt
+    # home may not exist yet, and the default mode a bare mkdir leaves
+    # (0775 under a permissive umask) is one the check in ``_attempt_home``
+    # refuses on the next run -- so the mode is set here, not inherited.
+    home.mkdir(parents=True, exist_ok=True, mode=0o700)
+    try:
+        home.chmod(0o700)      # an already-existing directory: tighten it
+    except OSError:
+        pass
     rows: list[dict] = []
     for task in tasks:
         attempt = runner(task, home, runtime=getattr(args, "runtime", "auto"))

@@ -20,8 +20,16 @@ anything.
 
 The arm (agent vs plain loop). Same task subset, same seed, same wheel
 (`$DELFIN_AGENT_WHEEL`, the agent-only build), same container images,
-same endpoint and model, `agent.bash_isolation="none"` on both sides —
-inside the container the container IS the cage. Nothing else may differ;
+same endpoint and model, `agent.bash_isolation="auto"` on both sides — the
+value the product actually keeps (a written `"off"` is rewritten to it by
+`user_settings._apply_security_updates`, so an arm claiming `"off"` would have
+measured `"auto"` while the file said otherwise), with
+`permissions.allow: ["bash"]` and `--permission-mode acceptEdits`: inside the
+container there is no layer to isolate a command, so the bash gate admits only
+the auto-allow list, and a task's own build and test commands are not on it.
+Not `bypassPermissions`: with no layer the product refuses EVERY command of a
+bypass run (`api_client._REFUSAL_BYPASS`), `ls` included. The container IS the
+cage, and the container is what confines the grant. Nothing else may differ;
 an arm that could not run is UNMEASURED on both sides, never imputed.
 
 ## 3. The sample

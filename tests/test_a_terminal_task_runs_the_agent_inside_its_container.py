@@ -105,6 +105,10 @@ def rig(tmp_path, monkeypatch):
     (home / ".delfin").mkdir(parents=True)
     (home / ".delfin" / "credentials.json").write_text(
         json.dumps({"providers": {}}), encoding="utf-8")
+    # 0700: the attempt home holds the attempt's credential, and a directory
+    # group or others can read is refused by ``_attempt_home`` (a planted or
+    # shared attempt home is the defect that check exists for).
+    home.chmod(0o700)
 
     shim_dir = tmp_path / "bin"
     shim_dir.mkdir()
