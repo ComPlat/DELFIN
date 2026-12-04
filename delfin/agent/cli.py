@@ -7353,6 +7353,28 @@ def build_parser() -> argparse.ArgumentParser:
 
     bug.set_defaults(func=cmd_bug, bug_action="ls")
 
+    # forge -- watch allow-listed repositories and queue drafted answers.
+    # READ-ONLY towards the forge by construction: the client only ever
+    # issues `gh api <path>` reads and the drafting turn runs in plan mode
+    # without the token (delfin/agent/forge_watch.py). The two verbs live in
+    # their own module so this block stays one block, as cli_approve and
+    # cli_jobs do for theirs.
+    forge_p = sub.add_parser(
+        "forge",
+        help="Watch allow-listed forge repositories and queue a drafted "
+             "answer per new issue, pull request or review request "
+             "(reads and drafts; posts nothing)",
+    )
+
+    def _cmd_forge(args):
+        from . import cli_forge
+        return cli_forge.main(list(args.forge_argv or []))
+
+    forge_p.add_argument("forge_argv", nargs=argparse.REMAINDER,
+                         help="watch --repos a/b,c/d [--interval N] [--once] "
+                              "[--dry-run] | drafts [--limit N] [--json]")
+    forge_p.set_defaults(func=_cmd_forge)
+
     # schedule -- the user's own schedules, run by the agent service
     user_sched = sub.add_parser(
         "schedule",
