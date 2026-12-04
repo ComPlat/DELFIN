@@ -51,7 +51,6 @@ Judged here (the input that would break each assertion is named):
 from __future__ import annotations
 
 import importlib
-import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -132,24 +131,16 @@ def test_footer_html_escapes_and_blanks_like_the_tab_did():
 
 
 # ---------------------------------------------------------------------------
-# The wiring the guard kept out of this session — ships as a patch
+# The footer through the real tab
 # ---------------------------------------------------------------------------
-
-WIRING_APPLIED = "render_footer_line as _f_line" in SRC
 
 
 def test_the_real_tab_survives_a_failing_renderer(tmp_path, monkeypatch):
-    """Driven through the product entry point, not a helper: build the
-    real tab, attach an engine the way the tab's own wiring callback
-    does, make the renderer raise, and read the footer widget.
-
-    The naming half of this fix lives in the protected tab file and is
-    applied by a person, so the wiring state is read from the module
-    text rather than assumed: with the wiring in place the footer must
-    NAME the failure; before it, the footer blanks (that blanking is
-    the defect the wiring ends) and the tab must at least stand. The
-    input that makes this fail: a footer that crashes the tab, or a
-    wired tab whose footer still blanks."""
+    """Driven through the product entry point: build the real tab, attach
+    an engine the way the tab's own wiring callback does, make the renderer
+    raise, and read the footer widget. Before, a bare ``except`` blanked
+    the footer, so a broken render looked exactly like "no status line";
+    the footer now names the failure."""
     widgets = pytest.importorskip("ipywidgets")
     from delfin.agent import scheduler as S
     from delfin.dashboard.context import DashboardContext
@@ -187,18 +178,10 @@ def test_the_real_tab_survives_a_failing_renderer(tmp_path, monkeypatch):
             w for w in _walk(tab)
             if isinstance(w, widgets.HTML)
             and w.layout.margin == "4px 0 0 0")
-        if WIRING_APPLIED:
-            assert "status line unavailable" in footer.value, (
-                f"footer blanked instead of naming the failure: "
-                f"{footer.value!r}")
-            assert "simulated renderer crash" in footer.value
-        else:
-            # Pre-wiring: the blank footer IS the defect (asserted as
-            # fact, not xfail -- the person's wiring flips the branch
-            # this test takes, and the seam tests above already pin the
-            # naming the wiring will surface). What must hold either
-            # way: the render failure does not take the tab down.
-            assert footer.value == "", footer.value
+        assert "status line unavailable" in footer.value, (
+            f"footer blanked instead of naming the failure: "
+            f"{footer.value!r}")
+        assert "simulated renderer crash" in footer.value
     finally:
         refs["shutdown"]()
 
@@ -209,41 +192,3 @@ def _walk(root):
         node = stack.pop()
         yield node
         stack.extend(getattr(node, "children", ()) or ())
-
-
-def test_the_wiring_patch_is_shipped_and_still_applies():
-    """tab_agent.py is the agent's own safety layer, so the closure
-    rewiring cannot be applied in-session. It ships as a unified diff
-    against the base; this pins that it is present, that it targets the
-    real module with NO absolute machine paths, that it carries BOTH
-    halves of the fix (import of the committed helpers, and a naming
-    fallback where the blank except was), and that it still applies —
-    a patch that no longer applies is a fix that quietly stopped
-    existing.
-
-    This is also the only thing that gives the committed helpers a
-    caller: nothing in ``delfin/`` imports ``render_footer_line`` or
-    ``footer_html`` (the guarded module is where the wiring goes), so a
-    tree that has dropped the patch has a ``status_line`` footer nobody
-    calls — a capability that no entry point reaches.
-    """
-    patch = ROOT / "scratch" / "tab_agent_status_line.patch"
-    assert patch.is_file(), f"the promised patch is missing: {patch}"
-    text = patch.read_text(encoding="utf-8")
-    assert "+++ b/delfin/dashboard/tab_agent.py" in text, (
-        "the patch must target the real module, not a scratch copy")
-    assert "/home/" not in text and "/tmp/" not in text, (
-        "a patch carrying an absolute home or temp path cannot apply "
-        "anywhere else")
-    assert "render_footer_line as _f_line" in text, text
-    assert "status line unavailable" in text, text
-    got = subprocess.run(["git", "apply", "--check", str(patch)],
-                         cwd=ROOT, capture_output=True, text=True)
-    if got.returncode != 0:
-        # A tree that has ALREADY had the patch applied reports "does
-        # not apply"; that is success from this test's point of view.
-        assert "already exists" in got.stderr or \
-            "patch does not apply" in got.stderr, got.stderr
-        assert "render_footer_line as _f_line" in SRC, (
-            "the patch does not apply AND the module does not carry the "
-            f"fix — the fix is gone. git said: {got.stderr.strip()}")

@@ -11181,37 +11181,21 @@ def create_tab(ctx):
             skill_proposals_panel_html.value = ""
 
     def _refresh_status_line():
+        # A silent blank footer is a lie by omission: a broken render
+        # looked exactly like "no status line". render_footer_line
+        # returns the line or a diagnostic naming the failure, and
+        # never raises; only the import can fail, and that names
+        # itself too.
         try:
             from delfin.agent.status_line import (
-                StatusContext as _SC, render_status_line as _r_status,
+                footer_html as _f_html, render_footer_line as _f_line,
             )
-            eng = state.get("engine")
-            ws = None
-            mode = "default"
-            tokens = 0
-            cost = 0.0
-            model = ""
-            if eng is not None:
-                kp = getattr(eng, "kit_permissions", None)
-                if kp is not None:
-                    ws = kp.workspace
-                    mode = kp.mode
-                tokens = (eng.token_usage.get("input", 0)
-                          + eng.token_usage.get("output", 0))
-                cost = eng.cost_usd
-                model = getattr(eng.client, "model", "")
-            ctx_obj = _SC(
-                workspace=ws, mode=mode, model=model,
-                tokens=tokens, cost_usd=cost,
-            )
-            line = _r_status(ctx_obj)
-            status_line_html.value = (
-                f"<div style='font-family:monospace;font-size:11px;"
-                f"color:#777;border-top:1px solid #333;padding:3px 6px;'>"
-                f"{_html.escape(str(line))}</div>" if line else ""
-            )
-        except Exception:
-            status_line_html.value = ""
+        except Exception as exc:
+            status_line_html.value = _html.escape(
+                "(status line unavailable: the renderer could not be "
+                f"imported: {type(exc).__name__})")
+            return
+        status_line_html.value = _f_html(_f_line(state.get("engine")))
 
     # AskUserQuestion modal — shown only while a tool call is pending.
     ask_user_label = widgets.HTML(value="")
