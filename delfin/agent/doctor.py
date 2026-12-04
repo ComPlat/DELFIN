@@ -1280,6 +1280,67 @@ def _check_tui(ctx: dict) -> list[dict]:
                  command="delfin-agent tui --setup")]
 
 
+def _check_subagent_presets(ctx: dict) -> list[dict]:
+    """Every specialist whose own definition was refused, with the reason.
+
+    ``subagents.PRESET_LOAD_PROBLEMS`` is filled by the registry build and
+    was, until this check, read by nothing in the product: a person with a
+    broken ``~/.delfin/subagents/<name>_subagent.md`` saw the specialist
+    documented and absent, and the reason existed only in a dict nobody
+    printed. One row per refused FILE, each carrying its own reasons -- a
+    single summary row would flatten several files into one sentence and
+    lose which file to open.
+
+    The record re-derives itself on its first read (it is derived data,
+    and the import-time vocabulary it was first built with may have been
+    incomplete -- see ``_LoadProblemRecord``), so this read is also what
+    makes the refresh happen: the doctor is the product's first reader.
+
+    No problems is a PASS, not a missing check: an empty record is the
+    healthy answer, and the preset count says the check looked at
+    something rather than at nothing.
+    """
+    from . import subagents as _sa
+
+    problems = {str(path): tuple(reasons)
+                for path, reasons in _sa.PRESET_LOAD_PROBLEMS.items()}
+    try:
+        loaded = len(_sa.SUBAGENT_PRESETS)
+    except Exception:                                   # noqa: BLE001
+        loaded = 0
+    if not problems:
+        return [_row("subagent presets", PASS,
+                     f"{loaded} specialist(s) loaded, every definition "
+                     "accepted")]
+    # A summary row FIRST, then one row per refused FILE. The summary is
+    # what a person reads to know whether this is one typo or a directory
+    # of them; the per-file rows are what they act on. Both are FAIL: a
+    # refused definition is a defect in that person's configuration, and
+    # the doctor's exit code is a pre-flight gate, so it has to say so.
+    rows: list[dict] = [_row(
+        "subagent presets", FAIL,
+        f"{len(problems)} definition(s) refused, {loaded} specialist(s) "
+        "still loaded; each is listed below with its reason")]
+    for path in sorted(problems):
+        reasons = problems[path]
+        # The file name, not the whole path: the report is aligned on a
+        # fixed label column, and a home path in it is both wide and
+        # personal. The full path stays in the fix line, where it is what
+        # the person acts on.
+        name = path.rsplit("/", 1)[-1]
+        stem = name.replace("_subagent.md", "").replace(".md", "")
+        if path.startswith("<registry>:"):
+            detail = "registry: " + "; ".join(reasons)
+            fix = ("the preset's may_delegate_to names a type that is not "
+                   "loaded; correct the name or add the preset")
+        else:
+            detail = f"{stem}: " + "; ".join(reasons)
+            fix = (f"fix the preset file {path} (its fields are checked by "
+                   "validate_preset), or delete it to stop loading it")
+        rows.append(_row(f"preset: {stem}", FAIL, detail, fix))
+    return rows
+
+
 # Names are looked up on the module at run time so tests can monkeypatch
 # a single ``_check_*`` function without rebuilding this table.
 _CHECK_ATTRS: tuple[tuple[str, str], ...] = (
@@ -1305,6 +1366,7 @@ _CHECK_ATTRS: tuple[tuple[str, str], ...] = (
     ("command network", "_check_child_network"),
     ("document backends", "_check_document_backends"),
     ("terminal window", "_check_tui"),
+    ("subagent presets", "_check_subagent_presets"),
     ("MLIP", "_check_mlip"),
     ("provider live", "_check_provider_live"),
 )

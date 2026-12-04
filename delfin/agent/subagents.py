@@ -67,6 +67,7 @@ import dataclasses
 import json
 import os
 import re
+import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -2302,8 +2303,10 @@ def _delegation_problems(registry) -> dict[str, tuple[str, ...]]:
 #: Filled by :func:`_build_preset_registry`. A preset that fails its own
 #: validation is not loaded -- and a silent skip would be worse than no
 #: check at all, because the person sees a specialist documented and
-#: absent with no reason anywhere. The doctor and the session status read
-#: this; ``validate_preset`` had no caller in the product before.
+#: absent with no reason anywhere. ``delfin-agent doctor`` reads it and
+#: prints one row per refused file with the reason (doctor's
+#: ``_check_subagent_presets``), which is the reader that made
+#: ``validate_preset`` reachable in the product.
 class _LoadProblemRecord(dict):
     """``{path: problems}``, re-derived on first read if it was recorded early.
 
@@ -2343,12 +2346,39 @@ class _LoadProblemRecord(dict):
             # a later read try again.
             _LoadProblemRecord._refreshed = False
             return
+        # Rebuild into a COLLECTOR, never into this record. Clearing first
+        # and rebuilding into ``self`` was a defect: an exception part-way
+        # left the record empty (no reason anywhere), and the rebuilt
+        # registry was thrown away, so a user preset the half-built import
+        # had refused -- a ``tools:`` line naming a tool the incomplete
+        # vocabulary did not know yet -- stayed missing from
+        # SUBAGENT_PRESETS while the record, correctly re-checked against
+        # the complete vocabulary, no longer said why. Measured with a
+        # private HOME holding a user preset listing bash/read_file/
+        # write_file and ``api_client`` imported first: the preset was
+        # absent and the record held 0 entries, against 9 on the base
+        # commit, which at least kept the reason.
+        module = sys.modules[__name__]
+        collector: dict = {}
+        original = module.PRESET_LOAD_PROBLEMS
+        module.PRESET_LOAD_PROBLEMS = collector
+        try:
+            rebuilt = _build_preset_registry()
+        except Exception:                               # noqa: BLE001
+            # The rebuild failed: keep the import-time verdict whole rather
+            # than an emptied record, and let a later read try again.
+            _LoadProblemRecord._refreshed = False
+            return
+        finally:
+            module.PRESET_LOAD_PROBLEMS = original
         dict.clear(self)
-        # Repopulates this record through the same code path that filled it
-        # at import; the returned registry is already bound in
-        # SUBAGENT_PRESETS, and a pack preset is kept whether or not it is
-        # valid, so this changes the record and nothing else.
-        _build_preset_registry()
+        dict.update(self, collector)
+        # The rebuilt registry replaces the live one: same build, run with
+        # the complete tool vocabulary. Updated IN PLACE, so every importer
+        # holding a reference to SUBAGENT_PRESETS sees it (the contract
+        # ``reload_subagent_presets`` keeps).
+        SUBAGENT_PRESETS.clear()
+        SUBAGENT_PRESETS.update(rebuilt)
 
     def __setitem__(self, key, value):
         # A rebuild writes through this record; it must not trigger another
@@ -2365,7 +2395,11 @@ class _LoadProblemRecord(dict):
 
     def __bool__(self):
         self._refresh()
-        return dict.__bool__(self)
+        # ``dict`` has no ``__bool__`` slot (it inherits ``__len__``), so the
+        # previous ``dict.__bool__(self)`` raised AttributeError on the first
+        # ``if PRESET_LOAD_PROBLEMS:``. Measured: that is what failed
+        # ``test_no_pipeline_tool_it_needs_is_rejected`` on this branch.
+        return dict.__len__(self) > 0
 
     def __contains__(self, key):
         self._refresh()
