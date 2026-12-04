@@ -63,7 +63,7 @@ body { --lift: 0 12px 30px #183e6014; }
   .navigation-ready .menu-toggle { display: block; min-width: 60px; min-height: 44px; padding: 10px 12px; background: transparent; border: 1px solid #b6c8d8; border-radius: 6px; font-size: 13px; }
   .navigation-ready .menu-toggle[aria-expanded=true] { background: #10283f; border-color: #10283f; color: white; }
   .navigation-ready .header nav { display: none; }
-  .navigation-ready .header.menu-open nav { position: absolute; display: grid; top: 100%; left: 0; right: 0; gap: 0; padding: 12px 24px 20px; background: #f7f9bffb; box-shadow: 0 16px 25px #10283f22; border-bottom: 1px solid var(--line); }
+  .navigation-ready .header.menu-open nav { position: absolute; display: grid; top: 100%; left: 0; right: 0; gap: 0; padding: 12px 24px 20px; background: var(--paper); box-shadow: 0 16px 25px #10283f22; border-bottom: 1px solid var(--line); }
   .header.menu-open nav a { min-height: 48px; display: flex; align-items: center; border-bottom: 1px solid var(--line); font-size: 15px; }
   .header.menu-open nav a:last-child { border-bottom: 0; }
   .header.menu-open nav a::after { display: none; }
@@ -76,7 +76,7 @@ body { --lift: 0 12px 30px #183e6014; }
   .framework-contents { max-height: none; overflow: visible; }
   .framework-contents nav { gap: 6px; }
   .framework-contents a { min-height: 44px; padding: 10px 12px; background: #edf2f6; border: 1px solid var(--line); border-radius: 6px; }
-  .mobile-sections { position: fixed; z-index: 30; bottom: 0; left: 0; right: 0; display: flex; align-items: center; gap: 10px; padding: 8px 16px calc(8px + env(safe-area-inset-bottom)); background: #f7f9bff5; backdrop-filter: blur(14px); border-top: 1px solid #c1d1df; box-shadow: 0 -5px 25px #10283f0b; }
+  .mobile-sections { position: fixed; z-index: 30; bottom: 0; left: 0; right: 0; display: flex; align-items: center; gap: 10px; padding: 8px 16px calc(8px + env(safe-area-inset-bottom)); background: #f7f9fbf5; backdrop-filter: blur(14px); border-top: 1px solid #c1d1df; box-shadow: 0 -5px 25px #10283f0b; }
   .mobile-sections label { font-size: 11px; color: #52677a; flex-shrink: 0; }
   .mobile-sections select { min-width: 0; flex: 1; min-height: 44px; padding: 8px; border: 1px solid #b6c8d8; border-radius: 6px; background: #fff; color: #234f76; font: inherit; font-size: 14px; }
   .mobile-sections a { display: grid; place-items: center; min-width: 44px; min-height: 44px; font-size: 12px; }
