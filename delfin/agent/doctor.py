@@ -1445,6 +1445,46 @@ def _check_provider_live(ctx: dict) -> list[dict]:
     return rows or [_row("provider live", WARN,
                          "no stored provider key to check")]
 
+
+def _store_summary() -> str:
+    """What the probe store already knows, for a run that costs no probe.
+
+    The store exists so that "has this integration ever reached the real
+    thing?" has an answer that outlives the run that asked it.  A file that
+    is only ever WRITTEN answers nothing: the question is asked on the
+    CHEAP path (a plain ``delfin-agent doctor``, every time), so that is
+    where it is read.  Without this the store had no consumer in the
+    product, which makes it a mechanism no one uses.
+
+    Reads only -- a fast run must stay network-free and must not write the
+    store -- and never raises: a missing, torn or unreadable store is the
+    honest answer "not probed yet", not a broken report.
+    """
+    from . import integration_probes as _probes
+
+    try:
+        probes = _probes.read_store().get("probes") or {}
+    except Exception:                                   # noqa: BLE001
+        probes = {}
+    if not probes:
+        return ("integrations not asked (fast mode, never probed here); "
+                "`delfin-agent doctor --live all` asks each one for real, "
+                "through the transport it actually uses")
+    answered = [n for n, rec in probes.items()
+                if isinstance(rec, dict) and rec.get("ok")]
+    failures = [n for n, rec in probes.items()
+                if isinstance(rec, dict) and rec.get("status") == _probes.FAILED]
+    parts = [f"{len(answered)} answered", f"{len(failures)} failed",
+             f"of {len(probes)} integrations probed"]
+    # The failures by name: a count says a probe is broken, only the name
+    # says which one to look at.  Capped because this is one report line,
+    # and the count above it stays exact.
+    if failures:
+        named = ", ".join(sorted(failures)[:4])
+        parts.append(named + (", …" if len(failures) > 4 else ""))
+    return "; ".join(parts) + " (from the last `doctor --live` run)"
+
+
 def _check_integration_live(ctx: dict) -> list[dict]:
     """Every external integration, asked once for real, through its own
     production transport.
@@ -1482,12 +1522,7 @@ def _check_integration_live(ctx: dict) -> list[dict]:
     clean run of nothing.
     """
     if ctx.get("fast", True):
-        return [_row(
-            INTEGRATION_LIVE, PASS,
-            "integrations not asked (fast mode); `delfin-agent doctor "
-            "--live all` asks each one for real, through the transport it "
-            "actually uses",
-            setting=None)]
+        return [_row(INTEGRATION_LIVE, PASS, _store_summary(), setting=None)]
 
     from . import integration_probes as _probes
 

@@ -469,3 +469,105 @@ def test_the_fast_doctor_names_the_probe_and_costs_no_probe(
     assert "doctor --live all" in rows[0], rows
     assert net.urls == []
     assert not store.exists(), "a fast run must not write the probe store"
+
+
+# ---------------------------------------------------------------------------
+# The two defects the integrator's real run found
+# ---------------------------------------------------------------------------
+
+
+def test_a_service_that_is_not_running_is_not_a_handshake_failure(
+        net, store, no_subprocess, monkeypatch, tmp_path, capsys):
+    """An absent service is ``not configured``, not a FAIL.
+
+    Measured on the integrator's host: nothing was listening, the runtime
+    directory's mode was 0755, and ``check_socket_dir`` refuses the
+    DIRECTORY before it ever tries to connect -- so ``client.probe``
+    answered ``unsafe: ... is open to others`` and the row read as
+    ``❌ ... [handshake_failed]``. Nothing had been hand-shaken with; a
+    pre-flight went red for a service the host never configured.
+
+    The runtime directory is built here rather than borrowed from the
+    host (a test binds to DELFIN, not to this machine), in both shapes:
+    the loose one that used to read as a failure, and a socket that IS
+    there and is still refused -- which must stay a FAIL, because that is
+    the case the refusal exists for.
+    """
+    import os
+
+    from delfin.agent.service import client as service_client
+
+    uid_dir = tmp_path / f"delfin-{os.getuid()}"
+    uid_dir.mkdir(mode=0o700)
+
+    # 1. Loose directory, no socket: a service this host does not have.
+    os.chmod(uid_dir, 0o755)
+    monkeypatch.setenv("DELFIN_RUNTIME_DIR", str(tmp_path))
+    agent_cli.main(["doctor", "--live", "service"])
+    rows = live_rows(capsys.readouterr().out)
+    assert len(rows) == 1, rows
+    assert "✅" in rows[0], rows
+    assert "not configured" in rows[0], rows
+    # The permission finding is still carried: it is a hygiene note, and
+    # losing it would replace one silent omission with another.
+    assert "75" in rows[0], rows
+
+    # 2. A socket that is there and is refused stays a FAIL.
+    planted = uid_dir / "agent.sock"
+    planted.write_bytes(b"")
+    os.chmod(uid_dir, 0o755)
+    agent_cli.main(["doctor", "--live", "service"])
+    rows = live_rows(capsys.readouterr().out)
+    assert len(rows) == 1, rows
+    assert "❌" in rows[0], rows
+    assert "handshake_failed" in rows[0], rows
+
+
+def test_a_plain_doctor_reports_what_the_last_live_run_measured(
+        net, store, no_subprocess, monkeypatch, capsys):
+    """The store has a READER in the product, on the path people run daily.
+
+    The package asks for a store the x1 inventory reads. Written and never
+    read, it answers nothing: nothing in ``delfin/`` called ``read_store``
+    except ``record`` itself. The cheap path -- a plain ``delfin-agent
+    doctor``, which every host runs and which costs no probe -- now says
+    what the last live run found.
+
+    Three integrations is more than the four-name cap this line applies,
+    so the count is asserted to be exact and the names to be a subset: a
+    summary that cannot show more rows than its own cap is not a
+    measurement.
+    """
+    monkeypatch.delenv("DELFIN_ELN_URL", raising=False)
+    monkeypatch.setattr("delfin.lab.eln_tools.base_url", lambda: "")
+    # Nothing has been probed yet: today's wording, and no store written.
+    agent_cli.main(["doctor"])
+    rows = live_rows(capsys.readouterr().out)
+    assert len(rows) == 1, rows
+    assert "never probed here" in rows[0], rows
+    assert not store.exists()
+
+    # Three probes, with two answers and one failure, written by the
+    # product's own record().
+    from delfin.agent import integration_probes
+
+    integration_probes.record([
+        integration_probes.ProbeOutcome("eln", integration_probes.OK,
+                                        "answered", seconds=0.2),
+        integration_probes.ProbeOutcome("xtb", integration_probes.OK,
+                                        "answered", seconds=1.5),
+        integration_probes.ProbeOutcome("git", integration_probes.FAILED,
+                                        "origin did not answer",
+                                        error="ls_remote_failed"),
+    ])
+
+    agent_cli.main(["doctor"])
+    rows = live_rows(capsys.readouterr().out)
+    assert len(rows) == 1, rows
+    row = rows[0]
+    assert "2 answered" in row, row
+    assert "1 failed" in row, row
+    assert "of 3 integrations probed" in row, row
+    assert "git" in row, row
+    # A fast run stays cheap and network-free even with a store present.
+    assert net.urls == []

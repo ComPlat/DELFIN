@@ -60,6 +60,11 @@ DEADLINE_S = 60.0
 #: The store the x1 inventory reads.
 STORE_NAME = "integration_probes.json"
 
+#: What to do about an agent service that is not running: the same sentence
+#: from both places in :func:`probe_service` that report one.
+_START_SERVICE = ("start one with `delfin-agent service start` if you want "
+                  "sessions to survive a closed window")
+
 #: Where the store lives. None means "under the user's state root"; the
 #: suite's state redirect (``state_paths.USER_STATE_SINKS``) points it at
 #: the test's own directory, so a test run never writes the operator's.
@@ -462,8 +467,22 @@ def probe_service() -> ProbeOutcome:
     if why == "none":
         return ProbeOutcome(
             "service", NOT_CONFIGURED, "no agent service listening",
-            fix="start one with `delfin-agent service start` if you want "
-                "sessions to survive a closed window")
+            fix=_START_SERVICE)
+    # A refusal is only a fault when there is something there to refuse.
+    # ``check_socket_dir`` refuses the DIRECTORY before the connect, so a
+    # loose permissions bit on a runtime directory with no socket in it
+    # reaches here as ``unsafe: ... is open to others`` -- measured on a
+    # host with no service running at all, where the row then read as a
+    # handshake failure. There is nothing to hand-shake with: the service
+    # is simply not configured here, and the permission finding is a
+    # hygiene note about the directory, not a broken integration.
+    # A socket that IS there and is refused stays a FAIL, because that is
+    # the case the refusal exists for (a planted or foreign socket).
+    if not os.path.lexists(_client.rundir.socket_path()):
+        return ProbeOutcome(
+            "service", NOT_CONFIGURED,
+            f"no agent service listening ({_short(why)})",
+            fix=_START_SERVICE)
     return ProbeOutcome("service", FAILED, _short(why), error="handshake_failed",
                         fix="the socket answered but not with this protocol: "
                             "restart the service so both sides match")
