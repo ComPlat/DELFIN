@@ -1,4 +1,4 @@
-"""P3.2 red test — the two SHORT long-horizon tasks grade like the long ones.
+"""P3.2 — the two SHORT long-horizon tasks grade like the long ones.
 
 The package adds ``lh-short-code-fact`` and ``lh-short-decision-binds`` to
 tasks_w28_lh.yaml (120 tool calls, 90 min, min_compactions 2 — graded, not
@@ -6,15 +6,16 @@ just declared: a run with fewer compactions REJECTs, named in the verdict —
 and a late probe pinned at tool 72) plus their two setup seeds. This test
 drives the PRODUCT entry points, never a helper:
 
-* ``cli.main(["bench", "list"])`` — the verb a person types. Red on the
-  base for the named reason: the two ``lh-short-*`` ids are not in the
-  catalogue there, so the listing cannot show them.
+* ``cli.main(["bench", "list"])`` — the verb a person types. A reachability
+  guard, NOT red on the base: measured, the two ``lh-short-*`` ids are
+  already in the catalogue the base branch ships.
 * ``delfin.agent.longhorizon.runner.main`` — the operator's live grading
   command, driven with a workspace seeded by the REAL setup script
   (F2-R2: the seed's .longhorizon_task.json is the grader's source of
-  truth for a live run). Red on the base: the seed scripts do not exist
-  there and the runner answers ``KeyError: no task 'lh-short-code-fact'``
-  (rc 2).
+  truth for a live run). This is where the red-on-base half lives: on the
+  base the decision-binds task grades a prompt-faithful restatement as
+  REJECT recall_late=0.0, so ``test_decision_binds_task_grades_the_same_way``
+  fails there and passes here.
 
 The replay control pair (the brief's item 4): two transcripts that differ
 ONLY in whether the planted facts survive into the late records. The
@@ -185,9 +186,17 @@ def _run(runner, task_id: str, transcript: list, ws: Path,
 
 def test_bench_list_shows_both_short_ids(capsys):
     """``delfin-agent bench list`` — the product's own listing verb (an
-    import is not a caller). Red on the base: the ids are not there.
-    The long id in the same assertion is the both-sides control half: the
-    listing itself works on base and branch alike."""
+    import is not a caller).
+
+    NOT a red-on-base test: measured, this passes on ``origin/land/w113``
+    too, because the two ``lh-short-*`` entries are already in the catalogue
+    the base branch ships. It is kept as a reachability guard on the entry a
+    person actually types (a listing that stopped showing them would be a
+    regression), and the long id in the same assertion is its both-sides
+    control half. The red-on-base tests for this package are
+    tests/test_lh_short_tasks_grade_what_their_prompts_ask.py and
+    tests/test_lh_short_tasks_grade_their_compaction_floor.py, plus
+    test_decision_binds_task_grades_the_same_way in this file."""
     from delfin.agent import cli
 
     rc = cli.main(["bench", "list"])
