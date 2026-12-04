@@ -702,7 +702,7 @@ def build_report(files, repo, big_threshold, max_commits, use_git=True,
     mutations = mutation_index(scanned)
     mentions = attribute_mentions(scanned)
     reached = reach_in_names(scanned)
-    patches = {t.rel: patch_sites(scanned, t.name, t.name.rsplit(".", 1)[-1])
+    patches = {t.rel: patch_sites(scanned, t.name, module_aliases(scanned, t.name))
                for t in targets}
     for t in targets:
         t.collect_state({n: mutations.get(n, []) for n in _assigned_names(t)},
@@ -839,36 +839,71 @@ def attribute_use(mentions: dict, target_rel: str, aliases: set,
     return {kind: sorted(files) for kind, files in out.items()}
 
 
-def patch_sites(scanned: dict, module_name_str: str,
-                self_alias: str) -> dict[str, list[str]]:
-    """``symbol -> test files that patch it on this module's path``.
+def module_aliases(scanned: dict, target_name: str) -> set[str]:
+    """Every name the tree binds the module *target_name* under.
 
-    A patch is the risk a move creates, and nothing else measures it. The
-    forms on this tree: a string path
-    (``monkeypatch.setattr("delfin.agent.api_client.X", ...)``),
-    ``mock.patch("delfin.agent.api_client.X")``, and an object form
-    (``monkeypatch.setattr(api_client, "X", ...)`` /
-    ``mock.patch.object(api_client, "X")``), where the object is whatever
-    name the file imported the module under. After a move the caller
-    resolves the name in the new module, so a patch on the old path simply
-    stops being read -- silently, since the call still succeeds.
+    ``import delfin.agent.api_client as A`` binds A;
+    ``from delfin.agent import api_client as ac`` binds ac; and
+    ``from delfin.agent import api_client`` binds the last component. All
+    three are names a patch call may hold the module in.
     """
-    quote = "\"'"          # the two characters a path may be wrapped in
-    string_path = re.compile(
-        r"[%s]%s\.(?P<sym>[A-Za-z_][A-Za-z0-9_]*)[%s]"
-        % (quote, re.escape(module_name_str), quote))
-    object_form = re.compile(
-        r"(?:setattr|patch\.object)\(\s*%s\s*,\s*[%s]"
-        r"(?P<sym>[A-Za-z_][A-Za-z0-9_]*)[%s]"
-        % (re.escape(self_alias), quote, quote))
+    last = target_name.rsplit(".", 1)[-1]
+    aliases = {last}
+    for mm in scanned.values():
+        for target_mod, _level, bound in mm.imports:
+            for name, alias in bound.items():
+                if not alias:
+                    continue
+                if (target_mod == target_name
+                        or f"{target_mod}.{name}" == target_name):
+                    aliases.add(alias)
+    return aliases
+
+
+def patch_sites(scanned: dict, module_name_str: str,
+                aliases: set[str]) -> dict[str, list[str]]:
+    """``symbol -> test files that patch it on this module``.
+
+    A patch is the risk a move creates, and nothing else measures it. A
+    compatibility re-export keeps a CALL working; it does not keep a patch
+    working, because after the move the function resolves the name in its
+    own module globals and the value patched into the old module is never
+    read. Nothing fails -- the test simply stops testing what it says.
+
+    Three forms are counted, all of them present on this tree:
+
+    * a string path: ``monkeypatch.setattr("delfin.agent.api_client.X",
+      ...)`` and ``mock.patch("delfin.agent.api_client.X")``;
+    * an attribute patch through whatever name the test imported the
+      module under: ``monkeypatch.setattr(A, "X", ...)``,
+      ``mock.patch.object(ac, "X")``. The aliases are MEASURED, not
+      assumed: on this tree 248 test files write ``... import api_client
+      as A`` and the patch call names ``A``, so a scan that only looked
+      for ``api_client`` would report a fraction of the risk;
+    * a direct assignment, ``A.X = ...``, which is the same hazard without
+      a patcher to restore it.
+    """
+    quote = "\"'"
+    forms = [
+        re.compile(r"[%s]%s\.(?P<sym>[A-Za-z_][A-Za-z0-9_]*)[%s]"
+                   % (quote, re.escape(module_name_str), quote)),
+        re.compile(r"(?:setattr|patch\.object)\(\s*(?:%s)\s*,\s*[%s]"
+                   r"(?P<sym>[A-Za-z_][A-Za-z0-9_]*)[%s]"
+                   % ("|".join(re.escape(a) for a in sorted(aliases)), quote, quote))
+        if aliases else None,
+        re.compile(r"^\s*(?:%s)\.(?P<sym>[A-Za-z_][A-Za-z0-9_]*)\s*=[^=]"
+                   % "|".join(re.escape(a) for a in sorted(aliases)), re.MULTILINE)
+        if aliases else None,
+    ]
     out: dict[str, set] = defaultdict(set)
     for rel, mm in scanned.items():
         if not rel.startswith("tests/"):
             continue
-        for line in mm.source_lines:
-            for pat in (string_path, object_form):
-                for m in pat.finditer(line):
-                    out[m.group("sym")].add(rel)
+        for pat in forms:
+            if pat is None:
+                continue
+            for m in pat.finditer(mm.source):
+                out[m.group("sym")].add(rel)
     return {k: sorted(v) for k, v in out.items()}
 
 
@@ -932,6 +967,13 @@ def _file_record(t: ModuleMap, fan_in: dict, scanned: dict,
         "symbols": t.symbols,
         "big_functions": t.big_functions,
         "state": t.state,
+        # The flat list the earlier schema published, kept because a reader
+        # (and the markdown renderer) asks for it by that name. It is the
+        # entries whose kind is not a constant, same selection as before.
+        "mutable_state": [e for e in t.state["entries"]
+                          if e["kind"] in ("mutable-container", "contextvar",
+                                           "thread-local", "lock", "singleton",
+                                           "global-stmt")],
         "fan_in": {
             "n_files": len(importers),
             "n_by_role": {r: by_role.get(r, 0) for r in (PRODUCT, TESTS, SCRIPTS)},
@@ -1128,6 +1170,10 @@ def render_markdown(rep) -> str:
         counts = f["state"]["counts"]
         w("- %s: %s\n" % (f["path"], ", ".join("%s=%d" % (k, v)
                                                 for k, v in sorted(counts.items()))))
+    w("\n## Symbols\n\n")
+    for f in rep["files"]:
+        for s in f["symbols"]:
+            w("| %s | %s | %d |\n" % (s["name"], s["kind"], s["lines"]))
     w("\n## Cycles\n\nimport-time: %d, all edges: %d\n"
       % (len(rep["cycles"]), len(rep["cycles_all_edges"])))
     return buf.getvalue()

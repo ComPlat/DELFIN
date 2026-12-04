@@ -199,6 +199,17 @@ def render_blocks(rep: dict) -> str:
         "does not have to carry them. Patch count is how many test files "
         "patch the symbol on its module path; see the monkeypatch rule "
         "below.\n")
+    patchers = {}
+    for f in rep["files"]:
+        files = set()
+        for sf in f["symbol_fan_in"].values():
+            files.update(sf.get("patched_by_tests") or [])
+        patchers[f["path"]] = len(files)
+    out.append(
+        "Test files that patch ANY private attribute on each module, which "
+        "is the population the monkeypatch rule below applies to: %s.\n"
+        % ", ".join("`%s` %d" % (k.rsplit("/", 1)[-1], v)
+                    for k, v in patchers.items()))
     out.append("| module | symbol | import (P/T/S) | attribute (P/T/S) "
                "| prose (P/T/S) | patched by (test files) |")
     out.append("|---|---|---|---|---|---|")
