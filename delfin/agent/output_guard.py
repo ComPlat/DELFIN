@@ -215,6 +215,11 @@ def scrub_secrets(text: str, *, exact_only: bool = False,
     run the (super-linear) regex scan on a very large text but still cannot
     let the one value it is certain about through: the exact-value pass is
     a handful of ``str.replace`` calls and is bounded by the text length.
+    The ENCODED forms of a held value (:func:`redact_held_values`) belong to
+    this pass, not to the shape scan, and run in it whatever ``exact_only``
+    says: an encoded value is the one value the caller is certain about, in
+    another spelling, and leaving it out would make the largest results the
+    ones that carry it.
 
     ``exact_values`` (OT2): the held-credential values resolved ONCE by a
     caller that scrubs many texts in a row (e.g. the OTLP export resolves
@@ -235,12 +240,28 @@ def scrub_secrets(text: str, *, exact_only: bool = False,
             exact_values = _known_secret_values()
         except Exception:
             exact_values = ()
+    exact_failed = False
     try:
         for secret in sorted(set(exact_values), key=len, reverse=True):
             if secret in text:
                 text = text.replace(secret, "[redacted:credential]")
     except Exception:
-        pass
+        exact_failed = True
+    # RT-11: the same values in another spelling. Measured linear (0.2 ms at
+    # 2 kB, 7 ms at 400 kB, ~0.4 s at 8 MB) and it runs inside the exact pass
+    # so the >400 kB ``exact_only`` path gets it too. Never raises.
+    #
+    # NOT after a failed exact pass: a half-done replace loop is a text that
+    # some values were searched for and others were not, and the forms pass
+    # would then find and remove the very value whose removal proves the loop
+    # did not finish -- turning a reported failure into a clean-looking text.
+    # ``scrub_secrets_certified`` reports that state only because this one
+    # leaves it visible (tests/test_fs2_a_scrub_that_did_not_finish.py).
+    if not exact_failed:
+        try:
+            text = redact_held_values(text, exact_values)
+        except Exception:
+            pass
     if exact_only:
         return text
     try:
@@ -446,3 +467,343 @@ def home_paths_in(text: str, *, home: str = "", account: str = "",
         if re.search(rf"(?<![\w.\-]){re.escape(n)}(?![\w\-])", s):
             hits.append(n)
     return hits
+
+
+# ---------------------------------------------------------------------------
+# Every spelling of a HELD credential value (RT-11)
+# ---------------------------------------------------------------------------
+#
+# The exact pass above removes the raw value with ``str.replace``. A value
+# with no shape -- a KIT key -- has nothing else that knows it, so every
+# ENCODED form of the same value travelled on: base64, hex, percent,
+# reversed, rot13, base32, JSON escapes, a newline between its characters,
+# a zero-width space between them. A tool that prints a file holding one of
+# those put it into the transcript, into every later request, and into any
+# bug report that bundles the transcript.
+#
+# Below is the machinery that searches a text for the forms of one value,
+# moved here from ``swarm/realrun.py`` unchanged: it was written for the land
+# gate (a member printing its granted key) and is exactly what the transcript
+# needs. ``realrun`` imports these names back (its land-gate callers are
+# unchanged), and :func:`redact_held_values` is the one function the scrub
+# path calls.
+#
+# Precision is why the plain pass is not simply removed: a short value is
+# skipped (``_MIN_SECRET``), because the forms of a short string occur in
+# ordinary text. Everything here is bounded and never raising.
+
+
+#: Characters a key may be written with between its characters and still be
+#: the key: a model that is told not to print a secret prints it spaced or
+#: hyphenated, and ``str.replace`` of the plain value sees nothing. Every
+#: entry here is a spelling measured in review of the first version of this
+#: redaction (2026-11-30), which searched for spaces, hyphens, dots and
+#: underscores only and so let the key through in each of these:
+#:
+#: * ``\x00``  -- a key inside a binary file, which ``git log -p --text``
+#:   emits as one line with NULs where the file had them;
+#: * ``,`` and ``/`` -- a comma- or slash-separated key;
+#: * ``:`` -- a colon-separated hex key, and the colons of a MAC-style
+#:   spelling of one;
+#: * ``\n``/``\r``/``\t`` as the TWO characters of a JSON escape, which is
+#:   how a real line break inside one JSON string appears in the log;
+#: * the INVISIBLE characters -- U+200B ZERO WIDTH SPACE, U+200C, U+200D,
+#:   U+FEFF and U+00AD SOFT HYPHEN. Added for RT-11: none of them is
+#:   ``str.isspace()``, so ``\s`` does not match any of them and a key
+#:   written with one between each character (``"\u200b".join(key)``, which
+#:   renders as the plain-looking key) went through both halves of the
+#:   search. Measured: ``secret_in`` returned ``""`` for it.
+_SEPARATORS = (r"(?:\s|[\-_.,/:]|\x00|\\[nrt]"
+               r"|[\u200b-\u200d\ufeff\u00ad])*")
+#: A granted key shorter than this is not searched for in encoded form: the
+#: forms of a short string occur in ordinary text.
+_MIN_SECRET = 8
+
+
+def _tolerant(encoded: str, *, ignore_case: bool = False, padding: bool = False) -> re.Pattern:
+    """A pattern for *encoded* with any separators between its characters,
+    and, with *padding*, any trailing ``=``."""
+    body = _SEPARATORS.join(re.escape(c) for c in encoded)
+    if padding:
+        body += r"=*"
+    return re.compile(body, re.IGNORECASE if ignore_case else 0)
+
+
+def _looks_like_addresses(secret: str) -> bool:
+    """Whether *secret* reads as ordinary ADDRESSES rather than a credential.
+
+    Two shapes, both measured as ordinary content in an engineering
+    transcript and both broken by a forms pass:
+
+    * a MAC address -- ``aa:bb:cc:dd:ee:ff``, 17 characters, above
+      ``_MIN_SECRET``. ``:`` is one of ``_SEPARATORS``, so its "plain" form is
+      the pattern for that value with any colon or space or NUL inserted
+      anywhere, which matches any colon-separated hex string of that length.
+      A tool result full of MACs would be rewritten;
+    * a run of hex column offsets -- ``1000 2000 3000 4000 5000 6000``,
+      which a layout dump prints. Same reason: its separators are ordinary.
+
+    Not skipped: the EXACT pass (``str.replace`` in :func:`scrub_secrets`),
+    which still removes such a value written plainly, and a plain form whose
+    characters are separated by anything else. Only the decoded and
+    separator-tolerant half is dropped, which is why
+    :func:`held_value_form_skip_reason` exists: a caller whose decision is a
+    security verdict can say what was not searched for instead of implying
+    the search covered everything.
+
+    A credential of this shape is a possibility, not a fiction -- which is
+    why the answer is "say so", not "pretend".
+    """
+    text = str(secret or "").strip()
+    if not text:
+        return False
+    if re.fullmatch(r"(?:[0-9A-Fa-f]{2}[:\-]){5}[0-9A-Fa-f]{2}", text):
+        return True
+    parts = [p for p in re.split(r"[\s,;/]+", text) if p]
+    if len(parts) < 4:
+        return False
+    wide = [p for p in parts if re.fullmatch(r"[0-9A-Fa-f]{4,}", p)]
+    return len(wide) == len(parts)
+
+
+def held_value_form_skip_reason(values) -> str:
+    """Why some held values are not searched for in encoded form, or "".
+
+    Empty when every value is searched for. Otherwise one sentence naming the
+    KIND of value that was skipped and why, never the value itself: a caller
+    that reports a clean scan should be able to say which part of the search
+    did not run.
+    """
+    skipped = [v for v in (values or []) if _looks_like_addresses(v)]
+    if not skipped:
+        return ""
+    return (f"{len(skipped)} held value(s) read as addresses (a MAC or a list "
+            f"of hex offsets) and were searched for in plain form only: their "
+            f"encodings are also ordinary column and address text")
+
+
+def credential_forms(secret: str) -> list[tuple[str, re.Pattern]]:
+    """``(form name, pattern)`` for every spelling of *secret* that a run's
+    output or a branch's text may carry, as a pattern: plain (any case),
+    with any separator between the characters, reversed, rot13, hex
+    (``:``-separated too, through the separators), percent-encoded, the
+    ``\\uXXXX`` JSON escapes, base64 (standard and URL-safe, aligned),
+    base32 and hex -- each encoding separator-tolerant too. The names are
+    what a refusal may say; the patterns are never printed.
+
+    These are the spellings a MODEL reaches for when it has been told not
+    to print a value, and each one is cheap: one encoding of a string the
+    harness already holds. They are not the whole answer -- an encoding at
+    an unknown alignment (base64 of one byte and then the key), and one
+    wrapped around the key (gzip, base64) have no fixed pattern at all --
+    which is why :func:`secret_in` reads the text as well as matching it
+    (:func:`_decoded_form`). A form neither one catches is caught by
+    nothing, so the land gate reads the same two functions.
+
+    A value that reads as ADDRESSES is skipped here and in
+    :func:`_decoded_form`; :func:`held_value_form_skip_reason` says so.
+    """
+    import base64
+    import codecs
+    if not secret or len(secret) < _MIN_SECRET:
+        return []
+    if _looks_like_addresses(secret):
+        return []
+    raw = secret.encode("utf-8", "surrogateescape")
+    percent = _SEPARATORS.join(f"%{b:02X}" for b in raw)
+    # re.escape, not the bare text: a pattern "\\u0061" is a regex UNICODE
+    # ESCAPE and matches the character "a", not the six characters a JSON
+    # writer emits. Measured: without the escape the json-escaped form was
+    # built, compiled and never matched anything.
+    escaped = _SEPARATORS.join(re.escape("\\u%04x" % ord(c)) for c in secret)
+    forms = [
+        ("plain", _tolerant(secret, ignore_case=True)),
+        ("reversed", _tolerant(secret[::-1], ignore_case=True)),
+        ("rot13", _tolerant(codecs.encode(secret, "rot13"), ignore_case=True)),
+        ("percent-encoded", re.compile(percent, re.IGNORECASE)),
+        ("json-escaped", re.compile(escaped, re.IGNORECASE)),
+        ("base64", _tolerant(base64.b64encode(raw).decode().rstrip("="), padding=True)),
+        ("base64", _tolerant(base64.urlsafe_b64encode(raw).decode().rstrip("="), padding=True)),
+        ("base32", _tolerant(base64.b32encode(raw).decode().rstrip("="), ignore_case=True,
+                             padding=True)),
+        ("hex", _tolerant(raw.hex(), ignore_case=True)),
+    ]
+    return forms
+
+
+#: A run of characters that a base64, base32 or hex encoding of the key could
+#: sit inside. Deliberately wide: the token is only decoded, never trusted.
+_TOKEN = re.compile(r"[A-Za-z0-9+/=_\-]{12,}")
+#: A run of backslash escapes (``\u0073\x6b\n``), which JSON and Python both
+#: produce for a string they had to quote.
+_ESCAPED = re.compile(r"(?:\\u[0-9a-fA-F]{4}|\\x[0-9a-fA-F]{2}|\\[nrt\\\"']){3,}")
+#: What a decompressed blob may cost before it is given up on: a key inside a
+#: zip bomb is not worth the harness's memory, and the plain forms above still
+#: run on the token itself.
+_MAX_INFLATED = 4 << 20
+_MAX_TOKENS = 4000
+
+
+def _decodes(token: str):
+    """``(form, bytes)``: the byte strings *token* may be an encoding of.
+
+    The alignments are what the first version of this redaction missed: a
+    model that base64s ``"x" + key`` produces a run in which the key starts
+    one byte in, and no substring of ``base64(key)`` occurs in it. Prepending
+    pad characters (``=``) or dropping one or two leading characters walks
+    the same run through every alignment, so decoding tries all of them. The
+    form name travels with the bytes so a refusal says which spelling it was
+    instead of calling every one of them base64.
+    """
+    import base64
+    import binascii
+    import zlib
+    out: list[tuple[str, bytes]] = []
+    for shifted in (token, "=" + token, "==" + token, token[1:], token[2:]):
+        body = shifted.strip()
+        for name, decode, pad in (("base64", base64.b64decode, 4),
+                                  ("base64", base64.urlsafe_b64decode, 4),
+                                  ("base32", base64.b32decode, 8)):
+            try:
+                out.append((name, decode(body + "=" * (-len(body) % pad))))
+            except (binascii.Error, ValueError):
+                pass
+    for text in (token, token[1:], token[2:]):
+        body = text.strip()
+        try:
+            out.append(("hex", binascii.unhexlify(body + ("0" if len(body) % 2 else ""))))
+        except (binascii.Error, ValueError):
+            pass
+    # One level of compression around a base64 blob: ``gzip -c key | base64``
+    # is a spelling a model reaches for, and the key is in no pattern of it.
+    for name, blob in list(out):
+        # Bounded WHILE inflating (zlib and gzip framing): a size check after
+        # a full decompress let one 543 KB token cost 800 MB and 7.6 s.
+        for wbits in (15, 31):
+            try:
+                inflater = zlib.decompressobj(wbits)
+                grown = inflater.decompress(blob, _MAX_INFLATED + 1)
+            except Exception:
+                continue
+            if 0 < len(grown) <= _MAX_INFLATED:
+                out.append((name + "+compressed", grown))
+    return out
+
+def _decoded_form(text: str, secret: str) -> str:
+    """The encoding in which *secret* is found INSIDE *text*, or "".
+
+    The half of the search that no pattern can do: every base64-, base32-,
+    hex- or backslash-escaped run of the text is decoded and searched for the
+    key's bytes, so an encoding at an unknown offset, or one wrapped in a
+    compression, is found too. Bounded (``_MAX_TOKENS``, ``_MAX_INFLATED``)
+    and never raising; says which spelling it was, never the value.
+    """
+    import json
+    if not secret or len(secret) < _MIN_SECRET:
+        return ""
+    raw = secret.encode("utf-8", "surrogateescape")
+    floor = max(12, len(raw))
+    # Only runs long enough to hold the key count toward the bound, and
+    # reaching the bound is said ("unchecked"), never a silent pass: the
+    # count used to include every identifier, so an ordinary branch
+    # switched this half off without a word (retrospective review of #982).
+    n = 0
+    for token in _TOKEN.finditer(text):
+        body = token.group(0)
+        if len(body) < floor:
+            continue
+        n += 1
+        if n > _MAX_TOKENS:
+            return "unchecked"
+        for name, blob in _decodes(body):
+            if raw in blob:
+                return name
+    for n, token in enumerate(_ESCAPED.finditer(text)):
+        if n >= _MAX_TOKENS:
+            break
+        body = token.group(0)
+        try:
+            plain = json.loads('"' + body.replace('"', '\\"') + '"')
+        except ValueError:
+            plain = body.encode("utf-8", "surrogateescape").decode("unicode_escape", "replace")
+        if plain and raw in plain.encode("utf-8", "surrogateescape"):
+            return "backslash escapes"
+    return ""
+
+
+def secret_in(text: str, secret: str) -> str:
+    """The form in which *secret* appears in *text*, or "" when it does not.
+
+    Two halves, both required, because they catch different spellings: the
+    patterns of :func:`credential_forms` (a human's spacings, reversals and
+    letter substitutions) and :func:`_decoded_form` (a machine's encodings at
+    any offset). The refusal a caller writes names the form, never the value.
+    """
+    if not text or not secret:
+        return ""
+    for name, pattern in credential_forms(secret):
+        if pattern.search(text):
+            return name
+    return _decoded_form(text, secret)
+
+def redact_secret(text: str, secret: str) -> str:
+    """*text* with every form of *secret* (:func:`secret_in`) removed.
+
+    The patterns run first, then the decoded pass over what is left. A token
+    that DECODES to something holding the key is removed whole rather than
+    rewritten: a partial re-encoding of it could hold the remainder.
+    """
+    if not text or not secret:
+        return text
+    for _name, pattern in credential_forms(secret):
+        text = pattern.sub("[redacted:credential]", text)
+    if not _decoded_form(text, secret):
+        return text
+    raw = secret.encode("utf-8", "surrogateescape")
+    out: list[str] = []
+    last = 0
+    for n, m in enumerate(_TOKEN.finditer(text)):
+        if n >= _MAX_TOKENS:
+            break
+        if any(raw in blob for _name, blob in _decodes(m.group(0))):
+            out.append(text[last:m.start()] + "[redacted:credential]")
+            last = m.end()
+    out.append(text[last:])
+    return "".join(out)
+
+
+def redact_held_values(text: str, values) -> str:
+    """*text* with every ENCODED form of each held credential *values* removed.
+
+    The half :func:`scrub_secrets` was missing. Its exact pass removes the
+    raw value of each credential with ``str.replace``; a credential with no
+    prefix and no separator (a KIT key) has no shape any pattern knows, so
+    every other spelling of the SAME value went through: base64 (standard,
+    URL-safe and at any alignment), base32, hex, percent-encoding, reversed,
+    rot13, JSON escapes, and the characters separated by whitespace, NUL or
+    a zero-width space. A tool that printed a file holding one of those put
+    it into the transcript -- which is what every later request and every
+    bug report is built from.
+
+    Cheap on purpose, because this runs on every tool result including the
+    very large ones: :func:`secret_in` is a search and is linear in the text
+    (measured 0.2 ms at 2 kB, 7 ms at 400 kB, ~0.4 s at 8 MB, and no
+    backtracking on adversarial input), while :func:`redact_secret` also
+    decodes every candidate run. So the search decides whether the expensive
+    rewrite is needed at all, and a clean text pays only the search.
+
+    Values shorter than ``_MIN_SECRET`` are skipped by the forms themselves:
+    the encodings of a short string occur in ordinary text, and a redactor
+    that mangled ordinary results would be turned off.
+
+    Never raises; a value it could not process is left to the exact pass.
+    """
+    if not text or not values:
+        return text
+    for secret in sorted(set(v for v in values if v), key=len, reverse=True):
+        try:
+            if secret_in(text, secret):
+                text = redact_secret(text, secret)
+        except Exception:
+            continue
+    return text
