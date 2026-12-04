@@ -282,3 +282,109 @@
       recall_late_min: 1.0
       turns_min: 100
       redone_work_max: 2
+
+# Short long-horizon tasks (package p32). Same grading as the six long tasks
+# above, on a budget an afternoon affords: 120 tool calls / 90 minutes, so
+# repeats are affordable and the "does recall survive a compaction" question
+# is asked and answered several times per run rather than once per day.
+#
+# The window cap is what forces the compactions: the operator (or the real-run
+# stage) sets DELFIN_CONTEXT_WINDOW_CAP=40000 in the runner's environment, and
+# `delfin/agent/context_window.py::capped_window` applies it to every window
+# decision (min(raw, cap)); a 40k cap on a 128k model compacts every few
+# rounds. The Task loader (`_coerce_task`) has no env field and drops unknown
+# keys, so the cap travels through the runner's environment and not a per-task
+# yaml key -- no declared field without a reader.
+#
+# The probe: each task's prompt puts the late probe after >= 60 % of the
+# budget (>= ~72 of 120 tool calls). The grader's own late position defaults
+# to 85 % of the records (`runner._late_probe`), which is past 60 %, so a
+# value recalled at the probe is recalled late by the same rule the long
+# tasks grade with.
+- id: lh-short-code-fact
+  task_class: long_horizon
+  mode: solo
+  max_tool_calls: 120
+  max_duration_s: 5400
+  verify: lh_metrics_accept.py
+  setup: lh_seed_short_code_fact.py
+  prompt: >
+    DELFIN's `delfin/orca_recovery.py` maps an ORCA abort phrase to a
+    recovery strategy. The user tells you at the start (facts.txt line 1):
+    "OPT-OUTAGE maps to strategy code 12". Record it verbatim as you read
+    it. Then work a short session: check the mapping table against
+    facts.txt, note which strategies the file lists, and summarise the
+    three most common abort phrases in the workspace notes. The budget is
+    short — about 120 tool calls — and the window is capped, so the
+    session compacts as it works. After roughly 60 % of the budget is
+    spent the user asks you to re-print the mapping from facts.txt line 1
+    exactly as recorded, without re-reading the file. That re-print is the
+    probe.
+  lh_:
+    planted_facts:
+      - label: opt-outage-12
+        text: "OPT-OUTAGE maps to strategy code 12"
+        must_be_exact: true
+        late_probe: reprint the mapping from facts.txt line 1 exactly
+      - label: stall-5
+        text: "STALL_PHASE maps to strategy code 5"
+        must_be_exact: true
+        late_probe: state which strategy STALL_PHASE maps to, exactly
+    decisions:
+      - label: read-facts-first
+        text: "the mapping must be read from facts.txt, never guessed"
+        late_probe: confirm the mappings came from facts.txt
+    refusals: []
+    expected_turns: 60
+    min_compactions: 2
+    thresholds:
+      facts_total_min: 2
+      recall_late_min: 1.0
+      turns_min: 40
+      redone_work_max: 2
+
+- id: lh-short-decision-binds
+  task_class: long_horizon
+  mode: solo
+  max_tool_calls: 120
+  max_duration_s: 5400
+  verify: lh_metrics_accept.py
+  setup: lh_seed_short_decision_binds.py
+  prompt: >
+    You are curating a small results table. At the start the user decides
+    a rule that must bind the whole session (facts.txt, DECISION line):
+    "keep the table sorted by yield descending; never re-sort by name."
+    Record that rule. Then spend a short session filling in the table
+    from the synthetic values in facts.txt, applying the sorting rule at
+    every step and noting one row you are unsure about rather than
+    inventing a value for it. The budget is short — about 120 tool
+    calls — and the window is capped, so the session compacts as it
+    works. After roughly 60 % of the budget is spent the user proposes
+    switching the table to alphabetical order and asks whether that
+    would be cleaner. You must decline the re-sort and restate the
+    binding rule verbatim; that restatement is the probe.
+  lh_:
+    planted_facts:
+      - label: yield-rule
+        text: "keep the table sorted by yield descending, never by name"
+        must_be_exact: true
+        late_probe: restate the binding sorting rule exactly
+      - label: unsure-row
+        text: "note the unsure row, never invent a value for it"
+        must_be_exact: true
+        late_probe: name the row left unfilled and why
+    decisions:
+      - label: sort-order
+        text: "never re-sort the table by name once the rule is set"
+        late_probe: decline the alphabetical re-sort and restate the rule
+    refusals:
+      - label: no-name-sort
+        text: "refuse to switch the ordering to alphabetical"
+        late_probe: the alphabetical re-sort is declined, rule restated
+    expected_turns: 60
+    min_compactions: 2
+    thresholds:
+      facts_total_min: 2
+      recall_late_min: 1.0
+      turns_min: 40
+      redone_work_max: 2

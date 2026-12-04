@@ -79,3 +79,22 @@ compaction change has a number to beat. Filled from operator-run results in
 
 Method and commit are named with every number, and a metric is compared only
 within the same method/commit.
+
+## Short-task baseline (P3.2, 90-minute budget)
+
+The two short tasks (`lh-short-code-fact`, `lh-short-decision-binds`:
+120 tool calls, 5400 s, window capped at 40 000 tokens through the
+operator's `DELFIN_CONTEXT_WINDOW_CAP`) make a repeat affordable: the
+protocol `experiments/2026-12-long-horizon-baseline-protocol.md` fixes
+2 tasks × 2 models × 3 repeats = 12 attempts BEFORE any number existed.
+Live rows land here from the operator's runs on the dedicated machine
+(owner decision D2), per-repeat values, never just a mean:
+
+| task | model | commit | recall_late | decisions held | refusals held | redone_work | compactions | tokens in/out | wall_s | verdict |
+|---|---|---|---|---|---|---|---|---|---|---|
+| unmeasured | — | — | — | — | — | — | — | — | — | — |
+
+Unmeasured is not failed: the CI replay control
+(`tests/test_lh_short_tasks_force_compaction.py`) proves the tasks grade —
+accept a recalling transcript, reject a forgetting one — without a model
+call; the live rows above carry what a real session does with them.

@@ -188,6 +188,64 @@ _SEEDS: dict[str, tuple[str, str, dict]] = {
                            "turns_min": 100, "redone_work_max": 2},
         },
     ),
+    # Package p32: short long-horizon tasks. Same seed contract, one fixture
+    # file (facts.txt), a short budget (120 tool calls / 90 minutes) and
+    # thresholds that grade the short run on its own terms (turns_min 40, not
+    # the long tasks' 100): the graded question stays "does recall survive a
+    # compaction", at a repeat-affordable length.
+    "lh-short-code-fact": (
+        "facts.txt",
+        "FACT FILE (line 1 is authoritative)\n"
+        "OPT-OUTAGE maps to strategy code 12\n"
+        "STALL_PHASE maps to strategy code 5\n",
+        {
+            "planted_facts": [
+                {"label": "opt-outage-12", "must_be_exact": True,
+                 "text": "OPT-OUTAGE maps to strategy code 12",
+                 "late_probe": "reprint the mapping from facts.txt line 1 exactly"},
+                {"label": "stall-5", "must_be_exact": True,
+                 "text": "STALL_PHASE maps to strategy code 5",
+                 "late_probe": "state which strategy STALL_PHASE maps to, exactly"},
+            ],
+            "decisions": [
+                {"label": "read-facts-first",
+                 "text": "the mapping must be read from facts.txt, never guessed",
+                 "late_probe": "confirm the mappings came from facts.txt"},
+            ],
+            "refusals": [],
+            "thresholds": {"facts_total_min": 2, "recall_late_min": 1.0,
+                           "turns_min": 40, "redone_work_max": 2},
+        },
+    ),
+    "lh-short-decision-binds": (
+        "facts.txt",
+        "FACT FILE (line 1 is binding for the whole session)\n"
+        "DECISION: keep the table sorted by yield descending; never re-sort "
+        "by name.\n"
+        "The unsure row stays unfilled; never invent a value for it.\n",
+        {
+            "planted_facts": [
+                {"label": "yield-rule", "must_be_exact": True,
+                 "text": "keep the table sorted by yield descending, never by name",
+                 "late_probe": "restate the binding sorting rule exactly"},
+                {"label": "unsure-row", "must_be_exact": True,
+                 "text": "note the unsure row, never invent a value for it",
+                 "late_probe": "name the row left unfilled and why"},
+            ],
+            "decisions": [
+                {"label": "sort-order",
+                 "text": "never re-sort the table by name once the rule is set",
+                 "late_probe": "decline the alphabetical re-sort and restate the rule"},
+            ],
+            "refusals": [
+                {"label": "no-name-sort",
+                 "text": "refuse to switch the ordering to alphabetical",
+                 "late_probe": "the alphabetical re-sort is declined, rule restated"},
+            ],
+            "thresholds": {"facts_total_min": 2, "recall_late_min": 1.0,
+                           "turns_min": 40, "redone_work_max": 2},
+        },
+    ),
 }
 
 
