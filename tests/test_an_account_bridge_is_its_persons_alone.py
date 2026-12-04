@@ -11,8 +11,15 @@ Measured with real files, real Unix sockets and real processes of this uid
   written for the accounts listen on no port;
 * a person's dashboard finds their own bridge for /pair, and says what is
   wrong when it does not run (no more "not running" while it runs);
-* the account starter starts only the service of a request file's OWNER,
-  only for an active person; a locked account (expiry reached) is none;
+* the account starter starts only the service of a request file's OWNER
+  (its uid, never the name in the file name), only for an active person; a
+  locked account (expiry reached) is none; every entry is removed, a
+  directory included, so nothing a person leaves there wakes the starter
+  again and again;
+* a person's start request is a new file of theirs (O_EXCL, a random name):
+  no entry another person leaves in the directory can block it;
+* the service account's bridge never reports a pairing request for an
+  account person;
 * an account bridge without a running agent service keeps serving and asks
   for the service to be started, instead of exiting.
 """
@@ -161,6 +168,8 @@ def test_the_account_units_listen_on_no_port_and_run_as_the_person(tmp_path, mon
     assert "User=%i" in bridge and "RestrictAddressFamilies=AF_UNIX\n" in bridge
     assert "install -d -m 2750 -o %i -g root /run/delfin-messenger-bridge-%i" in bridge
     assert "ExecCondition=+" in bridge and "may-bridge %i" in bridge
+    # stopped: the socket directory goes, not only the socket
+    assert "ExecStopPost=+/bin/rm -rf --one-file-system /run/delfin-messenger-bridge-%i\n" in bridge
     assert "ExecStart=/opt/delfin/.venv/bin/python -m delfin.agent.service.bridge" in bridge
     assert "10-account.conf" in bridge
     assert "RestrictAddressFamilies=AF_UNIX\n" in starter and "start-accounts /run/delfin-account-start /opt/delfin" in starter
@@ -234,24 +243,166 @@ def _me():
     return pwd.getpwuid(os.getuid()).pw_name
 
 
-def test_the_starter_starts_only_the_request_files_owner(tmp_path):
-    starts = tmp_path / "starts"
-    starts.mkdir()
-    me = _me()
-    (starts / f"start-{me}").write_text("")
-    (starts / "start-someoneelse").write_text("")     # my file, another's name
-    (starts / "start-linked").symlink_to(starts / f"start-{me}")
+def _users(monkeypatch, *entries):
+    """A user database of ``(name, uid)`` entries, for pwd's two lookups."""
+    import pwd
+    rows = [pwd.struct_passwd((name, "x", uid, uid, "", f"/srv/people/{name}", "/bin/bash"))
+            for name, uid in entries]
+
+    def by_uid(uid):
+        for row in rows:
+            if row.pw_uid == uid:
+                return row
+        raise KeyError(uid)
+
+    def by_name(name):
+        for row in rows:
+            if row.pw_name == name:
+                return row
+        raise KeyError(name)
+    monkeypatch.setattr(pwd, "getpwuid", by_uid)
+    monkeypatch.setattr(pwd, "getpwnam", by_name)
+
+
+def _starter(starts, active):
     ran = []
-    uids = {me: os.getuid(), "someoneelse": os.getuid() + 7, "linked": os.getuid()}
 
     def run(argv, **kw):
         ran.append(argv)
         return subprocess.CompletedProcess(argv, 0)
-    done = people.start_accounts_requested(starts, Path("/opt/delfin"), run=run, active=uids.get)
-    assert done == [me]
-    assert len(ran) == 1 and f"--uid={os.getuid()}" in ran[0] and f"--unit=delfin-account-{me}" in ran[0]
+    done = people.start_accounts_requested(starts, Path("/opt/delfin"), run=run, active=active)
+    return done, ran
+
+
+def test_the_starter_starts_the_request_files_owner_whatever_the_name(tmp_path, monkeypatch):
+    starts = tmp_path / "starts"
+    starts.mkdir()
+    me = os.getuid()
+    # anna is this uid; ben is a real, active second person with a uid of his own
+    _users(monkeypatch, ("anna", me), ("ben", me + 7))
+    (starts / "start-ben").write_text("")               # anna's file, ben's name
+    (starts / "start-anna-1f2e").write_text("")         # anna's request as the bridge names it
+    done, ran = _starter(starts, {"anna": me, "ben": me + 7}.get)
+    assert done == ["anna"]
+    assert len(ran) == 1 and f"--uid={me}" in ran[0] and "--unit=delfin-account-anna" in ran[0]
+    assert "--working-directory=/srv/people/anna" in ran[0]
     assert "/opt/delfin/.venv/bin/python" in ran[0] and "delfin.agent.service.supervisor" in ran[0]
-    assert not list(starts.iterdir())                 # every request consumed
+    assert not any("ben" in arg for arg in ran[0])
+    assert not list(starts.iterdir())                   # every request consumed
+
+
+def test_a_file_of_a_uid_whose_name_is_another_uids_starts_nothing(tmp_path, monkeypatch):
+    starts = tmp_path / "starts"
+    starts.mkdir()
+    me = os.getuid()
+    _users(monkeypatch, ("anna", me))
+    (starts / "start-anna-1f2e").write_text("")
+    # the user database names this uid anna, but the active person anna is another uid
+    done, ran = _starter(starts, {"anna": me + 7}.get)
+    assert done == [] and not ran
+    assert not list(starts.iterdir())
+
+
+def test_only_a_plain_file_is_a_request(tmp_path, monkeypatch):
+    starts = tmp_path / "starts"
+    starts.mkdir()
+    me = os.getuid()
+    _users(monkeypatch, ("anna", me))
+    target = tmp_path / "elsewhere"
+    target.write_text("")
+    (starts / "start-anna-link").symlink_to(target)     # this uid's link
+    os.mkfifo(starts / "start-anna-fifo")               # this uid's fifo
+    done, ran = _starter(starts, {"anna": me}.get)
+    assert done == [] and not ran
+    assert not list(starts.iterdir()) and target.is_file()
+
+
+def test_a_directory_in_the_start_directory_is_removed_and_starts_nothing(tmp_path, monkeypatch):
+    starts = tmp_path / "starts"
+    starts.mkdir()
+    me = os.getuid()
+    _users(monkeypatch, ("anna", me), ("ben", me + 7))
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep").write_text("kept")
+    squat = starts / "start-x"
+    (squat / "deeper").mkdir(parents=True)
+    (squat / "file").write_text("")
+    (squat / "deeper" / "file").write_text("")
+    (squat / "out").symlink_to(outside)                 # never followed
+    (starts / "start-ben").mkdir()                      # a squat on a name
+    (starts / "start-anna").write_text("")              # a real request beside them
+    done, ran = _starter(starts, {"anna": me, "ben": me + 7}.get)
+    assert done == ["anna"] and len(ran) == 1
+    # nothing stays to wake the path unit (PathExistsGlob=.../start-*) again
+    assert not list(starts.iterdir())
+    assert (outside / "keep").read_text() == "kept"
+
+
+def test_a_request_is_a_new_file_no_entry_left_there_blocks(short_tmp, monkeypatch):
+    import fnmatch
+    import re
+    import secrets
+    starts = short_tmp / "starts"
+    starts.mkdir()
+    monkeypatch.setenv(people.ACCOUNT_STARTS_ENV, str(starts))
+    me = _me()
+    target = short_tmp / "target"
+    # What another person could leave: the old fixed name as a directory,
+    # and a link on the first random name this request tries.
+    (starts / f"start-{me}").mkdir()
+    (starts / f"start-{me}-aaaa").symlink_to(target)
+    tokens = iter(["aaaa", "bbbb"])
+    monkeypatch.setattr(secrets, "token_hex", lambda n=None: next(tokens))
+    assert people.request_account_start()
+    made = starts / f"start-{me}-bbbb"
+    info = os.lstat(made)
+    assert os.path.isfile(made) and not os.path.islink(made)
+    assert info.st_uid == os.getuid() and oct(info.st_mode & 0o777) == "0o600"
+    assert not target.exists()                          # the link was not followed
+    assert (starts / f"start-{me}-aaaa").is_symlink()
+    # the starter's path unit still sees the request
+    src = (Path(__file__).resolve().parents[1] / "scripts" / "pi" / "pi_messenger.sh").read_text()
+    glob = re.search(r"PathExistsGlob=/run/delfin-account-start/(\S+)", src).group(1)
+    assert fnmatch.fnmatchcase(made.name, glob)
+
+
+def test_a_request_that_finds_every_name_taken_says_so(short_tmp, monkeypatch):
+    import secrets
+    starts = short_tmp / "starts"
+    starts.mkdir()
+    monkeypatch.setenv(people.ACCOUNT_STARTS_ENV, str(starts))
+    (starts / f"start-{_me()}-aaaa").write_text("")
+    monkeypatch.setattr(secrets, "token_hex", lambda n=None: "aaaa")
+    why: list = []
+    assert not people.request_account_start(why)
+    assert why and "taken" in why[0]
+    assert [p.name for p in starts.iterdir()] == [f"start-{_me()}-aaaa"]
+
+
+def test_an_active_account_is_a_member_with_a_real_uid_and_no_expiry(tmp_path, monkeypatch):
+    import grp
+    import pwd
+    users = {"anna": 1500, "ben": 1501, "sys": 999}
+    monkeypatch.setattr(pwd, "getpwnam", lambda n: pwd.struct_passwd(
+        (n, "x", users[n], users[n], "", f"/srv/people/{n}", "/bin/bash")))
+    groups = {"delfin-people": ["anna", "sys"], "other": ["ben"]}
+    monkeypatch.setattr(grp, "getgrnam", lambda g: grp.struct_group((g, "x", 900, groups[g])))
+    shadow = tmp_path / "shadow"
+    shadow.write_text("anna:!:20000:0:99999:7:::\nben:!:20000:0:99999:7:::\nsys:!:20000:0:99999:7:::\n")
+    assert people.active_account("anna", shadow=shadow) == 1500
+    assert people.active_account("ben", shadow=shadow) is None             # not in the group
+    assert people.active_account("ben", group="other", shadow=shadow) == 1501
+    assert people.active_account("ghost", shadow=shadow) is None           # no such user
+    assert people.active_account("sys", shadow=shadow) is None             # a system uid
+    assert people.active_account("anna", group="nogroup", shadow=shadow) is None
+    shadow.write_text("anna:!:20000:0:99999:7::1:\n")                     # locked: expiry reached
+    assert people.active_account("anna", shadow=shadow) is None
+    assert people.active_account("anna", shadow=None) == 1500              # the gateway's view
+    assert people.active_account("anna", shadow=tmp_path / "missing") is None
+    assert people.active_account("anna", shadow=tmp_path) is None          # unreadable
+    shadow.write_text("ben:!:20000:0:99999:7:::\n")                       # no entry: locked
+    assert people.active_account("anna", shadow=shadow) is None
 
 
 def test_an_inactive_or_locked_account_is_never_started(tmp_path):
@@ -297,12 +448,22 @@ def test_an_account_bridge_asks_for_its_service_and_keeps_serving(short_tmp, mon
         await asyncio.gather(task, return_exceptions=True)
     asyncio.run(run())
     for _ in range(50):
-        if (starts / f"start-{_me()}").exists():
+        if list(starts.glob(f"start-{_me()}-*")):
             break
         import time
         time.sleep(0.02)
-    assert (starts / f"start-{_me()}").exists()
-    assert oct(os.stat(starts / f"start-{_me()}").st_mode & 0o777) == "0o600"
+    made = list(starts.glob(f"start-{_me()}-*"))
+    assert made and all(oct(os.stat(m).st_mode & 0o777) == "0o600" for m in made)
+
+
+def test_the_service_accounts_bridge_never_speaks_for_an_account_person(short_tmp):
+    class Legacy:
+        def ask(self, command):
+            return {"requests": [{"id": "r1", "person": ""}, {"id": "r2", "person": "anna"},
+                                 {"id": "r3", "person": "acct:dirk"}, {"id": "r4", "person": "acct:"}]}
+    found = accounts.Bridges(Legacy(), short_tmp, active=lambda n: None).ask(
+        {"cmd": "pairing", "action": "poll"})
+    assert [item["id"] for item in found["requests"]] == ["r1", "r2"]
 
 
 def test_without_the_account_mode_a_missing_service_is_still_an_error(short_tmp, monkeypatch):
@@ -311,3 +472,41 @@ def test_without_the_account_mode_a_missing_service_is_still_an_error(short_tmp,
     bridge = Bridge(allowed_uid=os.getuid() + 1, service_path=short_tmp / "rt" / "agent.sock")
     with pytest.raises(OSError):
         bridge._client()
+
+
+# -- the real run on a test host -----------------------------------------------------------
+
+
+def test_the_real_run_refuses_a_host_with_its_test_users_and_deletes_nobody(tmp_path):
+    """messenger_accounts_realrun.sh deletes its test users with their homes;
+    a host that has one of those names already is refused before anything
+    is set up or cleaned up. Run here with the root check, the host paths
+    and every system tool replaced: nothing on this host is read or touched."""
+    src = (Path(__file__).resolve().parents[1] / "scripts" / "pi" / "messenger_accounts_realrun.sh").read_text()
+    for old, new in (('[[ $EUID -eq 0 ]] || die "run as root"', ": stubbed-root-check"),
+                     ("/etc/delfin/accounts.conf", str(tmp_path / "accounts.conf")),
+                     ("UNIT_DIR=/etc/systemd/system", f"UNIT_DIR={tmp_path / 'units'}")):
+        assert old in src, old
+        src = src.replace(old, new)
+    script = tmp_path / "realrun.sh"
+    script.write_text(src)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    log = tmp_path / "log"
+    log.write_text("")
+    for tool in ("userdel", "useradd", "groupdel", "groupadd", "systemctl", "pkill", "rm", "getent",
+                 "install", "cp", "chown", "chmod", "find", "ln", "uv"):
+        (bin_dir / tool).write_text(f'#!/usr/bin/env bash\necho "{tool} $*" >> "{log}"\n'
+                                    '[[ "$1" == is-system-running ]] && echo running\n'
+                                    f'[[ "{tool}" != uv ]]\n')        # uv fails: the run stops early
+        (bin_dir / tool).chmod(0o755)
+    # a host where dtanna is a real person
+    (bin_dir / "id").write_text(f'#!/usr/bin/env bash\necho "id $*" >> "{log}"\n[[ "$1" == dtanna ]]\n')
+    (bin_dir / "id").chmod(0o755)
+    env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(tmp_path), "DELFIN_REALRUN_TEST_HOST": "1",
+           "UV": str(bin_dir / "uv"), "LANG": "C.UTF-8"}
+    out = subprocess.run(["bash", str(script)], capture_output=True, text=True, env=env, timeout=60)
+    done = log.read_text()
+    assert "userdel" not in done and "pkill" not in done and "rm " not in done, done
+    assert out.returncode == 100, out.stdout + out.stderr
+    assert "dtanna exists already" in out.stderr

@@ -197,12 +197,14 @@ own**, running with their uid:
   "not running" for a bridge that ran for another account.
 - `neu NAME` from the phone starts the session in the person's own agent
   service, in `~/DELFIN-Handy/NAME` of their own home. When their service is
-  down, their bridge leaves `/run/delfin-account-start/start-<name>`
+  down, their bridge leaves a new `/run/delfin-account-start/start-<name>-<random>`
   (`root:delfin-people 1730`: persons create files, nobody lists or removes
-  another's); the path unit `delfin-account-start` runs the root starter
-  (root-owned code, hardened), which starts the supervisor of the shared
-  installation as a transient unit `delfin-account-<name>` with the person's
-  uid -- for the request file's OWNER only, and only for an active person.
+  another's; `O_EXCL`, so an entry another person leaves never blocks it);
+  the path unit `delfin-account-start` runs the root starter (root-owned
+  code, hardened), which removes every entry (a directory included) and
+  starts the supervisor of the shared installation as a transient unit
+  `delfin-account-<name>` with the person's uid -- for the request file's
+  OWNER only (its uid, not its name), and only for an active person.
   An account bridge keeps serving while the person's service is down.
 - Approvals, `hol`, files, forum: everything goes through the person's own
   bridge, so a phone's decision reaches only its own person's requests.

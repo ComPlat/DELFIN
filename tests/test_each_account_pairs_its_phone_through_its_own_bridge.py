@@ -160,9 +160,12 @@ def test_a_locked_persons_phone_is_cut_off(box):
     with pytest.raises(BridgeDown):
         box.router.ask({"cmd": "sessions", "person": "acct:dirk"})
     # ... and its phones unpaired (delfin-accounts lock runs this)
-    from delfin.messenger.__main__ import main
-    assert main(["revoke", "--account", "dirk"]) == 0
+    from delfin.messenger import __main__ as admin
+    assert admin.main(["revoke", "--account", "dirk"]) == 0
     assert store.contact("51") is None
+    # again: nothing left, which delfin-accounts tells from a failure (exit 1)
+    again = admin.main(["revoke", "--account", "dirk"])
+    assert again != 1 and again == admin.NONE_PAIRED
     asyncio.run(box.rooms.pairing_clock())
     assert "51" in box.daemon.deleted
     box.say("51", "#k2", "rechne das")

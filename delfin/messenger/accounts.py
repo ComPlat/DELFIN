@@ -170,7 +170,11 @@ class Bridges:
         if self.legacy is not None:
             try:
                 reply = self.legacy.ask(command) or {}
-                found += list(reply.get("requests") or [])
+                # The service account's bridge never speaks for an account
+                # person: only their own bridge (below) does.
+                found += [item for item in reply.get("requests") or []
+                          if not (isinstance(item, dict)
+                                  and str(item.get("person") or "").startswith(people.ACCOUNT_PREFIX))]
                 answered += 1
             except (BridgeDown, OSError, ValueError) as exc:
                 errors.append(exc)

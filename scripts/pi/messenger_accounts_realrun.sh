@@ -42,6 +42,12 @@ check() { local what="$1"; shift; if "$@"; then pass "$what"; else fail "$what";
 
 [[ $EUID -eq 0 ]] || die "run as root"
 [[ "${DELFIN_REALRUN_TEST_HOST:-}" == 1 ]] || die "set DELFIN_REALRUN_TEST_HOST=1: this is for a throw-away test host only"
+# The cleanup deletes these accounts with their homes: never ones this run
+# did not make.
+for u in "$GW" "$A" "$B"; do
+    ! id "$u" >/dev/null 2>&1 || die "a user $u exists already: not this run's to delete. Refused."
+done
+[[ ! -e "$T" && ! -L "$T" ]] || die "$T exists already: not this run's to delete. Refused."
 [[ ! -e /etc/delfin/accounts.conf ]] || die "/etc/delfin/accounts.conf exists: a real box. Refused."
 for u in delfin-messenger-gateway.service delfin-messenger-bridge.service delfin-messenger-bridge@.service; do
     [[ ! -e "$UNIT_DIR/$u" ]] || die "$UNIT_DIR/$u exists: a real messenger host. Refused."
@@ -63,10 +69,16 @@ as_person() {
         LANG=C.UTF-8 "$@"
 }
 
+# The users this run made (added right before each is created); the cleanup
+# touches no other account.
+OURS=()
+ours() { local u; for u in "${OURS[@]}"; do [[ "$u" == "$1" ]] && return 0; done; return 1; }
+
 cleanup() {
     step "cleanup"
     local u
     for u in "$A" "$B"; do
+        ours "$u" || continue
         systemctl disable --now "delfin-messenger-bridge@$u.service" >/dev/null 2>&1
         systemctl stop "delfin-account-$u.service" >/dev/null 2>&1
         pkill -KILL -u "$u" >/dev/null 2>&1
@@ -78,7 +90,7 @@ cleanup() {
         "$UNIT_DIR/delfin-account-start.path" /etc/tmpfiles.d/delfin-account-start.conf
     rm -rf /run/delfin-account-start
     systemctl daemon-reload
-    id "$GW" >/dev/null 2>&1 && userdel "$GW" >/dev/null 2>&1
+    ours "$GW" && id "$GW" >/dev/null 2>&1 && userdel "$GW" >/dev/null 2>&1
     getent group delfin-people >/dev/null && [[ -z "$(getent group delfin-people | cut -d: -f4)" ]] && groupdel delfin-people
     getent group delfin-shared >/dev/null && [[ -z "$(getent group delfin-shared | cut -d: -f4)" ]] && groupdel delfin-shared
     rm -rf "$T" /var/backups/delfin-people
@@ -115,6 +127,7 @@ printf '{"agent": {"backend": "api", "provider": "ollama", "model": "realrun-non
 printf 'DELFIN_SHARED_ROOT=%s\n' "$T/shared" > "$T/accounts.conf"
 getent group delfin-shared >/dev/null || groupadd --system delfin-shared
 getent group delfin-people >/dev/null || groupadd --system delfin-people
+OURS+=("$GW")
 id "$GW" >/dev/null 2>&1 || useradd --system --home-dir "$T/gw" --create-home --shell /usr/sbin/nologin "$GW"
 install -d -m 700 -o "$GW" -g "$GW" "$T/gw" "$T/gw/pairing"
 
@@ -140,6 +153,7 @@ ACC=(env DELFIN_ACCOUNTS_CONF="$T/accounts.conf" MESSENGER_UNIT_DIR="$UNIT_DIR"
      MESSENGER_STATE_DIR="$T/gw" bash "$T/src/scripts/pi/delfin_accounts.sh")
 
 step "delfin-accounts add $A and $B: each gets their own bridge"
+OURS+=("$A" "$B")
 "${ACC[@]}" add "$A" --no-invite
 "${ACC[@]}" add "$B" --no-invite
 sleep 2

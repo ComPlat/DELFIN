@@ -81,12 +81,17 @@ def display(key: str) -> str:
 
 
 #: The bridge of an account person (delfin-messenger-bridge@<name>) asks
-#: for its person's agent service here when it is down: a file
-#: ``start-<name>`` OWNED BY THAT PERSON in this root-owned, sticky,
+#: for its person's agent service here when it is down: a new file
+#: ``start-<name>-<random>`` OWNED BY THAT PERSON in this root-owned, sticky,
 #: group-delfin-people directory. The starter (delfin-account-start, root,
-#: root-owned code) starts the service of the file's OWNER only, so nobody
-#: can ask for another person's start.
+#: root-owned code) starts the service of the file's OWNER only, whatever the
+#: file is called, so nobody can ask for another person's start; the random
+#: part means no entry another person leaves there can block a request.
 ACCOUNT_STARTS_ENV = "DELFIN_MESSENGER_ACCOUNT_STARTS"
+
+#: Fresh names tried before a request gives up (each one is unguessable;
+#: a taken name is only ever a collision or an entry left on purpose).
+_REQUEST_TRIES = 4
 
 #: Who may be an account person (delfin_accounts.sh GROUP).
 PEOPLE_GROUP = "delfin-people"
@@ -98,26 +103,39 @@ def account_wakes() -> bool:
     return bool(os.environ.get(ACCOUNT_STARTS_ENV, "").strip())
 
 
-def request_account_start() -> bool:
-    """Leave ``start-<own name>`` in the account start directory (created
-    0600 by this uid, never through a link). True when it is there."""
+def request_account_start(why: list | None = None) -> bool:
+    """Leave a new ``start-<own name>-<random>`` in the account start
+    directory: created here (O_EXCL) 0600 by this uid, never through a link.
+    True when it is there; otherwise False, and the reason appended to
+    ``why`` when a list is given."""
     import pwd
+    import secrets
+
+    def refused(reason: str) -> bool:
+        if why is not None:
+            why.append(reason)
+        return False
     where = os.environ.get(ACCOUNT_STARTS_ENV, "").strip()
     if not where:
-        return False
+        return refused(f"{ACCOUNT_STARTS_ENV} is not set")
     try:
         name = pwd.getpwuid(os.getuid()).pw_name
     except KeyError:
-        return False
+        return refused(f"uid {os.getuid()} has no user name")
     if not _ACCOUNT.fullmatch(name):
-        return False
-    try:
-        fd = os.open(Path(where) / f"start-{name}",
-                     os.O_WRONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        return refused(f"{name!r} is not an account name")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    for _ in range(_REQUEST_TRIES):
+        path = Path(where) / f"start-{name}-{secrets.token_hex(8)}"
+        try:
+            fd = os.open(path, flags, 0o600)
+        except FileExistsError:
+            continue                     # a name already taken: never reused
+        except OSError as exc:
+            return refused(f"no request file in {where}: {exc.strerror or exc}")
         os.close(fd)
-    except OSError:
-        return False
-    return True
+        return True
+    return refused(f"every request name tried in {where} was taken")
 
 
 def _shadow_expired(name: str, *, shadow: Path = Path("/etc/shadow"), today: int | None = None) -> bool:
@@ -179,11 +197,33 @@ def account_start_argv(name: str, root: Path, *, uid: int, gid: int, home: str) 
     return argv
 
 
-def start_accounts_requested(directory: Path, root: Path, *, run=None, active=None) -> list[str]:
-    """The account starter's work: each ``start-<name>`` file in
-    ``directory`` is removed, and ``name``'s agent service started only when
-    the file is a plain file OWNED BY ``name`` and ``name`` is an active
-    account person. Returns the names started."""
+def _remove_entry(path: Path, info: os.stat_result) -> bool:
+    """Remove one entry of the account start directory, whatever it is,
+    never through a link: a directory with the fd-based removal
+    (shutil.rmtree, which neither follows a link nor leaves the tree),
+    anything else unlinked. True when it is gone."""
+    import shutil
+    try:
+        if stat.S_ISDIR(info.st_mode):
+            shutil.rmtree(path)
+        else:
+            os.unlink(path)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    return not os.path.lexists(path)
+
+
+def start_accounts_requested(directory: Path, root: Path, *, run=None, active=None,
+                             failed: list | None = None) -> list[str]:
+    """The account starter's work: every entry in ``directory`` is removed
+    (a request is used once; an entry that is no request must not wake the
+    path unit again). A request is a plain file whose name starts with
+    ``start-``; it starts the agent service of the file's OWNER (its uid,
+    never the name written in the file name), and only when the owner is
+    an active account person. Returns the names started; entries that could
+    not be removed are appended to ``failed``."""
     import pwd
     import subprocess
     active = active or active_account
@@ -197,20 +237,25 @@ def start_accounts_requested(directory: Path, root: Path, *, run=None, active=No
         path = Path(directory) / entry
         try:
             info = os.lstat(path)
-            os.unlink(path)
         except OSError:
             continue
-        name = entry[len("start-"):] if entry.startswith("start-") else ""
-        if not stat.S_ISREG(info.st_mode) or not _ACCOUNT.fullmatch(name):
+        if not _remove_entry(path, info):
+            if failed is not None:
+                failed.append(entry)
+            continue
+        if not entry.startswith("start-") or not stat.S_ISREG(info.st_mode):
+            continue
+        try:
+            owner = pwd.getpwuid(info.st_uid)
+        except KeyError:
+            continue                     # a uid without a user
+        name = owner.pw_name
+        if name in done or not _ACCOUNT.fullmatch(name):
             continue
         uid = active(name)
         if uid is None or uid != info.st_uid:
-            continue                     # someone else's name, or no active person
-        try:
-            entry_pw = pwd.getpwnam(name)
-        except KeyError:
-            continue
-        argv = account_start_argv(name, root, uid=uid, gid=entry_pw.pw_gid, home=entry_pw.pw_dir)
+            continue                     # no active person, or the name is another uid's
+        argv = account_start_argv(name, root, uid=uid, gid=owner.pw_gid, home=owner.pw_dir)
         try:
             result = run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL, timeout=60, check=False)
@@ -469,9 +514,12 @@ def main(argv: list[str] | None = None) -> int:
         if os.getuid() != 0:
             print("start-accounts runs as root (delfin-account-start.service)", file=sys.stderr)
             return 1
-        for name in start_accounts_requested(Path(args[1]), Path(args[2])):
+        failed: list = []
+        for name in start_accounts_requested(Path(args[1]), Path(args[2]), failed=failed):
             print(f"started the agent service of account {name}")
-        return 0
+        for entry in failed:
+            print(f"could not remove {entry} from {args[1]}", file=sys.stderr)
+        return 1 if failed else 0
     if len(args) != 3 or args[0] != "start-requested":
         print("usage: python -m delfin.messenger.people start-requested DIR PYTHON", file=sys.stderr)
         return 2

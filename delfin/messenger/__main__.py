@@ -37,6 +37,11 @@ from .people import OWNER, account_key, display, valid_key as valid_person
 #: the unit's start was refused on a Pi 5 (ConnectionRefusedError).
 DAEMON_WAIT_S = 60.0
 
+#: ``revoke``'s exit code when the person had no phone to unpair: distinct
+#: from 1 (a failure, e.g. an unreadable store) and 2 (a usage error), so a
+#: caller (delfin-accounts lock) tells "nothing was paired" from "not done".
+NONE_PAIRED = 3
+
 
 def _show_qr(invitation: str) -> None:
     """Draw the invitation for the phone's scanner (delfin/messenger/qr.py,
@@ -225,7 +230,7 @@ def _revoke(person: str | None = None, *, owner: bool = False, account: str | No
             print("unpaired")
             return 0
         print("was not paired")
-        return 1
+        return NONE_PAIRED
     who = person
     if not valid_person(who):
         print(f"not a person name: {person!r}", file=sys.stderr)
@@ -236,7 +241,7 @@ def _revoke(person: str | None = None, *, owner: bool = False, account: str | No
                     f"contact {entry['contact']} of {person_name(who)} unpaired by the admin")
     print(f"unpaired {len(gone)} phone(s) of {display(who) or 'the owner'}; "
           "the gateway ends their group memberships")
-    return 0 if gone else 1
+    return 0 if gone else NONE_PAIRED
 
 
 def _people() -> int:

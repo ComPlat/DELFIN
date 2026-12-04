@@ -692,10 +692,12 @@ class Bridge:
         connect to it; audited. True once connected."""
         from delfin.messenger import audit, people
         who = self.person or "this account"
-        asked = people.request_start(self.person) if self.person else people.request_account_start()
+        why: list = []
+        asked = people.request_start(self.person) if self.person else people.request_account_start(why)
         if not asked:
             audit.event("messenger_service_start_refused",
-                        f"agent service of {who}: start refused or failed", blocked=True)
+                        f"agent service of {who}: start refused or failed"
+                        + (f" ({why[0]})" if why else ""), blocked=True)
             return False
         audit.event("messenger_service_started",
                     f"agent service of {who} started for the phone")

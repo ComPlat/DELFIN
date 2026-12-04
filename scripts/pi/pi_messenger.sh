@@ -457,7 +457,9 @@ ExecCondition=+${PREFIX}/bin/venv/bin/python -I -m delfin.messenger.people may-b
 # gateway reaches the socket; no other person enters the directory.
 ExecStartPre=+/usr/bin/install -d -m 2750 -o %i -g ${GW_USER} /run/delfin-messenger-bridge-%i
 ExecStartPre=+/bin/rm -f /run/delfin-messenger-bridge-%i/messenger.sock
-ExecStopPost=+/bin/rm -f /run/delfin-messenger-bridge-%i/messenger.sock
+# Stopped: the directory goes too, so no process of the person can bind a
+# socket of its own where the gateway looks for their bridge.
+ExecStopPost=+/bin/rm -rf --one-file-system /run/delfin-messenger-bridge-%i
 Environment=DELFIN_MESSENGER_PEER_UID=$(id -u "${GW_USER}")
 Environment=DELFIN_MESSENGER_SOCKET=/run/delfin-messenger-bridge-%i/messenger.sock
 Environment=DELFIN_MESSENGER_ACCOUNT_STARTS=/run/delfin-account-start
@@ -479,10 +481,11 @@ WantedBy=multi-user.target
 EOF
 }
 
-# A person's agent service exits when idle; their bridge then leaves
-# /run/delfin-account-start/start-<name> (root:delfin-people 1730: persons
-# may create files, nobody lists or removes another's). The starter starts
-# the service of each file's OWNER, and only for an active person.
+# A person's agent service exits when idle; their bridge then leaves a new
+# /run/delfin-account-start/start-<name>-<random> (root:delfin-people 1730:
+# persons may create files, nobody lists or removes another's). The starter
+# removes every entry and starts the service of each request file's OWNER
+# (its uid, not its name), and only for an active person.
 account_start_path_unit() {
   cat <<EOF
 [Unit]
