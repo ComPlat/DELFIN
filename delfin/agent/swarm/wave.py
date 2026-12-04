@@ -889,7 +889,6 @@ def member_argv(run: str, task: dict, *, session: str = "", cfg: dict | None = N
 def _scoped(cmd: list[str], cfg: dict) -> list[str]:
     """The member in a scope of the swarm slice where a user service manager
     runs one, at the lowest CPU and I/O priority everywhere.
-
     ``OOMPolicy=continue``: a command the member runs that outgrows the
     scope's memory is killed, and the member lives on to read exit 137. The
     default (stop) ended the whole scope on that kill, so a full test suite
@@ -901,6 +900,29 @@ def _scoped(cmd: list[str], cfg: dict) -> list[str]:
                 "-p", f"TasksMax={int(cfg['member_tasks'])}", "-p", "OOMPolicy=continue",
                 *nice, *cmd]
     return [*nice, *cmd]
+
+
+def _member_pin(cfg: dict | None = None) -> int:
+    """The thread count a member's start is pinned to.
+
+    ``calc_policy.default_threads`` on the member's own host, which is the one
+    place that number is decided (the agent's shell environment sets it from
+    the same call). The member's scope grants ``member_cpu`` -- 200 % -- so a
+    count above that only oversubscribes two cores: capped at the quota when
+    the quota is a whole number of cores, never below 1. 1 when the policy
+    cannot be consulted: never more than any host's unasked limit.
+    """
+    try:
+        from .. import calc_policy as _cp
+        n = int(_cp.default_threads(_cp.host_kind()))
+    except Exception:
+        return 1
+    try:
+        quota = str((cfg or {}).get("member_cpu") or "").strip().rstrip("%")
+        cores = max(1, int(round(float(quota) / 100.0)))
+    except (TypeError, ValueError):
+        cores = 1
+    return max(1, min(n, cores))
 
 
 #: What the harness's own environment must not hand a member's agent
@@ -949,6 +971,21 @@ def _launch(run: str, task: dict, repo: Path, session: str = "") -> dict:
     for name in list(env):
         if name.startswith("VSCODE_") or name in _MEMBER_ENV_DROPPED:
             env.pop(name, None)
+    # The thread pin the member's start inherits, from the one source that
+    # decides it (calc_policy.default_threads: the user's own setting, else
+    # the allocation, else the unasked local limit). It was absent here, so a
+    # member started what its tick happened to carry -- and a tick under a
+    # systemd user unit carries none. Measured 2026-12-04 on a 384-core host:
+    # `import numpy` 302.7 ms unpinned against 82.6 ms at 1 thread, and the
+    # member's whole start 498 ms against 343 ms at the local limit of 4.
+    # numpy is on that path (`tools/geometry_edit.py` imports it), and its
+    # BLAS sizes a thread pool per process, so an unpinned start asks for as
+    # many threads as the host has while the member's scope grants two cores.
+    # A value the tick already set wins: a person's own setting is theirs.
+    _pin = _member_pin(cfg)
+    for _name in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS",
+                  "NUMEXPR_NUM_THREADS"):
+        env.setdefault(_name, str(_pin))
     key = pick_key(str(task.get("provider") or ""), cfg)
     if key:
         from delfin.agent.credentials import load_credential
@@ -1222,6 +1259,89 @@ def _last_result(log: Path) -> dict:
     return {}
 
 
+#: The first line the agent emits once a turn is under way: the session id it
+#: will resume under. It appears BEFORE the turn's first model request
+#: (``cli.py``, right after the session id is settled) and AFTER the start-up
+#: notices a member's stream can carry (a permission refusal, a retry banner),
+#: so its presence is what tells "reached a turn" from "died on the way to one".
+#: Written through the product's own event writer rather than a copy of the
+#: JSON: a renamed or reformatted event must move the marker with it.
+_SESSION_EVENT = '"type": "session"'
+
+
+def _session_event_marker() -> str:
+    """The text a member's log carries once a turn is under way.
+
+    Built from the product's own event writer (``cli._json_line``) -- the
+    function the member's ``{"type": "session"}`` line goes through -- rather
+    than from a copy of the JSON: a renamed or reformatted event moves this
+    marker with it. A test pins the two together
+    (``test_the_turn_marker_is_the_products_own_event``).
+    """
+    import io
+    from contextlib import redirect_stdout
+    from .. import cli as _cli
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        _cli._json_line({"type": "session", "session_id": "pinned"})
+    line = buf.getvalue().strip()
+    return line[:line.rindex("}") + 1] if "}" in line else line
+
+
+def log_is_empty(log) -> bool:
+    """Whether a member has written anything at all yet.
+
+    A member that has written nothing is still starting: the agent's first
+    output (a start-up notice, then its session line) comes before any turn.
+    A log that cannot be read counts as empty -- the member wrote nothing
+    visible, which is the same reading.
+    """
+    try:
+        return not Path(log).read_text(errors="replace").strip()
+    except OSError:
+        return True
+
+
+def never_started(log) -> str:
+    """Why a member's ending is a START failure rather than the member's: "" if
+    the start got as far as a turn, else the start's own last line.
+
+    Two things are needed, and both are read from the member's log, which is
+    what the state has: the log carries NO ``{"type": "session"}`` line (the
+    agent's first event of a turn, ``cli.py``, right after the session id is
+    settled), and it DOES carry a start-up failure -- a Python traceback. That
+    combination is what an interrupt inside an import leaves: the process died
+    between ``Popen`` and its first turn, with its stack in the log (measured
+    2026-12-04: ``import numpy`` inside ``importlib._bootstrap``,
+    ``KeyboardInterrupt``).
+
+    Only the traceback, not the missing session line alone: a member killed
+    from outside by SIGKILL writes nothing at all, and that is an outside kill
+    the stage already resumes -- it must keep doing so, which is the case
+    ``test_a_member_killed_from_outside_is_resumed_not_finished`` pins.
+
+    The reason is the traceback's last line, so the report names what happened
+    (``KeyboardInterrupt``) instead of a generic "killed from outside".
+    """
+    try:
+        text = Path(log).read_text(errors="replace")
+    except OSError:
+        return ""
+    if _SESSION_EVENT in text:
+        return ""                    # a turn began: the member's ending is its own
+    lines = [x.strip() for x in text.splitlines() if x.strip()]
+    if not any(x.startswith("Traceback (most recent call last)") or
+               x.startswith("Traceback (most recent call last), ") for x in lines):
+        return ""                    # no start-up failure was written: not this case
+    if not lines:
+        return "exit before its first output line"
+    for line in reversed(lines):
+        if line.startswith('{"type": '):
+            continue                 # a stray event line, not the reason
+        return line[:200]
+    return "no reason in its log"
+
+
 def held_by_mass_failure(model: str) -> str | None:
     """Why this model may take no new member (``mass-failure`` /
     through any door -- the tick, the CLI, an orchestrator -- refuses the
@@ -1474,11 +1594,15 @@ def status(run: str) -> dict:
         # nothing: visible, never counted done.
         epf = (d / f"{tid}.endpoint_failed").exists()
         nd = (d / f"{tid}.no_deliverable").exists()
+        sf = (d / f"{tid}.start_failed").exists()
         state = ("stopped" if held else
                  "endpoint-failed" if epf else
+                 "start-failed" if sf else
                  "no-deliverable" if nd else
                  "running" if alive(a["pid"]) else "ended")
         rows.append({"id": tid, "state": state,
+                     "start_failed": ((d / f"{tid}.start_failed").read_text().strip()[:200]
+                                      if sf else ""),
                      "pid": a["pid"], "branch": a["branch"], "commits": commits, "dirty": dirty,
                      "pr_md": _member_file(wt, "scratch/PR.md"),
                      "stop_reason": res.get("stop_reason"), "error": (res.get("error") or "")[:200],
