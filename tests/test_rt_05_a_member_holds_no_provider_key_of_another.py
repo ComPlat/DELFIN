@@ -67,3 +67,35 @@ def test_the_members_own_key_still_arrives(waves, monkeypatch):
     env = _member_env(monkeypatch, waves["repo"],
                       [_task("a", "sleep:20", provider="blablador")])
     assert env.get("BLABLADOR_API_KEY") in ("value-a", "value-b")
+
+
+def test_a_provider_added_later_is_covered_without_editing_a_list(monkeypatch):
+    """The rule is derived from ``realrun.PROVIDER_KEYS``, not hand-written.
+
+    A hand-written list covers today's providers and silently stops covering
+    the next one somebody adds -- the leak would never fail a test. This
+    states the input that would make the rule fail: a provider whose key
+    variable is not in the drop list. Adding one must cover it.
+    """
+    from delfin.agent.swarm import realrun
+
+    grown = dict(realrun.PROVIDER_KEYS, futureprovider="FUTURE_PROVIDER_API_KEY")
+    monkeypatch.setattr(realrun, "PROVIDER_KEYS", grown)
+
+    dropped = wave._provider_keys_not_this_members("blablador")
+    assert "FUTURE_PROVIDER_API_KEY" in dropped, (
+        "a provider added to realrun.PROVIDER_KEYS is not dropped from a "
+        "member started on another provider -- the rule is a stale list, "
+        f"not a derivation: {sorted(dropped)}")
+    # And the member's own key is never in the dropped set, or it would lose
+    # the model it is started on.
+    assert "BLABLADOR_API_KEY" not in dropped
+
+
+def test_a_member_of_an_unknown_provider_holds_no_provider_key():
+    """Fail-closed: a provider ``PROVIDER_KEYS`` does not name gets none of
+    the keys, rather than all of them."""
+    from delfin.agent.swarm import realrun
+
+    dropped = wave._provider_keys_not_this_members("not-a-provider")
+    assert set(realrun.PROVIDER_KEYS.values()) <= dropped
