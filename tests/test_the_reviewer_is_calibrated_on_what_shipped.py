@@ -28,6 +28,8 @@ tmp_path.
 from __future__ import annotations
 
 import json
+import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -317,3 +319,27 @@ def test_regenerating_an_unchanged_corpus_reproduces_the_bytes(tmp_path, monkeyp
         "the same corpus wrote two different archives: the container took the "
         "time instead of the content")
 
+
+
+def test_the_checkout_is_found_through_the_runner_every_git_read_uses(monkeypatch):
+    """No raw ``subprocess``: a plain ``git`` is not the rule here.
+
+    ``replay_repo`` is the one place this package asks git where it is. Running
+    that through ``subprocess`` bypasses the runner that every other read in
+    ``delfin/`` goes through -- hooks, discovery above the checkout and
+    inherited transport configuration would then decide what the read answers.
+    The repository-wide check missed it only because it looks for the call, and
+    this asserts the call goes to the runner rather than to a bare process.
+    """
+    from delfin.agent import safe_git
+
+    seen = []
+
+    def spy(args, cwd=None, **kw):
+        seen.append(tuple(args))
+        return subprocess.CompletedProcess(list(args), 0, "/somewhere\n", "")
+
+    monkeypatch.setattr(safe_git, "run", spy)
+    assert replay.replay_repo() == Path("/somewhere")
+    assert seen and seen[0][:2] == ("rev-parse", "--show-toplevel"), (
+        "the checkout is located without the runner: a bare git decides")
