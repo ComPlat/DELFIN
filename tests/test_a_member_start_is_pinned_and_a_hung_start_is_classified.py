@@ -149,7 +149,7 @@ def _launched_env(waves, monkeypatch, run, brief="turn"):
 
     def spy(cmd, **kw):
         env = kw.get("env") or {}
-        if "DELFIN_SWARM_RUN" in env:
+        if env.get("DELFIN_AGENT_LABEL") == f"{run}/a":
             seen.append(dict(env))
         return real(cmd, **kw)
 
