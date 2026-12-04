@@ -49,11 +49,11 @@ def test_a_member_inherits_no_credential_or_hook_of_the_harness(waves, monkeypat
     real = subprocess.Popen
 
     def capture(*args, **kwargs):
-        # Only the MEMBER's process counts. start() sets DELFIN_SWARM_RUN
-        # in os.environ, so the harness's own safe_git children inherit it
-        # too -- an earlier filter keyed on that alone captured a git call
-        # (which legitimately carries the tick's environment) and the
-        # assertion measured the wrong process. The member's launch is the
+        # Only the MEMBER's process counts. Run from inside a wave shell,
+        # os.environ already carries DELFIN_SWARM_RUN, so the harness's own
+        # safe_git children inherit it too -- an earlier filter keyed on
+        # that alone captured a git call (which legitimately carries the
+        # caller's environment) and the assertion measured the wrong process. The member's launch is the
         # one started as its own session, detached from the terminal.
         if (kwargs.get("env") and "DELFIN_SWARM_RUN" in kwargs["env"]
                 and kwargs.get("start_new_session")):

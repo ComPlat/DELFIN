@@ -7,7 +7,10 @@ it records is the credential NAME (``wave.pick_key`` -> ``state.json``'s
 start on a key pool, every file the run leaves under its directory --
 ``state.json``, ``events.jsonl``, ``tasks.json``, ``<tid>.log`` and any
 ``scratch/realrun/*`` -- is read back and searched for both fixture values
-and for the base64 of each, the spelling a log copy-paste carries.
+and for their base64, standard and URL-safe, at each of the three byte
+alignments: a value written after one or two other bytes shares no
+substring with ``base64(value)``, so one alignment alone would miss it
+(the reason ``realrun._decodes`` walks all three).
 
 A control token (printed by the member, same length class, not a key) must
 appear in the log: the sweep asserts against files it can see, not against
@@ -32,6 +35,21 @@ from delfin.agent.swarm import guard, wave
 VALUE_A = "rt45fixturevalueaaaaaaaa"
 VALUE_B = "rt45fixturevaluebbbbbbbb"
 CONTROL = "control-token-see-in-log"
+
+def _base64_runs(value: str) -> set[str]:
+    """The base64 characters fixed by *value* alone, at every alignment.
+
+    Encoding ``k`` filler bytes before the value and dropping the first and
+    the last group leaves the run that depends on the value only -- what any
+    longer base64 text containing the value at that offset must carry.
+    """
+    runs = set()
+    for k in range(3):
+        enc = base64.b64encode(b"\0" * k + value.encode()).decode()
+        run = enc[4 if k else 0:-4]
+        runs |= {run, run.replace("+", "-").replace("/", "_")}
+    return runs
+
 
 _MEMBER = r'''
 import json, os, sys, time
@@ -90,7 +108,9 @@ def _run_wave(waves, run, brief):
     tasks = [{"id": t, "brief": brief, "base": "main", "provider": "blablador"}
              for t in ("a", "b")]
     wave.start(run, tasks, str(waves["repo"]), parallel=2, wait=False)
-    deadline = time.time() + 30
+    # Twice the longest member sleep: a loaded CI host must not turn a
+    # slow launch into a failure.
+    deadline = time.time() + 60
     while time.time() < deadline:
         agents = wave.load_state(run)["agents"]
         if len(agents) == 2 and all(not wave.alive(a["pid"]) for a in agents.values()):
@@ -115,9 +135,9 @@ def test_no_run_dir_file_carries_a_key_value_in_any_spelling(waves):
     for p in files:
         text = p.read_text(errors="replace")
         for value in (VALUE_A, VALUE_B):
-            b64 = base64.b64encode(value.encode()).decode()
             assert value not in text, f"{p.name} carries the key value"
-            assert b64 not in text, f"{p.name} carries the key value in base64"
+            for run in _base64_runs(value):
+                assert run not in text, f"{p.name} carries the key value in base64"
 
 
 def test_state_records_the_credential_name_of_every_member(waves):

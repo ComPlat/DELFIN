@@ -17,6 +17,13 @@ the land gate extracts for the red/green test run). safe_git pins the
 overrides (``core.fsmonitor=false``, ``core.hooksPath=/dev/null``, filters
 off) on its own command line, where the repository cannot reach them.
 
+The defence has two redundant layers: those fixed overrides, and the
+per-repository ``key=`` overrides safe_git derives from the configuration it
+finds. Removing either one alone leaves this test green (measured); it goes
+red only when both are gone. A green here is proof of the pair, not of each
+layer. The ``land._archive_tree`` leg is the weakest: ``git archive`` runs
+no fsmonitor, hook or smudge filter even unguarded.
+
 Red on the base because the file does not exist there; no cage is needed, so
 the test measures the git-argument defence, not the sandbox, and holds on a
 host where bwrap cannot build a namespace.
