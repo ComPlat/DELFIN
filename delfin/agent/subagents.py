@@ -2303,8 +2303,10 @@ def _delegation_problems(registry) -> dict[str, tuple[str, ...]]:
 #: Filled by :func:`_build_preset_registry`. A preset that fails its own
 #: validation is not loaded -- and a silent skip would be worse than no
 #: check at all, because the person sees a specialist documented and
-#: absent with no reason anywhere. The doctor and the session status read
-#: this; ``validate_preset`` had no caller in the product before.
+#: absent with no reason anywhere. ``delfin-agent doctor`` reads this
+#: (``delfin/agent/doctor.py::_check_specialist_presets``), printing one
+#: row per recorded problem with its reason; ``validate_preset`` had no
+#: caller in the product before.
 class _LoadProblemRecord(dict):
     """``{path: problems}``, re-derived on first read if it was recorded early.
 
