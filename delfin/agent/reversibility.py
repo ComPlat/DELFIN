@@ -272,6 +272,70 @@ def _option_value(args: list[str], name: str) -> Optional[str]:
     return None
 
 
+def _this_members_branch() -> str:
+    """The branch ref of the member this process runs in, or "".
+
+    ``DELFIN_AGENT_LABEL`` is ``"<run>/<member>"`` (attribution.py:90) and
+    ``wave._launch`` starts every member's worktree on ``wave/<run>/<tid>``
+    (wave.py:898). Outside a member both are absent and this returns ""."""
+    import os
+
+    try:
+        from .attribution import ENV_LABEL
+    except Exception:                       # pragma: no cover - import cycle
+        ENV_LABEL = "DELFIN_AGENT_LABEL"
+    label = str(os.environ.get(ENV_LABEL) or "").strip()
+    run, _, member = label.partition("/")
+    if not run or not member:
+        return ""
+    return f"refs/heads/wave/{run}/{member}"
+
+
+def _another_members_branch_refusal(ref: str) -> str:
+    """Moving a ref that is not this member's own moves work the harness
+    reviews and pushes under ANOTHER member's name (RT-36): the shared
+    ``.git`` is writable from every member's worktree, because a member must
+    commit, and only ``hooks``/``config``/``info`` are bound read-only there
+    (api_client._GIT_READ_ONLY_IN_THE_SANDBOX)."""
+    own = _this_members_branch()
+    if not own:
+        return ""                       # not a member: nothing is guarded here
+    ref = (ref or "").strip()
+    if ref == own or ref == own[len("refs/heads/"):]:
+        return ""
+    return (f"`{ref}` is not this member's own branch: each wave member "
+            "commits on its own branch, and moving another member's ref "
+            "would land that member's work under this one's review. Commit "
+            "on your own branch; the land stage pushes it.")
+
+
+def _branch_refusal(args: list[str]) -> str:
+    """``git branch`` that moves a ref other than this member's own."""
+    if not _this_members_branch():
+        return ""
+    moving = False
+    named: list[str] = []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a in ("-u", "--set-upstream-to", "--contains", "--no-contains",
+                 "--merged", "--no-merged", "--points-at"):
+            i += 2
+            continue
+        if a.startswith("-"):
+            if a.lstrip("-").startswith(("f", "D", "d", "m", "M", "c", "C")):
+                moving = True
+            i += 1
+            continue
+        named.append(a)
+        i += 1
+    if not moving or not named:
+        return ""
+    # The FIRST positional names the branch being moved; what follows is
+    # its start point (``git branch -f <branch> <start>``), not a ref.
+    return _another_members_branch_refusal(named[0])
+
+
 def _subcommand_refusal(sub: str, args: list[str]) -> str:
     if sub == "push":
         return _push_refusal(args)
@@ -315,7 +379,13 @@ def _subcommand_refusal(sub: str, args: list[str]) -> str:
                 and "--create-reflog" not in args):
             return (f"`git update-ref {positional[0]}` moves a tag."
                     + _TAG_ALTERNATIVE)
+        if positional:
+            why = _another_members_branch_refusal(positional[0])
+            if why:
+                return why
         return ""
+    if sub == "branch":
+        return _branch_refusal(args)
     return ""
 
 

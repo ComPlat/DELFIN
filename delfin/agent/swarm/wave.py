@@ -904,6 +904,10 @@ _MEMBER_ENV_DROPPED = frozenset({
     "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
     "GIT_SSH", "GIT_SSH_COMMAND", "GIT_EXEC_PATH", "GIT_TEMPLATE_DIR",
     "PYTHONSTARTUP", "PYTHONINSPECT", "PYTHONHOME", "PYTHONUSERBASE",
+    # The provider keys of OTHER providers: a member is started on exactly
+    # one key, the one ``pick_key`` hands it for its own provider, and the
+    # harness's others are not its to hold (RT-05, step 2).
+    "ANTHROPIC_API_KEY", "KIT_TOOLBOX_API_KEY", "BLABLADOR_API_KEY",
 })
 
 
