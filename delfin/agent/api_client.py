@@ -8753,9 +8753,11 @@ _PLAN_LOOKUP_TOOLS: frozenset[str] = frozenset({"web_search", "web_fetch"})
 _PLAN_QUESTION_WAY_OUT = (
     "If the user asked a question, nothing has to change, so do not submit a "
     "plan: answer it now from what you already know and say what you could "
-    "not check, or call ask_user_question to offer leaving plan mode so you "
-    "can search the web. exit_plan_mode is only for work that changes "
-    "something.")
+    "not check. A web search needs plan mode to end first. You may call "
+    "ask_user_question to offer leaving plan mode, but a yes there does not "
+    "change the mode: only exit_plan_mode (the user approves it) or the "
+    "user's own /mode ends it. Do not promise a search before the mode has "
+    "changed; a plan is only for work that changes something.")
 
 
 def _plan_redirect_text(round_results) -> str:
@@ -18672,12 +18674,23 @@ class _DocToolExecutor:
             _record_gate_refusal("plan_mode", name, "")
             result = json.dumps({"error": _plan_mode_refusal(
                 _bare_tool_name(name))})
-        elif (_bare_tool_name(name) == "push_notification"
+        elif (not block_reason
+                and _bare_tool_name(name) == "push_notification"
                 and (_no_phone := _push_reaches_nobody(permissions))):
             # Nothing could be delivered, so there is nothing to approve:
-            # answered before any gate, rule or dialog. Every refusal above
-            # still outranks it; with a phone or a desktop the call goes on
-            # to the gates exactly as before.
+            # answered before any further gate, rule or dialog. Every
+            # refusal above and a blocking settings hook still outrank it;
+            # with a phone or a desktop the call goes on to the gates
+            # exactly as before. The tainted-turn gate still judges the
+            # attempt, without a dialog: a push it would refuse is
+            # recorded as tainted_outward (panel, turn denials, audit)
+            # although nothing could have been sent.
+            try:
+                self._tainted_outward_gate(
+                    name, arguments, permissions,
+                    effective_mode(permissions), ask=False)
+            except Exception:
+                pass
             result = json.dumps({"error": _no_phone, "status": "noop",
                                  "sent": False, "phone": False})
         elif block_reason or (block_reason := (
@@ -22420,7 +22433,7 @@ class _DocToolExecutor:
 
     def _tainted_outward_gate(
         self, name: str, args: dict, perms: Optional["KitToolPermissions"],
-        mode: str,
+        mode: str, *, ask: bool = True,
     ) -> Optional[str]:
         """Refusal text for an outward call in a tainted turn, or None.
 
@@ -22442,6 +22455,10 @@ class _DocToolExecutor:
         then open the results would stop in every unattended run); asking
         in bypass (the profile promises no dialog; the user lifts the
         refusal by naming the host in their next message).
+
+        ``ask=False`` judges and records without a dialog, for a call that
+        is answered elsewhere because it could send nothing (a push with
+        no phone and no desktop).
         """
         if perms is None:
             return None
@@ -22497,7 +22514,7 @@ class _DocToolExecutor:
             return (f"'{out.label}' was already refused by the user in this "
                     "session after untrusted text was read. It stays refused; "
                     "do not reach the same destination another way.")
-        can_ask = (perms.confirm_callback is not None
+        can_ask = (ask and perms.confirm_callback is not None
                    and mode not in ("bypassPermissions", "plan"))
         if not can_ask:
             _record_security_event("tainted_outward", base,

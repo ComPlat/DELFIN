@@ -9,8 +9,11 @@ user never got an answer.
 
 The read-only contract is unchanged: web_search stays refused at depth 0.
 What changes is the guidance: answer from what is known, or call
-ask_user_question to offer leaving plan mode for a web search. A plan is
-for work that changes something.
+ask_user_question to offer leaving plan mode for a web search. A yes to
+that question does not change the mode -- only exit_plan_mode (approved
+by the person) or the person's /mode does -- and the guidance says so,
+so the model does not promise a search it cannot start. A plan is for
+work that changes something.
 """
 
 from __future__ import annotations
@@ -30,12 +33,22 @@ def test_web_search_stays_refused_in_plan_mode(tmp_path):
     assert "plan mode (read-only)" in out["error"]
 
 
+def _says_how_the_mode_ends(text):
+    """A yes to ask_user_question leaves the mode as it is: the text names
+    the two ways that end it, so no search is promised before."""
+    assert "a yes there does not change the mode" in text
+    assert "exit_plan_mode (the user approves it)" in text
+    assert "/mode" in text
+    assert "Do not promise a search" in text
+
+
 @pytest.mark.parametrize("tool", ["web_search", "web_fetch"])
 def test_a_refused_lookup_points_to_an_answer_or_a_question(tool):
     msg = A._plan_mode_refusal(tool)
     assert "answer it now" in msg
     assert "ask_user_question" in msg
     assert "leaving plan mode" in msg
+    _says_how_the_mode_ends(msg)
     # No demand to submit a plan for a lookup.
     assert "call exit_plan_mode with the plan" not in msg
     assert "only for work that changes something" in msg
@@ -59,6 +72,7 @@ def test_the_steer_after_refused_searches_allows_an_answer():
     assert "exit_plan_mode now" not in steer
     assert "nothing else" not in steer
     assert "do not submit a plan" in steer
+    _says_how_the_mode_ends(steer)
 
 
 def test_the_steer_after_refused_work_still_asks_for_the_plan():

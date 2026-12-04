@@ -15,6 +15,7 @@ because the stream is read on its own thread. Driven through the real
 
 from __future__ import annotations
 
+import threading
 import time
 
 import pytest
@@ -117,15 +118,41 @@ def test_reasoning_only_for_a_while_is_reported(client):
     assert not _notices(events[first_text:])
 
 
+class _HeldStream:
+    """One chunk, held until ``release`` is set (or ``hold_s`` passes, so
+    a broken loop fails the test instead of hanging it)."""
+
+    def __init__(self, chunk, hold_s=5.0):
+        self._chunk = chunk
+        self._hold_s = hold_s
+        self.release = threading.Event()
+
+    def __iter__(self):
+        if not self.release.wait(self._hold_s):
+            self.release.set()          # the hold ran out: nothing was said
+        yield self._chunk
+
+    def close(self):
+        self.release.set()
+
+
 def test_an_endpoint_that_holds_its_chunk_is_reported_meanwhile(client):
-    """Nothing arrives for 1.3 s after the headers: the notice is shown
-    while the read blocks, not after it returns."""
-    stream = _SlowStream([
-        (1.3, _Chunk([_Choice(_Delta("Antwort."), finish="stop")]))])
-    events = _run(client, stream)
-    said = _notices(events)
-    assert said, "the blocked read did not hold the notice back"
-    assert "no tokens received yet" in said[0]
+    """The endpoint holds its only chunk until the test has seen the
+    notice: the notice must come while the read blocks, not when the
+    chunk arrives. A loop that waits on the read itself sees the chunk
+    only after the hold runs out, and fails here."""
+    stream = _HeldStream(_Chunk([_Choice(_Delta("Antwort."),
+                                         finish="stop")]))
+    client.client.chat.completions.create = lambda **kw: stream
+    events, said_while_held = [], []
+    for ev in client.stream_message(
+            "sys", [{"role": "user", "content": "hi"}], max_tokens=50):
+        events.append(ev)
+        if _notices([ev]) and not stream.release.is_set():
+            said_while_held.append(ev.text)
+            stream.release.set()
+    assert said_while_held, "no notice while the chunk was held"
+    assert "no tokens received yet" in said_while_held[0]
     assert _text(events) == "Antwort."
 
 
