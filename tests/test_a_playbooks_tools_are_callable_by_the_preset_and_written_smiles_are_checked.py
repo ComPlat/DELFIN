@@ -204,16 +204,6 @@ def test_control_id_referenced_materials_add_no_obligation(home):
 # item 2 -- the take-over playbook must send the specialist to check_scheme
 # ---------------------------------------------------------------------------
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "known gap, with its fix in scratch/eln-take-over-scheme.patch: the "
-        "skill file is an agent prompt, which an agent session may not "
-        "rewrite. Until a person applies that patch, the documented take-"
-        "over path never names check_scheme or eln_draft's scheme "
-        "argument. Strict: applying the patch turns this into an XPASS "
-        "failure, which forces the marker's removal."),
-)
 def test_the_take_over_playbook_checks_the_scheme_before_any_draft():
     """The playbook that walks the take-over route must document the check.
 
