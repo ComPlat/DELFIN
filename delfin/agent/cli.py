@@ -3733,10 +3733,19 @@ def _cmd_bench_ab(args: argparse.Namespace) -> int:
     the two sides were refused as a pair, 1 when the measurement could not be
     taken. A refusal is never a 0: a script that reports "no difference" for a
     comparison that never happened is the defect this verb exists to prevent.
+    With ``--gate`` the ACCEPTANCE decision also drives the code: 3 for a
+    measured "worse", 0 for "better" and "not shown" (withheld is not refused),
+    and 2 for a same-commit run, which cannot decide anything.
     """
     from . import bench_ab as _ab
 
     opts = _ab._cmd_options_from_args(args)
+    if getattr(args, "json", False):
+        # run()'s progress log defaults to print (stdout). With --json, stdout
+        # must hold exactly one JSON document: the documented recipe is
+        # `bench ab --base X --head X --json > noise.json`, and `>` saves
+        # stdout whole.
+        opts["log"] = lambda msg: print(msg, file=sys.stderr)
     try:
         report = _ab.run(**opts)
     except _ab.AbRefused as exc:
@@ -3749,10 +3758,19 @@ def _cmd_bench_ab(args: argparse.Namespace) -> int:
         print("\nbench ab interrupted; no difference was measured.",
               file=sys.stderr)
         return 1
-    print(_ab.format_report(report))
+    # --json: ONE JSON document on stdout, and the human report on stderr.
+    # The documented recipe redirects stdout to a file, and a redirect saves
+    # the stream whole: while the report printed first, the saved file was text
+    # with a JSON tail and the next call's --noise-from refused it ("could not
+    # be read as a saved bench ab JSON report"). Splitting the streams keeps
+    # both readers served -- `> noise.json` gets a parseable document, and the
+    # person at a terminal (who sees stderr) still gets the report -- without
+    # either one having to cut the other out.
     if getattr(args, "json", False):
-        print()
         print(json.dumps(report.as_dict(), indent=2, default=str))
+        print(_ab.format_report(report), file=sys.stderr)
+    else:
+        print(_ab.format_report(report))
     # Exit 1 when NOTHING was measured: this docstring promises it ("1 when the
     # measurement could not be taken"), and without it a comparison in which
     # every attempt died at the endpoint exited 0 -- the same defect one layer
@@ -3764,6 +3782,24 @@ def _cmd_bench_ab(args: argparse.Namespace) -> int:
               "because no comparison took place, not because the change made "
               "no difference.", file=sys.stderr)
         return 1
+    # --gate: the DECISION drives the exit code. Opt-in, because the 0/1/2
+    # contract above is what existing callers read; without the flag the
+    # decision is a report line and nothing more, and this docstring says so.
+    # With it, a measured "worse" is exit 3 so a CI line can consume the
+    # acceptance rule instead of re-parsing the report. "better" and "not
+    # shown" stay 0: acceptance withheld is not acceptance refused.
+    if getattr(args, "gate", False):
+        decision = report.decision
+        if report.base.commit and report.base.commit == report.head.commit:
+            print("\nbench ab refused: --gate needs a comparison between two "
+                  "different commits; a same-commit run measures sampling "
+                  "noise and cannot decide acceptance either way.",
+                  file=sys.stderr)
+            return 2
+        if decision["verdict"] == _ab.DECISION_WORSE:
+            print(f"\nbench ab gated: NOT accepted — {decision['reason']}",
+                  file=sys.stderr)
+            return 3
     return 0
 
 
@@ -6836,12 +6872,23 @@ def build_parser() -> argparse.ArgumentParser:
     bench_ab.add_argument(
         "--noise-from", default="", dest="noise_from",
         help=("JSON report of a prior SAME-COMMIT run (bench ab --base X "
-              "--head X --json > noise.json) whose measured flip rate is "
-              "the noise floor this comparison must beat to be called "
-              "better or worse; without it the acceptance decision is "
-              "'not shown'"))
+              "--head X --json > noise.json): its measured flip rate is "
+              "reported beside the verdict, and the file is refused unless it "
+              "matches this run's model, repeat, seed, temperature and task "
+              "set"))
     bench_ab.add_argument("--json", action="store_true",
-                          help="Also emit the raw measurement as JSON")
+                          help=("Print ONLY the raw measurement as JSON on "
+                                "stdout: the human report is suppressed and the "
+                                "progress log goes to stderr, so `bench ab ... "
+                                "--json > noise.json` saves a file "
+                                "--noise-from can read"))
+    bench_ab.add_argument("--gate", action="store_true",
+                          help=("Let the acceptance DECISION drive the exit "
+                                "code: a measured 'worse' exits 3, 'better' "
+                                "and 'not shown' stay 0, and a same-commit run "
+                                "refuses with 2 (it cannot decide). Without "
+                                "this flag the exit codes are 0/1/2 and the "
+                                "decision is a report line only"))
     bench_ab.set_defaults(bench_action="ab")
 
     bench.set_defaults(func=cmd_bench, bench_action="run")
