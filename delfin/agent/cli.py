@@ -3307,6 +3307,13 @@ def cmd_bench(args: argparse.Namespace) -> int:
     if action == "ab":
         return _cmd_bench_ab(args)
 
+    if action == "lh":
+        # The long-horizon verbs, handled entirely in cli_bench_lh.py (the
+        # bench_history pattern): one argparse hunk above so the parser and
+        # the module that answers these verbs cannot drift apart.
+        from . import cli_bench_lh as _lh
+        return _lh.cli(args)
+
     if action == "public-issue":
         from . import cli_bench_public as _cbp
         verb = getattr(args, "public_issue_action", "") or "run"
@@ -6944,6 +6951,40 @@ def build_parser() -> argparse.ArgumentParser:
     bench_sched.add_argument("--on-calendar", default="", dest="on_calendar",
                              help="systemd OnCalendar (default daily 03:00)")
     bench_sched.set_defaults(bench_action="schedule")
+
+    bench_lh = bench_sub.add_parser(
+        "lh",
+        help=("Grade a long-horizon session from the records it wrote: "
+              "`lh export` turns an attempt's own home into a transcript, "
+              "`lh grade` replays it into .longhorizon_metrics.json"))
+    bench_lh_sub = bench_lh.add_subparsers(dest="lh_action", required=True)
+    bench_lh_exp = bench_lh_sub.add_parser(
+        "export",
+        help="Turn a live attempt's session records into a replay transcript")
+    bench_lh_exp.add_argument(
+        "--home", required=True,
+        help=("The attempt's own home directory (the one whose .delfin "
+              "holds tool_traces/, turn_metrics/ and compaction_log/), not "
+              "the repository"))
+    bench_lh_exp.add_argument(
+        "--session", required=True,
+        help="The run's session id (the name of its records under that home)")
+    bench_lh_exp.add_argument(
+        "--out", required=True, help="Where to write the transcript JSON")
+    bench_lh_exp.set_defaults(bench_action="lh", lh_action="export")
+
+    bench_lh_grade = bench_lh_sub.add_parser(
+        "grade",
+        help=("Replay a transcript for a task and write its metrics into a "
+              "workspace, where lh_metrics_accept.py grades them"))
+    bench_lh_grade.add_argument("task_id", help="The task id, e.g. lh-...")
+    bench_lh_grade.add_argument(
+        "transcript", help="The transcript JSON (`lh export` writes one)")
+    bench_lh_grade.add_argument(
+        "workspace",
+        help=("The workspace to grade in; .longhorizon_metrics.json and "
+              "report.md are written here"))
+    bench_lh_grade.set_defaults(bench_action="lh", lh_action="grade")
 
     bench_ab = bench_sub.add_parser(
         "ab",

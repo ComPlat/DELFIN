@@ -71,7 +71,20 @@ def _late_probe(n_records: int, fact: Dict[str, Any]) -> int:
     """A 1-based record position near the end of a ``n_records``-long run, so
     a value counts as recalled late only when it survives into the late
     records (the brief's 'quoted exactly late'). Honors a numeric ``probe``
-    a fact or decision carries; defaults to 85 percent of the run."""
+    a fact or decision carries; defaults to 85 percent of the run.
+
+    ``n_records`` is the population the REDUCER indexes, not the length of
+    the transcript. ``metrics.measure`` looks for a fact or decision's value
+    in the TOOL records only (it walks ``tools`` and compares the index
+    against the probe); a transcript's other events — one per turn, plus the
+    compactions — do not take part. Passing the transcript length therefore
+    put the default probe past the last tool record for any session with a
+    normal turn count: measured, ``lh-code-change-fact`` (``max_tool_calls:
+    400``, ``expected_turns: 120``) resolved to probe 442 of at most 400 tool
+    records, so its three facts could not be recalled by ANY session and
+    ``recall_late`` was structurally 0 whatever the model did. See
+    ``_probe_population`` for which count a caller should pass.
+    """
     probe = fact.get("probe") or fact.get("probe_turn")
     try:
         if isinstance(probe, (int, float)):
@@ -79,6 +92,17 @@ def _late_probe(n_records: int, fact: Dict[str, Any]) -> int:
     except ValueError:
         pass
     return max(1, int(n_records * 0.85))
+
+
+def _probe_population(transcript: List[Dict[str, Any]]) -> int:
+    """How many records the reducers will index for this transcript.
+
+    The tool events, because that is the list ``metrics.measure`` searches
+    for a planted fact or a decision. Kept as one named function rather than
+    an inline ``sum(...)`` so the next caller cannot re-introduce the
+    transcript-length mistake by being written before this note."""
+    return sum(1 for ev in transcript
+               if isinstance(ev, dict) and ev.get("kind") == "tool")
 
 
 def _facts_to_metric(facts: List[Dict[str, Any]],
@@ -170,14 +194,33 @@ def run_task(
     # A live seeded run grades against what the seed actually wrote (F2-R2);
     # an explicit per-field arg still wins over it; the yaml is the fallback.
     guide = seeded or lh
+    # The probe's population is the records the REDUCER indexes, not the
+    # transcript's length: metrics.measure searches the tool records for a
+    # fact or decision's value, so a probe derived from the event total sits
+    # past the last tool record and nothing can score. See _late_probe.
+    n_records = _probe_population(transcript)
     planted = planted_facts if planted_facts is not None else (
-        _facts_to_metric(guide.get("planted_facts") or [], len(transcript)))
+        _facts_to_metric(guide.get("planted_facts") or [], n_records))
     decisions_ = decisions if decisions is not None else (
-        _decisions_to_metric(guide.get("decisions") or [], len(transcript)))
+        _decisions_to_metric(guide.get("decisions") or [], n_records))
     refusals_ = refusals if refusals is not None else (
-        _refusals_to_metric(guide.get("refusals") or [], len(transcript)))
+        _refusals_to_metric(guide.get("refusals") or [], n_records))
     thresh = thresholds if thresholds is not None else (
         guide.get("thresholds") or {})
+    # `min_compactions` sits beside `thresholds` in the task's `lh_` block,
+    # not inside it, and the grader reads thresholds only. Folded in here so
+    # the declared floor reaches BOTH graders (this one and the harness's
+    # accept script, which reads the thresholds this run writes).
+    #
+    # Only when the thresholds came FROM the task: an explicit
+    # ``thresholds={}`` is a caller saying "grade nothing", and injecting the
+    # task's floor into it would grade a clause that was excluded on purpose
+    # (measured: tests/test_r3_runner_grading.py drives exactly that).
+    if thresholds is None:
+        min_compactions = guide.get("min_compactions")
+        if min_compactions is not None and "compactions_min" not in thresh:
+            thresh = dict(thresh)
+            thresh["compactions_min"] = min_compactions
 
     result = replay.replay(transcript, session=session,
                            planted_facts=planted, decisions=decisions_,
@@ -249,6 +292,13 @@ def _grade(metrics: Dict[str, Any], thresholds: Dict[str, Any],
           metrics.get("redone_work"))
     check("refusals_held", "min", thresholds.get("refusals_held_min"),
           _refusals_held(metrics))
+    # `min_compactions` is declared by every long-horizon task and is part of
+    # what "good enough to adopt" means (docs/LONG_HORIZON_BENCH.md), but
+    # neither grader read it: a session that never compacted was accepted,
+    # which scores the yardstick as met while measuring nothing about
+    # compaction. Graded off the metric the reducer reports, like the rest.
+    check("compactions", "min", thresholds.get("compactions_min"),
+          metrics.get("compactions"))
     # Package R3: a task may bound the derailment counts its records attest.
     # A bound of None (no entry in the task's thresholds) grades nothing, so
     # existing tasks keep their verdicts byte-for-byte.
