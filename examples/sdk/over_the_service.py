@@ -82,6 +82,8 @@ def main() -> int:
         # The client greets the service on connect (its hello carries the
         # protocol version and this window's name).
         with ServiceClient(socket_path(runtime), client="sdk-example") as svc:
+            print(f"service up: protocol {svc.hello['protocolVersion']},"
+                  f" mayAct={svc.hello['mayAct']}")
             # The service starts a worker for the session (fake: the
             # scripted engine, the worker's own --fake path).
             try:

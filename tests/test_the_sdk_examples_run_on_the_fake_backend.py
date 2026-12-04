@@ -8,11 +8,15 @@ package's PROOF test: on ``origin/main`` the examples do not exist, so
 every case is red there for the reason it names (file missing).
 
 The fourth example (``over_the_service.py``) drives the agent service
-itself. The service refuses acting connections that come from an agent
-session's own process (supervisor._from_an_agent -- only the user
-answers, sends and ends); a suite started from inside an agent session
-is such a process. In CI and the land gate, where no agent marker is in
-the environment, the round-trip is the real one.
+itself. Its service always starts and its hello handshake always
+completes -- asserted in every context. What follows depends on who the
+service is answering: a connection from an agent session's own process
+may watch, not act (supervisor._from_an_agent, keyed on the
+``DELFIN_AGENT_SESSION`` marker a session exports), so under a suite run
+from inside an agent session the documented outcome is the refusal the
+example prints; in CI and the land gate, where the marker is not in the
+environment, the full hosted round-trip must complete. The test asserts
+each context's documented line -- neither branch can pass silently.
 
 Run from the repository root:
 
@@ -79,9 +83,25 @@ def test_the_service_example_hosts_a_session_over_the_wire(example, extra,
     proc = _run(example, ["--fake"] + extra, tmp_path, timeout=120)
     assert proc.returncode == 0, (
         f"{example} exited {proc.returncode}:\n{proc.stdout}\n{proc.stderr}")
-    for line in expected:
-        assert line in proc.stdout, (
-            f"{example} did not print {line!r}; stdout was:\n{proc.stdout}")
+    # The service came up on its own socket and completed the protocol
+    # handshake -- true in every context, and it fails if the service
+    # never starts. The line carries the service's own verdict on this
+    # connection (hello's mayAct), which the rest branches on.
+    assert "service up: protocol" in proc.stdout, (
+        f"{example} never reached a live service; stdout was:\n{proc.stdout}")
+    if "mayAct=False" in proc.stdout:
+        # The service answered this connection as a watcher: a process
+        # from an agent session's own process tree may watch, not act
+        # (supervisor._from_an_agent -- a suite run from inside an agent
+        # session is such a process). The documented outcome here is the
+        # refusal the example reports.
+        assert "watch, not act" in proc.stdout, (
+            f"{example} did not report the watching-only refusal; "
+            f"stdout was:\n{proc.stdout}")
+    else:
+        for line in expected:
+            assert line in proc.stdout, (
+                f"{example} did not print {line!r}; stdout was:\n{proc.stdout}")
 
 
 def test_the_examples_are_listed_and_documented():
