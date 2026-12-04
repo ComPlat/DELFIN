@@ -59,7 +59,8 @@ def test_the_list_is_bounded(tmp_path, monkeypatch):
 
 def test_the_box_follows_what_is_typed():
     src = inspect.getsource(AS.create_tab)
-    assert "workdir_box.observe(_refresh_folder_choices, names=\"value\")" in src
+    assert "workdir_box.observe(_refresh_on_typing, names=\"value\")" in src
+    assert "_refresh_folder_choices(change)" in src
     assert "workspace_choices(ctx, typed)" in src
 
 
