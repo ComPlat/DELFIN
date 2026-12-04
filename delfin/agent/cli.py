@@ -6680,6 +6680,17 @@ def build_parser() -> argparse.ArgumentParser:
     bench_ls = bench_sub.add_parser("list", help="List packaged tasks")
     bench_ls.set_defaults(bench_action="list")
 
+    # public-issue -- the two-arm public benchmark. The body lives in
+    # cli_bench_public.py, owned and tested there; this is the only hunk in
+    # cli.py (same pattern as the swarm subcommand). Both arms are selected
+    # with `--arm plain|delfin`; the control arm is P2.2's, the DELFIN arm
+    # is P2.1's.
+    from .cli_bench_public import configure_parser as _pi_configure
+    _pi_p = bench_sub.add_parser(
+        "public-issue",
+        help="Two-arm public benchmark: --arm plain|delfin on the same tasks")
+    _pi_configure(_pi_p)
+
     bench_audit = bench_sub.add_parser(
         "audit",
         help=("Diagnose failed tasks in a run: prints model output excerpt + "

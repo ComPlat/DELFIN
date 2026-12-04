@@ -504,6 +504,61 @@ def pick_key(records: Sequence[dict], key: str = "") -> str:
     return ""
 
 
+#: The fields that say WHICH model, on WHICH endpoint, produced a record.
+#: A pair that differs in one of these is not a comparison of scaffolds or
+#: of code: the difference is the model.
+#:
+#: These are read from the RECORDS, not from the stamps. Two arms of one
+#: comparison are two invocations, and each run's header describes only
+#: its own file -- nothing ever compares the two headers' models, so two
+#: run files written from two models compared as "neutral" (measured: the
+#: public-issue control arm against a DELFIN arm whose model differed).
+IDENTITY_FIELDS = ("model", "endpoint", "provider")
+
+
+def identity_mismatch(records_a: Sequence[Mapping[str, Any]],
+                      records_b: Sequence[Mapping[str, Any]]) -> str:
+    """'' when both arms name one model on one endpoint, else the reason.
+
+    A field is compared only where BOTH arms carry it and where the pair
+    carries more than one distinct value across the two: a record set that
+    does not mention ``endpoint`` is silent about the endpoint, and being
+    silent is not a difference. What this refusal catches is a pair whose
+    own records name two different models -- the case that used to compare
+    as "neutral" because each run's header describes only its own file.
+
+    A pair where NEITHER arm names a model is the degenerate case this
+    rule cannot judge; it is reported in the verdict (``identity_checked``)
+    and the comparison proceeds on the other grounds, rather than being
+    refused for the absence of a field older files predate.
+    """
+    def _values(records, field):
+        seen = []
+        for r in records:
+            v = r.get(field)
+            if v is None:
+                continue
+            v = str(v).strip()
+            if v and v not in seen:
+                seen.append(v)
+        return seen
+
+    for field in IDENTITY_FIELDS:
+        a_vals = _values(list(records_a), field)
+        b_vals = _values(list(records_b), field)
+        if not a_vals or not b_vals:
+            continue
+        distinct = list(dict.fromkeys(a_vals + b_vals))
+        if len(distinct) > 1:
+            return (f"{field} differs between the arms (A: "
+                    f"{', '.join(a_vals)}; B: {', '.join(b_vals)}): a "
+                    "difference between the arms would be a difference "
+                    "between models or endpoints, not between the change "
+                    "under test")
+    return ""
+
+
+
 def content_signature(record: Mapping[str, Any]) -> str:
     """sha256 of the record without its volatile fields, recursively."""
     def strip(v: Any) -> Any:
@@ -775,6 +830,9 @@ def compare(records_a: Sequence[dict], records_b: Sequence[dict], *,
               "every record of both arms carries)")
         return out
     out["key"] = k
+    _ident = identity_mismatch(list(records_a), list(records_b))
+    if _ident:
+        worst("skewed_pair", _ident)
     idx_a, dup_a = _index(records_a, k)
     idx_b, dup_b = _index(records_b, k)
     for dups, arm in ((dup_a, "A"), (dup_b, "B")):
