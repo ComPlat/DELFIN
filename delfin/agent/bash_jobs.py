@@ -1410,10 +1410,18 @@ class _Registry:
         run_env = _base_child_env()
         run_env.setdefault("LC_ALL", "C.UTF-8")
         run_env.setdefault("LANG", "C.UTF-8")
-        # Buffering off in the child Python so output appears live.
-        run_env.setdefault("PYTHONUNBUFFERED", "1")
+        # Buffering off in the child Python so output appears live: SET,
+        # not defaulted, and AFTER a caller's own ``env`` so nothing it
+        # passes can leave the job buffered. The one definition is
+        # contained_run.python_unbuffered -- the foreground shell tool and
+        # the command demoted to the background at its timeout go through
+        # that launcher, and a job that carried its own copy of the rule
+        # is how this drifted (one of the three paths was still
+        # buffered while the other two were not).
         if env:
             run_env.update(env)
+        from .contained_run import python_unbuffered as _unbuffered
+        _unbuffered(run_env)
 
         from . import lifeline as _lifeline
 

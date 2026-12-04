@@ -46,12 +46,13 @@ beyond a few thousand atoms, training) goes to a cluster.
 | `pyscf` | PySCF: HF, DFT, MP2, CC on small molecules | `DELFIN_PI_PYSCF` | PyPI `pyscf==2.14.0` (aarch64 wheel) |
 | `openmm` | OpenMM, CPU/Reference platforms | `DELFIN_PI_OPENMM` | PyPI `openmm==8.6.1` (manylinux_2_34 aarch64 wheel) |
 | `torch` | torch (CPU) + MACE | `DELFIN_PI_TORCH` | PyPI CPU index, `mace-torch==0.3.17` (also in the `mlp-full` extra) |
-| `xtb` | xtb 6.7.1, CREST 3.0.2, tblite, dftd4 | `DELFIN_PI_XTB` | conda-forge linux-aarch64 via `install_qm_tools.sh` into `~/.delfin/qm_tools` |
+| `xtb` | xtb 6.8.0, CREST 3.0.2, tblite, dftd4 | `DELFIN_PI_XTB` | conda-forge linux-aarch64 via `install_qm_tools.sh` into `~/.delfin/qm_tools` |
 
 A switch is read where `deploy_pi.sh` runs and forwarded to the Pi
 (`DELFIN_PI_PYSCF=0 scripts/pi/deploy_pi.sh delfin@<host>`); `0` means this
 deploy does not install the group, nothing is removed. A group is installed
-only while it is missing. A group that cannot be installed prints
+only while it is missing; an xtb or CREST from conda-forge that is not the
+pinned version is updated to it. A group that cannot be installed prints
 `warning: optional <group> not installed: <reason>` and the deploy goes on.
 The Python groups install with the venv's current versions as constraints,
 so they never move a version the extras resolved. xtb and CREST come from
@@ -65,6 +66,7 @@ import longer) and prints `smoke <group> ok|partial|missing|failed|off
 <detail>`: water RHF/STO-3G in PySCF (-74.963 Eh), one harmonic bond in an
 OpenMM context (0.2 kJ/mol), a 2x2 eigenproblem in torch with MACE's model
 class imported, `xtb --version` + a GFN2 water single point (-5.070 Eh) and
+optimisation (O-H 0.959 A, which a wrong gradient misses) and
 the versions of CREST, tblite, dftd4, an ORCA input written by OPI. A failed
 smoke test does not fail the deploy. `python -m delfin.agent.optional_tools
 list` shows presence only, as the doctor does.

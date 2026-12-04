@@ -119,7 +119,18 @@ _GUARD_DEFAULTS = {"guard_max_load_per_core": 1.5,
                    # The friction ledger appends every tick (it reads each
                    # log from the byte it stopped at); the grouped report is
                    # rewritten at most this often.
-                   "friction_report_min": 60.0}
+                   "friction_report_min": 60.0,
+                   # A model that answers no request successfully for this
+                   # long across members is unhealthy (2026-12-01: a model
+                   # answered 502 after 60 s for hours while 12 integrators
+                   # waited on it, and nothing said so).
+                   "model_unhealthy_min": 20.0}
+
+
+#: Two or more members of any run ending on the SAME endpoint error within
+#: this window (same model, same normalised message) is a mass failure: one
+#: event names it, and no new member starts on that model until it clears.
+MASS_FAILURE_WINDOW_S = 3600.0
 
 
 def _flag() -> Path:
@@ -334,8 +345,24 @@ def _tick(start_tasks: bool) -> dict:
                                         + "; ".join(loud[:3]))
         _save(st)
         return did
+    did["autoscale"] = _size_it(lim, members, why)
+    # The model holds are computed BEFORE any start this tick does: a hold
+    # the last tick's failures earned must gate this tick's launches, and the
+    # holds live in the tick's state, so a restarted tick inherits them.
+    did["model_holds"] = _holds(st, _now())
+    _save(st)                    # the starter reads the holds from disk
+    # Queued resumes launch before and between the runs' start loops: a
+    # resume waiting for room under the caps is the end of an existing
+    # member's work and outranks a fresh start of a queued task for the
+    # same place; otherwise the freed place went to the next run's start
+    # loop and the queued resume waited behind a younger task (2026-12-01).
+    did["resumes"] = []
     for run in wave.runs_oldest_first():
         rd: dict = {}
+        try:
+            did["resumes"] += wave.drain_resumes()
+        except Exception as exc:                  # a drain that cannot run is said
+            did["resumes"].append({"error": f"{type(exc).__name__}: {str(exc)[:160]}"})
         state = wave.load_state(run)
         # Only a run started through this interface (wave_start sets it) is
         # driven: the root may hold runs another tool started, and their
@@ -375,6 +402,24 @@ def _tick(start_tasks: bool) -> dict:
     did["friction"] = _ledger(lim)
     _save(st)
     return did
+
+
+def _size_it(lim: dict, members: list[dict], outside: str = "") -> dict:
+    """Decide how many members may be live, from what they measured.
+
+    Called once per tick, after the envelope: the decision's only inputs are
+    the members' own turn records, the host the guard just read, and the
+    limits the person set. It never overrides the guard -- while the host is
+    outside the envelope the size is held, and a stop (the flag, checked above)
+    returns before this is reached. Off by default; with
+    ``agent.swarm.autoscale`` unset this is one dict and no work.
+    """
+    from . import autoscale
+    try:
+        return autoscale.step(lim, outside=outside,
+                              live=members, host=host_readings(), now=_now())
+    except Exception as exc:      # a size must never stop the tick's real work
+        return {"decision": "error", "error": f"{type(exc).__name__}: {str(exc)[:160]}"}
 
 
 def _ledger(lim: dict) -> dict:
@@ -526,6 +571,229 @@ def raise_stalls(found: list[dict], seen: dict) -> int:
     for key in [k for k in seen if k not in live]:
         seen.pop(key, None)
     return raised
+
+
+# -- endpoint failures: held members, mass failures, unhealthy models -----------
+
+def _normalise_error(text: str) -> str:
+    """The message two members' identical endpoint errors must share. Numbers
+    and ids vary between responses of the same outage (a status code stays,
+    a request id does not); digits are folded to ``N`` so the group is the
+    outage, not one unlucky response."""
+    return re.sub(r"\d+", "N", (text or "").strip().lower())[:300]
+
+
+def _member_scan(now: float) -> list[dict]:
+    """Every member of every run, scanned ONCE per tick: one log parse and
+    one stat per member, shared by all of ``_holds``' passes. Before this
+    ``_holds`` parsed every member log twice per tick (once for the endpoint
+    failures, once again per model for the unhealthy window): 2 s per tick on
+    a full root, ~10 s once several models were failing (2026-12-03 review).
+
+    Row: ``run``, ``id``, ``model``, ``alive``, ``final``, ``mtime`` (None
+    when the log could not be stat'ed) and ``res`` (its last result line,
+    ``{}`` when there is none)."""
+    rows = []
+    for run in wave.runs():
+        try:
+            state = wave.load_state(run)
+        except wave.WaveError:
+            continue
+        d = wave.run_dir(run)
+        for tid, a in state["agents"].items():
+            log = Path(a["log"])
+            try:
+                mtime = log.stat().st_mtime
+            except OSError:
+                mtime = None
+            rows.append({"run": run, "id": tid,
+                         "model": str((a.get("task") or {}).get("model") or ""),
+                         "alive": wave.alive(a["pid"]),
+                         "final": (d / f"{tid}.final").exists(),
+                         "mtime": mtime,
+                         "res": wave._last_result(log)})
+    return rows
+
+
+def _endpoint_failures(now: float, rows: list[dict] | None = None) -> list[dict]:
+    """Every member of every run whose last result is an endpoint error, one
+    row each: run, id, model, normalised message, when its log last grew.
+    ``rows`` is the tick's single member scan (it is computed there when
+    given, so no log is read twice in one tick)."""
+    out = []
+    for r in rows if rows is not None else _member_scan(now):
+        if r["alive"]:
+            continue
+        res = r["res"]
+        if res.get("stop_reason") != "error":
+            continue
+        # A member that made tool calls before its error DID get answers
+        # from the model: it is not the field case (the first request
+        # dying) and its normal stage flow owns it. Only a member that
+        # never received a single answer counts here.
+        if res.get("tool_calls"):
+            continue
+        out.append({"run": r["run"], "id": r["id"], "model": r["model"],
+                    "error": (res.get("error") or "")[:300],
+                    "norm": _normalise_error(res.get("error") or ""),
+                    "at": r["mtime"] if r["mtime"] is not None else now})
+    return out
+
+
+def _holds(state: dict, now: float, lim: dict | None = None) -> dict:
+    """The tick's model holds, from what the members ran into.
+
+    Mass failure: two or more members of any run ended on the SAME endpoint
+    error (same model, same normalised message) within
+    ``MASS_FAILURE_WINDOW_S`` -- one ``mass_failure`` event names model,
+    message and members, and no new member starts on that model while the
+    hold stands (it clears ``MASS_FAILURE_WINDOW_S`` after the last such
+    error). Unhealthy: a model that answers no request successfully for
+    ``model_unhealthy_min`` minutes across members -- the members waiting on
+    it are named in the event. Both are one line per model, never one per
+    member: the field case left 36 identical logs and no alarm.
+
+    The holds live in the tick's state, so a restarted tick inherits them
+    from disk. Returns ``{model: {kind, reason, members, since}}``."""
+    lim = lim or _limits()
+    holds: dict = state.setdefault("model_holds", {})
+    scan = _member_scan(now)          # ONE parse+stat per member, this tick
+    fails = _endpoint_failures(now, scan)
+    # -- mass failures ---------------------------------------------------
+    groups: dict = {}
+    for f in fails:
+        if now - f["at"] > MASS_FAILURE_WINDOW_S:
+            # "within one hour" is part of the fact: a run archived last
+            # month whose last line was still the error must not re-raise
+            # the alarm and re-block the model on every tick, forever.
+            continue
+        groups.setdefault((f["model"], f["norm"]), []).append(f)
+    for (model, norm), rows in groups.items():
+        if len(rows) < 2:
+            continue
+        if model in holds and holds[model].get("kind") == "mass-failure":
+            holds[model]["members"] = sorted({f"{r['run']}/{r['id']}" for r in rows})
+            holds[model]["until"] = max(r["at"] for r in rows) + MASS_FAILURE_WINDOW_S
+            continue
+        members = sorted({f"{r['run']}/{r['id']}" for r in rows})
+        holds[model] = {"kind": "mass-failure",
+                        "reason": (rows[0]["error"] or "the same endpoint error")[:200],
+                        "members": members,
+                        "since": round(now, 1),
+                        "until": max(r["at"] for r in rows) + MASS_FAILURE_WINDOW_S}
+        wave.record(rows[0]["run"], "mass_failure",
+                    model=model, members=members,
+                    message=(rows[0]["error"] or "")[:200], n=len(rows))
+        # Tell a person through the channel they actually watch: the tick's
+        # attention notice lands in the inbox the dashboard's /attention
+        # shows. The events.jsonl line the field case already had behind it
+        # is what nobody read for days. One notice per outage, not per tick.
+        _attention("session_state", f"Swarm mass failure on {model}: {members[0]} (+{len(members) - 1})",
+                   f"{len(members)} members ended on the same endpoint error "
+                   f"within the hour: {(rows[0]['error'] or '')[:160]}. "
+                   f"No new member starts on {model} while the hold stands. "
+                   f"Members: {', '.join(members[:12])}")
+    # -- unhealthy models --------------------------------------------------
+    # One member is enough for this verdict, on purpose: the claim is about
+    # the MODEL ("it answered nothing successfully for the window"), and a
+    # model that let a member through without a single answer is down for
+    # every member of it, one or thirty. Mass failure needs >=2 members
+    # because it groups ONE error message; a model-level quiet window does
+    # not, and raising it only at two members would let a single-member run
+    # (the common integrator shape) starve unnoticed.
+    for model in sorted({f["model"] for f in fails} | {m for m in holds}):
+        held_row = holds.get(model)
+        last_ok, waiting, seen = None, [], False
+        for r in scan:
+            if r["model"] != model:
+                continue
+            seen = True
+            if r["res"].get("stop_reason") != "error":
+                if r["mtime"] is not None:
+                    last_ok = max(last_ok or 0.0, r["mtime"])
+            elif r["alive"] or not r["final"]:
+                waiting.append(f"{r['run']}/{r['id']}")
+        if seen and (last_ok is not None or not waiting):
+            # The model answered again (some member's last result is not an
+            # error) or nobody waits on it any more: the hold's reason is
+            # over, so POP it. Before the fix this branch only `continue`d,
+            # and the hold's until=0 made the expiry loop skip it as well --
+            # one flaky member then held the model forever, even after the
+            # same model answered the very next member (2026-12-03 review,
+            # probe A: the resumed member ended 'done', yet every later tick
+            # still refused to start anything on that model).
+            if held_row and held_row.get("kind") == "unhealthy":
+                holds.pop(model)
+            continue
+        if not any(f["model"] == model for f in fails):
+            # No member of this model sits on an endpoint error any more and
+            # none of its members is left on the root (its run was archived
+            # or deleted). An unhealthy hold from before this fix carried
+            # until=0, which the expiry loop below can never pop -- give
+            # such a legacy row a real expiry so it ages out instead of
+            # freezing the model.
+            if (held_row and held_row.get("kind") == "unhealthy"
+                    and not held_row.get("until")):
+                held_row["until"] = now + float(lim["model_unhealthy_min"]) * 60
+            continue
+        if held_row and held_row.get("kind") == "mass-failure":
+            # The same outage seen twice: mass-failure is the stronger
+            # finding (it names the message and blocks starts with an
+            # expiry); an unhealthy verdict must not silently replace it.
+            continue
+        # The window: the model gets ``model_unhealthy_min`` from the OLDEST
+        # member's error -- a first failure is an outage's beginning, not its
+        # verdict (a one-off 503 between retries is not an unhealthy model).
+        first_fail = min(f["at"] for f in fails if f["model"] == model)
+        quiet_min = (now - first_fail) / 60.0
+        if quiet_min < float(lim["model_unhealthy_min"]):
+            continue
+        if held_row and held_row.get("kind") == "unhealthy":
+            held_row["members"] = waiting
+            # (the quiet continues, so the hold stays and ages below)
+            # Refresh the expiry while the quiet continues: the hold stands
+            # as long as the model answers nothing, and each tick that sees
+            # the quiet pushes the expiry one window ahead. When the evidence
+            # leaves the root, the refresh stops and the expiry below clears
+            # it within one window.
+            held_row["until"] = now + float(lim["model_unhealthy_min"]) * 60
+            continue
+        holds[model] = {"kind": "unhealthy",
+                        "reason": f"no successful answer for "
+                                  f"{float(lim['model_unhealthy_min']):.0f} min",
+                        "members": waiting,
+                        "since": round(now, 1),
+                        "until": now + float(lim["model_unhealthy_min"]) * 60}
+        wave.record(waiting[0].split("/")[0], "model_unhealthy",
+                    model=model, members=waiting,
+                    message=f"no successful answer for "
+                            f"{float(lim['model_unhealthy_min']):.0f} min",
+                    n=len(waiting))
+    # -- expiry -------------------------------------------------------------
+    for model in [m for m, h in holds.items()
+                  if h.get("until") and now > float(h["until"])]:
+        holds.pop(model)
+    return holds
+
+
+def model_holds() -> dict:
+    """The holds the tick currently keeps, straight from its state on disk
+    ({} when there are none). The starter reads this: a member never starts
+    on a held model, and ``wave status`` shows the holds beside the runs."""
+    try:
+        return json.loads(_state_file().read_text()).get("model_holds") or {}
+    except (OSError, ValueError):
+        return {}
+
+
+def held(model: str, holds: dict | None = None) -> str | None:
+    """Why ``model`` is held (its kind), or None. A model with no name in the
+    task is never held: an empty model cannot be told apart across tasks."""
+    if not model:
+        return None
+    h = holds if holds is not None else model_holds()
+    row = h.get(model)
+    return row.get("kind") if row else None
 
 
 # -- the scheduler entry -------------------------------------------------------------

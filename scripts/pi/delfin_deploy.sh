@@ -181,7 +181,9 @@ root_tools() {
 review_setup() {
     install -m 755 -o root -g root "$ROOT/src/scripts/pi/delfin_review.py" "$LIB/delfin-review.py"
     install -m 755 -o root -g root "$ROOT/src/scripts/pi/delfin_review_setup.sh" "$LIB/delfin-review-setup"
-    bash "$LIB/delfin-review-setup" "$AGENT" "$ROOT/.venv/bin/python"
+    # The admin who runs the deploy (sudo) reads the copy without its
+    # password; root itself is no admin login.
+    bash "$LIB/delfin-review-setup" "$AGENT" "$ROOT/.venv/bin/python" "${SUDO_USER:-}"
 }
 
 # The boundary, measured after every deploy: the root directory and the two

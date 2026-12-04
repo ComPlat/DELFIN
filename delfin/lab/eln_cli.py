@@ -73,7 +73,8 @@ def main(argv=None) -> int:
                 "what": eln_write.describe(
                     rec.get("element", ""),
                     {"name": rec.get("name"),
-                     "collection_id": rec.get("collection_id")}),
+                     "collection_id": rec.get("collection_id"),
+                     "attachment": rec.get("attachment")}),
                 "server": rec.get("base_url"),
                 "expires_in_s": max(0, int(rec.get("expires", 0)
                                            - eln_write._now())),

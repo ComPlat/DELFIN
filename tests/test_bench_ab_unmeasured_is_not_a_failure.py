@@ -91,8 +91,12 @@ def _run_worker(tmp_path: Path, *, all_unmeasured: bool) -> dict:
         sys.modules["delfin.agent.benchmark_runner"] = _stub
     """)
 
-    # The worker source is used verbatim -- the same string the module runs.
-    source = prelude + "\n" + AB._WORKER_SOURCE
+    # The worker source is used verbatim -- the same text the module runs, with
+    # the gate's task list filled by the module's own `worker_source()` so this
+    # harness cannot drift from the product's substitution. "" is the honest
+    # value here: this tmpdir tree carries no foundation list, so the worker
+    # has one place to look, exactly like a tree from before the gate existed.
+    source = prelude + "\n" + AB.worker_source("")
     proc = subprocess.run(
         [sys.executable, "-P", "-c", source,
          "dash_nav_calc_typo", "m", "", "api", "2", str(out)],
