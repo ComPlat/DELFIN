@@ -3241,6 +3241,13 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
             return ""
 
     def _refresh_resume_options() -> None:
+        # The 3 s timer thread and the kernel thread (search, rename, close,
+        # resume) both refresh this list; unserialised, one refresh could
+        # close the buttons the other just put on screen.
+        with list_lock:
+            _refresh_resume_options_locked()
+
+    def _refresh_resume_options_locked() -> None:
         """The searchable resume list: newest first, deduplicated, named
         by something readable; the person's own sessions before the
         background runs, which are marked."""

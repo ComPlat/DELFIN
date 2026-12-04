@@ -163,3 +163,51 @@ def test_searching_the_help_tab_leaves_no_widgets_behind():
     for q in ("a", "pal", "", "xyz-nothing", "", "a", ""):
         search.value = q
     assert len(_instances) <= before
+
+
+def test_two_refreshes_at_once_never_leave_a_closed_button_shown(home, monkeypatch):
+    """The 3 s timer thread and the kernel thread both refresh the resume
+    list. Held at the point where one refresh puts its rows on screen while
+    the other filters, an unserialised pair left closed buttons displayed
+    (measured: 12 shown, 9 of them closed, send_state raising). One refresh
+    at a time leaves only open buttons."""
+    import threading
+    from delfin.dashboard.context import DashboardContext
+
+    rows = _rows(12)
+    monkeypatch.setattr(AS, "resume_rows", lambda open_ids=(): list(rows))
+    ctx = DashboardContext(calc_dir=home / "calc", agent_dir=home / "agent_workspace",
+                           archive_dir=home / "archive", office_dir=home / "office")
+    ctx.run_js = lambda script: None
+    widget, refs = AS.create_tab(ctx, build=_Build(), service=False)
+    real = AS.replace_children
+    hold, arrived = threading.Event(), threading.Event()
+
+    def slow(box, children):
+        if threading.current_thread().name == "tick":
+            arrived.set()
+            hold.wait(5)
+        return real(box, children)
+
+    monkeypatch.setattr(AS, "replace_children", slow)
+    try:
+        search = next(w for w in _descendants(widget)
+                      if "delfin-session-resume" in getattr(w, "_dom_classes", ()))
+        box = next(w for w in _descendants(widget)
+                   if "delfin-resume-rows" in getattr(w, "_dom_classes", ()))
+        search.value = "x"
+        search.value = ""
+        tick = threading.Thread(target=lambda: setattr(search, "value", " "), name="tick")
+        tick.start()
+        arrived.wait(5)
+        typing = threading.Thread(target=lambda: setattr(search, "value", "Task 1"), name="typing")
+        typing.start()
+        typing.join(0.5)          # blocked behind the held refresh when serialised
+        hold.set()
+        tick.join(5)
+        typing.join(5)
+        shown = [c for c in box.children if isinstance(c, widgets.Button)]
+        assert shown and all(c.comm is not None for c in shown)
+    finally:
+        hold.set()
+        refs.get("stop_refresh", lambda: None)()
