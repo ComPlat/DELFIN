@@ -275,3 +275,26 @@ def test_the_refusal_does_not_depend_on_a_credential_store(swarm, monkeypatch):
     why = pr_bot._shape_refusal(swarm["wt"], "origin/main")
     assert why and "commit message" in why, why
     assert TOKEN not in why, "the refusal quoted the credential"
+
+
+# --- the residue, stated rather than hidden ---------------------------------
+
+
+def test_a_shape_in_an_added_line_is_not_refused_by_shape(swarm):
+    """DOCUMENTED RESIDUE, asserted so it cannot drift silently.
+
+    The shape pass reads the PROSE (messages, identities, file names, PR.md,
+    the ref name) and not the diff BODIES, because DELFIN's own security tests
+    carry key-shaped fixtures by design -- measured: the whole redaction
+    pipeline matches 205 lines of this repository and 172 are ordinary prose,
+    so a body scan as a refusal is a blanket. A key in an added line is still
+    caught when it is one the harness HOLDS, by the exact-value pass
+    (tests/test_the_run_key_leaves_in_no_encoding.py). This test pins the
+    boundary; the day the diff body is scanned it fails, and this paragraph is
+    the reason it was not."""
+    _ready_branch(swarm)
+    _commit(swarm, "add a fixture", content=f"KEY = {TOKEN}\n",
+            name="tests/test_key_fixture.py")
+    _gate(swarm)
+    text = _landing(swarm)
+    assert text.startswith("ready:"), text
