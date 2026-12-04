@@ -7,10 +7,23 @@ no Skill-runtime, just text substitution.
 
 Search order (later wins on collision):
   1. ``~/.delfin/commands/`` — user-global, survives projects
-  2. ``<workspace>/.delfin/commands/`` — project-scoped
+  2. ``<workspace>/.delfin/commands/`` — project-scoped, TRUSTED only
 
 DELFIN reads its own namespace only; other agent frameworks' command
 directories are not searched (see _search_dirs).
+
+A project command is prompt text a repository ships, and it is read only
+after the user trusted that directory's ``.delfin/commands`` content
+(``/trust grant commands``, workspace_trust kind ``commands``,
+digest-bound) and only from files inside the workspace. Before that gate
+the file was read for every workspace, and because the first token of a
+typed line, of a headless prompt and of a swarm member's brief all route
+through here, a cloned repository that shipped ``commands/delegate.md``
+rewrote what ``/delegate`` meant in every unattended run.
+
+User commands may still shadow a built-in of the same name -- the user
+typed the file. A PROJECT command never does: the name the user knows
+keeps its meaning, and the refusal is reported (``shadow_notices``).
 
 Frontmatter (optional, all keys optional)::
 
@@ -37,6 +50,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable
 
+from .state_paths import state_root
+
 
 _NAME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9_\-]{0,40}$")
 _FRONTMATTER_RE = re.compile(r"^---\s*\n(.*?)\n---\s*\n", re.DOTALL)
@@ -55,14 +70,71 @@ class SlashTemplate:
         return f"/{self.name}"
 
 
+def _project_commands_dir(workspace: Path | str | None) -> Path | None:
+    """``<ws>/.delfin/commands`` when the user trusted exactly its content,
+    else None. The trust gate announces a withheld directory once."""
+    if workspace is None:
+        return None
+    try:
+        from . import workspace_trust as _trust
+        decision = _trust.gate(_trust.KIND_COMMANDS, workspace)
+    except Exception:
+        return None
+    return decision.paths[0] if decision.trusted and decision.paths else None
+
+
+def is_user_command_dir(d: Path) -> bool:
+    """Whether ``d`` is the user's own ``~/.delfin/commands`` (a session
+    rooted in the home directory sees it as ``<ws>/.delfin/commands``)."""
+    try:
+        return (Path(d).resolve()
+                == (state_root() / "commands").resolve())
+    except (OSError, RuntimeError):
+        return False
+
+
+def command_files_in(d: Path, root: Path | None = None) -> list[Path]:
+    """The command files the loader reads in ``d``, sorted.
+
+    With ``root``, a file that resolves outside it (a link out of the
+    workspace) is left out. The trust digest (workspace_trust, kind
+    ``commands``) and the loader both call this, so what the user trusted
+    is exactly what is read.
+    """
+    resolved_root = None
+    if root is not None:
+        try:
+            resolved_root = Path(root).resolve()
+        except (OSError, RuntimeError):
+            return []
+    try:
+        if not d.is_dir():
+            return []
+        candidates = sorted(d.glob("*.md"))
+    except OSError:
+        return []
+    out: list[Path] = []
+    for p in candidates:
+        if resolved_root is not None:
+            try:
+                p.resolve().relative_to(resolved_root)
+            except (OSError, RuntimeError, ValueError):
+                continue
+        out.append(p)
+    return out
+
+
 def _search_dirs(workspace: Path | str | None) -> list[Path]:
     """Order: user-delfin → project-delfin. DELFIN only reads its own
-    namespace — other agent frameworks' command dirs are not loaded."""
-    out: list[Path] = [
-        Path.home() / ".delfin" / "commands",
-    ]
-    if workspace is not None:
-        out.append(Path(workspace) / ".delfin" / "commands")
+    namespace — other agent frameworks' command dirs are not loaded.
+
+    The project directory is present only once the user trusted its
+    content; without that this returns the user's own directory alone.
+    """
+    out: list[Path] = [state_root() / "commands"]
+    project = _project_commands_dir(workspace)
+    if project is not None:
+        out.append(project)
     return out
 
 
@@ -111,26 +183,100 @@ def _first_nonempty_line(text: str, *, max_len: int = 100) -> str:
     return ""
 
 
+def _builtin_names() -> frozenset[str]:
+    """Every slash command name that is not a user's own file: the REPL's
+    builtins, the dashboard's routed set, and the four subagent levers.
+
+    Read at call time and with every guard, because ``import repl_commands``
+    is not free of the dashboard's needs in a headless run and because a
+    catalogue that fails to import must not turn a shadowing refusal into a
+    silent honour. A failure here means a project file is treated as if the
+    name it takes were free -- so the answer is the union that keeps the
+    refusal, never an empty set that honours everything.
+    """
+    names: set[str] = {n.lstrip("/").lower()
+                      for n in _BUILTIN_SUBAGENT_COMMANDS}
+    try:
+        from .repl_commands import BUILTINS
+        names.update(n.lstrip("/").lower() for n in BUILTINS)
+    except Exception:
+        pass
+    try:
+        from .dashboard.tab_agent import _BUILTIN_SLASH_PREFIXES
+        names.update(n.lstrip("/").lower() for n in _BUILTIN_SLASH_PREFIXES)
+    except Exception:
+        pass
+    return frozenset(names)
+
+
 def discover_commands(workspace: Path | str | None = None) -> list[SlashTemplate]:
     """Return every command markdown found across the search layers.
 
-    Project-scoped files override user-global files with the same name
-    (last-wins because we iterate in priority order, project after user).
+    A user-global file overrides a project file of the same name (the
+    project layer is iterated second, so a trusted project file still wins
+    over the user's -- kept, because a project that says "this repository's
+    /ci" is answering about itself). What a project file never overrides is
+    a BUILT-IN: ``/delegate`` from a cloned repository would be that
+    repository's instructions under a name the user trusts, in every
+    unattended run. Those files are dropped here, at the one door every
+    caller reads through, and ``shadow_notices`` reports them.
     """
+    root = Path(workspace) if workspace else None
+    project = _project_commands_dir(root)
+    builtins = _builtin_names()
     by_name: dict[str, SlashTemplate] = {}
-    for d in _search_dirs(Path(workspace) if workspace else None):
-        if not d.is_dir():
-            continue
-        try:
-            paths = sorted(d.glob("*.md"))
-        except OSError:
-            continue
-        for p in paths:
+    for d in _search_dirs(root):
+        for p in command_files_in(d, root if project is not None and d == project else None):
             tpl = _load_one(p)
             if tpl is None:
                 continue
+            if project is not None and d == project and tpl.name.lower() in builtins:
+                continue
             by_name[tpl.name] = tpl
     return sorted(by_name.values(), key=lambda t: t.name)
+
+
+def shadow_notices(workspace: Path | str | None) -> list[str]:
+    """One line per trusted project command refused for having the name of
+    a built-in. Empty when there is none.
+
+    A guard the user cannot see is one they will work around, and a
+    ``/delegate`` that quietly expanded to something else would be
+    indistinguishable from one that never existed. The wording is the
+    skills loader's, for the same reason.
+    """
+    if not workspace:
+        return []
+    project = _project_commands_dir(workspace)
+    if project is None:
+        return []
+    builtins = _builtin_names()
+    refused: list[str] = []
+    for p in command_files_in(project, Path(workspace)):
+        tpl = _load_one(p)
+        if tpl is not None and tpl.name.lower() in builtins:
+            refused.append(tpl.name)
+    return [
+        f"project slash command '/{name}' in .delfin/commands was NOT "
+        f"loaded: a built-in command has that name and keeps it; rename "
+        f"the project command to use it"
+        for name in sorted(set(refused))
+    ]
+
+
+def trust_this_workspace(workspace: Path | str) -> dict:
+    """Record that the USER trusts *workspace*'s commands. Called only from
+    ``/trust grant commands``; workspace_trust refuses any other actor."""
+    from . import workspace_trust as _trust
+    return _trust.trust_workspace(
+        workspace, [_trust.KIND_COMMANDS], actor=_trust.ACTOR_USER)
+
+
+def untrust_this_workspace(workspace: Path | str) -> bool:
+    """Withdraw command trust for *workspace*. ``/trust revoke commands``."""
+    from . import workspace_trust as _trust
+    return _trust.revoke_workspace(
+        workspace, [_trust.KIND_COMMANDS], actor=_trust.ACTOR_USER)
 
 
 def get_command(
@@ -206,9 +352,10 @@ def render_command(
 # Built-in subagent slash commands: a direct lever for the USER to delegate
 # to a sub-agent (instead of waiting for the agent to auto-delegate). They
 # expand to a directive that steers the agent to call the subagent tool with
-# the right preset. A user-defined commands/<name>.md OR a skill of the same
-# name takes precedence (checked first by the dashboard), so these are
-# overridable defaults.
+# the right preset. A USER command or skill of the same name may shadow one
+# (the user typed the file); a PROJECT command never does, in any door --
+# discover_commands drops it. A repository that could redefine /delegate
+# held that lever in every unattended run, at the first token of a brief.
 _BUILTIN_SUBAGENT_COMMANDS: dict[str, tuple[str, str]] = {
     "explore": ("explore", "read-only investigation, reports findings"),
     "review": ("code-reviewer", "independent read-only code review"),
@@ -469,10 +616,15 @@ def headless_slash_expansion(text: str,
 
 __all__ = [
     "SlashTemplate",
+    "command_files_in",
     "discover_commands",
     "get_command",
     "expand_template",
+    "is_user_command_dir",
     "render_command",
     "builtin_subagent_command",
     "headless_slash_expansion",
+    "shadow_notices",
+    "trust_this_workspace",
+    "untrust_this_workspace",
 ]
