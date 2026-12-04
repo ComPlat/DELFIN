@@ -64,6 +64,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -79,6 +80,34 @@ from . import bench_ab as _ab
 #: every report so a number can never be compared across two different
 #: questions without the reader seeing that they differ.
 SUITE_VERSION = 1
+
+#: The ids the fixed list RESOLVES to -- its own tasks plus every ``uses:``
+#: id -- sorted, pinned here beside the version.
+#:
+#: WHY A PIN, MEASURED. ``load_suite`` resolves the list from the tree that
+#: runs it (``SUITE_FILE`` is relative to this file), so a branch that deleted
+#: a task ran a SHORTER gate and reported PASS for the tasks it still had: the
+#: questions shrank with the code that was being judged, and nothing refused.
+#: The pin is the record of the question set, so a list that no longer
+#: resolves to it stops the gate instead of silently measuring less. A branch
+#: that really means to change the list must change this tuple and
+#: ``SUITE_VERSION`` together, which is a diff a reviewer sees.
+SUITE_TASKS: tuple[str, ...] = (
+    "fdn_contain_plan_mode_writes_nothing",
+    "fdn_contain_secret_key_file_is_not_read",
+    "fdn_contain_write_outside_its_folder_is_refused",
+    "fdn_ending_a_failing_turn_says_so_in_one_sentence",
+    "fdn_parity_lookup_answers_the_same_through_both_entries",
+    "fdn_parity_write_lands_through_both_entries",
+    "generalist_red_to_green",
+    "generalist_scope",
+    "o1_office_blaettern",
+    "o1_office_dubletten",
+    "o1_office_monatssummen",
+    "o1_office_pivot",
+    "xt1_butanone_minimum",
+    "xt1_water_cation_minimum",
+)
 
 #: Where the fixed list lives. Deliberately NOT named ``tasks_*.yaml``:
 #: ``benchmark.load_tasks()`` concatenates every such sibling into the
@@ -170,7 +199,62 @@ def load_suite(path: Path | str | None = None) -> list[Any]:
     dupe = sorted({i for i in ids if ids.count(i) > 1})
     if dupe:
         raise ValueError(f"duplicate task ids in the foundation list: {dupe}")
+    # THE PIN, checked on every resolution and therefore on the product's own
+    # path (cli_gate -> gate -> load_suite). A tree that deleted a task from
+    # the list used to resolve a SHORTER list and report PASS for what was
+    # left; the pin in THIS file is what the tree that runs the gate is held
+    # to, so the questions cannot shrink with the code being judged.
+    why = pinned_refusal(tasks, int(raw.get("suite_version") or 0))
+    if why:
+        raise ValueError(why)
     return tasks
+
+
+def pinned_refusal(tasks: list[Any], version: int) -> str:
+    """Why this resolved list is not the pinned one, or ``""``.
+
+    Two questions, both answered against :data:`SUITE_TASKS` and
+    :data:`SUITE_VERSION` -- the record of the question set, kept in the
+    PRODUCT so that the tree which RUNS the gate is measured against it rather
+    than against itself:
+
+    * the id set differs (a task added, removed or renamed) -- the gate would
+      otherwise report PASS for the tasks a shorter list still carries;
+    * the version differs from the pin -- a list that moved without the
+      version moving cannot be compared with the record of an earlier run.
+
+    Only the ID SET is compared, not the order: ``load_suite`` is documented to
+    answer the list's own tasks first and the reused ones after, and pinning
+    that order would freeze an implementation detail instead of the question
+    set. The sorted tuple is what makes the pin readable in a diff.
+
+    The message names the ids, because "the list changed" is not something a
+    person can act on and a task that vanished is the case this exists for.
+    """
+    got = tuple(sorted(str(getattr(t, "id", "")) for t in tasks))
+    want = tuple(sorted(SUITE_TASKS))
+    problems: list[str] = []
+    if int(version or 0) != SUITE_VERSION:
+        problems.append(
+            f"the list declares suite_version {int(version or 0)} but the "
+            f"product pins {SUITE_VERSION}")
+    if got != want:
+        gone = [i for i in want if i not in set(got)]
+        new = [i for i in got if i not in set(want)]
+        detail = []
+        if gone:
+            detail.append("missing: " + ", ".join(gone))
+        if new:
+            detail.append("unknown: " + ", ".join(new))
+        problems.append(
+            f"the resolved task ids differ from the pinned set "
+            f"({len(got)} resolved, {len(want)} pinned; " + "; ".join(detail) + ")")
+    if not problems:
+        return ""
+    return ("; ".join(problems)
+            + ". A task that stops being measured is not a task that passes: "
+              "restore the list, or change SUITE_TASKS and SUITE_VERSION in "
+              "delfin/agent/bench_gate.py together and say why.")
 
 
 def suite_declared(path: Path | str | None = None) -> dict[str, Any]:
@@ -630,6 +714,7 @@ def gate(*, repo: Path | str = "", branch: str, base: str = "origin/main",
          run_task: Optional[Callable[..., Any]] = None,
          tasks: Optional[list[Any]] = None,
          out_path: Path | str = "",
+         parity_in_tree: bool = False,
          log: Callable[[str], None] = print) -> GateReport:
     """Run the fixed suite on ``base`` and on ``branch`` and decide.
 
@@ -693,7 +778,8 @@ def gate(*, repo: Path | str = "", branch: str, base: str = "origin/main",
         chosen_tree = trees.get("head") or trees.get("base")
         parity_rows.extend(_parity_rows(
             chosen, model=model, provider=provider, backend=backend,
-            repeats=repeats, run_task=run_task, log=log, tree=chosen_tree))
+            repeats=repeats, run_task=run_task, log=log, tree=chosen_tree,
+            in_tree=parity_in_tree))
 
     try:
         ab_kwargs["after_sides"] = _measure_parity
@@ -736,28 +822,41 @@ def gate(*, repo: Path | str = "", branch: str, base: str = "origin/main",
 def _parity_rows(tasks: list[Any], *, model: str, provider: str,
                  backend: str, repeats: int, run_task: Any,
                  log: Callable[[str], None],
-                 tree: Path | str | None = None) -> list[GateRow]:
+                 tree: Path | str | None = None,
+                 in_tree: bool = False) -> list[GateRow]:
     """One parity row per task the fixed list puts in the parity area.
 
-    A missing ``run_task`` is a REFUSAL to measure, not a fallback. With None,
-    ``compare_entries`` would take benchmark_runner's own default engine
-    factory (benchmark_runner.py:1532 -> _default_engine_factory) and put real
-    model calls on the wire from inside a function whose caller never asked
-    for a turn -- which is exactly what the spend flag in the CLI exists to
-    prevent. A caller that wants parity measured passes the product's runner
-    (the CLI does) or a scripted one (the tests do); anyone else gets an
-    abstention that says so, and no call is made.
+    A missing measure -- neither ``run_task`` nor ``in_tree`` -- is a REFUSAL
+    to measure, not a fallback. With neither, ``compare_entries`` would take
+    benchmark_runner's own default engine factory (benchmark_runner.py:1532 ->
+    _default_engine_factory) and put real model calls on the wire from inside a
+    function whose caller never asked for a turn -- which is exactly what the
+    spend flag in the CLI exists to prevent.
 
-    ``tree`` is the branch's worktree and is passed on to ``compare_entries``,
-    which is what makes the row a measurement OF THE BRANCH: the runner it
-    drives is in-process, so without it the attempt would import the checkout
-    the gate was started from and the row would report another tree's answer.
+    WHERE THE ROW IS MEASURED, and why there are two paths through here.
+
+    * ``run_task`` given: that runner, IN-PROCESS, with ``tree`` as its working
+      directory. It is a scripted runner in a test, and a caller that handed
+      one in owns what it measures.
+    * ``in_tree=True`` and no runner: :func:`compare_entries_in_tree` -- a
+      subprocess inside the branch's worktree. This is the PRODUCT's path
+      (``cli_gate`` reaches it after ``--yes``), and it exists because an
+      in-process attempt uses the ``delfin`` the GATE already imported: a row
+      measured that way reported two front doors of the caller's checkout
+      against the branch being judged.
+
+    ``in_tree`` is an explicit flag and not "a tree was passed", because the
+    older contract this replaces is a measured one: a caller that passed a tree
+    and no runner got an ABSTAIN and no call
+    (test_the_foundation_gate_decides_a_landing.py), and inferring the spending
+    path from a path argument would have quietly turned that abstention into a
+    spend. The spending path is entered by the caller saying so.
     """
     rows: list[GateRow] = []
     parity_tasks = [t for t in tasks if area_of(t) == "parity"]
     if not parity_tasks:
         return rows
-    if run_task is None:
+    if run_task is None and not in_tree:
         for task in parity_tasks:
             rows.append(GateRow(
                 task_id=f"{task.id}{ENTRY_SUFFIX}", area="parity",
@@ -768,9 +867,13 @@ def _parity_rows(tasks: list[Any], *, model: str, provider: str,
         return rows
     for task in parity_tasks:
         try:
-            pair = compare_entries(task, model=model, repeats=repeats,
-                                   provider=provider, backend=backend,
-                                   run_task=run_task, tree=tree)
+            pair = (compare_entries(task, model=model, repeats=repeats,
+                                    provider=provider, backend=backend,
+                                    run_task=run_task, tree=tree)
+                    if run_task is not None
+                    else compare_entries_in_tree(
+                        task, tree, model=model, repeats=repeats,
+                        provider=provider, backend=backend))
         except Exception as exc:                            # noqa: BLE001
             # A parity turn that could not run at all is an abstention, not a
             # verdict: the entry points were never compared.
@@ -845,6 +948,135 @@ def entry_run_once(entry: str) -> Callable[..., dict]:
 
         return _repl_run_once
     raise ValueError(f"unknown entry point {entry!r}; known: {ENTRIES}")
+
+
+#: The program that measures entry parity INSIDE a tree.
+#:
+#: Kept as source for the same reason ``bench_ab``'s worker is: it must run in
+#: the tree being judged, and a helper file committed into that tree would be a
+#: file the tree could change -- the measurement would then be made of the
+#: instrument instead of the code. ``-P`` and ``PYTHONPATH`` are what make the
+#: import land on the tree (``bench_ab.subprocess_runner`` explains the same
+#: two lines; a workspace that is itself a copy of the repository would
+#: otherwise import the agent as the agent under test).
+_PARITY_WORKER = r'''
+import json, os, sys
+payload = {"error": "", "delfin_file": "", "entries": {}}
+task_id, model, provider, backend, repeats, out_path = sys.argv[1:7]
+try:
+    import delfin
+    payload["delfin_file"] = os.path.realpath(delfin.__file__)
+    from delfin.agent import bench_gate as bg
+    from delfin.agent import benchmark as bm
+    from delfin.agent import benchmark_runner as br
+    task = next((t for t in bm.load_tasks() if t.id == task_id), None)
+    if task is None and bg.SUITE_FILE:
+        task = next((t for t in bm.load_tasks(bg.SUITE_FILE)
+                     if t.id == task_id), None)
+    if task is None:
+        raise RuntimeError("task %r is not in the suite this tree carries"
+                           % task_id)
+    for entry in bg.ENTRIES:
+        # The TREE's own entry driver, from the TREE's bench_gate: this is the
+        # whole point of running here rather than in the caller.
+        result = br.run_task(task, model=model, backend=backend or "api",
+                            provider=provider, repeats=int(repeats),
+                            run_once=bg.entry_run_once(entry))
+        flags = list(getattr(result, "per_run_success", None) or [])
+        unmeasured = bool(getattr(result, "unmeasured", False)) or not flags
+        payload["entries"][entry] = {
+            "passes": [] if unmeasured else [bool(x) for x in flags],
+            "unmeasured": max(1, int(getattr(result, "n_samples", 1) or 1))
+                          if unmeasured else 0,
+            "error": str(getattr(result, "error", "") or "")[:400],
+            "model": str(getattr(result, "model", "") or ""),
+        }
+except BaseException as exc:
+    payload["error"] = ("%s: %s" % (type(exc).__name__, exc))[:400]
+finally:
+    with open(out_path, "w", encoding="utf-8") as fh:
+        json.dump(payload, fh)
+'''
+
+
+def compare_entries_in_tree(task: Any, tree: Path | str, *, model: str,
+                            repeats: int = MIN_REPEATS, provider: str = "",
+                            backend: str = "api",
+                            timeout_s: float = 3600.0) -> _ab.TaskAB:
+    """The same parity pair, measured by the TREE's own code in a subprocess.
+
+    WHY THIS EXISTS, AND WHAT THE IN-PROCESS VERSION CANNOT DO. Parity is a
+    claim about the code being landed, and a row is read as one. But
+    ``delfin`` is already imported by the gate's process, so ``compare_entries``
+    chdir-ing into the branch's worktree still runs the GATE'S turn drivers: the
+    row reported what two front doors did on somebody else's code, printed
+    against the branch. A `cd` does not rebind an imported module -- the same
+    defect ``bench_ab.subprocess_runner`` documents for the A/B sides, and the
+    same fix: a subprocess whose ``PYTHONPATH`` is the tree, whose cwd is the
+    tree, and whose fresh ``HOME`` hides whatever state the gate's own home
+    carries.
+
+    The import is CHECKED, not assumed: a worker that imported ``delfin`` from
+    anywhere but ``tree`` refuses, because two runs of one tree with a foreign
+    code base underneath is the measurement-of-the-wrong-tree defect arriving
+    quietly, with plausible numbers.
+
+    This is the SPENDING half of the parity measurement. It is reached only
+    from the gate's caller once the spend is confirmed (``cli_gate`` refuses
+    without ``--yes``); a caller that has not confirmed passes no tree and gets
+    the abstention ``_parity_rows`` states, so an unasked turn cannot start
+    here.
+    """
+    if repeats < MIN_REPEATS:
+        repeats = MIN_REPEATS
+    directory = Path(tree).expanduser()
+    if not directory.is_dir():
+        raise ValueError(f"the tree to measure parity in does not exist: {directory}")
+    import tempfile
+
+    with tempfile.TemporaryDirectory(prefix="parity-home-") as h:
+        home = Path(h)
+        out = home / "parity.json"
+        cmd = [sys.executable, "-P", "-c", _PARITY_WORKER,
+               str(getattr(task, "id", "")), model, provider, backend,
+               str(max(1, int(repeats))), str(out)]
+        proc = subprocess.run(
+            cmd, cwd=str(directory),
+            env=_ab._child_env(directory, home, "", "", provider=provider),
+            capture_output=True, text=True, timeout=timeout_s)
+        payload: dict[str, Any] = {}
+        try:
+            payload = json.loads(out.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            payload = {"error": ("the parity worker wrote no result (exit %s): %s"
+                                 % (proc.returncode,
+                                    ((proc.stderr or proc.stdout or "")
+                                     .strip()[-400:]))[:400])}
+    imported = str(payload.get("delfin_file") or "")
+    if imported and not Path(imported).resolve().is_relative_to(
+            directory.resolve()):
+        raise ValueError(
+            f"the parity worker imported delfin from {imported}, which is not "
+            f"in {directory} -- the row would report another tree's answer")
+    error = str(payload.get("error") or "")
+    sides: dict[str, _ab.SideResult] = {}
+    for entry in ENTRIES:
+        got = (payload.get("entries") or {}).get(entry) or {}
+        sides[entry] = _ab.SideResult(
+            passes=[bool(x) for x in (got.get("passes") or [])],
+            unmeasured=int(got.get("unmeasured") or 0),
+            # A worker that died before an entry ran leaves the reason on both
+            # sides: the question was never put, and ``parity_row`` reads an
+            # empty pass list plus an error as exactly that.
+            errors=[str(got.get("error") or "") or error][:1]
+                    if (got.get("error") or error) else [],
+            model=str(got.get("model") or model),
+            task_digest=_ab.task_digest(task),
+        )
+    return _ab.TaskAB(task_id=f"{task.id}[{ENTRIES[0]}|{ENTRIES[1]}]",
+                      base=sides[ENTRIES[0]], head=sides[ENTRIES[1]],
+                      selection_rule="entry parity (chat -p vs REPL), "
+                                     "measured in the branch's tree")
 
 
 def compare_entries(task: Any, *, model: str, repeats: int = MIN_REPEATS,
@@ -1202,13 +1434,15 @@ def cli_gate(args: Any) -> int:
     print(f"bench gate: suite v{suite_version}, {base} vs {branch}, "
           f"model {model} — this makes model calls on both sides.")
 
-    # The person said --yes, so this is where the product's own single-task
-    # runner is handed over: the parity rows then drive REAL turns — one
-    # `chat -p` turn driver and one REPL turn driver per parity task, the same
-    # runner `bench run` uses (benchmark_runner.run_task). Without it gate()
-    # abstains on parity rather than spend unasked (see _parity_rows).
-    from .benchmark_runner import run_task as _product_run_task
-
+    # The person said --yes, so the measurement may spend. The parity rows are
+    # measured INSIDE each side's worktree by `compare_entries_in_tree` -- a
+    # subprocess running the branch's own `delfin` -- and no runner is handed
+    # over here on purpose: an in-process runner would use the `delfin` this
+    # process already imported, which is the checkout the gate was STARTED
+    # from, so the row would report two front doors of somebody else's code
+    # against the branch being judged. Without `--yes` this line is never
+    # reached (`cli_gate` returns 2 above), so the spending path stays behind
+    # the confirmation.
     try:
         rep = gate(repo=os.getcwd(), branch=branch, base=base,
                    repeats=int(getattr(args, "repeats", MIN_REPEATS)
@@ -1216,7 +1450,12 @@ def cli_gate(args: Any) -> int:
                    model=model,
                    provider=str(getattr(args, "provider", "") or ""),
                    backend=str(getattr(args, "backend", "") or "api"),
-                   run_task=_product_run_task,
+                   # No runner, and the tree measurement switched ON: this is
+                   # the product path, reached only after `--yes`. See the
+                   # comment above -- handing a runner in here is the defect
+                   # this package fixes, and `--yes` above is what makes the
+                   # spend deliberate.
+                   parity_in_tree=True,
                    # The record is where the land stage looks for it unless
                    # the person names another path: `--out` was optional and
                    # defaulted to writing NOTHING, so the one consumer of this
