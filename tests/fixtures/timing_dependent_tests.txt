@@ -3,7 +3,8 @@
 #   path::test | shape | owner | reproduction | expiry
 # The guard test tests/test_no_new_timing_patterns.py refuses a timing
 # pattern in tests/ that is NOT listed here. A line's expiry is the date
-# the owner says the fix lands by; past that date the guard names it again.
+# the owner says the fix lands by. The guard checks that the field is
+# there, not the date: an expired row stays listed until its owner acts.
 #
 # Everything below is a KNOWN, owned wait -- not a defect. An unlisted one
 # is what the guard refuses.

@@ -60,8 +60,10 @@ def _start(cli_args=("--version",)):
 
 
 def test_a_non_interactive_start_gets_the_box_security_environment(tmp_path, monkeypatch):
-    """RED on main: cli.main reads nothing, so an env -i style start lands
-    without MCP isolation. Green here: the start applies root's agent.env —
+    """On main the reader module does not exist, so this fails before the
+    start; with the module but without the call in cli.main it fails on the
+    first assertion (measured by removing the call). Green here: the start
+    applies root's agent.env —
     allow-listed keys only, a plain value only, the defaults path included."""
     root = _shared_root(tmp_path)
     env = _clean_env()
@@ -88,6 +90,26 @@ def test_a_value_already_in_the_environment_wins(tmp_path, monkeypatch):
     monkeypatch.setattr(sys, "prefix", str(root / ".venv"))
     _start()
     assert os.environ["DELFIN_AGENT_SANDBOX"] == "bwrap"
+
+
+@pytest.mark.parametrize("module", ["supervisor", "worker"])
+def test_a_service_started_without_cli_main_gets_it_too(tmp_path, monkeypatch, module):
+    """The agent service's supervisor (a systemd unit's or an sbatch
+    script's ExecStart) and its worker are started with ``-m``, not through
+    cli.main. Each reads the box's security environment before parser work:
+    --help ends the start there, and the keys must already be set."""
+    import importlib
+    entry = importlib.import_module(f"delfin.agent.service.{module}")
+    root = _shared_root(tmp_path)
+    monkeypatch.setattr(os, "environ", _clean_env())
+    monkeypatch.setattr("delfin.agent.install_env._root_file", lambda path: True)
+    monkeypatch.setattr(sys, "prefix", str(root / ".venv"))
+    with pytest.raises(SystemExit) as exc:
+        entry.main(["--help"])
+    assert exc.value.code == 0
+    assert os.environ["DELFIN_MCP_ISOLATION"] == "builtin"
+    assert os.environ["DELFIN_SETTINGS_DEFAULTS"] == str(root / "settings-defaults.json")
+    assert "LD_PRELOAD" not in os.environ
 
 
 @pytest.mark.skipif(os.name == "nt" or getattr(os, "geteuid", lambda: 0)() == 0,

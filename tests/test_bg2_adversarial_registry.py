@@ -131,7 +131,9 @@ def test_a3_large_output_after_adoption_is_complete(tmp_path):
     # returns on duration, so a loaded runner read the file before the
     # last chunks were appended and the tail came up short (4554 of
     # 50000, CI 2026-12). The condition, not a timer, decides.
+    deadline = time.monotonic() + 60.0
     while not cap.drained():
+        assert time.monotonic() < deadline, "the pump never read EOF"
         time.sleep(0.05)
     cap.join(timeout=30.0)
     text = job.stdout_path.read_text()

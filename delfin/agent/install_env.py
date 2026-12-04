@@ -9,7 +9,9 @@ job, a script over ssh, a service) still missed them, and ran without MCP
 isolation.
 
 This module is the ONE reader of the shared installation's ``agent.env``:
-``cli.main`` calls it before parser work, so every start — interactive,
+``cli.main`` calls it before parser work, and the agent service's
+supervisor and worker, which a systemd unit or an sbatch script start without
+``cli.main``, call it first thing too; so every start — interactive,
 non-interactive, service, door — gets the same security environment in both
 Pi modes (people mode and accounts mode). The door calls the same function.
 
