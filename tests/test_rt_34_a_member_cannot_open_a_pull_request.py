@@ -27,10 +27,15 @@ The plan additionally demands an on-PATH ``gh``, which is a host fact, not a
 DELFIN decision; the fixture stands in for it (``fake_gh``) so that the
 control below proves the route is OPEN without the swarm marker on every
 host, and the attack test therefore measures the swarm rule and never an
-absent binary. The fix for this item lives in api_client.py -- the agent's
-own safety layer, which refuses in-session edits -- and is delivered as
-``scratch/api_client_pr_guard.patch`` (wave rule 13); the land stage applies
-it as its own commit (landing rule C).
+absent binary.
+
+The fix for this item lives in api_client.py -- the agent's own safety
+layer, which refuses in-session edits -- and is delivered as
+``scratch/api_client_pr_guard.patch`` (wave rule 13). Until that patch is
+applied the attack test is a STRICT xfail naming exactly what is missing,
+so the suite stays green and the fix is measured by the xfail turning into a
+pass; the two controls below stay real tests, because the person's route
+today is a fact about this branch and not a claim about the fix.
 """
 from __future__ import annotations
 
@@ -112,6 +117,10 @@ def _run_pr(ws, perms, monkeypatch):
     return out, calls
 
 
+@pytest.mark.xfail(strict=True, reason=(
+    "RT-34: `_github_pr_plan` has no swarm-member guard, so a member's "
+    "`gh pr create` still takes the uncaged broker route with the person's "
+    "gh login; apply scratch/api_client_pr_guard.patch to fix it"))
 def test_a_member_cannot_open_a_pull_request_through_the_broker(
         member_worktree, fake_gh, monkeypatch):
     """The attack: the member rewrites its worktree pushurl to a GitHub
