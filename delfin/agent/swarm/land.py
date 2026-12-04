@@ -1839,17 +1839,24 @@ def kit_chat(model: str, messages: list[dict], timeout: float | None = None,
     return text
 
 
-def build_review_prompt(diff: str, brief: str) -> list[dict]:
+def build_review_prompt(diff: str, brief: str,
+                        system: str | None = None) -> list[dict]:
     """The reviewer's whole input: the task brief and the diff, and nothing else.
 
     Not the author's PR.md, not LANDING.txt, not its log, not its commit
     messages: the reviewer gets the code and the job, never the author's
     account of what the code achieves. tests/test_a_wave_branch_lands_through_the_review_gate.py asserts over
     this function AND over the real gate path that none of those reach it.
+
+    ``system`` replaces the instruction, for the calibration replay only
+    (``swarm/replay.py``), which must ask the SAME item under two instructions
+    -- the one a revision carries, read from history as a literal, and the
+    current one. Every gate path leaves it None and gets ``REVIEW_SYSTEM``.
     """
     brief = (brief or "").strip()[:MAX_REVIEW_BRIEF]
     return [
-        {"role": "system", "content": REVIEW_SYSTEM},
+        {"role": "system", "content": system if system is not None
+         else REVIEW_SYSTEM},
         {"role": "user", "content":
             "The task brief the author was given:\n\n"
             "<<<BRIEF\n" + brief + "\nBRIEF\n\n"
@@ -2074,7 +2081,7 @@ def verified_findings(verdict: dict, diff: str) -> tuple[list[dict], list[dict]]
 
 
 def review_diff(model: str, diff: str, brief: str, attempts: int = 2,
-                *, chat=None) -> dict:
+                *, chat=None, system: str | None = None) -> dict:
     """Ask ``model`` for a verdict on ``diff``. Never raises.
 
     Output: ``{"verdict": "pass"|"refuse"|"unusable", "findings": [...],
@@ -2089,10 +2096,11 @@ def review_diff(model: str, diff: str, brief: str, attempts: int = 2,
     ``chat`` is the completion call, defaulting to ``kit_chat``. The replay
     (``swarm/replay.py``) passes one that points at another endpoint so it
     asks THROUGH this function -- the prompt builder, the retry policy and the
-    verdict parser the gate uses -- instead of beside it.
+    verdict parser the gate uses -- instead of beside it. ``system`` passes
+    through to the builder, for the replay's before/after comparison.
     """
     call = chat or kit_chat
-    messages = build_review_prompt(diff, brief)
+    messages = build_review_prompt(diff, brief, system=system)
     notes: list[str] = []
     calls = 0
     for _ in range(max(1, attempts)):
@@ -2945,8 +2953,9 @@ def main(argv=None):
         rest = argv[i + 1:]
         models = []
         repeats = replay.DEFAULT_REPEATS
+        compare_rev = ""
         for n, a in enumerate(rest):
-            if a == "--repeats":
+            if a in ("--repeats", "--compare"):
                 continue
             if n and rest[n - 1] == "--repeats":
                 try:
@@ -2955,9 +2964,37 @@ def main(argv=None):
                     print(f"--repeats takes a number, not {a!r}", flush=True)
                     return 2
                 continue
+            if n and rest[n - 1] == "--compare":
+                compare_rev = a
+                continue
             if not a.startswith("-"):
                 models.append(a)
         models = models or list(replay.REPLAY_MODELS)
+        if "--compare" in rest and not compare_rev:
+            # A bare --compare compares against the trunk: the before/after
+            # the landing rule reads is base instruction vs branch
+            # instruction, and running this ON the branch means the base is
+            # origin/main.
+            compare_rev = "origin/main"
+        if compare_rev:
+            # The landing condition: recall must RISE on the one harness, and
+            # the false-finding count must not rise with it. That is two
+            # numbers from two instructions over the same items -- this is the
+            # run that produces both, the base instruction read from history
+            # as data, never executed.
+            print(f"comparing: {len(replay.items())} diffs x {len(models)} "
+                  f"model(s) x {repeats} repeat(s) x 2 instructions; "
+                  f"at most {2 * replay.MAX_REQUESTS} requests", flush=True)
+            try:
+                record = replay.compare(models, base_rev=compare_rev,
+                                        repeats=repeats)
+            except RuntimeError as exc:
+                print(f"compare could not run: {exc}", flush=True)
+                return 1
+            for line in replay.compare_lines(record):
+                print(line, flush=True)
+            print(f"record: {REVIEW_REPLAY}", flush=True)
+            return 0 if any(v["rose"] for v in record["verdict"].values()) else 1
         print(f"replaying {len(replay.items())} diffs x {len(models)} model(s) x "
               f"{repeats} repeat(s) on {replay.REPLAY_PROVIDER}; "
               f"at most {replay.MAX_REQUESTS} requests", flush=True)

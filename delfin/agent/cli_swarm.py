@@ -286,10 +286,16 @@ def configure_parser(
                    help="Score reviewer pairs from stored rows (default: every pair)")
     w.add_argument("--replay", nargs="*", metavar="MODEL", default=None,
                    help="Replay the known-verdict merges against the reviewer "
-                        "(default: the two models the wave specs use). Blablador; "
-                        "capped, and reported as recall beside false findings.")
+                        "(default: the two models the wave specs use). Capped; "
+                        "reported as recall beside false findings.")
     w.add_argument("--repeats", type=int, default=3, metavar="N",
                    help="Repeats per item for --replay (default 3)")
+    w.add_argument("--compare", nargs="?", const="origin/main", default=None,
+                   metavar="REV",
+                   help="With --replay: run the SAME items under the "
+                        "instruction REV carries and the current one; report "
+                        "recall before -> after beside what each cost "
+                        "(default REV: origin/main)")
     w = wsub.add_parser("land-test",
                         help="Run the lander's test duty: the tests that consume "
                              "the change, branch and base, compared test by test")
@@ -349,7 +355,10 @@ def _cmd_wave(args: argparse.Namespace) -> int:
     if verb == "land":
         from .swarm import land
         if args.replay is not None:
-            return land.main(["--replay", *args.replay, "--repeats", str(args.repeats)])
+            argv = ["--replay", *args.replay, "--repeats", str(args.repeats)]
+            if args.compare is not None:
+                argv += ["--compare", args.compare]
+            return land.main(argv)
         if args.calibrate_pair is not None:
             return land.main(["--calibrate-pair", *args.calibrate_pair])
         if args.calibrate is not None:

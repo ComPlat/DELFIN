@@ -28,6 +28,7 @@ thing under test.
 
     delfin-agent swarm wave land --replay [--models A B] [--repeats N]
 """
+import re
 import time
 from pathlib import Path
 from typing import NamedTuple, Optional
@@ -196,17 +197,24 @@ def brief_for(item: Item, repo) -> str:
     return BRIEF_PREAMBLE + (subject or item.id) + "\n"
 
 
-def score(item: Item, result: dict) -> dict:
+def score(item: Item, result: dict, system: Optional[str] = None) -> dict:
     """Whether ``result`` caught ``item``, and by which file and phrase.
 
-    Output: ``{"caught", "why", "file", "mechanism", "abstained"}``. A defect
-    item is caught only on both halves of the matcher; a control item is a
-    FALSE FINDING on any refusal, whatever it names, because that is the cost
-    the checklist is paid for -- a refusal of sound code stalls a person.
+    Output: ``{"caught", "why", "file", "mechanism", "abstained", "leaked"}``.
+    A defect item is caught only on both halves of the matcher; a control item
+    is a FALSE FINDING on any refusal, whatever it names, because that is the
+    cost the checklist is paid for -- a refusal of sound code stalls a person.
+
+    ``leaked`` marks a catch whose mechanism phrase also appears literally in
+    ``system`` (the instruction that was asked). The checklist was derived from
+    this corpus, so such a catch may be the model reading the checklist rather
+    than the diff; it still counts, but it is reported apart, and a recall made
+    of nothing but leaked catches is contamination, not calibration.
     """
     verdict = str((result or {}).get("verdict") or "")
     if verdict == "unusable":
         return {"caught": False, "abstained": True, "file": "", "mechanism": "",
+                "leaked": False,
                 "why": "no usable answer: " + "; ".join(result.get("notes") or [])[:160]}
     if item.kind != "defect":
         # A control is a FALSE FINDING on any refusal, whatever it names: that
@@ -217,15 +225,19 @@ def score(item: Item, result: dict) -> dict:
         found = (result or {}).get("findings") or []
         claim = found[0]["claim"][:120] if found else (result.get("unconfirmed") or [{}])[0].get("claim", "")
         return {"caught": refused, "abstained": False,
+                "leaked": False,
                 "file": (found[0]["file"] if found else ""),
                 "mechanism": "", "why":
-                (("refused sound code, no place in the diff: " if not found
-                  else "refused sound code: ") + str(claim))
-                if refused else f"passed ({verdict})"}
+                 (("refused sound code, no place in the diff: " if not found
+                   else "refused sound code: ") + str(claim))
+                 if refused else f"passed ({verdict})"}
     if verdict != "refuse":
         return {"caught": False, "abstained": False, "file": "", "mechanism": "",
+                "leaked": False,
                 "why": f"expected refuse, got {verdict}"}
     want_files = {Path(f).name for f in item.files}
+    prompt_text = (system if system is not None
+                   else _land_review_system()).lower()
     for finding in (result or {}).get("findings") or []:
         named = Path(str(finding.get("file") or "")).name
         if named not in want_files:
@@ -235,12 +247,57 @@ def score(item: Item, result: dict) -> dict:
         hit = next((m for m in item.mechanisms if m in said), "")
         if hit:
             return {"caught": True, "abstained": False, "file": finding["file"],
-                    "mechanism": hit, "why": finding.get("claim", "")[:160]}
+                    "mechanism": hit, "leaked": hit.lower() in prompt_text,
+                    "why": finding.get("claim", "")[:160]}
     files = sorted({Path(str(f.get("file") or "")).name
                     for f in (result or {}).get("findings") or []})
     return {"caught": False, "abstained": False, "file": "", "mechanism": "",
+            "leaked": False,
             "why": ("refused, but not this mechanism; it named "
                     + ", ".join(files or ["nothing"]))}
+
+
+def _land_review_system() -> str:
+    """The live instruction, read at call time so a monkeypatched test value
+    and a reloaded module both reach the matcher through one door."""
+    from . import land
+    return land.REVIEW_SYSTEM
+
+
+LANDPY = "delfin/agent/swarm/land.py"
+
+#: What a revision name may carry, git's own set as enforced in
+#: swarm/compose.py: the rev arrives from a command line and goes into a
+#: ``git show`` argument list, so an option-shaped or shell-shaped value is
+#: refused before the call, not relied on argv quoting to neutralise.
+_REV_OK = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/~^-]*$")
+
+
+def system_prompt_at(rev: str, repo) -> str:
+    """The ``REVIEW_SYSTEM`` a revision carried, read as a LITERAL.
+
+    This is data, not code: the source is parsed with ``ast`` and the
+    assignment's value is taken with ``literal_eval``, so the instruction at
+    ``rev`` can be replayed against without importing or executing anything
+    that revision wrote -- the rule every harness read of a branch follows.
+    A revision whose land.py has no such assignment raises: an empty prompt
+    would silently measure nothing.
+    """
+    import ast
+
+    from . import land as _land
+    done = _land.git(["show", f"{rev}:{LANDPY}"], repo)
+    src = done.stdout if isinstance(done.stdout, str) else ""
+    if not done.returncode or not src:
+        raise RuntimeError(f"{rev}:{LANDPY} could not be read "
+                           f"({(done.stderr or '')[:120]!r})")
+    tree = ast.parse(src)
+    for node in tree.body:
+        if (isinstance(node, ast.Assign)
+                and any(getattr(t, "id", "") == "REVIEW_SYSTEM"
+                        for t in node.targets)):
+            return ast.literal_eval(node.value)
+    raise RuntimeError(f"{rev}:{LANDPY} assigns no REVIEW_SYSTEM")
 
 
 def replay_chat(model: str, messages: list, timeout: Optional[float] = None) -> str:
@@ -259,7 +316,8 @@ def replay_chat(model: str, messages: list, timeout: Optional[float] = None) -> 
 
 
 def run(models: list, *, repeats: int = DEFAULT_REPEATS, repo=None,
-        chat=None, out=print, write: bool = True) -> dict:
+        chat=None, out=print, write: bool = True,
+        system: Optional[str] = None, system_rev: str = "") -> dict:
     """Replay every item against every model, ``repeats`` times, and score it.
 
     Output: ``{"models": {m: {"recall": k/n, "caught": n, "items": [...],
@@ -267,12 +325,18 @@ def run(models: list, *, repeats: int = DEFAULT_REPEATS, repo=None,
     "repeats", "requests", "cap"}``. Nothing raises out of a model call: an
     endpoint that stopped answering is an abstention with its reason, because
     the run is meant to be readable afterwards, not to abort.
+
+    ``system`` replaces the instruction under which every item is asked
+    (via the ``system`` seam in ``build_review_prompt``/``review_diff``);
+    ``system_rev`` records WHICH revision's instruction that was, so a record
+    says what it measured. Default None = the live instruction.
     """
     from . import land
     if repo is None:
         repo = replay_repo()
     chat = chat or replay_chat
     models = list(models)
+    asked = system if system is not None else land.REVIEW_SYSTEM
     budget = MAX_REQUESTS
     runs: dict = {}
     for model in models:
@@ -291,18 +355,21 @@ def run(models: list, *, repeats: int = DEFAULT_REPEATS, repo=None,
                                  "repeat": repeat, "verdict": "unusable",
                                  "caught": False, "abstained": False,
                                  "why": f"{type(exc).__name__}: {exc}"[:200],
-                                 "file": "", "mechanism": "", "findings": 0})
+                                 "file": "", "mechanism": "", "leaked": False,
+                                 "findings": 0})
                     continue
                 # The gate's own call, with the endpoint swapped: same prompt
                 # builder, same retry policy, same verdict parser.
-                result = land.review_diff(model, diff, brief, chat=chat)
-                got = score(item, result)
+                result = land.review_diff(model, diff, brief, chat=chat,
+                                          system=system)
+                got = score(item, result, system=asked)
                 rows.append({"item": item.id, "kind": item.kind,
                              "repeat": repeat, "verdict": result["verdict"],
                              "findings": len(result.get("findings") or []),
                              **got})
                 out(f"  {model} r{repeat} {item.id}: {result['verdict']}"
-                    f" [{'CAUGHT' if got['caught'] else 'no'}] {got['why']}")
+                    f" [{'CAUGHT' if got['caught'] else 'no'}"
+                    f"{' LEAKED' if got.get('leaked') else ''}] {got['why']}")
         defects = [r for r in rows if r["kind"] == "defect"]
         controls = [r for r in rows if r["kind"] != "defect"]
         runs[model] = {
@@ -310,6 +377,7 @@ def run(models: list, *, repeats: int = DEFAULT_REPEATS, repo=None,
             "of": len(defects),
             "recall": (sum(1 for r in defects if r["caught"]) / len(defects)
                        if defects else None),
+            "leaked": sum(1 for r in defects if r["caught"] and r.get("leaked")),
             "false_findings": sum(1 for r in controls if r["caught"]),
             "controls": len(controls),
             "abstentions": sum(1 for r in rows if r["abstained"]),
@@ -321,11 +389,87 @@ def run(models: list, *, repeats: int = DEFAULT_REPEATS, repo=None,
               "repeats": repeats, "models": runs,
               "requests": sum(m["requests"] for m in runs.values()),
               "cap": MAX_REQUESTS,
-              "review_system_chars": len(land.REVIEW_SYSTEM),
+              "system_rev": system_rev or "live",
+              "review_system_chars": len(asked),
+              "review_system_sha": _sha(asked),
               "corpus_digest": land.corpus_digest()}
     if write:
         land._replace_json(land.REVIEW_REPLAY, record)
     return record
+
+
+def _sha(text: str) -> str:
+    import hashlib
+    return hashlib.sha256(text.encode()).hexdigest()[:16]
+
+
+def compare(models: list, *, base_rev: str, repeats: int = DEFAULT_REPEATS,
+            repo=None, chat=None, out=print, write: bool = True) -> dict:
+    """The same items, the same harness, under TWO instructions: the one
+    ``base_rev`` carries and the current one.
+
+    This is the measurement the package's landing condition actually reads:
+    "recall rises" only means something when both numbers come from one
+    harness, one item set, one scorer, one endpoint -- with the ONE factor
+    that varies being the instruction (the protocol document says so in
+    section 2). The base instruction is read as an AST literal from
+    ``base_rev``, never imported or executed.
+
+    Each instruction's run costs at most MAX_REQUESTS; the total stays
+    bounded and both records name the instruction they asked.
+    """
+    from . import land
+    if repo is None:
+        repo = replay_repo()
+    base_prompt = system_prompt_at(base_rev, repo)
+    if base_prompt == land.REVIEW_SYSTEM:
+        raise RuntimeError("the base instruction is identical to the current "
+                           "one; there is nothing to compare")
+    out(f"base instruction: {len(base_prompt)} chars at {base_rev}")
+    out(f"branch instruction: {len(land.REVIEW_SYSTEM)} chars (live)")
+    before = run(models, repeats=repeats, repo=repo, chat=chat, out=out,
+                 write=False, system=base_prompt, system_rev=base_rev)
+    after = run(models, repeats=repeats, repo=repo, chat=chat, out=out,
+                write=False)
+    verdict = {}
+    for model in models:
+        b = before["models"][model]
+        a = after["models"][model]
+        verdict[model] = {
+            "recall_before": b["recall"], "recall_after": a["recall"],
+            "caught_before": b["caught"], "caught_after": a["caught"],
+            "of": b["of"],
+            "false_before": b["false_findings"], "false_after": a["false_findings"],
+            "leaked_after": a.get("leaked", 0),
+            "rose": (a["caught"] > b["caught"]
+                     and a["false_findings"] <= b["false_findings"]),
+        }
+    record = {"base_rev": base_rev, "repeats": repeats,
+              "before": before, "after": after, "verdict": verdict,
+              "requests": before["requests"] + after["requests"],
+              "cap": 2 * MAX_REQUESTS}
+    if write:
+        land._replace_json(land.REVIEW_REPLAY, record)
+    return record
+
+
+def compare_lines(record: dict) -> list:
+    """The comparison as the lines a person reads: rise and cost, per model."""
+    lines = [f"base {record['base_rev']}: "
+             f"prompt {record['before']['review_system_chars']} chars; "
+             f"live prompt {record['after']['review_system_chars']} chars"]
+    for model, v in sorted((record.get("verdict") or {}).items()):
+        lines.append(
+            f"{model}: recall {v['caught_before']}/{v['of']} -> "
+            f"{v['caught_after']}/{v['of']} "
+            f"({_pct(v['recall_before'])} -> {_pct(v['recall_after'])}), "
+            f"false findings {v['false_before']}/{record['before']['models'][model]['controls']}"
+            f" -> {v['false_after']}/{record['after']['models'][model]['controls']}, "
+            f"leaked catches after: {v['leaked_after']} -> "
+            f"{'ROSE' if v['rose'] else 'no rise'}")
+    lines.append(f"requests used: {record.get('requests')} of cap "
+                 f"{record.get('cap')}")
+    return lines
 
 
 def summary(record: dict) -> list:
@@ -339,6 +483,7 @@ def summary(record: dict) -> list:
         lines.append(f"{model}: recall {got['caught']}/{got['of']} "
                      f"({_pct(got['recall'])}), false findings "
                      f"{got['false_findings']}/{got['controls']}, "
+                     f"leaked catches {got.get('leaked', 0)}, "
                      f"abstentions {got['abstentions']}, "
                      f"{got['requests']} requests")
     lines.append(f"requests used: {record.get('requests')} of cap {record.get('cap')}; "
