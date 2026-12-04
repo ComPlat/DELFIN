@@ -26,6 +26,7 @@ from typing import Any, Callable, Optional
 import ipywidgets as widgets
 
 from delfin.dashboard import agent_window as _agent_window
+from delfin.dashboard.widget_lifecycle import replace_children
 
 _OPEN_SESSIONS_PATH = Path.home() / ".delfin" / "agent_open_sessions.json"
 # Each open session is a full agent tab with its own engine and timers.
@@ -2599,6 +2600,10 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
         continuous_update=True), "delfin-session-resume")
     resume_search.layout.width = "100%"
     resume_rows_box = _classed(widgets.VBox(), "delfin-resume-rows", "delfin-resume-pop")
+    # The rows of resume_rows_box by (session, label, background), and its
+    # two notes: reused by every refresh (_refresh_resume_options).
+    resume_buttons: dict = {}
+    resume_notes: dict = {}
     resume_box = _classed(widgets.VBox([resume_search, resume_rows_box]),
                           "delfin-resume-combo")
     list_lock = threading.RLock()
@@ -3249,6 +3254,11 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
 
         def _button(row: dict) -> widgets.Button:
             label = row["title"] + (f" — {row['where']}" if row["where"] else "")
+            # The same row keeps its button: a refresh that built new ones
+            # each time left the old ones open in the kernel (widget_lifecycle).
+            key = (row["session_id"], label, bool(row["background"]))
+            if key in resume_buttons:
+                return resume_buttons[key]
             btn = widgets.Button(description=label, tooltip=(
                 "Resume this saved session"
                 + (" (a background run)" if row["background"] else "")))
@@ -3257,18 +3267,31 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
                 btn.add_class("delfin-resume-background")
             btn.on_click(lambda _b, _sid=row["session_id"]:
                          _on_resume({"new": _sid}))
+            resume_buttons[key] = btn
             return btn
+
+        def _note(kind: str, text: str) -> widgets.HTML:
+            note = resume_notes.get(kind)
+            if note is None:
+                note = resume_notes[kind] = _classed(widgets.HTML(), kind)
+            note.value = text
+            return note
 
         children += [_button(r) for r in own]
         if background:
-            children.append(_classed(widgets.HTML("Background runs"), "delfin-resume-group"))
+            children.append(_note("delfin-resume-group", "Background runs"))
             children += [_button(r) for r in background]
         if not children:
-            children.append(_classed(widgets.HTML(
+            children.append(_note("delfin-resume-empty",
                 "No saved session matches" if str(resume_search.value or "").strip()
-                else "No saved sessions"), "delfin-resume-empty"))
-        if tuple(resume_rows_box.children) != tuple(children):
-            resume_rows_box.children = tuple(children)
+                else "No saved sessions"))
+        shown = set(map(id, children))
+        # What leaves the list is closed below, so it must not be handed
+        # out again by the next refresh.
+        for cache in (resume_buttons, resume_notes):
+            for key in [k for k, w in cache.items() if id(w) not in shown]:
+                del cache[key]
+        replace_children(resume_rows_box, children)
 
     # -- the agent service --------------------------------------------------
 
