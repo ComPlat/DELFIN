@@ -92,16 +92,38 @@ def _doctor_output(monkeypatch, state: pathlib.Path) -> tuple[int, str]:
     ``state_paths.state_root`` documents.
     """
     monkeypatch.setenv("DELFIN_STATE", str(state))
-    _reset_refresh_latch()
-    buf = io.StringIO()
-    with contextlib.redirect_stdout(buf):
-        rc = agent_cli.main(["doctor"])
+    with _derived_again():
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = agent_cli.main(["doctor"])
     return rc, buf.getvalue()
 
 
-def _reset_refresh_latch() -> None:
+@contextlib.contextmanager
+def _derived_again():
+    """Make the next read of the record derive, and leave no trace after.
+
+    Two module-level facts have to be arranged for a doctor run in THIS
+    interpreter to read the redirected root: the "already refreshed" latch
+    (or the import-time verdict is replayed) and the record itself. Both
+    are the product's own state, so they are put back afterwards --
+    measured: without the restore, the preset the doctor's read rebinds
+    stayed in ``SUBAGENT_PRESETS`` for every later test in the run, and
+    the acceptance-report test then demanded a row for a fixture preset.
+    """
+    saved_registry = dict(SA.SUBAGENT_PRESETS)
+    saved_problems = dict(SA.PRESET_LOAD_PROBLEMS)
+    saved_latch = type(SA.PRESET_LOAD_PROBLEMS)._refreshed
     type(SA.PRESET_LOAD_PROBLEMS)._refreshed = False
     dict.clear(SA.PRESET_LOAD_PROBLEMS)
+    try:
+        yield
+    finally:
+        dict.clear(SA.PRESET_LOAD_PROBLEMS)
+        dict.update(SA.PRESET_LOAD_PROBLEMS, saved_problems)
+        type(SA.PRESET_LOAD_PROBLEMS)._refreshed = saved_latch
+        SA.SUBAGENT_PRESETS.clear()
+        SA.SUBAGENT_PRESETS.update(saved_registry)
 
 
 def test_the_doctor_names_the_preset_and_its_reason(monkeypatch, tmp_path):
