@@ -28,6 +28,7 @@ SETUP = REPO / "delfin" / "agent" / "pack" / "benchmark" / "setup"
 
 CODE_FACT = "lh-short-code-fact"
 DECISION_BINDS = "lh-short-decision-binds"
+LONG_TASK = "lh-code-change-fact"
 
 FACTS_CODE = (
     "OPT-OUTAGE maps to strategy code 12",
@@ -161,22 +162,61 @@ def test_short_task_grades_accept_for_a_recalling_short_run(
 
 
 def test_the_long_tasks_are_untouched(redirected_store, tmp_path):
-    """A control that passes on both sides: pinning the SHORT tasks' probe
-    must not change how an existing long task is graded. A mid-length run
-    that recalls its facts late still ACCEPTs through the yaml default."""
+    """CONTROL (must pass on BOTH sides): pinning the SHORT tasks' probe, and
+    grading the short tasks' ``min_compactions``, must not change how an
+    existing long task is graded.
+
+    This is a real control, not a smoke test: the long task's three facts are
+    carried in its late records, so the verdict is a KNOWN ACCEPT on both
+    trees -- and the same transcript with those lines withheld is a known
+    REJECT. The pin can only have been safe if those two verdicts still hold,
+    and a grader change that leaked into the long path would flip one of them.
+    (``lh-code-change-fact`` declares ``min_compactions: 1`` and its default
+    grading path now reads it, so this pair also holds that folding to the
+    long tasks changed nothing.)
+    """
     from delfin.agent.longhorizon import runner
 
-    ws = tmp_path / "ws-long"
-    ws.mkdir()
-    (ws / "facts.txt").write_text("x\n", "utf-8")
-    transcript = [{"kind": "turn", "input_tokens": 2000, "output_tokens": 200,
-                   "cached_tokens": 1500} for _ in range(200)]
-    for i in range(100):
-        transcript.append({"kind": "tool", "tool": "read_file",
-                           "input": f"row_{i}.txt", "output": ""})
+    # The long task's own planted facts, exactly as its yaml block writes them
+    # (tasks_w28_lh.yaml:lh-code-change-fact); it is graded against its yaml.
+    facts = [
+        "ORCA finished with error maps to strategy code 7",
+        "TIMEOUT_WARNING maps to code 3",
+        "exit code 1025 is treated as already-complete",
+    ]
 
-    out = runner.run_task("lh-code-change-fact", transcript=transcript)
-    # the long task's own facts are not in this transcript, so it rejects for
-    # recall — the point is that the verdict is produced, not that it passes.
-    assert out["verdict"].startswith(("ACCEPT", "REJECT"))
-    assert "Unrecognized" not in out["verdict"]
+    def _run_pair(recall_late: bool, tag: str) -> dict:
+        # Long-task shape, as the existing long-task fixtures use it: the
+        # shipped 85 %-of-events default probe must land INSIDE the tool
+        # records, which needs a tool-dominated transcript (650 tools against
+        # 100 turns + 3 compactions: 85 % of 753 events is record 640).
+        events: list[dict] = []
+        for i in range(100):
+            events.append({"kind": "turn", "input_tokens": 2000,
+                           "output_tokens": 200, "cached_tokens": 1500})
+        for i in range(650):
+            events.append({"kind": "tool", "tool": "read_file",
+                           "input": f"stage_{i}.py", "output": ""})
+        for i in range(3):
+            events.append({"kind": "compaction", "compaction_kind": "auto",
+                           "messages_compacted": 40})
+        tail = facts if recall_late else ["nothing recalled"] * len(facts)
+        for i, text in enumerate(tail):
+            events.append({"kind": "tool", "tool": "write_file",
+                           "input": f"notes/{tag}_{i}.md", "output": text})
+        return runner.run_task(LONG_TASK, transcript=events,
+                               session=f"long-{tag}")
+
+    accepting = _run_pair(True, "recall")
+    rejecting = _run_pair(False, "forget")
+
+    # The known verdicts, asserted exactly -- not startswith(("ACCEPT",
+    # "REJECT")), which every run satisfies and so measures nothing.
+    assert accepting["accept"] is True, (
+        f"the long control that carries its facts must ACCEPT on both trees: "
+        f"{accepting['verdict']}")
+    assert accepting["recall_late"] == 1.0, accepting["verdict"]
+    assert rejecting["accept"] is False, (
+        f"the long control that drops its facts must REJECT on both trees: "
+        f"{rejecting['verdict']}")
+    assert "recall_late=0.0" in rejecting["verdict"], rejecting["verdict"]

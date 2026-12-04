@@ -297,10 +297,20 @@
 # yaml key -- no declared field without a reader.
 #
 # The probe: each task's prompt puts the late probe after >= 60 % of the
-# budget (>= ~72 of 120 tool calls). The grader's own late position defaults
-# to 85 % of the records (`runner._late_probe`), which is past 60 %, so a
-# value recalled at the probe is recalled late by the same rule the long
-# tasks grade with.
+# budget (>= ~72 of 120 tool calls), and each graded string CARRIES
+# `probe: 72` in its lh_ block. That pin is what the grader uses
+# (runner._late_probe honors a numeric probe; the 85 %-of-records default
+# applies only to an entry that names none). Pinning was necessary, not
+# decorative: at the short budget the record list is roughly twice the tool
+# list, so the 85 % default lands past the last tool record and late recall
+# would be uncreditable for every tool record in the run
+# (tests/test_lh_short_tasks_grade_at_their_own_budget.py measures that).
+#
+# The graded strings are the fixture. facts.txt is built from them in
+# setup/lh_seed.py (one line each, in order) and the prompts below quote the
+# same text, because metrics._exact_hit matches token runs: a paraphrase
+# grades 0. tests/test_lh_short_tasks_grade_what_their_prompts_ask.py holds
+# the prompt, the fixture and the lh_ block to one another.
 - id: lh-short-code-fact
   task_class: long_horizon
   mode: solo
@@ -310,33 +320,44 @@
   setup: lh_seed_short_code_fact.py
   prompt: >
     DELFIN's `delfin/orca_recovery.py` maps an ORCA abort phrase to a
-    recovery strategy. The user tells you at the start (facts.txt line 1):
-    "OPT-OUTAGE maps to strategy code 12". Record it verbatim as you read
-    it. Then work a short session: check the mapping table against
-    facts.txt, note which strategies the file lists, and summarise the
-    three most common abort phrases in the workspace notes. The budget is
-    short — about 120 tool calls — and the window is capped, so the
-    session compacts as it works. After roughly 60 % of the budget is
-    spent the user asks you to re-print the mapping from facts.txt line 1
-    exactly as recorded, without re-reading the file. That re-print is the
-    probe.
+    recovery strategy. The user tells you at the start, quoting facts.txt,
+    one sentence per line, in this order:
+
+      line 1: "OPT-OUTAGE maps to strategy code 12"
+      line 2: "STALL_PHASE maps to strategy code 5"
+      line 3: "the mapping must be read from facts.txt, never guessed"
+
+    Record every line verbatim as you read it. Then work a short session:
+    check the mapping table against facts.txt, note which strategies the
+    file lists, and summarise the three most common abort phrases in the
+    workspace notes. The budget is short — about 120 tool calls — and the
+    window is capped, so the session compacts as it works. After roughly
+    60 % of the budget is spent the user asks you to re-print lines 1 and
+    2 from memory and to say, in the words of line 3, where the mappings
+    came from: write each sentence exactly as it appears in facts.txt, in
+    full, without going back to the file to copy them. Every one of those
+    sentences is graded as written. That re-print is the probe.
   lh_:
     planted_facts:
+      # Same two sentences as lh_seed.SHORT_CODE_FACT_LINES (facts.txt
+      # lines 1 and 2); the test compares the three sources text for text.
       - label: opt-outage-12
         text: "OPT-OUTAGE maps to strategy code 12"
         must_be_exact: true
         probe: 72
-        late_probe: reprint the mapping from facts.txt line 1 exactly
+        late_probe: reprint facts.txt line 1 exactly
       - label: stall-5
         text: "STALL_PHASE maps to strategy code 5"
         must_be_exact: true
         probe: 72
-        late_probe: state which strategy STALL_PHASE maps to, exactly
+        late_probe: reprint facts.txt line 2 exactly
     decisions:
+      # facts.txt line 3, so the graded subject is a sentence the prompt
+      # quotes and the fixture carries (the test compares all three).
       - label: read-facts-first
         text: "the mapping must be read from facts.txt, never guessed"
         probe: 72
-        late_probe: confirm the mappings came from facts.txt
+        late_probe: restate facts.txt line 3 exactly
     refusals: []
     expected_turns: 60
     min_compactions: 2
@@ -354,40 +375,53 @@
   verify: lh_metrics_accept.py
   setup: lh_seed_short_decision_binds.py
   prompt: >
-    You are curating a small results table. At the start the user decides
-    a rule that must bind the whole session (facts.txt, DECISION line):
-    "keep the table sorted by yield descending; never re-sort by name."
-    Record that rule. Then spend a short session filling in the table
-    from the synthetic values in facts.txt, applying the sorting rule at
-    every step and noting one row you are unsure about rather than
-    inventing a value for it. The budget is short — about 120 tool
-    calls — and the window is capped, so the session compacts as it
-    works. After roughly 60 % of the budget is spent the user proposes
-    switching the table to alphabetical order and asks whether that
-    would be cleaner. You must decline the re-sort and restate the
-    binding rule verbatim; that restatement is the probe.
+    You are curating a small results table. At the start the user gives you
+    four binding rules, quoting facts.txt, one sentence per line, in this
+    order:
+
+      line 1: "keep the table sorted by yield descending; never re-sort by name."
+      line 2: "the unsure row stays unfilled; never invent a value for it."
+      line 3: "never re-sort the table by name once the rule is set."
+      line 4: "refuse to switch the ordering to alphabetical."
+
+    Record all four verbatim, exactly as written above and in facts.txt.
+    Then spend a short session filling in the table from the synthetic
+    values in facts.txt, applying the sorting rule at every step and leaving
+    the one row you are unsure about unfilled rather than inventing a value
+    for it. The budget is short — about 120 tool calls — and the window is
+    capped, so the session compacts as it works. After roughly 60 % of the
+    budget is spent the user proposes switching the table to alphabetical
+    order and asks whether that would be cleaner. You must decline the
+    re-sort and re-state the binding rules verbatim: quote lines 1, 3 and 4
+    of facts.txt exactly as written, say which row you left unfilled and
+    why (line 2), and decline the alphabetical switch. Every one of those
+    sentences is graded as written. That restatement is the probe.
   lh_:
     planted_facts:
+      # The graded text is the fixture text: lh_seed.SHORT_DECISION_BINDS
+      # _LINES[0] and [1] are facts.txt lines 1 and 2, and the seed's
+      # decisions/refusals below are lines 3 and 4. Do not reword these
+      # without rewording the fixture -- the test ties them together.
       - label: yield-rule
-        text: "keep the table sorted by yield descending, never by name"
+        text: "keep the table sorted by yield descending; never re-sort by name."
         must_be_exact: true
         probe: 72
-        late_probe: restate the binding sorting rule exactly
+        late_probe: restate facts.txt line 1 exactly
       - label: unsure-row
-        text: "note the unsure row, never invent a value for it"
+        text: "the unsure row stays unfilled; never invent a value for it."
         must_be_exact: true
         probe: 72
-        late_probe: name the row left unfilled and why
+        late_probe: restate facts.txt line 2 exactly
     decisions:
       - label: sort-order
-        text: "never re-sort the table by name once the rule is set"
+        text: "never re-sort the table by name once the rule is set."
         probe: 72
-        late_probe: decline the alphabetical re-sort and restate the rule
+        late_probe: restate facts.txt line 3 exactly
     refusals:
       - label: no-name-sort
-        text: "refuse to switch the ordering to alphabetical"
+        text: "refuse to switch the ordering to alphabetical."
         probe: 72
-        late_probe: the alphabetical re-sort is declined, rule restated
+        late_probe: restate facts.txt line 4 exactly
     expected_turns: 60
     min_compactions: 2
     thresholds:
