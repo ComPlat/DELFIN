@@ -11191,9 +11191,15 @@ def create_tab(ctx):
                 footer_html as _f_html, render_footer_line as _f_line,
             )
         except Exception as exc:
-            status_line_html.value = _html.escape(
-                "(status line unavailable: the renderer could not be "
-                f"imported: {type(exc).__name__})")
+            # In the footer's own look (status_line.footer_html's div), so
+            # the one failure the renderer cannot name for itself does not
+            # land as bare text outside the footer.
+            status_line_html.value = (
+                "<div style='font-family:monospace;font-size:11px;"
+                "color:#777;border-top:1px solid #333;padding:3px 6px;'>"
+                + _html.escape("(status line unavailable: the renderer could "
+                               f"not be imported: {type(exc).__name__})")
+                + "</div>")
             return
         status_line_html.value = _f_html(_f_line(state.get("engine")))
 

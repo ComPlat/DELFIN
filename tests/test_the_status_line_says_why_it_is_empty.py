@@ -135,6 +135,49 @@ def test_footer_html_escapes_and_blanks_like_the_tab_did():
 # ---------------------------------------------------------------------------
 
 
+def _footer_after_wiring(tmp_path, monkeypatch):
+    """Build the real tab, attach an engine through the tab's own wiring
+    callback, return (footer widget, shutdown)."""
+    widgets = pytest.importorskip("ipywidgets")
+    from delfin.agent import scheduler as S
+    from delfin.dashboard.context import DashboardContext
+
+    monkeypatch.setattr(S, "_GLOBAL", S.Scheduler(path=tmp_path / "cron.json"))
+    for name in ("calc", "archive", "office", "ws"):
+        (tmp_path / name).mkdir(exist_ok=True)
+    ctx = DashboardContext(calc_dir=tmp_path / "calc",
+                           archive_dir=tmp_path / "archive",
+                           office_dir=tmp_path / "office")
+    ctx.run_js = lambda script, **kw: None
+    ctx.agent_workspace = str(tmp_path / "ws")
+    tab, refs = tab_agent.create_tab(ctx)
+    engine = SimpleNamespace(
+        kit_permissions=SimpleNamespace(mode="default", workspace=tmp_path / "ws"),
+        token_usage={"input": 1, "output": 1}, cost_usd=0.0,
+        client=SimpleNamespace(model="m"))
+    refs["state"]["engine"] = engine
+    refs["state"]["_wire_phase5_callbacks"](engine)
+    footer = next(w for w in _walk(tab) if isinstance(w, widgets.HTML)
+                  and w.layout.margin == "4px 0 0 0")
+    return footer, refs["shutdown"]
+
+
+def test_a_renderer_that_cannot_be_imported_is_named_in_the_footer(
+        tmp_path, monkeypatch):
+    """The one failure the renderer cannot name itself: its module does not
+    import. The footer says so, with the error's type, inside the footer's
+    own div."""
+    import sys as _sys
+    monkeypatch.setitem(_sys.modules, "delfin.agent.status_line", None)
+    footer, shutdown = _footer_after_wiring(tmp_path, monkeypatch)
+    try:
+        assert "status line unavailable" in footer.value, footer.value
+        assert "Error" in footer.value, footer.value
+        assert footer.value.startswith("<div"), footer.value
+    finally:
+        shutdown()
+
+
 def test_the_real_tab_survives_a_failing_renderer(tmp_path, monkeypatch):
     """Driven through the product entry point: build the real tab, attach
     an engine the way the tab's own wiring callback does, make the renderer

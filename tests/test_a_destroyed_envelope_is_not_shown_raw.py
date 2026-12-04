@@ -123,3 +123,47 @@ def test_a_healthy_envelope_still_unwraps():
     joined = "\n".join(_screen(envelope))
     assert "136" in joined, joined
     assert '"exit_code"' not in joined, joined
+
+
+def test_a_successful_command_shows_its_answer_not_its_warnings():
+    """Exit 0, the answer on stdout, three warnings on stderr: the row keeps
+    the last lines, and those must be the answer (review of #1009: the
+    energy vanished behind three DeprecationWarnings)."""
+    import json as _json
+    payload = {"exit_code": 0, "elapsed_s": 0.4, "cwd": ".",
+               "command": "python3 w.py",
+               "stdout": "E(total) = -76.4123 Eh\n",
+               "stderr": "w.py:1: DeprecationWarning: a\nw.py:2: DeprecationWarning: b\n"
+                         "w.py:3: DeprecationWarning: c\n"}
+    line = "\n".join(_screen(_json.dumps(payload)))
+    assert "-76.4123" in line, line
+
+
+def test_a_failing_command_still_ends_with_its_reason():
+    """Control: on a non-zero exit the reason on stderr stays last."""
+    import json as _json
+    payload = {"exit_code": 2, "stdout": "partial\n",
+               "stderr": "error: no such file\n", "cwd": "."}
+    line = "\n".join(_screen(_json.dumps(payload)))
+    assert "no such file" in line and "(exit 2)" in line, line
+
+
+def test_the_envelopes_hint_reaches_the_row():
+    import json as _json
+    payload = {"exit_code": 128, "stdout": "", "stderr": "fatal: denied\n",
+               "hint": "push failed: no credentials reachable", "cwd": "."}
+    line = "\n".join(_screen(_json.dumps(payload)))
+    assert "no credentials reachable" in line, line
+
+
+def test_cut_data_json_keeps_its_size_and_fragment():
+    """A cut search result is data, not a shell envelope: it keeps the
+    count and size row instead of the packaging line."""
+    import json as _json
+    data = {"query": "x", "results": [{"title": f"t{i}", "text": "y" * 200}
+                                      for i in range(25)]}
+    cut = _json.dumps(data)[:2000]
+    line = "\n".join(_plain(tool_result_line(
+        "history_search", cut, meta={"ok": True, "chars": 5000,
+                                     "truncated": True})))
+    assert "packaging cut" not in line, line

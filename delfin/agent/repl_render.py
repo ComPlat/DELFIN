@@ -345,8 +345,14 @@ def _shell_output(payload: dict) -> "str | None":
     parts = [payload.get(field) for field in _SHELL_FIELDS]
     if not all(isinstance(p, str) for p in parts if p is not None):
         return None
-    joined = "\n".join(p for p in parts if p is not None and p.strip())
     code = payload.get("exit_code")
+    if code in (0, None):
+        # A successful command's answer is its stdout; warnings on stderr
+        # (a DeprecationWarning, a progress bar) come first, so the tail
+        # the row keeps is the answer and not the noise (review of #1009:
+        # an energy on stdout vanished behind three warnings).
+        parts = list(reversed(parts))
+    joined = "\n".join(p for p in parts if p is not None and p.strip())
     if not joined.strip():
         if code not in (0, None):
             # `false`, a grep with no match: the exit code is the ONLY
@@ -365,7 +371,12 @@ def _shell_output(payload: dict) -> "str | None":
     elif code not in (0, None):
         joined += f"\n(exit {code})"
     notes = payload.get("notes")
-    if isinstance(notes, (list, tuple)) and notes:
+    notes = list(notes) if isinstance(notes, (list, tuple)) else []
+    # The envelope's own advice rides along like a note: a push that
+    # failed for want of credentials says so in `hint`, not in stderr.
+    notes += [payload[k] for k in ("hint", "cage_note", "skill_hint")
+              if isinstance(payload.get(k), str) and payload[k].strip()]
+    if notes:
         # IO2 warn findings ride in the result so they are not silent.
         note_lines = [f"note: {_WS_RE.sub(' ', str(n).strip())}"
                       for n in notes if str(n).strip()]
@@ -860,9 +871,11 @@ def tool_result_line(name: str, output: str, *, meta: dict | None = None,
             parses = True
         except ValueError:
             parses = False
-        if not parses and (
-                any(f'"{field}"' in output for field in _CARRYING_FIELDS)
-                or '"exit_code"' in output):
+        # Only a shell ENVELOPE: data JSON that was cut (a search result
+        # list) keeps the count, the size and the fragment below -- the
+        # substring test on any carrying key hid those too (review of
+        # #1009), while a real envelope always says `exit_code`.
+        if not parses and '"exit_code"' in output:
             # A cut is a display limit, not an error: dim, not red.
             return ("  ⎿ " + theme.dim(
                 "result packaging cut for display — payload not shown "
