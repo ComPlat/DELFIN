@@ -717,12 +717,12 @@ def _urlopen(method: str, url: str, body: bytes, headers: dict) -> dict:
             urllib.request.ProxyHandler({})
         ) if _is_loopback(url) else None
         # build_opener() returns an OpenerDirector, which has .open; the
-        # urllib.request MODULE does not, so the remote branch has to name
-        # urlopen. Written `(opener or urllib.request).open`, the expression
-        # raised AttributeError for every non-loopback target before a byte
-        # left the machine, while a fake server on 127.0.0.1 worked and kept
-        # the suite green (measured 2026-12-04, same defect class as the ELN
-        # client's).
+        # urllib.request MODULE has urlopen and no .open. Written
+        # `(opener or urllib.request).open`, the expression raised
+        # AttributeError for every non-loopback target -- every real ELN --
+        # before a byte left the machine, while a fake server on 127.0.0.1
+        # worked and kept the suite green (measured 2026-12-04). Same defect
+        # and same fix as delfin/lab/eln_api._urlopen_send.
         send = opener.open if opener is not None else urllib.request.urlopen
         with send(req, timeout=30) as resp:
             status = resp.status
