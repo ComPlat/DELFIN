@@ -950,16 +950,12 @@ def _is_connection_reset(exc: BaseException) -> bool:
     return "connection reset" in text or "errno 104" in text or "econnreset" in text
 
 
-def _relevant(query: str, hits: list[dict]) -> list[dict]:
-    from . import search_sources as _ss
-    return _ss.relevant(query, hits)
-
-
-def _gather_and_rank(query: str, max_results: int, timeout_s: int) -> tuple[list[dict], str]:
-    """The keyless sources of ``search_sources`` and the two indexes for the
-    whole *query*, at once; the ranked hits and the kinds of source they came
-    from, joined by "+". ([], "") when the new sources found nothing: the
-    two indexes then answer as before, with their narrowing."""
+def _gather_and_rank(query: str, max_results: int, timeout_s: int):
+    """Every keyless source for the whole *query* at once: the ones of
+    ``search_sources`` and the two indexes. Returns (ranked hits, the kinds
+    of source joined by "+", (papers, articles)). When the new sources found
+    nothing, the hits are [] and the two indexes' own answers come back for
+    the step that has always handled them (their order and their narrowing)."""
     from . import search_sources as _ss
 
     def fetch(url, t):
@@ -967,20 +963,23 @@ def _gather_and_rank(query: str, max_results: int, timeout_s: int) -> tuple[list
             return _fetch_index(url, t)
         return _fetch_bytes(url, t)
 
-    found = _ss.gather(query, fetch, lambda: _request_timeout(timeout_s), max_results)
+    extra = {"openalex": lambda t: _openalex_search(query, max_results, timeout_s),
+             "wikipedia": lambda t: [{**h, "source": "wikipedia"} for h in
+                                     _wikipedia_search(query, max_results, timeout_s)]}
+    found = _ss.gather(query, fetch, lambda: _request_timeout(timeout_s),
+                       max_results, extra=extra)
+    papers = found.pop("openalex", [])
+    articles = found.pop("wikipedia", [])
     pool = [h for hits in found.values() for h in hits]
     if not pool:
-        return [], ""
-    for h in _wikipedia_search(query, max_results, timeout_s):
-        pool.append({**h, "source": "wikipedia"})
-    pool += _openalex_search(query, max_results, timeout_s)
-    ranked = _ss.rank(query, pool, max_results)
+        return [], "", (papers, articles)
+    ranked = _ss.rank(query, pool + articles + papers, max_results)
     kinds: list[str] = []
     for h in ranked:
         k = str(h.get("source", "")).split(":", 1)[0]
         if k and k not in kinds:
             kinds.append(k)
-    return ranked, "+".join(kinds)
+    return ranked, "+".join(kinds), (papers, articles)
 
 
 @_within_one_time_limit
@@ -1088,6 +1087,7 @@ def web_search(query: str, *, max_results: int = 8,
 
     source = "duckduckgo-html"
     narrowed = ""
+    whole = None
     if not hits:
         ia = _ddg_instant_answer(query, timeout_s)
         if ia:
@@ -1099,8 +1099,8 @@ def web_search(query: str, *, max_results: int = 8,
         # with OpenAlex and Wikipedia, and what they all found is ordered by
         # how much of the question each hit names. Only when none of it
         # names anything does the narrowing below begin.
-        hits, source = _gather_and_rank(query, max_results, timeout_s) or ([], source)
-        source = source or "duckduckgo-html"
+        hits, gathered, whole = _gather_and_rank(query, max_results, timeout_s)
+        source = gathered or source
     if not hits:
         # A second and a third backend, keyless and answering from here
         # and from the cluster while DuckDuckGo challenged every query
@@ -1120,8 +1120,11 @@ def web_search(query: str, *, max_results: int = 8,
             # everyday question with whatever papers share a word ("Was ist
             # eine Glovebox" -> two syntheses, Pi 2026-12-04), Wikipedia
             # alone has no papers for a scientific one.
-            papers = _relevant(attempt, _openalex_search(attempt, max_results, timeout_s))
-            articles = _relevant(attempt, _wikipedia_search(attempt, max_results, timeout_s))
+            if attempt == query and whole is not None:
+                papers, articles = whole          # asked already, at once
+            else:
+                papers = _openalex_search(attempt, max_results, timeout_s)
+                articles = _wikipedia_search(attempt, max_results, timeout_s)
             if papers and articles:
                 take = max(1, (max_results + 1) // 2)
                 hits = (articles[:take] + papers)[:max_results]

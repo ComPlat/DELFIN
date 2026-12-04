@@ -285,7 +285,7 @@ def metasearch(query: str, timeout_s: float, max_results: int = 6) -> list[dict]
 # -- asking them together --------------------------------------------------------
 
 def gather(query: str, fetch: Callable, timeout_for: Callable[[], Optional[float]],
-           max_results: int = 8) -> dict[str, list[dict]]:
+           max_results: int = 8, extra: Optional[dict] = None) -> dict[str, list[dict]]:
     """Ask every source that fits *query* at once; {source: hits}.
 
     ``timeout_for()`` gives each request what is left of the search's time
@@ -304,6 +304,7 @@ def gather(query: str, fetch: Callable, timeout_for: Callable[[], Optional[float
                                              stackexchange_search(query, site, fetch, t))
     jobs["github"] = lambda t: github_search(query, fetch, t)
     jobs["web"] = lambda t: metasearch(query, t, max_results)
+    jobs.update(extra or {})
 
     results: dict[str, list[dict]] = {}
 
@@ -376,22 +377,6 @@ def rank(query: str, hits: list[dict], max_results: int) -> list[dict]:
 def _plain(text: str) -> str:
     """Text without markup (Sphinx titles carry section-number spans)."""
     return _unescape(re.sub(r"<[^>]+>", "", text or "")).strip()
-
-
-def relevant(query: str, hits: list[dict]) -> list[dict]:
-    """*hits* that name at least one content word of *query*, in their
-    order: an index that matched on nothing the person asked about (a TV
-    series for "how to cancel a slurm job") has not answered."""
-    qterms = terms(query)
-    if not qterms:
-        return hits
-    out = []
-    for h in hits:
-        words = set(terms(" ".join((str(h.get("title", "")), str(h.get("snippet", "")),
-                                    str(h.get("url", "")).replace("/", " ").replace("_", " ")))))
-        if any(w in words for w in qterms):
-            out.append(h)
-    return out
 
 
 def _unescape(text: str) -> str:
