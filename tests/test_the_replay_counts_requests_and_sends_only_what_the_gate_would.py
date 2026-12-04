@@ -279,8 +279,12 @@ def test_no_request_is_larger_than_the_gate_would_send(tmp_path, monkeypatch):
         f"a request of {longest} chars was sent; the gate refuses anything "
         f"over {cap}")
     # And it is said out loud, with the reason, rather than dropped silently.
+    # The reason is the GATE's own sentence: the test asks the gate for its
+    # refusal of the same text and requires it to be what the record carries, so
+    # the replay cannot paraphrase a limit it is supposed to obey.
     excluded = rec["excluded"]
-    over = [e for e in excluded if e.get("reason", "").startswith("over the gate")]
+    over = [e for e in excluded
+            if e.get("reason", "").startswith("diff too large")]
     assert over, f"no exclusion names the size limit: {excluded}"
     assert any(str(cap) in e["reason"] for e in over), (
         "the reason does not name the gate's own limit")
@@ -290,9 +294,16 @@ def test_no_request_is_larger_than_the_gate_would_send(tmp_path, monkeypatch):
     for row in rec["models"]["alias-test"]["items"]:
         assert row["item"] not in oversize, (
             f"{row['item']} was scored although it is over the gate's limit")
-    # The gate's refusal of the same text is what this mirrors: same constant,
-    # same comparison, so the replay cannot drift from the gate it measures.
-    assert pr_bot.MAX_REVIEW_DIFF == replay.gate_limit() == cap
+    # Same constant, same comparison, same WORDS: the refusal the record carries
+    # for the oversized diff is the sentence review_gate itself returns for that
+    # same text -- not a paraphrase, and not the refusal of some other diff.
+    assert pr_bot.MAX_REVIEW_DIFF == cap
+    oversize_item = next(i for i in replay.ITEMS if i.id in oversize)
+    gate_says = pr_bot.diff_refusal(replay.diff_for(oversize_item, replay.replay_repo()))
+    assert gate_says, "the gate would have sent the diff the record excludes"
+    assert {e["reason"] for e in over} == {gate_says}, (
+        "the exclusion does not carry the gate's own refusal sentence: "
+        f"{gate_says!r} vs {[e['reason'] for e in over]}")
 
 
 def test_a_diff_under_the_limit_is_still_sent(tmp_path, monkeypatch):

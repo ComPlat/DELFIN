@@ -179,7 +179,9 @@ ITEMS: tuple = (
     # the labelled controls, because "nobody said it was bad" is weaker than
     # "a deep review called it sound".
     #
-    # 684df3572 is 226,812 characters, and ``review_gate`` refuses any diff over
+    # 684df3572 is 226,498 characters (226,812 bytes: the corpus is decoded
+    # with surrogateescape, but the length the gate compares is the decoded
+    # one), and ``review_gate`` refuses any diff over
     # MAX_REVIEW_DIFF (160,000) with "split the branch" before a reviewer is
     # asked. A replay that sends it asks a question the gate never asks and then
     # counts the answer, so ``too_big`` excludes it with that reason -- the same
@@ -401,25 +403,16 @@ def items(kind: Optional[str] = None) -> list:
     return [i for i in ITEMS if kind is None or i.kind == kind]
 
 
-def gate_limit() -> int:
-    """The gate's own size limit, read at call time rather than copied.
+def too_big(diff: str) -> Optional[str]:
+    """The gate's size refusal for ``diff``, or ``None`` if the gate would send it.
 
-    ``review_gate`` refuses a diff longer than ``land.MAX_REVIEW_DIFF`` before
-    any reviewer is asked, so a replay that sends more is measuring a question
-    the gate never puts. One constant, one comparison, read through one door --
-    the same reason ``_land_review_system`` exists.
+    The sentence and the comparison come from ``land.diff_refusal``, the function
+    ``review_gate`` itself returns its refusal from, so a corpus item is excluded
+    by the same words a person is shown when their branch is too large -- not by
+    a paraphrase that could drift from them.
     """
     from . import land
-    return land.MAX_REVIEW_DIFF
-
-
-def too_big(diff: str) -> Optional[str]:
-    """The gate's size refusal for ``diff``, or ``None`` if the gate would send it."""
-    limit = gate_limit()
-    if len(diff) <= limit:
-        return None
-    return (f"over the gate's review limit ({len(diff)} > {limit} chars): "
-            "the gate refuses this diff before any reviewer sees it")
+    return land.diff_refusal(diff) or None
 
 
 def on_base(item: Item, repo, base_rev: str = MAIN) -> Optional[bool]:
@@ -504,7 +497,7 @@ def gate_attempts() -> int:
     """How many requests ``land.review_diff`` may spend on ONE item.
 
     Read from the gate's own default rather than copied, for the same reason
-    ``gate_limit`` reads ``MAX_REVIEW_DIFF``: the replay asks THROUGH the gate,
+    ``too_big`` reads the gate's own refusal: the replay asks THROUGH the gate,
     so the retry policy it counts has to be the gate's. Defaulting to 2 when the
     default cannot be read keeps a future signature change from turning this
     into an unstated 1 (which would under-count) or an unbounded number (which
@@ -524,7 +517,8 @@ def max_requests(repo=None, repeats: Optional[int] = None,
     models x repeats -- a cap of items let a run that reported 18 requests send
     36. It is replayable items x models x repeats x the attempts the gate
     allows, computed from the corpus so adding an item raises it by itself, and
-    read from the gate's own default so the two cannot drift.
+    read from the gate's own default (``gate_attempts``) so the two cannot
+    drift.
 
     A function, not a module constant: the count depends on which items this
     checkout's history can replay, and answering that at import time would run
