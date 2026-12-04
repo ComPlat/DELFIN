@@ -33,7 +33,7 @@ on:
       - "env/reference-environment.lock"
 
 concurrency:
-  group: audit-${{ github.ref }}
+  group: audit-${{ (github.event_name == 'pull_request' && format('{0}:{1}', github.event.pull_request.head.repo.full_name, github.head_ref) || format('{0}:{1}', github.repository, github.ref_name)) }}
   cancel-in-progress: true
 
 permissions:
