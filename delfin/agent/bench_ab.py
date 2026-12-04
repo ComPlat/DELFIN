@@ -1000,6 +1000,29 @@ class ABReport:
                              "measures sampling noise, not a change, and "
                              "cannot decide acceptance either way")
             return out
+        if self.repeat < 2 and n_moved:
+            # ARITHMETIC, not policy. The ledger's repaired/regressed labels
+            # come from a Newcombe interval on the difference of pass rates,
+            # and at repeat 1 the only two possible moves are 0/1 -> 1/1
+            # (-0.122, +1.000) and its mirror (+1.000, -0.122): both CONTAIN
+            # zero, so no task can ever be labelled repaired or regressed, and
+            # the report's ledger is always empty of claims. The sign test
+            # below would still fire on the pass-count moves, so a person who
+            # ran a one-attempt study would get a "better" whose supporting
+            # ledger says nothing -- the two halves of the report would
+            # disagree. Say which repeat is needed instead of leaving a person
+            # with a verdict whose evidence column is structurally empty.
+            out["reason"] = (
+                "repeat 1 cannot support a 'repaired' verdict: with one "
+                "attempt per side the only moves are 0/1 -> 1/1, whose "
+                "Newcombe interval is (-0.122, +1.000) and contains zero, so "
+                "the per-task ledger can never label a task repaired or "
+                "regressed. The sign test could still count the pass moves, "
+                "but its supporting ledger would be empty by construction. "
+                "Rerun at --repeat 3 or more: at repeat 2 only 0/2 -> 2/2 "
+                "(+0.070, +1.000) excludes zero, so 3 is the smallest count "
+                "where a realistic repair can be shown")
+            return out
         if flip_rate is None:
             # Policy, not arithmetic: the sign test below is calibrated on its
             # own, but a study that never measured its instrument's churn has

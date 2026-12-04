@@ -602,3 +602,65 @@ def test_the_shipped_rule_is_calibrated_on_unchanged_code():
     assert effect / trials > 0.6, (
         f"only {effect / trials:.1%} of 40-task studies with 8 tasks repaired "
         f"0/3 -> 3/3 were called BETTER; the rule has no power")
+
+
+def test_repeat_one_says_a_repair_cannot_be_labelled(tmp_path, monkeypatch,
+                                                     capsys):
+    """A one-attempt study must say WHY it cannot decide, not just "not shown".
+
+    The ledger's repaired/regressed labels come from a Newcombe interval on the
+    difference of pass rates. At repeat 1 the only move available is 0/1 -> 1/1,
+    whose interval is (-0.122, +1.000) -- it CONTAINS zero, so no task can ever
+    be labelled repaired. The interval is a fact about the estimator, and the
+    product must state it: otherwise a person sees "not shown" and cannot tell
+    an under-powered study from a broken rule.
+
+    RED on the base for the reason this names. The base reaches the same
+    NOT SHOWN verdict by accident of arithmetic -- "repaired 0, regressed 0
+    (net +0) does not exceed the noise tolerance 0.00" -- which reads as "the
+    change made no difference" when the truth is that THIS REPEAT COUNT cannot
+    express a repair at all. A reader takes the first meaning and reruns the
+    same command; the branch tells them to change --repeat instead.
+
+    The control is the same comparison at repeat 3, which must still decide, so
+    the refusal cannot be implemented by refusing every study.
+    """
+    repo = _repo(tmp_path)
+    pop = [f"t-{i}" for i in range(6)]
+    quiet = {tid: ([True], [True]) for tid in pop}
+    noise_1, _ = _noise_file(tmp_path, repo, monkeypatch, capsys, pop, quiet,
+                             name="one.json", repeat="1")
+    # Five tasks move up, one stays put: 5 of 5 up is p = 1/32 < 0.05, which the
+    # sign test would call -- and it must not, because no task here can be
+    # labelled repaired.
+    moved = {tid: ([False], [True]) for tid in pop[:5]}
+    moved[pop[5]] = ([True], [True])
+    rc, out = _cli(repo, ["--model", "m1", "--base", "HEAD~1", "--head", "HEAD",
+                          "--repeat", "1", "--task", ",".join(pop),
+                          "--noise-from", str(noise_1), "--json"],
+                   moved, pop, monkeypatch, capsys)
+    assert rc == 0, LAST_ERR
+    d = _baseline_doc(out)["decision"]
+    assert d["verdict"] == AB.DECISION_NOT_SHOWN, (
+        "a repeat-1 study cannot label any task repaired -- the Newcombe "
+        f"interval on 0/1 -> 1/1 contains zero -- so it must not answer "
+        f"{d['verdict']!r}: {d['reason']}")
+    assert "repeat 1" in d["reason"], (
+        f"the reason does not name the repeat count: {d['reason']}")
+    assert "repaired" in d["reason"], (
+        f"the reason does not say what cannot be labelled: {d['reason']}")
+
+    # CONTROL: the identical comparison at repeat 3 DOES decide, so the rule
+    # above is a statement about repeat 1 and not a refusal to ever accept.
+    at3 = {tid: ([False, False, False], [True, True, True]) for tid in pop[:5]}
+    at3[pop[5]] = ([True, True, True], [True, True, True])
+    quiet3 = {tid: ([True, True, True], [True, True, True]) for tid in pop}
+    noise_3, _ = _noise_file(tmp_path, repo, monkeypatch, capsys, pop, quiet3,
+                             name="three.json", repeat="3")
+    rc3, out3 = _cli(repo, ["--model", "m1", "--base", "HEAD~1", "--head", "HEAD",
+                            "--repeat", "3", "--task", ",".join(pop),
+                            "--noise-from", str(noise_3), "--json"],
+                     at3, pop, monkeypatch, capsys)
+    assert rc3 == 0, LAST_ERR
+    d3 = _baseline_doc(out3)["decision"]
+    assert d3["verdict"] == AB.DECISION_BETTER, d3["reason"]
