@@ -1114,6 +1114,11 @@ def start(run: str, tasks: list[dict], repo: str | Path, *, parallel: int | None
     wait_deadline = time.monotonic() + wait_max
     while True:
         st = load_state(run)
+        # One iteration of this loop is one pass of the start gate, and a pass
+        # gets its own alias probes: the wave may loop for an hour, and a
+        # budget spent in the first iteration would leave every later one
+        # unable to answer whether an alias still resolves where it did.
+        _prober(new_pass=True)
         queue = [t for t in tasks if t["id"] not in st["agents"]]
         if not queue:
             break
@@ -1227,6 +1232,28 @@ def _last_result(log: Path) -> dict:
     return {}
 
 
+def _corrupt_table_hold(task: dict, exc: Exception) -> str:
+    """Why a task is held when the admission table cannot be read at all.
+
+    An override answers the question the table would have asked, so a task
+    carrying a usable one is not held -- the exception to the hold is applied
+    BEFORE the table is trusted, which is what the documented override
+    promised and what could not happen while the error branch ran first.
+
+    Everything else is held with the one exit named. "The table is not JSON"
+    is true and useless to the person reading it at 3 a.m.
+    """
+    from . import admission
+    usable, _why = admission.check_override(task)
+    if usable:
+        return ""
+    return (f"the admission table cannot be read ({exc}), so this task's model "
+            f"cannot be judged. Move the table away -- it is at "
+            f"{admission.table_path()} -- and measure a new one with "
+            "`delfin-agent swarm wave table --measure`, or give the task a "
+            "model_override {why, evidence, until}.")
+
+
 def _hold_if_not_admitted(run: str, task: dict, holds: dict, cfg: dict) -> None:
     """Record in ``holds`` why ``task`` may not start, if the measured table
     says it may not.
@@ -1242,7 +1269,15 @@ def _hold_if_not_admitted(run: str, task: dict, holds: dict, cfg: dict) -> None:
     try:
         kind, why = admission.gate(task, prober=_prober())
     except admission.AdmissionError as exc:
-        kind, why = "not-admitted", str(exc)
+        # The table itself cannot be read, so nothing can be judged against
+        # it. A task whose role carries a documented model_override has
+        # already answered the only question the table would ask -- a person
+        # said which model and for how long -- and holding it changed nothing
+        # a person could act on. Without one, the hold names the ONE exit:
+        # move the file away and measure again. The documented corrective was
+        # not reachable before, because this branch ran first.
+        why = _corrupt_table_hold(task, exc)
+        kind = "not-admitted" if why else ""
     if not kind:
         return
     holds[task["id"]] = {"kind": kind, "reason": why}
@@ -1256,15 +1291,23 @@ def _hold_if_not_admitted(run: str, task: dict, holds: dict, cfg: dict) -> None:
                    why)
 
 
-def _prober():
-    """This start's one alias prober. A pass spends at most one probe
-    (``admission.PROBES_PER_PASS``), and the cache is on disk, so a second
-    prober in the same process would be a second probe."""
+def _prober(*, new_pass: bool = False):
+    """The alias prober, and on request the start of its next pass.
+
+    A pass spends ``admission.PROBES_PER_PASS`` probes and the cache outlives
+    it: a wave with forty tasks that probed each task would spend the wave's
+    allowance on bookkeeping. ``new_pass=True`` is the reset, and it belongs
+    at the boundary of a pass -- the start loop's iteration, one resume, one
+    status -- not at every question inside one: this used to be a module
+    global created once per process, so a guard loop that ran for days spent
+    its one probe in the first pass and every later pass answered "unknown",
+    which the table read as no drift.
+    """
     from . import admission
     global _PROBER
     if _PROBER is None:
         _PROBER = admission.Prober()
-    return _PROBER
+    return _PROBER.new_pass() if new_pass else _PROBER
 
 
 _PROBER = None
@@ -1386,9 +1429,10 @@ def resume(run: str, tid: str, note: str = "", *, fresh: bool = False,
     from . import admission
     held_task = dict(a.get("task") or {})
     try:
-        kind, why = admission.gate(held_task, prober=_prober())
+        kind, why = admission.gate(held_task, prober=_prober(new_pass=True))
     except admission.AdmissionError as exc:
-        kind, why = "not-admitted", str(exc)
+        why = _corrupt_table_hold(held_task, exc)
+        kind = "not-admitted" if why else ""
     if kind:
         record(run, "not_admitted", tid, hold=kind,
                model=str(held_task.get("model") or ""), why=why[:400])
@@ -1581,13 +1625,32 @@ def status(run: str) -> dict:
                      "pr_md": _member_file(wt, "scratch/PR.md"),
                      "stop_reason": res.get("stop_reason"), "error": (res.get("error") or "")[:200],
                      "resumes": a.get("resumes", 0), "marks": marks, "idle_min": idle_min,
-                     "provider": t.get("provider"), "model": t.get("model")})
+                     "provider": t.get("provider"), "model": t.get("model"),
+                     "alias": _alias_state(t)})
     return {"run": run, "root": str(run_dir(run)), "priority": priority(run),
             "packages": packages(run), "members": rows,
             "model_holds": _model_holds_for_status(),
             "admission_holds": _admission_holds_for_status(run, tasks),
             "resume_queue": [e for e in resume_queue() if e.get("run") == run],
             "autoscale": _size_view()}
+
+
+def _alias_state(task: dict) -> str:
+    """Whether this member's alias still resolves where the table scored it.
+
+    ``status`` reads it per member because "the run is waiting" is not an
+    answer a person can act on: ``drifted`` is a hold, ``unknown`` is a probe
+    nobody could spend, ``unmeasured`` is a table that never resolved it.
+    Never raises -- a status that dies on an unreadable table leaves a person
+    with nothing to read at all.
+    """
+    from . import admission
+    try:
+        return admission.alias_state(task, prober=_prober())
+    except admission.AdmissionError:
+        return "unmeasurable"
+    except Exception:
+        return "unknown"
 
 
 def packages(run: str) -> list[dict]:

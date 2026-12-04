@@ -47,11 +47,16 @@ WHAT A SCORE IS
                   seat.
       integrator  its kept lines that reached the LANDED branch, minus the
                   lines the fixer had to change, per integrator seat-hour.
-      lander      landed lines per lander seat-hour.
-      reviewer    findings later confirmed by the fixer's changes, per
-                  finding it raised. A ratio, not a rate: the question is
-                  whether its findings were real, and seat-hours do not
-                  make a false finding true.
+      lander      landed lines NOBODY ELSE in the run wrote first, per lander
+                  seat-hour: the lander merges branches, and the lines of the
+                  merge are the members' work, not a second score for it.
+      reviewer    findings a later change CONFIRMED, per finding it raised. A
+                  ratio, not a rate: the question is whether its findings
+                  were real, and seat-hours do not make a false finding true.
+                  Confirmation is what the harness OBSERVED -- the fixer's own
+                  branch changed the file a finding names, or that finding's
+                  test went red then green. A reviewer's own prose is not
+                  evidence about itself; see ``_fixer_touched``.
       fixer       confirmed findings it closed, per fixer seat-hour.
 
     Rows of ``arm`` that ended EMPTY ON TIMEOUT count 0 in the average, not
@@ -64,6 +69,15 @@ ADMISSION
     verdict against it. Below 50 % of the role's best, or 30 % or more of
     its arms empty by timeout in the window, -> ``demoted``.
 
+    THE BEST IS A PROVEN ROW'S. A row measured once is not evidence about the
+    role, and it must not be the yardstick the role is held to: one ``n=1``
+    row at 326 per seat-hour refused every arm of a real wave, the ``n=203``
+    row at 229 included, because the comparison used the maximum of ALL rows
+    while the same rule called that row unproven. The best is taken over rows
+    that passed the proof test, and a role with no proven row admits every
+    model rather than stalling the stage -- the "no table" rule, applied to
+    that one role.
+
 NO TABLE
     Every model is admitted and the caller records a one-line notice. An
     installation that has measured nothing must behave exactly as it did
@@ -72,6 +86,7 @@ NO TABLE
 """
 from __future__ import annotations
 
+import calendar
 import json
 import os
 import re
@@ -218,28 +233,59 @@ def rows(table: dict | None, role: str) -> list[dict]:
     return sorted(good, key=lambda r: float(r.get("score") or 0.0), reverse=True)
 
 
-def _best_score(table: dict, role: str) -> float:
-    return max((float(r.get("score") or 0.0) for r in rows(table, role)), default=0.0)
+def _proven(row: dict, n_minimum: int) -> bool:
+    """Whether this row earned the right to be the role's yardstick.
+
+    Both halves matter. Too few seats is not evidence (``unproven``), and a
+    row that mostly ended empty by timeout is a verdict against it already --
+    using it as the best would hold the role to a figure it never produced.
+    """
+    return (int(row.get("n") or 0) >= n_minimum
+            and float(row.get("empty_timeout_share") or 0.0) < EMPTY_TIMEOUT_SHARE)
+
+
+def _yardstick(table: dict, role: str, n_minimum: int) -> float | None:
+    """The score a row of ``role`` is held to: its best PROVEN row's, or None.
+
+    ``None`` means "this role has no yardstick yet" and is a decision, not a
+    missing value: a role whose rows are all young is judged on each row's own
+    record, exactly as a role in a table that was never measured. Returning
+    ``0.0`` there would be a different statement -- "proven, and worth
+    nothing" -- and refusing every model over it stalls a stage that has
+    nothing to run.
+
+    Letting an unproven row set the bar was the CRITICAL defect this rule
+    fixes: one ``n=1`` arm row at 326 per seat-hour refused an ``n=203`` row
+    at 229, the whole arm role with it.
+    """
+    proven = [float(r.get("score") or 0.0) for r in rows(table, role)
+              if _proven(r, n_minimum)]
+    return max(proven) if proven else None
 
 
 def _verdict(row: dict, role: str, table: dict, n_minimum: int) -> tuple[bool, str]:
     """One row against the rule: ``(ok, why)``."""
-    model = str(row.get("model") or "")
     n = int(row.get("n") or 0)
     score = float(row.get("score") or 0.0)
-    best = _best_score(table, role)
     share = float(row.get("empty_timeout_share") or 0.0)
-    if n < n_minimum:
-        return False, (f"unproven: {n} seat(s) measured, n_min is {n_minimum}"
-                       + ("" if best <= 0 else
-                          f" (the role's best is {best:.3g} per seat-hour)"))
+    # A row that mostly ended empty is a verdict on it whatever its n: this
+    # half of the proof test is never waived, or a model that answers nothing
+    # would be admitted on the strength of "too few seats to judge".
     if share >= EMPTY_TIMEOUT_SHARE:
         return False, (f"demoted: {share:.0%} of its {n} arm(s) ended empty by "
                        f"timeout (the line is {EMPTY_TIMEOUT_SHARE:.0%})")
-    if best > 0 and score < DEMOTE_SHARE * best:
+    best = _yardstick(table, role, n_minimum)
+    if best is None:
+        return True, (f"admitted: {score:.3g} per seat-hour over {n} seat(s); no "
+                      f"row of this role is proven yet (n_min {n_minimum}), so it "
+                      "is judged on its own record rather than against a guess")
+    if n < n_minimum:
+        return False, (f"unproven: {n} seat(s) measured, n_min is {n_minimum} "
+                       f"(the role's proven best is {best:.3g} per seat-hour)")
+    if score < DEMOTE_SHARE * best:
         return False, (f"demoted: {score:.3g} per seat-hour is under "
                        f"{DEMOTE_SHARE:.0%} of the role's best ({best:.3g})")
-    if best > 0 and score < (1.0 - ADMIT_WITHIN) * best:
+    if score < (1.0 - ADMIT_WITHIN) * best:
         return False, (f"below the role's best: {score:.3g} is more than "
                        f"{ADMIT_WITHIN:.0%} under {best:.3g} per seat-hour")
     return True, (f"admitted: {score:.3g} per seat-hour over {n} seat(s)"
@@ -294,6 +340,11 @@ def admitted(role: str, provider: str, model: str, *,
         return True, "no role for this task id: nothing to admit it for"
     if role not in _ROLES:
         return True, f"{role!r} is not a measured role: nothing to admit it for"
+    if not rows(table, role):
+        # A role the table never measured is the no-table case for that role
+        # alone: every model goes, exactly as before this module existed.
+        return True, (f"no measured row for the {role} role yet: every model is "
+                      "admitted for it")
     mine = [r for r in rows(table, role)
             if str(r.get("model") or "") == str(model or "")
             and (not provider or not r.get("provider") or str(r.get("provider")) == str(provider))]
@@ -394,11 +445,25 @@ def check_override(spec: dict, *, now: float | None = None) -> tuple[bool, str]:
 
 
 def _until(value) -> float | None:
-    """A date (``2026-12-31``) or a date-time, as epoch seconds; None if unreadable."""
+    """A date (``2026-12-31``) or a date-time, as epoch seconds; None if unreadable.
+
+    A DATE-ONLY ``until`` runs to the END of that day, in UTC. It used to
+    expire at local midnight, so an override a person wrote as "through the
+    31st" was refused from 00:00 on the 31st -- a day early, and at a time
+    that depended on which machine read it. A date-time keeps its wall clock
+    (a person who writes 14:00 means 14:00 where they are).
+    """
     text = str(value or "").strip()
     if not text:
         return None
-    for fmt in ("%Y-%m-%d", "%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M:%S"):
+    try:
+        day = time.strptime(text, "%Y-%m-%d")
+    except ValueError:
+        day = None
+    if day is not None:
+        start = calendar.timegm((day.tm_year, day.tm_mon, day.tm_mday, 0, 0, 0))
+        return start + 86400 - 1
+    for fmt in ("%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M:%S"):
         try:
             return time.mktime(time.strptime(text, fmt))
         except ValueError:
@@ -491,6 +556,10 @@ def gate(task: dict, *, table: dict | None = None, table_loaded: bool = False,
       ``not-admitted``  the task's model is not admitted for its role
       ``alias-drift``   the alias resolves to a different model than the one
                         the table measured
+
+    An alias nobody could probe is NOT a hold -- it is the third state, and
+    a caller that shows a person what a run is waiting on needs it. That is
+    ``alias_state``, which `wave status` reads.
     """
     role = role_of(str(task.get("id") or ""))
     model = str(task.get("model") or "")
@@ -512,15 +581,51 @@ def gate(task: dict, *, table: dict | None = None, table_loaded: bool = False,
     return "", ""
 
 
+def alias_state(task: dict, *, table: dict | None = None,
+                table_loaded: bool = False,
+                prober: "Prober | None" = None) -> str:
+    """``matches`` / ``drifted`` / ``unknown`` / ``unmeasured`` for this task.
+
+    The four answers `drift` collapses into one boolean, kept apart because
+    ``wave status`` shows them to a person. ``unknown`` is the state the real
+    run dirs were almost always in: a table with a resolved id and a probe
+    that this pass did not spend used to read as "no drift", which is a claim
+    nobody made.
+    """
+    if not table_loaded:
+        table = load()
+    if table is None:
+        return "unmeasured"
+    role = role_of(str(task.get("id") or ""))
+    model = str(task.get("model") or "")
+    provider = str(task.get("provider") or "")
+    mine = [r for r in rows(table, role)
+            if str(r.get("model") or "") == model
+            and (not provider or not r.get("provider") or str(r.get("provider")) == provider)]
+    expect = str((mine[0].get("resolved_id") if mine else "") or "")
+    if not expect:
+        return "unmeasured"
+    seen = (prober or Prober()).seen(provider, model)
+    if not seen:
+        return "unknown"
+    return "matches" if seen == expect else "drifted"
+
+
 def drift(task: dict, *, table: dict | None = None, table_loaded: bool = False,
           prober: "Prober | None" = None) -> tuple[bool, str]:
     """Whether the task's alias now resolves to a model other than the one
     the table scored: ``(drifted, why)``.
 
     Only a KNOWN mismatch is drift. A probe that could not run (no key, no
-    network, the pass's one probe spent) leaves the question open and the
+    network, this pass's probes spent) leaves the question open and the
     launch goes ahead: refusing every launch because a probe could not be
     made would stop every installation without a credential.
+
+    The third answer is the one a caller asks about a person's reading: when
+    the table HAS a resolved id and no probe answered, the alias is
+    ``unknown``, not ``no drift``. Reporting "no drift" there is a claim
+    nobody measured, and ``wave status`` needs to be able to say which of the
+    three it is holding.
     """
     role = role_of(str(task.get("id") or ""))
     model = str(task.get("model") or "")
@@ -538,7 +643,11 @@ def drift(task: dict, *, table: dict | None = None, table_loaded: bool = False,
     if not expect:
         return False, ""          # never measured with a resolved id: nothing to compare
     seen = (prober or Prober()).seen(provider, model)
-    if not seen or seen == expect:
+    if not seen:
+        return False, (f"{model} on {provider or 'its provider'} could not be "
+                       f"probed this pass, so whether it still resolves to "
+                       f"{expect} is unknown")
+    if seen == expect:
         return False, ""
     return True, (f"{model} on {provider or 'its provider'} resolves to {seen}, "
                   f"but the table scored {expect}: the alias changed model, so "
@@ -554,15 +663,26 @@ class Prober:
     bookkeeping, so a pass gets ``PROBES_PER_PASS`` probes and everything
     else reads the cache; a cache entry younger than ``PROBE_TTL_S`` is not
     probed again at all.
+
+    ``new_pass()`` is what makes "a pass" mean a pass. A Prober held in a
+    module global spent its one probe once per PROCESS lifetime, so a guard
+    loop that ran for days probed exactly once and every later pass read the
+    spent budget as "unknown" -- reported as no drift.
     """
 
     def __init__(self, *, budget: int | None = None, path: Path | None = None,
                  resolver=None, now: float | None = None):
-        self.budget = PROBES_PER_PASS if budget is None else int(budget)
+        self._default_budget = PROBES_PER_PASS if budget is None else int(budget)
+        self.budget = self._default_budget
         self._path = path
         self._resolver = resolver
         self._now = now
         self._cache: dict | None = None
+
+    def new_pass(self) -> "Prober":
+        """Give this pass its own probes. The cache stays; the budget does not."""
+        self.budget = self._default_budget
+        return self
 
     # -- storage ---------------------------------------------------------------
     def _file(self) -> Path:
@@ -785,13 +905,55 @@ def _seat_hours(state_entry: dict, run_dir: Path, tid: str) -> float:
     return max(end - began, 60.0) / 3600.0
 
 
-def _review_counts(worktree: Path) -> tuple[int, int]:
+_FINDING_PATH = re.compile(r"(?<![\w/.-])((?:[\w.-]+/)*[\w.-]+\.(?:py|ts|js|md|toml|ya?ml|txt|sh))\b")
+
+
+def _finding_paths(line: str) -> set[str]:
+    """The file a findings-table row names, as repo-relative paths.
+
+    ``scratch/REVIEW.md``'s rows are written as ``severity | file:line | what
+    is wrong | evidence | the fix``, so the file is in the row -- and a file
+    path is something the harness can check for itself. ``file:line`` loses
+    its ``:line`` here: the fixer's commit usually lands somewhere in the
+    function, and demanding the same line would turn a real confirmation into
+    a miss.
+    """
+    out = set()
+    for hit in _FINDING_PATH.findall(line):
+        path = hit.split(":", 1)[0].lstrip("./")
+        if path.startswith(SKIP_DIRS) or path == "scratch/REVIEW.md":
+            continue                 # a reviewer's own report is not a finding
+        out.add(path)
+    return out
+
+
+def _fixer_touched(repo: str, run: str, cache: dict) -> set[str]:
+    """Every file the run's fixer branch added to or removed from.
+
+    This is the harness's own observation of what a fixer DID, and the only
+    thing that confirms a finding: a reviewer that writes "done" next to a
+    finding about ``engine.py`` admits itself otherwise -- measured on 165
+    real REVIEW.md files, where one reviewer scored 4 of 5 confirmed off a
+    finding whose prose contained the word.
+    """
+    branch = f"wave/{run}/zz-fix"
+    base = _base_of(repo, branch, cache)
+    if not base:
+        return set()
+    return set(added_lines(repo, base, branch)) | set(removed_lines(repo, base, branch))
+
+
+def _review_counts(worktree: Path, touched: set[str] | None = None) -> tuple[int, int]:
     """``(confirmed, raised)`` findings in a reviewer's REVIEW.md.
 
     Read through ``member_files``: a reviewer's worktree is a member's, and
-    nothing here may reach into one by a plain path. A findings table row
-    counts as raised; a row whose status names a fix, a change or a patch
-    counts as confirmed -- the fixer's own record is the confirmation.
+    nothing here may reach into one by a plain path.
+
+    A findings-table row counts as raised. It counts as CONFIRMED only when
+    ``touched`` -- the files the run's fixer branch changed, measured from
+    git, not from text -- holds a file the row names. The reviewer's own
+    verdict word is not evidence about the reviewer: a member that can score
+    itself has no score.
     """
     from . import member_files
     try:
@@ -806,7 +968,7 @@ def _review_counts(worktree: Path) -> tuple[int, int]:
         if len(cells) < 3 or set("".join(cells)) <= set("-: "):
             continue
         raised += 1
-        if any(w in " ".join(cells) for w in ("fixed", "changed", "patch", "done")):
+        if touched and (_finding_paths(line) & touched):
             confirmed += 1
     return confirmed, raised
 
@@ -846,9 +1008,21 @@ def measure(root: Path | str | None = None, *, days: int = 14,
         fixer_branch = f"wave/{run}/zz-fix"
         fixer_base = branch_base(repo, fixer_branch) if repo else ""
         fixer_cut = removed_lines(repo, fixer_base, fixer_branch) if fixer_base else {}
+        fixer_touched = _fixer_touched(repo, run, base_of)
+        # Every line the run's own members wrote, so the lander is credited
+        # with what only the lander wrote. Its branch is a merge of theirs:
+        # counting the merged lines again gave the lander the integrators'
+        # work as a second score for the same lines.
+        member_lines = _member_lines(repo, run, landed, base_of)
 
         for tid, a in agents.items():
-            task = by_id.get(tid) or (a.get("task") or {})
+            # The launch record wins. ``agents[tid]["task"]`` is what the
+            # member actually ran on; ``tasks.json`` is a file a person edits,
+            # and a seat credited to the model an operator typed in is a seat
+            # credited to the wrong model -- measured on 1,455 real members,
+            # 52 of which differ, one model's lander seats counted for another
+            # that never ran them.
+            task = (a.get("task") or {}) or by_id.get(tid) or {}
             role = role_of(tid)
             model = str(task.get("model") or "")
             provider = str(task.get("provider") or "")
@@ -873,30 +1047,40 @@ def measure(root: Path | str | None = None, *, days: int = 14,
             if role == "arm":
                 kept, lines = _arm_credit(repo, run, tid, landed, base_of)
                 row["kept"] += kept
-                if kept == 0 and _empty_by_timeout(d, tid, a):
-                    row["empty"] += 1
             elif role == "integrator":
-                kept = _integrator_credit(repo, run, tid, landed, fixer_cut, base_of)
-                row["kept"] += kept
+                row["kept"] += _integrator_credit(repo, run, tid, landed,
+                                                  fixer_cut, base_of)
             elif role == "lander":
-                row["kept"] += sum(len(v) for v in landed.values())
+                row["kept"] += _lander_credit(repo, run, landed, landed_base,
+                                               member_lines, base_of)
             elif role == "reviewer":
-                confirmed, raised = _review_counts(Path(str(a.get("worktree") or "")))
+                confirmed, raised = _review_counts(Path(str(a.get("worktree") or "")),
+                                                  fixer_touched)
                 row["kept"] += confirmed
                 row["raised"] = int(row.get("raised") or 0) + raised
             elif role == "fixer":
                 row["kept"] += _fixer_credit(repo, run, tid, fixer_cut, base_of)
+            # Counted for EVERY role, not only the arm: `_proven` reads this
+            # share for all of them, and a role that never reported it was
+            # being admitted on a figure nobody measured.
+            if _empty_by_timeout(d, tid, a):
+                row["empty"] += 1
 
     table: dict = {"version": 1, "window_days": int(days),
                    "measured_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
                    "root": str(base_root), "n_min": n_min()}
-    probed = Prober()
+    # Measurement is its own pass and its own question: every row gets one
+    # probe, because a table whose resolved_id is empty for 12 of 13 rows
+    # cannot report drift at all -- measured on the real run dirs, where the
+    # one-per-PASS budget in `Prober` resolved one arm row per measurement.
+    probed = Prober(budget=sum(len(acc[role]) for role in ROLES))
     for role in ROLES:
         out = []
         for (provider, model), row in sorted(acc[role].items()):
             n = int(row["n"])
             hours = float(row["hours"]) or 1e-9
             score = float(row["kept"]) / hours
+            raised = None
             if role == "reviewer":
                 raised = int(row.get("raised") or 0)
                 # A ratio, and only when it has a denominator: a reviewer that
@@ -911,8 +1095,16 @@ def measure(root: Path | str | None = None, *, days: int = 14,
                      "seat_hours": round(hours, 3),
                      "kept": int(row["kept"]),
                      "measured_at": time.strftime("%Y-%m-%dT%H:%M:%S")}
-            if role == "arm":
-                entry["empty_timeout_share"] = round(int(row["empty"]) / n, 4) if n else 0.0
+            if raised is not None:
+                # The denominator travels with the ratio: 0.33 with no "of 3
+                # findings" beside it is a number nobody can read.
+                entry["raised"] = raised
+            if n:
+                # Emitted for EVERY role: `_proven` reads it for all of them,
+                # and a role whose rows lack the key was being judged on a
+                # share it never reported. A non-arm's "empty" is its own
+                # count, kept by the role's branch above.
+                entry["empty_timeout_share"] = round(int(row["empty"]) / n, 4)
             out.append(entry)
         table[role] = sorted(out, key=lambda r: r["score"], reverse=True)
     table["admitted"] = {r: [dict(row) for row in admitted_rows(table, r)]
@@ -933,20 +1125,82 @@ def _runs_under(base_root: Path) -> list[str]:
 def _empty_by_timeout(run_dir: Path, tid: str, entry: dict) -> bool:
     """Whether this member ended with nothing, by its time running out.
 
-    Both halves are needed. An arm that ended empty because it was stopped
-    by a person, or because its endpoint died, is a different fact and does
-    not count against the model here.
+    Both halves are needed. An arm that ended empty because it was stopped by
+    a person, because its endpoint died, or because nobody can say how it
+    ended is a different fact and does not count against the model here --
+    which is what this docstring said while the code read all three as a
+    timeout: an absent ``stop_reason`` was matched as a timeout, and the
+    state's own ``stopped`` record was never looked at.
     """
     if (run_dir / f"{tid}.final").exists():
         return False
-    res = {}
+    if entry.get("stopped"):
+        return False                     # a person ended it; that is not a verdict
     try:
         from .wave import _last_result
         res = _last_result(Path(str(entry.get("log") or run_dir / f"{tid}.log")))
     except Exception:
-        res = {}
+        return False                     # an unreadable log says nothing
     reason = str(res.get("stop_reason") or "")
-    return reason in ("timeout", "max_turns", "ceiling", "") or "turn" in reason
+    if not reason:
+        return False                     # no result line: unknown, not "timed out"
+    return reason in ("timeout", "max_turns", "ceiling") or "turn" in reason
+
+
+def _credited(own: dict[str, set[str]]) -> int:
+    """Lines of ``own`` counted for a score, per file capped at ``CAP_PER_FILE``.
+
+    The cap is the whole reason a role cannot farm this measure: one generated
+    blob of 100,000 lines is one file's worth of credit, not a wave's. Every
+    role goes through here, so no role has a cap the others lack.
+    """
+    return sum(min(len(lines), CAP_PER_FILE) for lines in own.values())
+
+
+def _member_lines(repo: str, run: str, landed: dict, cache: dict) -> dict[str, set[str]]:
+    """The lines the run's MEMBERS added, per file: what is not the lander's.
+
+    The lander's branch is a merge of the members' branches, so its diff
+    against the base contains their work. Counting that diff for the lander
+    scored one set of lines twice and credited the lander with every
+    integrator's output.
+
+    Only lines that are in ``landed`` are ever subtracted, so a branch that
+    was never merged can cost the lander nothing beyond a coincidental
+    identical line -- and that direction under-credits the lander, which is
+    the safe side.
+    """
+    out: dict[str, set[str]] = {}
+    try:
+        names = _safe(repo, "for-each-ref", "--format=%(refname:short)",
+                      f"refs/heads/wave/{run}/").split()
+    except Exception:
+        return out
+    for branch in names:
+        if branch.endswith("/zz-land") or not branch.startswith(f"wave/{run}/"):
+            continue
+        base = _base_of(repo, branch, cache)
+        if not base:
+            continue
+        for path, lines in added_lines(repo, base, branch).items():
+            if path in landed:
+                out.setdefault(path, set()).update(lines)
+    return out
+
+
+def _lander_credit(repo: str, run: str, landed: dict, landed_base: str,
+                   member_lines: dict[str, set[str]], cache: dict) -> int:
+    """The lander's own lines: what reached the landed branch and no member wrote.
+
+    A merge commit's lines are the members' work. What is left after
+    subtracting them is the lander's own -- a conflict resolution, a fix
+    nobody else made -- and it is capped per file like every other role.
+    """
+    if not landed:
+        return 0
+    own = {path: set(lines) - (member_lines.get(path) or set())
+           for path, lines in landed.items()}
+    return _credited(own)
 
 
 def _base_of(repo: str, branch: str, cache: dict) -> str:
@@ -997,7 +1251,7 @@ def _fixer_credit(repo: str, run: str, tid: str, fixer_cut: dict,
     branch = f"wave/{run}/{tid}"
     base = _base_of(repo, branch, cache)
     own = added_lines(repo, base, branch) if base else {}
-    return sum(len(v) for v in own.values()) if own else 0
+    return _credited(own) if own else 0
 
 
 # -- printing ----------------------------------------------------------------------
