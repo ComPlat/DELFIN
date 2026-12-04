@@ -1,0 +1,93 @@
+"""The SDK examples run against the fake backend, through the real worker.
+
+Each example under ``examples/sdk/`` is run as a subprocess with
+``--fake`` and a private HOME (conftest.child_env), so no model, key or
+network is needed. The assertions check the line each example must print:
+the scripted answer's text and the state the example reports. This is the
+package's PROOF test: on ``origin/main`` the examples do not exist, so
+every case is red there for the reason it names (file missing).
+
+The fourth example (``over_the_service.py``) drives the agent service
+itself. The service refuses acting connections that come from an agent
+session's own process (supervisor._from_an_agent -- only the user
+answers, sends and ends); a suite started from inside an agent session
+is such a process. In CI and the land gate, where no agent marker is in
+the environment, the round-trip is the real one.
+
+Run from the repository root:
+
+    pytest -q tests/test_the_sdk_examples_run_on_the_fake_backend.py
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[1]
+EXAMPLES = REPO / "examples" / "sdk"
+
+# (example, argv after --fake, expected substrings of stdout)
+CASES = [
+    ("one_shot.py", [], ["session ", "## Summary", "exit: 0"]),
+    ("streaming_with_approvals.py", [],
+     ["[permission asked", "The parser now reads the energy"]),
+    ("resume_and_fork.py", [],
+     ["saved session ", "same id: True", "new id: True"]),
+    ("over_the_service.py", [],
+     ["hosted session ", "turn ended: the service hosted and answered"]),
+]
+
+
+def _run(example: str, extra: list[str], tmp_path, timeout: float):
+    """One example as a person runs it: subprocess, private HOME, cwd the
+    repo root. The repo root goes on PYTHONPATH so the example imports
+    THIS checkout's delfin, never an installed copy."""
+    from conftest import child_env
+
+    path = EXAMPLES / example
+    assert path.is_file(), f"{path} does not exist"
+    env = child_env(tmp_path)
+    env["PYTHONPATH"] = os.pathsep.join(
+        [str(REPO), env.get("PYTHONPATH", "")]).rstrip(os.pathsep)
+    return subprocess.run(
+        [sys.executable, str(path), *extra],
+        capture_output=True, text=True, timeout=timeout,
+        cwd=str(REPO), env=env)
+
+
+@pytest.mark.parametrize("example,extra,expected",
+                         CASES[:3], ids=[c[0] for c in CASES[:3]])
+def test_a_worker_example_streams_its_scripted_turn(example, extra, expected,
+                                                    tmp_path):
+    proc = _run(example, ["--fake"] + extra, tmp_path, timeout=90)
+    assert proc.returncode == 0, (
+        f"{example} exited {proc.returncode}:\n{proc.stdout}\n{proc.stderr}")
+    for line in expected:
+        assert line in proc.stdout, (
+            f"{example} did not print {line!r}; stdout was:\n{proc.stdout}")
+
+
+@pytest.mark.parametrize("example,extra,expected",
+                         CASES[3:], ids=[c[0] for c in CASES[3:]])
+def test_the_service_example_hosts_a_session_over_the_wire(example, extra,
+                                                           expected, tmp_path):
+    proc = _run(example, ["--fake"] + extra, tmp_path, timeout=120)
+    assert proc.returncode == 0, (
+        f"{example} exited {proc.returncode}:\n{proc.stdout}\n{proc.stderr}")
+    for line in expected:
+        assert line in proc.stdout, (
+            f"{example} did not print {line!r}; stdout was:\n{proc.stdout}")
+
+
+def test_the_examples_are_listed_and_documented():
+    """docs/SDK.md names every example, so the page cannot drift from the
+    folder silently."""
+    doc = (REPO / "docs" / "SDK.md").read_text(encoding="utf-8")
+    for example, _, _ in CASES:
+        assert example in doc, f"docs/SDK.md never mentions {example}"
+        assert (EXAMPLES / example).is_file()
