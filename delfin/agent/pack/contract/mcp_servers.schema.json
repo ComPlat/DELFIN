@@ -15,7 +15,10 @@
           "type": "boolean"
         },
         "env": {
-          "type": "object"
+          "type": [
+            "object",
+            "array"
+          ]
         },
         "headers": {
           "type": "object"
@@ -44,7 +47,6 @@
           "type": "string"
         }
       },
-      "required": [],
       "type": "object"
     }
   },

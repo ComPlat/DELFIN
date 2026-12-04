@@ -2,9 +2,6 @@
   "properties": {
     "hooks": {
       "properties": {
-        "command": {
-          "type": "string"
-        },
         "event": {
           "enum": [
             "PreToolUse",
@@ -14,22 +11,39 @@
           ],
           "type": "string"
         },
+        "hooks": {
+          "items": {
+            "properties": {
+              "command": {
+                "type": "string"
+              },
+              "env": {
+                "type": [
+                  "object",
+                  "array"
+                ]
+              },
+              "timeout": {
+                "type": "number"
+              },
+              "type": {
+                "enum": [
+                  "command"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "command"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
         "matcher": {
-          "type": "string"
-        },
-        "timeout_s": {
-          "type": "number"
-        },
-        "type": {
-          "enum": [
-            "command"
-          ],
           "type": "string"
         }
       },
-      "required": [
-        "event"
-      ],
       "type": "object"
     }
   },

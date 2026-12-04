@@ -4,13 +4,9 @@
       "type": "string"
     },
     "domains": {
-      "items": {
-        "type": "string"
-      },
-      "type": "array"
+      "type": "string"
     },
     "name": {
-      "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
       "type": "string"
     }
   },

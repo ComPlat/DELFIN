@@ -3,30 +3,23 @@
     "description": {
       "type": "string"
     },
-    "hooks_file": {
-      "type": "string"
-    },
     "id": {
-      "pattern": "^[a-z][a-z0-9_-]{0,63}$",
       "type": "string"
     },
     "memory_domain": {
       "type": "string"
     },
-    "scope_lock": {
-      "type": "boolean"
+    "name": {
+      "type": "string"
     },
-    "tool_groups": {
-      "items": {
-        "type": "string"
-      },
-      "type": "array"
+    "scope_lock": {
+      "type": "string"
+    },
+    "tool_group": {
+      "type": "string"
     },
     "tools": {
-      "items": {
-        "type": "string"
-      },
-      "type": "array"
+      "type": "string"
     }
   },
   "required": [

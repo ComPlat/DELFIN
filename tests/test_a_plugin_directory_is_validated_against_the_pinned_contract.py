@@ -42,9 +42,13 @@ def _write_plugin_dir(tmp_path: Path, *, valid: bool) -> Path:
     (d / "commands").mkdir()
     (d / "roles").mkdir()
     if valid:
+        # The shape hooks._merge_hooks actually reads: hooks keyed BY
+        # EVENT to a list of {matcher, hooks:[{command,...}]} entries.
         (d / "hooks.json").write_text(json.dumps({
-            "hooks": {"event": "PreToolUse", "command": "ruff check .",
-                      "matcher": ".*"},
+            "hooks": {"PreToolUse": [
+                {"matcher": ".*",
+                 "hooks": [{"command": "ruff check .", "timeout": 30}]},
+            ]},
         }))
         (d / "skills" / "tidy.md").write_text(
             "---\nname: tidy\ndescription: keeps the tree tidy\n---\n"
@@ -61,15 +65,22 @@ def _write_plugin_dir(tmp_path: Path, *, valid: bool) -> Path:
         return d
     # One invalid file per kind, each naming the field that fails.
     (d / "hooks.json").write_text(json.dumps({
-        # hooks.event is enum-pinned to hooks._VALID_EVENTS: an unknown
-        # event would never fire — the loader reads only the four.
-        "hooks": {"event": "NonsenseEvent"},
+        # An event key outside hooks._VALID_EVENTS is ignored by
+        # _merge_hooks: a hook that would never fire looks exactly like
+        # one that had nothing to say, so the contract refuses it.
+        "hooks": {"NonsenseEvent": [
+            {"matcher": ".*", "hooks": [{"command": "echo hi"}]},
+        ]},
     }))
     (d / "skills" / "badname.md").write_text(
         "---\nname: has space\ndescription: x\n---\nbody")
-    (d / "commands" / "bad.md").write_text(
-        # description missing: the slash command is retrieved by it.
-        "---\nname: ok-name\n---\nbody")
+    (d / "commands" / "bad name.md").write_text(
+        # The loader names a command from the file STEM and refuses a
+        # stem failing slash_commands._NAME_RE — a space is fatal.
+        # (A missing description is NOT: the loader falls back to the
+        # body's first line, and the contract must not refuse what the
+        # loader loads.)
+        "---\ndescription: says hello\n---\nbody")
     (d / "roles" / "bad.md").write_text(
         "---\nid: UPPER\nscope_lock: maybe\n---\nbody")
     (d / "mcp_servers.json").write_text(json.dumps({}))
@@ -101,7 +112,7 @@ def test_invalid_plugin_dir_exits_1_and_names_files(tmp_path, capsys):
     # line — a summary count alone cannot be acted on.
     assert "hooks.json:" in out and "NonsenseEvent" in out
     assert "badname.md:" in out and "name" in out
-    assert "commands/bad.md:" in out and "description" in out
+    assert "commands/bad name.md:" in out and "stem" in out
     assert "roles/bad.md:" in out and "id" in out
     assert "mcp_servers.json:" in out and "servers" in out
     assert "manifest.yaml:" in out and "version" in out
@@ -156,3 +167,47 @@ def test_hook_event_enum_matches_hooks_loader():
 def _run_validate_hooks(event: str) -> list[str]:
     from delfin.agent.plugin_contract import validate
     return validate("hooks", {"hooks": {"event": event}})
+
+
+def test_the_contract_and_the_loaders_agree_both_directions(tmp_path):
+    """The defect this pins: a contract that calls the shape the loader
+    IGNORES valid and the shape it READS invalid (measured on the arm's
+    first version: a3's hooks schema accepted a flat ``{"hooks": {"event":
+    ...}}`` — which registers 0 hook commands in _merge_hooks — and
+    refused the by-event shape, which registers 1). Each kind is now
+    checked with the loader as the oracle, both ways.
+    """
+    from delfin.agent.hooks import HooksConfig, _merge_hooks
+    from delfin.agent.skills import _parse_frontmatter
+    from delfin.agent.plugin_contract import validate
+
+    # hooks: the loader's own shape must pass the contract AND register.
+    loader_shape = {"hooks": {"PreToolUse": [
+        {"matcher": "m", "hooks": [{"command": "echo hi", "timeout": 30}]}]}}
+    assert validate("hooks", loader_shape) == []
+    cfg = HooksConfig()
+    _merge_hooks(cfg, loader_shape)
+    assert sum(len(v) for v in cfg.by_event.values()) == 1
+    # ...and the flat shape the loader ignores must fail the contract.
+    flat = {"hooks": {"event": "PreToolUse", "command": "echo hi"}}
+    cfg2 = HooksConfig()
+    _merge_hooks(cfg2, flat)
+    assert sum(len(v) for v in cfg2.by_event.values()) == 0
+    assert validate("hooks", flat), "loader ignores it, contract must too"
+
+    # skills: a folded `description: >-` block reads here exactly as the
+    # loader reads it (ten shipped skills depend on this).
+    p = tmp_path / "folded.md"
+    p.write_text("---\nname: folded\ndescription: >-\n  A real folded "
+                 "description spread over lines.\n---\nbody\n")
+    from delfin.agent.cli_plugins import validate_skill_md
+    assert validate_skill_md(p) == []
+    meta, _ = _parse_frontmatter(p.read_text())
+    assert meta["description"].startswith("A real folded")
+
+    # mcp: an entry the loader cannot start is refused; both documented
+    # transports pass.
+    assert validate("mcp_servers", {"servers": {"x": {"enabled": True}}})
+    assert validate("mcp_servers", {"servers": {
+        "fs": {"command": "npx"}, "remote": {"type": "http",
+                                             "url": "https://x/mcp"}}}) == []

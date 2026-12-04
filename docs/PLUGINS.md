@@ -26,24 +26,27 @@ refuses too — the loaders are the product, this is their description.
 
 ### 1. Hooks — `hooks.json` (`hooks`)
 
-Hook settings file with a `hooks` map keyed to an event from
-`hooks._VALID_EVENTS` (`hooks.py:91`):
+Hook settings file whose `hooks` key maps each event (from
+`hooks._VALID_EVENTS`, `hooks.py:91`) to a LIST of matcher entries, each
+carrying a list of hook records — the exact shape `hooks._merge_hooks`
+registers:
 
 ```json
 {
   "hooks": {
-    "PreToolUse": {
-      "event": "PreToolUse",
-      "matcher": "bash",
-      "command": "ruff check .",
-      "timeout_s": 30
-    }
+    "PreToolUse": [
+      {"matcher": "bash",
+       "hooks": [{"command": "ruff check .", "timeout_s": 30}]}
+    ]
   }
 }
 ```
 
-An event name outside the enum would never fire (the loader reads only the
-four it dispatches), so the schema pins it.
+A flat `{"hooks": {"PreToolUse": {...}}}` object per event looks right but
+registers ZERO commands in `_merge_hooks` (it iterates the event value as a
+list), and an event name outside the enum would never fire — the schema
+refuses both, because a hook that never runs looks exactly like a hook that
+had nothing to say.
 
 ### 2. Skills — `skills/*.md` (`skill_frontmatter`)
 
@@ -74,7 +77,7 @@ description: Prints a greeting (use with an optional name argument).
 ### 4. Role specs — `roles/*.md` (`role_spec_frontmatter`)
 
 Frontmatter with `id` (lowercase, `role_specs._ID_RE`), optional
-`scope_lock`, `tools`, `tool_groups`, `memory_domain`:
+`scope_lock`, `tools`, `tool_group`, `memory_domain`:
 
 ```markdown
 ---

@@ -8,9 +8,15 @@ file against its kind's schema (``plugin_contract``) and prints one line
 per file — ``ok`` or the errors with the failing field named. Exit 1 when
 anything is invalid, so CI fails on the commit that breaks the contract.
 
+Fidelity rule: a file is judged by the SAME reader the product uses. The
+frontmatter here is parsed by ``skills._parse_frontmatter`` (folded block
+scalars included), names come from the loader's stem/folder rules, and the
+shape rules live in ``plugin_contract`` — never re-implemented loosely
+here, or validate and load would disagree.
+
 ``list`` reuses the loaders' own discovery (``skills._skill_dirs``, the
-hooks/MCP paths) to print what DELFIN reads in this workspace and HOME —
-read-only, the same files a session would actually pick up.
+hooks/MCP config paths) to print what DELFIN reads in this workspace and
+HOME — read-only, the same files a session would actually pick up.
 
 The parser block lives in ``cli.py`` (one ``sub.add_parser`` block calling
 :func:`main`); this module is the mechanism, the CLI is the surface.
@@ -19,104 +25,99 @@ The parser block lives in ``cli.py`` (one ``sub.add_parser`` block calling
 from __future__ import annotations
 
 import json
-import re
 from pathlib import Path
 
 from .plugin_contract import (
     CONTRACT_VERSION,
     SCHEMAS,
+    SLASH_NAME_PATTERN,
+    SKILL_NAME_PATTERN,
+    ROLE_ID_PATTERN,
+    name_ok,
     validate,
 )
 
-#: skills._SKILL_NAME_RE as a compiled pattern for frontmatter names.
-_SKILL_NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,63}$")
-
-_SLASH_NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]*$")
-
-_ROLE_ID_RE = re.compile(r"^[a-z][a-z0-9_-]{0,63}$")
-
 
 def _frontmatter(path: Path) -> tuple[dict, list[str]]:
-    """(meta, errors) reading ``key: value`` frontmatter from a .md file.
-
-    Line-based, the same shape ``skills._parse_frontmatter`` reads — a
-    ``key: value`` per line inside the opening/closing ``---`` fences.
-    """
+    """(meta, errors) — the SAME reader skills/role_specs use, so folded
+    ``description: >`` blocks read here exactly as the loader reads them
+    (a line-based clone saw '>-' as the whole description of ten shipped
+    skills while the loader saw the text)."""
     try:
         text = path.read_text(encoding="utf-8")
     except OSError as exc:
         return {}, [f"unreadable: {exc}"]
-    if not text.startswith("---"):
-        return {}, [f"{path.name}: no frontmatter block (must start '---')"]
-    lines = text.splitlines()
-    meta: dict[str, str] = {}
-    for line in lines[1:]:
-        if line.strip() == "---":
-            break
-        key, _, value = line.partition(":")
-        if not key.strip():
-            continue
-        meta[key.strip()] = value.strip()
-        if ":" in line and not value.strip():
-            meta[key.strip()] = ""
-    if not meta:
-        return {}, [f"{path.name}: empty frontmatter"]
+    from .skills import _parse_frontmatter
+    meta, _body = _parse_frontmatter(text)
+    if not meta and not text.startswith("---"):
+        return {}, []          # absent frontmatter: loaders cope with it
     return meta, []
 
 
+def _body(path: Path) -> str:
+    from .skills import _parse_frontmatter
+    try:
+        _meta, body = _parse_frontmatter(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError):
+        return ""
+    return body
+
+
 def validate_skill_md(path: Path) -> list[str]:
-    """A ``skills/*.md`` file against skill_frontmatter."""
+    """A ``skills/*.md`` file against skill_frontmatter + loader rules.
+
+    The loader (skills._load_one) drops a skill whose name fails
+    _SKILL_NAME_RE and falls back to the body's first heading when no
+    description is given — so an absent description is only an error when
+    the fallback has nothing to work with either.
+    """
     meta, errs = _frontmatter(path)
     if errs:
         return errs
-    name = meta.get("name", "")
+    name = (meta.get("name") or "").strip()
     if not name:
-        # Folder-style SKILL.md: the loader derives the name from the
-        # parent dir; a flat file from the stem. Absent is legal.
-        if path.name == "SKILL.md" and path.parent.name:
-            name = path.parent.name
-        else:
-            name = path.stem
-    if not _SKILL_NAME_RE.match(name):
+        # Folder-style: parent dir name; flat-style: stem (skills.py).
+        name = path.parent.name if path.name == "SKILL.md" else path.stem
+    if not name_ok(SKILL_NAME_PATTERN, name):
         return [f"{path.name}: name {name!r} does not match "
-                f"{_SKILL_NAME_RE.pattern}"]
-    if not meta.get("description"):
-        # The loader falls back to the first heading, so absent is legal
-        # — but an EMPTY string is only legal if the body carries one.
-        body = path.read_text(encoding="utf-8", errors="replace")
-        if not body.strip():
-            return [f"{path.name}: empty description and empty body"]
+                f"{SKILL_NAME_PATTERN} (the loader drops this skill)"]
+    desc = (meta.get("description") or "").strip()
+    if not desc:
+        from .skills import _first_heading
+        if not _first_heading(_body(path)):
+            return [f"{path.name}: no description and no body heading to "
+                    "fall back to — the skill is reachable by nothing"]
     return []
 
 
 def validate_slash_command_md(path: Path) -> list[str]:
-    """A ``commands/*.md`` file against slash_command_frontmatter."""
+    """A ``commands/*.md`` file. The loader names from the STEM and every
+    frontmatter key is optional — so the only hard rule is the stem."""
     meta, errs = _frontmatter(path)
     if errs:
         return errs
-    name = meta.get("name", path.stem)
-    if not _SLASH_NAME_RE.match(name):
-        return [f"{path.name}: name {name!r} does not match "
-                f"{_SLASH_NAME_RE.pattern}"]
-    if not meta.get("description"):
-        return [f"{path.name}: missing required field description"]
-    return []
+    if not name_ok(SLASH_NAME_PATTERN, path.stem):
+        return [f"{path.name}: file stem {path.stem!r} does not match "
+                f"{SLASH_NAME_PATTERN} (the loader will not load it)"]
+    errs = validate("slash_command_frontmatter", meta) if meta else []
+    return [f"{path.name}: {e}" for e in errs]
 
 
 def validate_role_md(path: Path) -> list[str]:
-    """A ``roles/*.md`` file against role_spec_frontmatter."""
+    """A ``roles/*.md`` file. role_specs refuses: no frontmatter, an id
+    that is not the file stem or fails _ID_RE, a scope_lock outside its
+    word set (validate() checks the words)."""
     meta, errs = _frontmatter(path)
     if errs:
         return errs
-    rid = meta.get("id", path.stem)
-    if not _ROLE_ID_RE.match(rid):
-        return [f"{path.name}: id {rid!r} does not match "
-                f"{_ROLE_ID_RE.pattern}"]
-    if "scope_lock" in meta and meta["scope_lock"].lower() not in (
-            "true", "false", "yes", "no", "on", "off"):
-        return [f"{path.name}: scope_lock {meta['scope_lock']!r} is not "
-                "a boolean"]
-    return []
+    if not meta:
+        return [f"{path.name}: no frontmatter (role_specs refuses)"]
+    rid = str(meta.get("id") or meta.get("name") or "").strip()
+    if rid != path.stem or not name_ok(ROLE_ID_PATTERN, rid):
+        return [f"{path.name}: id {rid!r} must match the file stem and "
+                f"{ROLE_ID_PATTERN} (role_specs refuses)"]
+    return [f"{path.name}: {e}" for e in validate("role_spec_frontmatter",
+                                                  meta)]
 
 
 def validate_json_kind(path: Path, kind: str) -> list[str]:
@@ -130,48 +131,29 @@ def validate_json_kind(path: Path, kind: str) -> list[str]:
 
 
 def validate_manifest(path: Path) -> list[str]:
-    """``manifest.yaml`` against pack_manifest.
-
-    YAML is not a dependency of this module; the manifest's top-level key
-    set and required keys are checked line-based (``key: value`` at the
-    start of a line), the same files the pack loader reads.
-    """
+    """``manifest.yaml`` against pack_manifest, through the YAML reader
+    the pack loader itself uses (prompt_loader._parse_yaml)."""
     try:
-        text = path.read_text(encoding="utf-8")
-    except OSError as exc:
-        return [f"{path.name}: unreadable: {exc}"]
-    top_keys = []
-    for line in text.splitlines():
-        if line and not line.startswith((" ", "\t", "-")) and ":" in line:
-            top_keys.append(line.split(":", 1)[0].strip())
-    missing = [k for k in SCHEMAS["pack_manifest"].get("required", [])
-               if k not in top_keys]
-    if missing:
-        return [f"{path.name}: missing required key {', '.join(missing)}"]
-    unknown_version = False
-    for line in text.splitlines():
-        if line.startswith("version:"):
-            value = line.split(":", 1)[1].strip()
-            if not value.isdigit():
-                return [f"{path.name}: version {value!r} is not an integer"]
-            unknown_version = True
-    if not unknown_version:
-        return [f"{path.name}: missing required key version"]
-    return []
+        from .prompt_loader import _parse_yaml
+        data = _parse_yaml(path)
+    except ImportError:
+        return [f"{path.name}: pyyaml is required to validate a manifest"]
+    except Exception as exc:                # malformed YAML
+        return [f"{path.name}: not valid YAML: {exc}"]
+    if not isinstance(data, dict):
+        return [f"{path.name}: manifest must be a mapping"]
+    errs = validate("pack_manifest", data)
+    return [f"{path.name}: {e}" for e in errs] if errs else []
 
 
 def validate_dir(directory: Path) -> tuple[list[str], int]:
     """Validate ``directory`` as a plugin dir; (lines, n_errors).
 
-    One line per file found, ``ok` or the errors with the field named.
-    Unknown files (not in the six kinds) are reported, not skipped.
+    One line per file found, ``ok`` or the errors with the field named.
     """
     lines: list[str] = []
     n_errors = 0
 
-    # manifest.yaml is YAML, not JSON: it goes through validate_manifest
-    # (line-based key check), never the JSON parser. The other two files
-    # are JSON and go through the schema validator.
     for path, kind in (("hooks.json", "hooks"),
                        ("mcp_servers.json", "mcp_servers")):
         p = directory / path
@@ -207,21 +189,22 @@ def validate_dir(directory: Path) -> tuple[list[str], int]:
 
 def list_plugins(workspace: Path | None) -> list[str]:
     """What the loaders read here, workspace and HOME: read-only."""
-    from .skills import _skill_dirs
+    from .skills import _skill_dirs, _candidates_in_dir
+    from .hooks import _user_settings_path
+    from .mcp_client import _user_config_path
 
     lines: list[str] = []
     for d in _skill_dirs(workspace):
         try:
-            n = sum(1 for _ in _skill_candidates(d))
+            n = sum(1 for _ in _candidates_in_dir(d))
         except OSError:
             n = 0
         lines.append(f"skills: {n} candidate(s) in {d}")
+    lines.append(f"hooks: {_user_settings_path()}"
+                 " (+ trusted workspace settings.json)")
+    lines.append(f"mcp servers: {_user_config_path()}"
+                 " (+ trusted workspace .delfin/mcp_servers.json)")
     return lines
-
-
-def _skill_candidates(d: Path):
-    from .skills import _candidates_in_dir
-    return list(_candidates_in_dir(d))
 
 
 def main(args) -> int:  # argparse.Namespace from cli.py's parser block
@@ -239,8 +222,7 @@ def main(args) -> int:  # argparse.Namespace from cli.py's parser block
               f"{n_errors} invalid file(s)")
         return 1 if n_errors else 0
     if action == "list":
-        workspace = Path.cwd()
-        for line in list_plugins(workspace):
+        for line in list_plugins(Path.cwd()):
             print(line)
         return 0
     print("plugins: unknown action (validate | list)")

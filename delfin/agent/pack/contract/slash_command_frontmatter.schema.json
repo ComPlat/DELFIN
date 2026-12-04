@@ -1,19 +1,17 @@
 {
   "properties": {
-    "args": {
+    "argument-hint": {
+      "type": "string"
+    },
+    "argument_hint": {
       "type": "string"
     },
     "description": {
       "type": "string"
     },
     "name": {
-      "pattern": "^[A-Za-z][A-Za-z0-9_-]*$",
       "type": "string"
     }
   },
-  "required": [
-    "name",
-    "description"
-  ],
   "type": "object"
 }
