@@ -106,7 +106,8 @@ def test_checkout_path_for_refuses_a_workspace_escape():
     # mutated away (the mutation item 4 names), ``checkout_path_for`` is
     # what still refuses. Monkeypatching the name builder to return the
     # travelled name is exactly that mutation, observed from the outside.
-    import pytest
+    # (pytest comes from the module-level import; no second import here,
+    # which is what ruff F811 would flag.)
     from delfin.agent.bench_public import issue_patch_suite as suite
     monkeypatch = pytest.MonkeyPatch()
     monkeypatch.setattr(suite, "checkout_name_for",
