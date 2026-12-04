@@ -18,9 +18,10 @@ before. So this module asks, in parallel and under the search's one time limit:
 * Stack Exchange (Stack Overflow, Unix & Linux, Matter Modeling), whose public
   API needs no key;
 * GitHub's repository search;
-* a general web metasearch through the ``ddgs`` library, when it is installed:
-  it reaches the large engines when one of them answers, which from a server
-  is often but not always.
+* a general web metasearch through the ``ddgs`` library, when it is installed
+  (``DELFIN_WEB_METASEARCH=off`` switches it off): it reaches the large
+  engines when one of them answers, which from a server is often but not
+  always.
 
 Every request but the metasearch goes through ``web_tools._fetch_bytes`` (the
 same URL and redirect checks as every other fetch); the metasearch sends only
@@ -40,6 +41,7 @@ import contextvars
 import gzip
 import json
 import math
+import os
 import re
 import threading
 import urllib.parse
@@ -262,6 +264,8 @@ def github_search(query: str, fetch: Callable, timeout_s: float,
 def metasearch(query: str, timeout_s: float, max_results: int = 6) -> list[dict]:
     """Results of the large web engines through ``ddgs``, or [] when the
     library is not installed or no engine answered in time."""
+    if os.environ.get("DELFIN_WEB_METASEARCH", "").strip().lower() in ("off", "0", "no", "false"):
+        return []
     try:
         from ddgs import DDGS  # optional dependency
     except Exception:

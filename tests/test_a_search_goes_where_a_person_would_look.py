@@ -152,6 +152,12 @@ def test_without_the_metasearch_library_the_web_source_is_silent(monkeypatch):
             raise ImportError("not installed")
         return real(name, *a, **k)
     monkeypatch.setattr(builtins, "__import__", no_ddgs)
+    monkeypatch.delenv("DELFIN_WEB_METASEARCH", raising=False)
+    assert _REAL_METASEARCH("anything", 1) == []
+
+
+def test_the_metasearch_can_be_switched_off(monkeypatch):
+    monkeypatch.setenv("DELFIN_WEB_METASEARCH", "off")
     assert _REAL_METASEARCH("anything", 1) == []
 
 
