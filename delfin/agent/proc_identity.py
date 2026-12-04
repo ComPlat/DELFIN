@@ -45,9 +45,56 @@ def start_ticks(pid) -> Optional[int]:
     if pid <= 0:
         return None
     try:
-        stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
+        stat = _read_stat(pid)
+    except (FileNotFoundError, PermissionError):
+        return _registered_start_ticks(pid)
+    except OSError:
+        return None
+    try:
         return int(stat[stat.rindex(")") + 1:].split()[19])
-    except (OSError, IndexError, ValueError):
+    except (IndexError, ValueError):
+        return None
+
+
+def _read_stat(pid: int) -> str:
+    return Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
+
+
+def _registered_start_ticks(pid: int) -> Optional[int]:
+    """The start time a PROTECTED process of ours recorded about itself.
+
+    ``process_guard.protect()`` makes a DELFIN process non-dumpable. Where
+    /proc is mounted ``hidepid=invisible`` (the cluster login nodes since
+    the December 2026 maintenance), a non-dumpable process's /proc entry
+    is then invisible to every other process of the user, its own children
+    included, while ``kill(pid, 0)`` still reaches it. Read as "gone", that
+    ended every dashboard kernel in its first cell: the kernel's lifeline
+    check could not see the launcher it lives under.
+
+    A protected process writes its own start time (read from /proc/self,
+    which it always sees) into the register the emergency stop reads. That
+    record answers for it here -- only for a pid that exists and that this
+    user may signal, so a process of another user, or a pid nobody holds,
+    is never vouched for by a leftover file.
+    """
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return None
+    try:
+        import json
+
+        from . import process_guard
+        rec = json.loads(process_guard._record_path(pid).read_text(
+            encoding="utf-8"))
+        if int(rec.get("pid") or 0) != pid:
+            return None
+        if rec.get("uid") not in (None, -1) and hasattr(os, "getuid") \
+                and int(rec["uid"]) != os.getuid():
+            return None
+        ticks = rec.get("ticks")
+        return int(ticks) if ticks is not None else None
+    except (OSError, ValueError, TypeError, ImportError):
         return None
 
 
