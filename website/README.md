@@ -120,9 +120,9 @@ introduced later without changing the landing page’s visual identity.
 
 ## Review and release
 
-Review text, applications, the Animal Loop, motion and mobile presentation with
-Max before release. After approval, a Pages workflow can publish **only this
-folder**. No deployment workflow is enabled in this draft.
+Review text, applications, the Animal Loop, motion and mobile presentation
+before a change reaches `main`: the merge publishes it (see the top of this
+file), and only this folder goes out.
 
 
 ## Shared navigation and motion
