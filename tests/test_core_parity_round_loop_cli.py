@@ -45,6 +45,7 @@ The scenarios, and the defect each one pins:
 
 from __future__ import annotations
 
+import itertools
 import os
 
 import pytest
@@ -227,7 +228,19 @@ def test_the_same_call_five_rounds_stops_with_an_answer(
     stop must arrive as a ``message_delta`` with that stop reason AND as answer
     text the person can read.
     """
-    same = lambda: tool_round([Call(0, "c", "read_file", {"path": "notes.md"})])
+    # One id per round, as a provider issues them. Reusing a single id made
+    # the re-read ledger (reread.py) answer every second read with "unchanged
+    # since you read these lines" under that id; the round after it found no
+    # row under its own id and read for real, so the two results alternated
+    # and the guard -- which since the results-joined signature counts two
+    # rounds identical only when their RESULTS match too -- never counted a
+    # repeat. Measured on a base of 1ba078721: a repeated id gave 101 requests
+    # and a max_tool_rounds stop with an empty answer, ascending ids gave the
+    # no_progress_loop stop with its closing sentence, which is what a real
+    # turn does.
+    _ids = itertools.count(1)
+    same = lambda: tool_round(
+        [Call(0, f"call-{next(_ids)}", "read_file", {"path": "notes.md"})])
     run = check(monkeypatch, tmp_path, "repeated_call_stop", same)
     doc = run.snapshot("repeated_call_stop")
     reasons = [e.get("stop_reason") for e in doc["events"]
