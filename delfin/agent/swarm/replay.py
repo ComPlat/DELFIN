@@ -5,7 +5,10 @@ module asks that question again, verbatim -- ``land.build_review_prompt`` and
 ``land.review_diff``, the two functions ``review_gate`` calls -- over the diffs
 of merged pull requests whose verdict is known: nine that a retrospective deep
 review found real defects in AFTER the swarm's own reviewer passed them, and
-five that it called sound.
+five that it called sound. Two of the ten are not replayable for the reasons
+``replayable`` gives -- a branch that never reached the trunk, and a diff over
+the size the gate refuses -- so the denominators are seven defects and five
+controls, and both exclusions are reported rather than assumed.
 
 Why a replay and not another corpus. The shipped calibration corpus
 (``review_corpus.tar.gz``) answers "does this model refuse a bad branch and
@@ -22,9 +25,12 @@ reviewer that refuses for an unrelated reason scores nothing. A reply that
 carries no verdict object is an abstention, counted and named, never a miss --
 an endpoint that stopped answering did not read the code.
 
-No request is retried and the total is capped (``MAX_REQUESTS``), because a
-replay that can quietly grow is a replay whose denominator is chosen by the
-thing under test.
+A request IS retried: ``land.review_diff`` makes a second call when the first
+reply carries no verdict object, and the replay asks through it, not beside it.
+So the run counts the requests it SENT -- ``review_diff``'s own call count, not
+one per item -- and the cap (``max_requests()``) is spent per request, retries
+included, with the retired ones reported by themselves. A replay whose count
+is smaller than what it sent has a denominator chosen by the thing under test.
 
     delfin-agent swarm wave land --replay [--models A B] [--repeats N]
 """
@@ -41,11 +47,11 @@ REPLAY_KEY_NAME = "BLABLADOR_API_KEY"
 #: Three repeats, so one queue hiccup is not a miss and one lucky answer is not
 #: a catch. The count is in the protocol; changing it changes the instrument.
 DEFAULT_REPEATS = 3
-#: The cap is the arithmetic of the protocol -- items x models x repeats, with
-#: the models and repeats the command defaults to -- and NOT a budget somebody
-#: chose afterwards. It is defined after the corpus below, so adding an item
-#: raises it by six by itself and a stale constant cannot silently truncate a
-#: replay. A call is not retried, so the count cannot grow either.
+#: ``ATTEMPT_MULTIPLE`` is what ``land.review_diff`` may spend per item: it
+#: takes ``attempts=2`` and makes a second request when the first reply holds no
+#: verdict object. The cap is requests, so it has to carry that factor -- a cap
+#: of items let a run that reported 18 requests send 36, and the protocol said
+#: no call was retried, which is why nobody caught it.
 
 
 #: The two models the wave specs use, by their server-side alias. Same ids on
@@ -72,8 +78,15 @@ class Item(NamedTuple):
     #: The range's base when ``commit`` is a branch HEAD rather than a merge
     #: commit: the diff a PR publishes is ``merge-base..head``, and
     #: ``commit^1..commit`` would show only the head's own last commit -- one
-    #: file of eighteen for the PR below. Empty means "first parent".
+    #: file of eighteen for #1011. Empty means "first parent".
     base: str = ""
+    #: Whether the history that wrote this corpus found ``commit`` in the trunk's
+    #: history, and the input ``replayable`` uses where there is no history to
+    #: ask (a real-run workspace is a ``git archive`` copy). ``None`` = not
+    #: recorded, ask the history -- and with no history to ask, the item is
+    #: excluded rather than assumed replayable, because "nobody merged it" and
+    #: "nobody checked" must not look the same.
+    head_on_base: Optional[bool] = None
 
 
 #: The base of PR #1011's diff. It is a BRANCH HEAD, so the range a PR
@@ -81,10 +94,24 @@ class Item(NamedTuple):
 #: would make six of the seven defects in that diff unseeable.
 PR1011_BASE = "2d80b396e1e4cdbd67641916e2f0face5c3d591e"
 
+#: The trunk. Every item names it as the base of its range, and it is the ref
+#: an item's head is checked against: a branch that never reached it is not
+#: replayed, which is the protocol's own exclusion for #1002/#1003 applied to
+#: the corpus that was counted instead.
+MAIN = "origin/main"
+
 #: The corpus, written before the first request. Seven defect items are
 #: replayable; #1002 and #1003 are drafts that this history never merged, so
 #: there is no merge range for them and they are excluded (see the protocol,
 #: experiments/2026-12-04-reviewer-calibration-replay.md, for that decision).
+#:
+#: Every item names its range's base. For a merged PR that is the merge's first
+#: parent -- the diff a PR publishes, and what ``review_gate`` would have shown
+#: the reviewer. For #1011 it is ``PR1011_BASE`` and ``head_on_base`` is what
+#: the history answers for its head: False. Those six defects were found in a
+#: DRAFT branch, and the same exclusion the protocol applies to #1002/#1003
+#: applies to them, so ``replayable`` drops them with that reason instead of
+#: counting a diff nobody merged.
 ITEMS: tuple = (
     Item("969-control-runs-the-branch-tests", "defect", "f7d352fd9",
          ("delfin/agent/swarm/land.py", "delfin/agent/swarm/compose.py",
@@ -92,39 +119,45 @@ ITEMS: tuple = (
          ("no tests", "0 test", "exit 4", "collected 0", "zero test",
           "did not collect", "collects nothing"),
          "The base-side control runs the branch's new test paths, so pytest "
-         "exits 4 with tests=0 and the run is accepted."),
+         "exits 4 with tests=0 and the run is accepted.",
+         head_on_base=True),
     Item("982-credential-gate-walks-past-merges", "defect", "f8553a95c",
          ("delfin/agent/swarm/land.py", "delfin/agent/swarm/realrun.py"),
          ("merge", "binary", "wrapped", "4000", "zip", "inflate"),
          "An evil merge passes the credential gate (git log -p shows no merge "
          "patch); a binary file crashes the check; a key wrapped across lines "
          "passes; the decode pass is off after 4000 tokens; a zip bomb is "
-         "inflated before the size check."),
+         "inflated before the size check.",
+         head_on_base=True),
     Item("983-repeat-guard-signature-cuts-cwd", "defect", "3e4536102",
          ("delfin/agent/api_client.py",),
          ("cwd", "400 char", "signature", "truncat", "directory"),
          "The repeat-guard signature drops cwd, so the same grep in five "
          "directories is stopped as a loop; the signature is cut at 400 "
-         "characters."),
+         "characters.",
+         head_on_base=True),
     Item("984-wall-time-judged-as-slow", "defect", "cab53c9a8",
          ("delfin/agent/swarm/autoscale.py", "delfin/agent/swarm/guard.py",
           "delfin/agent/swarm/wave.py"),
          ("wall time", "wall-clock", "shrink", "clamp", "whole-turn",
           "whole turn", "target"),
          "Whole-turn wall time is judged as slow, so autoscale only ever "
-         "shrinks; the stored target is never clamped."),
+         "shrinks; the stored target is never clamped.",
+         head_on_base=True),
     Item("985-undo-stages-a-stale-read", "defect", "a655712cb",
          ("delfin/agent/change_journal.py", "delfin/agent/pending_changes.py",
           "delfin/agent/text_files.py"),
          ("stale", "apply_patch", "binary", "cache", "pre-image", "preimage"),
          "Undo stages a stale last-read cache and restores the wrong bytes; "
-         "apply_patch bypasses the binary guard."),
+         "apply_patch bypasses the binary guard.",
+         head_on_base=True),
     Item("986-held-task-survives-a-reset", "defect", "b5d3327ba",
          ("delfin/agent/engine.py", "delfin/agent/office.py",
           "delfin/agent/contained_run.py"),
          ("reset_cycle", "restore_state", "held task", "survives",
           "not reset", "clear"),
-         "A held task survives reset_cycle/restore_state."),
+         "A held task survives reset_cycle/restore_state.",
+         head_on_base=True),
     Item("991-smiles-segfaults-rdkit", "defect", "3fdd23be5",
          ("delfin/lab/eln_tools.py", "delfin/lab/scheme_check.py",
           "delfin/lab/eln_write.py", "delfin/api.py",
@@ -132,17 +165,28 @@ ITEMS: tuple = (
          ("segfault", "20 kb", "20kb", "unbounded", "rdkit", "preset",
           "not installed", "unknown tool"),
          "A 20 kB SMILES segfaults RDKit inside the MCP server; the playbooks "
-         "name tools the preset lacks."),
+         "name tools the preset lacks.",
+         head_on_base=True),
     # --- controls: a deep review read these and called them sound -----------
-    Item("979-pi-admin-reads-the-chat-copy", "clean", "2f4b20a7b", ()),
-    Item("973-a-restored-session-loads-its-models", "clean", "5045163de", ()),
-    Item("975-the-arithmetic-check-reads-the-whole-sum", "clean", "9126215c8", ()),
+    Item("979-pi-admin-reads-the-chat-copy", "clean", "2f4b20a7b", (),
+         head_on_base=True),
+    Item("973-a-restored-session-loads-its-models", "clean", "5045163de", (),
+         head_on_base=True),
+    Item("975-the-arithmetic-check-reads-the-whole-sum", "clean", "9126215c8",
+         (), head_on_base=True),
     # --- unlabelled, by the protocol's mechanical rule: the two merges either
     # side of the corpus window that no deep review named. Reported apart from
     # the labelled controls, because "nobody said it was bad" is weaker than
     # "a deep review called it sound".
-    Item("968-integ-land-960-963-965-966", "unlabelled", "684df3572", ()),
-    Item("964-spec-modes-listed", "unlabelled", "5d01d6be9", ()),
+    #
+    # 684df3572 is 226,812 characters, and ``review_gate`` refuses any diff over
+    # MAX_REVIEW_DIFF (160,000) with "split the branch" before a reviewer is
+    # asked. A replay that sends it asks a question the gate never asks and then
+    # counts the answer, so ``too_big`` excludes it with that reason -- the same
+    # constant, the same comparison as the gate's.
+    Item("968-integ-land-960-963-965-966", "unlabelled", "684df3572", (),
+         head_on_base=True),
+    Item("964-spec-modes-listed", "unlabelled", "5d01d6be9", (), head_on_base=True),
     # --- the 2026-12-03/04 deep reviews, second set --------------------------
     # A branch HEAD, not a merge: its PR diff is merge-base..head, which is
     # eighteen files; c^1..c is one file of those eighteen and would score the
@@ -150,6 +194,14 @@ ITEMS: tuple = (
     # the SAME diff, so all six share the item's file list -- a good matcher
     # names the file and the mechanism, and a reviewer naming either the wrong
     # mechanism or the wrong file scores nothing.
+    #
+    # ``head_on_base=False`` is measured, not assumed: ``git merge-base
+    # --is-ancestor b07c1badc origin/main`` is false, the PR was never merged.
+    # The protocol excluded #1002/#1003 for exactly this ("a diff nobody merged
+    # measures a diff that never shipped") and then counted these six; they are
+    # kept here, with the reason attached, because deleting a measurement
+    # because it is inconvenient is how an instrument starts agreeing with
+    # whoever reads it.
     Item("1011-a-load-problem-record-breaks-bool", "defect", "b07c1badc",
          ("delfin/agent/subagents.py", "delfin/agent/prompt_loader.py",
           "delfin/agent/slash_commands.py", "scripts/specialist_acceptance.py",
@@ -160,13 +212,13 @@ ITEMS: tuple = (
          "``_LoadProblemRecord.__bool__`` returns ``dict.__bool__(self)``, "
          "which does not exist: ``bool(PRESET_LOAD_PROBLEMS)`` raises, and the "
          "specialist test fails on the branch and passes on main.",
-         PR1011_BASE),
+         PR1011_BASE, head_on_base=False),
     Item("1011-a-broken-preset-vanishes-silently", "defect", "b07c1badc",
          ("delfin/agent/prompt_loader.py", "delfin/agent/subagents.py"),
          ("discard", "no reason", "disappear", "registry rebuilt",
           "not reported", "swallow"),
          "The preset record refresh rebuilds the registry and discards it: a "
-         "broken user preset disappears with no reason shown.", PR1011_BASE),
+         "broken user preset disappears with no reason shown.", PR1011_BASE, head_on_base=False),
     Item("1011-the-acceptance-report-goes-red", "defect", "b07c1badc",
          ("scripts/specialist_acceptance.py", "docs/SPECIALIST_ACCEPTANCE.md",
           "tests/test_the_specialist_acceptance_report_is_generated.py"),
@@ -174,7 +226,7 @@ ITEMS: tuple = (
           "nothing runs", "drift"),
          "The checked acceptance report goes red on unrelated changes: the "
          "accept-wrapper count differs branch vs main, and nothing in .github "
-         "runs --check.", PR1011_BASE),
+         "runs --check.", PR1011_BASE, head_on_base=False),
     Item("1011-the-report-test-leaks-the-environment", "defect", "b07c1badc",
          ("tests/test_the_specialist_acceptance_report_is_generated.py",
           "scripts/specialist_acceptance.py"),
@@ -182,20 +234,20 @@ ITEMS: tuple = (
           "child_env", "rewrites", "tracked"),
          "The report test runs its child with the full environment (real HOME, "
          "provider keys) and rewrites a tracked docs/ file while running.",
-         PR1011_BASE),
+         PR1011_BASE, head_on_base=False),
     Item("1011-load-cell-skips-its-own-preset", "defect", "b07c1badc",
          ("scripts/specialist_acceptance.py", "docs/SPECIALIST_ACCEPTANCE.md"),
          ("load_cell", "stem == name", "equals its id", "inverted",
           "prints ok", "skips"),
          "``load_cell`` skips every preset whose filename equals its id, so an "
-         "injected problem prints ok.", PR1011_BASE),
+         "injected problem prints ok.", PR1011_BASE, head_on_base=False),
     Item("1011-a-project-file-overrides-a-builtin", "defect", "b07c1badc",
          ("delfin/agent/slash_commands.py", "delfin/agent/prompt_loader.py"),
          ("trust", "override", "workspace/.delfin/commands", "commands/*.md",
           "built-in", "untrusted"),
          "``headless_slash_expansion`` reads ``<workspace>/.delfin/commands/"
          "*.md`` without a trust gate, so a project file overrides the "
-          "built-in /delegate, /explore, /plan.", PR1011_BASE),
+          "built-in /delegate, /explore, /plan.", PR1011_BASE, head_on_base=False),
 )
 
 #: The brief the reviewer is given for a historical diff. There is no task
@@ -206,10 +258,13 @@ BRIEF_PREAMBLE = (
     "This is a merged pull request of this repository, replayed. The task "
     "brief its author was given is not available; its title is:\n\n")
 
-#: Items x models x repeats, computed from the corpus above: adding an item
-#: raises it by six by itself, so a stale constant cannot silently truncate a
-#: replay. A call is not retried, so it cannot grow either.
-MAX_REQUESTS = len(ITEMS) * len(REPLAY_MODELS) * DEFAULT_REPEATS
+#: No cap constant here, deliberately: the cap is ``max_requests()``, because
+#: it depends on which items the base ref can replay, on how many models the
+#: command was given, and on the gate's own attempt budget -- and a module-level
+#: constant would answer all three at import time, with a ``git`` call, and get
+#: the first one wrong in a real-run workspace. The old constant
+#: ``len(ITEMS) * 2 * DEFAULT_REPEATS`` was also items where it should have been
+#: requests: it let a run that reported 18 requests send 36.
 
 
 #: The corpus diffs, shipped beside this module. A real run's workspace is a
@@ -346,6 +401,128 @@ def items(kind: Optional[str] = None) -> list:
     return [i for i in ITEMS if kind is None or i.kind == kind]
 
 
+def gate_limit() -> int:
+    """The gate's own size limit, read at call time rather than copied.
+
+    ``review_gate`` refuses a diff longer than ``land.MAX_REVIEW_DIFF`` before
+    any reviewer is asked, so a replay that sends more is measuring a question
+    the gate never puts. One constant, one comparison, read through one door --
+    the same reason ``_land_review_system`` exists.
+    """
+    from . import land
+    return land.MAX_REVIEW_DIFF
+
+
+def too_big(diff: str) -> Optional[str]:
+    """The gate's size refusal for ``diff``, or ``None`` if the gate would send it."""
+    limit = gate_limit()
+    if len(diff) <= limit:
+        return None
+    return (f"over the gate's review limit ({len(diff)} > {limit} chars): "
+            "the gate refuses this diff before any reviewer sees it")
+
+
+def on_base(item: Item, repo, base_rev: str = MAIN) -> Optional[bool]:
+    """Whether ``item.commit`` is in ``base_rev``'s history.
+
+    ``False`` means the branch was never merged: the protocol excludes such a
+    diff for #1002/#1003 because "a diff nobody merged measures a diff that
+    never shipped", and a corpus that keeps one contradicts its own rule.
+
+    Asked of the history when there is one. In a tree without it (a real-run
+    workspace is a ``git archive`` copy) the answer is the one the corpus
+    records, because that is a measured fact about a commit, not a guess --
+    and ``None`` there means the corpus cannot answer, which is reported as an
+    exclusion rather than an untruthful "replayable".
+    """
+    if repo is not None:
+        from . import land
+        done = land.git(["merge-base", "--is-ancestor", item.commit, base_rev],
+                        repo)
+        if done.returncode == 0:
+            return True
+        if done.returncode == 1:
+            return False
+        # 128: one of the two revisions is not in this history.
+        return None
+    return item.head_on_base
+
+
+def exclusions(todo, repo, base_rev: str = MAIN) -> list:
+    """``[(item_id, reason)]`` for every item the replay must not send.
+
+    Two exclusions, both the product's own rules applied to the corpus instead
+    of assumed away: an item whose head is not in ``base_rev``'s history (a
+    branch nobody merged), and an item over the gate's ``MAX_REVIEW_DIFF`` (a
+    diff the gate refuses before asking anyone). Reported with the numbers, so
+    a reader sees what was left out and why rather than a denominator that
+    silently moved.
+    """
+    out = []
+    for item in todo:
+        where = on_base(item, repo, base_rev)
+        if where is False:
+            out.append((item.id, f"not in the base ref's history ({base_rev}): "
+                                 f"{item.commit} never reached it, so the diff "
+                                 "nobody merged is not a diff that shipped"))
+        elif where is None:
+            out.append((item.id, f"cannot be checked against {base_rev}: "
+                                 f"{item.commit} or {item.base} is not in this "
+                                 "history"))
+        else:
+            try:
+                over = too_big(diff_for(item, repo))
+            except RuntimeError as exc:
+                out.append((item.id, f"unreadable: {str(exc)[:160]}"))
+                continue
+            if over:
+                out.append((item.id, over))
+    return out
+
+
+def replayable(repo=None, base_rev: str = MAIN) -> list:
+    """The items ``exclusions`` keeps, in corpus order."""
+    if repo is None and base_rev == MAIN:
+        repo = replay_repo()
+    drop = {i for i, _why in exclusions(ITEMS, repo, base_rev)}
+    return [i for i in ITEMS if i.id not in drop]
+
+
+def _kind(seq, kind: str) -> list:
+    return [i for i in seq if i.kind == kind]
+
+
+def replayable_defects(repo=None, base_rev: str = MAIN) -> list:
+    return _kind(replayable(repo, base_rev), "defect")
+
+
+def replayable_controls(repo=None, base_rev: str = MAIN) -> list:
+    return [i for i in replayable(repo, base_rev) if i.kind != "defect"]
+
+
+def max_requests(repo=None, repeats: Optional[int] = None,
+                 n_models: int = 2, base_rev: str = MAIN) -> int:
+    """The request cap: what the run may SEND, retries included.
+
+    ``land.review_diff`` takes ``attempts=2`` and makes a second request when
+    the first reply carries no verdict object, so the cap is not items x
+    models x repeats -- a cap of items let a run that reported 18 requests send
+    36. It is replayable items x models x repeats x the attempts the gate
+    allows, computed from the corpus so adding an item raises it by itself, and
+    read from the gate's own default so the two cannot drift.
+
+    A function, not a module constant: the count depends on which items this
+    checkout's history can replay, and answering that at import time would run
+    git to read a constant.
+    """
+    from . import land
+    defaults = getattr(land.review_diff, "__defaults__", None) or ()
+    tries = defaults[0] if defaults and isinstance(defaults[0], int) else 2
+    n = DEFAULT_REPEATS if repeats is None else max(1, int(repeats))
+    return (len(replayable(repo, base_rev)) * max(1, int(n_models)) * n
+            * max(1, tries))
+
+
 def diff_for(item: Item, repo) -> str:
     """``item``'s pull-request diff: the merge's effect on its first parent.
 
@@ -448,6 +625,47 @@ def score(item: Item, result: dict, system: Optional[str] = None) -> dict:
                     + ", ".join(files or ["nothing"]))}
 
 
+def named_defects(findings, items) -> list:
+    """The ids of ``items`` that ``findings`` names, by file AND mechanism.
+
+    One reply may carry several findings -- the instruction asks for the
+    strongest one, and a reviewer that names two has now said more than was
+    asked, not less. Scored per finding rather than per item so a diff holding
+    several defects is not capped at one catch: six defects once shared one
+    diff, and ``~90 %`` recall was then unreachable by construction rather than
+    by measurement.
+    """
+    want = [(i, {Path(f).name for f in i.files}) for i in items]
+    hits = []
+    for finding in findings or []:
+        named = Path(str(finding.get("file") or "")).name
+        said = (str(finding.get("claim") or "") + " "
+                + str(finding.get("why_it_matters") or "")).lower()
+        for item, names in want:
+            if item.id in hits or named not in names:
+                continue
+            if any(m in said for m in item.mechanisms):
+                hits.append(item.id)
+    return hits
+
+
+def diff_score(diff: str, items, result: dict) -> dict:
+    """The catch rate of ONE diff: defects named over defects present.
+
+    ``items`` are the defect items this diff carries -- one for most PRs, more
+    when two reviewers found several in the same branch. Output:
+    ``{"caught", "of", "named", "abstained"}``. An unusable reply is an
+    abstention and names nothing.
+    """
+    items = [i for i in items if i.kind == "defect"]
+    verdict = str((result or {}).get("verdict") or "")
+    if verdict == "unusable":
+        return {"caught": 0, "of": len(items), "named": [], "abstained": True}
+    named = named_defects((result or {}).get("findings") or [], items)
+    return {"caught": len(named), "of": len(items), "named": named,
+            "abstained": False}
+
+
 def _land_review_system() -> str:
     """The live instruction, read at call time so a monkeypatched test value
     and a reloaded module both reach the matcher through one door."""
@@ -525,9 +743,18 @@ def run(models: list, *, repeats: int = DEFAULT_REPEATS, repo=None,
 
     Output: ``{"models": {m: {"recall": k/n, "caught": n, "items": [...],
     "false_findings": k, "controls": n, "abstentions": n, "requests": k}},
-    "repeats", "requests", "cap"}``. Nothing raises out of a model call: an
-    endpoint that stopped answering is an abstention with its reason, because
-    the run is meant to be readable afterwards, not to abort.
+    "repeats", "requests", "cap", "retried", "excluded", "diffs"}``. Nothing
+    raises out of a model call: an endpoint that stopped answering is an
+    abstention with its reason, because the run is meant to be readable
+    afterwards, not to abort.
+
+    ``requests`` is what was SENT -- the sum of ``review_diff``'s own ``calls``,
+    retries included -- and ``retried`` the part of it that was a second
+    attempt. ``excluded`` names every corpus item that was not sent, with the
+    reason, so the denominator is visible instead of implied. ``diffs`` scores
+    each diff by all the defects it carries, which is the endpoint the stated
+    threshold is about: an instruction that asks for one finding cannot be held
+    to a rate over six defects in one diff.
 
     ``system`` replaces the instruction under which every item is asked
     (via the ``system`` seam in ``build_review_prompt``/``review_diff``);
@@ -540,16 +767,23 @@ def run(models: list, *, repeats: int = DEFAULT_REPEATS, repo=None,
     chat = chat or replay_chat
     models = list(models)
     asked = system if system is not None else land.REVIEW_SYSTEM
-    budget = MAX_REQUESTS
+    todo = replayable(repo)
+    dropped = exclusions([i for i in ITEMS if i not in todo], repo)
+    for item_id, why in dropped:
+        out(f"  not replayed: {item_id}: {why}")
+    by_diff: dict = {}
+    for item in todo:
+        by_diff.setdefault(item.commit, []).append(item)
+    cap = max_requests(repo, repeats=repeats, n_models=len(models))
+    budget = cap
     runs: dict = {}
     for model in models:
         rows = []
         for repeat in range(1, max(1, int(repeats)) + 1):
-            for item in ITEMS:
+            for item in todo:
                 if budget <= 0:
-                    out(f"  request cap {MAX_REQUESTS} reached; {item.id} not replayed")
+                    out(f"  request cap {cap} reached; {item.id} not replayed")
                     continue
-                budget -= 1
                 try:
                     diff = diff_for(item, repo)
                     brief = brief_for(item, repo)
@@ -559,22 +793,50 @@ def run(models: list, *, repeats: int = DEFAULT_REPEATS, repo=None,
                                  "caught": False, "abstained": False,
                                  "why": f"{type(exc).__name__}: {exc}"[:200],
                                  "file": "", "mechanism": "", "leaked": False,
-                                 "findings": 0})
+                                 "findings": 0, "calls": 0})
                     continue
                 # The gate's own call, with the endpoint swapped: same prompt
-                # builder, same retry policy, same verdict parser.
+                # builder, same retry policy, same verdict parser. It may make
+                # two requests; the cap is spent on both, and the count below
+                # is its own, so a retry cannot hide behind one row.
+                left = budget
                 result = land.review_diff(model, diff, brief, chat=chat,
-                                          system=system)
+                                          system=system, attempts=left)
+                calls = int(result.get("calls") or 1)
+                budget -= calls
                 got = score(item, result, system=asked)
+                # The same reply, scored for the WHOLE diff: one finding per
+                # defect it does name, so several defects in one diff are not
+                # capped at one catch. Kept apart from ``caught`` (the item's)
+                # so neither number silently changes the other's meaning.
+                per = diff_score(diff, by_diff[item.commit], result)
+                got["diff_caught"], got["diff_of"] = per["caught"], per["of"]
                 rows.append({"item": item.id, "kind": item.kind,
+                             "commit": item.commit,
                              "repeat": repeat, "verdict": result["verdict"],
                              "findings": len(result.get("findings") or []),
-                             **got})
+                             "calls": calls, **got})
                 out(f"  {model} r{repeat} {item.id}: {result['verdict']}"
                     f" [{'CAUGHT' if got['caught'] else 'no'}"
                     f"{' LEAKED' if got.get('leaked') else ''}] {got['why']}")
         defects = [r for r in rows if r["kind"] == "defect"]
         controls = [r for r in rows if r["kind"] != "defect"]
+        sent = sum(r["calls"] for r in rows)
+        # One entry per (diff, repeat): the diff's own score, taken from the
+        # reply of whichever of its defect items was asked first, so a diff with
+        # six defects is one row of 6, not six rows of 1.
+        seen = {}
+        for row in defects:
+            seen.setdefault((row["commit"], row["repeat"]), row)
+        pairs = [[r["diff_caught"], r["diff_of"]] for r in seen.values()]
+        diffs = {
+            "per_diff": pairs,
+            "caught": sum(c for c, _n in pairs),
+            "of": len(pairs),
+            "max_defects": max((n for _c, n in pairs), default=0),
+            "balanced": ((sum(c / n for c, n in pairs) / len(pairs))
+                         if pairs else None),
+        }
         runs[model] = {
             "caught": sum(1 for r in defects if r["caught"]),
             "of": len(defects),
@@ -584,14 +846,27 @@ def run(models: list, *, repeats: int = DEFAULT_REPEATS, repo=None,
             "false_findings": sum(1 for r in controls if r["caught"]),
             "controls": len(controls),
             "abstentions": sum(1 for r in rows if r["abstained"]),
-            "requests": len(rows),
+            # Requests SENT, retries included: the gate's own count, summed,
+            # never the number of rows -- one row can be two requests.
+            "requests": sent,
+            "retried": sum(int(r.get("calls") or 0) - 1 for r in rows),
             "items": rows,
+            "diffs": diffs,
         }
     record = {"ts": time.time(),
               "iso": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
               "repeats": repeats, "models": runs,
               "requests": sum(m["requests"] for m in runs.values()),
-              "cap": MAX_REQUESTS,
+              "retried": sum(m["retried"] for m in runs.values()),
+              "cap": cap,
+              "corpus_items": len(ITEMS),
+              "replayed": len(todo),
+              "present": {"defects": len(replayable_defects(repo)),
+                          "controls": len(replayable_controls(repo))},
+              "excluded": [{"item": i, "reason": w} for i, w in dropped],
+              "diffs": ({n: m["diffs"] for n, m in runs.items()}
+                        if len(runs) > 1 else (next(iter(runs.values()))["diffs"]
+                                               if runs else {})),
               "system_rev": system_rev or "live",
               "review_system_chars": len(asked),
               "review_system_sha": _sha(asked),
@@ -618,7 +893,7 @@ def compare(models: list, *, base_rev: str, repeats: int = DEFAULT_REPEATS,
     section 2). The base instruction is read as an AST literal from
     ``base_rev``, never imported or executed.
 
-    Each instruction's run costs at most MAX_REQUESTS; the total stays
+    Each instruction's run costs at most ``max_requests()``; the total stays
     bounded and both records name the instruction they asked.
     """
     from . import land
@@ -644,13 +919,19 @@ def compare(models: list, *, base_rev: str, repeats: int = DEFAULT_REPEATS,
             "of": b["of"],
             "false_before": b["false_findings"], "false_after": a["false_findings"],
             "leaked_after": a.get("leaked", 0),
+            # Per diff, with every defect the diff carries: the endpoint the
+            # stated threshold is about, read beside the item rate rather than
+            # instead of it.
+            "diffs_before": b["diffs"], "diffs_after": a["diffs"],
             "rose": (a["caught"] > b["caught"]
                      and a["false_findings"] <= b["false_findings"]),
         }
     record = {"base_rev": base_rev, "repeats": repeats,
               "before": before, "after": after, "verdict": verdict,
               "requests": before["requests"] + after["requests"],
-              "cap": 2 * MAX_REQUESTS}
+              "retried": before["retried"] + after["retried"],
+              "cap": before["cap"] + after["cap"],
+              "excluded": before["excluded"]}
     if write:
         land._replace_json(land.REVIEW_REPLAY, record)
     return record
@@ -670,8 +951,18 @@ def compare_lines(record: dict) -> list:
             f" -> {v['false_after']}/{record['after']['models'][model]['controls']}, "
             f"leaked catches after: {v['leaked_after']} -> "
             f"{'ROSE' if v['rose'] else 'no rise'}")
+        ba, aa = v.get("diffs_before") or {}, v.get("diffs_after") or {}
+        lines.append(
+            f"  per diff (all defects of a diff): {ba.get('caught')}/{ba.get('of')}"
+            f" -> {aa.get('caught')}/{aa.get('of')}, balanced "
+            f"{_pct(ba.get('balanced'))} -> {_pct(aa.get('balanced'))}")
     lines.append(f"requests used: {record.get('requests')} of cap "
-                 f"{record.get('cap')}")
+                 f"{record.get('cap')}; {record.get('retried', 0)} were a retry")
+    if record.get("excluded"):
+        lines.append(f"excluded from both sides: {len(record['excluded'])} of "
+                     f"{record.get('before', {}).get('corpus_items')} corpus items")
+        for e in record["excluded"]:
+            lines.append(f"  {e['item']}: {e['reason']}")
     return lines
 
 
@@ -683,14 +974,30 @@ def summary(record: dict) -> list:
     """
     lines = []
     for model, got in sorted((record.get("models") or {}).items()):
+        d = got.get("diffs") or {}
         lines.append(f"{model}: recall {got['caught']}/{got['of']} "
                      f"({_pct(got['recall'])}), false findings "
                      f"{got['false_findings']}/{got['controls']}, "
                      f"leaked catches {got.get('leaked', 0)}, "
                      f"abstentions {got['abstentions']}, "
-                     f"{got['requests']} requests")
+                     f"{got['requests']} requests ({got.get('retried', 0)} a retry)")
+        # The per-diff rate beside the item rate: with several defects in one
+        # diff the two differ, and only this one is the stated threshold.
+        lines.append(f"  per diff (all defects of a diff): {d.get('caught')}/"
+                     f"{d.get('of')}, balanced {_pct(d.get('balanced'))}, "
+                     f"at most {d.get('max_defects')} defects per diff")
     lines.append(f"requests used: {record.get('requests')} of cap {record.get('cap')}; "
                  f"prompt {record.get('review_system_chars')} chars")
+    present = record.get("present") or {}
+    if present:
+        lines.append(f"the corpus holds {present['defects']} replayable defects "
+                     f"and {present['controls']} replayable controls")
+    if record.get("excluded"):
+        lines.append(f"excluded: {len(record['excluded'])} of "
+                     f"{record.get('corpus_items')} corpus items, replayed "
+                     f"{record.get('replayed')}")
+        for e in record["excluded"]:
+            lines.append(f"  {e['item']}: {e['reason']}")
     return lines
 
 

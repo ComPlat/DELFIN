@@ -3000,9 +3000,11 @@ def main(argv=None):
             # numbers from two instructions over the same items -- this is the
             # run that produces both, the base instruction read from history
             # as data, never executed.
-            print(f"comparing: {len(replay.items())} diffs x {len(models)} "
-                  f"model(s) x {repeats} repeat(s) x 2 instructions; "
-                  f"at most {2 * replay.MAX_REQUESTS} requests", flush=True)
+            cap = replay.max_requests(repeats=repeats, n_models=len(models))
+            print(f"comparing: {len(replay.replayable())} of the corpus diffs "
+                  f"x {len(models)} model(s) x {repeats} repeat(s) x 2 "
+                  f"instructions; at most {2 * cap} requests, retries "
+                  "included", flush=True)
             try:
                 record = replay.compare(models, base_rev=compare_rev,
                                         repeats=repeats)
@@ -3013,9 +3015,11 @@ def main(argv=None):
                 print(line, flush=True)
             print(f"record: {REVIEW_REPLAY}", flush=True)
             return 0 if any(v["rose"] for v in record["verdict"].values()) else 1
-        print(f"replaying {len(replay.items())} diffs x {len(models)} model(s) x "
+        cap = replay.max_requests(repeats=repeats, n_models=len(models))
+        print(f"replaying {len(replay.replayable())} of the "
+              f"{len(replay.ITEMS)} corpus diffs x {len(models)} model(s) x "
               f"{repeats} repeat(s) on {replay.REPLAY_PROVIDER}; "
-              f"at most {replay.MAX_REQUESTS} requests", flush=True)
+              f"at most {cap} requests, retries included", flush=True)
         try:
             record = replay.run(models, repeats=repeats)
         except RuntimeError as exc:

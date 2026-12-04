@@ -78,7 +78,11 @@ def test_compare_reports_recall_before_and_after_on_the_same_items(
     """
     out = tmp_path / "review_replay.json"
     monkeypatch.setattr(pr_bot, "REVIEW_REPLAY", out)
-    item_id = "1011-load-cell-skips-its-own-preset"
+    # A defect item the base ref can actually replay: the rise this test
+    # measures has to come from a diff both sides were asked, and the #1011
+    # items come from a branch head that never reached the trunk, so they are
+    # excluded from both sides now.
+    item_id = replay.replayable_defects()[0].id
     # A phrase the branch instruction carries. Chosen by reading both texts,
     # not by hoping: the assertion below fails loudly if it ever stops holding.
     marker = "MEASURE"
@@ -99,12 +103,12 @@ def test_compare_reports_recall_before_and_after_on_the_same_items(
     assert rec["base_rev"] == "origin/main"
     v = rec["verdict"]["alias-test"]
     assert (v["caught_before"], v["caught_after"]) == (0, 1), v
-    assert v["of"] == len(replay.items("defect"))
+    assert v["of"] == len(replay.replayable_defects())
     assert v["false_before"] == 0 and v["false_after"] == 0, v
     assert v["rose"] is True
     # Both sides were asked, and the cap covers both: the total is the sum.
-    assert rec["requests"] == 2 * len(replay.ITEMS)
-    assert rec["cap"] == 2 * replay.MAX_REQUESTS
+    assert rec["requests"] == 2 * len(replay.replayable())
+    assert rec["cap"] == 2 * replay.max_requests(repeats=1, n_models=1)
     # Each side names the instruction it asked, so a reader can tell which
     # number came from which text.
     assert rec["before"]["review_system_chars"] == len(base_prompt)
@@ -256,7 +260,7 @@ def test_the_replay_runs_with_no_history_at_all(tmp_path, monkeypatch):
                         lambda model, messages, timeout=None: json.dumps(
                             {"verdict": "pass", "findings": []}))
     record = replay.run(["alias-test"], repeats=1, write=True)
-    assert record["requests"] == len(replay.ITEMS)
+    assert record["requests"] == len(replay.replayable())
     assert record["models"]["alias-test"]["abstentions"] == 0, (
         "items were unreadable without git history")
     assert all(r["verdict"] != "unusable"
