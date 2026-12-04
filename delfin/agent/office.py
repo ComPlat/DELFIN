@@ -6091,6 +6091,103 @@ _LEDGERS: dict[str, _ScopeLedger] = {}
 _LEDGER_TICK = 0        # recency counter for scope eviction
 _LEDGER_TURN = 0        # turn counter, so one session's tokens stay distinct
 
+# What this SESSION's READS produced, kept apart from any one turn's
+# ledger. The turn ledger answers "did THIS turn produce it"; this pool
+# answers the question a lab user actually gets caveated for: restating a
+# row count, or quoting a value, from a file read one turn earlier. The
+# read happened; the number is evidence for the whole session, and
+# dropping it at the turn boundary made a correct restatement look
+# invented. Only what a read READ belongs here — a total sum_column
+# COMPUTED stays tied to its turn (reset_figure_ledger documents that a
+# stale computed total must not ground a later claim). Bounded
+# oldest-first, so a long session cannot grow it without limit.
+MAX_SESSION_FIGURES = 200
+MAX_SESSION_CELLS = 600
+MAX_SESSION_SCOPES = 32
+_SESSION_LEDGERS: dict[str, "_SessionPool"] = {}
+_SESSION_TICK = 0       # recency counter for session eviction
+
+
+@dataclass
+class _SessionPool:
+    """What one session's office tools produced.
+
+    Aggregates (a sum, a row count, a page count) and the cells of a grid
+    are kept apart: a count claim is grounded only by something that
+    COUNTED — measured on the fixture workbooks, letting the values of a
+    read grid ground a count matched 87% of random integers below 300.
+    """
+
+    aggregates: list["ToolFigure"] = _field(default_factory=list)
+    cells: list["ToolFigure"] = _field(default_factory=list)
+    seq: int = 0
+
+
+def _session_id_of(token: str) -> str:
+    """The session half of a ``session#turn`` token, or "" for none.
+
+    Tokens minted by ``begin_figure_turn`` always carry the separator; a
+    bare token (a hand-built one, a thread fallback) names no session and
+    grounds nothing beyond its own turn.
+    """
+    text = str(token or "")
+    return text.split("#", 1)[0] if "#" in text else ""
+
+
+def _remember_session_figures(token: str,
+                              found: list["ToolFigure"]) -> None:
+    """Carry what a READ produced into the session's pool.
+
+    The read happened, and a later turn restating the file's row count or
+    quoting a value out of it is restating EVIDENCE, not inventing a
+    number. Only read figures cross the turn boundary: a total a tool
+    COMPUTED belongs to its turn, which is the rule the ledger-reset
+    helper documents. Called from the same place the turn ledger is filled, so
+    nothing else has to remember to fill this one. Never raises.
+    """
+    global _SESSION_TICK
+    try:
+        sid = _session_id_of(token)
+        found = [f for f in found if f.tool == "read_document"]
+        if not sid or not found:
+            return
+        with _LEDGER_LOCK:
+            pool = _SESSION_LEDGERS.get(sid)
+            if pool is None:
+                pool = _SESSION_LEDGERS[sid] = _SessionPool()
+            _SESSION_TICK += 1
+            pool.seq = _SESSION_TICK
+            for figure in found:
+                if figure.kind == "cell":
+                    if len(pool.cells) < MAX_SESSION_CELLS:
+                        pool.cells.append(figure)
+                elif len(pool.aggregates) < MAX_SESSION_FIGURES:
+                    pool.aggregates.append(figure)
+            if len(_SESSION_LEDGERS) > MAX_SESSION_SCOPES:
+                stale = sorted(_SESSION_LEDGERS,
+                               key=lambda key: _SESSION_LEDGERS[key].seq)
+                for key in stale[:len(_SESSION_LEDGERS) - MAX_SESSION_SCOPES]:
+                    if key != sid:
+                        _SESSION_LEDGERS.pop(key, None)
+    except Exception:
+        return
+
+
+def _session_figures(token: str) -> list["ToolFigure"]:
+    """This session's earlier tool figures, aggregates first. Never raises."""
+    try:
+        sid = _session_id_of(token)
+        if not sid:
+            return []
+        with _LEDGER_LOCK:
+            pool = _SESSION_LEDGERS.get(sid)
+            if pool is None:
+                return []
+            return list(pool.aggregates) + list(pool.cells)
+    except Exception:
+        return []
+
+
 # The scope the current thread records under. The engine sets it at the
 # turn boundary; anything recording without one — a background sub-agent
 # on its own thread — falls back to its thread, which is what keeps its
@@ -6322,6 +6419,7 @@ def record_tool_figures(tool: str, result: Any,
             room = MAX_LEDGER_FIGURES - len(entry.figures)
             if room > 0:
                 entry.figures.extend(found[:room])
+        _remember_session_figures(scope, found[:MAX_LEDGER_FIGURES])
         return found
     except Exception:
         return []
@@ -6586,6 +6684,17 @@ def _matches(readings: list[tuple[float, float]], values) -> bool:
 # a large enough base would make every stated number "derivable".
 MAX_DERIVATION_BASE = 24
 
+# How many grid cells may take part in a QUOTIENT, and only a quotient.
+# A share of two values of a table that was read (2.30e6 / 8.39e6 = 27,4 %)
+# is the arithmetic the user asked for, so cells may not stay out of the
+# ratio base entirely — but pairing hundreds of them would make anything
+# derivable. The base is therefore the first few cells of EACH read (a
+# later read must not squeeze the numbers out of the first one), under a
+# session-wide cap; the operation is a division, and sums and differences
+# stay cell-free.
+MAX_CELL_RATIO_BASE = 8         # per read
+MAX_CELL_RATIO_TOTAL = 32       # per answer check
+
 
 def _derived_values(
     figures: list["ToolFigure"], *, counts_only: bool = False,
@@ -6595,9 +6704,12 @@ def _derived_values(
     An answer that reports the difference between two totals, the share
     one count is of another, or a per-unit value has computed it from
     figures the tools DID return. Requiring it verbatim would flag exactly
-    the arithmetic the user asked for. Cell values stay out of the base:
-    there are hundreds of them, and pairing those would make anything
-    derivable.
+    the arithmetic the user asked for. Cell values stay out of the SUM and
+    difference base: there are hundreds of them, and pairing those would
+    make anything derivable. They enter the ratio base through a separate,
+    small, read-ordered cap (``MAX_CELL_RATIO_BASE``), because a share of
+    two cells of a table that was read is a real derivation — the field
+    case was 2.30e6 / 8.39e6 = 27,4 %.
 
     ``counts_only`` is for a claim that counts things. A derived count is
     an addition or a subtraction of counts ("148 minus 31 offene"); a
@@ -6607,8 +6719,20 @@ def _derived_values(
     integer is matched to half a unit.
     """
     base: list[float] = []
+    cells: list[float] = []
+    per_read: dict[str, int] = {}
     for figure in figures:
-        if figure.kind == "cell" or (counts_only and figure.kind != "count"):
+        if counts_only and figure.kind != "count":
+            continue
+        if figure.kind == "cell":
+            # Grouped by the read that produced the cell: the first few
+            # cells of EVERY read in the pool, not the first few of
+            # whichever read happens to sort first.
+            taken = per_read.get(figure.label, 0)
+            if (taken < MAX_CELL_RATIO_BASE
+                    and len(cells) < MAX_CELL_RATIO_TOTAL):
+                per_read[figure.label] = taken + 1
+                cells.append(figure.value)
             continue
         if figure.value not in base:
             base.append(figure.value)
@@ -6625,6 +6749,14 @@ def _derived_values(
     for a in base:
         for b in base:
             if b:
+                out.append(a / b)
+                out.append(a / b * 100.0)
+    # Cell quotients: cells against cells and cells against the
+    # aggregates, both directions, division only.
+    both = cells + base
+    for a in both:
+        for b in both:
+            if b and (a in cells or b in cells):
                 out.append(a / b)
                 out.append(a / b * 100.0)
     return out
@@ -6762,7 +6894,11 @@ def scan_answer_for_unledgered_figures(
 
       * a tool returned it this turn — the ledger, under either reading of
         a German number and within the precision it was written to;
-      * it is derivable from two figures the tools returned;
+      * a tool READ it earlier in this session — reading is evidence that
+        outlives its turn (a restated row count, a quoted table value);
+      * it is derivable — a sum, difference, or quotient within the
+        rounding it was written to — from figures the tools returned
+        this turn or read earlier in the session;
       * the user typed it in their own message;
       * it was already stated earlier in the conversation.
 
@@ -6800,6 +6936,14 @@ def scan_answer_for_unledgered_figures(
         # tool, and that is exactly what the cell values are for.
         values = [f.value for f in known]
         counts = [f.value for f in known if f.kind == "count"]
+        # This session's earlier READS ground a restatement too: reading
+        # is evidence that outlives the turn that did it (the field case:
+        # a row count and an m/z value stated turns after the read).
+        # Aggregates only for a count claim — same rule, same measured
+        # 87% reason as above.
+        earlier = _session_figures(_scope(token))
+        values = values + [f.value for f in earlier]
+        counts = counts + [f.value for f in earlier if f.kind == "count"]
         # An extreme is the one claim a value cannot ground by being
         # present. "Die höchste Buchung ist 1.234,50" is backed by that
         # number appearing in the grid only if the grid was the whole
@@ -6843,7 +6987,7 @@ def scan_answer_for_unledgered_figures(
             counts_only = kind == "count"
             if counts_only not in derived:
                 derived[counts_only] = _derived_values(
-                    known, counts_only=counts_only)
+                    known + earlier, counts_only=counts_only)
             if _matches(readings, derived[counts_only]):
                 continue
             flags.append(FigureFlag(figure=figure, kind=kind,

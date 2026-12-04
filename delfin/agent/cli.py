@@ -205,6 +205,19 @@ def _build_engine(args: argparse.Namespace):
         # CLIClient refuses to exist without its program.
         _exit_when_no_model(args, None, backend, provider, model)
         raise
+    # A NORMAL SESSION keeps the endpoint's response cache -- a resumed
+    # identical request may legitimately be served from it -- but it
+    # still gets the replay NAMING: when a retry re-sends a request
+    # already answered, the run record says so instead of booking the
+    # replayed text as model progress. measuring=False is the whole
+    # difference from the benchmark factory, which marks its engines.
+    from . import response_cache as _rc
+    # An engine that carries no API client (a CLI backend, or a stand-in in a
+    # test) has no request exit to wrap: install() returns for it, and the
+    # attribute is read without raising. A session's engine always has one.
+    _client = getattr(engine, "client", None)
+    if _client is not None:
+        _rc.install(_client, measuring=False)
     _exit_when_no_model(args, engine, backend, provider, model)
     _apply_run_budget(engine, args)
     _apply_tool_surface(engine, args)
@@ -862,6 +875,20 @@ def _run_once(engine, prompt: str, *, max_tokens: int = 4096,
                                 None) is not None,
             tool_calls=tool_calls) or _engine_stop)
 
+    # The engine's own stop reason, BEFORE ``classify`` folds it. The
+    # returned ``stop_reason`` is a verdict (``no_progress_loop`` and
+    # ``consecutive_identical_errors`` both arrive as "error"), which is
+    # right for an exit code and wrong for a measurement: the benchmark's
+    # loop counters ask WHICH loop ended the attempt, and it read the
+    # folded word, so a real loop counted as 0 forever -- only a test
+    # double writing the field by hand could make it rise. Carried on the
+    # ENGINE for the same reason ``_tools_after_last_text`` is: the
+    # returned dict's keys are pinned to ``repl.TURN_KEYS``.
+    try:
+        setattr(engine, "_turn_stop_reason_raw", _engine_stop)
+    except (AttributeError, TypeError):
+        pass
+
     return {
         "text": _text,
         "tool_calls": tool_calls,
@@ -1315,6 +1342,14 @@ def _end_session(engine, sid: str, repo: Path, *, task: str, failed: bool,
                 # default applied" instead of leaving the field
                 # unresolved -- which read as an oversight.
                 "sampling": getattr(client, "sampling_record", None),
+                # What the endpoint's response cache was asked to do for
+                # this run, and whether any retry replayed an answered
+                # request. Both are the client's own facts, read where
+                # sampling is read; absent (None) on a client that never
+                # carried the wrapper, which is itself the truth.
+                "response_cache": getattr(client, "cache_record", None),
+                "identical_retry": getattr(
+                    client, "identical_retry_record", None),
                 "temperature": getattr(engine_, "temperature", None)
                 or getattr(client, "temperature", None),
                 "seed": getattr(engine_, "seed", None)
@@ -3188,6 +3223,40 @@ def _run_usage_subcommand(args: argparse.Namespace) -> int:
     )
 
 
+def _run_scoreboard_subcommand(args: argparse.Namespace) -> int:
+    """The `scoreboard` subcommand: per model, what the stores recorded.
+
+    Registration and argument parsing live in build_parser(); the report
+    itself lives in scoreboard so it can be tested without a parser.
+    Read-only by construction: it opens three existing local stores and
+    prints counts. No message contents, no model call, no API spend --
+    which is why it stays on whatever node it was typed on.
+    """
+    import time as _time
+
+    from . import round_report as _rpt
+    from . import scoreboard as _sb
+
+    since_s = _sb.DEFAULT_WINDOW_S
+    raw = (getattr(args, "since", "") or "").strip()
+    if raw:
+        try:
+            # The same parser `friction --since` uses: a relative span
+            # (12h / 3d) or an ISO-ish date. A bare date is midnight UTC
+            # there, and re-deriving it here would make two reports of the
+            # same window disagree about where it starts.
+            since_s = max(0.0, _time.time() - _rpt.parse_since(raw))
+        except ValueError as exc:
+            print(f"scoreboard: {exc}", file=sys.stderr)
+            return 2
+    data = _sb.collect(since_s=since_s)
+    if getattr(args, "scoreboard_json", False):
+        print(json.dumps(data, indent=1))
+        return 0
+    print(_sb.format_table(data))
+    return 0
+
+
 def _parse_since(raw: str) -> float | None:
     """Seconds-since-epoch window for a ``--since`` value, or None.
 
@@ -3250,6 +3319,16 @@ def cmd_bench(args: argparse.Namespace) -> int:
         return 0
 
     if action in ("gate", "set-baseline"):
+        # `bench gate` carries two questions, told apart by what the positional
+        # is. A file that exists is the older one — judge this finished run
+        # against the committed reference — and goes to _cmd_bench_baseline
+        # unchanged. A git ref is the newer one: run the FIXED foundation suite
+        # on main and on the branch and answer PASS or WORSE per task. The
+        # distinction is the old code's own question (`_resolve_run_file`
+        # checks existence too), so no existing invocation changes meaning.
+        from . import bench_gate as _bgate
+        if action == "gate" and _bgate._is_branch_form(args):
+            return _bgate.cli_gate(args)
         return _cmd_bench_baseline(args, action)
 
     if action == "audit":
@@ -3546,16 +3625,10 @@ def cmd_bench(args: argparse.Namespace) -> int:
           f"avg-quality {s['avg_quality']:.1f}   "
           f"total ${s['total_cost_usd']:.4f}   "
           f"{s['total_duration_s']:.1f}s")
-    # The stricter, alongside readings over the same repeats (empty only
-    # in a no-op run, so guard the keys a summarise_run always now emits).
-    if s.get("n_tasks"):
-        print(f"   pass@k {s['n_pass_at_k']}/{s['n_tasks']} "
-              f"({s['pass_at_k_rate']:.0%} >=1 repeat)   "
-              f"pass^k  {s['n_pass_pow_k']}/{s['n_tasks']} "
-              f"({s['pass_pow_k_rate']:.0%} ALL repeats)")
     # Said out loud, never folded into the rate: a run that could not
     # reach the model measured nothing, and a summary that hides that is
-    # how an outage becomes a baseline.
+    # how an outage becomes a baseline. Kept directly beside the rate for
+    # the same reason: it is the reader's first question about it.
     if s.get("n_unmeasured"):
         print(f"  ⚠️  {s['n_unmeasured']} task(s) NOT MEASURED — the request "
               f"never reached the model (endpoint unavailable, connection "
@@ -3563,6 +3636,30 @@ def cmd_bench(args: argparse.Namespace) -> int:
         for _tid in s.get("unmeasured_tasks") or []:
             print(f"       {_tid}")
         print("     Re-run them before comparing this to anything.")
+    # How the attempts ended, beside the rate. A task that looped five
+    # rounds on one read and a task that answered nothing both sit in the
+    # pass rate as an ordinary failure; these three say which happened.
+    # The gate covers all three counters, not only the stop reason. Measured
+    # on the shipped printer: a run of silent ends printed NOTHING -- a
+    # silent end is exactly an attempt that reported no stop reason, so
+    # keying the line on n_stop_reasons_known hid the one phenomenon the
+    # counters exist to expose (n_silent_ends was 1, n_stop_reasons_known 0).
+    # A zero is still not printed for a record that measured nothing: the
+    # line appears when any of the three actually counted something.
+    if (s.get("n_stop_reasons_known") or s.get("n_silent_ends")
+            or s.get("n_no_progress_loop") or s.get("n_identical_rounds")):
+        print(f"   silent ends {s['n_silent_ends']}   "
+              f"no-progress loops {s['n_no_progress_loop']}   "
+              f"identical-error loops {s['n_identical_rounds']}   "
+              f"(stop reason known on "
+              f"{s['n_stop_reasons_known']}/{s['n_tasks']} task(s))")
+    # The stricter, alongside readings over the same repeats (empty only
+    # in a no-op run, so guard the keys a summarise_run always now emits).
+    if s.get("n_tasks"):
+        print(f"   pass@k {s['n_pass_at_k']}/{s['n_tasks']} "
+              f"({s['pass_at_k_rate']:.0%} >=1 repeat)   "
+              f"pass^k  {s['n_pass_pow_k']}/{s['n_tasks']} "
+              f"({s['pass_pow_k_rate']:.0%} ALL repeats)")
     # The cost side, printed whether or not anything went wrong. The rate
     # above cannot move when an answer grows a third hedge or a guard
     # starts refusing honest work -- these are the only numbers that can,
@@ -5440,9 +5537,57 @@ def _print_session_load(watch_seconds: float) -> None:
         _time.sleep(watch_seconds)
 
 
+def _run_sessions_audit(args: argparse.Namespace) -> int:
+    """``sessions audit``: the behaviour watcher, read-only.
+
+    With ``--folder`` audits that folder (a delfin-review copy root, a
+    service-log dir, or a plain store tree); without it, this account's
+    own stores. Exit 0 when the audit ran (findings or none), 2 when a
+    named folder does not exist. Nothing is written and nothing leaves
+    the machine. Imported here, not at module scope: cli.py defers what
+    only one subcommand needs.
+    """
+    from . import session_audit as _audit
+
+    folder = str(getattr(args, "folder", "") or "")
+    if folder:
+        p = Path(folder).expanduser()
+        if not p.is_dir():
+            print(f"sessions audit: no such folder: {folder}",
+                  file=sys.stderr)
+            return 2
+        stores = [p]
+    else:
+        stores = list(_audit.default_stores())
+    since = float(getattr(args, "since_hours", 0.0) or 0.0)
+    report = _audit.empty_report()
+    for store in stores:
+        one = _audit.audit_folder(store, since_hours=since)
+        report["sessions"] += one["sessions"]
+        report["findings"].extend(one["findings"])
+        report["notes"].extend(one["notes"])
+        for rule, n in one["counts"].items():
+            report["counts"][rule] += n
+    if getattr(args, "audit_json", False):
+        print(json.dumps(report, ensure_ascii=False))
+        return 0
+    if not stores:
+        print("sessions audit: no session stores found here yet.")
+        return 0
+    for line in _audit.format_lines(report):
+        print(line)
+    return 0
+
+
 def cmd_sessions(args: argparse.Namespace) -> int:
     """What ran here before, as a table that says how to come back."""
     from . import cli_resume as _cr
+
+    # The audit verb reads the behaviour of the saved sessions instead
+    # of listing them; it branches first so the listing below is exactly
+    # what it was.
+    if getattr(args, "sessions_action", None) == "audit":
+        return _run_sessions_audit(args)
 
     watch = getattr(args, "watch", None)
     if getattr(args, "load", False) or watch:
@@ -6650,6 +6795,34 @@ def build_parser() -> argparse.ArgumentParser:
                             help="Reference file (default: the committed one)")
     bench_gate.add_argument("--runs-dir", default="", dest="runs_dir")
     bench_gate.add_argument("--json", action="store_true")
+    # The branch form (package b1). Deliberately NOT added to
+    # ``_AGENT_READ_ONLY_SUBCOMMANDS`` in api_client.py: that entry admits a
+    # bare positional, so `bench gate <branch>` alone would reach the bash gate
+    # already classified read-only — and this form spends API calls on BOTH
+    # sides. The rule is structural rather than a second list to keep in step:
+    # the branch form refuses until `--yes` is present, and `--yes` is not in
+    # that entry's alternation, so every command that can actually reach the
+    # spending path fails the read-only pattern and goes to the dialog. The
+    # never-worse counterpart is asserted in
+    # tests/test_the_foundation_gate_asks_before_it_spends.py: a run-file
+    # positional stays read-only.
+    bench_gate.add_argument(
+        "--branch", default="", dest="branch",
+        help="Judge this branch against --base by running the fixed "
+             "foundation suite on both sides")
+    bench_gate.add_argument(
+        "--base", default="origin/main",
+        help="The side a branch must not fall behind (default: origin/main)")
+    bench_gate.add_argument(
+        "--repeats", type=int, default=3,
+        help="Samples per side for every task (floor 3; default 3)")
+    bench_gate.add_argument(
+        "--out", default="",
+        help="Write the measurement to this JSON file")
+    bench_gate.add_argument(
+        "--yes", action="store_true",
+        help="Confirm the spend. Required with a branch: each side runs the "
+             "whole suite on a real model")
     bench_gate.set_defaults(bench_action="gate")
 
     bench_rebase = bench_sub.add_parser(
@@ -7065,6 +7238,26 @@ def build_parser() -> argparse.ArgumentParser:
         help=f"Mark groups below N rows (default: "
              f"{_report_costs.MIN_GROUP_ROWS})")
     usage_p.set_defaults(func=_run_usage_subcommand)
+
+    # scoreboard — whether the base holds: per model, from the three stores
+    # that already exist, the turn count, the failure rate by error_type,
+    # silent ends, the two loop stops and the role the turns ran as. Counts
+    # only, so it never carries a prompt or an answer. Light like `usage`:
+    # it reads local JSONL and prints, so it stays off the login-node rule.
+    sb_p = sub.add_parser(
+        "scoreboard",
+        help="Per model: turns, failures by error_type, silent ends, loop "
+             "stops, and the specialist reached -- counts from the "
+             "existing stores, no model call",
+    )
+    sb_p.add_argument(
+        "--since", default="", metavar="SPAN",
+        help="Window: a span (12h, 3d) or a date (2026-09-18). "
+             "Default: the last 7 days")
+    sb_p.add_argument(
+        "--json", action="store_true", dest="scoreboard_json",
+        help="Print the report as JSON instead of a table")
+    sb_p.set_defaults(func=_run_scoreboard_subcommand)
 
     # approvals — the other side of a supervised headless session
     appr = sub.add_parser(
@@ -7630,6 +7823,27 @@ def build_parser() -> argparse.ArgumentParser:
     sessions_p.add_argument("--watch", type=int, default=None, metavar="SECONDS",
                             help="With --load: repeat every SECONDS "
                                  "(Ctrl-C to stop)")
+    # audit — the behaviour watcher over the records that exist already.
+    # An optional verb, so a bare `sessions` keeps listing (dest None
+    # when no verb is given). Read-only; stdout only.
+    sess_sub = sessions_p.add_subparsers(dest="sessions_action",
+                                         required=False)
+    sess_audit = sess_sub.add_parser(
+        "audit",
+        help="Read-only: one line per behaviour finding in the saved "
+             "sessions (a tool described but never called, no-op shell "
+             "runs, a turn that ground without answering, ...)")
+    sess_audit.add_argument(
+        "--since", type=float, default=0.0, metavar="HOURS", dest="since_hours",
+        help="Only findings whose record is younger than HOURS "
+             "(default: all)")
+    sess_audit.add_argument(
+        "--folder", default="", metavar="PATH",
+        help="Audit this folder's session stores instead of this "
+             "account's own (e.g. a delfin-review copy root)")
+    sess_audit.add_argument(
+        "--json", action="store_true", dest="audit_json",
+        help="Print the report as JSON instead of lines")
     sessions_p.set_defaults(func=cmd_sessions)
 
     # trace — one run read as a trace (OT1): text timeline from the

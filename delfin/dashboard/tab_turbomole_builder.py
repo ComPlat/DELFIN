@@ -1,6 +1,7 @@
 """TURBOMOLE Builder tab: interactive define + job submission (SLURM only)."""
 
 import html as _html
+from . import output_guard
 import json
 import logging
 import time as _time
@@ -157,7 +158,7 @@ def create_tab(ctx):
     tm_slurm_time = widgets.Text(value='48:00:00', description='Time Limit:',
                                  layout=widgets.Layout(width='180px'))
 
-    tm_define_output = widgets.Output(
+    tm_define_output = output_guard.guarded_output(
         layout=widgets.Layout(
             width='90%', height='400px', border='1px solid #333',
             overflow='auto', padding='5px', flex='0 0 320px',
@@ -213,7 +214,7 @@ def create_tab(ctx):
         description='Replay', button_style='warning', icon='play',
         layout=widgets.Layout(width='100px'),
     )
-    tm_mol_output = widgets.Output(layout=widgets.Layout(
+    tm_mol_output = output_guard.guarded_output(layout=widgets.Layout(
         width='100%', min_height='300px', border='2px solid #1976d2', overflow='hidden',
     ))
 

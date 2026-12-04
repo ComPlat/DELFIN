@@ -140,6 +140,12 @@ def describe(element: str, body: dict) -> str:
     """What will be written, in one sentence a person can check."""
     kind = str(element or "").strip().lower()
     name = str(body.get("name") or "").strip() or "(unnamed)"
+    att = body.get("attachment")
+    if isinstance(att, dict):
+        src = str(att.get("source") or "").strip() or "bytes the agent held"
+        return (f"attachment {name!r} from {src} ({att.get('bytes')} bytes, "
+                f"sha256 {str(att.get('sha256') or '')[:12]}) onto {kind} "
+                f"{att.get('element_id')}")
     bits = [f"{kind} draft {name!r}"]
     if body.get("collection_id") is not None:
         bits.append(f"in collection {body['collection_id']}")
@@ -187,6 +193,22 @@ def file_request(*, digest_: str, person: str, session: str,
             "created": now, "expires": now + TTL_S, "status": "pending",
             "approver": "", "mac": "",
         }
+        # A draft whose structures were read off a page/figure and checked
+        # (eln_tools._draft refuses an unchecked one): the record the
+        # person runs `eln show` on names the source, so the approval is
+        # given knowing where the structures came from and that they were
+        # RDKit-checked (the full verdict travels in the body itself).
+        # An attachment: the person approving it sees which file it is
+        # (the model chooses the filename separately; the record used to
+        # name only that, so 'ir_spectrum.csv' could carry any file).
+        att = body.get("attachment")
+        if isinstance(att, dict):
+            rec["attachment"] = {k: att.get(k) for k in
+                                 ("source", "bytes", "sha256", "element_id")}
+        check = body.get("scheme_check")
+        if isinstance(check, dict):
+            rec["scheme_source"] = str(check.get("source") or "")
+            rec["scheme_checked"] = bool(check.get("ok"))
         ledger[rid] = rec
         return dict(rec)
 
@@ -398,7 +420,7 @@ def describe_attachment(filename: str, content: bytes, *,
 
 def attach_file(client: "eln_api.Client", *, filename: str, content: bytes,
                 element_type: str, element_id: int, approval: str = "",
-                person: str = "", session: str = "") -> dict:
+                person: str = "", session: str = "", source: str = "") -> dict:
     """Attach one file to one element -- only against a person's approval.
 
     The same two-call shape as :func:`create_draft`, for the same reason:
@@ -435,7 +457,12 @@ def attach_file(client: "eln_api.Client", *, filename: str, content: bytes,
     if not approval:
         rec = file_request(digest_=digest_, person=who, session=session,
                            element=kind,
-                           body={"name": filename, "collection_id": element_id},
+                           body={"name": filename, "collection_id": element_id,
+                                 "attachment": {
+                                     "source": str(source or ""),
+                                     "bytes": len(data),
+                                     "sha256": hashlib.sha256(data).hexdigest(),
+                                     "element_id": element_id}},
                            base_url=client.base_url)
         raise WriteRefused(
             f"needs a person's approval. It would write "

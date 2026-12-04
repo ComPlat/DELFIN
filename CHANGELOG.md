@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed — a text write can no longer destroy a binary file, and undo returns its bytes
+
+- **`write_file` (and `edit_file`, `multi_edit`) refuse to replace an existing
+  container with text.** Asked to split a workbook into sheets, a model wrote
+  `"placeholder"` over the user's `namen.xlsx`; the tool answered "File
+  overwritten" and the data was gone. The check is a magic-number and NUL sniff
+  in the shared text writer, so every text tool inherits it; the refusal names
+  the library that owns the format (openpyxl, python-docx, pypdf, sqlite3) and
+  the new-file route. Writing a NEW file, or a text file, is unchanged.
+- **`undo_changes` restores the bytes the file had, not a re-encoding of them.**
+  The journal derived the pre-image's convention from the file as it looked
+  *after* the write, so an undo wrote different bytes and reported success: a
+  replaced workbook came back at its original size and corrupt ("Bad magic
+  number for central directory"), and a cp1252 text file whose new content
+  forced a UTF-8 fallback came back with every non-ASCII byte doubled. The
+  replaced bytes are now staged by the writer and recorded as they were.
+
 ### Changed — the answer to "what did you change" is verified, not just parsed
 
 - **One reader of the audit log.** `read_last_n` and the report's own parse
