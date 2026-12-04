@@ -274,6 +274,21 @@ def configure_parser(
     w.add_argument("--every", type=int, default=1, help="Minutes between ticks")
     w.add_argument("--systemd", action="store_true",
                    help="As a systemd user service that survives a reboot")
+    w = wsub.add_parser("table", help="The measured model per role (admission)",
+                        description=("The table that decides which model a swarm role runs "
+                                     "on (delfin/agent/swarm/admission.py): one row per "
+                                     "role, provider and model, scored per seat-hour from "
+                                     "the run directories. Absent, every model is admitted "
+                                     "and a wave behaves as it did before measurement."))
+    w.add_argument("--measure", action="store_true",
+                   help="Rebuild the table from the run directories before printing it")
+    w.add_argument("--days", type=int, default=14,
+                   help="How far back to measure (default 14)")
+    w.add_argument("--root", default="",
+                   help="The swarm root to measure (default: agent.swarm.waves_root)")
+    w.add_argument("--limit", type=int, default=20,
+                   help="Rows shown per role (default 20; the rest are counted)")
+    w.add_argument("--json", action="store_true", help="The table itself, not its report")
     w = wsub.add_parser("land", help="Check, review and (with --push) open members' PRs",
                         description="delfin/agent/swarm/land.py: --calibrate [MODEL ...] and "
                                     "--calibrate-pair [A B] measure the reviewers first.")
@@ -339,6 +354,25 @@ def _cmd_wave(args: argparse.Namespace) -> int:
     verb = getattr(args, "wave_cmd", None)
     if verb == "mcp":
         M.run_server([])
+        return 0
+    if verb == "table":
+        from .swarm import admission
+        if args.measure:
+            table = admission.measure(Path(args.root).expanduser() if args.root else None,
+                                      days=args.days)
+            where = admission.save(table)
+            if args.json:
+                print(json.dumps(table, indent=1))
+                return 0
+            print(f"measured {where}")
+            print(admission.render(table, limit=args.limit))
+        else:
+            table = admission.load(Path(args.root).expanduser() / "admission.json"
+                                   if args.root else None)
+            if args.json:
+                print(json.dumps(table, indent=1) if table is not None else "null")
+                return 0
+            print(admission.render(table, limit=args.limit))
         return 0
     if verb == "land":
         from .swarm import land

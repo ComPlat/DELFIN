@@ -120,6 +120,16 @@ _DEFAULTS = {
     # install the installed DELFIN IS a working tree. "" runs the installed
     # one. ``refresh_harness`` puts it on origin/main at each start.
     "harness": "",
+    # The measured table that decides which model a role runs on
+    # (swarm/admission.py). "" means beside the run directories, in this
+    # root -- a measurement of this host's models is not part of the code
+    # and has no business in a repository. While the file is absent every
+    # model is admitted, exactly as before this setting existed.
+    "admission_table": "",
+    # Seats a row needs before it may be admitted rather than called
+    # unproven. 8 is where the measured spread inside one role stopped
+    # being larger than the difference between roles.
+    "admission_n_min": 8,
 }
 
 
@@ -264,7 +274,7 @@ def runs_oldest_first() -> list[str]:
 
 # -- tasks -----------------------------------------------------------------------
 
-def validate_tasks(tasks: Any) -> list[dict]:
+def validate_tasks(tasks: Any, *, admit: bool = True) -> list[dict]:
     """The task list, checked. Each task is an object with
 
       ``id``            letters, digits, '.', '_', '-'; unique
@@ -281,6 +291,13 @@ def validate_tasks(tasks: Any) -> list[dict]:
       ``attach``        files copied into ``scratch/``
       ``hide``          paths the member's cage hides besides ~/.delfin
       ``no_realrun``    the stage asks for no real run (a reviewer)
+
+    ``admit=False`` leaves the measured table out of it. ``start`` passes it
+    and holds an unadmitted task instead (the guard's hold shape, which also
+    covers a resume into a wave started before the table changed): a refusal
+    there would abort the whole run's start -- the tasks that ARE admitted
+    and the queued resumes behind them -- for one task that a later table
+    may admit again. Every other caller keeps the refusal.
 
     Raises WaveError with every problem named."""
     if not isinstance(tasks, list) or not tasks:
@@ -312,9 +329,49 @@ def validate_tasks(tasks: Any) -> list[dict]:
         for key in ("attach", "hide"):
             if key in t and not (isinstance(t[key], list) and all(isinstance(x, str) for x in t[key])):
                 problems.append(f"{where}: {key} must be a list of paths")
+        if "model_override" in t and not isinstance(t["model_override"], dict):
+            problems.append(f"{where}: model_override must be an object "
+                            "{why, evidence, until}")
+    problems += _admission_problems(tasks) if admit else []
     if problems:
         raise WaveError("; ".join(problems))
     return tasks
+
+
+def _admission_problems(tasks: list) -> list[str]:
+    """Every task whose model the measured table does not admit.
+
+    Its own function because the answer needs the table once, not once per
+    task, and because ``start`` asks the same question later -- a resume
+    reaches ``start``'s gate but never ``validate_tasks``, and the two must
+    not be able to disagree. No table means no problems: an installation
+    that has measured nothing validates exactly as it did before.
+    """
+    from . import admission
+    try:
+        table = admission.load()
+    except admission.AdmissionError as exc:
+        return [f"admission: {exc}"]
+    if table is None:
+        return []
+    out = []
+    for t in tasks:
+        if not isinstance(t, dict):
+            continue
+        role = admission.role_of(str(t.get("id") or ""))
+        model = str(t.get("model") or "").strip()
+        if not role or not model or model == admission.AUTO:
+            continue
+        ok, why = admission.admitted(role, str(t.get("provider") or ""), model,
+                                     table=table, table_loaded=True)
+        if ok:
+            continue
+        usable, over = admission.check_override(t)
+        if usable:
+            continue
+        out.append(f"task {t.get('id') or '?'}: {why}"
+                   + (f" ({over})" if over and over != "no model_override" else ""))
+    return out
 
 
 # -- processes ---------------------------------------------------------------------
@@ -1004,7 +1061,7 @@ def start(run: str, tasks: list[dict], repo: str | Path, *, parallel: int | None
     started. A task already in the state is not started twice, so a start
     after an interruption continues. Returns ``{"started": [...], "waiting": [...]}``."""
     _refuse_on_a_login_node()
-    tasks = validate_tasks(tasks)
+    tasks = validate_tasks(tasks, admit=False)
     repo = Path(repo).resolve()
     _git(repo, "rev-parse", "--git-dir")
     cfg = settings()
@@ -1041,6 +1098,10 @@ def start(run: str, tasks: list[dict], repo: str | Path, *, parallel: int | None
     from . import autoscale
     max_live = autoscale.live_cap(cfg)
     started: list[str] = []
+    # Tasks this start refused to launch because the measured table does not
+    # admit their model (``admission.gate``): id -> {"kind", "reason"}. The
+    # same answer a model hold gives, so a caller reads one shape.
+    holds: dict[str, dict] = {}
     # With ``wait`` the loop sleeps until a queued task can start; a task
     # whose ``after`` never ends kept it sleeping forever (the field case,
     # 2026-12-01). The wait is bounded: after ``agent.swarm.wait_max_s``
@@ -1076,18 +1137,23 @@ def start(run: str, tasks: list[dict], repo: str | Path, *, parallel: int | None
             live = {}
             for m in everyone:
                 live[m["provider"]] = live.get(m["provider"], 0) + 1
+            for t in queue:
+                _hold_if_not_admitted(run, t, holds, cfg)
             pick = next((t for t in queue if ready(t)
                          and live.get(str(t.get("provider") or ""), 0)
                          < caps.get(str(t.get("provider") or ""), 10 ** 6)
-                         and not held_by_mass_failure(str(t.get("model") or ""))), None)
+                         and not held_by_mass_failure(str(t.get("model") or ""))
+                         and t["id"] not in holds), None)
             ready_now = [t for t in queue if ready(t)]
             if pick is None and wait and ready_now and all(
                     held_by_mass_failure(str(t.get("model") or ""))
+                    or t["id"] in holds
                     for t in ready_now):
-                # Every task still waiting is on a held model: no future
-                # tick will launch them either, so spinning here forever
-                # (wait=True) would hang the caller. Return: the held ids
-                # are in "waiting", which is the honest answer.
+                # Every task still waiting is on a held model, or on a model
+                # the measured table does not admit: no future tick will
+                # launch them either, so spinning here forever (wait=True)
+                # would hang the caller. Return: the held ids are in
+                # "waiting" and "held", which is the honest answer.
                 break
             if pick is not None:
                 with _state_lock(run):
@@ -1115,6 +1181,9 @@ def start(run: str, tasks: list[dict], repo: str | Path, *, parallel: int | None
     st = load_state(run)
     out = {"run": run, "started": started,
            "waiting": [t["id"] for t in tasks if t["id"] not in st["agents"]]}
+    if holds:
+        # Said, not silent: the caller gets why each task is still waiting.
+        out["held"] = holds
     if record_harness:
         out["harness"] = record_harness
     return out
@@ -1156,6 +1225,104 @@ def _last_result(log: Path) -> dict:
             except ValueError:
                 return {}
     return {}
+
+
+def _hold_if_not_admitted(run: str, task: dict, holds: dict, cfg: dict) -> None:
+    """Record in ``holds`` why ``task`` may not start, if the measured table
+    says it may not.
+
+    Resumes are covered through this too: the tick starts every queued task
+    and every resume through ``start``/``_launch_resume``, so a wave started
+    before its table changed cannot slip an unadmitted model through by
+    resuming it. The event is written once per task per run, not once per
+    pass: a start loop runs every few seconds and an event per pass is a log
+    nobody can read.
+    """
+    from . import admission
+    try:
+        kind, why = admission.gate(task, prober=_prober())
+    except admission.AdmissionError as exc:
+        kind, why = "not-admitted", str(exc)
+    if not kind:
+        return
+    holds[task["id"]] = {"kind": kind, "reason": why}
+    if _held_recorded(run, task["id"], kind):
+        return
+    record(run, "not_admitted", task["id"], hold=kind,
+           model=str(task.get("model") or ""), why=why[:400])
+    if kind == "alias-drift":
+        _attention("model_admission",
+                   f"Swarm run {run}: {task['id']} is on an alias that changed model",
+                   why)
+
+
+def _prober():
+    """This start's one alias prober. A pass spends at most one probe
+    (``admission.PROBES_PER_PASS``), and the cache is on disk, so a second
+    prober in the same process would be a second probe."""
+    from . import admission
+    global _PROBER
+    if _PROBER is None:
+        _PROBER = admission.Prober()
+    return _PROBER
+
+
+_PROBER = None
+
+
+def _held_recorded(run: str, tid: str, kind: str) -> bool:
+    """Whether the run's events already carry this hold for this task."""
+    try:
+        with open(_events_path(run)) as fh:
+            for line in fh:
+                if '"not_admitted"' not in line:
+                    continue
+                try:
+                    ev = json.loads(line)
+                except ValueError:
+                    continue
+                if ev.get("id") == tid and ev.get("hold") == kind:
+                    return True
+    except OSError:
+        return False
+    return False
+
+
+def _attention(kind: str, title: str, detail: str) -> None:
+    """Tell a person through the channel they watch (guard's inbox)."""
+    try:
+        from delfin.agent.attention import emit_attention
+        emit_attention(kind, title=title, detail=detail[:400], workspace=str(root()))
+    except Exception:
+        pass
+
+
+def _admission_holds_for_status(run: str, tasks: list) -> dict:
+    """What this run's tasks are waiting on, per the measured table.
+
+    ``wave status`` must be able to say why nothing is starting, or a person
+    reading it sees a run that looks queued forever. Read from the run's own
+    events, so the answer is what the starter actually decided -- not a
+    second opinion computed here that could disagree with it.
+    """
+    out: dict = {}
+    try:
+        with open(_events_path(run)) as fh:
+            for line in fh:
+                if '"not_admitted"' not in line:
+                    continue
+                try:
+                    ev = json.loads(line)
+                except ValueError:
+                    continue
+                tid = str(ev.get("id") or "")
+                if tid:
+                    out[tid] = {"kind": ev.get("hold"), "reason": ev.get("why"),
+                                "model": ev.get("model")}
+    except OSError:
+        return {}
+    live = {str(t.get("id") or "") for t in tasks}
+    return {k: v for k, v in out.items() if k in live}
 
 
 def held_by_mass_failure(model: str) -> str | None:
@@ -1211,6 +1378,22 @@ def resume(run: str, tid: str, note: str = "", *, fresh: bool = False,
         return {"run": run, "id": tid, "resumed": False, "why": "still running"}
     if stopped_by_a_person(run, tid) and not after_stop:
         return {"run": run, "id": tid, "resumed": False, "why": "stopped by a person"}
+    # The same gate a fresh start passes (``admission.gate``): a wave started
+    # before its table changed must not slip an unadmitted model, or an
+    # alias that has since changed model, through a resume. It comes before
+    # the endpoint-failed marker is cleared: a held member is not on its way
+    # back, and clearing the marker would hide that from every later stage.
+    from . import admission
+    held_task = dict(a.get("task") or {})
+    try:
+        kind, why = admission.gate(held_task, prober=_prober())
+    except admission.AdmissionError as exc:
+        kind, why = "not-admitted", str(exc)
+    if kind:
+        record(run, "not_admitted", tid, hold=kind,
+               model=str(held_task.get("model") or ""), why=why[:400])
+        return {"run": run, "id": tid, "resumed": False, "why": why,
+                "held": {"kind": kind, "reason": why}}
     # A resume IS the way out of an endpoint-failed hold: whoever resumes a
     # held member (a person through `wave resume`, after_stop=True being
     # their declaration) says the model answers again. The marker goes here,
@@ -1402,6 +1585,7 @@ def status(run: str) -> dict:
     return {"run": run, "root": str(run_dir(run)), "priority": priority(run),
             "packages": packages(run), "members": rows,
             "model_holds": _model_holds_for_status(),
+            "admission_holds": _admission_holds_for_status(run, tasks),
             "resume_queue": [e for e in resume_queue() if e.get("run") == run],
             "autoscale": _size_view()}
 
@@ -1482,9 +1666,16 @@ def _events_path(run: str) -> Path:
 
 def record(run: str, kind: str, tid: str = "", **data: Any) -> dict:
     """Append one event to the run's log and hand it to every subscriber of
-    the swarm's event feed (``status.emit_event``)."""
+    the swarm's event feed (``status.emit_event``).
+
+    It creates the run's directory: an event can be the FIRST thing a run
+    writes -- ``compose`` records a role's model override before any task is
+    started, and the run directory is made by ``start``.
+    """
     ev = {"t": round(time.time(), 1), "run": run, "kind": kind, "id": tid, **data}
-    with open(_events_path(run), "a") as fh:
+    path = _events_path(run)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a") as fh:
         fh.write(json.dumps(ev) + "\n")
     try:
         from . import status as _status

@@ -325,6 +325,47 @@ def _validate_packages(packages: Any) -> list[dict]:
     return packages
 
 
+def _admit_roles(run: str, *, arms: list[dict], integrator: dict, lander: dict,
+                 reviewer: dict, fixer: dict, stages: tuple) -> tuple:
+    """Every role spec through the measured table, in the order they compose.
+
+    Returns the six specs resolved, plus the role overrides to record. The
+    lander is resolved BEFORE the reviewers so a reviewer filled from the
+    table can be kept out of the lander's family -- the independence the
+    family check below demands is otherwise a rule the "auto" path breaks
+    by filling both from the same best row.
+    """
+    from . import admission
+    from .land import model_family
+    table = admission.load()
+    caps = dict((wave.settings().get("provider_caps") or {}))
+    overrides: list[tuple[str, dict, dict]] = []
+
+    def one(role: str, spec: dict, *, seat: int = 0, exclude: str = "") -> dict:
+        got = admission.fill(role, spec or {}, table=table, table_loaded=True,
+                             caps=caps, seat=seat, exclude_family=exclude, run=run)
+        if got.get("model_override") and (spec or {}).get("model_override"):
+            overrides.append((role, got, dict(got["model_override"])))
+        return got
+
+    lander = one("lander", lander)
+    lander_family = model_family(str(lander.get("model") or ""))
+    reviewer = one("reviewer", reviewer, exclude=lander_family)
+    integrator = one("integrator", integrator)
+    fixer = one("fixer", fixer)
+    got_arms = [one("arm", a, seat=i) for i, a in enumerate(arms, 1)]
+    if "review" in stages and lander_family and not reviewer.get("model"):
+        # Reviewer left empty and nothing admitted: say so here, where it can
+        # be answered, instead of launching a reviewer on the user's default
+        # model -- which may be the lander's, and a review by one's own
+        # family is not independent.
+        raise wave.WaveError(
+            "refused: the reviewer role is empty and no row of the admission "
+            "table is admitted for it, so it cannot be filled. Name a reviewer "
+            "of another family than the lander's, or measure one.")
+    return got_arms, integrator, lander, reviewer, fixer, overrides
+
+
 def compose(run: str, packages: list[dict], *, arms: list[dict], integrator: dict,
             lander: dict, reviewer: dict, fixer: dict, base: str = "origin/main",
             stages: tuple = ("arms", "integrate", "land", "review", "fix"),
@@ -347,13 +388,29 @@ def compose(run: str, packages: list[dict], *, arms: list[dict], integrator: dic
     arm_refs = dict(arm_refs or {})
     if "arms" in stages and len(arms) < 1:
         raise wave.WaveError("arms needs at least one {provider, model}")
+    # Every role spec goes through the measured table before it becomes a
+    # task: 'auto' (or {}) is filled from the best admitted row, a named
+    # model that is not admitted is refused naming the best, and a role's
+    # model_override rides along onto its tasks. Without a table every spec
+    # comes back as it went in, except that a literal 'auto' is refused --
+    # the base composed it into a task asking a provider for a model named
+    # "auto", which no provider serves.
+    arms, integrator, lander, reviewer, fixer, overrides = _admit_roles(
+        run, arms=arms, integrator=integrator, lander=lander,
+        reviewer=reviewer, fixer=fixer, stages=stages)
     lf, rf = _family(lander.get("model", "")), _family(reviewer.get("model", ""))
     if "review" in stages and lf and rf and lf == rf:
         raise wave.WaveError(f"the reviewers are of the lander's family ({lf}); "
                              "a review of a model's work by its own family is not independent")
 
     def m(spec: dict) -> dict:
-        return {k: spec[k] for k in ("provider", "model") if spec.get(k)}
+        got = {k: spec[k] for k in ("provider", "model") if spec.get(k)}
+        # An override is a person's word about THIS role, so it goes onto
+        # every task of the role: validate_tasks and the start gate read it
+        # from the task, and a task without it is refused.
+        if spec.get("model_override"):
+            got["model_override"] = dict(spec["model_override"])
+        return got
 
     tasks: list[dict] = []
     finals: list[str] = []
@@ -504,4 +561,11 @@ Two of the landing rules bind every line you add to wave/{land_ref}:
 
 {_rules_text(FIXER_RULES, land_ref=land_ref, base=base)}
 {real_runs}"""})
+    for role, spec, override in overrides:
+        # The override is recorded where a person and the reviewers look, and
+        # it names the model it covers: an override copied onto the task and
+        # never mentioned would be a permission nobody can find later.
+        wave.record(run, "model_override", f"role:{role}",
+                    role=role, provider=str(spec.get("provider") or ""),
+                    model=str(spec.get("model") or ""), **override)
     return wave.validate_tasks(tasks)
