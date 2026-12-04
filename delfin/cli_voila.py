@@ -672,6 +672,40 @@ def _private_runtime_dir(fits) -> str | None:
     return made
 
 
+def _widget_wait_args() -> list:
+    """Let a reopened page wait for its widgets (widget_state_wait).
+
+    The patched copy is JavaScript the browser runs, so it goes only into
+    a directory that is this user's alone: one anybody else could write
+    would hand them the page. Without such a directory, or without the
+    expected bundle, Voila keeps its own four seconds."""
+    try:
+        from delfin.dashboard import widget_state_wait as _wait
+
+        if os.name == "nt":
+            from jupyter_core.paths import jupyter_runtime_dir
+            base = jupyter_runtime_dir()
+            os.makedirs(base, exist_ok=True)
+        else:
+            base = _private_runtime_dir(lambda _path: True)
+            if base is None:
+                return []
+        dest = os.path.join(base, "voila-labextensions")
+        os.makedirs(dest, mode=0o700, exist_ok=True)
+        if os.name != "nt" and not _is_private_dir(dest):
+            return []
+        overlay = _wait.build_overlay(dest)
+    except Exception:                                   # noqa: BLE001
+        overlay = None
+    if not overlay:
+        print("Note: a reopened dashboard waits only Voila's own 4 s for its "
+              "widgets (no bundle with the expected timeout was found); a "
+              "large session may then stay at 'Loading widget...'.",
+              file=sys.stderr)
+        return []
+    return [f"--VoilaConfiguration.extra_labextensions_path={overlay}"]
+
+
 def _file_allowlist() -> str:
     from delfin.dashboard.web_security import FILE_ALLOWLIST
 
@@ -1916,6 +1950,10 @@ def main(argv=None):
         # is put behind authentication by the server_guard extension, which
         # also serves anything active from user data as a download.
         "--VoilaConfiguration.file_allowlist=" + _file_allowlist(),
+        # A reopened page (resume_server) gets all widget states in one
+        # message; Voila's 4 s for it are too short for a dashboard of
+        # 15 MB of state, and its fallback never finishes.
+        *_widget_wait_args(),
         "--VoilaConfiguration.preheat_kernel=False",
         "--VoilaConfiguration.default_pool_size=0",
         # Shrink the RCE surface: no server terminals, unless the agent
