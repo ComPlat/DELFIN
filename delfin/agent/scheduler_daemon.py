@@ -216,6 +216,17 @@ def run_entry(
     except Exception:
         pass
 
+    # The posture check (security_posture) for a fire with nobody at it: a
+    # layer the run needs that does not hold refuses the fire by name,
+    # instead of running it with less protection than the person believes.
+    # Raised, so the scheduler counts it as a failed fire (and disables the
+    # entry at its third) rather than recording a silent success.
+    from . import security_posture as _posture
+    _refusal = _posture.start_refusal(
+        perms=getattr(engine, "kit_permissions", None),
+        unattended=True, source="a schedule", settings=settings)
+    if _refusal:
+        raise RuntimeError(_refusal)
     header = "[scheduled:%s]%s" % (
         entry.id, f" {entry.reason}" if entry.reason else "")
     prompt = f"{header}\n\n{entry.prompt}"

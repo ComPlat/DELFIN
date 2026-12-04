@@ -1449,6 +1449,25 @@ def cmd_run(args: argparse.Namespace, *, prepare: Any = None) -> int:
     from .isolation_posture import apply_at_start
     for _note in apply_at_start(engine, can_ask=sys.stdin.isatty()):
         print(_note, file=sys.stderr)
+    # The posture check (security_posture): after the mode is settled above,
+    # so it judges what the run will actually have. A run with nobody at it
+    # is REFUSED when a layer it needs does not hold -- unless the person
+    # accepted that layer in the settings, which is written down. Before the
+    # ceilings and before any turn, so a refused start costs nothing.
+    from . import security_posture as _posture
+    _unattended = _posture.unattended_here(
+        force=bool(getattr(args, "unattended", False)))
+    # The mode the caller ASKED for, read from the arguments: by now
+    # apply_at_start above may already have lowered a bypass start to
+    # default, and judged by the lowered mode the refusal would never fire.
+    _asked = str(getattr(args, "permission_mode", "") or "")
+    _refusal = _posture.start_refusal(
+        perms=getattr(engine, "kit_permissions", None),
+        unattended=_unattended, source=_posture.source_of_this_process(),
+        asked_mode=_asked)
+    if _refusal:
+        print(_refusal, file=sys.stderr)
+        return 2
     # A run nobody watches (--unattended, or no terminal on stdin) gets
     # the ceilings its flags and settings did not set (run_limits).
     from .run_limits import apply_unattended
@@ -5698,6 +5717,44 @@ def cmd_gate_explain(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_security_posture(args: argparse.Namespace) -> int:
+    """Which protection layers hold on this host, in this mode; reads only.
+
+    One row per layer (filesystem cage, command network, MCP process
+    isolation, credential isolation, approval enforcement, audit log), each
+    read from the function the product itself decides with
+    (``security_posture.posture`` -- no second detector). The last lines say
+    what an unattended start would do with them, which is the question this
+    report exists to answer: the same six probes decide a refusal at
+    ``cmd_run`` and at a scheduled fire.
+
+    Exit 0 whatever the states are -- they are the answer, not an error --
+    and 2 for a usage error.
+    """
+    from . import boundaries as _b
+    from . import security_posture as SP
+    try:
+        perms, _info = _b.session_permissions(**_boundary_options(args))
+    except ValueError as exc:
+        print(f"security posture: {exc}", file=sys.stderr)
+        return 2
+    # The mode the report describes: the flag, else what chat would start
+    # in -- the same answer ``capabilities`` gives, from the same call.
+    unattended = SP.unattended_here(force=bool(getattr(args, "unattended", False)))
+    source = SP.source_of_this_process()
+    layers = SP.posture(perms, unattended=unattended, source=source)
+    if getattr(args, "json", False):
+        print(json.dumps(SP.posture_report(
+            perms, unattended=unattended, source=source), indent=2,
+            ensure_ascii=False))
+        return 0
+    header = (f"security posture of this host, mode {perms.mode or 'unknown'}"
+              f" (this process was started by: {source}"
+              f"{' -- nobody at it' if unattended else ''})")
+    print(SP.format_posture(layers, header=header))
+    return 0
+
+
 def _add_boundary_flags(p: argparse.ArgumentParser) -> None:
     """The session options of ``capabilities`` and ``gate explain``: the
     same spellings ``chat`` takes, plus who would be asked."""
@@ -5730,6 +5787,9 @@ def _add_boundary_flags(p: argparse.ArgumentParser) -> None:
     p.add_argument("--provider", default="",
                    help="kit, blablador, openai or ollama (default: the configured "
                         "provider)")
+    p.add_argument("--unattended", action="store_true",
+                   help="Report as a run with nobody at it (what a swarm "
+                        "member, a schedule or the door is)")
 
 
 def cmd_jobs(args: argparse.Namespace) -> int:
@@ -7522,6 +7582,25 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_boundary_flags(caps)
     caps.set_defaults(func=cmd_capabilities)
+
+    # security posture -- which protection layers hold on THIS host, in THIS
+    # mode, from the probes the product itself decides with, and what an
+    # unattended start would do with them (security_posture).
+    sec = sub.add_parser(
+        "security",
+        help="Which protection layers hold here: filesystem cage, command "
+             "network, MCP process isolation, credentials, approvals, "
+             "audit log (changes nothing)",
+    )
+    sec_sub = sec.add_subparsers(dest="security_action", required=True)
+    sec_posture = sec_sub.add_parser(
+        "posture",
+        help="One row per protection layer for this host and mode, and "
+             "whether an unattended start would be refused here",
+    )
+    _add_boundary_flags(sec_posture)
+    sec_posture.set_defaults(func=cmd_security_posture)
+    sec.set_defaults(func=cmd_security_posture)
 
     gate = sub.add_parser(
         "gate", help="Ask the permission gate about a call without making it")
