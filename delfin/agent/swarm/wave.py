@@ -913,6 +913,24 @@ _MEMBER_ENV_DROPPED = frozenset({
 })
 
 
+def _provider_keys_not_this_members(provider: str) -> set:
+    """Every provider key variable except the one ``provider`` names.
+
+    A member is started on exactly one key -- the one ``pick_key`` hands it
+    for its own provider -- and the harness's others are not its to hold
+    (RT-05, step 2). Derived from ``realrun.PROVIDER_KEYS`` rather than
+    listed by hand: a hand-written list stops covering the next provider
+    somebody adds, and the leak would be silent. A provider missing from
+    their own mapping keeps no key at all (fail-closed).
+    """
+    try:
+        from .realrun import PROVIDER_KEYS
+    except Exception:                       # pragma: no cover - import cycle
+        return set()
+    own = PROVIDER_KEYS.get(str(provider or "").strip().lower(), "")
+    return {name for name in PROVIDER_KEYS.values() if name and name != own}
+
+
 def _launch(run: str, task: dict, repo: Path, session: str = "") -> dict:
     cfg = settings()
     tid = task["id"]
@@ -944,6 +962,10 @@ def _launch(run: str, task: dict, repo: Path, session: str = "") -> dict:
     for name in list(env):
         if name.startswith("VSCODE_") or name in _MEMBER_ENV_DROPPED:
             env.pop(name, None)
+    # The provider keys of the OTHER providers go before ``pick_key`` hands
+    # this member its own, so the one it is started on survives (RT-05).
+    for name in _provider_keys_not_this_members(str(task.get("provider") or "")):
+        env.pop(name, None)
     key = pick_key(str(task.get("provider") or ""), cfg)
     if key:
         from delfin.agent.credentials import load_credential
