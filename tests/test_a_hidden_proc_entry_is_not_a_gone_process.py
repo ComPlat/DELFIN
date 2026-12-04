@@ -47,13 +47,16 @@ def child():
 
 
 def _hide(monkeypatch, pid: int) -> None:
-    real = proc_identity._read_stat
+    """Answer every read of /proc/<pid>/* as the hidepid kernel does."""
+    from pathlib import Path
+    real = Path.read_text
+    hidden = f"/proc/{pid}/"
 
-    def read(p):
-        if int(p) == pid:
-            raise FileNotFoundError(2, "No such file or directory", f"/proc/{p}/stat")
-        return real(p)
-    monkeypatch.setattr(proc_identity, "_read_stat", read)
+    def read_text(self, *a, **k):
+        if str(self).startswith(hidden):
+            raise FileNotFoundError(2, "No such file or directory", str(self))
+        return real(self, *a, **k)
+    monkeypatch.setattr(Path, "read_text", read_text)
 
 
 def test_a_hidden_registered_process_keeps_its_identity(register, child, monkeypatch):
@@ -113,14 +116,7 @@ def test_a_visible_process_is_still_read_from_proc_not_the_record(register, chil
 
 
 def test_uid_of_a_hidden_process_of_ours_is_ours(child, monkeypatch):
-    from pathlib import Path
-    real = Path.read_text
-
-    def read_text(self, *a, **k):
-        if str(self) == f"/proc/{child.pid}/status":
-            raise FileNotFoundError(2, "No such file or directory", str(self))
-        return real(self, *a, **k)
-    monkeypatch.setattr(Path, "read_text", read_text)
+    _hide(monkeypatch, child.pid)
     assert process_guard.uid_of(child.pid) == os.getuid()
 
 
