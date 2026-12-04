@@ -134,6 +134,25 @@
     const svg = document.createElementNS(ns, 'svg');
     svg.setAttribute('viewBox', '0 0 300 300');
     svg.setAttribute('aria-hidden', 'true'); svg.classList.add('orbit-paths');
+    // An s shell around the core: spherical, so a soft round cloud and one
+    // ring, beneath the three elongated orbits.
+    const defs = document.createElementNS(ns, 'defs');
+    const grad = document.createElementNS(ns, 'radialGradient');
+    grad.setAttribute('id', 'orbit-s-cloud');
+    [['0%', '#b7e5ff', '0.22'], ['62%', '#91b5d9', '0.10'], ['100%', '#91b5d9', '0']].forEach(([offset, color, opacity]) => {
+      const stop = document.createElementNS(ns, 'stop');
+      stop.setAttribute('offset', offset); stop.setAttribute('stop-color', color); stop.setAttribute('stop-opacity', opacity);
+      grad.append(stop);
+    });
+    defs.append(grad); svg.append(defs);
+    const shell = document.createElementNS(ns, 'g'); shell.classList.add('orbit-s');
+    const cloud = document.createElementNS(ns, 'circle');
+    for (const [key, value] of Object.entries({cx:150, cy:150, r:86})) cloud.setAttribute(key, value);
+    cloud.classList.add('orbit-s-cloud');
+    const ring = document.createElementNS(ns, 'circle');
+    for (const [key, value] of Object.entries({cx:150, cy:150, r:72})) ring.setAttribute(key, value);
+    ring.classList.add('orbit-s-ring');
+    shell.append(cloud, ring); svg.append(shell);
     [0, 60, 120].forEach((angle, index) => {
       const group = document.createElementNS(ns, 'g');
       group.style.setProperty('--orbit-angle', angle + 'deg');
@@ -145,18 +164,11 @@
       group.append(ellipse, dot); svg.append(group);
     });
     orbit.prepend(svg);
-    const pause = document.createElement('button');
-    pause.type = 'button'; pause.className = 'orbit-toggle';
-    let manual = false;
-    let paused = reduced.matches;
-    function applyMotion() {
-      body.classList.toggle('motion-paused', paused);
-      pause.setAttribute('aria-pressed', String(paused));
-      pause.textContent = paused ? 'Enable motion' : 'Pause motion';
-    }
-    pause.addEventListener('click', () => { manual = true; paused = !paused; applyMotion(); });
-    reduced.addEventListener('change', () => { if (!manual) { paused = reduced.matches; applyMotion(); } });
-    orbit.after(pause); applyMotion();
+    // Motion follows the system's reduced-motion setting; there is no
+    // separate switch on this page.
+    function applyMotion() { body.classList.toggle('motion-paused', reduced.matches); }
+    reduced.addEventListener('change', applyMotion);
+    applyMotion();
   }
   if ('IntersectionObserver' in window) {
     const observer = new IntersectionObserver((entries) => {

@@ -95,7 +95,7 @@
 .framework-source-grid p{font-size:13px}
 .framework-page footer{border-top:1px solid var(--line)}
 .framework-principle{border:0;padding-left:0}
-.framework-orbit{position:relative;height:300px;margin:25px 0}
+html{scroll-padding-top:150px}.framework-orbit{position:relative;height:300px;margin:25px 0}
 .framework-orbit:before,.framework-orbit:after{content:'';position:absolute;left:50%;top:50%;width:205px;height:205px;transform:translate(-50%,-50%) rotate(-25deg);border:1px solid #91b5d94d;border-radius:50%}
 .framework-orbit:after{width:250px;height:140px;transform:translate(-50%,-50%) rotate(35deg);border-color:#91b5d926}
 .framework-orbit-core{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);display:grid;justify-items:center;gap:10px;z-index:1}
