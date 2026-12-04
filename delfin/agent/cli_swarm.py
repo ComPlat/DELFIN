@@ -291,6 +291,18 @@ def configure_parser(
     w.add_argument("member", help="The member whose worktree is tested")
     w.add_argument("--base", default="origin/main",
                    help="The ref the control side runs on (default: origin/main)")
+    w = wsub.add_parser("land-pcov",
+                        help="Run the lander's patch-coverage hint: the lines the "
+                             "branch adds that no consuming test runs (a hint for "
+                             "the reviewer, never a verdict)")
+    w.add_argument("run", help="The wave run the member belongs to")
+    w.add_argument("member", help="The member whose worktree is measured")
+    w.add_argument("--base", default="origin/main",
+                   help="The ref the branch is measured against (default: origin/main)")
+    w.add_argument("--timeout", type=int, default=3600,
+                   help="Wall-clock cap for the caged coverage run, seconds "
+                        "(default: 3600); over it the hint reads 'coverage not "
+                        "measured' and the landing is not blocked")
     wsub.add_parser("mcp", help="Serve the wave verbs over MCP on stdio")
 
     parser.set_defaults(func=run_args, swarm_help=parser.format_help)
@@ -350,6 +362,8 @@ def _cmd_wave(args: argparse.Namespace) -> int:
     if verb == "land-test":
         from .swarm import land
         return _cmd_land_test(args, land)
+    if verb == "land-pcov":
+        return _cmd_land_pcov(args)
     if verb == "start":
         try:
             tasks = json.loads(Path(args.tasks).read_text())
@@ -794,6 +808,57 @@ def _cmd_land_test(args: argparse.Namespace, land) -> int:
         print("  (the wall-clock record did not reach the run's event log)")
         return 1
     return 0 if duty["ok"] else 1
+
+
+def _cmd_land_pcov(args: argparse.Namespace) -> int:
+    """`delfin-agent swarm wave land-pcov RUN MEMBER [--base REF] [--timeout S]`.
+
+    Runs the land stage's patch-coverage hint (``patch_coverage.measure``):
+    the lines the member's branch adds that no consuming test runs, written
+    to the member's ``scratch/PATCH_COVERAGE.md`` for the reviewer to look
+    at first. The phase's wall-clock seconds go into the run's event log
+    (kind ``patch_coverage``), the same shape as ``land_tests``. A hint,
+    never a verdict: every outcome that is not a missing diff exits 0 —
+    an abstention says "coverage not measured" and never blocks a landing.
+    """
+    import time
+
+    from .swarm import patch_coverage, wave
+    try:
+        st = wave.load_state(args.run)
+    except Exception as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+    a = (st.get("agents") or {}).get(args.member)
+    if not a:
+        print(f"ERROR: {args.run}/{args.member} has no member record",
+              file=sys.stderr)
+        return 1
+    wt = Path(a["worktree"])
+    started = time.monotonic()
+    try:
+        ok, why = patch_coverage.measure(
+            wt, args.base, run=args.run, tid=args.member,
+            timeout=args.timeout)
+    except Exception as exc:
+        print(f"ERROR: the coverage step did not run: {exc}", file=sys.stderr)
+        return 1
+    seconds = round(time.monotonic() - started, 1)
+    try:
+        block = patch_coverage.read_block(wt)
+    except Exception:
+        block = ""
+    measured = bool(block.strip()) and patch_coverage.NOT_MEASURED not in block
+    try:
+        wave.record(args.run, "patch_coverage", args.member,
+                    seconds=seconds, measured=measured, why=why[:200])
+    except Exception:
+        pass
+    print(f"{args.run}/{args.member}: patch coverage in {seconds} s — "
+          + ("measured" if measured else (why or "coverage not measured")))
+    if block.strip():
+        print("\n".join(block.splitlines()[:12]))
+    return 0 if ok else 1
 
 
 def _cmd_verdict(args: argparse.Namespace) -> int:

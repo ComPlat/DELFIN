@@ -1817,16 +1817,25 @@ def kit_chat(model: str, messages: list[dict], timeout: float | None = None) -> 
     return text
 
 
-def build_review_prompt(diff: str, brief: str) -> list[dict]:
+def build_review_prompt(diff: str, brief: str,
+                        coverage: str = "") -> list[dict]:
     """The reviewer's whole input: the task brief and the diff, and nothing else.
 
     Not the author's PR.md, not LANDING.txt, not its log, not its commit
     messages: the reviewer gets the code and the job, never the author's
     account of what the code achieves. tests/test_a_wave_branch_lands_through_the_review_gate.py asserts over
     this function AND over the real gate path that none of those reach it.
+
+    ``coverage`` is the patch-coverage hint (``patch_coverage.measure``
+    wrote ``scratch/PATCH_COVERAGE.md``): the lines the branch adds that no
+    test ran, as a hint to look at FIRST. It is never the author's own
+    text — it is measured on the diff, by the stage — so the rule the
+    prompt keeps (judge the code, not the author's account) holds. Empty
+    (no measurement): the prompt is exactly what it was before, byte for
+    byte.
     """
     brief = (brief or "").strip()[:MAX_REVIEW_BRIEF]
-    return [
+    messages = [
         {"role": "system", "content": REVIEW_SYSTEM},
         {"role": "user", "content":
             "The task brief the author was given:\n\n"
@@ -1834,6 +1843,13 @@ def build_review_prompt(diff: str, brief: str) -> list[dict]:
             "The branch's diff against main (git diff origin/main...HEAD):\n\n"
             "<<<DIFF\n" + diff + "\nDIFF\n"},
     ]
+    if coverage and coverage.strip():
+        messages.append({"role": "user", "content":
+            "Patch coverage — lines this branch adds that no test ran. "
+            "Look at these first; they are a hint, not a verdict, and "
+            "coverage that was not measured says so and is not evidence:\n\n"
+            + coverage})
+    return messages
 
 
 def _json_objects(text: str):
@@ -2051,7 +2067,8 @@ def verified_findings(verdict: dict, diff: str) -> tuple[list[dict], list[dict]]
     return reported, held
 
 
-def review_diff(model: str, diff: str, brief: str, attempts: int = 2) -> dict:
+def review_diff(model: str, diff: str, brief: str, attempts: int = 2,
+                coverage: str = "") -> dict:
     """Ask ``model`` for a verdict on ``diff``. Never raises.
 
     Output: ``{"verdict": "pass"|"refuse"|"unusable", "findings": [...],
@@ -2063,7 +2080,7 @@ def review_diff(model: str, diff: str, brief: str, attempts: int = 2) -> dict:
     (``verified_findings``); the refusal line then carries both sets, so what
     the reviewer said and what could be checked are never conflated.
     """
-    messages = build_review_prompt(diff, brief)
+    messages = build_review_prompt(diff, brief, coverage=coverage)
     notes: list[str] = []
     calls = 0
     for _ in range(max(1, attempts)):
@@ -2199,7 +2216,7 @@ def calibration_record(model: str):
 
 
 def review_pair(model_a: str, model_b: str, diff: str,
-                brief: str) -> dict:
+                brief: str, coverage: str = "") -> dict:
     """Two reviewers of different families on one diff, as four outcomes.
 
     Input: two model ids, the diff and the brief. Output::
@@ -2233,8 +2250,8 @@ def review_pair(model_a: str, model_b: str, diff: str,
     it handed over. A gate that abstains half the time and is never wrong
     is usable, and one that is right 70 % of the time alone is not.
     """
-    a = review_diff(model_a, diff, brief)
-    b = review_diff(model_b, diff, brief)
+    a = review_diff(model_a, diff, brief, coverage=coverage)
+    b = review_diff(model_b, diff, brief, coverage=coverage)
     out = {"a": a, "b": b, "model_a": model_a, "model_b": model_b,
            "calls": a["calls"] + b["calls"],
            "findings": list(a["findings"]) + list(b["findings"]),
@@ -2764,7 +2781,15 @@ def review_gate(wt: Path, run: str, tid: str, agent: dict) -> tuple[bool, str, d
     model_a, model_b, cal = pairs[0]
     rec["reviewers"] = [model_a, model_b]
     rec["calibrated_at"] = cal.get("iso")
-    res = review_pair(model_a, model_b, diff, brief)
+    # The patch-coverage hint, if the stage measured one (package pcov).
+    # Read from the member's scratch/ through member_files; a missing block
+    # (the step never ran) leaves the prompt exactly as it was. It never
+    # blocks: this only adds a place for the reviewers to look first.
+    from . import patch_coverage
+    coverage_block = patch_coverage.read_block(wt)
+    rec["patch_coverage"] = ("measured" if coverage_block.strip()
+                             else "not measured")
+    res = review_pair(model_a, model_b, diff, brief, coverage=coverage_block)
     # Both refused, and every claim they named sits in a place this diff refutes
     # (a file it never touches, or a line past the end of a file it adds). The
     # branch is still held -- failing closed is the direction -- but it is NOT
