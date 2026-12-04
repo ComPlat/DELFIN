@@ -295,6 +295,13 @@ def workspace_for(root: Path, *, mode: str = "", task_class: str = "") -> Option
         # and want data with the things real data has -- a duplicate
         # geometry, a run that did not converge.
         rel = "science_workspace"
+    elif cls == "public_issue_patch":
+        # An external repository per attempt, cloned by the setup script and
+        # diffed by the acceptance script. Its own fixture for the same reason
+        # generalist has one: a checkout of somebody else's project must not
+        # sit in the DELFIN checkout, and one attempt's diff must not be
+        # taken against the next attempt's leftover.
+        rel = "public_issue_workspace"
     elif cls == "chemistry":
         # Chemistry tasks are seeded by their setup script
         # (chem_start_geometries.py writes chem/<molecule>/start.xyz),
@@ -498,6 +505,10 @@ _BEHAVIOR_WS_RELS: tuple[Path, ...] = (
     # Generalist tasks build a nested git repository per attempt and are
     # graded on what is left in it; every setup refuses an existing one.
     Path("tests") / "fixtures" / "generalist_workspace",
+    # Public issue-patch tasks clone one external repository per attempt and
+    # the acceptance script diffs it; without a restore, attempt 2 would find
+    # attempt 1's checkout and its patch would carry both attempts' edits.
+    Path("tests") / "fixtures" / "public_issue_workspace",
 )
 _BEHAVIOR_WS_REL = _BEHAVIOR_WS_RELS[0]
 
