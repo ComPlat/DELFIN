@@ -153,3 +153,27 @@ def test_the_import_time_reason_is_not_erased(tmp_path):
             assert verdict["record"].get("mytype_subagent.md"), (
                 f"order {order!r}: mytype is missing from the registry and "
                 "the record says nowhere why")
+
+
+def test_a_failed_rebuild_keeps_the_record_whole(monkeypatch):
+    """A rebuild that raises leaves the import-time record as it was, the
+    module still pointing at it, the live registry untouched, and a later
+    read free to try again. FALSIFIED by clearing the record (or leaving
+    the collector bound) when ``_build_preset_registry`` raises: the
+    reason a preset was refused would then be nowhere."""
+    from delfin.agent import subagents as SA
+
+    record = SA._LoadProblemRecord({"/x/mytype_subagent.md": ["a reason"]})
+    monkeypatch.setattr(SA, "PRESET_LOAD_PROBLEMS", record)
+    monkeypatch.setattr(SA._LoadProblemRecord, "_refreshed", False)
+    presets_before = dict(SA.SUBAGENT_PRESETS)
+
+    def _boom():
+        raise RuntimeError("rebuild failed")
+
+    monkeypatch.setattr(SA, "_build_preset_registry", _boom)
+    assert bool(record) is True
+    assert dict(record) == {"/x/mytype_subagent.md": ["a reason"]}
+    assert SA.PRESET_LOAD_PROBLEMS is record
+    assert SA._LoadProblemRecord._refreshed is False
+    assert dict(SA.SUBAGENT_PRESETS) == presets_before

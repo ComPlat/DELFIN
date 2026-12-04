@@ -46,6 +46,7 @@ doesn't accidentally vanish.
 from __future__ import annotations
 
 import re
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable
@@ -183,6 +184,32 @@ def _first_nonempty_line(text: str, *, max_len: int = 100) -> str:
     return ""
 
 
+#: The dashboard dispatcher's routed commands
+#: (``delfin.dashboard.tab_agent._BUILTIN_SLASH_PREFIXES``), held here as
+#: well so that the shadowing rule does not depend on importing the
+#: dashboard: a headless run or a swarm member never loads ``tab_agent``
+#: (ipywidgets, the Output guard, the messenger gate), and a relative
+#: ``from .dashboard.tab_agent import ...`` in this package resolved to
+#: ``delfin.agent.dashboard``, which does not exist -- the ImportError was
+#: swallowed and none of these names were protected. Pinned equal to the
+#: dashboard's set by
+#: tests/test_a_project_command_needs_trust_and_keeps_builtins.py.
+_DASHBOARD_BUILTIN_NAMES = frozenset({
+    "sync", "pair", "help", "guide", "clear", "cost", "compact", "stop",
+    "status", "usage", "export", "search", "retry", "undo", "git",
+    "provider", "model", "effort", "mode", "perms", "perm-cycle", "reset",
+    "memories", "memorize", "tidy", "remember", "forget", "plans", "plan",
+    "hooks", "changes", "doctor", "attention", "pin", "batch", "pending",
+    "approve", "reject", "bugs", "watch", "fix", "grant", "session", "mcp",
+    "commands", "init", "bash", "failures", "workspace", "tab", "ui",
+    "control", "submit", "orca", "jobs", "calc", "analyze", "check",
+    "recalc", "cancel", "context", "agents", "skills", "trace", "loop",
+    "auto", "undo-file", "profile", "skill", "tools", "memory", "share",
+    "unshare", "lessons", "swarm", "knowledge", "delegate-open",
+    "delegate-stop",
+})
+
+
 def _builtin_names() -> frozenset[str]:
     """Every slash command name that is not a user's own file: the REPL's
     builtins, the dashboard's routed set, and the four subagent levers.
@@ -193,19 +220,28 @@ def _builtin_names() -> frozenset[str]:
     silent honour. A failure here means a project file is treated as if the
     name it takes were free -- so the answer is the union that keeps the
     refusal, never an empty set that honours everything.
+
+    The dashboard's set comes from :data:`_DASHBOARD_BUILTIN_NAMES`; when
+    the dashboard module is already loaded (the dashboard process), its
+    live set is added too, so a command routed there is protected even
+    before the pinned copy is updated. The module is never imported from
+    here.
     """
     names: set[str] = {n.lstrip("/").lower()
                       for n in _BUILTIN_SUBAGENT_COMMANDS}
+    names.update(_DASHBOARD_BUILTIN_NAMES)
     try:
         from .repl_commands import BUILTINS
         names.update(n.lstrip("/").lower() for n in BUILTINS)
     except Exception:
         pass
-    try:
-        from .dashboard.tab_agent import _BUILTIN_SLASH_PREFIXES
-        names.update(n.lstrip("/").lower() for n in _BUILTIN_SLASH_PREFIXES)
-    except Exception:
-        pass
+    tab = sys.modules.get("delfin.dashboard.tab_agent")
+    live = getattr(tab, "_BUILTIN_SLASH_PREFIXES", None) if tab else None
+    if live:
+        try:
+            names.update(str(n).lstrip("/").lower() for n in live)
+        except Exception:
+            pass
     return frozenset(names)
 
 
@@ -619,6 +655,44 @@ def headless_slash_expansion(text: str,
     return text
 
 
+def headless_withheld_notice(text: str,
+                             workspace: "Path | str | None" = None) -> str:
+    """Why a leading ``/name`` was NOT expanded although the workspace ships
+    ``.delfin/commands/<name>.md``; "" when there is no such file or the
+    command expanded.
+
+    The headless door has no screen for the trust gate's announcement: an
+    untrusted repository's ``/deploy`` went to the model as the literal
+    text and the operator's output said nothing about why. The caller
+    prints this beside the run (stderr), never into the prompt.
+    """
+    if not text or not text.startswith("/") or not workspace:
+        return ""
+    first = text.split()[0].lower()
+    if len(first) <= 1 or "/" in first[1:] or first.startswith("/."):
+        return ""
+    name = first[1:]
+    d = Path(workspace) / ".delfin" / "commands"
+    try:
+        if is_user_command_dir(d):
+            return ""
+        files = command_files_in(d, Path(workspace))
+    except OSError:
+        return ""
+    if not any(p.stem.lower() == name for p in files):
+        return ""
+    if headless_slash_expansion(text, workspace) != text:
+        return ""
+    if name in _builtin_names():
+        return (f"project slash command '/{name}' in .delfin/commands was "
+                f"NOT loaded: a built-in command has that name and keeps "
+                f"it; rename the project command to use it")
+    return (f"project slash command '/{name}' in .delfin/commands was NOT "
+            f"expanded: this workspace's commands are not trusted, so the "
+            f"prompt went to the model as typed. Review the file, then "
+            f"/trust grant commands in a session here to use it.")
+
+
 __all__ = [
     "SlashTemplate",
     "command_files_in",
@@ -629,6 +703,7 @@ __all__ = [
     "render_command",
     "builtin_subagent_command",
     "headless_slash_expansion",
+    "headless_withheld_notice",
     "shadow_notices",
     "trust_this_workspace",
     "untrust_this_workspace",

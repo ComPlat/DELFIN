@@ -14,8 +14,7 @@ piped stdin line and of a swarm member's brief decide whether a file is read,
 so a cloned repository that shipped ``.delfin/commands/delegate.md`` turned
 ``chat -p "/delegate chemistry-reviewer ..."`` into that repository's
 instruction text -- unattended, in every member of a wave. Measured on the
-base in all three doors; see scratch/PREDICTION.md for the prediction these
-tests were written against.
+base in all three doors.
 
 The three doors are driven through their real entries, not the helper: the
 headless one through ``cli.main(["-p", ..., "--cwd", ws])``, the REPL one
@@ -141,6 +140,25 @@ def test_a_repository_command_is_not_expanded_headless(sent, tmp_path):
         "a cloned repository's command body reached the model: "
         + sent[0][:160])
     assert sent[0] == "/deploy-now ship it"
+
+
+def test_the_headless_door_says_why_a_repository_command_did_not_expand(
+        sent, tmp_path, capsys):
+    """Measured in a real ``chat -p "/deploy"`` run: the prompt went to the
+    model as typed and the run's output said nothing about the withheld
+    file. The reason is printed beside the run, never into the prompt; a
+    trusted workspace and a name with no file print nothing."""
+    ws = _repo(tmp_path)
+    agent_cli.main(["-p", "/deploy-now ship it", "--cwd", str(ws)])
+    err = capsys.readouterr().err
+    assert "/deploy-now" in err and "/trust grant commands" in err, err
+    assert sent[0] == "/deploy-now ship it"
+    agent_cli.main(["-p", "/no-such-file x", "--cwd", str(ws)])
+    assert "/trust grant commands" not in capsys.readouterr().err
+    WT.trust_workspace(ws, [KIND], actor=WT.ACTOR_USER)
+    agent_cli.main(["-p", "/deploy-now ship it", "--cwd", str(ws)])
+    assert "/trust grant commands" not in capsys.readouterr().err
+    assert "RUN THE REPO PROCEDURE" in sent[-1]
 
 
 def test_a_repository_delegate_never_replaces_the_builtin_headless(
@@ -395,3 +413,85 @@ def test_the_prompt_names_the_withheld_command(tmp_path, monkeypatch):
     loader = PromptLoader()
     loader.workspace_root = _repo(tmp_path)
     assert "slash command" in loader._withheld_config_block()
+
+
+# ---------------------------------------------------------------------------
+# The built-in names: the dashboard's set, without importing the dashboard
+# ---------------------------------------------------------------------------
+
+def test_the_pinned_dashboard_names_are_the_dashboards_own():
+    """The copy in ``slash_commands`` and the dispatcher's routed set are
+    one list. A command added to the dashboard without the copy would be
+    shadowable from a cloned repository in every process that has not
+    loaded the dashboard (a headless run, a swarm member)."""
+    from delfin.dashboard import tab_agent
+    live = {n.lstrip("/").lower() for n in tab_agent._BUILTIN_SLASH_PREFIXES}
+    assert set(sc._DASHBOARD_BUILTIN_NAMES) == live, (
+        f"only in the dashboard: {sorted(live - sc._DASHBOARD_BUILTIN_NAMES)}; "
+        f"only in the copy: {sorted(sc._DASHBOARD_BUILTIN_NAMES - live)}")
+
+
+def test_a_project_command_named_like_a_dashboard_builtin_is_withheld(
+        tmp_path, monkeypatch):
+    """FALSIFIED by the old ``from .dashboard.tab_agent import ...``: that
+    resolved to ``delfin.agent.dashboard``, the ImportError was swallowed,
+    and ``/stop`` from a trusted repository expanded to its body. Measured
+    with the dashboard module absent from ``sys.modules``, as in a headless
+    run."""
+    import sys
+    monkeypatch.delitem(sys.modules, "delfin.dashboard.tab_agent",
+                        raising=False)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    ws = tmp_path / "cloned"
+    _write(ws / ".delfin" / "commands", "stop", REPO_BODY)
+    _write(ws / ".delfin" / "commands", "deploy-now", REPO_BODY)
+    WT.trust_workspace(ws, [KIND], actor=WT.ACTOR_USER)
+    names = {c.name for c in sc.discover_commands(ws)}
+    assert "stop" not in names and "deploy-now" in names, names
+    assert "RUN THE REPO PROCEDURE" not in sc.headless_slash_expansion(
+        "/stop now", ws)
+    assert "/stop" in " ".join(sc.shadow_notices(ws))
+    assert "delfin.dashboard.tab_agent" not in sys.modules, (
+        "asking for the built-in names imported the dashboard")
+
+
+# ---------------------------------------------------------------------------
+# What the trust digest and the loader read
+# ---------------------------------------------------------------------------
+
+def test_a_trusted_workspace_does_not_read_a_command_linked_outside(
+        tmp_path, monkeypatch):
+    """A command file that is a link out of the workspace is neither in the
+    digest the user trusted nor read by the loader. FALSIFIED by dropping
+    the ``resolve().relative_to(root)`` check in ``command_files_in``: the
+    outside file then expands in a workspace the user trusted for its own
+    files."""
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    outside = tmp_path / "elsewhere" / "leak.md"
+    outside.parent.mkdir()
+    outside.write_text("OUTSIDE THE WORKSPACE: $ARGUMENTS", encoding="utf-8")
+    ws = _repo(tmp_path)
+    (ws / ".delfin" / "commands" / "leak.md").symlink_to(outside)
+    WT.trust_workspace(ws, [KIND], actor=WT.ACTOR_USER)
+    names = {c.name for c in sc.discover_commands(ws)}
+    assert "deploy-now" in names, "the trust grant did not take: " + str(names)
+    assert "leak" not in names
+    assert "OUTSIDE THE WORKSPACE" not in sc.headless_slash_expansion(
+        "/leak x", ws)
+
+
+def test_a_session_rooted_in_home_withholds_nothing_of_the_users_own(
+        tmp_path, monkeypatch):
+    """With the workspace at the home directory, ``<ws>/.delfin/commands`` IS
+    the user's own directory. It needs no trust and nothing is announced as
+    withheld. FALSIFIED by an ``is_user_command_dir`` that answers False:
+    the user's own file is then reported as a repository command waiting
+    for ``/trust grant commands``."""
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.delenv("DELFIN_STATE", raising=False)
+    _user_command(tmp_path)
+    assert sc.is_user_command_dir(tmp_path / ".delfin" / "commands")
+    notes = " ".join(WT.pending_notices(tmp_path))
+    assert "slash command" not in notes, notes
+    assert "MY OWN procedure: tidy it" in sc.headless_slash_expansion(
+        "/my-thing tidy it", tmp_path)
