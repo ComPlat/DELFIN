@@ -186,20 +186,52 @@ def test_the_acting_metrics_commands_are_still_asked(command):
         "proven read-only here")
 
 
-def test_the_gate_patch_is_wellformed_and_ready():
+GATE_ENTRY = ('diff --git a/delfin/agent/api_client.py '
+              'b/delfin/agent/api_client.py\n'
+              '--- a/delfin/agent/api_client.py\n'
+              '+++ b/delfin/agent/api_client.py\n'
+              '@@ -3717,6 +3717,16 @@\n'
+              '     ("gate\\\\s+explain", _GATE_FLAGS,\n'
+              '      _GATE_VALUED + ("--tool", "--path", "--content"), True),\n'
+              '     ("report", ("--json",), ("--session", "--since", '
+              '"--name"), False),\n'
+              '+    # `metrics report|diff` are the quality report: two git\n'
+              '+    # archives, a scan and a print -- proven read-only by\n'
+              '+    # this test file (tree and history byte-identical after\n'
+              '+    # the product command). `record` writes a row and stays\n'
+              '+    # asked; so do `show`/`compare`, which this entry vouches\n'
+              '+    # for nothing about.\n'
+              '+    ("metrics\\\\s+report", (),\n'
+              '+     ("--root", "--tree", "--coverage", "--bench-history"), '
+              'False),\n'
+              '+    ("metrics\\\\s+diff", (),\n'
+              '+     ("--root", "--tree", "--coverage", "--bench-history"), '
+              'True),\n'
+              '     ("watch", ("--denied",), ("--session", "--seconds", '
+              '"--since"), False),\n'
+              '     ("where", ("--ssh-config",), (), False),\n'
+              '     ("sessions", ("--load",), ("--limit", "--watch"), '
+              'False),\n')
+
+
+def test_the_gate_patch_is_wellformed_and_ready(tmp_path):
     """The unapplied entry is a real patch against the file it names.
 
-    A patch file nobody can apply is a note, not a change. This asserts it
-    is a unified diff naming ``delfin/agent/api_client.py`` and adding the
-    two verbs -- so the person who applies it is not handed a stale hunk.
-    ``git apply --check`` runs in the repository when there is one.
+    A patch file nobody can apply is a note, not a change. The entry the
+    person has to apply (the self-modification guard blocks an agent from
+    editing its own safety layer) is carried HERE, as the exact hunk, and
+    this asserts it is a unified diff naming ``delfin/agent/api_client.py``
+    that ``git apply --check`` accepts against the repository -- so the
+    person who applies it is not handed a stale hunk. If main moves and the
+    context no longer matches, this goes red, which is the point.
     """
-    text = PATCH.read_text()
-    assert text.startswith("diff --git a/delfin/agent/api_client.py"), text[:80]
-    assert 'metrics\\\\s+report' in text, text
-    assert 'metrics\\\\s+diff' in text, text
+    patch = tmp_path / "api_client.patch"
+    patch.write_text(GATE_ENTRY)
+    assert GATE_ENTRY.startswith("diff --git a/delfin/agent/api_client.py")
+    assert 'metrics\\\\s+report' in GATE_ENTRY, GATE_ENTRY
+    assert 'metrics\\\\s+diff' in GATE_ENTRY, GATE_ENTRY
     check = subprocess.run(
-        ["git", "apply", "--check", str(PATCH)],
+        ["git", "apply", "--check", str(patch)],
         cwd=Path(__file__).resolve().parents[1],
         capture_output=True, text=True)
     assert check.returncode == 0, check.stderr
