@@ -24,9 +24,20 @@ SCRIPT = REPO / "scripts" / "specialist_acceptance.py"
 DOC = REPO / "docs" / "SPECIALIST_ACCEPTANCE.md"
 
 
-def _run(*args: str) -> subprocess.CompletedProcess:
+def _run(*args: str, env: "dict | None" = None) -> subprocess.CompletedProcess:
+    """Run the report command in a child, from a given environment.
+
+    The child's environment is built by the caller (``child_env``), never
+    from ``os.environ``: building it unfiltered put the operator's real HOME
+    -- and their provider key -- in front of the report, which is how a
+    machine with user presets made this file fail. ``env=None`` keeps the
+    old shape for a caller that wants the ambient environment, and is used
+    only by the ``--measure`` test, which reads nothing user-scoped.
+    """
     import os
-    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    if env is None:
+        env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    env = dict(env)
     env["PYTHONPATH"] = str(REPO)
     return subprocess.run([sys.executable, str(SCRIPT), *args],
                           cwd=str(REPO), capture_output=True, text=True,
@@ -39,13 +50,20 @@ def test_the_report_exists():
         f"{DOC} does not exist; run scripts/specialist_acceptance.py")
 
 
-def test_the_report_matches_the_registry():
+def test_the_report_matches_the_registry(tmp_path):
     """FALSIFIED by any registry change not carried into the report.
 
-    The input that makes it fail is concrete: add a preset, or rename one, or
-    make one's role unresolvable, and this exits 1 with the file named.
+    The input that makes it fail is concrete: add a preset, rename one, make
+    one's role unresolvable, or give a shipped file a tool that does not
+    exist, and this exits 1 with the file named.
+
+    The child gets ``child_env(tmp_path)``: an ambient environment put the
+    operator's real HOME in front of the report, so a machine whose
+    ``~/.delfin/subagents/`` held a preset failed this test for a reason
+    that had nothing to do with the tree.
     """
-    proc = _run("--check")
+    from conftest import child_env
+    proc = _run("--check", env=child_env(tmp_path))
     assert proc.returncode == 0, (
         "the specialist acceptance report is stale against the registry:\n"
         + (proc.stdout + proc.stderr)[-1200:])
@@ -65,20 +83,70 @@ def test_the_report_names_every_shipped_specialist():
         f"the report has no row for: {missing}")
 
 
-def test_a_report_with_a_wrong_number_is_refused():
+def test_a_report_with_a_wrong_number_is_refused(tmp_path):
     """The control: the check compares CONTENT, not just presence.
 
     Green on both sides only if ``--check`` really diffs. FALSIFIED by a
     ``--check`` that returns 0 whenever the file exists -- which would make
     the two tests above pass while the table drifted.
+
+    It compares a COPY (``--file``). It used to rewrite the tracked
+    ``docs/SPECIALIST_ACCEPTANCE.md`` and restore it in a ``finally``: a
+    crash left the tracked file wrong, and two runs at once raced on it.
+    The tracked file is now asserted unmodified, so a regression to the
+    old shape fails here rather than at review.
     """
-    original = DOC.read_text(encoding="utf-8")
-    try:
-        DOC.write_text(original.replace("| `verifier` |", "| `verifier2` |", 1),
-                       encoding="utf-8")
-        proc = _run("--check")
-        assert proc.returncode != 0, (
-            "a report that no longer matches the registry passed --check")
-    finally:
-        DOC.write_text(original, encoding="utf-8")
-    assert _run("--check").returncode == 0, "the report was not restored"
+    from conftest import child_env
+    tracked_before = DOC.read_bytes()
+    copy = tmp_path / "SPECIALIST_ACCEPTANCE.md"
+    copy.write_bytes(tracked_before)
+    worked = copy.read_text(encoding="utf-8").replace(
+        "| `verifier` |", "| `verifier2` |", 1)
+    assert worked != tracked_before.decode("utf-8"), (
+        "the row this test edits is gone from the report, so the test would "
+        "pass without checking anything")
+    copy.write_text(worked, encoding="utf-8")
+    proc = _run("--check", "--file", str(copy), env=child_env(tmp_path))
+    assert proc.returncode != 0, (
+        "a report that no longer matches the registry passed --check")
+    # The refusal must be about CONTENT. A `--file` that is not understood
+    # exits 2 on argparse, and that would satisfy the line above without the
+    # comparison ever happening -- which is how this test passed on the base.
+    message = proc.stdout + proc.stderr
+    assert "stale" in message, (
+        "--check refused for a reason other than a stale copy: " + message[-500:])
+    assert DOC.read_bytes() == tracked_before, (
+        "--check wrote the tracked report while checking a copy")
+    assert _run("--check", env=child_env(tmp_path)).returncode == 0, (
+        "the tracked report is stale")
+
+
+def test_the_measurements_the_report_dropped_are_still_printed(tmp_path):
+    """Moving a number out of the checked file must not lose it.
+
+    The surfaces, the routing precision/recall and the harness coverage left
+    ``docs/`` because they move with unrelated changes. ``--measure`` still
+    prints each one, through the command a person runs -- without this the
+    functions carrying them would have no caller and the numbers would be
+    gone rather than moved.
+
+    FALSIFIED by a ``--measure`` that refuses the flag, prints nothing, or
+    drops any of the three sections.
+    """
+    before = DOC.read_bytes()
+    proc = _run("--measure")
+    assert proc.returncode == 0, proc.stderr[-800:]
+    text = proc.stdout
+    # The surfaces, per specialist.
+    assert "| specialist | native | mcp |" in text, text[:400]
+    # Both routing entries, with their P/R tables.
+    assert "### Entry: slash" in text
+    assert "### Entry: suggest" in text
+    # The harness coverage count, as a NUMBER -- a section heading alone
+    # would pass while the count stopped being printed.
+    import re as _re
+    assert _re.search(r"^- \d+ objective-check accept wrappers", text, _re.M), (
+        "the wrapper count is no longer printed as a number")
+    # And it wrote nothing: --measure is an instrument, not a generator.
+    assert DOC.read_bytes() == before, "--measure wrote the tracked report"
+    assert not (REPO / "docs" / "SPECIALIST_MEASUREMENTS.md").exists()
