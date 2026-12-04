@@ -119,59 +119,20 @@ _MAGIC: tuple[tuple[bytes, str], ...] = (
 # How much of the head is examined: the same 8 KiB grep and rg look at.
 _HEAD_BYTES = 8192
 
-# The bytes read_text_file last returned for a path, so the undo journal
-# can record a byte-exact pre-image WITHOUT the writer having to pass
-# anything through four call sites. The journal runs in the same call
-# stack right after the write, and asks for the pre-image of the file the
-# writer just read; before the write the answer is these bytes, after it
-# they are deliberately dropped (see write_text_file), so a stale shape can
-# never be used as a post-image. Keyed by the resolved path.
-_PRE_READ: "dict[str, bytes]" = {}
-_PRE_READ_LOCK = threading.Lock()
-_PRE_READ_MAX = 256
+_PENDING_LOCK = threading.Lock()
+_PREIMAGE_MAX = 256
 
 # Pre-images staged by a writer for the journal to consume exactly once.
-# Separate from ``_PRE_READ`` because the two answer different questions:
-# ``_PRE_READ`` is "what the last read saw" (may go stale), ``_PENDING`` is
-# "the bytes this write replaced" (valid only until someone records it).
+# These are the bytes THE WRITING CALL HOLDS (``TextFile.raw_bytes``, the
+# bytes its own read returned) — never a guess from some other read that
+# happened earlier. A process-wide "last read" cache used to feed this and
+# caused two measured defects: a create left its stale staged pre-image in
+# the cache and the NEXT writer's record_change consumed it as its own
+# (undo restoring a file generation nobody wrote back), and every byte
+# read stayed resident for the life of the process (a 50 MB read_file held
+# 50 MB forever; 256 paths, no byte cap). A pre-image belongs to the write
+# that replaces it, from the moment that write read the file.
 _PENDING: "dict[str, bytes]" = {}
-
-
-def _remember_read(path: Path | str, data: bytes) -> None:
-    """Keep ``data`` as ``path``'s pre-image for the next journalled write."""
-    try:
-        key = str(Path(path).resolve())
-    except OSError:
-        key = str(path)
-    with _PRE_READ_LOCK:
-        if len(_PRE_READ) >= _PRE_READ_MAX and key not in _PRE_READ:
-            _PRE_READ.clear()
-        _PRE_READ[key] = bytes(data)
-
-
-def last_read_bytes(path: Path | str) -> bytes:
-    """The bytes ``read_text_file`` last returned for ``path``, or ``b""``.
-
-    The writer read the file moments ago and the journal records the change
-    moments later; between those two points this is the only copy of the
-    pre-image. Empty when the file was not read through this module, in
-    which case the journal falls back to re-encoding the text as before.
-    """
-    try:
-        key = str(Path(path).resolve())
-    except OSError:
-        key = str(path)
-    with _PRE_READ_LOCK:
-        return _PRE_READ.get(key, b"")
-
-
-def _forget_read(path: Path | str) -> None:
-    try:
-        key = str(Path(path).resolve())
-    except OSError:
-        key = str(path)
-    with _PRE_READ_LOCK:
-        _PRE_READ.pop(key, None)
 
 
 def pre_write_bytes(path: Path | str) -> bytes:
@@ -188,7 +149,7 @@ def pre_write_bytes(path: Path | str) -> bytes:
         key = str(Path(path).resolve())
     except OSError:
         key = str(path)
-    with _PRE_READ_LOCK:
+    with _PENDING_LOCK:
         return _PENDING.pop(key, b"")
 
 
@@ -200,8 +161,8 @@ def _stage_pre_image(path: Path | str, data: bytes) -> None:
         key = str(Path(path).resolve())
     except OSError:
         key = str(path)
-    with _PRE_READ_LOCK:
-        if len(_PENDING) >= _PRE_READ_MAX and key not in _PENDING:
+    with _PENDING_LOCK:
+        if len(_PENDING) >= _PREIMAGE_MAX and key not in _PENDING:
             _PENDING.clear()
         _PENDING[key] = bytes(data)
 
@@ -337,7 +298,6 @@ def read_text_file(path: Path | str) -> TextFile:
     # be discovered by the caller AFTER the write.
     shape = TextFile(text=text, encoding=encoding, newline=newline, bom=bom,
                      raw_bytes=raw_bytes)
-    _remember_read(path, raw_bytes)
     if shape.restore(text).encode(encoding, errors="replace") == raw_bytes:
         return shape
     return dataclasses.replace(shape, lossless=False)
@@ -414,17 +374,25 @@ def write_text_file(
         except OSError:
             pass
         raise
-    # Hand the journal the bytes this write replaced: it records the change
+    # Hand the journal the bytes THIS write replaced — the bytes the caller
+    # read into ``like`` — and nothing else: it records the change
     # immediately after this returns and consumes them exactly once. The
     # convention it would otherwise infer belongs to the NEW content, which
     # is how a cp1252 file came back from undo in UTF-8 and how a replaced
-    # .xlsx came back as text. ``_forget_read`` keeps a stale read from
-    # being mistaken for a later write's pre-image.
-    _stage_pre_image(target, last_read_bytes(target))
-    _forget_read(target)
+    # .xlsx came back as text. Never a pre-image from a cache of earlier
+    # reads: a create has no pre-image, and staging one anyway let the next
+    # unrelated writer consume it as its own (measured: undo restored a
+    # generation deleted before this write even existed).
+    if like is not None and like.raw_bytes:
+        _stage_pre_image(target, like.raw_bytes)
+    else:
+        # A create replaced nothing: drop a pre-image an earlier write left
+        # staged for this path (its journal record failed before taking
+        # it), so no later writer can consume it as its own.
+        pre_write_bytes(target)
     return notes
 
 
 __all__ = ["BinaryWriteRefused", "TextFile", "binary_file_kind", "binary_kind",
-           "last_read_bytes", "pre_write_bytes", "read_text_file",
+           "pre_write_bytes", "read_text_file",
            "write_text_file"]

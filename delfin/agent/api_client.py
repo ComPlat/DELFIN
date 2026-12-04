@@ -3717,6 +3717,16 @@ _AGENT_READ_ONLY_SUBCOMMANDS: tuple = (
     ("gate\\s+explain", _GATE_FLAGS,
      _GATE_VALUED + ("--tool", "--path", "--content"), True),
     ("report", ("--json",), ("--session", "--since", "--name"), False),
+    # `metrics report|diff` are the quality report: two revisions read out
+    # of git, a scan and a print -- proven read-only by
+    # tests/test_the_quality_report_is_read_only_for_the_bash_gate.py (tree
+    # and history byte-identical after the product command). `record`
+    # writes a row and stays asked; so do `show`/`compare`, which this entry
+    # vouches for nothing about.
+    ("metrics\\s+report", (),
+     ("--root", "--tree", "--coverage", "--bench-history"), False),
+    ("metrics\\s+diff", (),
+     ("--root", "--tree", "--coverage", "--bench-history"), True),
     ("watch", ("--denied",), ("--session", "--seconds", "--since"), False),
     ("where", ("--ssh-config",), (), False),
     ("sessions", ("--load",), ("--limit", "--watch"), False),
@@ -14903,21 +14913,53 @@ def _error_signature(result: str) -> str:
     return _VOLATILE_ERROR_FIELDS.sub('"…"', core)
 
 
+#: Result fields that say nothing about what the tool learned: the time
+#: the call took and echoes of the call's own audit text. Two rounds of
+#: the SAME work differ in these alone; stripping them keeps a real
+#: repeat identical while keeping changed output different.
+_VOLATILE_RESULT_FIELDS = re.compile(
+    r'"(?:elapsed_s|description|cwd)"\s*:\s*'
+    r'(?:"(?:[^"\\]|\\.)*"|[-\d.]+|null|true|false)')
+
+
+def _results_signature(results) -> str:
+    """A fingerprint of one round's tool results, volatile fields stripped.
+
+    The no-net-progress guard compares rounds; two rounds are the same
+    only when their RESULTS are the same too. Measured in the #983
+    review: one identical ``tail`` command polling a growing log was
+    stopped as a loop although every round returned new data, while the
+    stop text claimed the calls "returned the same data each time".
+    Stripping is required in the other direction as well: bash echoes
+    ``elapsed_s`` and the audit ``description`` into every result, so
+    unstripped results would never match and no repeat would ever be
+    counted again.
+    """
+    import hashlib
+    try:
+        core = "|".join(_VOLATILE_RESULT_FIELDS.sub('"…"', str(r))
+                        for r in results)
+        return hashlib.sha256(core.encode("utf-8", "replace")).hexdigest()
+    except Exception:
+        return ""
+
+
 #: Arguments that say how a call is PRESENTED, not what it does. Dropped
 #: before two rounds of calls are compared, so a model that rewords the
-#: audit line (or nudges the timeout) does not reset the repeated-call
+#: audit line does not reset the repeated-call
 #: counter every round. Measured field case, 2026-12-01: a turn issued
 #: ``bash true`` 23 times with a different ``description`` each round --
 #: the counter saw 23 different calls and the guard never fired.
-#: bash/bash_background carry ``description`` and ``timeout_s`` (their
-#: schema makes ``description`` REQUIRED); ``task_create``/``task_update``
-#: carry ``description``/``active_form``; ``subagent`` carries
-#: ``description``; ``ask_user_question`` carries ``description``; and
-#: ``watch_job`` carries ``description``. Everything else is compared
-#: whole.
+#: ``timeout_s`` is deliberately NOT in this list: a retry that raises
+#: the wait is a DIFFERENT action -- the first attempt did not finish in
+#: time, and the model gave it longer. Measured in the #983 review:
+#: escalating timeouts (10 -> 20 -> 30 s) counted as identical rounds
+#: and the guard stopped a model that was adapting.
+#: ``description`` stays: it is REQUIRED by the bash schema and is audit
+#: text only, which is the measured 23x case.
 _COSMETIC_ARG_FIELDS = {
-    "bash": {"description", "timeout_s"},
-    "bash_background": {"description", "timeout_s"},
+    "bash": {"description"},
+    "bash_background": {"description"},
     "task_create": {"description", "active_form"},
     "task_update": {"description", "active_form"},
     "subagent": {"description"},
@@ -14954,8 +14996,12 @@ def _effective_call_signature(name: str, arguments: str) -> str:
         # schema tells the model to pass cwd instead of cd), and merging
         # them stopped ordinary multi-directory work (retrospective review
         # of #983, measured end to end).
+        # And the wait it was given: a retry with a raised timeout_s is
+        # a DIFFERENT action -- the first attempt did not finish in time
+        # and the model gave it longer (#983 review, item 2).
         effective = {"command": " ".join(str(args["command"]).split()),
-                     "cwd": str(args.get("cwd") or "")}
+                     "cwd": str(args.get("cwd") or ""),
+                     "timeout_s": str(args.get("timeout_s", ""))}
     try:
         payload = json.dumps(effective, sort_keys=True, default=str)
     except Exception:
@@ -14970,13 +15016,30 @@ def _effective_call_signature(name: str, arguments: str) -> str:
 def _noop_shell_command(command: str) -> bool:
     """True for a shell command that does nothing and returns nothing new.
 
-    ``true``, ``:``, an ``echo``/``printf`` whose output nobody uses (no
-    redirect into a file, not a pipeline stage feeding another command),
-    and a ``sleep`` under one second are successes whose result carries no
-    information: three rounds of them is the same degenerate loop the
-    repeated-call guard exists for, whichever cosmetic wording wraps them.
+    ``true`` (also by absolute path, or with the arguments it ignores),
+    ``:``, a chain of those through ``&&``/``||``, a bare ``pwd``/``date``,
+    an ``echo``/``printf`` of literal text nobody uses, and a ``sleep``
+    under one second are successes whose result carries no information:
+    three rounds of them is the same degenerate loop the repeated-call
+    guard exists for, whichever cosmetic wording wraps them. An
+    ``echo $HOME`` is NOT on the list: the word EXPANDS, so its result
+    carries machine state the caller did not have; a ``sleep`` of one
+    second or more is the wait the caller asked for, not silence.
     """
     cmd = " ".join(str(command or "").strip().split())
+    if not cmd:
+        return True
+    # A chain of no-ops is itself a no-op: "true && true" does exactly
+    # what one "true" does. A chain holding anything real is not.
+    if "&&" in cmd or "||" in cmd:
+        return all(_noop_simple_command(p)
+                   for p in re.split(r"\s*(?:&&|\|\|)\s*", cmd))
+    return _noop_simple_command(cmd)
+
+
+def _noop_simple_command(cmd: str) -> bool:
+    """The one-simple-command case of :func:`_noop_shell_command`."""
+    cmd = " ".join(cmd.split())
     if not cmd or cmd in ("true", ":"):
         return True
     # One simple command only: a pipeline, a redirect into a file, a
@@ -14985,15 +15048,27 @@ def _noop_shell_command(command: str) -> bool:
         return False
     first, _, rest = cmd.partition(" ")
     if first in ("echo", "printf"):
-        # Literal output and nothing else (no substitution, no redirect --
-        # those were refused above): the result says nothing the model did
-        # not already know, so a round of it is a no-op.
-        return True
+        # Literal text and nothing else: a round of it is a no-op. A
+        # $-word EXPANDS (echo $HOME): the result is information, so the
+        # round is not one.
+        return "$" not in rest
     if first == "sleep":
+        # Under a second is silence wearing a wait's clothes; a wait the
+        # caller asked for (>= 1 s) is an action, not a no-op.
         try:
             return float(rest) < 1.0
         except ValueError:
             return False
+    bare = first.rsplit("/", 1)[-1]
+    if bare == "true":
+        # /bin/true and "true 1" are the same call as "true": it ignores
+        # its arguments and prints nothing.
+        return True
+    if bare in ("pwd", "date"):
+        # The clock and the working directory, unused: information-free
+        # while nothing consumes them (redirects and pipelines were
+        # refused above).
+        return True
     return False
 
 
@@ -38211,6 +38286,14 @@ class OpenAIClient(_BaseClient):
                         for tc in tc_list))
                 except Exception:
                     _round_sig = ""
+                # The round's RESULTS join the signature: a repeated CALL
+                # whose output CHANGED is progress -- polling a growing
+                # log with one command is not a loop, and the stop text
+                # below may say "returned the same data each time" only
+                # when that is true. Volatile echo fields are stripped
+                # first, so a genuine repeat still counts.
+                if _round_sig:
+                    _round_sig += "|" + _results_signature(_round_results)
                 if _round_sig and _round_sig == _last_round_signature:
                     _identical_round_count += 1
                 else:
