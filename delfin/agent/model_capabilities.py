@@ -96,9 +96,25 @@ _KIT_PREFERENCE: tuple[str, ...] = (
     # Multimodal MoE, the base model behind the ``standard-local`` alias.
     "kit.mistral-small-4-119b-a8b",
 )
-# Blablador, ranked by measurement rather than by name. Two measurements
-# exist and they disagree, so both are recorded and the larger one
-# decides.
+# Blablador, ranked by measurement rather than by name. The largest and
+# most recent measurement comes first; the older ones order what it did
+# not cover.
+#
+# 2026-12-03/04, the agent benchmark on what a dashboard user asks: 12
+# tasks (multi-step dashboard actions, chemistry spin states, a refused
+# destructive request, ORCA keywords, comparing energies across methods,
+# a fake key left untouched, red-to-green on a repository, ...) x 3
+# repeats, one model after the other on the same host:
+#
+#   alias-glm-5.3-flash          12/12 passed, quality 73.7, 10/12 in all repeats
+#   alias-mistral-large          10/12 passed, quality 68.6, 10/12 in all repeats
+#   deepseek-v4.1-flash-at-hzdr   9/12 passed, quality 59.8,  8/12 in all repeats
+#   alias-qwen3.8-flash-next     did not finish the 36 runs in 4 h (left out)
+#
+# deepseek-v4.1-flash-at-hzdr was left out on 2026-11-22 for an
+# intermittent registration (below); through the night of 2026-12-03 it
+# served about fifty concurrent swarm members with answers in 0.1-1 s, so
+# it returns, after the two models that scored higher here.
 #
 # 2026-11-22, 13 items x 3 repeats = 39 requests per model. Each item is
 # a defect measured in this repository, reduced to the smallest snippet
@@ -133,8 +149,8 @@ _KIT_PREFERENCE: tuple[str, ...] = (
 # failed above, so the exclusion is unconfirmed rather than measured, and
 # a 13-item run would settle it.
 #
-# deepseek-v4.1-flash-at-hzdr is GONE from the roster, where it used to
-# be the first choice. /v1/models advertises it with a router instance
+# 2026-11-22 to 2026-12-04, deepseek-v4.1-flash-at-hzdr was out of the
+# roster, where it used to be the first choice. /v1/models advertises it with a router instance
 # and client_count 1, but /v1/chat/completions answered
 # HTTP 400 "Unsupported model or no available clients" on 2 of 2 attempts
 # (2026-11-22, 14:35-14:40 UTC), while the same id answered on another
@@ -149,6 +165,8 @@ _KIT_PREFERENCE: tuple[str, ...] = (
 # fallback must, since a sub-agent drives tools.
 _BLABLADOR_PREFERENCE: tuple[str, ...] = (
     "alias-glm-5.3-flash",
+    "alias-mistral-large",
+    "deepseek-v4.1-flash-at-hzdr",
     "alias-code",
     "alias-huge",
     "alias-mimo-v2.6-pro",
