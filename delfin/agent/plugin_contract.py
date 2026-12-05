@@ -37,6 +37,8 @@ from __future__ import annotations
 
 import json
 import re
+import tempfile
+from dataclasses import dataclass
 from pathlib import Path
 
 from .structured_output import validate_json_schema
@@ -340,20 +342,210 @@ def schema_snapshot_path() -> Path:
     return Path(__file__).resolve().parent / "pack" / "contract"
 
 
-def write_golden_snapshots() -> None:
-    """Write the current snapshots as the goldens.
+def _role_tool_group_key() -> str:
+    """Which frontmatter key ``role_specs`` turns into ``tool_groups``.
 
-    Deliberate, once, by the developer changing the contract — the same
-    commit bumps CONTRACT_VERSION. The test compares, never regenerates.
+    Asked of the loader, never copied from it. The spellings a rename
+    would plausibly take are probed ONE AT A TIME through
+    ``role_specs._read_spec``; the key whose probe comes back with
+    ``tool_groups == ("office",)`` is the answer. A rename therefore MOVES
+    this value and reddens the golden comparison — a copy of the string in
+    a schema could never do that.
+
+    A loader that reads a spelling outside the probed set answers ``""``:
+    the pin then records that nothing is known rather than something
+    wrong, and ``loader_patterns`` is what a reviewer reads to notice.
+
+    Called only from :func:`loader_patterns` — reached by the snapshot
+    command and the drift test, never at import time. Cost: one temporary
+    directory and up to four 4-line files.
     """
-    out = schema_snapshot_path()
-    out.mkdir(parents=True, exist_ok=True)
-    snapshot = {"contract_version": CONTRACT_VERSION,
-                "schemas": SCHEMAS}
-    (out / "contract.schema.json").write_text(
-        json.dumps(snapshot, indent=2, sort_keys=True) + "\n",
-        encoding="utf-8")
+    from .role_specs import _read_spec
+
+    answer = "office"
+    candidates = ("tool_group", "tool_groups", "tool-group", "group")
+    with tempfile.TemporaryDirectory(prefix="delfin-contract-probe-") as d:
+        for key in candidates:
+            path = Path(d) / f"{key.replace('-', '_')}.md"
+            path.write_text(
+                f"---\nid: {path.stem}\n{key}: {answer}\n---\nbody\n",
+                encoding="utf-8")
+            spec = _read_spec(path)
+            if spec is not None and spec.tool_groups == (answer,):
+                return key
+    return ""
+
+
+def loader_patterns() -> dict[str, object]:
+    """Every loader-derived pin a JSON schema cannot express.
+
+    The schemas pin shapes; these pin the loader constants that decide
+    whether a shape is READ at all — the name patterns a file must match
+    to load, the word sets a boolean field accepts, and the frontmatter
+    key the role loader maps to a tool group. They live in the golden as
+    data, so a loader change that moves one of them reddens the same
+    comparison a schema change does, and only a ``CONTRACT_VERSION`` bump
+    says the meaning changed.
+    """
+    return {
+        "skill_name": SKILL_NAME_PATTERN,
+        "slash_command_name": SLASH_NAME_PATTERN,
+        "role_id": ROLE_ID_PATTERN,
+        "role_tool_group_key": _role_tool_group_key(),
+        "role_bool_true_words": sorted(_TRUE_WORDS),
+        "role_bool_false_words": sorted(_FALSE_WORDS),
+    }
+
+
+def snapshot_document() -> dict[str, object]:
+    """The pinned document: version, schemas and loader-derived patterns."""
+    return {
+        "contract_version": CONTRACT_VERSION,
+        "schemas": SCHEMAS,
+        "loader_patterns": loader_patterns(),
+    }
+
+
+def _snapshot_texts() -> dict[str, str]:
+    """File name -> the exact text the golden holds for it."""
+    texts = {"contract.schema.json": json.dumps(
+        snapshot_document(), indent=2, sort_keys=True)}
     for kind, schema in SCHEMAS.items():
-        (out / f"{kind}.schema.json").write_text(
-            json.dumps(schema, indent=2, sort_keys=True) + "\n",
-            encoding="utf-8")
+        texts[f"{kind}.schema.json"] = json.dumps(
+            schema, indent=2, sort_keys=True)
+    return {name: text + "\n" for name, text in texts.items()}
+
+
+#: The tracked golden directory was written and already said the same thing.
+STATE_CURRENT = "current"
+#: The tracked golden directory was written, carrying pins it did not have.
+STATE_ABSENT = "absent"
+#: The tracked golden directory was NOT written: a carried pin moved while
+#: ``CONTRACT_VERSION`` stands unchanged.
+STATE_MOVED = "moved"
+#: Some other directory was written (the CLI default).
+STATE_ELSEWHERE = "elsewhere"
+
+
+@dataclass
+class SnapshotResult:
+    """What :func:`write_golden_snapshots` did, and why it did nothing."""
+
+    directory: Path
+    written: tuple[str, ...] = ()
+    refusal: str = ""
+    #: Which of the ``STATE_*`` outcomes this run had.
+    state: str = STATE_ELSEWHERE
+    #: Pins this run would install that the tracked document never carried.
+    absent: tuple[str, ...] = ()
+
+
+def write_golden_snapshots(out: Path | str) -> SnapshotResult:
+    """Write the derived snapshots into ``out`` — never into the package.
+
+    ``out`` is the caller's decision (the CLI's ``--out``, a test's
+    ``tmp_path``), so no run of the command can silently rewrite the
+    TRACKED goldens: a regeneration that healed a moved contract in place
+    would make the drift comparison fail once and pass on the next run,
+    which is a pin that cannot pin.
+
+    The one thing it refuses: writing the TRACKED directory when a pin the
+    tracked document ALREADY CARRIES holds a different value than the
+    loader does now, while ``CONTRACT_VERSION`` is unchanged. That
+    difference IS the contract moving, and the compatibility promise
+    (docs/PLUGINS.md) says it must not be recorded without a version bump —
+    so the refusal names the version and writes nothing at all (a
+    half-written golden set is worse than none).
+
+    A pin the tracked document does not carry yet is not a move of it: the
+    golden cannot be comparing that value, so writing its first value
+    changes no meaning the version promises. ``STATE`` is that
+    distinction — ``moved`` refuses, ``absent`` installs, ``current``
+    writes the same bytes back.
+
+    Returns a :class:`SnapshotResult`; ``refusal`` empty means written.
+    """
+    target = Path(out).expanduser()
+    texts = _snapshot_texts()
+    derived = json.loads(texts["contract.schema.json"])
+    tracked = schema_snapshot_path().resolve()
+    try:
+        resolved = target.resolve()
+    except (OSError, RuntimeError):
+        resolved = None
+    if resolved is not None and resolved == tracked:
+        pin = target / "contract.schema.json"
+        try:
+            pinned = json.loads(pin.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            pinned = None
+        if isinstance(pinned, dict):
+            if pinned.get("contract_version") == CONTRACT_VERSION:
+                moved = _moved_pins(pinned, derived)
+                if moved:
+                    return SnapshotResult(
+                        directory=target,
+                        state=STATE_MOVED,
+                        refusal=(
+                            "the derived contract differs from the tracked "
+                            f"goldens but CONTRACT_VERSION is still "
+                            f"{CONTRACT_VERSION}; moved: "
+                            + ", ".join(moved)
+                            + "; bump CONTRACT_VERSION (the compatibility "
+                            "promise) and run this again — nothing was "
+                            "written"))
+            state = STATE_CURRENT
+            absent = tuple(_absent_pins(pinned, derived))
+            if absent:
+                state = STATE_ABSENT
+    target.mkdir(parents=True, exist_ok=True)
+    written: list[str] = []
+    for name, text in texts.items():
+        (target / name).write_text(text, encoding="utf-8")
+        written.append(name)
+    if resolved is not None and resolved == tracked:
+        return SnapshotResult(directory=target, written=tuple(written),
+                              state=state, absent=absent)
+    return SnapshotResult(directory=target, written=tuple(written),
+                          state=STATE_ELSEWHERE)
+
+
+def _moved_pins(pinned: dict, derived: dict) -> list[str]:
+    """The pins ``pinned`` carries that now hold a different value.
+
+    Each is named the way a reader can act on it: ``schemas.<kind>``,
+    ``loader_patterns.<key>``, ``contract_version``. A pin absent from the
+    tracked document is skipped — there is nothing there to move — and a
+    value only the derived side has is a new pin, reported by the caller
+    as ``STATE_ABSENT`` rather than as a move.
+    """
+    out: list[str] = []
+    if "contract_version" in pinned \
+            and pinned["contract_version"] != derived.get("contract_version"):
+        out.append("contract_version")
+    for section in ("schemas", "loader_patterns"):
+        was = pinned.get(section)
+        now = derived.get(section)
+        if not isinstance(was, dict):
+            continue
+        if not isinstance(now, dict):
+            out.append(f"{section} (gone)")
+            continue
+        for key in sorted(was):
+            if key not in now:
+                out.append(f"{section}.{key} (gone)")
+            elif was[key] != now[key]:
+                out.append(f"{section}.{key}")
+    return out
+
+
+def _absent_pins(pinned: dict, derived: dict) -> list[str]:
+    """The pins ``derived`` carries that ``pinned`` has never carried."""
+    out: list[str] = []
+    for section in ("schemas", "loader_patterns"):
+        was = pinned.get(section)
+        now = derived.get(section)
+        was = was if isinstance(was, dict) else {}
+        now = now if isinstance(now, dict) else {}
+        out.extend(f"{section}.{key}" for key in sorted(now) if key not in was)
+    return out
