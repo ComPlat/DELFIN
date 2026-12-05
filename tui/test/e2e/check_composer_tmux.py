@@ -122,6 +122,16 @@ def main() -> int:
     (ws / "docs" / "guide.md").write_text("")
     (ws / ".delfin" / "commands" / "deploy.md").write_text(
         "---\ndescription: Ship the build\n---\nDeploy $ARGUMENTS\n")
+    # A repository's commands load only under workspace trust: granted the
+    # way /trust grant commands does, in the store the worker reads (its
+    # scratch state, DELFIN_SCRATCH_STATE below).
+    from delfin.agent import workspace_trust as WT
+    store_path = WT._trust_store_path
+    WT._trust_store_path = lambda: tmp / "scratch" / ".delfin" / "trusted_workspaces.json"
+    try:
+        WT.trust_workspace(ws, [WT.KIND_COMMANDS], actor=WT.ACTOR_USER)
+    finally:
+        WT._trust_store_path = store_path
     env = {"HOME": str(tmp / "home"), "DELFIN_SCRATCH_STATE": str(tmp / "scratch"),
            "DELFIN_RUNTIME_DIR": str(runtime), "PYTHONPATH": str(REPO), "DELFIN_TUI_SCREEN": "inline",
            "PATH": f"{Path.home()}/.bun/bin:{os.environ.get('PATH', '')}"}
