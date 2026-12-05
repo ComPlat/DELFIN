@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -127,6 +128,10 @@ def main() -> int:
         if proc.poll() is None:
             proc.send_signal(signal.SIGTERM)
         log.close()
+        # The example's scratch dir is its own: whatever happened above --
+        # a hosted turn, a refusal, or a failure -- the temporary
+        # sdk-service-example-* directory does not outlive the process.
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 if __name__ == "__main__":
