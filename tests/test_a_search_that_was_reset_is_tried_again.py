@@ -5,9 +5,26 @@ web" (2026-09-11). A reset is not an answer: the search is tried again,
 twice, before it is reported as a network error that names the count.
 """
 
+import socket
 import urllib.error
 
+import pytest
+
 from delfin.agent import web_tools as w
+
+
+@pytest.fixture(autouse=True)
+def _resolvable_hosts(monkeypatch):
+    """``_check_url`` resolves every host to reject private IPs (DNS
+    rebinding); the doubles here replace ``_fetch_bytes`` only, so the
+    resolver reaches the real DNS and the answer dies as ``DNS lookup
+    failed`` in a caged sandbox. A recorded public address keeps the
+    address checks running, offline."""
+    def fake(host, *args, **kwargs):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "",
+                 ("93.184.216.34", 443 if not args else args[0]))]
+
+    monkeypatch.setattr(socket, "getaddrinfo", fake)
 
 
 def test_a_reset_is_retried_and_the_third_answer_is_used(monkeypatch):
