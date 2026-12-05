@@ -500,9 +500,10 @@ def policy_cap(provider: str, cfg: dict | None = None,
         return False, f"provider {provider} at its cap ({n}/{cap} live)"
     if model:
         from . import capacity
-        mcap = capacity.cap_of(model, cfg)
+        mcap = capacity.cap_of(model, cfg, provider)
         if mcap is not None:
-            have = sum(1 for m in live if m.get("model") == model)
+            have = sum(1 for m in live if m.get("model") == model
+                       and m.get("provider") == provider)
             if have >= mcap:
                 return False, f"model {model} at its cap ({have}/{mcap} live)"
     # ``live_cap`` is the person's ``max_live``, or the allowance autoscale
@@ -639,10 +640,11 @@ def drain_resumes() -> list[dict]:
             # answered, and its queue held every other model's resumes).
             if model:
                 from . import capacity
-                mcap = capacity.cap_of(model, cfg_now)
+                mcap = capacity.cap_of(model, cfg_now, provider)
                 if (mcap is not None
                         and sum(1 for m in live_members()
-                                if m.get("model") == model) >= mcap):
+                                if m.get("model") == model
+                                and m.get("provider") == provider) >= mcap):
                     continue
             break               # max_live or the host: a global place
         try:
@@ -1078,6 +1080,61 @@ def _refuse_on_a_login_node() -> None:
 
 # -- the verbs ---------------------------------------------------------------------
 
+def _pick_with_room(pick: dict, queue: list, everyone: list, cfg: dict,
+                    reroute: dict, live: dict, caps: dict, ready,
+                    quota_room) -> dict | None:
+    """``pick``, moved to a sibling with room, or the next task that fits.
+
+    Two defects met here (2026-12-05 review, P1). The fallback pick -- the one
+    tried when the first task's model and every sibling of it are full --
+    filtered on ``capacity.room(...)``, which answers with a SIBLING's name
+    when the task's own model is full. So the filter PASSED for a task whose
+    model had no room, the task was not rerouted, and it launched on the model
+    that was full. And the reroute applied to the first pick only, so the
+    fallback never moved a task at all.
+
+    Every task this returns has been through the same two steps: the model to
+    start on is ``room(...)``'s answer, and if that is not the model the task
+    asked for, the task is rewritten to the sibling and the move is recorded in
+    ``reroute`` so the run's log names it. A task with no room on its model or
+    any sibling is skipped, never returned unchanged.
+    """
+    from . import capacity
+
+    def fits(t: dict) -> dict | None:
+        """``t`` with the model it should start on, or None when it cannot."""
+        want = str(t.get("model") or "")
+        got = capacity.room(want, everyone, cfg,
+                            str(t.get("provider") or "")) if want else ""
+        if want and not got:
+            return None
+        if want and got != want:
+            reroute[t["id"]] = (want, got)
+            return dict(t, model=got)
+        return t
+
+    got = fits(pick)
+    if got is not None:
+        return got
+    # No room on this task's model and none on a sibling of it: try the next
+    # ready task, whose model may have room, rather than waiting behind this
+    # one (the provider case, one level down).
+    for t in queue:
+        if t is pick or not ready(t):
+            continue
+        if live.get(str(t.get("provider") or ""), 0) >= caps.get(
+                str(t.get("provider") or ""), 10 ** 6):
+            continue
+        if held_by_mass_failure(str(t.get("model") or "")):
+            continue
+        if not quota_room(str(t.get("provider") or "")):
+            continue
+        moved = fits(t)
+        if moved is not None:
+            return moved
+    return None
+
+
 def _sweep_real_runs() -> list:
     """The real runs' leftover temporary trees removed
     (``realrun.sweep_stale_run_dirs``); never raises. Called at each wave start and
@@ -1206,24 +1263,8 @@ def start(run: str, tasks: list[dict], repo: str | Path, *, parallel: int | None
             # 0 %, and every task queued for the saturated one waited).
             reroute: dict = {}
             if pick is not None:
-                from . import capacity
-                want = str(pick.get("model") or "")
-                got = capacity.room(want, everyone, cfg) if want else ""
-                if want and got and got != want:
-                    reroute[pick["id"]] = (want, got)
-                    pick = dict(pick, model=got)
-                elif want and not got:
-                    # No room here and none on a sibling: try the next ready
-                    # task, whose model may have room, rather than waiting
-                    # behind this one (the provider case, one level down).
-                    pick = next((t for t in queue if ready(t)
-                                 and t is not pick
-                                 and live.get(str(t.get("provider") or ""), 0)
-                                 < caps.get(str(t.get("provider") or ""), 10 ** 6)
-                                 and not held_by_mass_failure(str(t.get("model") or ""))
-                                 and capacity.room(str(t.get("model") or ""),
-                                                   everyone, cfg)
-                                 and _quota_room(str(t.get("provider") or ""))), None)
+                pick = _pick_with_room(pick, queue, everyone, cfg, reroute,
+                                       live, caps, ready, _quota_room)
             ready_now = [t for t in queue if ready(t)]
             if pick is None and wait and ready_now and all(
                     held_by_mass_failure(str(t.get("model") or ""))
@@ -1394,9 +1435,15 @@ def resume(run: str, tid: str, note: str = "", *, fresh: bool = False,
         except FileNotFoundError:
             pass
     cfg = settings()
+    task = a.get("task") if isinstance(a.get("task"), dict) else {}
     if not ignore_caps:
-        provider = str((a.get("task") or {}).get("provider") or "")
-        ok, why = policy_cap(provider, cfg)
+        provider = str(task.get("provider") or "")
+        # The MODEL's cap too, not the provider's alone. This is the path
+        # ``stages.advance`` takes after endpoint errors -- i.e. exactly the
+        # saturated case a per-model cap exists for -- and asking only about
+        # the provider launched a second member onto a model already at its cap
+        # (2026-12-05 review, P8: cap 1, one live, the resume launched).
+        ok, why = policy_cap(provider, cfg, str(task.get("model") or ""))
         if not ok:
             # A resume with no room under a CONFIGURED cap is queued, whatever
             # the caller is: a stage inside the tick must not sit in a sleep

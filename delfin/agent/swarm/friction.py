@@ -304,7 +304,7 @@ def _open_source(path: Path, a: dict) -> int:
     return os.open(str(path), os.O_RDONLY | os.O_CLOEXEC)
 
 
-def sweep(run_names: list[str] | None = None) -> dict:
+def sweep(run_names: list[str] | None = None, *, now: float | None = None) -> dict:
     """Append what is new since the last sweep to ``<root>/.friction.jsonl``.
 
     Each member log is read from the byte the last sweep stopped at, not
@@ -322,6 +322,15 @@ def sweep(run_names: list[str] | None = None) -> dict:
     a line only half written is left for the next pass (the cursor stops at
     the last newline). A log that shrank -- a member resumed onto the same
     path -- is read again from the top, so its second life is counted too.
+
+    ``now`` is the clock the rows are stamped with, and it is the CALLER's:
+    a decision that reads this ledger for one interval has to be able to say
+    which interval a row lands in, and a stamp taken from a second reading of
+    ``time.time()`` -- or rounded to a tenth as it was -- lands either side of
+    that decision's own clock (measured 2026-12-05: four give-ups counted in
+    the first tick or the second depending on the fractional second). Default
+    is this function's own clock, which is what a caller that is not deciding
+    an interval wants.
 
     Returns ``{"appended": n, "sources": n}``.
     """
@@ -380,11 +389,14 @@ def sweep(run_names: list[str] | None = None) -> dict:
                     # The sweep's own clock, not the member's: a log line
                     # carries no timestamp, and a window can only be measured
                     # from when the line REACHED the ledger. ``read_ledger``
-                    # and ``capacity`` name the same field.
-                    stamp = time.time()
+                    # and ``capacity`` name the same field. Not rounded: a
+                    # stamp rounded to a tenth lands one side or the other of
+                    # the interval it was taken for, which is exactly the
+                    # nondeterminism this parameter removes.
+                    stamp = time.time() if now is None else float(now)
                     new[key] = {"next": start + len(done),
                                 "recs": [{"run": run, "id": tid, "model": model, "src": src,
-                                          "t": round(stamp, 1),
+                                          "t": stamp,
                                           "kind": k, "code": _redact(str(c))[:60],
                                           "detail": _redact(str(d))}
                                          for k, c, d in records(done.decode("utf-8", "replace")
