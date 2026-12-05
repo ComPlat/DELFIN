@@ -140,6 +140,73 @@ def _deliverable(tid: str) -> str:
 _UNANSWERED_STOPS = ("empty", "max_tokens")
 
 
+#: The directory a member's reports live in. It is never counted as work
+#: left uncommitted: ``scratch/PR.md`` is what the stage reads from there,
+#: and a report on disk is not a commit anybody could take.
+_SCRATCH_DIR = "scratch"
+
+
+def uncommitted(wt) -> list[str]:
+    """The tracked changes and untracked files in a member's worktree that
+    git would commit, ``scratch/`` and everything git ignores excluded.
+
+    Read with the harness's own git (``wave._git`` -> ``safe_git``), never
+    by running anything of the branch's: a member's worktree is the member's
+    to write, and a program its configuration names would otherwise run
+    here, outside its cage. ``git status --porcelain`` lists a tracked
+    modification, a deletion, a rename and an untracked path, and leaves out
+    everything ``.gitignore`` covers, so one call answers both exclusions.
+    A rename names its destination (``R  old -> new``): the destination is
+    the path the commit would carry.
+
+    The two-letter status code is sliced off only where it IS a code: a
+    caller that strips git's output drops the leading space of an ordinary
+    `` M path`` line, and slicing three characters from the stripped line
+    turned ``delfin/x`` into ``elfin/x`` (a path nobody could find, measured
+    on this repository). So the code is read as ``XY`` and the path starts
+    after it, whatever whitespace the transport left.
+
+    Empty on a git that fails, the same way ``wave.status`` reads a failed
+    ``git status`` as no answer rather than as "dirty": a check that cannot
+    read the worktree must not hold a member on the strength of its own
+    error.
+    """
+    try:
+        out = wave._git(Path(wt), "status", "--porcelain", cwd=Path(wt))
+    except (subprocess.CalledProcessError, OSError):
+        return []
+    paths: list[str] = []
+    for line in out.splitlines():
+        if len(line) < 3:
+            continue
+        rest = line[2:]
+        if " -> " in rest:                      # a rename: the new name counts
+            rest = rest.split(" -> ", 1)[1]
+        path = rest.strip().strip('"')
+        if not path:
+            continue
+        if path == _SCRATCH_DIR or path.startswith(_SCRATCH_DIR + "/"):
+            continue
+        paths.append(path)
+    return sorted(dict.fromkeys(paths))
+
+
+#: How many paths a note or a marker names before it says "and N more". A
+#: member's resume note is text a model reads, and a thousand-path list is
+#: not: the count and the first names say what is there.
+_DIRTY_SHOWN = 20
+
+
+def _listing(paths: list[str]) -> str:
+    """The first ``_DIRTY_SHOWN`` paths, comma-separated, plus a count when
+    more were left out; a sentence when none can be named."""
+    if not paths:
+        return "(no file name could be read)"
+    shown = ", ".join(paths[:_DIRTY_SHOWN])
+    return shown + (f" and {len(paths) - _DIRTY_SHOWN} more"
+                    if len(paths) > _DIRTY_SHOWN else "")
+
+
 def _no_deliverable(run: str, tid: str, deliv: str) -> dict:
     """Hold a member that ended unanswered a second time without its report.
 
@@ -153,6 +220,58 @@ def _no_deliverable(run: str, tid: str, deliv: str) -> dict:
     wave.record(run, "member_no_deliverable", tid, deliverable=deliv)
     return {"id": tid, "did": "held as no-deliverable",
             "why": f"ended empty/max_tokens twice without {deliv}"}
+
+
+#: The note a member is resumed with when its worktree still carries work it
+#: never committed. Fixed text, one note: the field cases (w122, w140) were
+#: members that ended with the work on disk and the branch 0 commits ahead,
+#: every one of them having been marked final -- so the note says what to do
+#: rather than asking how it went.
+_COMMIT_YOUR_WORK = """
+Your worktree has uncommitted changes in {files}. Commit the work that
+belongs to your task (git add the files, git commit with a message that says
+what it does), or discard what does not belong (git checkout / rm), then end.
+Nothing of it survives otherwise: a member whose worktree is dirty when its
+session ends is held, and its files are named to the integrator instead of
+being handed on as work.
+"""
+
+
+def _dirty_note(paths: list[str]) -> str:
+    return _COMMIT_YOUR_WORK.format(files=_listing(paths))
+
+
+def _dirty(run: str, tid: str, paths: list[str], wt: Path) -> dict:
+    """Hold a member that ended with its worktree dirty a SECOND time.
+
+    Writes ``<tid>.dirty`` carrying the paths, records one ``member_dirty``
+    event, writes ``scratch/UNCOMMITTED.md`` into the member's own worktree
+    (so the existing ``collect`` path -- ``wave._copy_in`` reads
+    ``scratch/`` -- carries the names into the integrator's
+    ``scratch/arms/<tid>/``), and returns the stage action. Nothing here
+    marks the member final: ``stages.advance`` skips a member carrying this
+    marker the way it skips a stopped one, ``wave.status`` reports it as
+    ``dirty``, and only a resume goes on from it. The worktree itself is
+    never touched beyond that file: the work stays where the member left it.
+    """
+    _mark(run, tid, "dirty", "\n".join(paths) + "\n")
+    wave.record(run, "member_dirty", tid, files=paths[:50], n=len(paths))
+    body = ("# Uncommitted work\n\n"
+            f"This member ended twice with work its worktree still carried and its\n"
+            f"branch did not: {_listing(paths)}\n\n"
+            "The files are in the member's worktree, uncommitted. Nothing here\n"
+            "lands unless someone takes them.\n\n"
+            + "".join(f"- {p}\n" for p in paths[:_DIRTY_SHOWN]) + "\n")
+    try:
+        from . import member_files
+        member_files.write_text(wt, "scratch/UNCOMMITTED.md", body, make_dirs=True)
+    except OSError:
+        # A worktree the harness will not write (a link in the way, a read-only
+        # tree) does not change the hold: the marker and the event are what
+        # ``wave status`` and the briefs read.
+        pass
+    return {"id": tid, "did": "held as dirty",
+            "why": f"ended twice with uncommitted work: {_listing(paths)}"}
 
 
 def _endpoint_failed(run: str, tid: str, why: str) -> dict:
@@ -387,6 +506,17 @@ def advance(run: str, busy: set | None = None, *, start_real_run=None) -> list[d
                 row["why"] += "; a resume is queued for room"
             done.append(row)
             continue
+        # A member held as dirty (ended twice with work its worktree still
+        # carried and its branch did not) is not a stage matter either until
+        # a person resumes it. The work is still there; only the hold says
+        # nobody has taken it (package dty).
+        if (d / f"{tid}.dirty").exists():
+            row = {"id": tid, "did": "held as dirty",
+                   "why": "ended twice with uncommitted work; resume it to go on"}
+            if wave.resume_queued(run, tid):
+                row["why"] += "; a resume is queued for room"
+            done.append(row)
+            continue
         # A person stopped this member: hold it, and say so. Every step below
         # is a restart or a mark that a later stage's `after` reads as an
         # ending, and a stop is neither.
@@ -502,6 +632,57 @@ def advance(run: str, busy: set | None = None, *, start_real_run=None) -> list[d
         empty = _integrator_empty(run, task, a, wt)
         if empty:
             done.append(empty)
+            continue
+        # A member that ends with work its worktree still carries and its
+        # branch does not is not done, whatever its stop reason: measured
+        # twice (2026-12-04), an integrator wrote ~280 lines and reported LAND
+        # with no commit, and both w140 arms ended with 350 and 1,084
+        # uncommitted lines while every branch was 0 commits ahead -- the
+        # stage read the ending as final, the integrator and the lander saw
+        # nothing, and a whole wave delivered nothing although the work
+        # existed (salvaged by hand as 278660f2d, 7b5f4a7ce, 7818661ee).
+        # First such ending: resume ONCE with a note naming the files. Second:
+        # hold it as ``dirty``, visible in wave status, its files named to the
+        # integrator through scratch/UNCOMMITTED.md (which ``collect`` copies),
+        # never discarded. ``scratch/`` is excluded (the reports live there)
+        # and so is everything .gitignore covers -- both by the one
+        # ``git status`` in ``uncommitted``.
+        # An ending that submitted NOTHING (``empty``/``max_tokens``) and left
+        # no report is the deliverable path's below, not this one's: its note
+        # says "commit your work after each step" and names the report the
+        # role owes, and that note must reach the member first. Measured:
+        # running this block ahead of it took the w100 reviewer's own resume
+        # away (its stand-in writes a file outside scratch/, as a member that
+        # answered nothing could). A member that ends unanswered WITH its
+        # report is a plain ending and is checked here like any other.
+        deferred = (res.get("stop_reason") in _UNANSWERED_STOPS
+                    and not wave._member_file(wt, _deliverable(tid)))
+        loose = [] if deferred else uncommitted(wt)
+        if loose:
+            if not (d / f"{tid}.dirty_resumed").exists():
+                _mark(run, tid, "dirty_resumed", "\n".join(loose) + "\n")
+                wave.record(run, "dirty_resume", tid, files=loose[:50], n=len(loose))
+                try:
+                    got = wave.resume(run, tid, _dirty_note(loose),
+                                      wait_max_s=_stage_wait_s())
+                except wave.WaitTimeout:
+                    # Without the resume the note never reached the member;
+                    # undo the mark so the next pass asks again instead of
+                    # holding it on the strength of an ask nobody made.
+                    (d / f"{tid}.dirty_resumed").unlink(missing_ok=True)
+                    raise
+                if isinstance(got, dict) and not got.get("resumed"):
+                    # Queued for room (or declined): the drain launches it, and
+                    # the marker would have told the next pass the member was
+                    # told. Undo it, as the deliverable ask does.
+                    (d / f"{tid}.dirty_resumed").unlink(missing_ok=True)
+                    done.append({"id": tid, "did": "dirty resume queued",
+                                 "why": str(got.get("why") or "")})
+                    continue
+                done.append({"id": tid, "did": "resumed: uncommitted work",
+                             "why": f"{len(loose)} uncommitted path(s)"})
+                continue
+            done.append(_dirty(run, tid, loose, wt))
             continue
         # A session that ended ``empty``/``max_tokens`` answered nothing.
         # If the member's deliverable (the report its role owes, mechanical
