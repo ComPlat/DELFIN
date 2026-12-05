@@ -44,8 +44,11 @@ from . import tool_context as _tool_context
 def _auto_install(package: str, pip_spec: str = "") -> None:
     """Install a missing Python package automatically via pip."""
     spec = pip_spec or package
+    # -I: pip is imported from the interpreter, never from the current
+    # directory -- a pip.py planted where DELFIN was started ran here
+    # (measured through the installer's doctor step, 2026-12-05).
     subprocess.check_call(
-        [sys.executable, "-m", "pip", "install", "-q", spec],
+        [sys.executable, "-I", "-m", "pip", "install", "-q", spec],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
     # Force re-import after install

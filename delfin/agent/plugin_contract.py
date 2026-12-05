@@ -473,12 +473,28 @@ def write_golden_snapshots(out: Path | str) -> SnapshotResult:
         resolved = target.resolve()
     except (OSError, RuntimeError):
         resolved = None
+    state, absent = STATE_CURRENT, ()
     if resolved is not None and resolved == tracked:
         pin = target / "contract.schema.json"
         try:
             pinned = json.loads(pin.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            pinned = None
+        except FileNotFoundError:
+            pinned = None            # no pin yet: the first one is written
+        except (OSError, ValueError) as exc:
+            # A pin that exists but cannot be read is not a pin to overwrite:
+            # writing the derived golden over it would heal a broken pin with
+            # whatever the code now says (measured: written, then an
+            # UnboundLocalError).
+            return SnapshotResult(
+                directory=target, state=STATE_MOVED,
+                refusal=(f"the tracked contract pin cannot be read "
+                         f"({type(exc).__name__}); restore it from git before "
+                         f"writing goldens -- nothing was written"))
+        if pinned is not None and not isinstance(pinned, dict):
+            return SnapshotResult(
+                directory=target, state=STATE_MOVED,
+                refusal=("the tracked contract pin is not a JSON object; "
+                         "restore it from git -- nothing was written"))
         if isinstance(pinned, dict):
             if pinned.get("contract_version") == CONTRACT_VERSION:
                 moved = _moved_pins(pinned, derived)

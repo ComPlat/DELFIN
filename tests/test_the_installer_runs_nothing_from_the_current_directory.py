@@ -184,6 +184,10 @@ class InstallerWorld:
             "TMPDIR": str(self.tmp),
             "LANG": "C.UTF-8",
             "TERM": "dumb",
+            # Offline by construction, not by accident: any HTTP(S) request a
+            # step makes goes to an address that refuses it.
+            "HTTPS_PROXY": "http://127.0.0.1:9", "HTTP_PROXY": "http://127.0.0.1:9",
+            "PIP_NO_INDEX": "1",
         }
         base.update(extra or {})
         return base
@@ -213,7 +217,9 @@ class InstallerWorld:
                 for chunk in raw.split("\x1e") if chunk]
 
     def pip_calls(self) -> list[list[str]]:
-        return [a for a in self.calls() if a[:2] == ["-m", "pip"]]
+        """The ``-m pip`` calls, whatever interpreter flags come first (-I)."""
+        return [a for a in self.calls()
+                if "-m" in a and a[a.index("-m") + 1:a.index("-m") + 2] == ["pip"]]
 
 
 @pytest.fixture
@@ -252,9 +258,16 @@ def test_the_launcher_never_runs_a_module_from_the_current_directory(world):
     assert "delfin-agent" in ran.stdout
 
 
-def test_the_installers_own_python_calls_ignore_the_current_directory(world):
-    """The same door, one line up: any ``-c``/``-m`` the script runs itself."""
-    marker = world.plant_hostile_module("json")
+@pytest.mark.parametrize("module", ["json", "pip"])
+def test_the_installers_own_python_calls_ignore_the_current_directory(world,
+                                                                      module):
+    """The same door, one line up: any ``-c``/``-m`` the script runs itself.
+
+    ``pip`` too: a planted ``pip.py`` ran on ``-m pip --version`` and aborted
+    the install (second review, 2026-12-05) while a planted ``json.py`` was
+    never imported, because the stand-in pip imports nothing.
+    """
+    marker = world.plant_hostile_module(module)
     done = world.install(*MODEL_ARGS, key=SENTINEL)
     assert not marker.exists(), (
         "a python call the installer started imported the cwd's json.py;\n"

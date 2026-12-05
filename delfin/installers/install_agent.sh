@@ -191,7 +191,7 @@ else
         PY="$(command -v python3 || true)"
         [ -n "$PY" ] || die "no python3 and no uv on this machine; install python 3.10-3.12 first"
     fi
-    PYVER="$("$PY" -c 'import sys; print("%d.%d" % sys.version_info[:2])')"
+    PYVER="$("$PY" -I -c 'import sys; print("%d.%d" % sys.version_info[:2])')"
     case "$PYVER" in
         3.10|3.11|3.12) ;;
         *) die "python 3.10-3.12 is required (found $PYVER); install uv, or a supported python3" ;;
@@ -200,32 +200,32 @@ else
         log "environment already at $ENV_DIR (python $PYVER): reusing it"
     else
         log "creating the venv at $ENV_DIR (python $PYVER)"
-        "$PY" -m venv "$ENV_DIR" || die "python3 -m venv failed"
+        "$PY" -I -m venv "$ENV_DIR" || die "python3 -m venv failed"
     fi
 fi
 VENV_PY="$ENV_DIR/bin/python"
 [ -x "$VENV_PY" ] || die "no interpreter in $ENV_DIR"
 [ -f "$CONSTRAINTS" ] || die "constraints file missing at $CONSTRAINTS"
-"$VENV_PY" -m pip --version >/dev/null 2>&1 || "$VENV_PY" -m ensurepip >/dev/null 2>&1 || die "pip is missing in $ENV_DIR"
+"$VENV_PY" -I -m pip --version >/dev/null 2>&1 || "$VENV_PY" -I -m ensurepip >/dev/null 2>&1 || die "pip is missing in $ENV_DIR"
 # -c on EVERY pip call, the pip upgrade included: an unconstrained upgrade
 # resolves pip against whatever index answers, which is the one call that runs
 # before anything is pinned.
-"$VENV_PY" -m pip install -c "$CONSTRAINTS" --upgrade pip \
+"$VENV_PY" -I -m pip install -c "$CONSTRAINTS" --upgrade pip \
     || die "upgrading pip against agent-constraints.txt failed"
 
 # ---- 2. install the pinned wheel, or the checkout ----------------------------
 step "installing DELFIN"
 if [ -n "$FROM_SOURCE" ]; then
     [ -d "$FROM_SOURCE" ] || die "--from-source: no directory at $FROM_SOURCE"
-    "$VENV_PY" -m pip install -e "$FROM_SOURCE" -c "$CONSTRAINTS" \
+    "$VENV_PY" -I -m pip install -e "$FROM_SOURCE" -c "$CONSTRAINTS" \
         || die "install from $FROM_SOURCE failed"
 elif [ -n "$WHEEL" ]; then
     [ -f "$WHEEL" ] || die "--wheel: no file at $WHEEL"
-    "$VENV_PY" -m pip install "$WHEEL" -c "$CONSTRAINTS" \
+    "$VENV_PY" -I -m pip install "$WHEEL" -c "$CONSTRAINTS" \
         || die "install of $WHEEL failed"
 else
     [ -f "$CONSTRAINTS" ] || die "constraints file missing at $CONSTRAINTS"
-    "$VENV_PY" -m pip install "delfin-complat==$PINNED_VERSION" -c "$CONSTRAINTS" \
+    "$VENV_PY" -I -m pip install "delfin-complat==$PINNED_VERSION" -c "$CONSTRAINTS" \
         || die "wheel install failed"
 fi
 
