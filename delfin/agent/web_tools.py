@@ -103,6 +103,13 @@ _CGNAT_NET = ipaddress.ip_network("100.64.0.0/10")
 _MAX_QUERY_CHARS = 2000
 
 
+#: The error type of the last failed held-credential lookup in this process,
+#: or "" when none failed. The egress decision reads it: a lookup that raised
+#: answered "no held value is in this text" without having looked, and this
+#: text is leaving the machine.
+_LOOKUP_ERROR = ""
+
+
 def _known_secret_values() -> list[str]:
     """The values of every credential DELFIN holds (file, keyring and
     well-known env), for an exact-match egress check and for scrub_secrets
@@ -110,10 +117,14 @@ def _known_secret_values() -> list[str]:
 
     The single seam for the VALUES: a test that injects a credential
     replaces this one function. Whether every store could be read is a
-    separate question, :func:`_secret_lookup_complete`.
+    separate question, :func:`_secret_lookup_complete` -- and a lookup that
+    raised is remembered for it (:data:`_LOOKUP_ERROR`), because an empty
+    list is otherwise indistinguishable from "nothing is held".
     """
+    global _LOOKUP_ERROR
     out: list[str] = []
     try:
+        _LOOKUP_ERROR = ""
         from .credentials import _WELL_KNOWN_KEYS, held_secret_values
         for val in held_secret_values():
             if isinstance(val, str) and len(val) >= 12:
@@ -122,8 +133,9 @@ def _known_secret_values() -> list[str]:
             val = os.environ.get(name, "")
             if len(val) >= 12:
                 out.append(val)
-    except Exception:
-        pass
+    except Exception as exc:
+        # Not best-effort: the caller's verdict is what leaves the machine.
+        _LOOKUP_ERROR = type(exc).__name__
     return out
 
 
@@ -139,12 +151,17 @@ def _secret_lookup_complete() -> bool:
     fact, one function.
 
     Never raises; an exception anywhere in the lookup is itself an
-    incomplete answer.
+    incomplete answer. So is a lookup that already raised in THIS process
+    (:data:`_LOOKUP_ERROR`): the values it would have returned are missing
+    from the list the exact pass compares against, whichever function
+    caught the error.
     """
+    if _LOOKUP_ERROR:
+        return False
     try:
         from .credentials import held_secret_values_complete
         return held_secret_values_complete()[1]
-    except Exception:
+    except Exception:  # fail-closed: False is 'the held secrets could not be read', which makes outbound_secret_reason refuse the request
         return False
 
 
@@ -183,14 +200,26 @@ def outbound_secret_reason(text: str) -> Optional[str]:
     try:
         from .output_guard import _redact_secrets
         findings: list = []
-        _redact_secrets(decoded, findings)
+        failed: list = []
+        _redact_secrets(decoded, findings, failed=failed)
         if findings:
             return "it contains something shaped like a secret (key, token or password)"
-    except Exception:
-        pass
+        if failed:
+            # A pass that raised examined nothing. Reporting "clean" would
+            # send an unexamined class of secret off the machine.
+            return ("its secret-shape scan did not finish ("
+                    f"{', '.join(sorted(set(failed)))}), so this cannot be "
+                    "checked against key, token and credential shapes")
+    except Exception as exc:
+        return (f"its secret-shape scan could not run "
+                f"({type(exc).__name__}), so this cannot be checked against "
+                "key, token and credential shapes")
     try:
         query = urllib.parse.urlparse(raw).query
     except Exception:
+        # Not a decision: a URL whose query cannot be parsed carries no
+        # over-long query, and every other pass above still ran.
+
         query = ""
     if len(query) > _MAX_QUERY_CHARS:
         return f"its query string is {len(query)} characters, too long to be a lookup"
@@ -517,7 +546,7 @@ def _html_to_text(body: bytes) -> str:
     """Minimal HTML → plain text. Drops <script>/<style> and tags."""
     try:
         text = body.decode("utf-8", errors="replace")
-    except Exception:
+    except Exception:  # best-effort: the body of a fetch that already succeeded; an empty page cannot pass a gate
         return ""
     # Strip script + style first (their contents are not user-readable).
     #
@@ -679,7 +708,7 @@ def _openalex_search(query: str, max_results: int, timeout_s: int) -> list[dict]
             return []
         body = _fetch_bytes(url, t)[0]
         data = json.loads(body.decode("utf-8", errors="replace"))
-    except Exception:
+    except Exception:  # best-effort: one index in a chain whose caller reports its sources
         return []
     hits: list[dict] = []
     for w in (data.get("results") or []):
@@ -718,7 +747,7 @@ def _wikipedia_fulltext(query: str, lang: str, max_results: int,
             return []
         body = _fetch_bytes(url, t)[0]
         found = json.loads(body.decode("utf-8", errors="replace"))["query"]["search"]
-    except Exception:
+    except Exception:  # best-effort: one source of the same chain
         return []
     hits: list[dict] = []
     for item in found if isinstance(found, list) else []:
@@ -781,7 +810,7 @@ def _wikipedia_titles(query: str, max_results: int, timeout_s: int) -> list[dict
         body = _fetch_bytes(url, t)[0]
         data = json.loads(body.decode("utf-8", errors="replace"))
         titles, descs, links = data[1], data[2], data[3]
-    except Exception:
+    except Exception:  # best-effort: one source of the same chain
         return []
     hits: list[dict] = []
     for title, desc, link in zip(titles, descs, links):
@@ -811,7 +840,7 @@ def _ddg_instant_answer(query: str, timeout_s: int) -> list[dict]:
     try:
         body, _ctype = _fetch_bytes(url, t)
         data = json.loads(body.decode("utf-8", errors="replace"))
-    except Exception:
+    except Exception:  # best-effort: the docstring promises an empty answer
         return []
     out: list[dict] = []
     abstract = (data.get("AbstractText") or "").strip()
@@ -855,7 +884,7 @@ def _credential(name: str) -> str:
     try:
         from .credentials import load_credential
         return str(load_credential(name) or "").strip()
-    except Exception:
+    except Exception:  # best-effort: decides which keyed engine runs, not whether a request may leave: the egress gate runs regardless
         return ""
 
 
