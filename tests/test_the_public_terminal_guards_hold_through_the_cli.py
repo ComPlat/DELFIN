@@ -24,42 +24,17 @@ from __future__ import annotations
 import json
 import os
 import stat
-import sys
 from pathlib import Path
 
 import pytest
 
+import _bench_container_runtime as bct
+
 
 # ---------------------------------------------------------------------------
-# The runtime shim: records every argv, runs a pytest step locally
+# The runtime instrument: shared with the other public-terminal suites
 # ---------------------------------------------------------------------------
 
-SHIM = r'''#!/usr/bin/env python3
-import json, os, subprocess, sys
-from pathlib import Path
-
-log = os.environ["SHIM_LOG"]
-argv = sys.argv[1:]
-with open(log, "a", encoding="utf-8") as fh:
-    fh.write(json.dumps(argv) + "\n")
-
-work = ""
-for i, a in enumerate(argv):
-    if a == "-v":
-        host, _, rest = argv[i + 1].partition(":")
-        if rest.split(":")[0] == "/work":
-            work = host
-
-cmd = None
-for i, a in enumerate(argv):
-    if a in ("pip", "pytest", "delfin-agent"):
-        cmd = argv[i:]
-        break
-if cmd and cmd[0] == "pytest":
-    sys.exit(subprocess.run(["python3", "-m", "pytest", "-q", work],
-                            cwd=work).returncode)
-sys.exit(0)
-'''
 
 
 def _write_task(root: Path, name: str, image: str) -> Path:
@@ -87,18 +62,17 @@ def rig(tmp_path, monkeypatch):
     (home / ".delfin").mkdir(parents=True)
     (home / ".delfin" / "credentials.json").write_text(
         json.dumps({"providers": {}}), encoding="utf-8")
+    # A credential is written into this directory, so the product refuses one
+    # group/other-accessible attempt home; the fixture must model a private
+    # one rather than rely on tmp_path's default mode.
+    home.chmod(0o700)
 
     shim_dir = tmp_path / "bin"
-    shim_dir.mkdir()
-    shim = shim_dir / "docker"
-    shim.write_text(SHIM, encoding="utf-8")
-    shim.chmod(shim.stat().st_mode | stat.S_IEXEC)
-
     log = tmp_path / "shim.log"
-    monkeypatch.setenv("PATH", f"{shim_dir}{os.pathsep}{os.environ['PATH']}")
+    bct.install_shim(shim_dir, monkeypatch=monkeypatch, log=log,
+                     container_root=tmp_path / "containers")
     monkeypatch.setenv("DELFIN_AGENT_WHEEL", str(wheel))
     monkeypatch.setenv("DELFIN_ATTEMPT_HOME", str(home))
-    monkeypatch.setenv("SHIM_LOG", str(log))
     return {"root": root, "home": home, "log": log, "wheel": wheel}
 
 
