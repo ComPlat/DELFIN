@@ -1,10 +1,13 @@
-"""``delfin-agent chemdarwin run`` — the package's CLI entry point.
+"""``delfin chemdarwin run`` — the package's CLI entry point.
 
 Reached through ``delfin/cli.py``, which routes ``chemdarwin`` here after
-``cli.main`` dispatches on the first argument. This module owns the
-argument surface for the subcommand: ``--oracle`` (a registered oracle
-name), ``--budget`` (the hard call budget), ``--seed`` (the run's RNG
-seed) and ``--out`` (the output directory; ``run.json`` is written there).
+``cli.main`` dispatches on the first argument. (Not ``delfin-agent``: that
+console script carries the other two ``chemdarwin`` verbs, ``oracle`` and
+``bench``, and one entry point per verb is the rule — see
+``docs/design/chemdarwin.md``.) This module owns the argument surface for the
+subcommand: ``--oracle`` (a registered oracle name), ``--budget`` (the hard
+call budget), ``--seed`` (the run's RNG seed) and ``--out`` (the output
+directory; ``run.json`` is written there).
 
 The record written here is the package's ``run.json`` — the same schema
 ``tests/test_chemdarwin_conformance.py`` checks.
@@ -39,7 +42,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def run_cli(argv: list[str]) -> int:
-    """Entry point behind ``delfin-agent chemdarwin ...``."""
+    """Entry point behind ``delfin chemdarwin ...``."""
     parser = build_parser()
     args = parser.parse_args(argv)
     config = RunConfig(seed=args.seed, budget=args.budget,

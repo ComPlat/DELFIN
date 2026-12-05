@@ -8,12 +8,17 @@ depth beyond what a first end-to-end run needs.
 ## The one working path
 
 ```
-delfin-agent chemdarwin run --oracle qed --budget 12 --seed 3 --out DIR
+delfin chemdarwin run --oracle qed --budget 12 --seed 3 --out DIR
 ```
 
 Runs a seeded graph GA over the registered operators with one oracle,
 and writes `DIR/run.json` — the whole run, including every oracle call
 with its provenance. The record is deterministic: same seed, same bytes.
+
+There is exactly one entry point per verb, and it is the `delfin` console
+script: `run` lives there, while `delfin-agent chemdarwin` carries `oracle`
+and `bench`. A verb offered on both would be two dispatch paths to keep in
+step, so it is not.
 
 ## Interfaces
 

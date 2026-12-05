@@ -13,11 +13,14 @@ What is here:
                every oracle alike.
 ``selectors``  Tournament selection.
 ``run``        A seeded, deterministic GA that writes a run record.
-``cli``        ``delfin-agent chemdarwin run``.
+``cli``        ``delfin chemdarwin run`` (the ``delfin`` console script).
 
 The design and every extension point are documented in
 ``docs/design/chemdarwin.md``; the conformance suite a contributed operator
-or oracle must pass is ``tests/test_chemdarwin_foundation.py``.
+or oracle must pass is ``tests/test_chemdarwin_conformance.py``. The two
+``delfin-agent chemdarwin`` verbs -- ``oracle`` (one measured candidate) and
+``bench`` (search strategies at equal budget) -- live in
+``delfin/agent/chemdarwin/`` and are described in the same doc.
 
 Nothing here imports the dashboard: ChemDarwin's drawing pieces live in
 ``delfin/dashboard`` and are a separate workstream. This package never
