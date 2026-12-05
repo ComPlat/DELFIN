@@ -645,8 +645,14 @@ def configure_parser(parser: argparse.ArgumentParser) -> argparse.ArgumentParser
     parser.description = _DESCRIPTION
     sub = parser.add_subparsers(dest="public_issue_action", metavar="ACTION")
 
+    # ``allow_abbrev=False``: without it argparse resolves any unambiguous
+    # prefix, and ``--api-key`` is a prefix of ``--api-key-file``. The flag this
+    # command deliberately dropped therefore still parsed -- the credential
+    # went into argv exactly as before and only failed later, when the secret
+    # was read as a filename. Measured: ``--api-key sk-...`` set
+    # ``api_key_file='sk-...'``. A removed flag that still parses is not removed.
     run = sub.add_parser(
-        "run",
+        "run", allow_abbrev=False,
         help="Run one arm: an instance file (delfin) or a task file (plain)")
     run.add_argument(
         "--arm", default="delfin", choices=list(ARMS),

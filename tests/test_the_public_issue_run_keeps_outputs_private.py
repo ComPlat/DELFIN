@@ -28,6 +28,8 @@ RED on origin/main: `bench public-issue` does not exist there at all.
 """
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import stat
 import tempfile
@@ -89,16 +91,32 @@ def test_api_key_on_the_command_line_is_refused(tmp_path, stand_in_loop):
     ran (calls == 1); here argparse must reject it as unknown and the arm must
     never start. The valid task file is what makes the difference visible: a
     missing file would also exit 2 and the test would measure nothing.
+
+    WHICH refusal matters, not only the number. argparse resolves an
+    unambiguous prefix, and ``--api-key`` is a prefix of ``--api-key-file``:
+    with abbreviation on, the removed flag parsed, its value became
+    ``api_key_file`` and the run exited 2 later, on a credential FILE that did
+    not exist. The exit code was right and the property was false. So the
+    refusal is read from the message: the flag must be unknown to the parser.
     """
-    rc = _run_cli(["bench", "public-issue", "run", "--arm", "plain",
-                   "--tasks-file", str(_tasks_file(tmp_path / "t.json")),
-                   "--model", "m", "--provider", "openai",
-                   "--workspace", str(tmp_path / "ws"),
-                   "--api-key", _KEY])
+    message = io.StringIO()
+    with contextlib.redirect_stderr(message):
+        rc = _run_cli(["bench", "public-issue", "run", "--arm", "plain",
+                       "--tasks-file", str(_tasks_file(tmp_path / "t.json")),
+                       "--model", "m", "--provider", "openai",
+                       "--workspace", str(tmp_path / "ws"),
+                       "--api-key", _KEY])
     assert stand_in_loop["calls"] == 0, (
         "the arm ran with the credential taken from argv; every other user of "
         "the machine can read it from ps for the length of the run")
     assert rc == 2, f"argparse should refuse --api-key; it exited {rc}"
+    said = message.getvalue()
+    assert "--api-key" in said and "unrecognized" in said, (
+        f"the run exited 2 for another reason than the flag being unknown, so "
+        f"the credential was still parsed from argv: {said.strip()[:300]!r}")
+    assert "credential file" not in said, (
+        "the flag resolved to --api-key-file and failed later, when the secret "
+        f"was read as a filename: {said.strip()[:300]!r}")
 
 
 def test_the_key_the_arm_receives_comes_from_the_environment(tmp_path,

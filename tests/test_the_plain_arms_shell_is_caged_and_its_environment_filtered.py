@@ -183,6 +183,10 @@ def _run(tmp_path: Path, ep: _Endpoint, monkeypatch, **env_extra):
         monkeypatch.setenv(name, value)
     workspace = tmp_path / "ws"
     runs = tmp_path / "runs"
+    # The credential reaches the arm through ``OPENAI_API_KEY`` (set by
+    # ``_KEYS``), not on the command line: the plain arm no longer accepts a key
+    # in argv at all, so passing ``--api-key`` here would measure the parser's
+    # refusal rather than the shell this file is about.
     rc = cli.main([
         "bench", "public-issue", "run",
         "--arm", "plain",
@@ -190,7 +194,6 @@ def _run(tmp_path: Path, ep: _Endpoint, monkeypatch, **env_extra):
         "--model", "test-model",
         "--provider", "openai",
         "--base-url", ep.url,
-        "--api-key", "sk-under-test",
         "--workspace", str(workspace),
         "--runs-dir", str(runs),
     ])
