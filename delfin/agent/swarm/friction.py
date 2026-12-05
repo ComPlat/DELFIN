@@ -34,6 +34,7 @@ import json
 import os
 import re
 import stat
+import time
 from pathlib import Path
 
 from . import wave
@@ -60,6 +61,14 @@ _NOTICES = [
     (r"announced an action", ("nudge", "announced_action")),
     (r"\[empty turn\]", ("model", "empty_turn")),
 ]
+
+#: The retry ladder's last rung, read off its own line. The round is on its
+#: final attempt, so the next refusal ends the turn -- and a swarm that keeps
+#: launching members onto that endpoint pays the whole ladder for nothing
+#: (measured 2026-12-04: 27 members gave up after 7/7 while two other models
+#: sat at 0 %). A table entry cannot decide this: the attempt and the ceiling
+#: are two groups that have to be COMPARED, which ``_classify`` does not do.
+_RETRY_TAIL = re.compile(r"retrying (\d+)/(\d+)")
 _STDERR = [
     (r"permission mode \w+ from --permission-mode", None),
     (r"SyntaxWarning", ("warning", "SyntaxWarning")),
@@ -114,6 +123,14 @@ def records(lines: list[str]):
                 if not kind:
                     kind, code = "notice", re.sub(r"\d+", "N", text.strip())[:50]
                 yield kind, code, text
+                # The same line, read once more for the retry ladder: a
+                # ``retrying 7/7`` is the endpoint refusing the last attempt
+                # as well, which the ``api_retry`` count does not distinguish
+                # -- and that distinction is what says a member is about to
+                # end for the endpoint's reasons rather than the wave's.
+                tail = _RETRY_TAIL.search(text)
+                if tail and tail.group(1) == tail.group(2):
+                    yield "giveup", "last_attempt", text
             elif t == "result":
                 stop = e.get("stop_reason") or "none"
                 calls = e.get("tool_calls")
@@ -360,12 +377,18 @@ def sweep(run_names: list[str] | None = None) -> dict:
                         continue                       # takes it from byte 0
                     done = chunk[:cut + 1]
                     model = str((a.get("task") or {}).get("model") or "")
+                    # The sweep's own clock, not the member's: a log line
+                    # carries no timestamp, and a window can only be measured
+                    # from when the line REACHED the ledger. ``read_ledger``
+                    # and ``capacity`` name the same field.
+                    stamp = time.time()
                     new[key] = {"next": start + len(done),
                                 "recs": [{"run": run, "id": tid, "model": model, "src": src,
+                                          "t": round(stamp, 1),
                                           "kind": k, "code": _redact(str(c))[:60],
                                           "detail": _redact(str(d))}
                                          for k, c, d in records(done.decode("utf-8", "replace")
-                                                                .splitlines())]}
+                                                                 .splitlines())]}
         appended = 0
         led = _ledger_path()
         led.parent.mkdir(parents=True, exist_ok=True)

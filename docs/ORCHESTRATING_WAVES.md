@@ -31,6 +31,9 @@ Settings (`agent.swarm` in the DELFIN settings):
 | `harness` | a separate checkout members run DELFIN from, kept on `origin/main` | the installed DELFIN |
 | `max_parallel` | members at once per run | 4 |
 | `provider_caps` | members at once per provider, across all runs, e.g. `{"kit": 3}` | none |
+| `model_caps` | members at once per model, across all runs, e.g. `{"<model id>": 8}`. The endpoint limits per key **and** per model, so this is the cap a provider cap cannot express. Enforced where members start, as `provider_caps` is: a model at its cap queues its starts | none |
+| `model_siblings` | other deployments of the same model: `{"<model id>": ["<sibling id>"]}`. A start queued for a model at its cap goes to a sibling that has room, and the run records a `rerouted` event naming both ids. A person's statement, never inferred from a name | none |
+| `capacity` | decide each model's cap from what its members measured: `{"min": 1, "max": 100, "interval_s": 300}`. A refused share above 12.5 % lowers the model's cap (never below its live count in one pass), below 8 % raises it on trial, and a raise is kept only if it pays x1.1 in `calls + 20 * finals`. Unset is off | none |
 | `member_cpu`, `member_memory`, `member_tasks` | each member's scope ceilings | 200 %, 6G, 1024 |
 | `git_identity` | `{"name", "email"}` every landed commit must carry | the swarm job identity |
 | `test_python` | interpreter a landed branch's tests run on | this one |

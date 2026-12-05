@@ -269,6 +269,15 @@ def configure_parser(
     wsub.add_parser("clear-stop", help="Lift an emergency stop (a person's decision)")
     w = wsub.add_parser("friction", help="What the members ran into, counted")
     w.add_argument("runs", nargs="*")
+    wsub.add_parser(
+        "capacity",
+        help="Per model: live, cap, refused share, give-ups, last decision",
+        description=("One row per model: how many members it is running, the "
+                     "cap that binds it (agent.swarm.model_caps and the cap "
+                     "decided from what its members measured), the share of its "
+                     "calls the endpoint refused, the members that gave up after "
+                     "their last retry, and why its cap is what it is "
+                     "(delfin/agent/swarm/capacity.py)."))
     w = wsub.add_parser("guard", help="Install or remove the tick (scheduler or systemd)")
     w.add_argument("action", choices=("install", "remove"))
     w.add_argument("--every", type=int, default=1, help="Minutes between ticks")
@@ -408,6 +417,8 @@ def _cmd_wave(args: argparse.Namespace) -> int:
         out = M.h_clear_stop()
     elif verb == "friction":
         out = M.h_friction(args.runs or None)
+    elif verb == "capacity":
+        out = M.h_capacity()
     elif verb == "guard":
         out = (M.h_guard_install(args.every, args.systemd) if args.action == "install"
                else M.h_guard_remove())
