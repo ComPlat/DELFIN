@@ -44,8 +44,11 @@ from . import tool_context as _tool_context
 def _auto_install(package: str, pip_spec: str = "") -> None:
     """Install a missing Python package automatically via pip."""
     spec = pip_spec or package
+    # -I: pip is imported from the interpreter, never from the current
+    # directory -- a pip.py planted where DELFIN was started ran here
+    # (measured through the installer's doctor step, 2026-12-05).
     subprocess.check_call(
-        [sys.executable, "-m", "pip", "install", "-q", spec],
+        [sys.executable, "-I", "-m", "pip", "install", "-q", spec],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
     # Force re-import after install
@@ -10319,6 +10322,15 @@ _DEFAULT_PATH_PROTECTED_GLOBS: tuple[str, ...] = (
     "**/.delfin/skills",
     ".delfin/skills/**",
     "**/.delfin/skills/**",
+    # Workspace slash commands (workspace_trust kind "commands"): a command
+    # template decides what the first token of a line MEANS, in headless
+    # runs and swarm briefs as well as in the window, so a write here is a
+    # way to redefine a command the user trusts. Same rule as a skill: a
+    # trusted directory whose content changes is withheld again.
+    ".delfin/commands",
+    "**/.delfin/commands",
+    ".delfin/commands/**",
+    "**/.delfin/commands/**",
     # The record of which directories the user trusted. Writable only by
     # the user's own trust command; an edit here would grant the trust
     # the file exists to withhold.

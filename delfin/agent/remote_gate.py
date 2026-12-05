@@ -429,6 +429,21 @@ def start_task(prompt: str, session: str = "", mode: str = "",
         raise Refused(f"mode must be one of {', '.join(MODES)}")
     if MODES.index(mode) > MODES.index(config["max_mode"]):
         raise Refused(f"mode {mode} is above what Settings allow ({config['max_mode']})")
+    # This docstring's promise, made before anything could hold it: a
+    # bypass task here "stays inside the agent's cage". Nothing checked it.
+    # ``isolation_posture.apply_at_start`` lowered such a child to
+    # ``default`` where the host has no layer -- the task ran, weaker than
+    # the mode it was asked for, and the caller polling the job learned it
+    # only from the child's own exit. So the demand is answered before a job
+    # exists: refused with the layer named, unless the person wrote the
+    # exception down (agent.security_posture.allow_missing), which is
+    # recorded. The child applies the same rule for what it needs; this one
+    # is about what the caller asked for.
+    if mode == "bypassPermissions":
+        from delfin.agent import security_posture as _sp
+        refusal = _sp.cage_demand_refusal(who="the door's bypass task")
+        if refusal:
+            raise Refused(refusal)
     folder = workspace_dir(config)
     folder.mkdir(parents=True, exist_ok=True, mode=0o700)
     job = uuid.uuid4().hex

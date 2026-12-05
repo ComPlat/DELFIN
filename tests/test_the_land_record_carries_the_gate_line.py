@@ -76,10 +76,26 @@ def _git(*args, cwd):
     return r.stdout
 
 
-def _record(verdict: str = "PASS", exit_code: int = 0, **over) -> dict:
+def _record(wt: Path, verdict: str = "PASS", exit_code: int = 0, **over) -> dict:
+    """A record as `bench_gate.write_record` writes one.
+
+    ``head_commit``/``base_commit`` are read from the fixture repository's REAL
+    commits, not invented: the land stage now holds the record to them
+    (``_gate_record_stale``), so made-up shas would measure the refusal instead
+    of the printed line. A case that wants a record from an earlier commit
+    overrides ``head_commit`` explicitly, which is what makes the staleness
+    visible in the test that asserts it.
+    """
     body = {
         "gate": "foundation", "suite_version": 1,
         "base_ref": "origin/main", "head_ref": "wave/w86/p4-a1",
+        # The land's base is the branch point the fixture committed first, so
+        # the record's base_commit is the repository's root commit: an ancestor
+        # of every base this fixture can name, which is the relation the check
+        # asks about.
+        "base_commit": _git("rev-list", "--max-parents=0", "HEAD",
+                            cwd=wt).split()[0],
+        "head_commit": _git("rev-parse", "HEAD", cwd=wt),
         "verdict": verdict, "exit_code": exit_code,
         "population": {"tasks": 14, "measured": 12, "abstained": 1,
                        "refused": 1, "worse": 0, "cost_flagged": 0,
@@ -204,7 +220,7 @@ def _check(s) -> tuple[bool, str]:
 def test_the_land_line_names_the_gate_verdict_of_a_measured_branch(swarm):
     """Case 1. Fails if `check` stops reading the record."""
     _ready_proof(swarm)
-    _commit_record(swarm, _record("PASS", 0))
+    _commit_record(swarm, _record(swarm["wt"], "PASS", 0))
     ok, why = _check(swarm)
     assert ok, why
     assert "foundation gate: PASS" in why, why
@@ -224,7 +240,7 @@ def test_a_worse_verdict_is_reported_and_does_not_block_the_landing(swarm):
     stage's job is to report it, not to re-judge it.
     """
     _ready_proof(swarm)
-    _commit_record(swarm, _record("WORSE", 1))
+    _commit_record(swarm, _record(swarm["wt"], "WORSE", 1))
     ok, why = _check(swarm)
     assert ok, why
     assert "foundation gate: WORSE" in why, why
