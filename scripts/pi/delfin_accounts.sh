@@ -25,10 +25,15 @@ set -euo pipefail
 #        their own home: what is missing is copied, links into the agent
 #        account removed, its paths rewritten, the agent's project memory
 #        renamed to the new paths; the folder itself stays
-#   sudo delfin-accounts lock NAME     no login, processes stopped; files kept
-#   sudo delfin-accounts unlock NAME
+#   sudo delfin-accounts lock NAME     no login, processes stopped, phone
+#        messenger bridge stopped and phones unpaired; files kept
+#   sudo delfin-accounts unlock NAME   (the phone is paired again with /pair)
 #   sudo delfin-accounts remove NAME [--keep-home]
 #        lock, archive the home to $ARCHIVE_DIR (root only), delete the account
+#   sudo delfin-accounts bridges
+#        every active person's own phone messenger bridge enabled and
+#        (re)started, every locked person's stopped (pi_messenger.sh and
+#        delfin-deploy run it; nothing happens without the messenger)
 #   sudo delfin-accounts list
 # `delfin-people --add-person NAME` (and --invite-person, --lock-person,
 # --unlock-person, --remove-person, --persons) is the same through sudo.
@@ -47,6 +52,20 @@ LAUNCHER_ZIP="${DELFIN_ACCOUNTS_LAUNCHER_ZIP:-/usr/local/lib/delfin/delfin-windo
 SSHD_CONF="/etc/ssh/sshd_config.d/40-delfin-hardening.conf"
 PEOPLE_TOOL="/usr/local/lib/delfin/delfin-people"
 ARCHIVE_DIR="/var/backups/delfin-people"
+# The phone messenger (scripts/pi/pi_messenger.sh): each person's own bridge
+# is an instance of this template, running with the person's uid.
+UNIT_DIR="${MESSENGER_UNIT_DIR:-/etc/systemd/system}"
+BRIDGE_TEMPLATE="delfin-messenger-bridge@.service"
+# The gateway's CLI (its user, its state) for unpairing a person's phones.
+GW_USER="${MESSENGER_GATEWAY_USER:-delfin-gw}"
+GW_PYTHON="${MESSENGER_GATEWAY_PYTHON:-/opt/delfin-messenger/bin/venv/bin/python}"
+GW_STATE="${MESSENGER_STATE_DIR:-/var/lib/delfin-messenger}"
+# revoke's exit code for "this person had no phone" (delfin/messenger/__main__.py NONE_PAIRED).
+GW_NONE_PAIRED=3
+# Where each person's bridge socket directory and the starter's requests are
+# (pi_messenger.sh: delfin-messenger-bridge@.service, delfin-account-start).
+BRIDGE_RUN="${MESSENGER_BRIDGE_RUN:-/run}"
+ACCOUNT_STARTS="${MESSENGER_ACCOUNT_STARTS:-/run/delfin-account-start}"
 SELF="$(readlink -f "$0")"
 INVITE_HOURS=48
 
@@ -98,6 +117,8 @@ setup_home() {
     # What the dashboard's Home tab shows and the agent works in, as the
     # agent account's home has them: a new person starts where everyone did.
     mkdir -p "$HOME/agent_workspace" "$HOME/calc" "$HOME/archive" "$HOME/office"
+    # Sessions the person starts from their phone (neu NAME) get folders here.
+    mkdir -p "$HOME/DELFIN-Handy"
     touch "$HOME/.ssh/authorized_keys"
     chmod 700 "$HOME/.ssh"
     chmod 600 "$HOME/.ssh/authorized_keys"
@@ -453,6 +474,107 @@ adopt() {
     echo "  the agent account keeps $old as it was; a running dashboard of $name keeps what it loaded until it is stopped"
 }
 
+# --- the phone messenger: each person's own bridge -------------------------
+messenger_here() { [[ -f "$UNIT_DIR/$BRIDGE_TEMPLATE" ]]; }
+
+# The instance's own settings: the person's home writable for it (sessions
+# from the phone, /sync records) and their phone folder. systemd's %h would
+# be root's home in a system unit.
+bridge_dropin() {
+    local name="$1" home="$2"
+    cat <<EOF
+# Written by delfin-accounts: $name's own phone messenger bridge.
+[Service]
+ReadWritePaths=$home
+Environment=DELFIN_MESSENGER_WORKSPACES=$home/DELFIN-Handy
+EOF
+}
+
+bridge_on() {
+    local name="$1" home dir
+    messenger_here || return 0
+    home="$(getent passwd "$name" | cut -d: -f6)"
+    [[ "$home" =~ ^/[A-Za-z0-9._/-]+$ ]] || { echo "warning: $name: no usable home; no phone bridge" >&2; return 0; }
+    run_as "$name" mkdir -p -m 700 "$home/DELFIN-Handy"
+    dir="$UNIT_DIR/delfin-messenger-bridge@$name.service.d"
+    install -d -m 755 "$dir"
+    bridge_dropin "$name" "$home" > "$dir/10-account.conf.new"
+    chmod 644 "$dir/10-account.conf.new"
+    mv -f "$dir/10-account.conf.new" "$dir/10-account.conf"
+    systemctl daemon-reload
+    systemctl enable "delfin-messenger-bridge@$name.service" >/dev/null 2>&1 || true
+    if systemctl restart "delfin-messenger-bridge@$name.service"; then
+        echo "==> $name: own phone messenger bridge running (delfin-messenger-bridge@$name)"
+    else
+        echo "warning: delfin-messenger-bridge@$name did not start (journalctl -u delfin-messenger-bridge@$name)" >&2
+    fi
+}
+
+# The person's bridge socket directory, not only the socket: /run is root's,
+# so no process of the person can make the directory again and bind a socket
+# of its own where the gateway looks for their bridge.
+bridge_dir_off() {
+    local dir="$BRIDGE_RUN/delfin-messenger-bridge-$1"
+    rm -rf --one-file-system -- "$dir" 2>/dev/null || true
+    [[ ! -e "$dir" && ! -L "$dir" ]] || { echo "warning: $dir is still there" >&2; return 1; }
+}
+
+# The person's start requests (pi_messenger.sh delfin-account-start): every
+# entry they own, by uid, whatever it is called.
+starts_off() {
+    local uid
+    uid="$(getent passwd "$1" | cut -d: -f3)"
+    [[ "$uid" =~ ^[0-9]+$ && -d "$ACCOUNT_STARTS" ]] || return 0
+    find "$ACCOUNT_STARTS" -mindepth 1 -maxdepth 1 -uid "$uid" -exec rm -rf --one-file-system -- {} + 2>/dev/null || true
+}
+
+bridge_off() {
+    local name="$1"
+    messenger_here || [[ -d "$UNIT_DIR/delfin-messenger-bridge@$name.service.d" ]] || return 0
+    systemctl disable --now "delfin-messenger-bridge@$name.service" >/dev/null 2>&1 || true
+    rm -rf "$UNIT_DIR/delfin-messenger-bridge@$name.service.d"
+    systemctl daemon-reload 2>/dev/null || true
+    bridge_dir_off "$name" || true
+    starts_off "$name"
+    echo "==> $name: phone messenger bridge stopped"
+}
+
+# The person's phones unpaired in the gateway's store (as the gateway's user,
+# its own CLI); the running gateway removes them from their chats. Without
+# the messenger there is nothing to unpair; with it, anything but "unpaired"
+# or "no phone was paired" is an error: the phones may still be bound.
+phones_off() {
+    local name="$1" rc=0
+    messenger_here || [[ -e "$GW_PYTHON" ]] || return 0
+    if [[ ! -x "$GW_PYTHON" ]]; then
+        echo "ERROR: $name: phones NOT unpaired: the gateway's python $GW_PYTHON is missing" \
+             "(sudo bash pi_messenger.sh --revoke-account=$name once it is back)" >&2
+        return 1
+    fi
+    if ! id "$GW_USER" >/dev/null 2>&1; then
+        echo "ERROR: $name: phones NOT unpaired: no gateway user $GW_USER" >&2
+        return 1
+    fi
+    runuser -u "$GW_USER" -- env -i HOME="$GW_STATE" PATH=/usr/bin:/bin LANG=C.UTF-8 \
+        DELFIN_MESSENGER_DIR="$GW_STATE/pairing" "$GW_PYTHON" -I -m delfin.messenger revoke --account "$name" \
+        || rc=$?
+    case "$rc" in
+        0) return 0 ;;
+        "$GW_NONE_PAIRED") echo "==> $name: no paired phone"; return 0 ;;
+        *) echo "ERROR: $name: phones NOT unpaired (revoke exit $rc); they stay bound" \
+                "(sudo bash pi_messenger.sh --revoke-account=$name)" >&2
+           return 1 ;;
+    esac
+}
+
+bridges() {
+    local u
+    messenger_here || { echo "no phone messenger with per-person bridges here (pi_messenger.sh)"; return 0; }
+    for u in $(members); do
+        if locked "$u"; then bridge_off "$u"; else bridge_on "$u"; fi
+    done
+}
+
 add() {
     local name="$1" host="$2" hours="$3" no_invite="$4" root home keep=0 deployer
     valid_name "$name" || die "NAME: a-z, 0-9, _ and -, starting with a letter or _"
@@ -490,6 +612,7 @@ add() {
     [[ -x "$root/.venv/bin/python" ]] \
         || echo "note: $root/.venv has no python yet: deploy DELFIN (deploy_pi.sh) before $name starts" >&2
     sync_ssh
+    locked "$name" || bridge_on "$name"
     if [[ "$existed" == 1 ]]; then
         echo "$name was already a person: setup checked, no new invitation (delfin-accounts invite $name)"
     elif [[ "$no_invite" == 0 ]]; then
@@ -503,11 +626,24 @@ stop_processes() {
 }
 
 lock() {
+    local phones=0
     require_person "$1"
     usermod --expiredate 1 "$1"
     sync_ssh
+    # The bridge first: systemd would start a killed bridge again. Then the
+    # person's processes, then their phones; every step runs, whatever one
+    # before it reported.
+    bridge_off "$1"
     stop_processes "$1"
-    echo "==> $1 locked: no login (SSH, keys included), processes stopped, files kept."
+    if messenger_here; then bridge_dir_off "$1" || true; fi
+    phones_off "$1" || phones=1
+    if [[ "$phones" == 1 ]]; then
+        echo "==> $1 locked: no login (SSH, keys included), processes stopped, files kept;" \
+             "phones NOT unpaired (above)." >&2
+        echo "    Undo: sudo delfin-accounts unlock $1"
+        return 1
+    fi
+    echo "==> $1 locked: no login (SSH, keys included), processes stopped, phones unpaired, files kept."
     echo "    Undo: sudo delfin-accounts unlock $1"
 }
 
@@ -515,17 +651,21 @@ unlock() {
     require_person "$1"
     chage --expiredate -1 "$1"
     sync_ssh
-    echo "==> $1 unlocked"
+    bridge_on "$1"
+    echo "==> $1 unlocked (a phone is paired again with /pair)"
 }
 
 remove() {
-    local name="$1" keep_home="$2" home archive
+    local name="$1" keep_home="$2" home archive phones=0
     require_person "$name"
     home="$(getent passwd "$name" | cut -d: -f6)"
     # Out of sshd's list while still a member, then the account goes.
     usermod --expiredate 1 "$name"
     sync_ssh
+    bridge_off "$name"
     stop_processes "$name"
+    if messenger_here; then bridge_dir_off "$name" || true; fi
+    phones_off "$name" || phones=1
     if [[ "$keep_home" == 1 ]]; then
         userdel "$name"
         echo "==> account $name removed; home kept: $home (owner is now a bare uid; sudo chown -R or rm -rf it)"
@@ -537,6 +677,10 @@ remove() {
         userdel --remove "$name" || true
         id "$name" >/dev/null 2>&1 && die "userdel did not remove $name"
         echo "==> account $name removed; its home is archived (root only): $archive"
+    fi
+    if [[ "$phones" == 1 ]]; then
+        echo "==> $name: phones NOT unpaired (above): they stay bound to acct:$name" >&2
+        return 1
     fi
 }
 
@@ -564,11 +708,11 @@ cmd="${1:-}"
 case "$cmd" in
     shell-block) shell_block "${1:-}"; exit 0 ;;
     _setup-home) setup_home "${1:?}" "${2:-0}"; exit 0 ;;
-    add|invite|adopt|lock|unlock|remove|list) ;;
+    add|invite|adopt|lock|unlock|remove|list|bridges) ;;
     *) usage ;;
 esac
 name="" host="" hours="$INVITE_HOURS" no_invite=0 keep_home=0 folder=""
-if [[ "$cmd" != list ]]; then
+if [[ "$cmd" != list && "$cmd" != bridges ]]; then
     name="${1:-}"
     [[ $# -gt 0 ]] && shift
     [[ -n "$name" ]] || usage
@@ -600,4 +744,5 @@ case "$cmd" in
     unlock) unlock "$name" ;;
     remove) remove "$name" "$keep_home" ;;
     list) list ;;
+    bridges) bridges ;;
 esac

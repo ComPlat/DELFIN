@@ -16,6 +16,12 @@
     panel.querySelector('.eyebrow').textContent = eyebrow;
     panel.querySelector('h3').textContent = title;
     panel.querySelector('p').textContent = text;
+    if (panel.animate && !matchMedia('(prefers-reduced-motion: reduce)').matches &&
+        !document.body.classList.contains('motion-paused')) {
+      panel.getAnimations().forEach((animation) => animation.cancel());
+      panel.animate([{opacity: .65, transform: 'translateY(4px)'},
+        {opacity: 1, transform: 'translateY(0)'}], {duration: 180, easing: 'ease-out'});
+    }
   }
   const componentButtons = [...page.querySelectorAll('[data-component]')];
   const componentPanel = page.querySelector('#system-detail');

@@ -201,6 +201,10 @@ NOT_RUNNING = (' But the messenger is not running on this machine (no bridge soc
 #: The bridge's unit of the root install (scripts/pi/pi_messenger.sh, UNIT_DIR).
 PROVISIONED_UNIT = '/etc/systemd/system/delfin-messenger-bridge.service'
 
+#: The template of every account person's own bridge (one Linux account per
+#: person: delfin-messenger-bridge@<name>, run with that person's uid).
+ACCOUNT_UNIT = '/etc/systemd/system/delfin-messenger-bridge@.service'
+
 UNAVAILABLE = ('The phone messenger is not available on this machine: no SimpleX messenger '
                '(bridge and gateway) is set up here, as on an HPC cluster. Pair your phone '
                'on a machine where the messenger runs, or set it up here without root: '
@@ -209,6 +213,31 @@ STOPPED = ('The phone messenger is set up on this machine but not running (no br
            'so /pair cannot reach it. Start it again (systemctl status delfin-messenger-bridge '
            'delfin-messenger-gateway; without root: delfin-agent messenger setup --user), '
            'then /pair.')
+ACCOUNT_STOPPED = ('Your own phone messenger bridge is not running on this machine '
+                   '(delfin-messenger-bridge@{name}), so /pair cannot reach it. It runs once the '
+                   'admin enables it: sudo delfin-accounts bridges (or sudo systemctl enable --now '
+                   'delfin-messenger-bridge@{name}); then /pair.')
+NOT_YOURS = ('The phone messenger on this machine runs for another account, not for yours '
+             '({name}), so /pair cannot reach it from here. The admin enables your own: '
+             'sudo delfin-accounts bridges; then /pair.')
+
+
+def _own_account_socket():
+    """This account's own bridge socket (one Linux account per person),
+    or None where that cannot be told."""
+    try:
+        from delfin.messenger.accounts import own_socket
+        return own_socket()
+    except Exception:
+        return None
+
+
+def _account_name() -> str:
+    try:
+        import pwd
+        return pwd.getpwuid(os.getuid()).pw_name
+    except Exception:
+        return str(os.getuid())
 
 
 def _bridge_sockets() -> list:
@@ -217,6 +246,11 @@ def _bridge_sockets() -> list:
     the rootless setup's (its units set DELFIN_MESSENGER_SOCKET for
     themselves only, so a session process does not see it)."""
     candidates = [os.environ.get('DELFIN_MESSENGER_SOCKET', ''), PROVISIONED_SOCKET]
+    # A person with a Linux account of their own: their own bridge (the
+    # provisioned one is the service account's, closed to them).
+    own = _own_account_socket()
+    if own is not None:
+        candidates.append(str(own))
     try:
         from delfin.messenger.bridge_client import default_socket_path
         candidates.append(str(default_socket_path()))
@@ -236,9 +270,9 @@ def messenger_installed() -> bool:
     its user units. Never raises."""
     try:
         from delfin.messenger.rootless import UNITS, state_dir, unit_dir
-        traces = [Path(PROVISIONED_UNIT), state_dir() / 'gateway'] + [unit_dir() / u for u in UNITS]
+        traces = [Path(PROVISIONED_UNIT), Path(ACCOUNT_UNIT), state_dir() / 'gateway'] + [unit_dir() / u for u in UNITS]
     except Exception:
-        traces = [Path(PROVISIONED_UNIT)]
+        traces = [Path(PROVISIONED_UNIT), Path(ACCOUNT_UNIT)]
     for path in traces:
         try:
             if path.exists():
@@ -262,7 +296,31 @@ def pairing_unavailable() -> str:
     nobody collects it, and the person waited 30 s for 'No answer'."""
     if messenger_running():
         return ''
-    return STOPPED if messenger_installed() else UNAVAILABLE
+    if not messenger_installed():
+        return UNAVAILABLE
+    name = _account_name()
+    try:
+        account_template = Path(ACCOUNT_UNIT).exists()
+    except OSError:
+        account_template = False
+    if account_template and _own_account_socket() is not None:
+        # One account per person: this person's own bridge is what /pair
+        # needs, whatever runs for the service account.
+        return ACCOUNT_STOPPED.format(name=name)
+    if _closed_to_us(Path(PROVISIONED_SOCKET).parent):
+        # The service account's bridge may well run: it is just not ours.
+        return NOT_YOURS.format(name=name)
+    return STOPPED
+
+
+def _closed_to_us(directory: Path) -> bool:
+    """Whether ``directory`` exists but this process may not look into it
+    (another account's bridge directory)."""
+    try:
+        os.stat(directory)
+    except OSError:
+        return False
+    return not os.access(directory, os.X_OK)
 
 
 def messenger_running() -> bool:

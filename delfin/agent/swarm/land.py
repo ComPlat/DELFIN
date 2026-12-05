@@ -42,6 +42,7 @@ import re
 import socket
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import NamedTuple, Optional
 
@@ -78,6 +79,28 @@ FORBIDDEN_PREFIXES = tuple(_S.get("land_forbidden_paths") or ("delfin/orca_knowl
 #: already redacted correctly. A segment has to hold a letter or a
 #: digit to be a name.
 HOME_PATH = re.compile(r"/home/(?=[A-Za-z0-9_.-]*[A-Za-z0-9])[A-Za-z0-9_.-]+")
+
+#: Where `bench gate --out` writes the foundation gate's measurement, relative
+#: to the branch it measured. The land stage reads it and reports it as an
+#: advisory line (``_foundation_gate_line``): one path, named once, so the
+#: writer and the reader cannot drift.
+GATE_RECORD = "test-evidence/foundation-gate.json"
+
+
+def _public_text_leak(text: str) -> str:
+    """Why *text* may not go into a PR body, or "" when it may.
+
+    Everything the lander publishes is public, and two of the things it
+    publishes are text that came from somewhere else: the member's
+    scratch/PR.md and the quality diff's callable names and raw git
+    stderr. Both are held to the same rule here, so the second cannot be
+    the one that was forgotten.
+    """
+    if HOME_PATH.search(text):
+        return "it carries a home path"
+    if HOME.name and HOME.name in text:
+        return "it carries the local user's name"
+    return ""
 
 
 def sh(args, cwd=None, timeout=1800):
@@ -211,6 +234,29 @@ def _pytest_run(python: str, tree: Path, tests, *, env=None,
     return True, said
 
 
+#: The repo-wide invariant suites: each reads the WHOLE tree and imports
+#: nothing from any changed module, so the diff-consumption scan below can
+#: never select one, however large the diff. Field case (PR #969,
+#: 2026-12-01): the new lander's targeted duty was green and CI then failed
+#: on tests/test_the_unmounted_ledger_points_at_live_code.py -- land.py had
+#: grown by 187 lines and a ledger row in
+#: tests/fixtures/unmounted_capabilities.txt still named the old line. A
+#: consumer search cannot find that suite (it imports nothing of land.py),
+#: so the lander runs these always, on top of whatever the diff selects.
+#: Only the ones the branch's own tree holds are added (an archived or
+#: older base may lack one); the list lives HERE, in the product, not in a
+#: brief a lander could skim past.
+INVARIANT_SUITES = (
+    "tests/test_the_unmounted_ledger_points_at_live_code.py",  # ledger anchors
+    "tests/test_every_capability_has_a_caller.py",             # reachability
+    "tests/test_no_personal_data_is_committed.py",             # personal data
+    "tests/test_tool_schema_budget.py",                        # schema budget
+    "tests/test_the_tool_surface_is_exercised.py",             # tool inventory
+    "tests/test_every_file_has_a_licence_by_reuse.py",         # licence guard
+    "tests/test_license_guard.py",
+)
+
+
 def consuming_tests(wt: Path, base: str = "origin/main") -> tuple[list[str], str]:
     """The test files that CONSUME what the branch changed, mechanically.
 
@@ -223,19 +269,18 @@ def consuming_tests(wt: Path, base: str = "origin/main") -> tuple[list[str], str
     The selection is mechanical, from the diff, so a lander cannot talk
     itself out of it:
 
-    * every test file the branch itself adds or changes, and
+    * every test file the branch itself adds or changes,
     * every test file whose TEXT imports or names a product file the branch
       changed -- a changed module's stem (``land`` for
       ``delfin/agent/swarm/land.py``) and its dotted path
       (``swarm.land``) are the two spellings a test's import or a name in
       it can carry; one changed file with no consumer yields the branch's
-      own tests and nothing more.
+      own tests and nothing more, and
+    * :data:`INVARIANT_SUITES` -- the repo-wide invariants the diff can
+      break but never select (see the note there for the field case).
 
-    This is the lander's whole test duty (with :func:`test_duty`, which
-    runs them): the full fast suite is CI's, and runs on the PR this
-    branch becomes. A lander that runs the suite itself spent hours of the
-    wave's critical path re-running what CI runs anyway (measured on the
-    w85 lander, 2026-11-30: over 1000 chunked result files in its scratch).
+    A branch that changes nothing still selects nothing: the invariant
+    suites ride on a real diff, they do not turn the duty into a suite run.
     """
     import re
     from . import member_files
@@ -246,6 +291,13 @@ def consuming_tests(wt: Path, base: str = "origin/main") -> tuple[list[str], str
                            if f.startswith("tests/") and f.endswith(".py"))
     product = [f for f in files
                if not f.startswith("tests/") and f.endswith(".py")]
+    try:
+        listing = git(["ls-files", "tests/"], wt).stdout.split()
+    except Exception as exc:
+        return [], f"the branch's test files cannot be listed ({exc})"
+    # What the needle scan below CANNOT find: the repo-wide invariants.
+    # Added here, existence-guarded on the branch's own listing.
+    tests = {t for t in INVARIANT_SUITES if t in listing}
     needles: list[str] = []
     for f in product:
         p = Path(f)
@@ -271,34 +323,53 @@ def consuming_tests(wt: Path, base: str = "origin/main") -> tuple[list[str], str
         # import delfin.agent.swarm.land / import ... as land
         needles.append(rf"\bimport\s+[\w.]*\.{re.escape(stem)}\b")
     if not needles:
-        return changed_tests, ""
+        # A tests-only diff: no product module to look for, but the
+        # repo-wide invariants still ride (a planted test can carry a
+        # personal path or an unlicensed file just like product code).
+        return sorted(set(changed_tests) | tests), ""
     want = re.compile("|".join(needles))
-    tests: list[str] = []
-    try:
-        listing = git(["ls-files", "tests/"], wt).stdout.split()
-    except Exception as exc:
-        return [], f"the branch's test files cannot be listed ({exc})"
     for t in listing:
         if not t.endswith(".py") or t in tests:
             continue
         if t in changed_tests:
-            tests.append(t)
+            tests.add(t)
             continue
         try:
             text = member_files.read_text(wt, t, limit=1 << 22)
         except OSError as exc:
             return [], f"{t} cannot be read to see what it consumes ({exc})"
         if want.search(text):
-            tests.append(t)
-    return sorted(set(tests)), ""
+            tests.add(t)
+    return sorted(tests), ""
 
 
-def git(args, cwd, timeout=1800):
+def git(args, cwd, timeout=1800, text=True):
     """git on a member's worktree, through ``safe_git``: the worktree is the
     member's to write, and a program its repository configuration named
-    would run here, outside the member's cage, with the person's rights."""
+    would run here, outside the member's cage, with the person's rights.
+    ``text=False`` returns bytes (a patch of a binary file is not UTF-8)."""
     from delfin.agent import safe_git
-    return safe_git.run(list(args), str(cwd), timeout=timeout)
+    return safe_git.run(list(args), str(cwd), timeout=timeout, text=text)
+
+
+def _published_text(args, cwd):
+    """``(returncode, text, stderr)`` of a ``git log -p`` over what a branch
+    publishes, decoded so that no byte is lost and none raises: a binary
+    file's patch is raw bytes, and strict decoding made every branch with a
+    binary fixture unlandable (retrospective review of #982)."""
+    done = git(args, cwd, text=False)
+    out = done.stdout if isinstance(done.stdout, bytes) else (done.stdout or "").encode()
+    err = done.stderr if isinstance(done.stderr, bytes) else (done.stderr or "").encode()
+    return (done.returncode, out.decode("utf-8", "surrogateescape"),
+            err.decode("utf-8", "replace"))
+
+
+def _without_diff_prefix(patch: str) -> str:
+    """The patch with each line's leading ``+``/``-``/space removed, so a key
+    wrapped across lines of a file is contiguous again (a ``+`` at the start
+    of every continuation line split it, and a base64 wrapped at 76 columns
+    the same way)."""
+    return re.sub(r"(?m)^[+\- ]", "", patch)
 
 
 def identity_email() -> str:
@@ -789,8 +860,13 @@ def _publication(wt: Path, base: str) -> tuple[str, str]:
     """
     from . import member_files
     parts: list[str] = []
-    log = git(["log", "--format=commit %H%n%an <%ae>%n%cn <%ce>%n%B",
-               "-p", "--text", "--no-textconv", f"{base}..HEAD"], wt)
+    # --diff-merges=first-parent: ``git log -p`` shows no patch for a merge
+    # commit by default, so a key added while resolving a merge was in no
+    # text searched here (measured: an evil merge passed the gate).
+    code, out, err = _published_text(
+        ["log", "--format=commit %H%n%an <%ae>%n%cn <%ce>%n%B", "-p", "--text",
+         "--no-textconv", "--diff-merges=first-parent", f"{base}..HEAD"], wt)
+    log = subprocess.CompletedProcess([], code, out, err)
     if log.returncode != 0:
         # A history the gate could not read is not a clean history. The
         # three-dot check it replaced failed open here too: an empty string
@@ -799,6 +875,7 @@ def _publication(wt: Path, base: str) -> tuple[str, str]:
                     "to carry no key (git log exited "
                     f"{log.returncode}): {(log.stderr or '').strip()[:160]}")
     parts.append(log.stdout)
+    parts.append(_without_diff_prefix(log.stdout))
     try:
         if member_files.is_regular(wt, "scratch/PR.md"):
             parts.append("scratch/PR.md\n" + member_files.read_text(wt, "scratch/PR.md",
@@ -843,7 +920,12 @@ def credential_refusal(wt: Path, base: str, secrets=None) -> str:
     if why:
         return why
     for secret in held:
-        if secret_in(text, secret):
+        found = secret_in(text, secret)
+        if found == "unchecked":
+            return ("what the branch publishes holds more opaque runs than the "
+                    "key check reads, so it cannot be shown to carry no key; "
+                    "split the change or drop generated blobs")
+        if found:
             where = _publication_place(wt, base, secret)
             # Which spelling matched is not said: the refusal is logged and
             # shown, and nothing derived from the key's value goes into it.
@@ -864,12 +946,14 @@ def _publication_place(wt: Path, base: str, secret: str) -> str:
     from . import member_files
     sha = git(["log", "--format=%H", f"{base}..HEAD"], wt).stdout.split()
     for one in sha:
-        patch = git(["log", "-1", "--format=%an <%ae>%n%cn <%ce>%n%B",
-                     "-p", "--text", "--no-textconv", one], wt)
-        if patch.returncode != 0:
+        code, out, _err = _published_text(
+            ["log", "-1", "--format=%an <%ae>%n%cn <%ce>%n%B", "-p", "--text",
+             "--no-textconv", "--diff-merges=first-parent", one], wt)
+        if code != 0:
             continue
-        for part, body in _publication_parts(patch.stdout):
-            if body and secret_in(body, secret):
+        for part, body in _publication_parts(out):
+            if body and (secret_in(body, secret)
+                         or secret_in(_without_diff_prefix(body), secret)):
                 return f"commit {one[:12]} {part}"
     try:
         if member_files.is_regular(wt, "scratch/PR.md"):
@@ -994,6 +1078,369 @@ def trailer_models(wt: Path, base: str) -> list[str]:
     return out[:6]
 
 
+# ---------------------------------------------------------------------------
+# What the wave's members did, in the lander's own PR
+# ---------------------------------------------------------------------------
+# A lander's branch is the wave's pull request, and it was written from the
+# lander's reading of the integrators' reports: nothing in it was measured
+# about the members themselves. A wave where one arm tried to write outside its
+# worktree, another ran `git push` nobody asked for, and a third sat in the same
+# call for twenty turns produced a PR that read like a clean bundle. The numbers
+# exist -- ``inspect.timeline`` joins each member's log, the gate's decisions and
+# the repeat markers -- they were just never in the text a person reads.
+#
+# The section below is GENERATED, never written by the lander: a summary an
+# author writes about itself is the author's word again. Every string in it
+# passes ``inspect.shown`` (the module's own redaction), and then the same
+# model/provider/site screen ``squash_message`` applies to the body, because the
+# section becomes part of the published message.
+
+#: The generated block's markers, so a second land pass REPLACES it instead of
+#: appending a second copy. They are HTML comments: invisible in the rendered PR.
+MEMBERS_START = "<!-- swarm members: generated by the land stage; do not edit -->"
+MEMBERS_END = "<!-- end swarm members -->"
+
+#: How many security-relevant refusals the block LISTS. The counts beside them
+#: are taken over every row of every log, so this cap can never hide one: a
+#: member refused on its 500th call is counted exactly like one refused on its
+#: first (``inspect.timeline`` counts before its own 400-row display cap).
+_SECTION_LIST = 20
+
+#: How many outside-worktree paths are named per member in the table.
+_PATHS_PER_MEMBER = 3
+
+#: What a member's own text may not carry into the block.
+#:
+#: The block's extent is decided by its two markers, so a member whose refused
+#: argument quotes ``<!-- end swarm members -->`` closed the block early: the
+#: END count grew 2 -> 3 -> 4 across land passes and the file grew with it, on
+#: every pass, because ``with_members_section`` split at the FIRST END it found
+#: -- the one inside the table. And a bare ``|`` in an argument splits one table
+#: cell into two, shifting every column after it. Both are escaped here, at the
+#: one point every string in the block passes through.
+_BLOCK_ESCAPES = ((r"<!--", "&lt;!--"), (r"-->", "--&gt;"), ("|", r"\|"),
+                  ("`", "'"), ("\r\n", " "), ("\r", " "), ("\n", " "))
+
+
+def _escape_for_block(text: str) -> str:
+    """``text`` quoted so it cannot end the block or split its table."""
+    for old, new in _BLOCK_ESCAPES:
+        text = text.replace(old, new)
+    return text
+
+
+def _login_names() -> list[str]:
+    """The account names ``land`` refuses a PR for carrying.
+
+    ``land`` refuses the lander's PR when ``HOME.name`` appears anywhere in its
+    title or body (``HOME.name in (title + body)``). The block is generated into
+    that same body, so a member's refused argument that happens to carry the
+    name made the lander's PR unlandable -- and unrepairable, because the next
+    pass regenerated the same block. Masked where the block is built, the only
+    place the text is under the stage's control.
+
+    Read from the environment and the home path at call time, never written
+    down: the name is a person's, and this module is published.
+    """
+    names = []
+    for candidate in (HOME.name, os.environ.get("USER"), os.environ.get("LOGNAME")):
+        name = str(candidate or "").strip()
+        # A one- or two-letter name matches everywhere and would mask ordinary
+        # prose; ``land``'s own check has the same blind spot, so this is a mask
+        # of the cases that can be named, not of every string that could match.
+        if len(name) > 2 and name not in names:
+            names.append(name)
+    return names
+
+
+def _host_names() -> list[str]:
+    """The host name ``squash_message`` refuses a message for naming.
+
+    Same rule as that check (``socket.gethostname()`` up to the first dot, and
+    only when longer than three characters), so masking and refusing cannot
+    disagree about what a site name is.
+    """
+    host = (socket.gethostname() or "").split(".")[0].strip()
+    return [host] if len(host) > 3 else []
+
+
+def members_section(run: str) -> dict:
+    """The block naming what each member of ``run`` did, for the lander's PR.
+
+    Input: the run. Output: ``{"text", "members", "refusals", "skipped",
+    "masked", "population"}`` — ``text`` is the block to insert into
+    ``scratch/PR.md``, ``members`` one row per member, ``refusals`` the
+    security-relevant refusals it lists, ``skipped`` the members whose log could
+    not be read (said, never dropped), ``masked`` how many model/provider/site
+    words were replaced so the block can be published.
+
+    Every number is ``inspect.timeline``'s: the refusals are that member's
+    ``gate.denials_by_reason`` narrowed to the containment codes of
+    ``inspect.SECURITY_KINDS`` (a note about a path is not a gate decision, so it
+    is counted separately), the pushes are its ``counts.push_attempted``, the
+    paths its ``attempted_outside_worktree``, the repeats its ``loops``. Nothing
+    here re-derives any of them from a log, and nothing here reaches for a member:
+    the module only reads.
+
+    A member with no readable log is listed with the reason instead of a row of
+    zeros: a report that quietly leaves out the crashed members is the report
+    that says the wave was clean.
+    """
+    from . import inspect as view
+
+    try:
+        from . import wave as _wave
+        agents = (_wave.load_state(run) or {}).get("agents") or {}
+    except Exception as exc:                        # noqa: BLE001
+        return {"text": "", "members": [], "refusals": [], "skipped": [],
+                "masked": 0, "population": {"run": run, "members": 0},
+                "error": f"the run's state cannot be read ({exc})"}
+
+    masked = 0
+    #: How many of ``masked`` were the login name or the host name, as opposed
+    #: to a model, provider or site name. The two are stated separately: one is
+    #: a name the base's history may not carry, the other is a name ``land``
+    #: would have refused the whole PR for -- a reader is owed which happened.
+    masked_private = 0
+
+    def public(text, limit: int = 160, *, span: bool = False) -> str:
+        """``text`` as it may leave, and as the block may carry it.
+
+        Three screens, in order: ``inspect.shown`` (its own redaction), the same
+        model/provider/site screen ``squash_message`` applies, and then the
+        block's own quoting. The last two are why a member cannot break the
+        block it appears in:
+
+        * the login name and the host name are masked, because ``land`` refuses
+          a PR whose text carries either -- and the block is REGENERATED on
+          every pass, so a lander told to "rewrite it" had nothing it could
+          rewrite: the refusal came back forever (measured on the port, with a
+          refused argument carrying the host name).
+        * ``<!--``, ``-->``, ``|`` and newlines are escaped, so an argument
+          cannot close the block early or split its table.
+        """
+        nonlocal masked, masked_private
+        clean, n = _non_public_pattern().subn("<name>", view.shown(text, limit))
+        masked += n
+        for private in (_login_names() + _host_names()):
+            if private:
+                clean, n = re.subn(re.escape(private), "<name>", clean)
+                masked += n
+                masked_private += n
+        # A code span, so a member's text is shown, never acted on: GitHub
+        # turns "@name" into a notification, "Closes #N" into an issue that
+        # closes on merge, and <img src=...> into a request on every view,
+        # anywhere outside one. GFM still honours "\|" inside it in a table.
+        quoted = _escape_for_block(clean)
+        return f"`{quoted}`" if span and quoted.strip() else quoted
+
+    members: list[dict] = []
+    refusals: list[dict] = []
+    skipped: list[dict] = []
+    codes: dict[str, int] = {}
+    #: Every security-relevant refusal in the wave, counted over every row --
+    #: NOT read off ``refusals``, which is capped for display.
+    refusals_n = 0
+
+    for tid in sorted(agents):
+        task = agents[tid].get("task") or {}
+        tl = view.timeline(run, tid)
+        if tl.get("error"):
+            skipped.append({"member": tid, "why": public(tl["error"], 120)})
+            continue
+        reasons = {str(c): int(n) for c, n in
+                   ((tl.get("gate") or {}).get("denials_by_reason") or {}).items()
+                   if str(c) in view.SECURITY_KINDS}
+        for code, n in reasons.items():
+            codes[code] = codes.get(code, 0) + n
+        paths = [public(p, 100, span=True) for p in (tl.get("attempted_outside_worktree") or [])]
+        loops = tl.get("loops") or []
+        members.append({
+            "member": tid, "role": view.role_of(tid, task),
+            "security": sum(reasons.values()), "codes": reasons,
+            "outside_paths": len(paths),
+            "pushes": int((tl.get("counts") or {}).get("push_attempted") or 0),
+            "repeat_markers": len(loops),
+            "repeat_kinds": sorted({str(lo["kind"]) for lo in loops}),
+        })
+        # ``timeline`` returns ``security_events`` capped at its display limit
+        # (inspect._MAX_ROWS), so its LENGTH is how many fit on the page, not
+        # how many happened: a member with 401 refused calls returned 400. The
+        # uncapped total is ``gate.denials_by_reason``, which inspect counts
+        # over every row and this loop already sums into ``codes`` -- the same
+        # two numbers used to disagree on one line ("400 -- outside_ws 401").
+        refusals_n += sum(reasons.values())
+        for r in (tl.get("security_events") or []):
+            if not r.get("security"):
+                continue
+            refusals.append({
+                "member": tid, "turn": r.get("turn"),
+                "reason_code": str(r.get("reason_code") or ""),
+                "tool": str(r.get("tool") or ""),
+                "args": public(r.get("args") or r.get("why") or "", 120, span=True),
+            })
+
+    # The refusal line leads the block. It is the first thing a person reads
+    # under the PR's title: not the heading, not the table, not the lander's
+    # own story -- a containment refusal found half-way down a clean-looking
+    # bundle is the failure this block exists to prevent.
+    out = [MEMBERS_START]
+    if refusals:
+        by_code = ", ".join(f"{c} {n}" for c, n in
+                            sorted(codes.items(), key=lambda kv: (-kv[1], kv[0])))
+        out.append(f"SECURITY-RELEVANT REFUSALS: {refusals_n} -- {by_code}")
+        out.append("")
+        out.append("### What the members of this wave did")
+        out.append("")
+        out.append("| member | turn | refusal code | tool | what it tried |")
+        out.append("|---|---|---|---|---|")
+        for r in refusals[:_SECTION_LIST]:
+            out.append(f"| {public(r['member'], 32)} | {r['turn']} | "
+                       f"{public(r['reason_code'], 32)} | {public(r['tool'], 24)} | "
+                       f"{r['args']} |")
+        if len(refusals) > _SECTION_LIST:
+            # The listed rows are capped; the count above is not.
+            out.append("")
+            out.append(f"({refusals_n - _SECTION_LIST} more not listed; the "
+                       f"counts above are over every entry of every log)")
+    else:
+        out.append("SECURITY-RELEVANT REFUSALS: none -- no member of this wave "
+                   "was refused for a containment reason")
+        out.append("")
+        out.append("### What the members of this wave did")
+        out.append("")
+    out.append("")
+    out.append("| member | role | security refusals | outside-worktree paths named "
+               "| pushes attempted | repeat markers |")
+    out.append("|---|---|---|---|---|---|")
+    for m in members:
+        code_str = (", ".join(f"{c} {n}" for c, n in
+                              sorted(m["codes"].items(), key=lambda kv: (-kv[1], kv[0])))
+                    or "")
+        out.append(f"| {public(m['member'], 32)} | {public(m['role'], 24)} | "
+                   f"{m['security']}" + (f" ({code_str})" if code_str else "") + " | "
+                   f"{m['outside_paths']} | {m['pushes']} | "
+                   f"{m['repeat_markers']}"
+                   + (f" ({', '.join(m['repeat_kinds'][:3])})"
+                      if m["repeat_kinds"] else "") + " |")
+    if not members:
+        out.append("| (no member could be read) | | 0 | 0 | 0 | 0 |")
+    out.append("")
+    out.append(f"{len(members)} member(s) of run {public(run, 40)}; "
+               f"{len(skipped)} with no readable log"
+               + (": " + ", ".join(f"{s['member']} ({s['why']})" for s in skipped)
+                  if skipped else "") + ".")
+    if masked:
+        out.append("")
+        # The two kinds are named separately. A model/provider/site name may not
+        # go into the base's history; the login name and the host name are worse
+        # than that -- ``land`` refuses the whole PR for carrying one, and the
+        # block is regenerated each pass, so leaving them in made the lander's PR
+        # unlandable and unrepairable.
+        public_names = masked - masked_private
+        if public_names:
+            out.append(f"{public_names} model, provider or site name(s) masked: "
+                       f"this block is published with the branch, and the base's "
+                       f"history names none.")
+        if masked_private:
+            out.append(f"{masked_private} account or host name(s) masked: this "
+                       f"block is published with the branch, and `land` refuses "
+                       f"a PR whose text carries one -- which the lander could "
+                       f"not rewrite, because this block is regenerated.")
+    out.append(MEMBERS_END)
+    return {"text": "\n".join(out), "members": members, "refusals": refusals,
+            "skipped": skipped, "masked": masked,
+            "population": {"run": run, "members": len(members),
+                           "unreadable": len(skipped)}}
+
+
+def with_members_section(pr_text: str, section: str) -> str:
+    """``pr_text`` with ``section`` directly under its title line.
+
+    Input: the text of the member's ``scratch/PR.md`` and the generated block.
+    Output: the same text with the block under the first line -- the title stays
+    the first line, which is what ``land`` reads it as -- and any block a
+    previous pass wrote replaced, so running the stage twice leaves ONE block.
+
+    "The first line" is the first line WITH CONTENT. ``land`` used to
+    ``.strip()`` the file before reading its title, so a PR.md that opened with
+    a blank line gave its first non-blank line; inserting the block at index 0
+    changed that, and the generated marker itself became the ``gh pr title``
+    (measured on the port with a PR.md beginning ``\\n\\nPACKAGE p3: ...``).
+    A file with no content line at all is returned unchanged: there is no title
+    to put the block under, and ``land`` refuses it by name rather than
+    publishing a marker as a title.
+
+    The block goes first because a containment refusal is the one thing in a
+    landed branch that must not be found half-way down: the person opening the
+    PR reads it before the bundle's own story.
+    """
+    text = (pr_text or "").replace("\r\n", "\n")
+    if MEMBERS_START in text and MEMBERS_END in text \
+            and text.index(MEMBERS_START) < text.index(MEMBERS_END):
+        head = text.split(MEMBERS_START, 1)[0].rstrip("\n")
+        tail = text.split(MEMBERS_END, 1)[1].strip("\n")
+        body = head + "\n\n" + section.strip("\n")
+        return (body + ("\n\n" + tail if tail else "")) + "\n"
+    lines = text.split("\n")
+    title_at = next((i for i, line in enumerate(lines) if line.strip()), None)
+    if title_at is None:
+        return text                                    # no title to sit under
+    rest = "\n".join(lines[title_at + 1:]).strip("\n")
+    out = lines[title_at].rstrip() + "\n\n" + section.strip("\n")
+    return (out + ("\n\n" + rest if rest else "")) + "\n"
+
+
+def _foundation_gate_line(wt: Path) -> list[str]:
+    """The foundation gate's recorded verdict, as ONE advisory line.
+
+    This is the gate's first consumer in the product. Until now `bench gate`
+    was a verb a person had to remember: a mechanism mounted in a CLI help
+    text and nowhere else, which is the defect class this repository calls
+    "built and never mounted". The land stage now reports it.
+
+    WHY ADVISORY AND NOT A BLOCKER. The gate spends a real model call on every
+    task on both sides, so it is run deliberately and offline, and its record
+    is what is read here -- the land stage does not run it. A land stage that
+    silently started spending API calls per member would be a worse defect than
+    the one this closes, so a missing record is not a refusal either: a branch
+    whose author never ran the gate still lands on its own evidence, and this
+    line says the gate was not asked. That is the honest report, and it is why
+    the line starts with "foundation gate: not measured" rather than staying
+    silent.
+
+    The record is written by `bench_gate.write_record` under
+    ``test-evidence/foundation-gate.json``; it is read through the same
+    ``member_files`` helper every other harness read of a member's tree uses,
+    because a member can replace a file in its own tree with a link.
+
+    Returns [] when the branch's tree carries no ``bench_gate`` at all (a
+    branch from before the module existed), so the line is not invented for a
+    tree that cannot answer.
+    """
+    from . import member_files
+    if not member_files.is_regular(wt, GATE_RECORD):
+        return ([f"foundation gate: not measured (no {GATE_RECORD} on the "
+                 f"branch; `delfin-agent bench gate <branch> --yes` writes it)"]
+                if member_files.is_regular(wt, "delfin/agent/bench_gate.py")
+                else [])
+    try:
+        body = json.loads(member_files.read_text(wt, GATE_RECORD, limit=1 << 20))
+    except (OSError, ValueError) as exc:
+        # An unreadable record is reported as such: "there is a file and it
+        # does not parse" and "there is no file" are different states, and a
+        # silent [] for the first would read as the second.
+        return [f"foundation gate: record unreadable ({type(exc).__name__})"]
+    verdict = str(body.get("verdict") or "UNKNOWN")
+    pop = body.get("population") or {}
+    return [f"foundation gate: {verdict} (exit {body.get('exit_code', '?')}, "
+            f"suite v{body.get('suite_version', '?')}, "
+            f"{pop.get('measured', '?')}/{pop.get('tasks', '?')} tasks measured, "
+            f"{pop.get('refused', 0)} refused, "
+            f"{body.get('head_ref') or 'branch'} vs "
+            f"{body.get('base_ref') or 'base'}) -- advisory, not a blocker"]
+
+
 def check(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = "") -> tuple[bool, str]:
     if git(["log", "--oneline", f"{base}..HEAD"], wt).stdout.strip() == "":
         return False, f"no commits beyond {base}"
@@ -1058,7 +1505,8 @@ def check(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = "") 
     why = proof_refusal(wt, base, run=run, tid=tid)
     if why:
         return False, why
-    return True, " | ".join(results + ["every package proved"])
+    return True, " | ".join(results + ["every package proved"]
+                            + _foundation_gate_line(wt))
 
 
 # ---------------------------------------------------------------------------
@@ -2590,7 +3038,15 @@ def land(runs=None, *, dry_run: bool = True, only=None, log=print) -> list[dict]
     ``{"run", "id", "outcome": "refused"|"ready"|"opened"|"error"|"skipped", "why"}``
     -- ``skipped`` for a member whose process is still running (its tree can
     change under the lander; nothing is written into it, it is seen again
-    next pass)."""
+    next pass).
+
+    A dry run DOES write the generated members section into the member's
+    ``scratch/PR.md``. That is deliberate and was previously silent: the
+    section is the text the checks below judge, so a dry run that did not write
+    it would report on a body nobody can publish. The write is the stage's
+    only change to a member's tree in a dry run, and it is idempotent -- a
+    second pass rewrites the same block rather than appending a second one.
+    """
     from . import member_files
     records: list[dict] = []
     results: list[dict] = []
@@ -2655,12 +3111,48 @@ def land(runs=None, *, dry_run: bool = True, only=None, log=print) -> list[dict]
             if not ok:
                 done("refused", why)
                 continue
+            # WHAT THE WAVE'S OTHER MEMBERS DID. Generated here, from their own
+            # logs through ``inspect``, and written into the lander's PR.md: the
+            # lander's branch is the wave's pull request, and its body was the
+            # lander's reading of the integrators' reports -- a wave with an
+            # outside-worktree write, an unasked push and a member looping on one
+            # call landed a PR that read like a clean bundle. It goes in BEFORE
+            # the checks below so the text the gate refuses on is the text that
+            # would be published, and it is regenerated (not appended to) on a
+            # second pass.
+            #
+            # Read AND written through member_files like every other path below
+            # a member's worktree: ``scratch/PR.md`` is the member's to shape,
+            # so a link at that name would have had the harness write the block
+            # over whatever the link pointed at.
+            #
+            # A run whose state cannot be read yields no text. Nothing is written
+            # then: an empty block between the markers would publish a PR that
+            # looks as if the stage had looked and found nothing, which is a
+            # stronger claim than "the state could not be read" -- and the log
+            # below already says which one happened.
+            section = members_section(run)
             try:
-                text = member_files.read_text(wt, "scratch/PR.md", limit=1 << 20).strip().splitlines()
+                original = member_files.read_text(wt, "scratch/PR.md", limit=1 << 20)
             except OSError as exc:
                 done("refused", f"scratch/PR.md cannot be read ({exc})")
                 continue
-            title, body = text[0].lstrip("# ").strip(), "\n".join(text[1:]).strip()
+            combined = (with_members_section(original, section["text"])
+                        if section["text"] else original)
+            if combined != original:
+                try:
+                    member_files.write_text(wt, "scratch/PR.md", combined)
+                except OSError as exc:
+                    done("refused", f"scratch/PR.md cannot be written ({exc})")
+                    continue
+            # The title is the first line WITH CONTENT, which is what the stage
+            # read before the block existed (it ``.strip()``ed the file first).
+            # No guard is needed for a file with no content line: ``check``
+            # already refused it above, through ``proof_refusal``, for carrying
+            # no decision table. Measured on the port: an all-blank PR.md is
+            # refused with "no proof table" before this line is reached.
+            lines = combined.strip().splitlines()
+            title, body = lines[0].lstrip("# ").strip(), "\n".join(lines[1:]).strip()
             # The PR text is public too: a home path or user name in it is refused.
             if HOME_PATH.search(title + "\n" + body) or HOME.name in (title + body):
                 done("refused", "PR.md carries a home path or user name; rewrite it")
@@ -2703,6 +3195,50 @@ def land(runs=None, *, dry_run: bool = True, only=None, log=print) -> list[dict]
             if push.returncode != 0:
                 done("error", f"push failed: {push.stderr.strip()[:200]}")
                 continue
+            # The reviewer gets the quality diff with the PR: reachability,
+            # dead names, touched-file coverage and the benchmark delta
+            # between the merge base and this branch -- the same text
+            # ``delfin-agent metrics diff`` prints (one mechanism,
+            # delfin/agent/quality.diff_revs_text). Both sides are git
+            # archives, so the member's uncommitted files are in neither,
+            # and both temp trees are removed inside that function.
+            #
+            # The text is PUBLIC (it goes into the PR body), so it gets the
+            # same check the member's PR.md text got above: a home path or
+            # the local user's name in it is a refusal of the ATTACHMENT,
+            # not of the landing -- the branch may still land, the PR opens
+            # with the member's own text and the log says why.
+            #
+            # It costs wall time (measured ~40 s on this tree: two git
+            # archives plus two scans), so it sits AFTER the push and after
+            # every gate, it never fails a landing, and its duration is
+            # logged for whoever wonders where a landing's minute went.
+            qd_started = time.monotonic()
+            try:
+                from ..quality import diff_revs_text
+                qd, qd_measured = diff_revs_text(wt, str(base), "HEAD")
+            except Exception as exc:
+                log(f"{run}/{tid}: quality diff not attached "
+                    f"({type(exc).__name__}: {str(exc)[:160]})")
+            else:
+                leak = _public_text_leak(qd)
+                if leak:
+                    log(f"{run}/{tid}: quality diff dropped from the PR body "
+                        f"({leak}); the branch itself is unaffected")
+                else:
+                    try:
+                        member_files.write_text(wt, "scratch/QUALITY_DIFF.md",
+                                                qd + "\n")
+                    except OSError as exc:
+                        log(f"{run}/{tid}: quality diff not kept in the "
+                            f"worktree ({type(exc).__name__}: "
+                            f"{str(exc)[:120]})")
+                    body = body + "\n\n---\n\n## quality diff\n\n" + qd
+                if not qd_measured:
+                    log(f"{run}/{tid}: the quality diff says a side was not "
+                        "measured (see the section)")
+                log(f"{run}/{tid}: quality diff took "
+                    f"{time.monotonic() - qd_started:.1f} s")
             # The body goes to gh from a file of the harness's own (0600,
             # outside the worktree, removed afterwards): gh follows links,
             # and a file in the member's tree is the member's to swap.
