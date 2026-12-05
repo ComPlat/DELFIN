@@ -174,6 +174,12 @@ def cmd_run(args: argparse.Namespace) -> int:
                             else ("pass" if verdict.passed else "fail")),
                    reason=verdict.reason)
         rows.append(row)
+        # the attempt is over: empty the container as its own user, remove
+        # it, and remove the attempt's private work dir so nothing the
+        # agent left behind reaches the next attempt
+        _setup.cleanup_attempt(getattr(args, "runtime", "auto"),
+                               _setup.attempt_container_name(attempt.workdir),
+                               attempt.workdir, list(attempt.commands))
 
     out = Path(str(getattr(args, "out", "") or "")
                or (home / "rows.json")).expanduser()

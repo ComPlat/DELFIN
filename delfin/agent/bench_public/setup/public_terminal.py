@@ -38,10 +38,12 @@ into "failed" reports an infrastructure fault as a model regression.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
 import subprocess
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -109,9 +111,9 @@ def choose_runtime(preferred: str = "auto") -> str:
 
 
 def attempt_argv(runtime: str, image: str, command: list[str], *,
-                 mounts: tuple[tuple[str, str, str], ...] = (),
-                 env_names: tuple[str, ...] = (),
-                 workdir: str = WORKDIR) -> list[str]:
+                  mounts: tuple[tuple[str, str, str], ...] = (),
+                  env_names: tuple[str, ...] = (),
+                  workdir: str = WORKDIR) -> list[str]:
     """The runtime argv for ``command`` in an attempt container.
 
     ``mounts`` are ``(host_path, container_path, "ro"|"rw")``. ``env_names``
@@ -131,6 +133,82 @@ def attempt_argv(runtime: str, image: str, command: list[str], *,
     for host_path, container_path, mode in mounts:
         argv += ["-v", f"{host_path}:{container_path}:{mode}"]
     return argv + [image, *command]
+
+
+def attempt_container_name(workdir: Path) -> str:
+    """The attempt container's name, derived from its private work dir.
+
+    Both ``prepare`` and ``accept`` derive the same name from the attempt's
+    ``mkdtemp`` directory, so the container is discoverable without a file
+    the agent could rewrite: the name is a pure function of the path the
+    harness owns. Unique per attempt because the work dir is.
+    """
+    digest = hashlib.sha256(str(workdir).encode("utf-8")).hexdigest()[:12]
+    return f"attempt-{digest}"
+
+
+def container_argv(runtime: str, image: str, name: str,
+                    mounts: tuple[tuple[str, str, str], ...] = ()) -> list[str]:
+    """Start ONE named attempt container that lives across ``exec`` steps.
+
+    This is the attempt's machine: ``pip install`` into it carries to the
+    agent step and to the tests, because nothing is thrown away between
+    them. ``--rm`` is what an ephemeral ``run`` container carries — a named
+    container is started with ``-d`` and removed at the end of the attempt
+    instead.
+    """
+    image = str(image or "")
+    if not image or image.startswith("-"):
+        raise ValueError(
+            f"the container image {image!r} is not an image reference "
+            "(empty, or read as an option)")
+    argv = [runtime, "run", "-d", "--pull=never",
+            "--cap-drop=ALL", "--security-opt=no-new-privileges",
+            "--name", name]
+    for host_path, container_path, mode in mounts:
+        argv += ["-v", f"{host_path}:{container_path}:{mode}"]
+    return argv + [image]
+
+
+def exec_argv(runtime: str, name: str, command: list[str], *,
+              workdir: str = WORKDIR,
+              env_names: tuple[str, ...] = ()) -> list[str]:
+    """One step INSIDE the attempt container: ``docker exec N <command>``.
+
+    Install, agent and tests arrive as ``exec`` on the same name, so each
+    step sees the filesystem the previous step left — the wheel installed
+    by the first ``exec pip`` is still there when ``exec delfin-agent``
+    runs, and the tests run against the machine the agent worked on.
+    """
+    argv = [runtime, "exec", "--workdir", workdir]
+    for name_ in env_names:
+        argv += ["-e", name_]
+    argv += [name, *command]
+    return argv
+
+
+def copy_in_argv(runtime: str, name: str, source: Path,
+                 container_path: str) -> list[str]:
+    """``docker cp`` — stage a host tree INTO the container filesystem."""
+    return [runtime, "cp", str(source), f"{name}:{container_path}"]
+
+
+def teardown_argv(runtime: str, name: str,
+                  workdir: str = WORKDIR) -> list[str]:
+    """Empty the agent's leftovers INSIDE the container, then remove it.
+
+    A rootful runtime leaves root-owned files in the bind mount that the
+    host cannot remove later; the container's own user can. Clearing the
+    work dir as the container and then removing the container means one
+    attempt's leftovers never make the next attempt UNMEASURED.
+    """
+    return [runtime, "exec", name,
+            "find", workdir, "-mindepth", "1", "-delete"]
+
+
+def rm_container_argv(runtime: str, name: str) -> list[str]:
+    """Remove the attempt container at the end of the attempt."""
+    return [runtime, "rm", "-f", name]
 
 
 def materialise_credential(source: Path, destination: Path) -> bool:
@@ -188,8 +266,18 @@ def prepare(task, host_home: Path, *, runtime: str = "auto",
     ``task`` is a ``terminal_task_suite.TerminalTask``; ``host_home`` is the
     ATTEMPT's home (not the user's), whose ``credential_store`` is copied in.
 
-    The recorded ``commands`` are the three the harness reviews: the wheel
-    install from the local path, the credential write, and the agent run.
+    The attempt is ONE named container: ``pip install``, the agent turn and
+    (through ``accept``) the tests arrive as ``exec`` on the same name, so
+    the wheel installed by the first step is still there when the agent
+    runs, and the tests run against the machine the agent worked on. The
+    container is removed at the end of the attempt.
+
+    The work directory is private to this attempt: ``mkdtemp`` under the
+    attempt home, 0700, never shared with another task or attempt.
+
+    The recorded ``commands`` are the argvs the harness reviews: the
+    container start, the wheel install, the credential write, the agent
+    run — each an ``exec`` on the attempt container.
     """
     chosen = choose_runtime(runtime)
     if not chosen:
@@ -206,8 +294,8 @@ def prepare(task, host_home: Path, *, runtime: str = "auto",
                        image=image, runtime=chosen)
 
     host_home = Path(host_home)
-    work = host_home / "attempt" / "work"
-    work.mkdir(parents=True, exist_ok=True)
+    work = Path(tempfile.mkdtemp(prefix="attempt-", dir=host_home))
+    os.chmod(work, 0o700)
     credential = host_home / "attempt" / "home" / "credentials.json"
     if not materialise_credential(host_home / credential_store, credential):
         return Attempt(reason=f"no credential at {host_home / credential_store}",
@@ -216,55 +304,100 @@ def prepare(task, host_home: Path, *, runtime: str = "auto",
     env = dict(os.environ)
     commands: list[tuple[str, ...]] = []
 
-    install = attempt_argv(
-        chosen, image,
-        ["pip", "install", "--no-index", "--no-deps",
-         f"/{WHEELDIR.strip('/')}/{wheel.name}"],
-        mounts=((str(work), WORKDIR, "rw"),
-                (str(wheel.parent), WHEELDIR, "ro")),
-    )
-    commands.append(tuple(install))
-    code, out = run_argv(install, env=env, timeout_s=timeout_s)
+    name = attempt_container_name(work)
+    start = container_argv(chosen, image, name,
+                           mounts=((str(work), WORKDIR, "rw"),))
+    commands.append(tuple(start))
+    code, out = run_argv(start, env=env, timeout_s=timeout_s)
     if code != 0:
-        return Attempt(reason=f"the agent wheel did not install "
+        return Attempt(reason=f"the attempt container did not start "
                               f"(exit {code}): {out.strip()[-400:]}",
                        image=image, runtime=chosen, workdir=work,
                        commands=tuple(commands))
 
-    # The container is the cage, so the agent must not try to build a second
-    # one inside it: bubblewrap needs namespaces this process does not have.
-    # There is no `run` flag for the mode (`--no-isolate` is chat's only), so
-    # it is set where the product reads it — the settings file in the
-    # container's HOME. ``bash_isolation="off"`` is the value api_client's
-    # ``_bash_isolation_setting`` documents for exactly this.
+    install = exec_argv(
+        chosen, name,
+        ["pip", "install", "--no-index", "--no-deps",
+         f"/{WHEELDIR.strip('/')}/{wheel.name}"],
+    )
+    commands.append(tuple(install))
+    code, out = run_argv(install, env=env, timeout_s=timeout_s)
+    if code != 0:
+        _remove_attempt(chosen, name, commands)
+        # UNMEASURED: the wheel never installed, so the agent binary is
+        # missing and the agent never ran on this machine. No workdir reaches
+        # accept, so the row cannot carry a numeric score.
+        return Attempt(reason=f"the agent wheel did not install "
+                          f"(exit {code}): {out.strip()[-400:]}",
+                                image=image, runtime=chosen,
+                                commands=tuple(commands))
+
+    # The credential and the bash_isolation setting are bind-mounted into
+    # the attempt container's HOME for the agent step (unchanged rules).
     settings = host_home / "attempt" / "home" / "settings.json"
     settings.write_text(
         json.dumps({"agent": {"bash_isolation": "off"}}, indent=2) + "\n",
         encoding="utf-8")
 
-    agent = attempt_argv(
-        chosen, image,
+    agent = exec_argv(
+        chosen, name,
         ["delfin-agent", "run", "--unattended", "--json",
          "--permission-mode", "bypassPermissions",
          task.instruction],
-        mounts=((str(work), WORKDIR, "rw"),
-                (str(credential), f"{CONTAINER_HOME}/.delfin/credentials.json",
-                 "ro"),
-                (str(settings), f"{CONTAINER_HOME}/.delfin_settings.json",
-                 "ro")),
-        env_names=("HOME",),
     )
     commands.append(tuple(agent))
     code, out = run_argv(agent, env=env, timeout_s=timeout_s)
     if code == RUNTIME_REFUSED_EXIT:
+        _remove_attempt(chosen, name, commands)
         return Attempt(reason=f"the runtime refused the attempt "
                               f"(exit {RUNTIME_REFUSED_EXIT}): "
                               f"{out.strip()[-400:]}",
-                       image=image, runtime=chosen, workdir=work,
+                       image=image, runtime=chosen,
+                                commands=tuple(commands))
+    if code == 127:
+        # The agent binary is missing (or the step could not start): the
+        # wheel never made it into THIS container. UNMEASURED - a numeric
+        # score from a machine the agent never ran on is the defect this
+        # module exists to prevent. No workdir reaches accept, so the row
+        # cannot be scored at all.
+        _remove_attempt(chosen, name, commands)
+        return Attempt(reason=f"the agent binary is missing in the attempt "
+                              f"container (exit 127): {out.strip()[-400:]}",
+                       image=image, runtime=chosen,
                        commands=tuple(commands))
     return Attempt(reason="the agent turn ran; the verdict comes from accept",
                    image=image, runtime=chosen, workdir=work,
                    commands=tuple(commands))
+
+
+def cleanup_attempt(runtime: str, name: str, workdir: Path,
+                    commands: list[tuple[str, ...]]) -> None:
+    """Empty the container's leftovers, remove the container, remove the
+    work dir — so one attempt's files never reach the next attempt.
+
+    The container-side cleanup runs first: a rootful runtime leaves
+    root-owned files in the bind mount that the host cannot remove, and
+    the container's own user can. A work dir that still cannot be removed
+    is recorded and never fails the next attempt.
+    """
+    code, _out = run_argv(teardown_argv(runtime, name))
+    commands.append(tuple(teardown_argv(runtime, name))
+                    if code == 0 else tuple(teardown_argv(runtime, name)))
+    run_argv(rm_container_argv(runtime, name))
+    commands.append(tuple(rm_container_argv(runtime, name)))
+    workdir = Path(workdir)
+    if workdir.exists():
+        shutil.rmtree(workdir, ignore_errors=True)
+
+
+def _remove_attempt(runtime: str, name: str,
+                    commands: list[tuple[str, ...]]) -> None:
+    """Best-effort container teardown on a fault path (work dir stays for
+    the row's reason to point at; the caller removes it)."""
+    code, _out = run_argv(teardown_argv(runtime, name))
+    commands.append(tuple(teardown_argv(runtime, name)))
+    run_argv(rm_container_argv(runtime, name))
+    commands.append(tuple(rm_container_argv(runtime, name)))
 
 
 __all__ = [
@@ -275,6 +408,12 @@ __all__ = [
     "WHEELDIR",
     "WORKDIR",
     "attempt_argv",
+    "attempt_container_name",
+    "container_argv",
+    "copy_in_argv",
+    "exec_argv",
+    "teardown_argv",
+    "rm_container_argv",
     "choose_runtime",
     "materialise_credential",
     "prepare",

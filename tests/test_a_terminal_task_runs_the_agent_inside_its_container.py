@@ -34,6 +34,10 @@ import pytest
 
 from delfin.agent.bench_public import terminal_task_suite as suite
 
+sys.path.insert(0, str(Path(__file__).parent))
+import _bench_container_runtime as bct  # noqa: E402
+
+
 SHIM = """#!/usr/bin/env python3
 import json, os, subprocess, sys
 from pathlib import Path
@@ -107,17 +111,13 @@ def rig(tmp_path, monkeypatch):
         json.dumps({"providers": {}}), encoding="utf-8")
 
     shim_dir = tmp_path / "bin"
-    shim_dir.mkdir()
-    shim = shim_dir / "docker"
-    shim.write_text(SHIM, encoding="utf-8")
-    shim.chmod(shim.stat().st_mode | stat.S_IEXEC)
-
-    monkeypatch.setenv("PATH", f"{shim_dir}{os.pathsep}{os.environ['PATH']}")
+    bct.install_shim(shim_dir, monkeypatch=monkeypatch,
+                     log=tmp_path / "shim.log",
+                     container_root=tmp_path / "containers")
+    log = tmp_path / "shim.log"
     monkeypatch.setenv("DELFIN_AGENT_WHEEL", str(wheel))
     monkeypatch.setenv("DELFIN_ATTEMPT_HOME", str(home))
     monkeypatch.delenv("SHIM_FAIL", raising=False)
-    log = tmp_path / "shim.log"
-    monkeypatch.setenv("SHIM_LOG", str(log))
     return {"root": root, "home": home, "log": log, "wheel": wheel}
 
 
