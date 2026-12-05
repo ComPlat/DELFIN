@@ -91,10 +91,16 @@ shipped:
 
 Also set `agent.swarm.provider_caps` if the KEY has a bound: it applies
 across models, and while a state file is unreadable and cannot be rebuilt
-it is what a model's cap falls back to -- never "no limit".
+it is what a model's cap falls back to. With no provider cap set, that
+fallback is `capacity.max` (100 by default) -- the largest cap a decision
+could have set, which is no bound at all for a swarm smaller than that.
 
-Watch it with `delfin-agent swarm wave capacity` (or the same verb in the
-dashboard's agent tab): one row per model with live, cap, refused share,
+A model live on two providers at once is measured as one row (the records
+name the model, not the deployment), so its cap is not decided; the
+provider caps bind it. The decision's row says so.
+
+Watch it with `delfin-agent swarm wave capacity` (or the `wave_capacity`
+tool of the swarm's MCP server): one row per model with live, cap, refused share,
 give-ups and the reason its cap is what it is. The refused share is
 refusals over REQUESTS, counted from the request records plus the retries
 the members logged -- so it sees a 429 the member survived, which is the

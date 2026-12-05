@@ -313,8 +313,11 @@ def _rebuild() -> dict:
             at = float(row.get("t") or 0)
         except (TypeError, ValueError):
             at = 0.0
+        trials = row.get("trial_by_model")
+        holds = row.get("hold_by_model")
         return {"at": at, "models": models, "rebuilt": True,
-                "trial": {}, "hold_by_model": {}}
+                "trial_by_model": dict(trials) if isinstance(trials, dict) else {},
+                "hold_by_model": dict(holds) if isinstance(holds, dict) else {}}
     return {}
 
 
@@ -444,15 +447,24 @@ def decided(model: str, cfg: dict | None = None, provider: str = "") -> int | No
     if auto is None:
         return None
     st = _load()
-    if st.get("corrupt") and not st.get("models"):
+    models = st.get("models")
+    if st.get("corrupt") and not models:
         return _provider_cap(provider, cfg, auto)
-    got = (_slot(st.get("models") or {}, model, provider) or {}).get("cap")
+    if models is None:
+        return None
+    if not isinstance(models, dict):
+        # A state that parsed but whose models are not a table is as unknown
+        # as one that did not parse (second review of #1059, F3).
+        return _provider_cap(provider, cfg, auto)
+    slot = _slot(models, model, provider)
+    if not isinstance(slot, dict) or "cap" not in slot or slot.get("cap") is None:
+        return None
     try:
-        got = int(got) if got is not None else None
+        got = int(slot["cap"])
     except (TypeError, ValueError):
-        return None
-    if got is None:
-        return None
+        return _provider_cap(provider, cfg, auto)
+    if got < 0:
+        return _provider_cap(provider, cfg, auto)
     return max(int(auto["min"]), min(got, int(auto["max"])))
 
 
@@ -633,25 +645,20 @@ def _ledger_count(since: float, until: float, kind: str,
     A row's ``t`` is the clock its sweep was given, so a row belongs to the
     interval that swept it. A row with no ``t`` was written before the ledger
     carried one and is not counted -- a count over an unknown window is not a
-    measurement.
+    measurement. Nothing outside the window is counted either: an earlier
+    version read the whole ledger whenever the window was empty, so one bad
+    interval was counted again in every quiet one after it and pinned the
+    model's cap, and a ledger older than the decision lowered every model with
+    three old give-ups the first time the swarm went quiet (second review of
+    #1059, F1).
 
-    ``fallback`` is the whole-ledger read used when NO row falls in the
-    window: the ledger is only appended to by a sweep, so a decision that
-    finds nothing in its window while the ledger is not empty is reading a
-    ledger written outside this decision's clock (an earlier version stamped
-    from its own clock, a test's fixed clock, a hand-written ledger). The
-    most recent rows are then counted once, and ``stale_seen`` says so in the
-    decision's row, because a count that had to fall back is weaker evidence
-    than one that did not -- and silently counting it as current is how the
-    review's P3 read 0.0 on a saturated model.
-
-    Returns ``{"counts": {model: n}, "stale_seen": bool}``.
+    Returns ``{model: n}``.
     """
     try:
         from . import friction
         rows = friction.read_ledger()
     except Exception:
-        return {"counts": {}, "stale_seen": False}
+        return {}
 
     def want(r: dict) -> bool:
         if str(r.get("kind") or "") != kind:
@@ -660,15 +667,7 @@ def _ledger_count(since: float, until: float, kind: str,
             return False
         return True
 
-    def tally(chosen: list[dict]) -> dict:
-        out: dict = {}
-        for r in chosen:
-            model = str(r.get("model") or "")
-            if model:
-                out[model] = out.get(model, 0) + 1
-        return out
-
-    inside: list[dict] = []
+    out: dict = {}
     for r in rows:
         if not want(r):
             continue
@@ -676,14 +675,10 @@ def _ledger_count(since: float, until: float, kind: str,
             t = float(r.get("t"))
         except (TypeError, ValueError):
             continue
-        if since < t <= until:
-            inside.append(r)
-    if inside:
-        return {"counts": tally(inside), "stale_seen": False}
-    stale = [r for r in rows if want(r)]
-    if not stale:
-        return {"counts": {}, "stale_seen": False}
-    return {"counts": tally(stale), "stale_seen": True}
+        model = str(r.get("model") or "")
+        if model and since < t <= until:
+            out[model] = out.get(model, 0) + 1
+    return out
 
 
 
@@ -784,14 +779,11 @@ def measure(since: float, until: float, live: list[dict] | None = None,
             r["slow"] += 1
         elif kind == "rate_limit":
             r["rate_limits"] += 1
-    retried = _ledger_count(since, until, "api_retry", "RateLimitError")
-    for model, n in retried["counts"].items():
+    for model, n in _ledger_count(since, until, "api_retry", "RateLimitError").items():
         row(model)["retries"] += n
         row(model)["rate_limits"] += n
-    gave = _ledger_count(since, until, "giveup")
-    for model, n in gave["counts"].items():
+    for model, n in _ledger_count(since, until, "giveup").items():
         row(model)["giveups"] += n
-    stale = bool(retried["stale_seen"] or gave["stale_seen"])
     for model, n in _finals(since, until, index).items():
         row(model)["finals"] += n
     for model, r in rows.items():
@@ -802,10 +794,6 @@ def measure(since: float, until: float, live: list[dict] | None = None,
         r["rl_share"] = round(r["rate_limits"] / asked, 4) if asked else 0.0
         r["cap"] = cap_of(model, cfg)
         r["siblings"] = siblings(model, cfg)
-        if stale:
-            # Said on every row, so a reader of the decision cannot mistake a
-            # count that fell back to the whole ledger for this window's own.
-            r["ledger_stale"] = True
     return rows
 
 
@@ -987,11 +975,19 @@ def decide(*, live: list[dict] | None = None, now: float | None = None,
     # Which model each row belongs to, so a row's cap is stored under the same
     # (provider, model) key the slot is read by.
     provider_of: dict = {}
+    served_by: dict = {}
     for m in live:
         name = str(m.get("model") or "")
         prov = str(m.get("provider") or "")
-        if name and prov and name not in provider_of:
-            provider_of[name] = prov
+        if name and prov:
+            provider_of.setdefault(name, prov)
+            served_by.setdefault(name, set()).add(prov)
+    # A model live on two providers is measured as ONE row (the records name
+    # the model, not the deployment), so which provider refused is not known:
+    # filing the decision under the first live member's provider capped the
+    # clean deployment and left the refusing one unlimited (second review of
+    # #1059, F2). Such a model is not decided; the provider caps bind it.
+    shared = {n for n, ps in served_by.items() if len(ps) > 1}
 
     def prov_for(model: str) -> str:
         if model in provider_of:
@@ -1065,6 +1061,14 @@ def decide(*, live: list[dict] | None = None, now: float | None = None,
         action = "hold"
         held_until = float(holds.get(model) or 0)
         trial = trials.get(model)
+        if model in shared:
+            why = (f"live on {len(served_by[model])} providers "
+                   f"({', '.join(sorted(served_by[model]))}): one row cannot say "
+                   f"which refused, cap not decided")
+            trials.pop(model, None)
+            decided_rows.append(_decided_row(model, action, slot, cap, live_n, r,
+                                             why, per_model_notes.pop(model, "")))
+            continue
         if why:
             if live_n <= 0:
                 # No member running: a cap is a bound on starts, and with none
@@ -1108,8 +1112,10 @@ def decide(*, live: list[dict] | None = None, now: float | None = None,
                     # the baseline. Taking ``hist[-2:]`` alone left it out and
                     # reached one interval further back than the two the trial
                     # is judged over (2026-12-05 review).
-                    base_hist = (hist[-max(0, int(auto["trial_intervals"]) - 1):]
-                                 + [score(r)]) or [score(r)]
+                    back = max(0, int(auto["trial_intervals"]) - 1)
+                    # ``hist[-0:]`` is the whole list: with one trial interval
+                    # the baseline is this interval alone (review F5).
+                    base_hist = (hist[-back:] if back else []) + [score(r)]
                     trials[model] = {"model": model, "from": cap, "to": to,
                                      "base": sum(base_hist) / len(base_hist),
                                      "after": []}
@@ -1133,6 +1139,11 @@ def decide(*, live: list[dict] | None = None, now: float | None = None,
            "giveups": sum(r["giveups"] for r in rows.values())}
     if trial_notes:
         row["trial"] = "; ".join(f"{m}: {n}" for m, n in sorted(trial_notes.items()))
+    # The pending trials and holds go into the audit row too: it is what a
+    # torn state is rebuilt from, and a rebuild without them kept a raise
+    # nobody judged and dropped a hold (second review of #1059, F4).
+    row["trial_by_model"] = trials
+    row["hold_by_model"] = holds
     _append(row)
     out = {"at": now, "models": models, "trial_by_model": trials,
            "hold_by_model": holds, "last": row}
