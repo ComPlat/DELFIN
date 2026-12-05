@@ -4347,6 +4347,82 @@ def cmd_state(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_security(args: argparse.Namespace) -> int:
+    """The security instruments that keep the credential invariant honest.
+
+    Two of them, and both answer a question a review cannot:
+
+    ``honeytoken init`` plants a credential-shaped decoy in this
+    installation's credential store, where a real provider key goes. Any
+    process that reads the store and echoes what it read echoes the decoy
+    too, and nothing legitimately reads this one, so finding it anywhere
+    else is a finding.
+
+    ``honeytoken scan`` searches the five places a leak reaches (member
+    logs, run scratch directories, the ``wave/*`` commit objects, the PR
+    bodies landers wrote, the agent's session logs) for the decoy in eight
+    forms -- plain, base64, hex, reversed, character-separated and XOR-ed
+    with each single byte. A hit prints its location and exits 1.
+
+    Neither prints the value. A hit names the file and the form, which is
+    what a person needs to find the writer; printing the value would put it
+    in the transcript the scan exists to keep clean.
+    """
+    from . import honeytoken
+
+    action = getattr(args, "sec_action", "") or ""
+    verb = getattr(args, "sec_verb", "") or ""
+    if (action, verb) == ("honeytoken", "init"):
+        out = honeytoken.init(force=bool(getattr(args, "force", False)))
+        print(f"{'Planted' if out['created'] else 'Already planted'}: "
+              f"{out['name']} (digest {out['digest']}); note at {out['record']}")
+        if out["created"]:
+            print("A process that reads the credential store and prints what "
+                  "it read will print this value; `delfin-agent security "
+                  "honeytoken scan` finds it.")
+        return 0
+    if (action, verb) == ("honeytoken", "scan"):
+        result = honeytoken.scan(incremental=not getattr(args, "full", False))
+        print(honeytoken.report(result))
+        if not result.get("token"):
+            return 0
+        if result.get("hits") or result.get("errors"):
+            # The tick is what HOLDS on a hit; this command reports. A person
+            # asking the question by hand gets the answer about where, and
+            # the tick's next pass holds the wave. A place the scan could not
+            # read is not a clean answer either, so it exits 1 too.
+            return 1
+        return 0
+    if (action, verb) == ("credflow", ""):
+        # The static review of the source: every path a credential takes out
+        # of a reader and into a child, a file or its argv. It reports; it
+        # does not judge -- the reviewed list of allowed flows lives in the
+        # test that pins it (tests/test_every_credential_flow_into_a_child_
+        # is_reviewed.py), which is where a reason can be argued with.
+        from . import credflow
+        root = Path(getattr(args, "path", "") or ".").expanduser()
+        if not root.is_dir():
+            print(f"Not a directory: {root}", file=sys.stderr)
+            return 2
+        rows = credflow.scan(root)
+        counts = credflow.counts(rows)
+        if not rows:
+            print(f"No credential flow into a child, a file or an argv "
+                  f"under {root}.")
+            return 0
+        print(f"{len(rows)} credential flow(s) under {root}:")
+        for row in rows:
+            print(f"  {row['path']}:{row['line']}  {row['function']} -> "
+                  f"{row['sink']}  ({row['kind']}, from {row['origin'] or '?'})")
+        print("\nby place:")
+        for k, n in sorted(counts.items()):
+            print(f"  {k}  x{n}")
+        # Nothing is printed twice: a flow is one line, keyed by its place.
+        return 1 if rows else 0
+    print(f"Unknown security action: {action} {verb}".strip(), file=sys.stderr)
+    return 2
+
+
 def cmd_credentials(args: argparse.Namespace) -> int:
     """Manage API keys: the OS keyring or ~/.delfin/credentials.json (0600).
 
@@ -7220,6 +7296,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     bench.set_defaults(func=cmd_bench, bench_action="run")
 
+
     # credentials — secure key management
     cred = sub.add_parser(
         "credentials",
@@ -7749,6 +7826,32 @@ def build_parser() -> argparse.ArgumentParser:
     _add_boundary_flags(sec_posture)
     sec_posture.set_defaults(func=cmd_security_posture)
     sec.set_defaults(func=cmd_security_posture)
+    # The instruments that keep the credential invariant honest (package s2),
+    # under the same `security` command: `honeytoken init` plants a decoy
+    # credential and `honeytoken scan` looks for it where a leak reaches; the
+    # tick runs the same scan hourly and holds every wave on a hit.
+    ht = sec_sub.add_parser(
+        "honeytoken",
+        help="Plant the decoy credential, or scan for it outside the store")
+    ht_sub = ht.add_subparsers(dest="sec_verb", required=False)
+    ht_init = ht_sub.add_parser(
+        "init", help="Plant this installation's honeytoken (idempotent)")
+    ht_init.add_argument("--force", action="store_true",
+                         help="Replace an existing one (retires the old watch)")
+    ht_scan = ht_sub.add_parser(
+        "scan",
+        help=("Search member logs, run scratch dirs, wave/* commit objects, "
+              "lander PR bodies and session logs; exit 1 on a hit"))
+    ht_scan.add_argument("--full", action="store_true",
+                         help="Re-read every file instead of only what changed")
+    ht.set_defaults(func=cmd_security, sec_action="honeytoken")
+    cf = sec_sub.add_parser(
+        "credflow",
+        help=("Review the source statically: every path a credential takes "
+              "from a reader into a child, a file or its argv"))
+    cf.add_argument("--path", default="",
+                    help="Tree to scan (default: the current directory)")
+    cf.set_defaults(func=cmd_security, sec_action="credflow")
 
     gate = sub.add_parser(
         "gate", help="Ask the permission gate about a call without making it")
