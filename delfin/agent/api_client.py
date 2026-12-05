@@ -2469,7 +2469,7 @@ def _shell_data_blanked(text: str) -> str:
     backticks, ``$((...))``/``((...))``/``$[...]``. A ``<<`` inside quotes
     or arithmetic is not a here-document; one inside ``"$(cat <<'EOF' ...)"``
     is. A ``#`` starts a comment only at the start of a word -- after an
-    unescaped blank or ``;|&(``, never after ``)`` or ``\ `` -- and a comment
+    unescaped blank or ``;|&(``, never after ``)`` or an escaped blank -- and a comment
     inside backticks ends at the closing backtick. Both rules were measured:
     an apostrophe in a comment opened a quote that hid every line after it,
     and `echo $(true)#; git stash pop` runs the stash.
