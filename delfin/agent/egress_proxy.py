@@ -763,7 +763,13 @@ class EgressProxy:
     def _rule_verdict(host: str, perms) -> Optional[tuple]:
         """``(verdict, rule text)`` from a ``web_fetch(domain:...)``
         permission rule, or None. Uses ``permission_rules`` when present;
-        without it there are no rules to apply."""
+        without the module there are no rules to apply.
+
+        A rule that cannot be read is answered ``("deny", ...)``, not None:
+        returning None here means "no rule named this host", and the caller
+        would then treat a host a user rule may have denied as merely
+        unknown and offer it as a question. None is reserved for the two
+        cases where the absence is the truth."""
         try:
             from . import permission_rules as pr
         except ImportError:
@@ -778,8 +784,9 @@ class EgressProxy:
             rule = pr.allows(rs, "tool", "web_fetch", args, ws)
             if rule is not None:
                 return "allow", str(getattr(rule, "text", rule))
-        except Exception:
-            return None
+        except Exception as exc:                   # noqa: BLE001
+            return ("deny",
+                    f"the rules could not be read ({type(exc).__name__})")
         return None
 
     def known(self, host: str, perms=None) -> bool:
@@ -891,12 +898,18 @@ class EgressProxy:
         # The administrator's ceiling comes before every user rule, known
         # host and question: outside it nothing reaches the host. An
         # unreadable trusted policy is handled (closed) by managed_policy;
-        # an error here keeps main's previous answer.
+        # a ceiling that cannot be evaluated at all is refused here rather
+        # than assumed to hold -- a ceiling nobody could read is not a
+        # ceiling that admitted the host.
         try:
             from . import managed_policy as _mp
             within = _mp.domain_within_max(host)
-        except Exception:
-            within = True
+        except Exception as exc:
+            return "deny", (
+                f"blocked by DELFIN's egress proxy: whether {host} is within "
+                "the administrator's managed policy could not be checked "
+                f"({type(exc).__name__}); ask the administrator to check "
+                "network.allowed_domains_max"), False
         if not within:
             return "deny", (
                 f"blocked by DELFIN's egress proxy: {host} is outside the "
