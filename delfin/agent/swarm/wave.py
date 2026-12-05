@@ -918,22 +918,59 @@ _MEMBER_ENV_DROPPED = frozenset({
 })
 
 
+#: The provider-to-credential mapping a member's key filtering uses when
+#: ``realrun.PROVIDER_KEYS`` cannot be imported. A fixed map, and NOT
+#: ``set()``: the point of the fallback is to fail closed, and the old empty
+#: answer failed open -- the member then held every key on the host.
+#: Measured: an ImportError left ``_provider_keys_not_this_members``
+#: returning nothing dropped. It is short on purpose (the providers this tree
+#: ships); ``PROVIDER_KEYS`` is the real source and this covers only the case
+#: where that import raised.
+_FALLBACK_PROVIDER_KEYS = {
+    "kit": "KIT_TOOLBOX_API_KEY",
+    "blablador": "BLABLADOR_API_KEY",
+    "openai": "OPENAI_API_KEY",
+    "anthropic": "ANTHROPIC_API_KEY",
+}
+
+
 def _provider_keys_not_this_members(provider: str) -> set:
-    """Every provider key variable except the one ``provider`` names.
+    """Every credential name a member of ``provider`` must not hold.
 
     A member is started on exactly one key -- the one ``pick_key`` hands it
     for its own provider -- and the harness's others are not its to hold
     (RT-05, step 2). Derived from ``realrun.PROVIDER_KEYS`` rather than
     listed by hand: a hand-written list stops covering the next provider
     somebody adds, and the leak would be silent. A provider missing from
-    their own mapping keeps no key at all (fail-closed).
+    that mapping keeps no key at all (fail-closed): ``own`` is empty, so
+    every name is dropped.
+
+    Three sources, because a credential this harness holds need not be a
+    provider key:
+
+    * the values of ``PROVIDER_KEYS`` (the canonical name of each provider);
+    * every name in ``agent.swarm.key_pool`` -- a second key of one
+      provider, which ``pick_key`` hands to a member of THAT provider, so no
+      other member may hold it. Pool names are credential names, not
+      providers, so they enter as extra names to drop rather than as
+      ``own`` candidates;
+    * :data:`_FALLBACK_PROVIDER_KEYS` when the import above raised. The old
+      ``return set()`` dropped nothing while its docstring promised the
+      opposite.
     """
     try:
         from .realrun import PROVIDER_KEYS
     except Exception:                       # pragma: no cover - import cycle
-        return set()
-    own = PROVIDER_KEYS.get(str(provider or "").strip().lower(), "")
-    return {name for name in PROVIDER_KEYS.values() if name and name != own}
+        keys = dict(_FALLBACK_PROVIDER_KEYS)
+    else:
+        keys = dict(PROVIDER_KEYS)
+    own = keys.get(str(provider or "").strip().lower(), "")
+    dropped = {name for name in keys.values() if name and name != own}
+    for names in (settings().get("key_pool") or {}).values():
+        for name in names or ():
+            if str(name) and str(name) != own:
+                dropped.add(str(name))
+    return dropped
 
 
 def _launch(run: str, task: dict, repo: Path, session: str = "") -> dict:

@@ -1116,6 +1116,7 @@ def credential_refusal(wt: Path, base: str, secrets=None) -> str:
     index of the commit, never quoted.
     """
     from .realrun import secret_in
+    from delfin.agent.output_guard import held_value_form_skip_reason
     if secrets is None:
         held, complete = _harness_secrets()
         if not complete:
@@ -1143,6 +1144,16 @@ def credential_refusal(wt: Path, base: str, secrets=None) -> str:
             # shown, and nothing derived from the key's value goes into it.
             return (f"{where} carries a credential of this harness (plain or "
                     "encoded); a key leaves this host in no spelling")
+    # A value that reads as ADDRESSES is searched for in plain form only, so
+    # the search above did NOT cover every encoded form of every held value.
+    # The decision stays "no key found" -- nothing matched -- but a caller
+    # whose verdict is a security decision must be able to say which part of
+    # the search did not run (:func:`output_guard.held_value_form_skip_reason`,
+    # which had no caller until this line). Never quotes the value.
+    skipped = held_value_form_skip_reason(held)
+    if skipped:
+        return (f"the branch carries no held key in any form searched, but "
+                f"{skipped}; land it only if that gap does not matter")
     return ""
 
 

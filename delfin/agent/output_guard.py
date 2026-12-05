@@ -627,12 +627,14 @@ def _looks_like_addresses(secret: str) -> bool:
       which a layout dump prints. Same reason: its separators are ordinary.
 
     Not skipped: the EXACT pass (``str.replace`` in :func:`scrub_secrets`),
-    which still removes such a value written plainly, and a plain form whose
-    characters are separated by anything else. Only the decoded and
-    separator-tolerant half is dropped, which is why
-    :func:`held_value_form_skip_reason` exists: a caller whose decision is a
-    security verdict can say what was not searched for instead of implying
-    the search covered everything.
+    which still removes such a value written plainly, and it is not skipped
+    by the DECODED half either -- :func:`_decoded_form` decodes the text's
+    tokens and searches them for the value's bytes, so an encoding of an
+    address-shaped value is found there. Only the separator-tolerant pattern
+    half is dropped, which is why :func:`held_value_form_skip_reason` exists:
+    a caller whose decision is a security verdict can say what was not
+    searched for by the patterns instead of implying the search covered
+    everything.
 
     A credential of this shape is a possibility, not a fiction -- which is
     why the answer is "say so", not "pretend".
@@ -692,8 +694,13 @@ def credential_forms(secret: str) -> list[tuple[str, re.Pattern]]:
     (:func:`_decoded_form`). A form neither one catches is caught by
     nothing, so the land gate reads the same two functions.
 
-    A value that reads as ADDRESSES is skipped here and in
-    :func:`_decoded_form`; :func:`held_value_form_skip_reason` says so.
+    A value that reads as ADDRESSES is skipped by the PATTERN half
+    (:func:`credential_forms`) -- its separator-tolerant plain form would
+    match any colon-separated hex string of that length. It is NOT skipped by
+    :func:`_decoded_form`, which decodes the text's tokens and searches them
+    for the value's bytes: an encoding of an address-shaped value is found
+    there exactly like any other. :func:`held_value_form_skip_reason` says
+    which values went unsearched by the pattern half, and nothing more.
     """
     import base64
     import codecs
