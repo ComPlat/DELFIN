@@ -1132,9 +1132,13 @@ def _merge_manuals(query: str, hits: list[dict], timeout_s: int) -> list[dict]:
     for hit in manual[:2]:
         base = str(hit.get("url") or "").split("#")[0]
         if base and base not in seen:
-            merged.insert(0, hit)
+            # Appended, not inserted: what the engine answered keeps its own
+            # order and its lead (a keyed engine's first hit is the contract
+            # test_a_search_can_use_a_real_engine pins). The manual is added
+            # because it was missing entirely, not to outrank the answer.
+            merged.append(hit)
             seen.add(base)
-    return merged[:max(len(hits), 3)]
+    return merged[:max(len(merged), 3)]
 
 
 

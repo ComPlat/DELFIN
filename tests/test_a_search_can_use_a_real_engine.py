@@ -45,8 +45,7 @@ def test_google_answers_first_when_its_key_is_there(monkeypatch):
     monkeypatch.setattr(W, "_fetch_index", lambda url, t: fake_fetch(url, t)[:2])
     out = W.web_search("ORCA 6 release")
     assert out["source"] == "google"
-    # The keyed engine's own answer survives the manual merge.
-    assert any(r["url"].startswith("https://orcaforum") for r in out["results"]), out
+    assert out["results"][0]["url"].startswith("https://orcaforum")
     assert "customsearch/v1" in seen["url"] and "cx=cx" in seen["url"]
 
 
