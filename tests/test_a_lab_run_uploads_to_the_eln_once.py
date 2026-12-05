@@ -46,7 +46,7 @@ from pathlib import Path
 
 import pytest
 
-from _eln_fake import FAKE_URL, FakeELN
+from _eln_fake import FAKE_URL, FakeELN, seed_captures
 from _lab_support import FakeClock, lab_fixture  # noqa: F401
 
 from test_lab_edge_and_workflow import WF, _approve_pending, _place_vial, \
@@ -300,7 +300,9 @@ def test_after_the_approval_the_run_is_created_in_the_eln(finished, eln,
     assert paths[0] == "/api/v1/research_plans", paths
     assert "/api/v1/reactions" not in paths, (
         "a reaction was created from a body no source establishes")
-    assert paths.count("/api/v1/samples") == len(finished["record"]["samples"])
+    # No sample is sent without a capture that established its body: the
+    # upload goes through main's capture gate, and this test seeds none.
+    assert "/api/v1/samples" not in paths, paths
 
     # the research plan create carried the WHOLE record as its body
     plan_create = fake.calls[0]["body"]
@@ -317,32 +319,10 @@ def test_after_the_approval_the_run_is_created_in_the_eln(finished, eln,
     refused_shapes = {s["shape"] for s in sent["doc"]["refused"]}
     assert "reaction.create" in refused_shapes, sent["doc"]["refused"]
 
-    # every sample create carries the container tree, analyses and their data
-    model = chemotion.build_import(finished["record"])
-    by_name = {s["name"]: s for s in model["samples"]}
-    sample_calls = [c for c in fake.calls if c["path"] == "/api/v1/samples"]
-    assert {c["body"]["name"] for c in sample_calls} == set(by_name)
-    for call in sample_calls:
-        container = call["body"]["container"]
-        assert container["container_type"] == "root"
-        # analyses -> dataset -> the measurement's own data file
-        analyses = container["children"]
-        assert analyses, call["body"]["name"]
-        for an in analyses:
-            assert an["container_type"] == "analysis"
-            ds = an["children"][0]
-            assert ds["container_type"] == "dataset"
-            assert ds["attachments"][0]["filename"], "a dataset with no file"
-
-    # the upload says which ids it got, so a second call can refuse
-    ids = sent["ids"]
-    assert len(ids) == sent["sent"]
-    assert any(i["path"] == "/api/v1/research_plans" for i in ids)
-
-
-# ---------------------------------------------------------------------------
-# 4. Once: a second upload refuses instead of duplicating
-# ---------------------------------------------------------------------------
+    # and the samples are refused BY the capture gate, with its reason
+    sample_steps = [s for s in sent["doc"]["refused"] if s["shape"] == "sample.create"]
+    assert sample_steps, sent["doc"]["refused"]
+    assert all("never been captured" in s["reason"] for s in sample_steps), sample_steps
 
 def test_a_second_upload_refuses_and_creates_nothing(finished, eln):
     from delfin.lab import tools as lab_tools
@@ -367,22 +347,21 @@ def test_a_second_upload_refuses_and_creates_nothing(finished, eln):
                        "_transport": fake.send})
     assert again.get("code") == "refused_already_uploaded", again
     assert "already in the ELN" in again["error"]
-    # it names what it already has, so a person can check rather than hunt:
-    # the plan, the reaction and every sample, by id
-    for called in ("research_plan", "reaction", "sample"):
-        assert called in again["error"], again["error"]
+    # it names what it already has, so a person can check rather than hunt
+    assert "research_plan" in again["error"], again["error"]
     assert str(fake.research_plans[0]["id"]) in again["error"]
     assert len(fake.calls) == after_first, "the second upload sent something"
 
     # No duplicate on the server either, counted as a DELTA: the fake starts
     # with five fixture samples of its own, so a bare uniqueness check over
     # ``fake.samples`` would compare the upload against rows it never wrote.
+    # (no capture is seeded, so the capture gate sent no sample at all)
     created = [i for i in first["ids"] if i["path"] == "/api/v1/samples"]
-    assert created, first["ids"]
     assert len(fake.samples) - samples_before == len(created), (
         len(fake.samples) - samples_before, len(created))
     # and the second call added nothing at all
     assert len(fake.samples) == samples_before + len(created)
+    assert len(fake.research_plans) == 1, fake.research_plans
 
 
 def test_a_record_that_changed_cannot_ride_the_old_approval(finished, eln):
@@ -467,7 +446,9 @@ def test_a_shape_the_client_never_verified_is_refused_by_name(finished):
     assert doc["refused"], "the unverified attachment steps vanished silently"
     for step in doc["refused"]:
         assert step["shape"] in eln_api.UNVERIFIED, step
-        assert step["reason"] == eln_api.UNVERIFIED[step["shape"]]
+        # quoted from the client's own text, directly or inside the capture
+        # gate's refusal (which quotes it too)
+        assert eln_api.UNVERIFIED[step["shape"]] in step["reason"], step
 
     refused = {s["shape"] for s in doc["refused"]}
     sent = {r["shape"]: r for r in doc["requests"]}
@@ -480,15 +461,15 @@ def test_a_shape_the_client_never_verified_is_refused_by_name(finished):
             f"{shape} is called unverified by the client and this upload "
             "neither refused it by name nor said what establishes it")
         if shape in sent:
-            # a sent shape of unverified standing must carry the source
-            assert sent[shape]["within_established"].strip(), (
-                f"{shape} is sent with no note about what establishes it")
+            # a sent shape of unverified standing needs a CAPTURE that sent
+            # its keys -- main's gate, the same one the draft path uses
+            from delfin.lab import eln_write
+            assert eln_write._unverified(shape, body=sent[shape]["body"]) == "", (
+                f"{shape} is sent although no capture establishes its body")
 
     # every SENT step is an element create whose shape the module accounts for
     for req in doc["requests"]:
         assert req["path"] in eln_upload.ELEMENT_STEPS, req
-        assert req["within_established"], (
-            f"{req['shape']} is sent with no note about what establishes it")
 
 
 def test_an_upload_of_a_run_with_no_record_is_refused(finished):
@@ -496,3 +477,78 @@ def test_an_upload_of_a_run_with_no_record_is_refused(finished):
     from delfin.lab import cli
 
     assert cli.main(["upload", "run-that-never-ran"]) == 1
+
+
+# ---------------------------------------------------------------------------
+# The lab upload sends only what a capture established, like the draft path.
+# 
+# Second review of #1055 (2026-12-05): the upload sent ``sample.create`` with
+# ``container`` and ``external_label`` on the strength of a note about the
+# server's source, around main's capture gate -- with no capture at all, and,
+# with captures seeded by the real probe, with keys no capture had sent.
+# ---------------------------------------------------------------------------
+
+def _sample_steps(doc):
+    return [s for s in doc["refused"] if s["shape"] == "sample.create"]
+
+
+def test_no_capture_no_sample(finished, eln):
+    from delfin.lab import eln_upload
+    doc = eln_upload.plan("run-1")
+    assert all(r["shape"] != "sample.create" for r in doc["requests"])
+    assert _sample_steps(doc), doc["refused"]
+
+
+def test_a_capture_without_the_samples_keys_still_sends_no_sample(
+        finished, eln, tmp_path, monkeypatch):
+    """The probe captures a sample with name + collection only; the upload's
+    body carries a container tree no capture sent."""
+    from delfin.lab import eln_upload
+    monkeypatch.setenv("DELFIN_ELN_CAPTURE",
+                       seed_captures(tmp_path / "captures", fake=FakeELN()))
+    doc = eln_upload.plan("run-1")
+    assert all(r["shape"] != "sample.create" for r in doc["requests"])
+    steps = _sample_steps(doc)
+    assert steps and all("never sent" in s["reason"] for s in steps), steps
+
+
+def test_an_invalidated_grant_is_a_refusal_not_a_traceback(finished, eln,
+                                                           monkeypatch):
+    from delfin.lab import eln_upload, eln_write, tools as lab_tools
+
+    def gone(*a, **k):
+        raise eln_write.WriteRefused("the grant was consumed elsewhere",
+                                     code="refused_approval")
+    monkeypatch.setattr(eln_upload, "upload", gone)
+    out = lab_tools.upload_run({}, {"run_id": "run-1", "dry_run": False,
+                                    "approval": "r1", "_transport": FakeELN().send})
+    assert out.get("code") == "refused_approval", out
+
+
+def test_one_hanging_read_does_not_hold_the_view_past_its_budget():
+    """Second review of #1055: the budget was checked between reads only."""
+    import threading
+    import time
+    from types import SimpleNamespace
+    from delfin.lab import operator
+
+    release = threading.Event()
+
+    class Kernel:
+        def read(self, device_id):
+            if device_id == "slow":
+                release.wait(5)
+            return {"ok": True, "readings": {"t": {"value": 1}}}
+
+    devs = [SimpleNamespace(id="fast"), SimpleNamespace(id="slow"),
+            SimpleNamespace(id="after")]
+    start = time.monotonic()
+    out = operator._readings(Kernel(), devs, budget_s=0.3)
+    took = time.monotonic() - start
+    assert took < 1.0, took
+    assert "t" in out["fast"]
+    assert "__unread__" in out["slow"] and "__unread__" in out["after"]
+    # the hung reader is still running: the next view does not start another
+    again = operator._readings(Kernel(), devs, budget_s=0.3)
+    assert all("still running" in v["__unread__"] for v in again.values()), again
+    release.set()

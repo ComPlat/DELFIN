@@ -113,13 +113,6 @@ WITHIN_ESTABLISHED = {
         "to send (``attachments``) was the guess :data:`UNVERIFIED` names, "
         "and it is gone -- the bytes reach the element through the analysis "
         "datasets inside the samples' containers, which the server persists"),
-    "sample.create": (
-        "the container tree is the shape the server persists: sample_api.rb "
-        "runs ``sample.container = update_datamodel(params[:container])`` and "
-        "container.rb's ``create_analysis_with_dataset!`` builds analysis -> "
-        "dataset -> files (chemotion.SOURCES['samples'], ['containers']). The "
-        "client's note covers its own DRAFT path, which sends name + "
-        "collection only and so never reaches this body"),
 }
 
 
@@ -271,6 +264,18 @@ def build_sequence(rec: dict, collection_id: int = 1, server: str = "") -> dict:
             })
             continue
         body = dict(req.data or {})
+        # The capture gate main's draft path uses (eln_write._unverified): a
+        # shape eln_api.UNVERIFIED names is sent only when a probe capture
+        # established it, and only with the top-level keys that capture SENT.
+        # A note about where the server's source persists a fuller body is not
+        # a capture -- it let sample.create go out with `container` and
+        # `external_label`, keys no capture ever sent (review 2026-12-05).
+        why = eln_write._unverified(shape, body=body)
+        if why:
+            refused.append({
+                "step": n, "method": req.method, "path": path, "shape": shape,
+                "name": str(body.get("name") or ""), "reason": why})
+            continue
         requests.append({
             "step": n, "key": f"{len(requests) + 1} {req.method} {path}",
             "method": req.method, "path": path, "shape": shape,
@@ -550,6 +555,7 @@ def upload(run_id: str, *, collection_id: int = 1, approval: str = "",
             code="needs_approval", doc=doc)
 
     _with_check(doc, run_id, client)
+    _refuse_unresolved(run_id, doc)
     sent = _send_all(client, doc, run_id, approval=approval, person=who)
     doc["state"] = "sent"
     _save(run_id, doc)
@@ -708,6 +714,14 @@ def _send_all(client, doc: dict, run_id: str, *, approval: str,
         for req in doc["requests"]:
             if req["key"] in (doc.get("created") or {}):
                 continue                    # a stopped upload continues here
+            # Asked again at the send: a capture can be removed between the
+            # plan, the approval and this request.
+            why = eln_write._unverified(req.get("shape") or "",
+                                        body=req.get("body") or {})
+            if why:
+                raise UploadRefused(
+                    f"{why} Nothing further was sent for run {run_id!r}.",
+                    code="refused_shape_unverified", doc=doc)
             doc.setdefault("created", {})[req["key"]] = {
                 "state": "sending", "since": store.now()}
             _save(run_id, doc)              # BEFORE the request: see docstring

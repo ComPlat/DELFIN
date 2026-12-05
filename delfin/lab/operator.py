@@ -48,6 +48,7 @@ need the agent, which may be the thing that hangs).
 from __future__ import annotations
 
 import html
+import threading
 import time
 from pathlib import Path
 from typing import Optional
@@ -186,33 +187,60 @@ def _last_readbacks() -> dict:
 VIEW_READ_BUDGET_S = 2.0
 
 
+#: The reader of the last view, while it still runs: one driver read hanging
+#: past its view's budget must not let the next refresh start a second reader
+#: on the same devices.
+_READER: dict = {"thread": None}
+_READER_LOCK = threading.Lock()
+
+
 def _readings(kernel, devices, *, budget_s: Optional[float] = None) -> dict:
     """``{device_id: {channel: {value, unit, fresh}}}``, read once, bounded.
 
-    The budget is a DEADLINE over all devices rather than a timeout per read:
-    a driver that hangs must cost the view one budget, not one budget per
-    device. A device whose read did not happen in time is reported as
-    UNREADABLE (``{"__unread__": reason}``) rather than silently missing from
-    the table -- "the read did not finish" is information the operator needs,
-    and an absent row looks like a device that is fine.
+    The budget is a DEADLINE over all devices, and it holds even while one
+    read hangs: the reads run one after the other (a driver on a shared bus
+    is not asked twice at once) on a reader thread, and the caller waits for
+    it at most ``budget_s``. Checking the clock only BETWEEN reads let a single
+    hanging read hold the view -- and the thread the e-stop click is handled
+    on -- for a whole driver timeout (measured: 4.01 s against a 2 s budget).
+    A device not read in time is reported as UNREADABLE
+    (``{"__unread__": reason}``) rather than silently missing from the table:
+    "the read did not finish" is information the operator needs, and an
+    absent row looks like a device that is fine. While a previous view's
+    reader still runs, no second one starts and every device says so.
     """
     limit = VIEW_READ_BUDGET_S if budget_s is None else float(budget_s)
-    out, deadline = {}, time.monotonic() + limit
-    for dev in devices:
-        if time.monotonic() >= deadline:
-            out[dev.id] = {"__unread__": (f"not read within the view's "
-                                          f"{limit:g} s budget")}
-            continue
-        try:
-            got = kernel.read(dev.id)
-        except Exception as exc:                    # a broken driver is a row
-            out[dev.id] = {"__unread__": f"{type(exc).__name__}: {exc}"}
-            continue
-        if got.get("ok"):
-            out[dev.id] = got["readings"]
-        else:
-            out[dev.id] = {"__unread__": str(got.get("reason") or "unreadable")}
-    return out
+    results: dict = {}
+    stop = threading.Event()
+
+    def read_all() -> None:
+        for dev in devices:
+            if stop.is_set():
+                return
+            try:
+                got = kernel.read(dev.id)
+            except Exception as exc:                # a broken driver is a row
+                results[dev.id] = {"__unread__": f"{type(exc).__name__}: {exc}"}
+                continue
+            results[dev.id] = (got["readings"] if got.get("ok") else
+                               {"__unread__": str(got.get("reason") or "unreadable")})
+
+    with _READER_LOCK:
+        busy = _READER["thread"] is not None and _READER["thread"].is_alive()
+        if not busy:
+            reader = threading.Thread(target=read_all, name="lab-view-read",
+                                      daemon=True)
+            _READER["thread"] = reader
+            reader.start()
+    if busy:
+        return {dev.id: {"__unread__": ("the previous view's read is still "
+                                        "running; not read again")}
+                for dev in devices}
+    reader.join(limit)
+    stop.set()
+    return {dev.id: (dict(results[dev.id]) if dev.id in results else
+                     {"__unread__": f"not read within the view's {limit:g} s budget"})
+            for dev in devices}
 
 
 def _interlock_status(manifest, readings: dict, device_id: str) -> list[dict]:

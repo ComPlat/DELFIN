@@ -454,8 +454,11 @@ def test_the_plan_names_every_shape_the_client_calls_unverified(finished):
     for shape in eln_api.UNVERIFIED:
         assert shape in refused or shape in sent, shape
         if shape in sent:
-            assert sent[shape]["within_established"].strip(), (
-                f"{shape} is sent with no note about what establishes it")
+            # a sent shape of unverified standing needs a CAPTURE that sent
+            # its keys -- main's gate, the same one the draft path uses
+            from delfin.lab import eln_write
+            assert eln_write._unverified(shape, body=sent[shape]["body"]) == "", (
+                f"{shape} is sent although no capture establishes its body")
     assert "reaction.create" in refused, (
         "the reaction is sent although the client calls its body unverified")
     # nothing is both refused and sent

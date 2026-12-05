@@ -142,7 +142,7 @@ def upload_run(actor: dict, args: dict) -> dict:
     as ``eln_tools.execute`` takes its fake server: an in-process function a
     test can pass, never something a model can send over the wire.
     """
-    from . import eln_api, eln_upload
+    from . import eln_api, eln_upload, eln_write
 
     run_id = str(args.get("run_id") or "").strip()
     if not run_id:
@@ -174,6 +174,10 @@ def upload_run(actor: dict, args: dict) -> dict:
             transport=transport)
     except eln_api.ClientError as exc:
         return {"error": str(exc), "status": exc.status, "route": exc.route}
+    except eln_write.WriteRefused as exc:
+        # The person's grant was invalidated (a re-plan, a consumed request):
+        # a refusal to report, not a traceback out of the tool.
+        return {"error": str(exc), "code": getattr(exc, "code", "")}
     except eln_upload.UploadRefused as exc:
         out = {"error": str(exc), "code": exc.code}
         doc = exc.doc or {}
