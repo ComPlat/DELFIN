@@ -264,12 +264,17 @@ def test_the_mounted_grant_is_what_admits_an_off_list_command(
     """Defect 2's mechanism: the settings file's grant has a CONSUMER.
 
     ``test_a_plain_ls_and_an_off_list_command_run_inside_the_attempt`` shows
-    the posture is admitted; this shows WHY -- the product's own rule layer
-    with the grant in the file grants the call, and the same file with the
-    grant deleted grants nothing. A permission file whose ``allow`` nothing
-    reads would pass the first test and fail this one.
+    the posture is admitted; this shows WHY -- the bash gate's own allow-rule
+    question (``api_client._rule_answers(perms, "bash", "bash")``, the call
+    the gate makes before it would refuse a head-less command) answers with
+    the rule when the file carries the grant, and with nothing when the grant
+    is deleted. A permission file whose ``allow`` nothing reads would pass the
+    first test and fail this one.
+
+    Measured 2026-12-05 on this tree, one fresh process per case:
+    ``with grant -> bash`` / ``without grant -> None``.
     """
-    from delfin.agent import permission_rules as PR
+    from delfin.agent import api_client as A, permission_rules as PR
 
     assert _run(rig) == 0
     container_home = rig["home"] / "attempt" / "home"
@@ -284,24 +289,35 @@ def test_the_mounted_grant_is_what_admits_an_off_list_command(
     workspace = rig["home"] / "attempt" / "work"
     workspace.mkdir(parents=True, exist_ok=True)
 
-    def grant(cmd: str):
-        """The rule the product's rule layer returns for ``cmd``, or None."""
+    def gate_answer(cmd: str):
+        """What the bash gate's allow-rule question answers for ``cmd``.
+
+        This is the product's real consumer (api_client._rule_answers, called
+        by the bash gate at its ``_rule_answers(perms, "bash", "bash")``
+        branch), not a re-implementation of it: the call under decision is
+        published where the gate publishes it and the same function decides.
+        """
         PR._CACHE = {}
-        return PR.allows(PR.load(container_home), "tool", "bash",
-                         {"command": cmd}, container_home)
+        A._RULE_CALL.set({"name": "bash", "args": {"command": cmd},
+                          "asked": None})
+        perms = A.KitToolPermissions(workspace=workspace, mode="acceptEdits")
+        try:
+            return A._rule_answers(perms, "bash", "bash")
+        finally:
+            A._RULE_CALL.set(None)
 
-    rule = grant("make -v")
-    assert rule is not None, (
-        "the settings file prepare() wrote grants nothing: permissions.allow "
-        f"is {settings.get('permissions')}")
-    assert rule.kind == "tool" and rule.value == "bash", rule
+    answer = gate_answer("make -v")
+    assert answer == "bash", (
+        "the bash gate does not admit an off-list command the settings file "
+        f"grants: _rule_answers answered {answer!r} for permissions.allow "
+        f"{settings.get('permissions')}")
 
-    # The control: with the grant deleted the same call gets no rule at all.
-    # Without this the assertion above would pass on a gate that grants every
-    # command regardless of the file.
+    # The control: with the grant deleted the same call is answered by no
+    # rule at all. Without this the assertion above would pass on a gate that
+    # grants every command regardless of the file.
     settings["permissions"] = {"allow": []}
     mounted.write_text(json.dumps(settings), encoding="utf-8")
-    assert grant("make -v") is None, (
+    assert gate_answer("make -v") is None, (
         "a command was granted with an empty allow list: the assertion above "
         "measured nothing about the settings file")
 
