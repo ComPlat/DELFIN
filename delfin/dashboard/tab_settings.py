@@ -42,6 +42,7 @@ from delfin.runtime_setup import (
     stage_packaged_mlp_tools,
 )
 from delfin.qm_runtime import canonical_tool_name, discover_tool_installations, settings_selectable_tools
+from delfin.dashboard.widget_lifecycle import replace_children
 from delfin.user_settings import (
     carry_runtime_sections,
     get_settings_defaults_path,
@@ -2632,14 +2633,17 @@ def create_tab(ctx, calc_refs=None, archive_refs=None, office_refs=None):
                         layout=widgets.Layout(width='100%', margin='1px 0'),
                     ))
 
-            qm_status_box.children = rows if rows else [
+            # Each press of Refresh builds a fresh set of rows. The ones it
+            # replaces are closed, or the kernel keeps growing by a row per
+            # press and sends all of them again on every page reload.
+            replace_children(qm_status_box, rows if rows else [
                 widgets.HTML('<span style="color:#616161;">No QM tool status available.</span>')
-            ]
+            ])
         except Exception as exc:
             logging.exception("Failed to refresh QM tools status")
-            qm_status_box.children = [widgets.HTML(
+            replace_children(qm_status_box, [widgets.HTML(
                 f'<span style="color:#d32f2f;">Could not load QM tools status: {html.escape(str(exc))}</span>'
-            )]
+            )])
 
     # ------------------------------------------------------------------
     # does it work, and if not, what would fix it
@@ -2824,14 +2828,14 @@ def create_tab(ctx, calc_refs=None, archive_refs=None, office_refs=None):
                     layout=widgets.Layout(width='100%', margin='1px 0'),
                 ))
 
-            csp_status_box.children = rows if rows else [
+            replace_children(csp_status_box, rows if rows else [
                 widgets.HTML('<span style="color:#616161;">No CSP tool status available.</span>')
-            ]
+            ])
         except Exception as exc:
             logging.exception("Failed to refresh CSP tools status")
-            csp_status_box.children = [widgets.HTML(
+            replace_children(csp_status_box, [widgets.HTML(
                 f'<span style="color:#d32f2f;">Could not load CSP tools status: {html.escape(str(exc))}</span>'
-            )]
+            )])
 
     def _refresh_analysis_status(button=None):
         try:
@@ -2868,12 +2872,12 @@ def create_tab(ctx, calc_refs=None, archive_refs=None, office_refs=None):
                     pip_pkg_name=pkg, conda_cmd=conda,
                 ))
 
-            analysis_status_box.children = rows
+            replace_children(analysis_status_box, rows)
         except Exception as exc:
             logging.exception("Failed to refresh analysis tools status")
-            analysis_status_box.children = [widgets.HTML(
+            replace_children(analysis_status_box, [widgets.HTML(
                 f'<span style="color:#d32f2f;">Could not load analysis tools status: {html.escape(str(exc))}</span>'
-            )]
+            )])
 
     # ── conda/mamba environment detection ─────────────────────────────────
 
@@ -3260,12 +3264,12 @@ def create_tab(ctx, calc_refs=None, archive_refs=None, office_refs=None):
                 f'<div style="margin-top:4px;font-size:0.9em;">{torch_line}{gpu_line}</div>'
             )
 
-            mlp_status_box.children = rows + [footer]
+            replace_children(mlp_status_box, rows + [footer])
         except Exception as exc:
             logging.exception("Failed to refresh MLP status")
-            mlp_status_box.children = [widgets.HTML(
+            replace_children(mlp_status_box, [widgets.HTML(
                 f'<span style="color:#d32f2f;">Could not load MLP status: {html.escape(str(exc))}</span>'
-            )]
+            )])
 
     def _refresh_ai_status(button=None):
         try:
@@ -3310,12 +3314,12 @@ def create_tab(ctx, calc_refs=None, archive_refs=None, office_refs=None):
                 f'{n_installed}/{n_total} AI tools installed</div>'
             ))
 
-            ai_status_box.children = children
+            replace_children(ai_status_box, children)
         except Exception as exc:
             logging.exception("Failed to refresh AI tools status")
-            ai_status_box.children = [widgets.HTML(
+            replace_children(ai_status_box, [widgets.HTML(
                 f'<span style="color:#d32f2f;">Could not load AI tools status: {html.escape(str(exc))}</span>'
-            )]
+            )])
 
     def _on_pip_install_editable(button):
         import sys

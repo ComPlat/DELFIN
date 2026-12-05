@@ -60,6 +60,7 @@ from .helpers import (
     save_neb_trajectory_csv,
     save_neb_trajectory_plot_png,
 )
+from .widget_lifecycle import replace_children
 
 def _input_processing():
     """Import .input_processing on first use.
@@ -10316,7 +10317,10 @@ def create_tab(ctx):
             calc_content_area.layout.display = 'none'
             calc_content_label.layout.display = 'none'
             calc_content_toolbar.layout.display = 'none'
-            calc_ts_goat_panel.children = []
+            # The panel's previous dialog is closed as it is cleared: opening
+            # TS -> GOAT again builds a whole new one, and the old one used to
+            # stay in the kernel, sent again on every page reload.
+            replace_children(calc_ts_goat_panel, [])
             calc_ts_goat_panel.layout.display = 'block'
             _ts_labels = _calc_selected_labels()
             _ts_path = _calc_path_for_label(_ts_labels[0]) if _ts_labels else None
@@ -10460,7 +10464,7 @@ def create_tab(ctx):
                     calc_content_toolbar.layout.display = _ts_file_ui_before[2]
 
                 def _ts_on_close():
-                    calc_ts_goat_panel.children = []
+                    replace_children(calc_ts_goat_panel, [])
                     calc_ts_goat_panel.layout.display = 'none'
                     _ts_restore_file_ui()
 
@@ -11897,7 +11901,11 @@ def create_tab(ctx):
                 'name': name_w, 'type_dd': type_dd, 'occ_dd': occ_dd,
                 'pattern': pat_w, 'preset_dd': preset_dd,
             })
-        calc_table_cols_box.children = tuple(rows)
+        # A rebuild replaces every column row with a freshly built one (each
+        # row's handlers close over its index, so a row cannot be reused).
+        # The rows it drops are closed here: otherwise every Add column and
+        # every preset change left a whole row of widgets in the kernel.
+        replace_children(calc_table_cols_box, tuple(rows))
 
     def _json_collect_key_values(node, key):
         matches = []
@@ -14528,7 +14536,7 @@ def create_tab(ctx):
         # a newly opened file ends the TS→GOAT session for the previous
         # .out (single-selection panel is bound to one concrete output)
         if calc_ts_goat_panel.children:
-            calc_ts_goat_panel.children = []
+            replace_children(calc_ts_goat_panel, [])
             calc_ts_goat_panel.layout.display = 'none'
             # the panel hid the label and toolbar too; let the view
             # decide all three for the current mode
@@ -14555,7 +14563,7 @@ def create_tab(ctx):
         # (another file, an .xyz, nothing) hides the panel so the normal
         # preview shows and no stale constraints/viewer stay around.
         if calc_ts_goat_panel.children and len(labels) != 1:
-            calc_ts_goat_panel.children = []
+            replace_children(calc_ts_goat_panel, [])
             calc_ts_goat_panel.layout.display = 'none'
             calc_update_view()
         if len(labels) == 1:

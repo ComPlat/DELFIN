@@ -26,6 +26,7 @@ from typing import Any, Callable, Optional
 import ipywidgets as widgets
 
 from delfin.dashboard import agent_window as _agent_window
+from delfin.dashboard.widget_lifecycle import replace_children
 
 _OPEN_SESSIONS_PATH = Path.home() / ".delfin" / "agent_open_sessions.json"
 # Each open session is a full agent tab with its own engine and timers.
@@ -2427,8 +2428,7 @@ class RunningPanel:
             for widgets_of in (self.buttons, self.stops, self.confirms, self.confirm_yes,
                                self.confirm_no):
                 widgets_of.pop(sid, None)
-        if tuple(self.list_box.children) != tuple(children):
-            self.list_box.children = tuple(children)
+        replace_children(self.list_box, children)
         self.empty.layout.display = "none" if rows else ""
         count = f"{needs} need{'s' * (needs == 1)} you" if needs else ""
         if self.count.value != count:
@@ -2599,6 +2599,10 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
         continuous_update=True), "delfin-session-resume")
     resume_search.layout.width = "100%"
     resume_rows_box = _classed(widgets.VBox(), "delfin-resume-rows", "delfin-resume-pop")
+    # The rows of resume_rows_box by (session, label, background), and its
+    # two notes: reused by every refresh (_refresh_resume_options).
+    resume_buttons: dict = {}
+    resume_notes: dict = {}
     resume_box = _classed(widgets.VBox([resume_search, resume_rows_box]),
                           "delfin-resume-combo")
     list_lock = threading.RLock()
@@ -3158,8 +3162,7 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
             for row in running_panel.ordered():
                 (running if row["running"] else stopped).append(row["box"])
             children = running + stopped
-            if tuple(list_box.children) != tuple(children):
-                list_box.children = tuple(children)
+            replace_children(list_box, children)
 
     running_panel.on_render = lambda: _render_list()
 
@@ -3236,6 +3239,13 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
             return ""
 
     def _refresh_resume_options() -> None:
+        # The 3 s timer thread and the kernel thread (search, rename, close,
+        # resume) both refresh this list; unserialised, one refresh could
+        # close the buttons the other just put on screen.
+        with list_lock:
+            _refresh_resume_options_locked()
+
+    def _refresh_resume_options_locked() -> None:
         """The searchable resume list: newest first, deduplicated, named
         by something readable; the person's own sessions before the
         background runs, which are marked."""
@@ -3249,6 +3259,11 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
 
         def _button(row: dict) -> widgets.Button:
             label = row["title"] + (f" — {row['where']}" if row["where"] else "")
+            # The same row keeps its button: a refresh that built new ones
+            # each time left the old ones open in the kernel (widget_lifecycle).
+            key = (row["session_id"], label, bool(row["background"]))
+            if key in resume_buttons:
+                return resume_buttons[key]
             btn = widgets.Button(description=label, tooltip=(
                 "Resume this saved session"
                 + (" (a background run)" if row["background"] else "")))
@@ -3257,18 +3272,31 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
                 btn.add_class("delfin-resume-background")
             btn.on_click(lambda _b, _sid=row["session_id"]:
                          _on_resume({"new": _sid}))
+            resume_buttons[key] = btn
             return btn
+
+        def _note(kind: str, text: str) -> widgets.HTML:
+            note = resume_notes.get(kind)
+            if note is None:
+                note = resume_notes[kind] = _classed(widgets.HTML(), kind)
+            note.value = text
+            return note
 
         children += [_button(r) for r in own]
         if background:
-            children.append(_classed(widgets.HTML("Background runs"), "delfin-resume-group"))
+            children.append(_note("delfin-resume-group", "Background runs"))
             children += [_button(r) for r in background]
         if not children:
-            children.append(_classed(widgets.HTML(
+            children.append(_note("delfin-resume-empty",
                 "No saved session matches" if str(resume_search.value or "").strip()
-                else "No saved sessions"), "delfin-resume-empty"))
-        if tuple(resume_rows_box.children) != tuple(children):
-            resume_rows_box.children = tuple(children)
+                else "No saved sessions"))
+        shown = set(map(id, children))
+        # What leaves the list is closed below, so it must not be handed
+        # out again by the next refresh.
+        for cache in (resume_buttons, resume_notes):
+            for key in [k for k, w in cache.items() if id(w) not in shown]:
+                del cache[key]
+        replace_children(resume_rows_box, children)
 
     # -- the agent service --------------------------------------------------
 
@@ -4543,7 +4571,7 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
     def _on_new(_btn=None) -> None:
         # The list under the box is for typing; the browser below it opens
         # in the home directory, the box keeps the default folder.
-        path_suggest.children = ()
+        replace_children(path_suggest, ())
         view["suggested"] = None
         folder_view["typed"] = None
         _fill_quick()
@@ -4609,10 +4637,11 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
                 # the engine's own window asks, asked once per start.
                 _say("")
                 from delfin.agent import local_project as _LP
-                consent_box.children = (widgets.HTML(
+                # The previous question's row is closed, not just dropped.
+                replace_children(consent_box, (widgets.HTML(
                     "<div style='font-size:11px'>"
                     f"{html.escape(_LP.consent_question(_LP.plan(target)))}"
-                    "</div>"), consent_yes, consent_no)
+                    "</div>"), consent_yes, consent_no))
                 consent_box.layout.display = ""
                 start_btn.layout.display = "none"
                 return
@@ -4643,7 +4672,14 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
         open_session(target)
 
     def _hide_consent(_btn=None) -> None:
-        consent_box.children = ()
+        # The row is assembled once and only hidden: Continue and Cancel are
+        # permanent -- replace_children would close them, and the next Start
+        # would put them back dead (widget_lifecycle closes what a swap
+        # drops). The question line above them may go: it is rebuilt per
+        # start, so it is dropped through replace_children, which closes it.
+        replace_children(consent_box,
+                         tuple(w for w in consent_box.children
+                               if isinstance(w, widgets.Button)))
         consent_box.layout.display = "none"
         start_btn.layout.display = ""
 
@@ -4686,7 +4722,7 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
                          "delfin-path-option")
             b.on_click(lambda _b, _p=path: _pick_folder(_p))
             buttons.append(b)
-        path_suggest.children = tuple(buttons)
+        replace_children(path_suggest, buttons)
 
     def _refresh_folder_choices(change=None) -> None:
         """The list under the box follows what is typed, like a shell's Tab:
@@ -4781,7 +4817,7 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
                          "delfin-folder-quick")
             b.on_click(lambda _b, _p=path: _browse(_p))
             buttons.append(b)
-        folder_quick.children = tuple(buttons)
+        replace_children(folder_quick, buttons)
 
     def _select(path: str) -> None:
         """The folder Start uses: the box shows it."""
@@ -4790,7 +4826,7 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
             workdir_box.value = path
         finally:
             view["browser_sets"] = False
-        path_suggest.children = ()
+        replace_children(path_suggest, ())
         view["suggested"] = None
         _mark_selected()
 
@@ -4828,7 +4864,7 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
             c.on_click(lambda _b, _p=where: _browse(_p))
             bar.append(c)
         folder_up.disabled = shown["up"] is None
-        folder_bar.children = tuple(bar) + (folder_go,)
+        replace_children(folder_bar, tuple(bar) + (folder_go,))
         rows: dict = {}
         for name, where in shown["folders"]:
             r = _classed(widgets.Button(description="\U0001F4C1 " + name,
@@ -4844,7 +4880,7 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
             tail.append(_classed(widgets.HTML(
                 "More folders than shown -- type the path above."),
                 "delfin-folder-empty"))
-        folder_list.children = tuple(rows.values()) + tuple(tail)
+        replace_children(folder_list, tuple(rows.values()) + tuple(tail))
         if select:
             _select(shown["path"])
         else:
