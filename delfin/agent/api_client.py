@@ -10319,6 +10319,15 @@ _DEFAULT_PATH_PROTECTED_GLOBS: tuple[str, ...] = (
     "**/.delfin/skills",
     ".delfin/skills/**",
     "**/.delfin/skills/**",
+    # Workspace slash commands (workspace_trust kind "commands"): a command
+    # template decides what the first token of a line MEANS, in headless
+    # runs and swarm briefs as well as in the window, so a write here is a
+    # way to redefine a command the user trusts. Same rule as a skill: a
+    # trusted directory whose content changes is withheld again.
+    ".delfin/commands",
+    "**/.delfin/commands",
+    ".delfin/commands/**",
+    "**/.delfin/commands/**",
     # The record of which directories the user trusted. Writable only by
     # the user's own trust command; an edit here would grant the trust
     # the file exists to withhold.
