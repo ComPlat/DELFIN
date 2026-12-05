@@ -82,8 +82,42 @@ deliberately NOT flagged (it is a real bond); the coordinated case is caught by
 `w1_ml_systematic`. PR_W1.md documents this, and Clause 3/4 test it.
 
 ### Clause 3 — hand-built normal-length bonds not flagged; shortened 0.35 Å flagged
-**Status: pending.**
-*(run: nitrile, aromatic, phosphoryl, M-L hand-built structures through the detector)*
+
+**Status: PASS.**
+
+Probe: `scratch/probe_clause3_bonds.py` (runner `clause3_runner.py`,
+`WEDDELL2_SHORT_BOND=1`, interpreter asserted `delfin.__file__` = this worktree).
+
+| bond class | SMILES | normal | flags | −0.35 Å | W1 axis |
+|---|---|---|---|---|---|
+| nitrile C#N | `CC#N` | 1.160 Å silent | 0 | 0.810 Å | fired (`w1_bond_too_short`, merged under `core_bond`) |
+| aromatic C-C | `c1ccccc1` | 1.395 Å silent | 0 | 1.045 Å | fired (merged) |
+| phosphoryl P=O | `CP(C)(C)=O` | 1.501 Å silent | 0 | 1.151 Å | fired (merged) |
+| Ni-N sigma sphere | `[Ni](N)(N)(N)(N)` | 2.045 Å silent | 0 | 1.695 Å all 4 N | fired `w1_ml_systematic` |
+
+**Two findings the probe surfaced (both probe-side, not product bugs):**
+
+1. **Merged findings carry the W1 axis in `sources`/`types`, not `type`.** A
+   crushed organic bond also fires the always-on `too_short_bonds` + `core`
+   detectors; `_dedup` merges same-atom findings and the max-severity type
+   (`core_bond`) labels the entry, with `too_short_bond_w1` in `sources`. A
+   review checking only `type.startswith("w1_")` sees nothing. The
+   per-detector evidence: `per_detector["too_short_bond_w1"] = 1`.
+
+2. **The M-L 0.35 Å defect is the WHOLE-sphere case.** Ni|N|sigma has
+   mu−lo = 0.406 Å (mu 2.045, lo 1.639), so ONE median bond shortened
+   0.35 Å lands at 1.695 — above the floor, silent **by design** (a real
+   bond; PR_W1.md's documented wide-band limitation, and `topodiag` even
+   reported my flat-square test geometry as broken, which exposed the
+   real bug: my probe put one N at √2·dist). The M-L flag fires on the
+   coordinated shortening — all four N moved −0.35 Å → `w1_ml_systematic`,
+   direction `short`. This is exactly the clause's "M-L bonds shortened
+   by 0.35 Å" reading for the shipped band statistics: single-bond
+   shortening of a wide band is a real-bond case, the sphere is the defect.
+
+Red/green check on the probe itself: the first two runs FAILED while the
+probe bug was live (wrong `type` filter, wrong ML geometry) — the PASS run
+is on the corrected probe, same interpreter, same worktree code.
 
 ### Clause 4 — calibration prints organic and M-L sensitivity / false-alarm rates separately
 **Status: pending.**
