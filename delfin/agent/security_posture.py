@@ -448,6 +448,9 @@ def unattended_here(*, force: bool = False) -> bool:
         import sys
         return not sys.stdin.isatty()
     except Exception:                            # noqa: BLE001
+        # best-effort: this only widens which starts are called unattended,
+        # and more unattended checks (start_refusal, the posture probes) can
+        # only refuse more; a write/command decision is never answered here.
         return True
 
 
