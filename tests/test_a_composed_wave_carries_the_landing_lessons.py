@@ -55,12 +55,33 @@ def test_the_lander_builds_on_its_own_branch_and_names_it():
     assert "second branch" in brief.lower(), "rule A is missing: the bundle goes on THIS branch"
 
 
+#: The five classes behind most failed deep reviews on 2026-12-05.
+_BUILD_HEADINGS = ("THE HARNESS MEASURES", "ENFORCE AT THE LAYER THAT RUNS",
+                   "FAIL CLOSED", "A TEST PROVES THE CHANGE",
+                   "SAY ONLY WHAT YOU MEASURED")
+
+
+def test_every_stage_that_writes_code_and_every_reviewer_carries_the_build_rules():
+    """The 2026-12-05 lessons reach the arms, the integrator, the lander, the
+    fixer and all four reviewers -- not one stage that happened to be edited."""
+    tasks = _composed()
+    roles = [t for t in tasks if t.endswith(("-a1", "-a2", "-int"))
+             or t.startswith(("zz-land", "zz-fix", "zz-rev-"))]
+    assert any(t.startswith("zz-rev-") for t in roles), roles
+    assert any(t.endswith("-int") for t in roles), roles
+    for tid in roles:
+        brief = tasks[tid]["brief"]
+        for heading in _BUILD_HEADINGS:
+            assert heading in brief, f"{heading!r} missing from {tid}"
+
+
 def test_the_lander_carries_every_landing_rule_by_name():
     """Each rule has a heading distinctive enough that a brief without it is
     caught: this fails the moment a rule stops being composed in."""
     brief = _composed()["zz-land"]["brief"]
     for heading in ("ONE BRANCH", "NOTHING RED LANDS", "NEEDS A PATCH",
-                    "NO ENTRY POINT", "PUBLIC TEXT", "0 COMMITS AHEAD"):
+                    "NO ENTRY POINT", "PUBLIC TEXT", "0 COMMITS AHEAD",
+                    *_BUILD_HEADINGS):
         assert heading in brief, f"{heading!r} missing from the lander's brief"
 
 
@@ -161,10 +182,11 @@ def test_the_fixer_gets_a_subset_and_says_which():
 # -- the rules are data ----------------------------------------------------------
 
 def test_the_rules_are_data_a_brief_can_pick_a_subset_from():
-    """Six rules, keyed, each naming what its absence cost. Fails if a rule is
-    welded into the lander's prose (then the fixer cannot carry it)."""
-    assert list(compose.LANDING_RULES) == ["A", "B", "C", "D", "E", "F"]
-    assert tuple(compose.LANDER_RULES) == ("A", "B", "C", "D", "E", "F")
+    """Eleven rules, keyed, each naming what its absence cost. Fails if a rule
+    is welded into the lander's prose (then the fixer cannot carry it)."""
+    keys = ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K"]
+    assert list(compose.LANDING_RULES) == keys
+    assert tuple(compose.LANDER_RULES) == tuple(keys)
     for key, text in compose.LANDING_RULES.items():
         assert len(text) > 80, key
         assert text == text.strip() and not text.endswith(" ")
