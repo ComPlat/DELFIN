@@ -226,12 +226,22 @@ def _write_anchor(path: Path, last: str, size: int) -> bool:
         "size": int(size), "mac": tag})
 
 
-def _read_anchor(path: Path) -> Optional[dict]:
+def _read_anchor(path: Path) -> "tuple[Optional[dict], str]":
+    """The store's anchor record for ``path``, and the error type when
+    the store could not be asked at all ("", never a raise).
+
+    The two are separate answers: ``(None, "")`` is "this log carries no
+    anchor" -- a legacy log, or one written before the store had a key --
+    and ``(None, "RuntimeError")`` is "the tamper check could not run".
+    Returning only None made them one answer, and ``verify`` then
+    reported a log as intact because the store that could have shown it
+    was cut could not be read.
+    """
     try:
         from . import trust_store
-        return trust_store.read_record(_anchor_name(path))
-    except Exception:
-        return None
+        return trust_store.read_record(_anchor_name(path)), ""
+    except Exception as exc:
+        return None, type(exc).__name__
 
 
 def _sign_line(line: str, key: Optional[bytes]) -> str:
@@ -247,7 +257,7 @@ def _audit_key() -> Optional[bytes]:
     try:
         from . import trust_store
         return trust_store.derived_key(_PURPOSE)
-    except Exception:
+    except Exception:  # fail-closed: None leaves the line unsigned, and verify then reports 'the account key is not available here: the signatures were not checked'
         return None
 
 
@@ -275,7 +285,7 @@ def _rotate_if_needed(path: Path, now: datetime) -> Optional[str]:
         first_ts = datetime.fromisoformat(first["ts"].rstrip("Z"))
         first_ts = first_ts.replace(tzinfo=timezone.utc)
         last = _last_line(fd, size)
-    except Exception:
+    except Exception:  # best-effort: an unreadable header means 'do not rotate', so the log keeps growing; no record is dropped
         return None  # Corrupt header — leave it alone, append still works.
     finally:
         os.close(fd)
@@ -343,7 +353,7 @@ def _append_chained(path: Path, enriched: dict, now: datetime) -> str:
             try:
                 _write_anchor(path, _line_hash(line.encode("utf-8")),
                               size + len(data))
-            except Exception:
+            except Exception:  # best-effort: the record itself is written, with its head file and signature; only the trust store's copy of its end marker is lost
                 pass
         finally:
             os.close(fd)
@@ -362,7 +372,7 @@ def _note_event(kind: str, detail: str) -> None:
     try:
         from . import security_events
         security_events.record(kind, "audit", detail[:300], blocked=True)
-    except Exception:
+    except Exception:  # best-effort: a notification of a chain break that is already detected and already carried in the returned record
         pass
 
 
@@ -418,8 +428,16 @@ def append(
     try:
         from .managed_policy import append_audit_line
         append_audit_line(line)
-    except Exception:
-        pass
+    except Exception as exc:
+        # Under a managed policy this destination IS the control: an
+        # administrator asked for these records where they can read them,
+        # and a silent skip left the action unrecorded at the one place
+        # that was configured to record it. Named, not raised -- the tool
+        # path is not blocked by a log -- and never the record itself.
+        _note_event("audit_write_failed",
+                    "managed audit destination: "
+                    f"{type(exc).__name__}: {exc}. The record is not at "
+                    "the administrator's destination.")
 
 
 def _predecessor(path: Path) -> Optional[Path]:
@@ -596,7 +614,15 @@ def _scan(log_path: Optional[Path] = None) -> tuple[list[dict], dict]:
         problem(len(lines), "head", "the log does not end where the last "
                 f"write left it ({head.get('size')} bytes then, {len(data)} "
                 "now): lines were cut off, or written outside DELFIN")
-    anchor = _read_anchor(path)
+    anchor, anchor_error = _read_anchor(path)
+    if anchor_error:
+        # The one check that shows a cut tail with an old head file put
+        # back. It cannot run, so the log is not intact -- it is
+        # unchecked, and the report names the error that stopped it.
+        problem(len(lines), "anchor",
+                "the live trust store's anchor could not be read "
+                f"({anchor_error}): whether the log was cut cannot be "
+                "checked")
     if anchor is not None:
         a_last, a_size = anchor.get("last"), anchor.get("size")
         signed = (key is None or hmac.compare_digest(
@@ -652,7 +678,7 @@ def _just_grew(end_marker: dict, data: bytes) -> bool:
         return False
     try:
         rec = json.loads(body.split(b"\n", 1)[0].decode("utf-8"))
-    except Exception:
+    except Exception:  # fail-closed: False means 'not the benign in-flight grow', which the caller reports as a head finding
         return False
     return isinstance(rec, dict) and str(rec.get("prev") or "") == last
 
@@ -851,7 +877,7 @@ def latest_rotated_log(path: Path) -> Optional[Path]:
     """The most recent ``audit-YYYY-Www.log`` beside ``path``, if any."""
     try:
         rotated = sorted(path.parent.glob("audit-*.log"))
-    except Exception:
+    except Exception:  # best-effort: the caller then reads the active log alone and says which span it read
         return None
     return rotated[-1] if rotated else None
 
@@ -919,7 +945,7 @@ def _same_dir(a: str, b: str) -> bool:
     try:
         return os.path.normcase(os.path.realpath(os.path.expanduser(a))) == \
             os.path.normcase(os.path.realpath(os.path.expanduser(b)))
-    except Exception:
+    except Exception:  # fail-closed: False excludes the record from the report: it is not claimed as this workspace's change
         return False
 
 
@@ -940,7 +966,7 @@ def _under_workspace(target: str, workspace: str) -> bool:
         return True
     except ValueError:
         return False
-    except Exception:
+    except Exception:  # fail-closed: it only filters absolute strays, so including an unresolvable path over-reports a change rather than letting an action through
         return True
 
 
@@ -968,7 +994,7 @@ def _journal_paths(
             if p:
                 out.add(_norm_path(p))
         return out
-    except Exception:
+    except Exception:  # fail-closed: None is 'not knowable', which the report renders as an unknown, not as a promise of restore
         return None
 
 
@@ -1363,5 +1389,5 @@ def render_step(record: dict) -> str:
             return f"{ts} {session} DENIED {tool}: {what}\n         └─ {reason}"
         mark = "!" if decision == "error" else " "
         return f"{ts} {session} {mark}      {tool}: {what}"
-    except Exception:
+    except Exception:  # best-effort: one record renders as no line; the count line above still counts it
         return ""
