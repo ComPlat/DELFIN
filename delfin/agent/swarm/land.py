@@ -97,9 +97,42 @@ _GATE_SELF_PATHS = (
     "delfin/agent/swarm/realrun.py",
     "delfin/agent/swarm/stages.py",
     "delfin/agent/swarm/wave.py",
+    # The gate's own secret SEARCH. ``credential_refusal`` calls
+    # ``secret_in``/``redact_secret`` from here, so a branch that changed it
+    # changed what the search means and was judged by its own version of it.
+    "delfin/agent/output_guard.py",
+    # The fence every untrusted body reaches the agent in (``untrusted.wrap``):
+    # the gate reads branch prose through it.
+    "delfin/agent/untrusted.py",
     "tests/conftest.py",
     ".github/workflows/",
 )
+
+#: Files that decide what a test's OUTCOME is, by name, anywhere in the tree:
+#: a conftest at any depth can hook collection and the call phase, and every
+#: one of these is a pytest configuration route -- ``pyproject.toml``
+#: (``[tool.pytest.ini_options]``, including ``addopts``), ``pytest.ini``,
+#: ``setup.cfg`` (``[tool:pytest]``) and ``tox.ini`` (``[pytest]``). The gate
+#: runs the branch's tests and reads the JUnit verdict, so a file that
+#: rewrites that verdict rewrites the proof. Measured on the base: a root
+#: conftest turned a failing test into a pass and the branch was ``ready``.
+#:
+#: Basenames, not paths: a nested ``tests/nested/conftest.py`` is the same
+#: route at one directory's depth, and refusing only the root one covered the
+#: shallowest spelling of it.
+_GATE_OUTCOME_BASENAMES = ("conftest.py", "pyproject.toml", "pytest.ini",
+                        "setup.cfg", "tox.ini")
+
+
+def _is_test_path(path: str) -> bool:
+    """Whether *path* is a test module as this repository names them.
+
+    One definition for the three places that ask -- the deleted-test rule, the
+    renamed-test rule and the ``tests`` filter that decides what will run --
+    so a change to what counts as a test cannot leave one of them behind.
+    """
+    return bool(path.startswith("tests/") and path.endswith(".py")
+                and Path(path).name.startswith("test_"))
 
 
 def _gate_self_paths() -> tuple[str, ...]:
@@ -1713,8 +1746,27 @@ def check(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = "") 
         kind, paths = cols[0][:1], cols[1:]
         if self_paths and any(p.startswith(self_paths) for p in paths):
             touched.append(paths[0])
-        if kind == "D" and any(p.startswith("tests/") and p.endswith(".py")
-                               and Path(p).name.startswith("test_") for p in paths):
+        # What a test's OUTCOME is, by basename, at any depth: a conftest at
+        # any directory and the four pytest configuration files. The gate runs
+        # the branch's tests and reads the verdict, so a hook or an addopts
+        # line that rewrites the verdict rewrites the proof (measured on the
+        # base: a root conftest turned a failing test into a pass).
+        outcome = [p for p in paths if Path(p).name in _GATE_OUTCOME_BASENAMES]
+        if outcome:
+            touched.append(outcome[0])
+        # A test that stops LOOKING like one. ``D`` covers a deletion; a
+        # rename is reported as ``R<score>\told\tnew`` with both paths, so
+        # `git mv tests/test_gate.py tests/helpers.py` is not a ``D`` and its
+        # old path is gone from the ``tests`` filter below -- the safety
+        # test's protection was deleted without a refusal.
+        #
+        # Only when the NEW path is not a test any more: renaming a test to
+        # another test name keeps its protection (the suite still collects
+        # it), and refusing that would stop every tidying of a test name.
+        if (kind == "R" and len(paths) >= 2 and _is_test_path(paths[0])
+                and not _is_test_path(paths[1])):
+            touched.append(f"the test renamed away from {paths[0]}")
+        if kind == "D" and any(_is_test_path(p) for p in paths):
             touched.append(f"the deleted test {paths[0]}")
     if touched:
         return False, (f"changes {touched[0]}, which is part of the land gate or a "
