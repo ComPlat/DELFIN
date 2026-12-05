@@ -92,18 +92,95 @@ class Choice:
 
 
 _CHOICE: Choice | None = None
+#: The settings file ``_CHOICE`` was derived from. The cache is per process and
+#: the setting it is derived from can change WITHIN one process: a public-issue
+#: attempt names its own settings file (``ATTEMPT_SETTINGS_ENV``), and two
+#: attempts run back to back in one process name two files with two images. A
+#: bare ``_CHOICE`` therefore answered the second attempt with the first
+#: attempt's image. Keyed, the cached choice is only reused while the file it
+#: came from is still the file in force.
+_CHOICE_KEY: str = ""
 _ANNOUNCED: set[str] = set()
 _EMPTY_DIR: str = ""
+
+#: Names a settings file that belongs to the WORK rather than to the person
+#: running it: ``bench public-issue run`` exports it as
+#: ``<attempt home>/.delfin_settings.json``, which the instance's setup script
+#: writes, and it is read INSTEAD OF the operator's file.
+#:
+#: Read here, and not only by the setup script, because ``agent.container`` has
+#: one reader in the product -- :func:`_settings` below -- and it was reading
+#: the operator's file. The settings the setup script wrote were therefore never
+#: opened by the engine that ran the attempt (measured 2026-12-04: probe1 got
+#: mode "auto", argv ``bwrap --ro-bind / / ...``, the image nowhere in it).
+#: ``agent.bash_isolation`` has its own reader in the bash gate, which cannot be
+#: changed from here; ``cli_bench_public`` sets that half through the product's
+#: ``set_bash_isolation_override`` for the length of an attempt.
+ATTEMPT_SETTINGS_ENV = "DELFIN_ATTEMPT_SETTINGS"
+
+
+def attempt_settings_path() -> Path | None:
+    """The attempt's own settings file, or None outside an attempt.
+
+    A variable naming a file that does not exist is the same as no variable:
+    a run that configured nothing must not be told it is configured.
+    """
+    raw = str(os.environ.get(ATTEMPT_SETTINGS_ENV, "") or "").strip()
+    if not raw:
+        return None
+    try:
+        path = Path(raw).expanduser()
+        return path if path.is_file() else None
+    except (OSError, ValueError):
+        return None
+
+
+def _settings_key() -> str:
+    """Which settings file the next ``_settings()`` answer comes from."""
+    attempt = attempt_settings_path()
+    return str(attempt) if attempt is not None else ""
 
 
 def reset() -> None:
     """Forget the cached choice and the once-per-process notices."""
-    global _CHOICE
+    global _CHOICE, _CHOICE_KEY
     _CHOICE = None
+    _CHOICE_KEY = ""
     _ANNOUNCED.clear()
 
 
+def _attempt_settings() -> dict:
+    """The ``agent`` block of the attempt's own settings file, or ``{}``.
+
+    Read as a REPLACEMENT for the operator's file, not a layer over it: during
+    an attempt the file the setup script wrote is the whole statement of how
+    this work runs, and the operator's isolation choice is none of the
+    attempt's business. A malformed or unreadable file is ``{}`` rather than an
+    exception -- a bash command must not fail because a settings file is
+    broken, and the caller that wrote it (the setup script) is the one that
+    reports it.
+    """
+    path = attempt_settings_path()
+    if path is None:
+        return {}
+    try:
+        import json
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    agent = raw.get("agent") if isinstance(raw, dict) else None
+    return dict(agent) if isinstance(agent, dict) else {}
+
+
 def _settings() -> dict:
+    agent = _attempt_settings()
+    if "container" in agent:
+        cfg = agent.get("container") or {}
+        return dict(cfg) if isinstance(cfg, dict) else {}
+    if attempt_settings_path() is not None:
+        # The attempt named a file and that file says nothing about containers:
+        # the answer is the default, never the operator's image.
+        return {}
     try:
         from delfin.user_settings import load_settings
         cfg = ((load_settings() or {}).get("agent") or {}).get("container") or {}
@@ -120,6 +197,10 @@ def _configured_mode() -> str:
             return ac._BASH_ISOLATION_OVERRIDE.strip().lower()
     except Exception:
         pass
+    agent = _attempt_settings()
+    if attempt_settings_path() is not None:
+        # The attempt's own file is the whole answer, as in `_settings`.
+        return str(agent.get("bash_isolation", "auto") or "auto").strip().lower()
     try:
         from delfin.user_settings import load_settings
         return str(((load_settings() or {}).get("agent") or {})
@@ -151,9 +232,18 @@ def _missing_image_reason(runtime: str, image: str) -> str:
 
 def choose() -> Choice:
     """The runtime and image a command would use, cached per process."""
-    global _CHOICE
-    if _CHOICE is not None:
+    global _CHOICE, _CHOICE_KEY
+    key = _settings_key()
+    if _CHOICE is not None and _CHOICE_KEY == key:
         return _CHOICE
+    # A different settings file than the cached one: the cached answer
+    # describes someone else's configuration. Recomputed, and the
+    # once-per-process notices go with it -- `_ANNOUNCED` suppresses the
+    # "container isolation was requested but ..." line so a session says it
+    # once, and a second attempt's fallback would otherwise be silent.
+    if _CHOICE is not None:
+        _ANNOUNCED.clear()
+    _CHOICE_KEY = key
     cfg = _settings()
     pref = str(cfg.get("runtime") or "auto").strip().lower()
     if pref != "auto" and pref not in RUNTIMES:

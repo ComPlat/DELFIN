@@ -158,7 +158,15 @@ def _write_settings(home: Path, entry: dict) -> Path:
     runtime = (os.environ.get(RUNTIME_ENV) or "").strip().lower()
     if runtime:
         container["runtime"] = runtime
-    settings = {"agent": {"bash_isolation": "container",
+    # The mode is the runner's own constant, imported rather than spelled
+    # again: the CLI sets the same value as the process override for the
+    # attempt (it cannot read this file, which does not exist yet when the
+    # engine is built), so a literal here could drift into a file that says
+    # "container" while the shell runs "auto". A missing import is not a
+    # reason to write a guess: the file is the attempt's whole statement of
+    # how it runs, and a wrong one is worse than a failed attempt.
+    from delfin.agent.cli_bench_public import ATTEMPT_BASH_ISOLATION
+    settings = {"agent": {"bash_isolation": ATTEMPT_BASH_ISOLATION,
                           "container": container}}
     home.mkdir(parents=True, exist_ok=True)
     path = home / ".delfin_settings.json"
