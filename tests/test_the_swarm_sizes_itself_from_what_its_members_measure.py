@@ -299,8 +299,8 @@ def test_a_large_swarm_takes_the_big_step(swarm):
     swarm["settings"](autoscale={"interval_s": 60, "min": 1, "max": 100})
     swarm["members"](tids=tuple(f"m{i}" for i in range(24)))
     swarm["seed"](24, clean=2)
-    for _ in range(24):
-        swarm["turn"]()
+    for i in range(24):
+        swarm["turn"](member_=f"m{i}")          # each member's OWN record
     out = guard.tick()["autoscale"]
     assert out["decision"] == "up", out
     assert out["target"] == 32 and out["target_before"] == 24, out
@@ -331,21 +331,28 @@ def test_a_stall_takes_one_step_down_at_once(swarm):
 
 
 def test_a_slow_answer_and_a_rate_limit_also_take_a_step_down(swarm):
-    """The other two signals the record carries: an answer past ``slow_s`` and
-    an endpoint that said 429. Both are counted per provider and per key."""
+    """The other two signals the record carries: an answer whose FIRST TOKEN
+    took past ``slow_s`` and an endpoint that said 429. Both are counted per
+    provider and per key. (The fixture used to mark this row ``ttft_ms=1_000``
+    with a 3-minute total -- a healthy endpoint and a busy member, which the
+    fixed judgement must NOT call slow: the total is the member's work.)"""
 
     auto = _autoscale()
     swarm["settings"](autoscale={"interval_s": 60, "min": 1, "max": 100},
                       key_pool={"p1": ["K1"]})
     swarm["members"](tids=tuple(f"m{i}" for i in range(12)), key="K1")
     swarm["seed"](12, clean=3)
-    swarm["turn"](member_="m0", total_ms=180_000, ttft_ms=1_000)
+    swarm["turn"](member_="m0", total_ms=180_000, ttft_ms=180_000)
     swarm["turn"](member_="m0", total_ms=2_000, error="429 Too Many Requests")
     out = guard.tick()["autoscale"]
     assert out["decision"] == "down", out
     assert out["slow"] == 1 and out["rate_limits"] == 1, out
     assert out["by_key"]["K1"]["slow"] == 1 and out["by_key"]["K1"]["rate_limit"] == 1, out
-    assert out["target"] == 8, out
+    # One key at per_key 8 bounds the size at 8: the stored 12 clamps to the
+    # ceiling FIRST (item 3), and the bad interval takes the step from there
+    # -- 8 - 4 = 4. Before the clamp the step ran off the un-clamped 12 and
+    # landed on 8, which happened to equal the ceiling.
+    assert out["target"] == 4, out
 
 
 def test_a_crash_is_not_a_stall(swarm):
