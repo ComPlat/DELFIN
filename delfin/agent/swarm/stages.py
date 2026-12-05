@@ -396,6 +396,22 @@ def advance(run: str, busy: set | None = None, *, start_real_run=None) -> list[d
             continue
         wt = Path(a["worktree"])
         res = wave._last_result(Path(a["log"]))
+        # A member that died before its first turn never ran anything: its
+        # start failed (an import that hung and was interrupted, a Python that
+        # could not start). That is infrastructure, not the member's failure,
+        # and it must not spend one of the three error resumes -- measured
+        # 2026-12-04: a start that hung in `import numpy` was resumed, held as
+        # endpoint-failed after three of them, and reported as if the member
+        # had answered badly. Classified here, where the tick's stage step
+        # decides what an ending means, and named with the start's own reason.
+        start_why = wave.never_started(Path(a["log"]))
+        if start_why:
+            if not (d / f"{tid}.start_failed").exists():
+                (d / f"{tid}.start_failed").write_text(start_why + "\n")
+                wave.record(run, "member_start_failed", tid, why=start_why[:200])
+            done.append({"id": tid, "did": "start failed",
+                         "why": f"ended before its first turn, so it never ran: {start_why}"})
+            continue
         # No result line at all: the session was killed (a stopped slice, an
         # OOM kill, a reboot), not finished. That is an outage like an
         # endpoint error; counted as an ending, ten killed integrators were
