@@ -44,9 +44,42 @@ byte-identical, and `run_full` iterates the same detectors over the same
 inputs (verified live: identical verdict bytes, not just registry equality).
 
 ### Clause 2 — fix is universal; each flag class has a root cause
-**Status: pending.**
-*(run: read detector for element/refcode/system-specific lists; classify each flag class in
-scratch/PR_W1.md with a root cause)*
+
+**Status: PASS.**
+
+**Universality.** No element-, refcode- or system-specific list is in the detector
+(`grep` over `too_short_bond_w1.py` for refcode/element names: no code hits — the
+only element names are the shipped band *keys* Fe–N, Mn–N, Mo–O, Ni–N, V–O, W–O in
+a comment about wide bands, i.e. data, not logic). Floors are keyed by element
+pair / bond order from the shipped COD band tables and apply to ANY structure:
+
+- `delfin/weddell/calibration/_org_bond_prior.json` — 32 `(pair, order)` bands,
+  `delfin/weddell/calibration/_ml_prior.json` — 760 `(metal, donor, kind)` bands
+  (counted from the shipped JSON: `"C|C|1", "C|O|1", ..., "C|N|3"` etc.).
+- `organic_floor` / `ml_floor` (too_short_bond_w1.py:147/168) look the band up by
+  key; where a `(pair, order)` band is not shipped the fallback is the always-on
+  absolute floor for that element pair; **no bond is flagged from a fabricated
+  length** — no shipped band ⇒ the bond is skipped, not guessed.
+- The element classes used to route bonds (`_ORG_ELEMS` in
+  `find_organic_bond_length.py:72`, `_CENTER`/`_MET` in
+  `find_ml_bond_length.py:81-95`, `_ME_DONORS`) are the structural element sets
+  shared with the always-on shipped detectors — with a documented fallback
+  (`_center_elems`: d/f-block metals, else any metal) so a rare main-group centre
+  is still handled. These are element *categories*, not per-system lists.
+
+**Flag classes and their root causes.**
+
+| flag class | root cause (stated in PR_W1.md) | mechanism |
+|---|---|---|
+| `w1_bond_too_short` (org) | a bond crushed below the p0.5 low edge of its shipped clean-crystal `(pair, order)` band — the injected 0.35 Å defect the always-on absolute-floor detector misses | `too_short_bond_w1.py:249-263`, `organic_floor` → band `lo` |
+| `w1_bond_too_short` (ml) | same, for an M-L bond against the `(metal, donor, kind)` band — the always-on detector excludes metals, so this is the only M-L floor | `too_short_bond_w1.py:265-280`, `ml_floor` |
+| `w1_ml_systematic` | the WHOLE coordination sphere deviating from the shipped medians in the same direction beyond `ML_SYS_MARGIN` (≥ `ML_SYS_MIN_BONDS` bonds) — a build/optimisation error, not single-bond variability (Jahn-Teller / trans-influence are the documented benign cases) | `too_short_bond_w1.py` part (b), per-centre grouping |
+
+**Honest limitation, stated in the report:** the wide sigma M-L bands (Fe–N, Mn–N,
+Mo–O, Ni–N, V–O, W–O) cannot carry a floor low enough for a single 0.35 Å
+shortening without flagging real crystal bonds — that single-bond case is
+deliberately NOT flagged (it is a real bond); the coordinated case is caught by
+`w1_ml_systematic`. PR_W1.md documents this, and Clause 3/4 test it.
 
 ### Clause 3 — hand-built normal-length bonds not flagged; shortened 0.35 Å flagged
 **Status: pending.**
