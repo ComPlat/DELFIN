@@ -1241,6 +1241,71 @@ def _check_state_files(ctx: dict) -> list[dict]:
     return rows
 
 
+def _check_specialist_presets(ctx: dict) -> list[dict]:
+    """Which specialist presets did NOT load, and why.
+
+    Why this check exists: ``subagents._build_preset_registry`` validates
+    every markdown preset and records the ones it refuses in
+    ``subagents.PRESET_LOAD_PROBLEMS`` (path -> reasons). A user preset is
+    refused outright for a problem that makes it unsafe or unresolvable,
+    and a shipped one is kept but recorded. Until this check, nothing in
+    the product read that record: the person saw a specialist documented
+    in ``docs/SPECIALIST_ACCEPTANCE.md`` and absent from ``/subagents``,
+    with the reason reachable only from a test.
+
+    Reading the record is also what makes it correct. It is derived data
+    (``_LoadProblemRecord._refresh``): the import-time build runs while
+    ``api_client`` may still be half-imported, so a preset can be refused
+    for a tool name the incomplete vocabulary had not seen. The first
+    read re-runs the build with the complete vocabulary and rebinds the
+    live ``SUBAGENT_PRESETS``. The doctor is a place that reads it every
+    time it runs, so ``delfin-agent doctor`` is now a way to ask the
+    question and get the answer the product actually has.
+
+    Deliberately prose-only, with no ``command``: the fix is the person's
+    own preset file, and no step this report could offer would edit it.
+    """
+    try:
+        from . import subagents as _sa
+    except Exception as exc:                            # noqa: BLE001
+        return [_row(
+            "specialist presets", WARN,
+            f"the preset registry could not be read: "
+            f"{type(exc).__name__}: {exc}",
+        )]
+    # One read of the record: this is what re-derives it (and the live
+    # registry with it) after the import graph has settled.
+    try:
+        problems = dict(_sa.PRESET_LOAD_PROBLEMS)
+    except Exception as exc:                            # noqa: BLE001
+        return [_row(
+            "specialist presets", WARN,
+            f"the preset load record could not be read: "
+            f"{type(exc).__name__}: {exc}",
+        )]
+    if not problems:
+        return [_row(
+            "specialist presets", PASS,
+            f"all {len(_sa.SUBAGENT_PRESETS)} specialist preset(s) loaded",
+        )]
+    rows: list[dict] = []
+    for path in sorted(problems):
+        reasons = tuple(problems[path])
+        # The registry key for a whole-graph problem is ``<registry>:name``
+        # rather than a file; the row says which is which instead of
+        # printing a path that does not exist.
+        where = ("the preset graph" if str(path).startswith("<registry>:")
+                 else _tilde(path))
+        rows.append(_row(
+            "specialist presets", WARN,
+            f"{where}: " + "; ".join(str(r) for r in reasons),
+            "this preset is NOT offered to the model. Fix the field named "
+            "above in that file, or delete it; a shipped preset is fixed "
+            "in the repository, not here.",
+        ))
+    return rows
+
+
 def _check_memory_store(ctx: dict) -> list[dict]:
     """~/.delfin writable — memory/credential/session stores live there."""
     delfin_dir = Path.home() / ".delfin"
@@ -1312,6 +1377,7 @@ def _check_tui(ctx: dict) -> list[dict]:
                  command="delfin-agent tui --setup")]
 
 
+
 # Names are looked up on the module at run time so tests can monkeypatch
 # a single ``_check_*`` function without rebuilding this table.
 _CHECK_ATTRS: tuple[tuple[str, str], ...] = (
@@ -1331,6 +1397,7 @@ _CHECK_ATTRS: tuple[tuple[str, str], ...] = (
     ("benchmark truth", "_check_benchmark"),
     ("memory store", "_check_memory_store"),
     ("state files", "_check_state_files"),
+    ("specialist presets", "_check_specialist_presets"),
     ("disk space", "_check_disk"),
     ("bash isolation", "_check_bash_isolation"),
     ("bash cage", "_check_bash_cage"),

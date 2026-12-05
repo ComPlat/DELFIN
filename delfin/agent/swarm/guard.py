@@ -321,6 +321,10 @@ def tick(*, start_tasks: bool = True) -> dict:
 
 def _tick(start_tasks: bool) -> dict:
     did: dict = {"runs": {}, "stopped": None}
+    # A real run's HOME and code copies that a killed harness left behind.
+    swept = wave._sweep_real_runs()
+    if swept:
+        did["swept"] = swept
     st = _load()
     lim = _limits()
     flag = _flag()

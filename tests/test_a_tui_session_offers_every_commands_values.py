@@ -31,9 +31,18 @@ def test_every_command_that_takes_arguments_has_values_or_a_usage(tmp_path):
                 assert choice["value"] and "\n" not in choice["value"], (c["name"], choice)
 
 
-def test_the_values_each_command_takes(tmp_path):
+def test_the_values_each_command_takes(tmp_path, monkeypatch):
     _write(tmp_path / "workspace" / ".delfin" / "commands" / "deploy.md",
            "---\ndescription: Ship it\nargument-hint: <environment>\n---\nDeploy $ARGUMENTS\n")
+    # A project command is offered only in a trusted workspace: granted the
+    # way /trust grant commands does, in the store the worker reads (its
+    # scratch state, DELFIN_SCRATCH_STATE from conftest.child_env).
+    from delfin.agent import workspace_trust as WT
+    monkeypatch.setattr(WT, "_trust_store_path", lambda: (
+        tmp_path / "child_scratch" / ".delfin" / "trusted_workspaces.json"))
+    WT.trust_workspace(tmp_path / "workspace", [WT.KIND_COMMANDS],
+                       actor=WT.ACTOR_USER)
+    monkeypatch.undo()
     with WorkerClient(tmp_path) as w:
         def values(command: str) -> list[str]:
             return [c["value"] for c in w.request("session.choices", {"what": "args", "command": command})["choices"]]
