@@ -204,8 +204,9 @@ def _load() -> dict:
     silently lifting every limit on a saturated model. So a file that exists
     and does not parse is:
 
-    * moved aside to ``.capacity.json.corrupt`` (the bytes are kept: whoever
-      reads the report can see what was there), and
+    * moved aside to ``.capacity.json.corrupt`` (the bytes are kept, so
+      whoever reads the report can see what was there; one such file, since
+      the most recent tear is the one that matters), and
     * rebuilt from the last row of ``capacity.jsonl``, the append-only audit,
       which is written before the state and survives a torn state write.
 
