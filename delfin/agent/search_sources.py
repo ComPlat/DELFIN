@@ -24,11 +24,14 @@ before. So this module asks, in parallel and under the search's one time limit:
 * Stack Exchange (Stack Overflow, Unix & Linux, Matter Modeling), whose public
   API needs no key;
 * GitHub's repository search, for a question that names a language or a
-  tool, never for a compound name; and -- where the question carries an
-  error string or a program's keyword words -- its ISSUE search, because a
-  program's own tracker is where its error messages are answered;
+  tool, never for a compound name; and -- where the question carries a real
+  error text (a quoted message, or at least two specific error words) -- its
+  ISSUE search, asked with the narrowed error text and never with the whole
+  question, because a program's own tracker is where its errors are
+  answered and a private question has no business there;
 * a general web metasearch through the ``ddgs`` library -- OFF unless the
-  person switches it on in the Settings tab (``agent.web_metasearch``), never
+  person switches it on by name (the setting ``agent.web_metasearch``, or
+  ``DELFIN_WEB_METASEARCH=on`` for a scripted run), never
   because the library happens to be installed: it asks third-party engines
   under a browser identity of its own, which is not what a tool that says it
   is DELFIN may do unasked. When it is switched on it reaches the large
@@ -39,13 +42,16 @@ Words are stemmed the way the index stems them (``porter_stem``: the
 snowball ``porter`` algorithm Sphinx runs, so ``optimization`` asks for
 ``optim``), and split the way Sphinx splits a page, so ``B3LYP-D3(BJ)
 def2-TZVP`` is looked up as ``b3lyp``, ``d3``, ``bj``, ``def2``, ``tzvp``.
-Every host asked is on one declared list (``DOCS``, ``SE_SITES``, the two
-GitHub endpoints and the engine in ``web_tools``).
+Every host asked is on one declared list, and the list is what the fetch that
+runs is held to: ``search_hosts()`` collects the manual bases in ``DOCS`` and
+the fixed APIs, and ``undeclared_host_reason`` refuses any other URL inside
+the wrappers ``_gather_and_rank`` and ``_manual_hits`` hand their sources.
+Declaring a source is therefore not enough to reach it.
 
 
 Every request but the metasearch goes through ``web_tools._fetch_bytes`` (the
 same URL and redirect checks as every other fetch) and to a host named in
-``SEARCH_HOSTS``; the metasearch sends only the query, which ``web_search``
+``search_hosts()``; the metasearch sends only the query, which ``web_search``
 has already checked for secrets, and only to the engines named in
 ``METASEARCH_BACKENDS`` -- never to whatever list the library decides on.
 
@@ -116,7 +122,7 @@ _QUOTED = re.compile(r"[\"'`]([^\"'`]{3,200})[\"'`]")
 _ERROR_WORDS = frozenset({
     "error", "errors", "failed", "failure", "fatal", "abort", "aborted",
     "terminated", "crash", "crashed", "exception", "traceback", "segfault",
-    "warning", "denied", "refused", "unable", "cannot", "invalid", "not",
+    "warning", "denied", "refused", "unable", "cannot", "invalid",
     "segmentation", "nan", "diverged", "convergence", "converged", "timeout",
     "killed", "missing", "unknown", "unsupported", "overflow", "underflow",
 })
@@ -144,19 +150,47 @@ def error_text(text: str) -> str:
     return ""
 
 
-def names_error(text: str) -> bool:
-    """Whether *text* carries an error string or a program's keyword words."""
-    words = set(re.findall(r"\w+", (text or "").lower()))
-    return bool(words & (_ERROR_WORDS | _CODE_WORDS))
+def error_words(text: str) -> list[str]:
+    """The content words of *text* that say what went wrong, in order.
+
+    ``terms`` already drops the stopwords, and that matters here: ``not`` sits
+    in both ``STOPWORDS`` and ``_ERROR_WORDS``, so counting the raw word set
+    made "why is my ORCA job not starting" read as an error question whose
+    query is the single word ``not``.
+    """
+    return [w for w in terms(text) if w in _ERROR_WORDS]
+
+
+def carries_error_text(text: str) -> bool:
+    """Whether *text* carries a real error text: a quoted message, or at
+    least two specific error words.
+
+    Measured 2026-12-05: the gate was a bare membership test over the error
+    and code words, which `input`, `output`, `status`, `log` and the stopword
+    `not` all satisfy. It read "ORCA optimisation of
+    tris(bipyridine)ruthenium(II) for my unpublished complex" as an error
+    question and sent it whole to ``api.github.com/search/issues``. A quoted
+    message is what a person pastes from a program; two specific error words
+    are what a question about one says in its own words.
+    """
+    if error_text(text):
+        return True
+    return len(error_words(text)) >= 2
 
 
 def error_query(text: str) -> str:
-    """The shortest query that finds earlier questions about *text*.
+    """The shortest query that finds earlier questions about *text*, or "".
 
-    A quoted message wins (it is what the person copied); otherwise the
-    content words are narrowed to the ones that say what went wrong, capped
-    so the query stays short enough for a search that ranks by relevance.
+    Empty when *text* carries no real error text (``carries_error_text``):
+    there is then nothing to narrow to, and narrowing anyway sent the CREST
+    question "crest conformer sampling keywords" to a tracker as ``keywords``
+    (measured 2026-12-05), which finds every keyword question ever asked. A
+    quoted message wins (it is what the person copied); otherwise the content
+    words are narrowed to the ones that say what went wrong, capped so the
+    query stays short enough for a search that ranks by relevance.
     """
+    if not carries_error_text(text):
+        return ""
     quoted = error_text(text)
     if quoted:
         return quoted
@@ -167,33 +201,16 @@ def error_query(text: str) -> str:
 
 #: What a Sphinx index's HTML pages are served as, and where the manual's own
 #: searchable text is. CREST's documentation is a Jekyll site running
-#: just-the-docs: its keyword pages and its search data are files of the
-#: ``crest-docs`` repository, so a CREST question reads them from there rather
-#: than from a search index the site does not have.
+#: just-the-docs: its search data (a row per section) is read from the site
+#: itself, because the site has no Sphinx ``searchindex.js``.
 CREST_DOCS_BASE = ("https://crest-lab.github.io/crest-docs", "crest-lab/crest-docs")
-#: The CREST keyword, input-file and example pages, in the repository, which is
-#: the one address a fetch may reach without the site's DNS. Each entry is
-#: (page title, path in the repository).
-CREST_PAGES: tuple[tuple[str, str], ...] = (
-    ("CREST keywords", "page/documentation/keywords.md"),
-    ("CREST input files", "page/documentation/inputfiles.md"),
-    ("CREST input-file examples", "page/documentation/inputfiles_examples.md"),
-    ("CREST coordinates", "page/documentation/coords.md"),
-    ("CREST QCQ keywords", "page/documentation/qcg_keywords.md"),
-    ("CREST MSREACT keywords", "page/documentation/msreact_keywords.md"),
-    ("CREST standard calculation", "page/examples/standard.md"),
-    ("CREST optimisation", "page/examples/standard_opt.md"),
-    ("CREST single point", "page/examples/standard_sp.md"),
-    ("CREST conformer sampling", "page/examples/sampling.md"),
-    ("CREST sorting", "page/examples/sorting.md"),
-    ("CREST IRMSD", "page/examples/irmsd.md"),
-    ("CREST MECP", "page/examples/mecp.md"),
-    ("CREST with ORCA", "page/examples/orca.md"),
-    ("CREST with a machine-learned potential", "page/examples/mlip.md"),
-    ("CREST installation", "page/installation/install_basic.md"),
-    ("CREST workflows", "page/overview/workflows.md"),
-)
-CREST_RAW = "https://raw.githubusercontent.com/crest-lab/crest-docs/main/"
+#: REMOVED 2026-12-05: ``CREST_PAGES`` and ``CREST_RAW`` named the markdown
+#: sources under ``raw.githubusercontent.com``. Nothing ever fetched them --
+#: ``crest_docs_search`` reads ``CREST_DOCS_BASE``'s ``search-data.json`` --
+#: so the declaration only put an address on the host list that no request
+#: could reach, while the host that WAS reached
+#: (``crest-lab.github.io`` via ``CREST_DOCS_BASE``) was on no list at all.
+#: The list is now only what is fetched; see ``search_hosts``.
 
 
 #: The vowels of the snowball ``porter`` algorithm (``g_v``); a masked ``Y``
@@ -380,8 +397,8 @@ DOCS: tuple[tuple[str, str, frozenset], ...] = (
                 "alpb", "gbsa"})),
     ("CENSO documentation", "https://xtb-docs.readthedocs.io/en/latest/",
      frozenset({"censo", "censo2rc", "crst", "nmrplot", "uvvisplot", "c2anmr"})),
-    ("CREST documentation", CREST_RAW, frozenset({"crest", "imec", "mecp",
-                                                  "irmsd", "cregen", "crestopt"})),
+    ("CREST documentation", CREST_DOCS_BASE[0], frozenset({"crest", "imec", "mecp",
+                                                           "irmsd", "cregen", "crestopt"})),
     ("Python documentation", "https://docs.python.org/3/",
      frozenset({"python"})),
 )
@@ -396,10 +413,13 @@ _INDEX_LOCK = threading.Lock()
 def search_hosts() -> tuple[str, ...]:
     """Every host ``web_search`` itself may contact, and the only ones.
 
-    The three manual bases come from ``DOCS``; the rest are fixed APIs. A
-    query is a private thing (a compound name, an error message), so the list
-    is declared in one place and a test drives a search against it: adding a
-    third party means editing this tuple, which is the point of it existing.
+    The manual bases come from ``DOCS`` -- so a source's declaration IS its
+    permission, and the CREST base (``crest-lab.github.io``) is on the list
+    because that is the host that is fetched; the rest are fixed APIs. A query
+    is a private thing (a compound name, an error message), so the list is
+    declared in one place and enforced in ``undeclared_host_reason``, which the
+    fetch wrappers of ``web_tools`` call: adding a third party means editing
+    this tuple, which is the point of it existing.
     """
     hosts = {"duckduckgo.com", "api.duckduckgo.com", "api.stackexchange.com",
              "api.github.com", "api.openalex.org", "en.wikipedia.org",
@@ -409,6 +429,36 @@ def search_hosts() -> tuple[str, ...]:
         if host:
             hosts.add(host)
     return tuple(sorted(hosts))
+
+
+def undeclared_host_reason(url: str) -> Optional[str]:
+    """Why *url* may not be fetched by a search, or None when it may.
+
+    A declaration nobody checks is documentation, not a boundary: the CREST
+    question was answered by fetching ``crest-lab.github.io``, a host that was
+    on no list, and ``raw.githubusercontent.com`` sat on the list although no
+    request ever reached it (both measured 2026-12-05). This is called from the
+    fetch wrappers ``_gather_and_rank`` and ``_manual_hits`` hand their
+    sources, so the list is what the running request is held to rather than
+    what the module happens to contain.
+
+    ``file://`` URLs pass: DELFIN's own documentation is read from the local
+    checkout and never leaves the machine. A URL without a host is refused
+    here rather than guessed at.
+    """
+    try:
+        parsed = urllib.parse.urlparse(str(url or ""))
+    except Exception as exc:
+        return f"this URL could not be parsed ({exc})"
+    if parsed.scheme == "file":
+        return None
+    host = (parsed.hostname or "").strip().lower()
+    if not host:
+        return f"this URL names no host ({str(url)[:80]!r})"
+    if host in search_hosts():
+        return None
+    return (f"{host!r} is not on the declared search hosts "
+            f"({', '.join(search_hosts())})")
 
 
 #: Words that say "this is a programming question", the only ones that send a
@@ -764,17 +814,63 @@ def _json(body: bytes) -> dict:
 #: Keyless access is 300 requests a day per address, and on a cluster login
 #: node that address is shared, so the quota is spent by other people.
 _SE_BACKOFF_UNTIL: dict[str, float] = {}
-_SE_QUOTA_SPENT = False
+#: When the spent quota is forgotten: the API's own day is UTC, so the first
+#: answer after the next UTC midnight may be asked for. Measured 2026-12-05: a
+#: plain ``True`` was never cleared, so one zero quota turned Stack Exchange
+#: off for the rest of a long-lived process -- a dashboard or agent session
+#: that ran over midnight lost the source although its quota had reset.
+_SE_QUOTA_RESET_AT: Optional[float] = None
 _SE_LOCK = threading.Lock()
+
+
+def _utc_now() -> float:
+    """Seconds on the UTC wall clock, as a seam a test can move."""
+    return time.time()
+
+
+def _next_utc_midnight(now: Optional[float] = None) -> float:
+    """The UTC midnight after *now* (seconds since the epoch)."""
+    now = _utc_now() if now is None else now
+    return (math.floor(now / 86400.0) + 1) * 86400.0
+
+
+def _quota_is_spent() -> bool:
+    """Whether the remembered quota is still spent; clears it after the reset.
+
+    The quota is per UTC day, so a "spent" flag without a clock is a promise
+    the API does not make: it is held only until the next UTC midnight.
+    """
+    global _SE_QUOTA_RESET_AT
+    with _SE_LOCK:
+        reset_at = _SE_QUOTA_RESET_AT
+        if reset_at is None:
+            return False
+        if _utc_now() >= reset_at:
+            _SE_QUOTA_RESET_AT = None
+            return False
+    return True
+
+
+def _quota_reset_left() -> float:
+    """Seconds until the remembered reset, 0 when nothing is remembered.
+
+    Locked on its own: ``stack_exchange_paused`` used to read the global a
+    second time outside the lock, so a concurrent ``forget`` could turn the
+    value back into ``None`` between the two reads.
+    """
+    with _SE_LOCK:
+        reset_at = _SE_QUOTA_RESET_AT or 0.0
+    return max(0.0, reset_at - _utc_now())
 
 
 def stack_exchange_paused(site: str = "") -> Optional[str]:
     """Why Stack Exchange (or one ``site`` of it) may not be asked now, or
     None. Empty ``site`` asks about the whole API."""
     now = time.monotonic()
+    if _quota_is_spent():
+        return ("the API quota is spent until the next UTC midnight "
+                f"({_quota_reset_left():.0f} s)")
     with _SE_LOCK:
-        if _SE_QUOTA_SPENT:
-            return "the API quota is spent"
         until = _SE_BACKOFF_UNTIL.get(site or "") or _SE_BACKOFF_UNTIL.get("")
     if until and until > now:
         return f"backing off for another {until - now:.0f} s"
@@ -783,7 +879,7 @@ def stack_exchange_paused(site: str = "") -> Optional[str]:
 
 def _note_se_answer(site: str, data: dict) -> None:
     """Record what a Stack Exchange answer said about asking again."""
-    global _SE_QUOTA_SPENT
+    global _SE_QUOTA_RESET_AT
     backoff = int(data.get("backoff") or 0)
     quota = data.get("quota_remaining", None)
     with _SE_LOCK:
@@ -795,17 +891,20 @@ def _note_se_answer(site: str, data: dict) -> None:
         if quota is not None:
             try:
                 if int(quota) <= 0:
-                    _SE_QUOTA_SPENT = True
+                    # Remember WHEN, not merely that: the API's quota resets
+                    # at the next UTC midnight.
+                    _SE_QUOTA_RESET_AT = max(_SE_QUOTA_RESET_AT or 0.0,
+                                             _next_utc_midnight())
             except (TypeError, ValueError):
                 pass
 
 
 def forget_stackexchange_pause() -> None:
     """Forget every recorded pause (a new day, a test, a fresh key)."""
-    global _SE_QUOTA_SPENT
+    global _SE_QUOTA_RESET_AT
     with _SE_LOCK:
         _SE_BACKOFF_UNTIL.clear()
-        _SE_QUOTA_SPENT = False
+        _SE_QUOTA_RESET_AT = None
 
 
 def stackexchange_search(query: str, site: str, fetch: Callable,
@@ -911,7 +1010,7 @@ METASEARCH_BACKENDS = ("bing", "brave", "duckduckgo", "mojeek", "wikipedia")
 
 
 def metasearch_enabled() -> bool:
-    """Whether the person switched the metasearch on (Settings tab).
+    """Whether the person switched the metasearch on by name.
 
     OFF unless asked for by name: ``agent.web_metasearch`` in the settings
     file, or ``DELFIN_WEB_METASEARCH=on`` for a scripted run. An installed
@@ -998,11 +1097,15 @@ def gather(query: str, fetch: Callable, timeout_for: Callable[[], Optional[float
         else:
             jobs[label] = (lambda t, label=label, base=base:
                            docs_search(query, label, base, fetch, t))
-    # An error string or a program's own words are answered by earlier
-    # questions, so those are asked with the narrowed text rather than with
-    # the whole paste ("ORCA terminated normally is missing ..." finds
-    # nothing as one long query).
-    asked = error_query(query) if names_error(query) else query
+    # A real error text -- a quoted message, or at least two specific error
+    # words -- is what Stack Exchange and GitHub's issue search are asked
+    # about, and they are asked with the narrowed text rather than with the
+    # whole paste ("ORCA terminated normally is missing ..." finds nothing as
+    # one long query). ``error_query`` is "" when there is nothing real to
+    # narrow to, so a caller can still choose the question itself; GitHub's
+    # issue search treats that "" as "do not ask me at all".
+    asked = error_query(query)
+    narrowed = asked or query
     # The general programming places (Stack Overflow; GitHub below) only for
     # a question that reads like code or an error message: any other
     # question -- a compound, a person's plan -- would reach two more third
@@ -1010,8 +1113,12 @@ def gather(query: str, fetch: Callable, timeout_for: Callable[[], Optional[float
     code = code_question(query) or names_code(qterms)
     for site, keys in SE_SITES:
         if (qterms & keys) if keys else code:
-            jobs[f"stackexchange:{site}"] = (lambda t, site=site:
-                                             stackexchange_search(asked, site, fetch, t))
+            # Never an empty query: a site asked only because the question
+            # reads like code is asked with the question when no error text
+            # was found ("why is my ORCA job not starting" used to leave the
+            # error narrowing to word "not", and to send nothing).
+            jobs[f"stackexchange:{site}"] = (lambda t, site=site, q=narrowed:
+                                             stackexchange_search(q, site, fetch, t))
     # GitHub's repository search is asked only for a question that names a
     # language or a tool. Every question used to be sent there, which put a
     # private compound name in front of a code host that had nothing to say
@@ -1020,10 +1127,14 @@ def gather(query: str, fetch: Callable, timeout_for: Callable[[], Optional[float
     if code:
         jobs["github"] = lambda t: github_search(query, fetch, t)
     # Its ISSUE search answers a different question -- a program's own error
-    # message -- so it is asked where the question names a program, on the
-    # narrowed text: the two gates are independent, and a chemistry question
-    # reaches neither.
-    if qterms & {w for _, _, keys in DOCS for w in keys}:
+    # message -- so it needs BOTH a program named in the question and a real
+    # error text to narrow to, and it is sent nothing but that narrowed text.
+    # The gate used to be the bare presence of a program word, so a private
+    # chemistry question naming a program was sent whole to a code host
+    # (measured 2026-12-05: "ORCA optimisation of
+    # tris(bipyridine)ruthenium(II) for my unpublished complex" reached
+    # ``api.github.com/search/issues`` verbatim).
+    if asked and (qterms & {w for _, _, keys in DOCS for w in keys}):
         jobs["github:issues"] = lambda t: github_issue_search(asked, fetch, t)
     jobs["web"] = lambda t: metasearch(query, t, max_results)
     # Hits already found by the caller (DELFIN's own documentation, read from
