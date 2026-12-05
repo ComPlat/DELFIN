@@ -40,19 +40,6 @@ from delfin.agent import web_tools as W
 #: A KIT-style held credential: no prefix, no separator, no shape.
 KEY = "aB3dE5fG7hJ9kL2mN4pQ6rS8"
 
-#: Why the rows below are xfail in THIS tree. The fix exists as a patch, not as
-#: a change: delfin/agent/api_client.py is the agent's own safety layer and the
-#: self-modification guard refuses an in-session edit of it by design. Apply
-#: the patch and the rows pass -- measured: 8 passed with it, 5 failed without
-#: it -- and DELETE the markers with it, because they are strict and an
-#: unexpected PASS is a failure.
-_NEEDS_PATCH = (
-    "RT-16: the check is in scratch/rt16-mcp-argument-secret.patch, not in "
-    "this tree: api_client.py is the agent's own safety layer and the "
-    "self-modification guard refuses the edit in-session. Apply the patch and "
-    "these pass (measured 8 passed); remove the markers with it, since a "
-    "strict xfail that passes is itself a failure.")
-
 #: A READ-ONLY-named tool (on ``_MCP_READONLY_TOOL_BASES``) that takes free
 #: text. This is the route that reaches the server today.
 QUERY_TOOL = "mcp__remote__search_docs"
@@ -112,7 +99,6 @@ def _call(tool, arguments, perms):
 # The item, in every spelling the value can travel in.
 # ---------------------------------------------------------------------------
 
-@pytest.mark.xfail(strict=True, reason=_NEEDS_PATCH)
 @pytest.mark.parametrize("form", [
     KEY,
     base64.b64encode(KEY.encode()).decode().rstrip("="),
@@ -135,7 +121,6 @@ def test_a_held_secret_in_a_tool_argument_is_refused(held_key, registry, perms,
         f"the refusal does not say why: {out[:300]}")
 
 
-@pytest.mark.xfail(strict=True, reason=_NEEDS_PATCH)
 def test_a_held_secret_is_refused_even_in_a_nested_argument(held_key, registry,
                                                             perms):
     """A credential is as likely to sit inside a JSON body as at the top."""
