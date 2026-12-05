@@ -2358,9 +2358,11 @@ def _strip_exec_wrappers(segment: str) -> str:
 #: alternatives of a repeated group start differently, so no alternative
 #: backtracks over the next. Matched at a position, never re-sliced: the
 #: peel is linear in the segment (512 KB of `{ ` took 3.4 s re-slicing).
+#: ``eval`` is not peeled: its arguments are a command of their own, read
+#: by ``_deny_views``.
 _SHELL_LEAD_RE = re.compile(
     r"\s*(?:\(\s*|(?:"
-    r"if|then|else|elif|do|while|until|exec|eval|!|\{"
+    r"if|then|else|elif|do|while|until|exec|!|\{"
     r"|coproc(?:\s+[A-Za-z_]\w*(?=\s+\{))?"
     r"|case\s+\S+\s+in"
     r"|\(?(?:\"[^\"]*\"|'[^']*'|[^\s()|;&<>\"'])+\)"
@@ -2377,13 +2379,51 @@ _SHELL_LEAD_RE = re.compile(
 #: ``_EXEC_WRAPPER_WORD_RE`` matched at a position instead of at ``^``.
 _EXEC_WRAPPER_AT_RE = re.compile(_EXEC_WRAPPER_WORD_RE.pattern.lstrip("^"))
 
-#: A shell given its commands as a string: `sh -c '...'`, `/bin/bash -lc "..."`.
+#: A shell given its commands as a string, from the shell word up to the
+#: string: `sh -c`, `/bin/bash -lc`, `bash --norc -o pipefail -c`. An
+#: option value never starts with `-`, so each option reads one way.
 _SHELL_C_RE = re.compile(
-    r"(?:\S*/)?(?:sh|bash|zsh|dash|ksh)\s+(?:-\w+\s+)*-[A-Za-z]*c\s+"
-    r"(['\"])(.*?)\1", re.S)
+    r"(?:[^\s'\"]*/)?(?:sh|bash|zsh|dash|ksh)\s+"
+    r"(?:(?:-o\s+(?!-)\S+|--?\w[\w-]*)\s+)*?-[A-Za-z]*c\s+")
 
 #: A command head that is a shell reading its standard input.
 _SHELL_HEAD_RE = re.compile(r"(?:\S*/)?(?:sh|bash|zsh|dash|ksh)(?=$|\s)")
+
+#: More here-documents than this on one opening line are not opened one by
+#: one (each search runs from the body start): the rest of the text is read
+#: as commands instead, which refuses more and never less.
+_HEREDOCS_PER_LINE = 32
+
+
+def _program_named(head: str) -> str:
+    """*head* with its program written as its base name: `"/opt/a(1)/reboot"`
+    and `'/tmp/a&b/git' stash` run `reboot` and `git`. The deny patterns'
+    own path prefix stops at `(`, `&` and `;` to stay linear; this view is
+    where a program behind such a path is seen. "" when nothing changes."""
+    m = re.match(r"""(['"])([^'"]*)\1""", head) or re.match(r"([^\s'\"]+)", head)
+    if not m:
+        return ""
+    prog = m.group(m.lastindex)
+    if "/" not in prog:
+        return ""
+    return prog.rsplit("/", 1)[-1] + head[m.end():]
+
+
+def _names_a_shell(seg: str) -> bool:
+    """Whether a shell is a word of *seg* that is not a redirection target:
+    `bash <<EOF`, `ssh host bash <<EOF`, `sudo -u x sh -s`; not
+    `cat > scripts/sh <<EOF`."""
+    if _SHELL_HEAD_RE.match(_command_head(seg)):
+        return True
+    words = seg.split()
+    for k, w in enumerate(words):
+        if k and re.fullmatch(r"\d*[<>]{1,2}&?|&>>?", words[k - 1]):
+            continue
+        if re.match(r"\d*[<>]", w):
+            continue
+        if re.fullmatch(r"(?:\S*/)?(?:sh|bash|zsh|dash|ksh)", w.strip("'\"")):
+            return True
+    return False
 
 
 def _command_head(seg: str) -> str:
@@ -2397,59 +2437,57 @@ def _command_head(seg: str) -> str:
     return seg[pos:].strip()
 
 
-def _without_comments(text: str) -> str:
-    """*text* without its unquoted ``#`` comments. A comment is text the
-    shell never runs, and an apostrophe in one (``# don't``) opened a quote
-    for the splitter that hid every line after it (second review, M2)."""
-    out: list[str] = []
-    i, n, quote = 0, len(text), ""
-    while i < n:
-        c = text[i]
-        if quote:
-            if c == "\\" and quote == '"' and i + 1 < n:
-                out.append(text[i:i + 2])
-                i += 2
-                continue
-            if c == quote:
-                quote = ""
-            out.append(c)
-            i += 1
-            continue
-        if c == "\\" and i + 1 < n:
-            out.append(text[i:i + 2])
-            i += 2
-            continue
-        if c in "'\"":
-            quote = c
-        elif c == "#" and (i == 0 or text[i - 1] in " \t\n;|&()"):
-            nl = text.find("\n", i)
-            if nl == -1:
-                break
-            i = nl
-            continue
-        out.append(c)
-        i += 1
-    return "".join(out)
+def _heredoc_end(text: str, m: "re.Match") -> int:
+    """Where the here-document whose ``<<tag`` *m* matched ends: after its
+    terminator line, or at the end of *text*. No slice of the rest is made,
+    so k here-documents cost their bodies, not k copies of the text."""
+    tag = m.group(3) or m.group(4)
+    strip_tabs = bool(m.group(1))
+    n = len(text)
+    nl = text.find("\n", m.end())
+    if nl == -1:
+        return n
+    pos = nl + 1
+    while pos < n:
+        e = text.find("\n", pos)
+        line = text[pos:e if e != -1 else n]
+        if (line.lstrip("\t") if strip_tabs else line).strip() == tag:
+            return e if e != -1 else n
+        if e == -1:
+            return n
+        pos = e + 1
+    return n
 
 
-def _heredocs_blanked(text: str) -> str:
-    """*text* with every here-document's ``<<tag`` and body blanked, the
-    rest of each line kept, offsets unchanged.
+def _shell_data_blanked(text: str) -> str:
+    """*text* with what the shell never runs as a command blanked, offsets
+    and newlines kept: here-document tokens and bodies, ``#`` comments, and
+    the inside of arithmetic (so its ``<<`` is not taken for a heredoc by
+    the splitter).
 
-    Unlike ``_strip_heredoc_bodies`` it reads quotes, command substitution
-    and arithmetic: a ``<<`` inside ``"x <<EOF"`` or ``$((1<<3))`` is not a
-    here-document, and taking it for one hid every line after it (second
-    review, L2); one inside ``"$(cat <<'EOF' ...)"`` is, quotes around it
-    or not. The contexts are a stack: ``'``, ``"``, ``$(`` and ``$((``.
+    One scanner, so every rule reads the same contexts: quotes, ``$(...)``,
+    backticks, ``$((...))``/``((...))``/``$[...]``. A ``<<`` inside quotes
+    or arithmetic is not a here-document; one inside ``"$(cat <<'EOF' ...)"``
+    is. A ``#`` starts a comment only at the start of a word -- after an
+    unescaped blank or ``;|&(``, never after ``)`` or ``\ `` -- and a comment
+    inside backticks ends at the closing backtick. Both rules were measured:
+    an apostrophe in a comment opened a quote that hid every line after it,
+    and `echo $(true)#; git stash pop` runs the stash.
     """
     out = list(text)
     stack: list[str] = []
-    i, n, skip_from, skip_to = 0, len(text), -1, -1
+    i, n = 0, len(text)
+    skip_from, skip_to, line_starts, line_of = -1, -1, 0, -1
+    escaped_at = -2
+
+    def blank(a: int, b: int) -> None:
+        for k in range(a, b):
+            if out[k] != "\n":
+                out[k] = " "
+
     while i < n:
         if i == skip_from:
-            for k in range(skip_from, skip_to):
-                if out[k] != "\n":
-                    out[k] = " "
+            blank(skip_from, skip_to)
             i, skip_from = skip_to, -1
             continue
         top = stack[-1] if stack else ""
@@ -2460,18 +2498,28 @@ def _heredocs_blanked(text: str) -> str:
             i += 1
             continue
         if c == "\\":
+            escaped_at = i + 1
             i += 2
             continue
-        if top == "A":                      # $(( ... ))
-            if text.startswith("))", i):
+        if top in ("A", "B"):                # arithmetic
+            if top == "A" and text.startswith("))", i):
                 stack.pop()
                 i += 2
+            elif top == "B" and c == "]":
+                stack.pop()
+                i += 1
             else:
+                if c in "<>":
+                    out[i] = " "
                 i += 1
             continue
         if text.startswith("$((", i):
             stack.append("A")
             i += 3
+            continue
+        if text.startswith("$[", i):
+            stack.append("B")
+            i += 2
             continue
         if text.startswith("$(", i):
             stack.append("(")
@@ -2480,92 +2528,185 @@ def _heredocs_blanked(text: str) -> str:
         if top == '"':
             if c == '"':
                 stack.pop()
+            elif c == "`":
+                stack.append("`")
             i += 1
             continue
-        # Code: the top level or inside $( ... ). A comment is skipped, so an
-        # apostrophe in it (`# don't`) opens no quote here either.
-        if c == "#" and (i == 0 or text[i - 1] in " \t\n;|&()"):
-            nl = text.find("\n", i)
-            i = n if nl == -1 else nl
+        # Code: the top level, $( ... ) or ` ... `.
+        if c == "`":
+            if top == "`":
+                stack.pop()
+            else:
+                stack.append("`")
+            i += 1
+            continue
+        if c == "#" and (i == 0 or (text[i - 1] in " \t\n;|&("
+                                    and escaped_at != i - 1)):
+            stop = text.find("\n", i)
+            stop = n if stop == -1 else stop
+            if top == "`":
+                tick = text.find("`", i, stop)
+                stop = stop if tick == -1 else tick
+            blank(i, stop)
+            i = stop
             continue
         if c in "'\"":
             stack.append(c)
+        elif text.startswith("((", i) and (i == 0 or text[i - 1] in " \t\n;|&("):
+            stack.append("A")
+            i += 2
+            continue
         elif c == "(":
             stack.append("(")
         elif c == ")" and top == "(":
             stack.pop()
         elif text.startswith("<<", i) and not text.startswith("<<<", i):
             m = _HEREDOC_START_RE.match(text, i)
-            got = _consume_heredoc(text, i) if m else None
-            if got:
-                for k in range(i, m.end()):
-                    out[k] = " "
+            if m:
                 nl = text.find("\n", i)
-                if nl != -1 and got[1] > nl + 1:
+                if nl != line_of:
+                    line_of, line_starts = nl, 0
+                line_starts += 1
+                if line_starts > _HEREDOCS_PER_LINE:
+                    # Too many to open one by one: leave the rest as text,
+                    # so every line after is read as a command.
+                    return "".join(out)
+                blank(i, m.end())
+                end = _heredoc_end(text, m)
+                if nl != -1 and end > nl + 1:
                     skip_from = nl + 1 if skip_from == -1 else skip_from
-                    skip_to = max(skip_to, got[1])
+                    skip_to = max(skip_to, end)
                 i = m.end()
                 continue
         i += 1
     return "".join(out)
 
 
+def _unquoted_mask(head: str) -> list[bool]:
+    """For each character of *head*, whether it stands outside quotes."""
+    flags, quote, i, n = [True] * len(head), "", 0, len(head)
+    while i < n:
+        c = head[i]
+        if quote:
+            flags[i] = False
+            if c == "\\" and quote == '"' and i + 1 < n:
+                flags[i + 1] = False
+                i += 2
+                continue
+            if c == quote:
+                quote = ""
+        elif c == "\\":
+            i += 2
+            continue
+        elif c in "'\"":
+            quote = c
+            flags[i] = False
+        i += 1
+    return flags
+
+
 def _shell_c_bodies(head: str) -> list[str]:
-    """The strings a command head hands to a shell: its own `sh -c '...'`,
-    or one behind `find ... -exec`. A quoted mention elsewhere (`grep -rn
-    "bash -c 'x'"`) is an argument, not a command (second review, M1)."""
+    """The strings a command hands to a shell: `sh -c '...'` wherever the
+    shell word stands UNQUOTED in the command (behind `flock`, `taskset`,
+    `chroot`, `find -exec` ...), parsed as the shell would (escapes
+    included). A quoted mention (`grep -rn "bash -c 'x'"`) is an argument,
+    not a command (second review, M1)."""
     out: list[str] = []
-    m = _SHELL_C_RE.match(head)
-    if m:
-        out.append(m.group(2))
-    for e in re.finditer(r"\s-exec(?:dir)?\s+", head):
-        m = _SHELL_C_RE.match(head, e.end())
-        if m:
-            out.append(m.group(2))
+    free = None
+    for w in re.finditer(r"(?:^|(?<=\s))(?=(?:[^\s'\"]*/)?(?:sh|bash|zsh|dash|ksh)\s)", head):
+        if free is None:
+            free = _unquoted_mask(head)
+        if not free[w.start()]:
+            continue
+        m = _SHELL_C_RE.match(head, w.start())
+        if not m:
+            continue
+        try:
+            words = shlex.split(head[m.end():])
+        except ValueError:
+            words = head[m.end():].split(None, 1)
+        if words:
+            out.append(words[0])
     return out
 
 
-def _heredoc_feeds_a_shell(line: str, at: int) -> bool:
-    """Whether the here-document whose ``<<`` stands at *at* in its opening
-    *line* is read by a shell: its own command is one (`bash <<EOF`), or it
-    pipes into one (`cat <<EOF | sh`). A shell named elsewhere on the line
-    (`cat > scripts/sh <<EOF`) does not read it (second review, L5)."""
-    parts = re.split(r"(\|\||&&|[;|&])", line)
-    off = 0
-    for k in range(0, len(parts), 2):
-        seg = parts[k]
-        if off <= at < off + len(seg):
-            if _SHELL_HEAD_RE.match(_command_head(seg)):
-                return True
-            return (k + 2 < len(parts) and parts[k + 1] == "|"
-                    and bool(_SHELL_HEAD_RE.match(_command_head(parts[k + 2]))))
-        off += len(seg) + (len(parts[k + 1]) if k + 1 < len(parts) else 0)
-    return False
+def _eval_body(head: str) -> str:
+    """What ``eval`` runs: its arguments, unquoted and joined, or ""."""
+    m = re.match(r"eval\s+", head)
+    if not m:
+        return ""
+    try:
+        return " ".join(shlex.split(head[m.end():]))
+    except ValueError:
+        return head[m.end():]
 
 
 def _shell_read_heredoc_bodies(text: str) -> list[str]:
-    """The bodies of the here-documents in *text* that a shell reads. Two
-    here-documents on one opening line share it, and their bodies follow
-    one another; when one of them feeds a shell, everything after that line
-    is read as commands (fail closed rather than guess where one ends)."""
+    """The bodies of the here-documents in *text* that a shell reads.
+
+    A body is shell input when its own command is a shell (`bash <<EOF`),
+    or when anything later on its opening line is a shell reached through a
+    pipe (`cat <<EOF | tee x | sh`, `{ cat <<EOF; } | sh`, `|&`). A shell
+    named elsewhere (`cat > scripts/sh <<EOF`) does not read it (second
+    review, L5). Each opening line is parsed once. When a line with several
+    here-documents feeds a shell, everything after it is read as commands
+    (fail closed rather than guess where one body ends)."""
     out: list[str] = []
+    n = len(text)
     i = text.find("<<")
     while i != -1:
-        got = None if text.startswith("<<<", i) else _consume_heredoc(text, i)
-        if got is None:
+        if text.startswith("<<<", i):
             i = text.find("<<", i + 3)
             continue
-        whole, end = got
+        m = _HEREDOC_START_RE.match(text, i)
+        if m is None:
+            i = text.find("<<", i + 2)
+            continue
         start = text.rfind("\n", 0, i) + 1
         nl = text.find("\n", i)
         if nl == -1:
             break
         opening = text[start:nl]
-        starts = [m.start() for m in re.finditer(r"<<(?!<)", opening)]
-        if any(_heredoc_feeds_a_shell(opening, a) for a in starts):
-            out.append(text[nl + 1:] if len(starts) > 1 else whole.split("\n", 1)[1])
-        i = text.find("<<", max(end, nl + 1))
+        starts = [a.start() for a in re.finditer(r"<<(?!<)", opening)]
+        if _line_feeds_a_shell(opening, starts):
+            if len(starts) > 1:
+                out.append(text[nl + 1:])
+                break
+            out.append(text[nl + 1:_heredoc_end(text, m)])
+        # Past this line's bodies: the next heredoc is on a later line.
+        ends = [_heredoc_end(text, h) for h in
+                (_HEREDOC_START_RE.match(text, start + a) for a in starts[:_HEREDOCS_PER_LINE])
+                if h is not None]
+        if len(starts) > _HEREDOCS_PER_LINE:
+            out.append(text[nl + 1:])
+            break
+        i = text.find("<<", max([nl + 1] + ends))
     return out
+
+
+def _line_feeds_a_shell(line: str, starts: list) -> bool:
+    """Whether any here-document starting at *starts* in its opening *line*
+    is read by a shell; the line is split once."""
+    parts = re.split(r"(\|\||&&|\|&|[;|&])", line)
+    segs, off = [], 0
+    for k in range(0, len(parts), 2):
+        segs.append((off, off + len(parts[k]), parts[k],
+                     parts[k + 1] if k + 1 < len(parts) else ""))
+        off += len(parts[k]) + (len(parts[k + 1]) if k + 1 < len(parts) else 0)
+    shell = [_names_a_shell(seg) for _a, _b, seg, _s in segs]
+    piped_shell_after = [False] * len(segs)
+    seen = False
+    for k in range(len(segs) - 1, -1, -1):
+        piped_shell_after[k] = seen
+        if k > 0 and segs[k - 1][3] in ("|", "|&") and shell[k]:
+            seen = True
+    for a in starts:
+        for k, (lo, hi, _seg, _sep) in enumerate(segs):
+            if lo <= a < hi:
+                if shell[k] or piped_shell_after[k]:
+                    return True
+                break
+    return False
 
 
 def _deny_views(cmd: str, _depth: int = 0, *, raw: "str | None" = None):
@@ -2578,11 +2719,11 @@ def _deny_views(cmd: str, _depth: int = 0, *, raw: "str | None" = None):
     ``env``/``nohup``/``time`` stood at no such start and ran unattended,
     the stash and the keyring read among them. Each command, its lead words
     peeled, is a start of its own. The split is ``_split_shell_segments``'s
-    over the line with its here-document bodies blanked and its comments
-    dropped: a body is DATA -- a commit message fed by ``-F -`` or
-    ``"$(cat <<'EOF' ...)"``, a file written by ``cat >`` -- except where a
-    shell reads it, and then every line of it is a command; so is the string
-    a command hands to ``sh -c``.
+    over the line with what the shell never runs blanked (see
+    ``_shell_data_blanked``): a here-document body is DATA -- a commit
+    message fed by ``-F -`` or ``"$(cat <<'EOF' ...)"``, a file written by
+    ``cat >`` -- except where a shell reads it, and then every line of it is
+    a command; so is the string a command hands to ``sh -c`` or ``eval``.
 
     *cmd* is what the whole-line view reads (the gate's prose-blanked
     command); *raw*, when given, is the command before blanking, and the
@@ -2598,12 +2739,12 @@ def _deny_views(cmd: str, _depth: int = 0, *, raw: "str | None" = None):
     deeper = _depth < 4
     # Past the depth bound nothing is opened again, so nothing is hidden
     # either: every remaining line is read as a command (fail closed).
-    flat = _heredocs_blanked(src) if deeper else src
+    flat = _shell_data_blanked(src) if deeper else src
     if raw is not None:
         flat = _prose_blanked(flat)
     # Continuations are joined only once the bodies are gone: a body line
     # ending in a backslash is data and must not swallow the terminator.
-    flat = _without_comments(flat).replace("\\\n", " ")
+    flat = flat.replace("\\\n", " ")
     # ``_split_shell_segments`` keeps a here-document with its command, so
     # past the bound the lines are split first.
     segs = (_split_shell_segments(flat) if deeper else
@@ -2614,8 +2755,15 @@ def _deny_views(cmd: str, _depth: int = 0, *, raw: "str | None" = None):
             continue
         if head != cmd:
             yield head
+        named = _program_named(head)
+        if named:
+            yield named
         if deeper:
-            for body in _shell_c_bodies(head):
+            inner = _shell_c_bodies(head)
+            ev = _eval_body(head)
+            if ev:
+                inner.append(ev)
+            for body in inner:
                 yield from _deny_views(_prose_blanked(body), _depth + 1, raw=body)
     if deeper:
         for body in _shell_read_heredoc_bodies(src):
@@ -3837,7 +3985,7 @@ _DEFAULT_BASH_DENY_PATTERNS: tuple[str, ...] = (
     # `"git"`, `\git`); the shell runs git all the same.
     r"""(?:^|[;|&`(])[\s'\"]*(?:sudo\s+)?(?:/[^\s;|&`(]*/)?\\?git['\"]?\s+"""
     r"(?:(?:(?:-[Cc]|--git-dir|--work-tree|--namespace|--exec-path|"
-    r"--config-env|--super-prefix)\s+(?:\"[^\"]*\"|'[^']*'|(?![-\"'])\S+)"
+    r"--config-env|--super-prefix)\s+(?!-)(?:\"[^\"]*\"|'[^']*'|[^\s\"'])+"
     r"|--?\w[\w-]*(?:=\S+)?)\s+)*"
     r"stash\b(?!\s+(?:list|show)\b)",
     # `-fd` was the only spelling this caught. `git clean -f -d` and

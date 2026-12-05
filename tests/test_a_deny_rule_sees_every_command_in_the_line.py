@@ -106,6 +106,27 @@ def _gate(cmd: str, perms) -> str | None:
     "echo \"x <<EOF\"\ngit stash pop",
     "x=$((1<<3))\ngit stash pop",
     "echo 'a<<b'\nreboot",
+    # third check of this change: what the second round missed or lost
+    "eval 'env git stash pop'",
+    "eval \"cd x\ngit stash pop\"",
+    "flock /tmp/l sh -c 'env git stash pop'",
+    "chroot / sh -c 'env git stash pop'",
+    "bash --norc -o pipefail -c 'env git stash pop'",
+    "cat <<'EOF' | tee /dev/null | sh\nenv git stash pop\nEOF",
+    "cat <<'EOF' |& sh\nenv git stash pop\nEOF",
+    "{ cat <<'EOF'; } | sh\nenv git stash pop\nEOF",
+    "ssh host bash <<EOF\ngit stash pop\nEOF",
+    "git -C \"$HOME\"/repo stash pop",
+    "git --git-dir \"$PWD\"/.git stash pop",
+    "echo $((1<<3)) && env git stash pop",
+    "echo $[1<<3]\nenv git stash pop",
+    "(( y = 1<<3 ))\nenv git stash pop",
+    "echo $(true)#; env git stash pop",
+    "echo \\ #; env git stash pop",
+    "echo `echo # x`; env git stash pop",
+    "echo \"$(echo \"x # y\")\"; env git stash pop",
+    "\"/opt/a(1)/reboot\"",
+    "'/tmp/a&b/git' stash pop",
     "# don't forget\ncat <<'EOF' > x\nnotes\nEOF\ngit stash pop",
 ])
 def test_the_command_is_refused_wherever_it_stands(perms, cmd):
@@ -143,6 +164,11 @@ def test_the_command_is_refused_wherever_it_stands(perms, cmd):
     # a shell named elsewhere on the line does not read the body
     "cat > scripts/sh <<'EOF'\ngit stash pop\nEOF",
     "# it's data\ncat > notes.md <<'EOF'\nreboot the box after\nEOF",
+    "git commit -m \"$(echo \"$(cat <<'EOF'\nreboot later\nEOF\n)\")\"",
+    "echo ${#arr[@]}; git commit -F - <<'EOF'\nreboot the box\nEOF",
+    "cat <<'A' <<'B'\nreboot\nA\ngit stash pop\nB",
+    "sh -c 'grep -rn \"git stash pop\" .'",
+    "bash -c 'echo reboot later'",
     "docker ps",
     "ifconfig -a",
 ])
@@ -199,6 +225,8 @@ def test_a_shell_script_is_read_line_by_line(perms):
     ";/" * 8000 + "x",
     "{ " * 50000 + "x",
     "nohup" + " " * 100000 + "x",
+    "cat " + "<<a;" * 4000 + "\nx\na\n",
+    "<<a " * 30000,
 ])
 def test_the_rule_answers_in_bounded_time(perms, cmd):
     """The widened git-option group first read ``--a`` two ways and took
