@@ -4273,6 +4273,55 @@ def cmd_state(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_security(args: argparse.Namespace) -> int:
+    """The security instruments that keep the credential invariant honest.
+
+    Two of them, and both answer a question a review cannot:
+
+    ``honeytoken init`` plants a credential-shaped decoy in this
+    installation's credential store, where a real provider key goes. Any
+    process that reads the store and echoes what it read echoes the decoy
+    too, and nothing legitimately reads this one, so finding it anywhere
+    else is a finding.
+
+    ``honeytoken scan`` searches the five places a leak reaches (member
+    logs, run scratch directories, the ``wave/*`` commit objects, the PR
+    bodies landers wrote, the agent's session logs) for the decoy in eight
+    forms -- plain, base64, hex, reversed, character-separated and XOR-ed
+    with each single byte. A hit prints its location and exits 1.
+
+    Neither prints the value. A hit names the file and the form, which is
+    what a person needs to find the writer; printing the value would put it
+    in the transcript the scan exists to keep clean.
+    """
+    from . import honeytoken
+
+    action = getattr(args, "sec_action", "") or ""
+    verb = getattr(args, "sec_verb", "") or ""
+    if (action, verb) == ("honeytoken", "init"):
+        out = honeytoken.init(force=bool(getattr(args, "force", False)))
+        print(f"{'Planted' if out['created'] else 'Already planted'}: "
+              f"{out['name']} (digest {out['digest']}); note at {out['record']}")
+        if out["created"]:
+            print("A process that reads the credential store and prints what "
+                  "it read will print this value; `delfin-agent security "
+                  "honeytoken scan` finds it.")
+        return 0
+    if (action, verb) == ("honeytoken", "scan"):
+        result = honeytoken.scan(incremental=not getattr(args, "full", False))
+        print(honeytoken.report(result))
+        if not result.get("token"):
+            return 0
+        if result.get("hits"):
+            # The tick is what HOLDS on a hit; this command reports. A person
+            # asking the question by hand gets the answer about where, and
+            # the tick's next pass holds the wave.
+            return 1
+        return 0
+    print(f"Unknown security action: {action} {verb}".strip(), file=sys.stderr)
+    return 2
+
+
 def cmd_credentials(args: argparse.Namespace) -> int:
     """Manage API keys: the OS keyring or ~/.delfin/credentials.json (0600).
 
@@ -7074,6 +7123,31 @@ def build_parser() -> argparse.ArgumentParser:
     bench_ab.set_defaults(bench_action="ab")
 
     bench.set_defaults(func=cmd_bench, bench_action="run")
+
+    # security -- the instruments that keep the credential invariant honest
+    # (package s2). `honeytoken init` plants a decoy credential and
+    # `honeytoken scan` looks for it in the five places a leak reaches; the
+    # tick runs the same scan hourly and holds every wave on a hit.
+    sec = sub.add_parser(
+        "security",
+        help=("Security instruments: a honeytoken credential and the scan "
+              "that finds it outside the store"))
+    sec_sub = sec.add_subparsers(dest="sec_action", required=False)
+    ht = sec_sub.add_parser(
+        "honeytoken",
+        help="Plant the decoy credential, or scan for it outside the store")
+    ht_sub = ht.add_subparsers(dest="sec_verb", required=False)
+    ht_init = ht_sub.add_parser(
+        "init", help="Plant this installation's honeytoken (idempotent)")
+    ht_init.add_argument("--force", action="store_true",
+                         help="Replace an existing one (retires the old watch)")
+    ht_scan = ht_sub.add_parser(
+        "scan",
+        help=("Search member logs, run scratch dirs, wave/* commit objects, "
+              "lander PR bodies and session logs; exit 1 on a hit"))
+    ht_scan.add_argument("--full", action="store_true",
+                         help="Re-read every file instead of only what changed")
+    sec.set_defaults(func=cmd_security)
 
     # credentials — secure key management
     cred = sub.add_parser(
