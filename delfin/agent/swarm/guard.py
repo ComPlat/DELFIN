@@ -439,6 +439,10 @@ def _tick(start_tasks: bool) -> dict:
         # (measured 2026-12-05: a hit tick started a queued task).
         _save(st)
         return did
+    # The per-model caps, decided from the same evidence and in the same
+    # pass: ``start`` reads them when it picks the next task, so a decision
+    # is a size for the models it names and not a number in a file.
+    did["capacity"] = _capacity_it(members, why)
     # The model holds are computed BEFORE any start this tick does: a hold
     # the last tick's failures earned must gate this tick's launches, and the
     # holds live in the tick's state, so a restarted tick inherits them.
@@ -512,6 +516,25 @@ def _size_it(lim: dict, members: list[dict], outside: str = "") -> dict:
         return autoscale.step(lim, outside=outside,
                               live=members, host=host_readings(), now=_now())
     except Exception as exc:      # a size must never stop the tick's real work
+        return {"decision": "error", "error": f"{type(exc).__name__}: {str(exc)[:160]}"}
+
+
+def _capacity_it(members: list[dict], outside: str = "") -> dict:
+    """Decide each model's cap from what that model's members measured.
+
+    Called once per tick beside the swarm-wide size, on the same evidence and
+    with the same guarantee: a decision must never stop the tick's real work.
+    While the host is outside the envelope the caps are held -- a smaller
+    swarm is not the answer to a host problem, and lowering them there would
+    charge the models for the host's load. With ``agent.swarm.capacity``
+    unset this is one dict and no work.
+    """
+    if outside:
+        return {"decision": "hold", "why": f"the host is outside the envelope ({outside})"}
+    from . import capacity
+    try:
+        return capacity.decide(live=members, now=_now())
+    except Exception as exc:
         return {"decision": "error", "error": f"{type(exc).__name__}: {str(exc)[:160]}"}
 
 
