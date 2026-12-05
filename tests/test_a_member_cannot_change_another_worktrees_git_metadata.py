@@ -165,6 +165,21 @@ def test_the_config_refusal_names_the_per_command_form(repo):
     assert "git -c" in out, out
 
 
+def test_the_worktree_refusal_does_not_promise_a_mount_it_does_not_have(repo):
+    """The message must not claim a protection that is not there.
+
+    A member's cage still leaves the shared git directory writable (measured:
+    the Landlock write probe of the held item-1 test reaches ``.git/config``
+    through the product's own isolation argv). The refusal is the text tier,
+    so it must say so rather than tell a member the mount already holds what
+    it does not -- a wrong promise invites the spelling it cannot catch, and
+    it reads as a guarantee to whoever debugs the broken checkout.
+    """
+    out = _gate(f"git {_W} prune", repo)
+    assert "read-only either way" not in out, out
+    assert "not the boundary" in out, out
+
+
 # ---------------------------------------------------------------------------
 # CONTROL: these pass on origin/main too, and must keep passing
 # ---------------------------------------------------------------------------

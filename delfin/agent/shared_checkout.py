@@ -181,8 +181,9 @@ def worktree_admin_refusal(command: str) -> str:
                 "those: a prune cannot see a sibling's directory inside a "
                 "cage (its /tmp is a fresh tmpfs) and deletes the live "
                 "entry, which breaks that checkout mid-work. This refusal is "
-                "the friendly one; the cage keeps the shared git directory "
-                "read-only either way. HINT: `git worktree list` reads them; "
+                "the friendly one, not the boundary: a member's cage still "
+                "leaves the shared git directory writable, so do not read "
+                "this as a guarantee. HINT: `git worktree list` reads them; "
                 "to work on a branch of your own, "
                 "enter_worktree(base_ref=\"origin/main\") and leave the "
                 "removal to exit_worktree.")
