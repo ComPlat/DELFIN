@@ -203,21 +203,47 @@ def _redact_secrets(text: str, findings: list,
 
 WITHHELD = "[redaction could not be certified -- text withheld]"
 
-#: One turn's scrubs, keyed by a digest of the content and of the values it
+#: One turn's scrubs, keyed by a digest of the content AND of the values it
 #: was scrubbed against. ``tool_digest`` scubs the SAME content up to six
 #: times per elision (once per branch of ``digest``), and the transcript scrub
 #: and the journal see each result again; on a 400 kB result that is the
-#: whole cost, six times over. Bounded, cleared at the start of a turn
-#: (:func:`begin_turn`) so a value that stops being held is not served from a
-#: stale entry, and keyed on the values so two turns never share one.
+#: whole cost, six times over.
+#:
+#: The values are IN the key, so an entry can only ever answer the question it
+#: was computed for: a value that stops being held lands on a different key
+#: and cannot be served a previous turn's answer (measured: the same text
+#: scrubbed against the held value, then against a different one, is redacted
+#: in the first call and untouched in the second). That is why
+#: :func:`begin_turn` is an economy and not a correctness fix, and why this
+#: memo is bounded even when nothing calls it: the bound is what keeps one
+#: process's holdings finite.
 _SCRUB_CACHE: "dict[bytes, str]" = {}
 _SCRUB_CACHE_MAX = 64
+#: …and by SIZE, because the entry count alone does not bound what a turn
+#: holds. 64 entries of an 8 MB tool result is 512 MB of memo in one process,
+#: and the scrub runs on whatever the tool returned. Over this many characters
+#: of ANSWER the whole memo is dropped: one big result then costs its scrub
+#: once more, which is the cheaper of the two mistakes.
+_SCRUB_CACHE_MAX_CHARS = 4 << 20
+_SCRUB_CACHE_CHARS = 0
 
 
 def begin_turn() -> None:
-    """Forget the turn's memo of scrubbed texts and of compiled credential
-    forms. Called at a turn's start."""
+    """Forget the memo of scrubbed texts and of compiled credential forms.
+
+    An ECONOMY, not a safeguard, and said so because it was not: its docstring
+    once claimed a caller "at a turn's start" and no such caller existed in
+    ``delfin/``. Nothing was wrong with the answers -- :func:`_scrub_cache_key`
+    carries the values, so an entry cannot answer a question about a different
+    set of them -- the memo simply outlived the turn it was meant to describe.
+
+    Wiring it needs a line in the engine's turn-start, which the
+    self-modification guard refuses to an agent: that is a change only a person
+    makes, and ``tests/test_rtx2s_..._known_limitation`` records that the
+    docstring does not claim otherwise."""
+    global _SCRUB_CACHE_CHARS
     _SCRUB_CACHE.clear()
+    _SCRUB_CACHE_CHARS = 0
     _FORMS_CACHE.clear()
 
 
@@ -252,10 +278,16 @@ def _scrub_cache_put(text: str, exact_values, exact_only: bool, value: str) -> N
     # exactly that in one process.
     if value == WITHHELD or value == INCOMPLETE:
         return
+    global _SCRUB_CACHE_CHARS
     try:
         if len(_SCRUB_CACHE) >= _SCRUB_CACHE_MAX:
             _SCRUB_CACHE.clear()
+            _SCRUB_CACHE_CHARS = 0
+        elif _SCRUB_CACHE_CHARS + len(value) > _SCRUB_CACHE_MAX_CHARS:
+            _SCRUB_CACHE.clear()
+            _SCRUB_CACHE_CHARS = 0
         _SCRUB_CACHE[_scrub_cache_key(text, exact_values, exact_only)] = value
+        _SCRUB_CACHE_CHARS += len(value)
     except Exception:
         pass
 
@@ -856,17 +888,91 @@ def _decoded_form(text: str, secret: str) -> str:
         for name, blob in _decodes(body):
             if raw in blob:
                 return name
+    # The escaped-run half has its OWN budget, spent in the same currency
+    # (decode work) and REPORTED the same way. It used to ``break`` here:
+    # 4,100 escaped runs in front of the key made this answer "" -- "the
+    # value is not in the text" -- for a text it had not read to the end, and
+    # a caller reading "" as "clean" passed the key on. Measured on the base:
+    # ``secret_in(fill2 + " " + xesc, KEY)`` answered "" while the same text
+    # without the filler answered "backslash escapes".
     for n, token in enumerate(_ESCAPED.finditer(text)):
         if n >= _MAX_TOKENS:
-            break
+            return "unchecked"
         body = token.group(0)
-        try:
-            plain = json.loads('"' + body.replace('"', '\\"') + '"')
-        except ValueError:
-            plain = body.encode("utf-8", "surrogateescape").decode("unicode_escape", "replace")
+        plain = _unescape_run(body, json)
         if plain and raw in plain.encode("utf-8", "surrogateescape"):
             return "backslash escapes"
     return ""
+
+
+def _unescape_run(body: str, json_module=None) -> str:
+    """The text a run of backslash escapes (``\\x6b\\u0074\\n``) stands for.
+
+    JSON first (``\\uXXXX`` is its own syntax), then Python's
+    ``unicode_escape`` for the ``\\xNN`` and octal forms JSON does not have.
+    Never raises: a run it cannot read stands for itself.
+    """
+    import json as _json
+    json_mod = json_module or _json
+    try:
+        return json_mod.loads('"' + body.replace('"', '\\"') + '"')
+    except ValueError:
+        pass
+    try:
+        return body.encode("utf-8", "surrogateescape").decode(
+            "unicode_escape", "replace")
+    except Exception:
+        return body
+
+
+def _redact_escaped_runs(text: str, raws, need: int) -> str:
+    """*text* with every backslash-escaped run that holds one of *raws*
+    removed whole, or :data:`INCOMPLETE` when the runs outrun the budget.
+
+    The spelling nothing else reaches: ``json.dumps``/``repr`` of a string
+    write the key as ``\\x6b\\x69\\x74\\x4b...``, which is neither a pattern
+    :func:`credential_forms` builds nor a token :func:`_decodes` can decode.
+    Measured on this base: it leaked through ``scrub_secrets``,
+    ``redact_held_values`` and ``redact_secret`` alike.
+
+    Whole runs, not a partial rewrite: a re-escape of the remainder could
+    hold the value again. A run shorter than the shortest value cannot hold
+    one and is not counted against ``_MAX_TOKENS`` -- the cap bounds decode
+    work, and an ordinary text writes no such run at all (4,100 SHA-1 lines:
+    zero runs, measured).
+    """
+    import json
+    if not raws or not text:
+        return text
+    # A text with no backslash in it has no escaped run in it, and that is
+    # most texts: the scan is skipped before the regex rather than after it.
+    # Measured on a 400 kB git log (zero escaped runs): 7.0 ms per call,
+    # against 0.01 ms for the membership test -- and the caller's budget is
+    # 0.15 s for the whole scrub.
+    if "\\" not in text:
+        return text
+    floor = max(3, need * 3)             # the shortest run that could hold it
+    out: list[str] = []
+    last = 0
+    n = 0
+    for m in _ESCAPED.finditer(text):
+        body = m.group(0)
+        if len(body) < floor:
+            continue
+        n += 1
+        if n > _MAX_TOKENS:
+            return INCOMPLETE
+        plain = _unescape_run(body, json)
+        if not plain:
+            continue
+        blob = plain.encode("utf-8", "surrogateescape")
+        if any(raw in blob for raw in raws):
+            out.append(text[last:m.start()] + "[redacted:credential]")
+            last = m.end()
+    if not out:
+        return text
+    out.append(text[last:])
+    return "".join(out)
 
 
 def secret_in(text: str, secret: str) -> str:
@@ -916,21 +1022,44 @@ def _strip_separators(text: str) -> str:
     return _SEPARATOR_RUN.sub("", text)
 
 
+def _folded_text(text: str) -> str:
+    """*text* with its separators removed and its case folded: what
+    :func:`_spelled_in` is asked a question about.
+
+    One function, not a ``.lower()`` sprinkled at the call site, because the
+    gate and its question have to be folded the SAME way: the two halves were
+    written in two places once (a case-folding caller over a case-sensitive
+    comparison) and the gate then skipped six real spellings.
+    """
+    return _strip_separators(text).lower()
+
+
 def _spelled_in(stripped: str, secret: str) -> bool:
-    """Whether any spelling of *secret* is in *stripped*.
+    """Whether any spelling of *secret* is in the FOLDED *stripped*.
 
     The cheap, conservative GATE in front of the eight separator-tolerant
     pattern scans of :func:`credential_forms`: it answers True whenever a
     pattern might match, and False only when none can -- so gating on it can
     skip work but never skip a finding. ``stripped`` comes from
-    :func:`_strip_separators`, computed once for the whole text.
+    :func:`_folded_text`, computed once for the whole text.
+
+    **Case is folded on both sides, and that is not a convenience.** Every
+    pattern of :func:`credential_forms` is built with ``re.IGNORECASE`` (a
+    key written in another case is the same key), so a gate that compared
+    case-SENSITIVELY answered False for a spelling the patterns below it
+    would have matched, and the scan it guards was skipped: measured on this
+    base, ``scrub_secrets`` kept six spellings of a held value -- lowercase
+    percent-encoding, ``:``-separated uppercase hex, space-separated
+    uppercase hex, uppercase reversed, uppercase rot13 and lowercase base32
+    -- while ``secret_in`` reported every one of them. The gate may only
+    ever be MORE permissive than what it guards.
 
     ``secret_in``'s decoded half (:func:`_decoded_form`) is what finds the
     spellings this cannot see, because they are encodings rather than
     separations.
     """
     from .swarm.realrun import credential_spellings
-    return any(spelling and spelling in stripped
+    return any(spelling and spelling.lower() in stripped
                for _name, spelling in credential_spellings(secret))
 
 
@@ -1001,6 +1130,13 @@ def redact_secrets(text: str, secrets) -> str:
     if not text or not raws:
         return text
     need = min(len(r) for r in raws)
+    # The backslash-escaped spelling first, and whole runs at a time: it is
+    # the one form the token loop below cannot reach (``\x6b`` is not a
+    # base64, base32 or hex token), and it leaked through every caller of
+    # this pass on the base.
+    text = _redact_escaped_runs(text, raws, need)
+    if text == INCOMPLETE:
+        return INCOMPLETE
     out: list[str] = []
     last = 0
     n = 0
@@ -1100,16 +1236,32 @@ def redact_held_values(text: str, values) -> str:
         # scans are skipped; when it is, they run and decide exactly as
         # before.
         #
-        # ONE strip for all the values, not one per value: the strip is a
+        # ONE fold for all the values, not one per value: the strip is a
         # regex pass over the whole text (measured 21 ms at 400 kB) and six
         # values made it six passes -- 0.32 s of a 0.41 s scrub, more than
-        # everything it gated. The stripped text is the same question for
+        # everything it gated. The folded text is the same question for
         # every value.
-        stripped = _strip_separators(text)
+        stripped = _folded_text(text)
         for secret in sorted(ordered, key=len):
             if _spelled_in(stripped, secret):
                 for _name, pattern in credential_forms(secret):
                     text = pattern.sub("[redacted:credential]", text)
+        # The BACKSLASH-escaped spelling (``\x6b\x69\x74...``, what
+        # ``json.dumps`` and ``repr`` emit for a string that had to be
+        # quoted) is the one spelling NO pattern above reaches and the token
+        # decoder cannot see either: ``\x6b`` is not a base64 or hex run. It
+        # belongs to the single decode pass, so it is done in
+        # :func:`redact_secrets` -- there it also serves
+        # :func:`redact_secret`, and its ``INCOMPLETE`` reaches this
+        # function's caller unchanged.
         return redact_secrets(text, ordered)
     except Exception:
-        return text
+        # FAIL CLOSED (LOW, reviewer of rtx): this used to ``return text``.
+        # A value whose forms pass raised -- a pattern that would not
+        # compile, a value that is not the string it claims to be -- left
+        # the text UNREDACTED in the one place the caller trusts to have
+        # removed the held value, and the exact pass above cannot make up
+        # for it (an ENCODED value is not removed by ``str.replace``). An
+        # answer that says the scan did not finish is what
+        # :func:`scrub_secrets` withholds on.
+        return INCOMPLETE
