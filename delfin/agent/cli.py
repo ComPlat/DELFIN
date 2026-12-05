@@ -1413,6 +1413,18 @@ def cmd_run(args: argparse.Namespace, *, prepare: Any = None) -> int:
         return 2
     prompt = " ".join(args.prompt) if isinstance(args.prompt, list) else str(args.prompt)
     repo = Path(args.cwd or os.getcwd()).expanduser().resolve()
+    # A leading slash command expands here, as the dashboard send path and
+    # the REPL dispatcher do: chat -p "/delegate chemistry-reviewer ..."
+    # used to hand "/delegate ..." to the model verbatim, and the model
+    # searched the skill catalogue for a skill named "delegate", found
+    # none, and refused to delegate (measured in a real run on base and
+    # branch alike). Reuses the attended surfaces' three-step lookup.
+    from .slash_commands import (headless_slash_expansion,
+                                 headless_withheld_notice)
+    _withheld = headless_withheld_notice(prompt, repo)
+    if _withheld:
+        print(_withheld, file=sys.stderr)
+    prompt = headless_slash_expansion(prompt, repo)
     if prepare is None:
         # The `run` door: the bypass rule chat -p applies in
         # _cmd_chat_one_shot, which has already decided the posture.
