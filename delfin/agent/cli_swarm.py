@@ -296,14 +296,41 @@ def configure_parser(
                              "asks for (the operator's recipe, as code)",
                         description="delfin/agent/swarm/rework.py: at most 4 findings "
                                     "per package grouped by file, base = origin/<the "
-                                    "PR's branch>, priority 12; a second REWORK verdict "
-                                    "closes the PR and keeps the branch.")
+                                    "PR's branch>, the roster from "
+                                    "agent.swarm.rework_roster, priority from the "
+                                    "record (12, or 14 for a blocking containment "
+                                    "finding). A second REWORK verdict is CLOSED only "
+                                    "with --close: a person's command.")
     w.add_argument("pr", help="The PR number the review record belongs to")
     w.add_argument("--record", default="", help="Path to the review-findings record "
                                             "(default: <waves_root>/reviews/<pr>.json)")
     w.add_argument("--repo", default=".", help="The git repository (default: here)")
     w.add_argument("--dry-run", action="store_true",
                    help="Compose the wave and print it; start nothing, close nothing")
+    w.add_argument("--close", action="store_true",
+                   help="Close the PR: a person's decision, for a record that "
+                        "collected its second REWORK verdict. Without it the tick "
+                        "only recommends closing")
+    w = wsub.add_parser("review-record",
+                        help="Write the review-findings record a rework wave is "
+                             "composed from (the reviewer's own pen)",
+                        description="delfin/agent/swarm/rework.py: writes "
+                                    "<waves_root>/reviews/<pr>.json, 0600 and atomically, "
+                                    "validated by the recipe that reads it. The verdict "
+                                    "is appended to the record already there, so a "
+                                    "second REWORK is the second line of the file.")
+    w.add_argument("pr", help="The PR number the review is about")
+    w.add_argument("--verdict", required=True,
+                   choices=("MERGE", "MERGE AFTER SMALL FIXES", "REWORK"),
+                   help="This review's overall decision")
+    w.add_argument("--findings", required=True,
+                   help="A JSON file with the findings (a list, or an object with "
+                        "findings, probes, branch and priority)")
+    w.add_argument("--branch", default="",
+                   help="The PR's branch, which is the wave's base (default: the "
+                        "record's own, or the file's)")
+    w.add_argument("--path", default="",
+                   help="Write the record here instead of <waves_root>/reviews/")
     wsub.add_parser("mcp", help="Serve the wave verbs over MCP on stdio")
 
     parser.set_defaults(func=run_args, swarm_help=parser.format_help)
@@ -365,15 +392,48 @@ def _cmd_wave(args: argparse.Namespace) -> int:
         return _cmd_land_test(args, land)
     if verb == "rework":
         from .swarm import rework
-        rec = rework.load_record(args.pr, path=args.record or None)
-        if args.dry_run:
-            out = rework.compose_from_record(rework._rework_run(args.pr), rec,
-                                             repo=args.repo)
-            print(json.dumps(out, indent=1, default=str))
-            return 0
-        out = rework.start_from_record(rework._rework_run(args.pr), rec,
-                                       repo=args.repo)
+        from .swarm import wave as _wave
+        try:
+            rec = rework.load_record(args.pr, path=args.record or None)
+            run = rework._rework_run(args.pr)
+            if args.close:
+                if rework.rework_verdicts(rec) < 2:
+                    print(json.dumps({"error": (
+                        f"PR {args.pr} has not failed its second review "
+                        f"({rework.rework_verdicts(rec)} REWORK verdict(s)); closing "
+                        "it is not what the recipe asks for")}, indent=1))
+                    return 1
+                closed = rework.close_pr(rec, repo=args.repo)
+                print(json.dumps(rework.record_close(run, rec, closed), indent=1))
+                return 0 if closed else 1
+            if args.dry_run:
+                out = rework.compose_from_record(run, rec, repo=args.repo)
+            else:
+                out = rework.start_from_record(run, rec, repo=args.repo)
+        except (rework.RecordError, _wave.WaveError) as exc:
+            # A wave this recipe will not compose is answered, never a
+            # traceback: the refusal names the setting or the record a person
+            # has to change, and that text is the whole point of it.
+            print(json.dumps({"error": str(exc)}, indent=1))
+            return 1
         print(json.dumps(out, indent=1, default=str))
+        return 0
+    if verb == "review-record":
+        from .swarm import rework
+        try:
+            findings = json.loads(Path(args.findings).read_text())
+        except (OSError, ValueError) as exc:
+            print(f"cannot read the findings: {exc}")
+            return 2
+        try:
+            written = rework.write_record(args.pr, args.verdict, findings,
+                                          branch=args.branch,
+                                          path=args.path or None)
+        except rework.RecordError as exc:
+            print(json.dumps({"error": str(exc)}, indent=1))
+            return 1
+        print(json.dumps({"written": str(written), "pr": args.pr,
+                          "verdict": args.verdict}, indent=1))
         return 0
     if verb == "start":
         try:
