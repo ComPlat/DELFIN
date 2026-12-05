@@ -15,6 +15,8 @@ redraw that drops nothing must leave nothing closed.
 
 from __future__ import annotations
 
+import subprocess
+
 import pytest
 
 pytest.importorskip("ipywidgets")
@@ -140,12 +142,32 @@ def test_a_branch_row_that_stays_listed_stays_open():
 
 # -- the settings tab ------------------------------------------------------------
 
-def _settings_tab(tmp_path):
+def _settings_tab(tmp_path, monkeypatch):
     from delfin.dashboard import tab_settings
     from delfin.dashboard.context import DashboardContext
 
     for name in ("calc", "archive", "office", "home"):
         (tmp_path / name).mkdir(exist_ok=True)
+    # The status rows scan this machine's installed tools, and
+    # _check_outdated_packages runs a real `pip list --outdated` — a network
+    # index query that costs minutes on a slow index and is what the CI
+    # timeout catches, not the redraw under test. It lives in create_tab's
+    # closure, so the seam is the subprocess it waits on: the one invocation
+    # whose argv is `pip list --outdated ...` returns success with nothing
+    # in it, the way an index the host cannot reach would answer; every
+    # other subprocess call runs for real. The rows rebuild is measured.
+    real_run = subprocess.run
+
+    def _no_pip_outdated(args, *a, **k):
+        """Short-circuit exactly the one call tab_settings.py:2913 makes:
+        [sys.executable, '-m', 'pip', 'list', '--outdated', ...]."""
+        argv = [str(a) for a in args]
+        if len(argv) >= 4 and "pip" in argv[:3] and "list" in argv \
+                and "--outdated" in argv:
+            return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+        return real_run(args, *a, **k)
+
+    monkeypatch.setattr(subprocess, "run", _no_pip_outdated)
     ctx = DashboardContext(calc_dir=tmp_path / "calc",
                            archive_dir=tmp_path / "archive",
                            office_dir=tmp_path / "office")
@@ -161,8 +183,9 @@ def _settings_tab(tmp_path):
     ("Refresh MLP status", 67),
     ("Refresh AI status", 230),
 ])
-def test_a_settings_refresh_leaves_no_widgets_behind(tmp_path, description,
-                                                   leaked_per_press):
+def test_a_settings_refresh_leaves_no_widgets_behind(tmp_path, monkeypatch,
+                                                     description,
+                                                     leaked_per_press):
     """Each of the five status boxes is rebuilt on every press of Refresh.
 
     The rows a press reads are scanned from this machine, which costs
@@ -171,7 +194,7 @@ def test_a_settings_refresh_leaves_no_widgets_behind(tmp_path, description,
     leaked thirty and three is the most a case can afford inside the
     suite's per-test timeout.
     """
-    tab = _settings_tab(tmp_path)
+    tab = _settings_tab(tmp_path, monkeypatch)
     button = _button(tab, description)
     button.click()
     button.click()                            # warm the caches the rows read
