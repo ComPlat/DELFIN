@@ -963,17 +963,17 @@ def metasearch(query: str, timeout_s: float, max_results: int = 6) -> list[dict]
 
 #: What makes a question a code question: an error word, or a token that only
 #: code has (a dotted or underscored name, a path, a flag, a call).
-_CODE_WORDS = re.compile(
+_CODE_QUESTION_WORDS = re.compile(
     r"\b(?:error|errors|exception|traceback|segfault|segmentation|abort(?:ed)?|"
     r"crash(?:es|ed)?|failed|fails|warning|undefined|errno|stack ?trace|"
     r"compile|compiler|import|module|python|bash|script|api)\b", re.IGNORECASE)
-_CODE_TOKEN = re.compile(r"[A-Za-z_][\w]*(?:[._:/][\w]+)+|(?<!\w)--?[A-Za-z][\w-]*|\w+\(\)")
+_CODE_QUESTION_TOKEN = re.compile(r"[A-Za-z_][\w]*(?:[._:/][\w]+)+|(?<!\w)--?[A-Za-z][\w-]*|\w+\(\)")
 
 
 def code_question(query: str) -> bool:
     """Whether *query* reads like a question about code or an error message."""
     q = query or ""
-    return bool(_CODE_WORDS.search(q) or _CODE_TOKEN.search(q))
+    return bool(_CODE_QUESTION_WORDS.search(q) or _CODE_QUESTION_TOKEN.search(q))
 
 
 def gather(query: str, fetch: Callable, timeout_for: Callable[[], Optional[float]],
