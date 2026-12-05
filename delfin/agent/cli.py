@@ -3127,6 +3127,31 @@ def _run_oracle_subcommand(args: argparse.Namespace) -> int:
     return 1 if report.of(reference_oracle.DIFFERS) else 0
 
 
+def _run_chemdarwin_subcommand(args: argparse.Namespace) -> int:
+    """The `chemdarwin` subcommand: the seams another team's swarm extends.
+
+    One measured candidate per invocation (package cf2's minimal working
+    path end to end): cli.main reaches the oracle seam, the seam answers
+    one of its three outcomes, and the exit code says which -- 0 measured,
+    1 failed with its reason, 3 skipped because there was nothing to
+    measure with. A skip is its own exit code so a scripting caller can
+    tell "the candidate is bad" from "this node has no chemistry stack"
+    without parsing the line.
+    """
+    from .chemdarwin.oracle import XtbOracle
+
+    oracle = XtbOracle(property_name=args.property)
+    result = oracle.measure(args.workspace or ".", geometry=Path(args.geometry))
+    if result.ok:
+        print(f"{result.property_name}: {result.value!r}")
+        return 0
+    if result.skipped:
+        print(f"SKIPPED: {result.error}", file=sys.stderr)
+        return 3
+    print(f"FAILED: {result.error}", file=sys.stderr)
+    return 1
+
+
 def _run_replay_subcommand(args: argparse.Namespace) -> int:
     """The `replay` subcommand body: check one run manifest.
 
@@ -6414,7 +6439,13 @@ def build_parser() -> argparse.ArgumentParser:
         prog="delfin-agent",
         description="The .delfin agent, in a terminal",
     )
-    from delfin import __version__ as _delfin_version
+    # Package metadata is not load-bearing: the parser must build even when
+    # the resolved `delfin` package carries no `__version__` (a bare namespace
+    # install resolves without it), so a missing attribute means "unknown".
+    try:
+        from delfin import __version__ as _delfin_version
+    except ImportError:
+        _delfin_version = "unknown"
     p.add_argument("--version", action="version",
                    version=f"%(prog)s {_delfin_version}",
                    help="Print the DELFIN version and exit")
@@ -8335,6 +8366,83 @@ def build_parser() -> argparse.ArgumentParser:
                      help="render: minutes before the walltime end for the "
                           "checkpoint signal (0..60)")
     dur.set_defaults(func=_cmd_durable)
+
+    def _cmd_chemdarwin(args):
+        from delfin.agent.chemdarwin import benchmark as _bench
+        action = getattr(args, "chemdarwin_action", "") or ""
+        if action != "bench":
+            print("usage: delfin-agent chemdarwin bench [options]",
+                  file=sys.stderr)
+            return 2
+        # `--seed` is repeatable and defaults to None, so an absent flag means
+        # the declared default list rather than an empty sweep that would
+        # print a header and no rows.
+        seeds = tuple(args.seed) if args.seed else (1, 2, 3, 4, 5, 6,
+                                                    7, 8, 9, 10, 11, 12)
+        report = _bench.run_benchmark(
+            budget=args.budget,
+            seeds=seeds,
+            problem=_bench.Onemax(length=args.length),
+        )
+        if args.json:
+            import json as _json
+            print(_json.dumps({
+                "problem": report.problem,
+                "budget": report.budget,
+                "seeds": list(report.seeds),
+                "records": [r.as_dict() for r in report.records],
+            }, indent=2))
+        else:
+            print(_bench.format_report(report))
+        return 0
+
+    # chemdarwin — the seams another team's swarm extends (package cf2).
+    # One subcommand, two actions: `oracle` measures one candidate with xTB
+    # (the minimal working path end to end -- cli.main reaches XtbOracle,
+    # which answers one of its three outcomes), `bench` runs the GA-vs-random
+    # comparison at equal budget. SEPARATE from the top-level `bench`, which
+    # runs the canned-task LLM suite: a person reading --help must not
+    # confuse a search-strategy benchmark with it. Wired AFTER
+    # _cmd_chemdarwin's definition: the registration reads the name, so an
+    # earlier block would hit UnboundLocalError at parser build.
+    chem_p = sub.add_parser(
+        "chemdarwin",
+        help="ChemDarwin foundation seams (measure a candidate, run the "
+             "built-in benchmark)")
+    chem_sub = chem_p.add_subparsers(dest="chemdarwin_action", required=True)
+    chem_oracle = chem_sub.add_parser(
+        "oracle",
+        help="Measure one candidate through the xTB oracle seam")
+    chem_oracle.add_argument(
+        "geometry",
+        help="Path to the candidate's geometry file (.xyz)")
+    chem_oracle.add_argument(
+        "--workspace", default="",
+        help="Run directory for the measurement (default: the current "
+             "directory)")
+    chem_oracle.add_argument(
+        "--property", default="homo_lumo_gap_eV",
+        help="Which declared property to answer (homo_lumo_gap_eV, "
+             "energy_Eh)")
+    chem_oracle.set_defaults(func=_run_chemdarwin_subcommand)
+    chem_bench = chem_sub.add_parser(
+        "bench",
+        help="Run the built-in GA-vs-random comparison at fixed seeds and "
+             "equal budget; prints one row per (strategy, seed)")
+    chem_bench.add_argument(
+        "--budget", type=int, default=200,
+        help="Evaluations per arm per seed, identical for every arm "
+             "(default 200)")
+    chem_bench.add_argument(
+        "--seed", type=int, action="append", default=None,
+        help="A seed to run; repeatable. Default: 1..12")
+    chem_bench.add_argument(
+        "--length", type=int, default=20,
+        help="onemax bit length (default 20)")
+    chem_bench.add_argument(
+        "--json", action="store_true",
+        help="Print the records as JSON")
+    chem_bench.set_defaults(func=_cmd_chemdarwin)
 
     return p
 
