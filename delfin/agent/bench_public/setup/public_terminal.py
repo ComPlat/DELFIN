@@ -110,6 +110,28 @@ def choose_runtime(preferred: str = "auto") -> str:
     return preferred if shutil.which(preferred) else ""
 
 
+def image_problem(image: str) -> str:
+    """Why ``image`` is not an image reference, or ``""`` when it is one.
+
+    One rule, two readers: ``attempt_argv`` raises on it, and ``prepare``
+    turns it into an UNMEASURED attempt. Folded into one function because
+    the two must not drift -- a refusal that a helper makes and the harness
+    does not carry to the row is a guard nobody sees.
+
+    An empty value names nothing to run, and a value starting with ``-`` is
+    read by the runtime as one of ITS OWN options: ``docker run --pull=never
+    ... -rm <image>`` where ``-rm`` (no leading double dash) is not a
+    container flag at all, and a crafted ``environment.json`` could put
+    anything there. Both are refused before an argv is built.
+    """
+    text = str(image or "")
+    if not text:
+        return "it is empty"
+    if text.startswith("-"):
+        return "it reads as an option, not an image"
+    return ""
+
+
 def attempt_argv(runtime: str, image: str, command: list[str], *,
                  mounts: tuple[tuple[str, str, str], ...] = (),
                  env_names: tuple[str, ...] = (),
@@ -125,11 +147,11 @@ def attempt_argv(runtime: str, image: str, command: list[str], *,
     ``(name, value)`` pair becomes ``-e NAME=VALUE``, so no host value crosses
     into the container and the value is one the attempt chose.
     """
-    image = str(image or "")
-    if not image or image.startswith("-"):
+    problem = image_problem(image)
+    if problem:
         raise ValueError(
-            f"the container image {image!r} is not an image reference "
-            "(empty, or read as an option)")
+            f"the container image {str(image or '')!r} is not an image "
+            f"reference ({problem})")
     argv = [runtime, "run", "--rm", "--pull=never", "--init",
             "--cap-drop=ALL", "--security-opt=no-new-privileges",
             "--workdir", workdir]
@@ -300,6 +322,15 @@ def prepare(task, host_home: Path, *, runtime: str = "auto",
     image = task.image
     if not image:
         return Attempt(reason="environment.json names no image", runtime=chosen)
+    # A malformed image is THIS task's unmeasured row, not the run's end. The
+    # refusal used to escape as a ValueError from attempt_argv and end
+    # cli.main: one bad environment.json suppressed every task after it, and
+    # the traceback is not a measurement.
+    _bad_image = image_problem(image)
+    if _bad_image:
+        return Attempt(reason=f"the container image {image!r} is not an image "
+                              f"reference ({_bad_image})",
+                       image=image, runtime=chosen)
 
     wheel = Path(os.environ.get(wheel_env, "") or "").expanduser()
     if not wheel.is_file():
@@ -475,6 +506,7 @@ __all__ = [
     "teardown_argv",
     "rm_container_argv",
     "choose_runtime",
+    "image_problem",
     "materialise_credential",
     "prepare",
     "run_argv",

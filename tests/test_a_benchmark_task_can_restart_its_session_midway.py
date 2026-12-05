@@ -166,6 +166,74 @@ def _plain_task():
 # ---------------------------------------------------------------------------
 
 
+def test_a_resume_that_lost_the_history_is_unmeasured(benched, monkeypatch):
+    """An amnesiac resume is not a measurement, and the turn must not run.
+
+    ``_unresumed_problem`` is the only thing between "the resume came back
+    without its history" and a scored turn. The input that makes this fail:
+    make it return ``""`` unconditionally (delete both checks). Then the
+    post-restart turn runs in a process that never saw the first one, and the
+    attempt is scored -- the model is graded on the harness's continuity bug.
+
+    The failing resume is produced where a real one fails: the store still
+    hands back the id, but the engine's restore brings no messages with it.
+    """
+    from delfin.agent import benchmark_runner as br
+
+    def _amnesia():
+        def _returning_nothing(self, data):
+            self.session_id = str(data.get("session_id") or "")
+            self.messages = []          # the id held, the history did not
+        monkeypatch.setattr(_Engine, "restore_state", _returning_nothing)
+
+    _amnesia()
+    run, prompts, engines, written, _sessions = benched
+    rc, out = run(_restart_task())
+    assert rc == 0, out[-2000:]
+    # The post-restart turn never ran: exactly one prompt reached a model.
+    assert len(prompts) == 1, prompts
+    assert len(engines) == 2, "the restart still built its second engine"
+    assert engines[0].closed == 1, "the retired engine was still closed"
+    # And the attempt says so in the phrase is_unmeasured already knows.
+    assert written, "no result was written"
+    result = written[0][0]
+    assert result.unmeasured is True, result
+    assert "engine init failed" in str(result.error), result.error
+    assert "no history" in str(result.error), result.error
+    # The other side of the guard: an engine that DID carry its history is
+    # not refused, so the refusal above is about the history and not about
+    # being called at all. A double that is never stored twice, so its
+    # ``on_turn`` hook cannot fire.
+    healthy = _Engine("healthy")
+    healthy.messages = [{"role": "user", "content": "earlier"}]
+    assert br._unresumed_problem(healthy, "sid") == "", (
+        "a resume that DID come back with its history must not be refused")
+
+
+def test_a_resume_that_lost_its_id_is_unmeasured(benched, monkeypatch):
+    """The other shape a failed resume takes: no id came back at all.
+
+    Separate from the amnesia case because the two are different failures
+    on disk -- and a guard that only checks one of them lets the other
+    through. The input that makes it fail: drop the ``if not session_id``
+    branch, leaving only the empty-history check.
+    """
+    from delfin.agent import cli as _cli
+
+    # The store loses the session: ``load_session`` answers nothing, so
+    # ``_resume_or_create`` warns and returns "" exactly as it does when a
+    # real session file is missing.
+    monkeypatch.setattr(_cli, "_resume_or_create", lambda engine, args: "")
+    run, prompts, _engines, written, _sessions = benched
+    rc, out = run(_restart_task())
+    assert rc == 0, out[-2000:]
+    assert len(prompts) == 1, prompts
+    assert written, "no result was written"
+    result = written[0][0]
+    assert result.unmeasured is True, result
+    assert "could not resume the session" in str(result.error), result.error
+
+
 def test_the_post_restart_turn_runs_on_a_resumed_engine(benched):
     """Two turns, on TWO engines, the second one restored from the disk.
 
