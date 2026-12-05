@@ -3924,7 +3924,8 @@ def _cmd_bench_ab(args: argparse.Namespace) -> int:
     # shown" stay 0: acceptance withheld is not acceptance refused.
     if getattr(args, "gate", False):
         decision = report.decision
-        if report.base.commit and report.base.commit == report.head.commit:
+        if (report.base.commit and report.base.commit == report.head.commit
+                and not report.switch):
             print("\nbench ab refused: --gate needs a comparison between two "
                   "different commits; a same-commit run measures sampling "
                   "noise and cannot decide acceptance either way.",
@@ -7190,6 +7191,18 @@ def build_parser() -> argparse.ArgumentParser:
               "reported beside the verdict, and the file is refused unless it "
               "matches this run's model, repeat, seed, temperature and task "
               "set"))
+    bench_ab.add_argument(
+        "--switch", default=[], action="append", dest="ab_switch",
+        help=("Declared axis KEY=VALUE: the pair runs on the SAME commit "
+              "with this environment key set (e.g. --switch "
+              "agent.compaction.candidate=1 vs no switch). Repeatable. The "
+              "sides differ in the switch and in nothing else, so both sides "
+              "must resolve to ONE commit. The name must be a behaviour "
+              "switch the agent reads (agent.compaction.candidate, "
+              "DELFIN_AUTO_VERIFY, DELFIN_VERIFY_NUDGE, DELFIN_CLASSIFIER, "
+              "DELFIN_CONTEXT_WINDOW_CAP); the pair's own isolation (HOME, "
+              "PYTHONPATH, PATH, XDG_*, the state roots) and any credential "
+              "are refused"))
     bench_ab.add_argument("--json", action="store_true",
                           help=("Print ONLY the raw measurement as JSON on "
                                 "stdout: the human report is suppressed and the "
@@ -8064,6 +8077,57 @@ def build_parser() -> argparse.ArgumentParser:
                          help="Also write the span tree as an OTLP/JSON "
                               "file a collector can import (no network)")
     trace_p.set_defaults(func=cmd_trace)
+
+    # plugins — validate a plugin directory against the pinned contract,
+    # list what this workspace and HOME load, or re-derive the contract
+    # snapshot. Read-only EXCEPT `snapshot`, which writes the derived
+    # snapshot into its --out directory (default: a fresh temp dir) and
+    # never into the package: the tracked goldens are only ever replaced
+    # by a person's commit. cli_plugins is the surface, plugin_contract
+    # the pinned schema set.
+    def _cmd_plugins(args):
+        from delfin.agent import cli_plugins
+        return cli_plugins.main(args)
+
+    plugins_p = sub.add_parser(
+        "plugins",
+        help="Plugin contract: `plugins validate <dir>` checks a plugin "
+             "directory's hooks.json, mcp_servers.json, manifest.yaml and "
+             "skills/commands/roles markdown against the pinned schema "
+             "(exit 1 on any error); `plugins list` prints what loads",
+    )
+    plugins_sub = plugins_p.add_subparsers(dest="plugins_action",
+                                          required=True)
+    plugins_validate_p = plugins_sub.add_parser(
+        "validate",
+        help="Validate a plugin directory against the pinned contract; "
+             "one line per file, exit 1 when anything is invalid "
+             "(plugin-repo CI runs this per commit)",
+    )
+    plugins_validate_p.add_argument(
+        "directory",
+        help="The plugin directory to validate "
+             "(skills/*.md, commands/*.md, roles/*.md, hooks.json, "
+             "mcp_servers.json, manifest.yaml)")
+    plugins_validate_p.set_defaults(func=_cmd_plugins)
+    plugins_list_p = plugins_sub.add_parser(
+        "list",
+        help="Print the skill dirs and MCP/hooks paths this workspace "
+             "and HOME load (read-only)")
+    plugins_list_p.set_defaults(func=_cmd_plugins)
+    plugins_snapshot_p = plugins_sub.add_parser(
+        "snapshot",
+        help="Re-derive the contract snapshot (schemas + loader-derived "
+             "patterns) and write it into --out (default: a fresh temp "
+             "dir). Never writes the tracked goldens: diff the result "
+             "against delfin/agent/pack/contract and commit it with the "
+             "CONTRACT_VERSION bump")
+    plugins_snapshot_p.add_argument(
+        "--out", default="", metavar="DIR",
+        help="Directory to write the derived snapshot into. Refused (exit "
+             "1, nothing written) when DIR is the tracked golden directory "
+             "and the contract moved without a CONTRACT_VERSION bump")
+    plugins_snapshot_p.set_defaults(func=_cmd_plugins)
 
     # jobs — the cluster's jobs, read-only, without starting a session.
     # Same query and watch files the monitor daemon uses (cli_jobs is
