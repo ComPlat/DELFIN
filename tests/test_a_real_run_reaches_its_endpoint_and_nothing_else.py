@@ -483,6 +483,13 @@ def branch(tmp_path, monkeypatch):
     monkeypatch.setattr(pr_bot, "PYCI", sys.executable)
     # The proof table is another gate's business; here only the tests decide.
     monkeypatch.setattr(pr_bot, "proof_refusal", lambda *a, **k: "")
+    # This file drives the VERDICT path -- the JUnit report, its links, its
+    # cleanup -- and a conftest.py is how it plants a hook there. The
+    # outcome-file refusal is a different layer, checked before any of that
+    # runs (land.py, _GATE_OUTCOME_BASENAMES), so it would answer instead of
+    # the verdict. Disabled here as ``proof_refusal`` above is: this file
+    # measures the verdict, and that refusal has its own tests.
+    monkeypatch.setattr(pr_bot, "_GATE_OUTCOME_BASENAMES", ())
 
     def add(path: str, text: str) -> None:
         (wt / path).parent.mkdir(parents=True, exist_ok=True)
