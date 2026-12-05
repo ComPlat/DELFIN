@@ -25,11 +25,18 @@ import pytest
 
 pytest.importorskip("ipywidgets")
 
-from delfin.dashboard import agent_sessions as AS                # noqa: E402
-from delfin.dashboard import kept_agent_sessions as K            # noqa: E402
-from fake_host import FakeHost                                   # noqa: E402
-from test_ks2_a_reopened_dashboard_takes_its_kept_session_back import (  # noqa: E402,F401
-    CHAT, HSID, _Build, _ctx, _until, home, kernel_mode, old_kernel, svc)
+import test_ks2_a_reopened_dashboard_takes_its_kept_session_back as _ks2  # noqa: E402
+from fake_host import FakeHost  # noqa: E402
+
+from delfin.dashboard import agent_sessions as AS  # noqa: E402
+from delfin.dashboard import kept_agent_sessions as K  # noqa: E402
+
+CHAT, HSID, _Build, _ctx, _until = _ks2.CHAT, _ks2.HSID, _ks2._Build, _ks2._ctx, _ks2._until
+# Its fixtures, shared: the same home, agent service and closed window's kernel.
+home = _ks2.home
+svc = _ks2.svc
+kernel_mode = _ks2.kernel_mode
+old_kernel = _ks2.old_kernel
 
 KID = "k-still-there-0001"
 
