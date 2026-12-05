@@ -281,6 +281,7 @@ def build_live_tab(client: LS.LiveClient, sid: str, *, attached: Optional[dict] 
     detaches -- the session keeps running. ``on_change`` is called after
     each render (the session list's dot and name follow it)."""
     from delfin.dashboard import tab_agent as T
+    from delfin.dashboard import tab_mirror
 
     transcript = LS.Transcript(sid)
     render = _Renderer()
@@ -369,6 +370,12 @@ def build_live_tab(client: LS.LiveClient, sid: str, *, attached: Optional[dict] 
         dd.add_class(f"delfin-agent-chip-{kind}")
 
     chat = _classed(widgets.HTML(""), "delfin-agent-chat-host")
+    # The tab's working line, in the tab's own markup and its own slot class
+    # (the stylesheet places the slot over the transcript's lower edge, so
+    # its coming and going never resizes the chat). Drawn by
+    # tab_mirror.working_line_html -- one builder, so the two lines are the
+    # same string for the same state -- from the line the hosting tab says.
+    working_html = _classed(widgets.HTML(value=""), tab_mirror.WORKING_SLOT_CLASS)
     approval_box = widgets.VBox([])
     # "change the command" (key c): the asked command, to edit and run once.
     change_input = widgets.Text(layout=widgets.Layout(width="100%"))
@@ -378,7 +385,8 @@ def build_live_tab(client: LS.LiveClient, sid: str, *, attached: Optional[dict] 
     change_box = _classed(widgets.HBox([change_input, change_run, change_cancel],
                                        layout=widgets.Layout(display="none")), "delfin-live-change")
     wait_html = _classed(widgets.HTML(""), "delfin-live-where")
-    frame = _classed(widgets.VBox([chat, transit_html, approval_box, change_box, wait_html]),
+    frame = _classed(widgets.VBox([chat, working_html, transit_html, approval_box,
+                                   change_box, wait_html]),
                      "delfin-agent-chat-frame")
 
     input_box = _classed(widgets.Textarea(placeholder=(
@@ -464,6 +472,26 @@ def build_live_tab(client: LS.LiveClient, sid: str, *, attached: Optional[dict] 
             provider_dd.tooltip = "Set when the session started"
         finally:
             view["syncing"] = False
+
+    def _sync_working() -> None:
+        """Draw the tab's working line, or clear it.
+
+        The line comes from the hosting tab (``Transcript.activity``), which
+        says the words its own indicator shows; it is drawn with the tab's
+        builder, so "the model is answering ... 20 s" reads identically in
+        both windows -- the gated / queued / stale variant and the
+        slow-phase hint included -- and nothing is drawn when no turn runs.
+        """
+        with transcript.lock:
+            line = transcript.activity
+            mode = transcript.activity_mode
+            hint = transcript.activity_hint
+            phase = transcript.activity_phase
+        value = (tab_mirror.working_line_html(line, mode or "streaming",
+                                              hint=hint, phase=phase)
+                 if line else "")
+        if working_html.value != value:
+            working_html.value = value
 
     def _sync_head() -> None:
         name_html.value = html.escape(transcript.name)
@@ -609,6 +637,7 @@ def build_live_tab(client: LS.LiveClient, sid: str, *, attached: Optional[dict] 
                 if chat.value != value:
                     chat.value = value
             _sync_head()
+            _sync_working()
             _sync_controls()
             _sync_approvals()
         if on_change is not None:
