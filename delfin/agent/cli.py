@@ -3137,11 +3137,45 @@ def _run_chemdarwin_subcommand(args: argparse.Namespace) -> int:
     measure with. A skip is its own exit code so a scripting caller can
     tell "the candidate is bad" from "this node has no chemistry stack"
     without parsing the line.
+
+    This launches real xTB, so it goes through the calculation policy first.
+    Measured before this: the handler ran ``measure`` directly, and
+    ``calc_policy._parse_run`` matches a bare ``xtb`` and a closed set of
+    ``delfin <subcommand>`` forms -- not this one -- so a model-driven bash
+    turn started a calculation that the setup, charge/spin and resource
+    checks never saw.
     """
+    from . import calc_policy
     from .chemdarwin.oracle import XtbOracle
 
+    workspace = Path(args.workspace or ".")
+    geometry = Path(args.geometry)
+
+    # The segment judged is the xTB command this handler would run, not the
+    # `delfin-agent chemdarwin` line, because that is the segment the policy
+    # can check (input present, cores, wall time). "A calculation that never
+    # reached a check" is the defect; asking the checker about its own form
+    # would put the hole back.
+    #
+    # Only when there is something to launch: with no input file no
+    # calculation starts, and the seam's own "geometry not found" (FAILED,
+    # exit 1) is the answer a caller needs -- a policy refusal there replaced
+    # that reason with a resource message, which is a worse answer to the
+    # same question.
+    if geometry.is_file():
+        segment = (f"xtb {geometry.name} --gfn 2 --chrg 0 --uhf 0 "
+                   f"--namespace {workspace}")
+        verdict = calc_policy.judge_command(
+            [segment], workspace,
+            lambda _seg: True,  # this handler runs no other command
+        )
+        if verdict.calculation and not verdict.admit:
+            reason = verdict.reason or "not admitted by the calculation policy"
+            print(f"REFUSED: {reason}", file=sys.stderr)
+            return 2
+
     oracle = XtbOracle(property_name=args.property)
-    result = oracle.measure(args.workspace or ".", geometry=Path(args.geometry))
+    result = oracle.measure(workspace, geometry=geometry)
     if result.ok:
         print(f"{result.property_name}: {result.value!r}")
         return 0
