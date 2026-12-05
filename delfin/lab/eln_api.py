@@ -377,7 +377,7 @@ class Client:
         return self._transfer(method, path, query=query, body=body)
 
     def send_approved(self, method: str, path: str, *, digest: str,
-                      body: Any = None, ticket: str = "") -> Answer:
+                      body: Any = None) -> Answer:
         """Send one WRITE that a person has already approved.
 
         ``digest`` is the approval's digest, and it is required: a caller
@@ -387,13 +387,12 @@ class Client:
         :func:`delfin.lab.eln_write.create_draft` is its only caller, and
         it passes the digest it just consumed.
 
-        ``ticket`` is required IN ADDITION for a route the table marks
-        ``person_only`` -- a delete, or the collection a probe creates to
-        hold what it creates (:func:`person_ticket`). It is empty inside an
-        agent session, so an approval an agent managed to file still cannot
-        delete an element; the two conditions answer different questions
-        ("someone approved this request" and "a person's own process sends
-        it") and neither implies the other.
+        A route the table marks ``person_only`` -- a delete, or the
+        collection a probe creates to hold what it creates -- is refused
+        here whatever is passed: an approval answers "someone approved this
+        request", never "a person's own process sends it". Those routes go
+        through :meth:`send_as_person` with a :func:`person_ticket`, which is
+        empty inside an agent session.
 
         The route gate is not consulted again for its read/write verdict,
         and that is deliberate rather than a hole. The gate answers "may

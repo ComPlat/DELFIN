@@ -167,8 +167,12 @@ def create_shape(element: str) -> str:
     return f"{str(element or '').strip().lower()}.create"
 
 
-def _unverified(shape: str, dirs: Any = None) -> str:
+def _unverified(shape: str, dirs: Any = None, body: Optional[dict] = None) -> str:
     """Why ``shape`` may not be sent, or "" when a capture verifies it.
+
+    With ``body``, the capture must also have SENT every top-level key the
+    body carries: a capture of ``{name, collection_id}`` does not establish a
+    request with ``materials`` or a key nobody probed.
 
     ``dirs`` is where captures are read from (``None`` reads
     :func:`delfin.lab.eln_probe.capture_dirs`). Kept as a parameter so a test
@@ -179,12 +183,23 @@ def _unverified(shape: str, dirs: Any = None) -> str:
 
     if shape not in eln_api.UNVERIFIED:
         return ""
-    if eln_probe.verified(shape, dirs) is not None:
-        return ""
-    return (f"{shape}: {eln_probe.unverified_reason(shape, dirs)}. Run "
-            "`delfin-agent eln probe --capture DIR --test-instance` in your "
-            "own terminal against a test instance, then `delfin-agent eln "
-            "probe --status` to see the shape as verified.")
+    got = eln_probe.verified(shape, dirs)
+    if got is None:
+        return (f"{shape}: {eln_probe.unverified_reason(shape, dirs)}. Run "
+                "`delfin-agent eln probe --capture DIR --test-instance` in "
+                "your own terminal against a test instance, then "
+                "`delfin-agent eln probe --status` to see the shape as "
+                "verified.")
+    if body is not None:
+        unseen = sorted(set(body) - set(got.get("request_keys") or ()))
+        if unseen:
+            return (f"{shape}: the request would carry {', '.join(unseen)}, "
+                    f"which the capture of {got['date'] or 'this shape'} never "
+                    f"sent (it sent {', '.join(got.get('request_keys') or ()) or 'no body'}). "
+                    "A key no capture sent is a request shape nobody "
+                    "established; leave it out, or take a new capture that "
+                    "sends it.")
+    return ""
 
 
 def digest_for(base_url: str, element: str, body: dict) -> str:
@@ -408,7 +423,7 @@ def create_draft(client: "eln_api.Client", element: str, fields: dict,
         # handed an approval id for a write that would then be refused. The
         # refusal names what a capture would establish it and the command
         # that takes one.
-        why = _unverified(shape)
+        why = _unverified(shape, body=body)
         if why:
             raise WriteRefused(
                 f"{why} Nothing was filed and nothing was sent.",
@@ -445,7 +460,7 @@ def create_draft(client: "eln_api.Client", element: str, fields: dict,
     # shape was then established. Refusing here (rather than sending) keeps
     # the one rule the gate exists for, and the consumed grant is reported
     # so a retry needs a new approval instead of silently reusing this one.
-    why = _unverified(shape)
+    why = _unverified(shape, body=body)
     if why:
         raise WriteRefused(
             f"{why} The approval was used on nothing: this needs filing "

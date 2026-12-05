@@ -112,6 +112,12 @@ _MAX_DEPTH = 12
 PROBE_UPLOAD = b"delfin eln probe\n"
 PROBE_UPLOAD_NAME = "delfin_probe.txt"
 
+#: The materials object the probe's reaction create sends: the four lists a
+#: reaction holds (``reaction_api.rb``), all empty, so the capture proves the
+#: ``materials`` key without putting a substance on the server.
+PROBE_MATERIALS = {"starting_materials": [], "reactants": [], "products": [],
+                   "solvents": []}
+
 #: Patterns scrubbed out of free text. A token, a JWT and an e-mail address.
 _SCRUB_PATTERNS = (
     re.compile(r"chemtoken[_-]?[A-Za-z0-9_\-]{4,}"),
@@ -169,6 +175,29 @@ def keys_of(shape: dict) -> list:
 # Redaction
 # ---------------------------------------------------------------------------
 
+#: A needle at least this long is a credential and is matched anywhere; a
+#: shorter one is a person's name and is matched as a whole word only -- a
+#: person called "per" or "sam" must not match ``per_page`` or ``samples``.
+_CREDENTIAL_LEN = 16
+
+
+def _word(needle: str) -> "re.Pattern[str]":
+    return re.compile(rf"(?<![A-Za-z0-9]){re.escape(needle)}(?![A-Za-z0-9])",
+                      re.IGNORECASE)
+
+
+def _values(obj: Any):
+    """Every string leaf of ``obj`` -- dictionary KEYS are not values."""
+    if isinstance(obj, dict):
+        for value in obj.values():
+            yield from _values(value)
+    elif isinstance(obj, (list, tuple)):
+        for value in obj:
+            yield from _values(value)
+    elif obj is not None:
+        yield str(obj)
+
+
 def scrub(text: Any, secrets: Any = ()) -> str:
     """``text`` with every credential, the person's name and e-mail removed.
 
@@ -180,8 +209,10 @@ def scrub(text: Any, secrets: Any = ()) -> str:
     out = str(text or "")
     for secret in secrets or ():
         needle = str(secret or "")
-        if len(needle) >= 3:
+        if len(needle) >= _CREDENTIAL_LEN:
             out = out.replace(needle, _REDACTED)
+        elif len(needle) >= 3:
+            out = _word(needle).sub(_REDACTED, out)
     for pattern in _SCRUB_PATTERNS:
         out = pattern.sub(_REDACTED, out)
     return out
@@ -215,9 +246,14 @@ def _refuse_to_leak(record: Any, secrets: Any = ()) -> None:
     bug in what was recorded, and a silently repaired fixture would hide it.
     """
     text = json.dumps(record, sort_keys=True, default=str)
+    values = "\n".join(_values(record))
     for secret in secrets or ():
         needle = str(secret or "")
-        if len(needle) >= 3 and needle in text:
+        if len(needle) >= _CREDENTIAL_LEN:
+            hit = needle in text
+        else:
+            hit = len(needle) >= 3 and bool(_word(needle).search(values))
+        if hit:
             raise RuntimeError(
                 "refusing to write an ELN capture that would contain a "
                 "credential or a person's name")
@@ -299,12 +335,22 @@ def _fixtures(dirs: Any = None) -> list:
 
 
 def verified(shape: str, dirs: Any = None) -> Optional[dict]:
-    """The best capture of ``shape``, or None when no capture verifies it.
+    """The newest capture of ``shape`` when it verifies the shape, else None.
 
-    "Best" is newest by file name (the probe stamps ``<date>.<shape>.json``).
-    A fixture that fails :func:`_record_ok` is skipped and its reason is not
-    returned here -- :func:`status` is where the reason of a refused shape is
-    read, because a write refusal has to say what is missing.
+    Only the NEWEST readable fixture of a shape is asked: when the server
+    starts refusing a shape (a newer probe recorded a 422), an older passing
+    capture must not keep the gate open. A fixture whose recorded ``shape``
+    is not the one its file name says is refused, so a file cannot be
+    renamed into another shape's evidence.
+
+    ``request_keys`` are the top-level body keys the capture SENT: a write
+    may carry only those (:func:`delfin.lab.eln_write._unverified`), because
+    a key no capture sent is a request shape nobody established.
+
+    A capture is not tied to the instance it was taken on: a shape probed on
+    a test instance verifies the same shape against the production instance
+    of the same ELN, which is the intended use (probe where nothing breaks).
+    Every send still needs a person's approval of the exact request.
     """
     wanted = str(shape or "").strip()
     if not wanted:
@@ -317,11 +363,13 @@ def verified(shape: str, dirs: Any = None) -> Optional[dict]:
         except (OSError, ValueError):
             continue
         ok, _why = _record_ok(record)
-        if ok:
-            return {"shape": wanted, "date": str(record.get("date") or ""),
-                    "server_version": str(record.get("server_version") or ""),
-                    "path": str(path),
-                    "response_keys": keys_of(record.get("response") or {})}
+        if not ok or record.get("shape") != wanted:
+            return None
+        return {"shape": wanted, "date": str(record.get("date") or ""),
+                "server_version": str(record.get("server_version") or ""),
+                "path": str(path),
+                "request_keys": keys_of(record.get("request") or {}),
+                "response_keys": keys_of(record.get("response") or {})}
     return None
 
 
@@ -352,7 +400,11 @@ def status(dirs: Any = None) -> dict:
             except (OSError, ValueError):
                 row["why_not"] = f"{path.name}: not readable"
             else:
-                row["why_not"] = f"{path.name}: {_record_ok(record)[1]}"
+                why = _record_ok(record)[1]
+                if not why and record.get("shape") != shape:
+                    why = (f"it records the shape {record.get('shape')!r}, "
+                           f"not {shape!r}")
+                row["why_not"] = f"{path.name}: {why}"
             break
         out[shape] = row
     return out
@@ -544,11 +596,28 @@ def run(client: "eln_api.Client", capture_dir: Any, *,
     wants_writes = bool(allow_writes) and bool(confirm) and \
         bool(confirm(display))
     run_.record["confirmed"] = wants_writes
+    failed: Optional[BaseException] = None
     if wants_writes:
-        _probe_writes(run_, display)
+        try:
+            _probe_writes(run_, display)
+        except Exception as exc:                        # noqa: BLE001
+            failed = exc
+            run_.record["error"] = scrub(f"{type(exc).__name__}: {exc}",
+                                         run_.secrets)
 
-    path = _write(run_.dir / f"{run_.stamp}.capture.json", run_.record,
-                  run_.secrets)
+    try:
+        path = _write(run_.dir / f"{run_.stamp}.capture.json", run_.record,
+                      run_.secrets)
+    except Exception:
+        # The record itself could not be written: what was created and what
+        # was removed still reach the person (ids only, no values).
+        import sys
+        print("eln probe: the run record could not be written; created "
+              f"{run_.record['created']}, removed {run_.record['removed']}, "
+              f"not removed {run_.record['not_removed']}", file=sys.stderr)
+        raise
+    if failed is not None:
+        raise failed
     out = dict(run_.record)
     out["capture_file"] = str(path)
     return out
@@ -576,40 +645,65 @@ def _probe_writes(run_: _Run, display: str) -> None:
              "why": "it could not be created, so nothing was created in it"})
         return
 
-    sample_id = None
-    sample = run_.call("POST", "/api/v1/samples",
-                       body={"name": f"{label}-sample",
-                             "collection_id": collection_id},
-                       shape="sample.create", as_person=True)
-    sample_id = _id_in(sample, "sample")
-    if sample_id is not None:
-        run_.created("sample", sample_id)
+    sample_id = reaction_id = None
+    try:
+        sample = run_.call("POST", "/api/v1/samples",
+                           body={"name": f"{label}-sample",
+                                 "collection_id": collection_id},
+                           shape="sample.create", as_person=True)
+        sample_id = _id_in(sample, "sample")
+        if sample_id is not None:
+            run_.created("sample", sample_id)
 
-    reaction_id = _id_in(
-        run_.call("POST", "/api/v1/reactions",
-                  body={"name": f"{label}-reaction",
-                        "collection_id": collection_id},
-                  shape="reaction.create", as_person=True), "reaction")
+        # The reaction is created WITH a materials object (empty lists): a
+        # reaction draft carries ``materials`` whenever a scheme was given,
+        # and a write may send only the keys a capture sent.
+        reaction_id = _id_in(
+            run_.call("POST", "/api/v1/reactions",
+                      body={"name": f"{label}-reaction",
+                            "collection_id": collection_id,
+                            "materials": dict(PROBE_MATERIALS)},
+                      shape="reaction.create", as_person=True), "reaction")
+        if reaction_id is not None:
+            run_.created("reaction", reaction_id)
+
+        if sample_id is not None:
+            _attach(run_, sample_id)
+    finally:
+        # Cleanup runs whatever the create phase raised (a refused capture
+        # write, a disk error): an element the probe made is removed, or
+        # named as not removed, never left behind unrecorded.
+        _cleanup(run_, collection_id, sample_id, reaction_id)
+
+
+def _cleanup(run_: _Run, collection_id: Any, sample_id: Any,
+             reaction_id: Any) -> None:
+    """Delete what the probe created, newest first as the API allows.
+
+    An attachment has no delete route read from the source; it is named as
+    not removed, never claimed. Each delete is its own attempt: one that
+    raises does not stop the next.
+    """
+    steps = []
     if reaction_id is not None:
-        run_.created("reaction", reaction_id)
-
-    if sample_id is not None:
-        _attach(run_, sample_id)
-
-    # Cleanup, newest first as the API allows. An attachment has no delete
-    # route read from the source; it is named as not removed, never claimed.
-    if reaction_id is not None:
-        _delete(run_, "reaction", f"/api/v1/reactions/{reaction_id}",
-                reaction_id)
+        steps.append(("reaction", f"/api/v1/reactions/{reaction_id}",
+                      reaction_id))
     for row in run_.record["created"]:
         if row["what"] == "attachment":
             run_.not_removed("attachment", row["id"],
                              "no attachment delete route was read from the "
                              "API source; it goes when its element does")
     if sample_id is not None:
-        _delete(run_, "sample", f"/api/v1/samples/{sample_id}", sample_id)
-    _delete(run_, "collection", f"/api/v1/collections/{collection_id}",
-            collection_id)
+        steps.append(("sample", f"/api/v1/samples/{sample_id}", sample_id))
+    steps.append(("collection", f"/api/v1/collections/{collection_id}",
+                  collection_id))
+    for what, path, element_id in steps:
+        try:
+            _delete(run_, what, path, element_id)
+        except Exception as exc:                        # noqa: BLE001
+            run_.not_removed(what, element_id,
+                             scrub(f"{type(exc).__name__}: {exc}",
+                                   run_.secrets))
 
 
 def _attach(run_: _Run, sample_id: int) -> None:

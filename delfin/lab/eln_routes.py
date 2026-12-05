@@ -316,9 +316,10 @@ ELN_ROUTES: tuple = (
 def match_route(method: str, path: str) -> Optional[Route]:
     """Look one (verb, path) up. The matching entry or None.
 
-    Exact match on verb and the entry's route string; the trailing ``*``
-    segment of ``/api/v1/search/*`` is the only wildcard and it matches
-    exactly one more non-empty segment. Unknown verbs and unparseable paths
+    Exact match on verb and the entry's route string; a trailing ``*``
+    segment (``/api/v1/search/*`` and the person-only deletes such as
+    ``/api/v1/samples/*``) is the only wildcard, and it matches exactly one
+    more non-empty segment. Unknown verbs and unparseable paths
     simply match nothing (the caller is :func:`decide_route`, which refuses
     those before this runs and says why).
     """
