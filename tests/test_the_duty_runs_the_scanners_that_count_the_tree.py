@@ -134,10 +134,22 @@ def planted_tree(tmp_path, monkeypatch):
     return {"root": tmp_path, "wt": wt, "run": RUN, "tid": TID}
 
 
-def _land_test(tree, capsys, expect_code=None):
-    """The product entry: `delfin-agent swarm wave land-test RUN MEMBER`."""
-    ns = build_parser().parse_args(
-        ["swarm", "wave", "land-test", tree["run"], tree["tid"]])
+def _land_test(tree, capsys, expect_code=None, no_selfcheck=True):
+    """The product entry: `delfin-agent swarm wave land-test RUN MEMBER`.
+
+    ``--no-selfcheck`` (the route's own switch) is the default HERE: these
+    suites measure the CONSUMING-test duty, and the self-check is a second,
+    independent duty with its own suite. Without it the command also runs
+    ``land.land_check``, and on a host where the cage CAN be built (this one
+    cannot) that adds its own pytest runs -- the ``len(seen) == 2`` assertions
+    below then measured the cage, not the comparison, and the test was red
+    exactly where the product works. Machine-independent: the duty under test
+    is the only one that runs, on every host.
+    """
+    argv = ["swarm", "wave", "land-test", tree["run"], tree["tid"]]
+    if no_selfcheck:
+        argv.append("--no-selfcheck")
+    ns = build_parser().parse_args(argv)
     code = cli_swarm.run_args(ns)
     out = capsys.readouterr().out
     if expect_code is not None:

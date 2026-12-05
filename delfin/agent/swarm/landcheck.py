@@ -43,6 +43,7 @@ from __future__ import annotations
 import ast
 import json
 import os
+import re
 import subprocess
 import tempfile
 from pathlib import Path
@@ -51,8 +52,37 @@ from pathlib import Path
 #: content is one optional key: the selection is the stage's, not the member's.
 REQUEST_REL = "scratch/landtest.json"
 
-#: Where the result lands, next to the lander's other evidence.
+#: Where the result is COPIED for the member to read, next to the lander's
+#: other evidence. The gate never reads this copy: a member can write its own
+#: worktree (it is the member's), so a result read from there is the member's
+#: word and not the harness's measurement.
 RESULT_REL = "scratch/landtest/result.json"
+
+#: The harness's own record of the last measurement, under the RUN's directory
+#: (``wave.run_dir(run)``), keyed by the HEAD it measured. Written by the
+#: stage's process, in the run's tree -- which no member's cage can write. The
+#: member's ``RESULT_REL`` copy is for reading, never for the gate.
+RECORD_REL_TMPL = "{tid}.landtest_result.json"
+
+#: Where the member writes the request. Ignored as a BASE by the harness (its
+#: base is the run's task base): a member that could choose the base could
+#: choose one its own commit is a descendant of, and measure nothing.
+BASE_REF = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/@{}-]*$")
+
+#: Files that let a tree rewrite the RESULT of a test run: a test hook
+#: (``conftest.py`` at ANY depth), pytest's own configuration (which can carry
+#: ``addopts``), and Python's start-up hooks. A bundle that ships one of these
+#: decides how its own failures are read, so it is a finding for a person --
+#: never a measured pass (P6, measured: a conftest rewriting 'failed' to
+#: 'passed' for the merged and drift trees turned a red bundle clean).
+CONFIG_NAMES = frozenset({"conftest.py", "pytest.ini", "tox.ini",
+                          "setup.cfg", "pyproject.toml"})
+CONFIG_SUFFIXES = (".pth",)
+CONFIG_DIRS = frozenset({"sitecustomize"})
+#: Every run also gets these, so the tree's own ``addopts`` cannot narrow the
+#: selection and no cache is written into the tree it is measuring.
+OVERRIDE_ARGS = ("-o", "addopts=")
+
 
 #: At most this many mutants per bundle, chosen by (file, line, column) so two
 #: runs report the same ones. A mutation gate that grows without bound stops
@@ -148,6 +178,90 @@ def added_or_changed_tests(wt, base: str, rev: str = "HEAD") -> list[str]:
     """The test files the bundle adds or changes: the selection the gate runs."""
     return [f for f in changed_paths(wt, base, rev)
             if f.startswith("tests/") and f.endswith(".py")]
+
+
+def config_paths(wt, base: str, rev: str = "HEAD") -> list[str]:
+    """The run-configuration files the bundle adds or changes, sorted (P6).
+
+    A ``conftest.py`` at any depth, ``pytest.ini``/``tox.ini``/``setup.cfg``/
+    ``pyproject.toml`` (``addopts`` lives there), a ``.pth`` file and a
+    ``sitecustomize`` module can change what a test run REPORTS -- a hook that
+    rewrites 'failed' to 'passed' turned a red bundle into a measured pass.
+
+    Read from the DIFF, never from the worktree: what ships is what the merged
+    and drift trees run, and the diff is what the commit carries.
+    """
+    out = []
+    for path in changed_paths(wt, base, rev):
+        name = path.rsplit("/", 1)[-1]
+        parts = path.split("/")
+        if (name in CONFIG_NAMES or name.endswith(CONFIG_SUFFIXES)
+                or any(p in CONFIG_DIRS for p in parts[:-1])):
+            out.append(path)
+    return sorted(out)
+
+
+def check_base(base) -> str:
+    """``base`` as git may be handed it, or ``ValueError`` (P1b).
+
+    The ref reaches a git ARGV, so a value that starts with ``-`` is an option
+    and not a ref (``--exec=...``), and anything outside a ref's own character
+    set is not one either. A member's request cannot select the base at all;
+    this validates the ref the HARNESS chose before it is used.
+    """
+    ref = str(base or "")
+    if not ref or ref.startswith("-") or not BASE_REF.match(ref):
+        raise ValueError(f"not a git ref: {ref!r}")
+    return ref
+
+
+def record_path(run: str, tid: str):
+    """The harness's own result file for ``tid`` in ``run`` (or None).
+
+    ``None`` when the run does not resolve (a terminal verb called with a run
+    name that names no directory): the caller then measures without persisting,
+    which is still a measurement -- it is just not one a final mark can read.
+    """
+    if not (run and tid):
+        return None
+    try:
+        from . import wave
+        return wave.run_dir(run) / RECORD_REL_TMPL.format(tid=tid)
+    except Exception:
+        return None
+
+
+def write_record(run: str, tid: str, result: dict) -> bool:
+    """Persist the result in the RUN's tree, keyed by the HEAD it measured."""
+    path = record_path(run, tid)
+    if path is None:
+        return False
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(result, indent=1, sort_keys=True) + "\n")
+        os.replace(tmp, path)
+        return True
+    except OSError:
+        return False
+
+
+def read_record(run: str, tid: str) -> dict | None:
+    """The harness's last result for ``tid``, or None -- NEVER the member's copy.
+
+    This is the only read the gate's verdict may take (P1/P2). A result the
+    member wrote in its own worktree is the member's word: the stage wrote a
+    copy there for it to READ, and a member that overwrites it (P2: ``{"findings":
+    []}`` after "2 blocking findings") must not change the verdict.
+    """
+    path = record_path(run, tid)
+    if path is None:
+        return None
+    try:
+        got = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+    return got if isinstance(got, dict) else None
 
 
 _HUNK = None
@@ -664,6 +778,40 @@ def not_red_reasons(worktree, nodes) -> dict[str, str]:
     return got
 
 
+def _head(wt) -> str:
+    """The commit the measurement is about: the bundle's HEAD, or ""."""
+    try:
+        return (_git(["rev-parse", "HEAD"], wt).stdout or "").strip()
+    except Exception:
+        return ""
+
+
+def removed_invariants(wt, base: str, rev: str = "HEAD") -> list[str]:
+    """The repo-wide invariant suites the bundle DELETES (item 11).
+
+    ``land.consuming_tests`` takes its own lists from the BRANCH's ``tests/``
+    listing and existence-guards each name, which is right for an older base
+    that lacks a suite -- and silently drops one the bundle removes. So the
+    base's listing is what the harness compares against: a suite main HAS and
+    the branch does not is a removal, and a removal is a person's decision.
+    """
+    from . import land
+    try:
+        got = _git(["diff", "--name-status", f"{base}...{rev}"], wt).stdout.splitlines()
+    except Exception:
+        return []
+    out = []
+    for line in got:
+        parts = line.split("\t")
+        if len(parts) < 2 or not parts[0].startswith("D"):
+            continue
+        path = parts[-1].strip()
+        if path in land.INVARIANT_SUITES or (
+                path.startswith("tests/test_every_") and path.endswith(".py")):
+            out.append(path)
+    return sorted(out)
+
+
 def blocking_findings(result: dict) -> list[str]:
     """The findings that stop a landing, each as one line a member can act on.
 
@@ -671,8 +819,13 @@ def blocking_findings(result: dict) -> list[str]:
     sentence per finding: a failure only the merged bundle has (``yours``), an
     added test that passes on the base and carries no reason (``not red on the
     base``), a surviving mutant on a security-relevant line, a test that fails
-    only because a line was inserted (``pins lines``), and a merge conflict
-    (which leaves the merged run unmeasured, so nothing about main is known).
+    only because a line was inserted (``pins lines``), a merge conflict (which
+    leaves the merged run unmeasured, so nothing about main is known), a run
+    that did not finish (``truncated``: the window it did not reach is not a
+    window with no survivor), a tree that ships its own pytest configuration
+    (P6), a base that could not be refreshed (a STALE base is not current main),
+    and an invariant suite the bundle deletes. Every one of them is a person's to
+    settle; none of them can be a measured pass.
     """
     out: list[str] = []
     merged = result.get("merged") or {}
@@ -712,6 +865,36 @@ def blocking_findings(result: dict) -> list[str]:
     if not (result.get("tests") or (result.get("cage") or {}).get("available", True)):
         why = (result.get("cage") or {}).get("why") or "the selection was empty"
         out.append(f"the duty measured nothing: {why}")
+    # P6: a tree that ships its own run configuration decides what a test
+    # reports. It cannot be a measured pass, whatever the run then said.
+    for path in result.get("config_files") or []:
+        out.append(f"the bundle ships test-run configuration ({path}): it decides "
+                   f"how its own failures are reported, so a person reads it")
+    # P7: a window the budget never reached is NOT a window with no failure.
+    # Reporting "no survivor"/"no pin" over a run that stopped early is the
+    # silent pass this whole gate exists to refuse.
+    if result.get("truncated"):
+        out.append("the duty ran out of budget before it finished: "
+                   + ("truncated: " + ", ".join(result.get("skipped_steps") or [])
+                      if result.get("skipped_steps") else
+                      "the measurements after it are NOT MADE, not green"))
+    for step in result.get("skipped_steps") or []:
+        line = f"the duty skipped a step (no budget left): {step} -- NOT measured"
+        if line not in out:
+            out.append(line)
+    # Item 10: a base nobody could refresh is not "current main". The merge ran
+    # on the ref as it stood, so the comparison is against a base of unknown age
+    # and the sentence must not claim otherwise.
+    refreshed = merged.get("refreshed") or {}
+    if merged.get("ok") and refreshed and refreshed.get("ok") is False:
+        out.append(f"stale base: {refreshed.get('why') or refreshed.get('ref') or 'the base'} -- "
+                   f"the bundle was compared against a ref as of the last fetch, "
+                   f"not against current main")
+    # Item 11: an invariant suite the bundle DELETES is measured by nothing --
+    # the selection is existence-guarded, so a removal would silently drop it.
+    for path in result.get("removed_invariants") or []:
+        out.append(f"the bundle removes a repo-wide invariant suite: {path} "
+                   f"(a removal is a person's decision, not a passing run)")
     return out
 
 
@@ -752,8 +935,14 @@ def run(wt, base: str = "origin/main", *, run: str = "", tid: str = "",
     nothing must not read as a stage that found nothing (w131's finding, and the
     reason two 2026-12-03 landers ran hand-picked selections that missed
     failures CI then showed).
+
+    ``base`` is validated (:func:`check_base`) before it reaches a git argv, and
+    the result carries the ``head`` it measured: a result without that key is not
+    a result for any HEAD, which is what lets the stage refuse "some result
+    exists" as "this HEAD passed" (P2/P4).
     """
     import time
+    base = check_base(base)
     started = time.monotonic()
     cap = BUDGET_S if budget_s is None else float(budget_s)
     result: dict = {"ok": True, "base": base, "merged": {}, "tests": [],
@@ -761,17 +950,25 @@ def run(wt, base: str = "origin/main", *, run: str = "", tid: str = "",
                     "pins_lines": [], "survived": [], "killed": [],
                     "mutants_applied": 0, "mutants_chosen": 0,
                     "cage": {"available": True, "why": ""}, "seconds": 0.0,
-                    "truncated": False, "findings": []}
+                    "truncated": False, "skipped_steps": [], "findings": [],
+                    "head": _head(wt), "config_files": config_paths(wt, base),
+                    "removed_invariants": removed_invariants(wt, base),
+                    "duty_failures": 0}
     if cage is None:
         from . import branch_cage
         cage = branch_cage.available()
     ok, why = cage
+    # P6: a tree that ships its own pytest configuration is a person's to read
+    # BEFORE any budget is spent on it: the run would otherwise measure what the
+    # bundle made it report. Its finding is already in ``config_files`` and
+    # ``blocking_findings``; the run still proceeds so the report is complete.
     if not ok:
         result["cage"] = {"available": False, "why": why}
         result["ok"] = False
         result["findings"] = blocking_findings(result)
         result["seconds"] = round(time.monotonic() - started, 1)
         _record(run, tid, result)
+        write_record(run, tid, result)
         return result
     result["merged"] = merged_tree(wt, base)
     if not result["merged"].get("ok"):
@@ -779,13 +976,17 @@ def run(wt, base: str = "origin/main", *, run: str = "", tid: str = "",
         result["findings"] = blocking_findings(result)
         result["seconds"] = round(time.monotonic() - started, 1)
         _record(run, tid, result)
+        write_record(run, tid, result)
         return result
     try:
         _measure(wt, base, result, timeout=timeout, cap=cap, started=started,
                  caged_pytest=caged_pytest)
     finally:
+        # ``_dirs`` holds each mkdtemp PARENT (item 13): the worktree inside it
+        # is unregistered first, then the parent itself goes -- a parent left
+        # behind is 37 empty /tmp/delfin-lsc-* directories per day, measured.
         for d in result.pop("_dirs", []) or []:
-            drop_worktree(Path(wt), d)
+            drop_worktree(Path(wt), Path(d) / "wt")
             _remove_tree(d)
     result["seconds"] = round(time.monotonic() - started, 1)
     # Only NOW: a reason is the lander's, and the lander writes PR.md after it
@@ -797,6 +998,7 @@ def run(wt, base: str = "origin/main", *, run: str = "", tid: str = "",
     result["ok"] = not blocking_findings(result)
     result["findings"] = blocking_findings(result)
     _record(run, tid, result)
+    write_record(run, tid, result)
     return result
 
 
@@ -811,9 +1013,38 @@ def cases(report) -> dict[str, str]:
     not run (a module-level guard is a shape 12+ test files here use). Folding
     it into ``ok`` made the red-on-base check report a test that never executed
     as evidence that the change was not needed.
+
+    The REPORT is opened the way :func:`delfin.agent.swarm.land._junit_counts`
+    opens one -- ``O_NOFOLLOW``, a regular file, a size bound -- because the
+    tree that writes it is the bundle's: a report replaced by a link to a file
+    of the harness's, or by a report whose counts do not match its cases, is
+    not a verdict and raises here instead of being read as one (item 13).
     """
+    import errno
+    import stat
     import xml.etree.ElementTree as ET
-    root = ET.parse(str(report)).getroot()
+    try:
+        fd = os.open(str(report), os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except FileNotFoundError:
+        raise RuntimeError(f"no JUnit report at {report}")
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise RuntimeError("the JUnit report is a symbolic link, not a file the run wrote")
+        raise
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise RuntimeError("the JUnit report is not a regular file")
+        if st.st_size > 16 * 1024 * 1024:
+            raise RuntimeError("the JUnit report is too large to be one")
+        with os.fdopen(fd, "rb") as fh:
+            fd = -1
+            root = ET.parse(fh).getroot()
+    except ET.ParseError as exc:
+        raise RuntimeError(f"the JUnit report cannot be read ({exc})")
+    finally:
+        if fd >= 0:
+            os.close(fd)
     got: dict[str, str] = {}
     for tc in root.iter("testcase"):
         if tc.find("failure") is not None or tc.find("error") is not None:
@@ -908,8 +1139,12 @@ def run_caged(python: str, tree, tests, *, tag: str, limit: float,
     try:
         report = Path(report_dir) / "report.xml"
         land.run_branch_code(
-            [python, "-m", "pytest", "-q", "-p", "no:cacheprovider",
-             "-p", "no:randomly", f"--junitxml={report}",
+            # ``-o addopts=`` first: the tree's own configuration may narrow the
+            # selection, and this run is the harness's question, not the tree's
+            # (P6). ``-p no:cacheprovider`` so nothing is written into it.
+            [python, "-m", "pytest", "-q", *OVERRIDE_ARGS,
+             "-p", "no:cacheprovider", "-p", "no:randomly",
+             f"--junitxml={report}",
              *[str(t) for t in tests]],
             tree, timeout=max(30, int(min(limit, 7200))), write=[report_dir])
         if not report.is_file():
@@ -953,8 +1188,9 @@ def _measure(wt, base: str, result: dict, *, timeout: int, cap: float,
     # The base's own tree (the control side), as a real worktree: an archive
     # has no .git and the repository's own guards then answer differently from
     # CI (see worktree_of_ref).
-    base_dir = Path(tempfile.mkdtemp(prefix="delfin-lsc-base-")) / "wt"
-    dirs.append(str(base_dir))
+    base_home = Path(tempfile.mkdtemp(prefix="delfin-lsc-base-"))
+    base_dir = base_home / "wt"
+    dirs.append(str(base_home))
     worktree_of_ref(Path(wt), base, base_dir)
 
     def cases(report: Path) -> dict[str, str]:
@@ -995,9 +1231,13 @@ def _measure(wt, base: str, result: dict, *, timeout: int, cap: float,
         result["tests"] = list(tests)
 
         # (2) the merged tree against current main, and the base as control.
-        merged_dir = Path(tempfile.mkdtemp(prefix="delfin-lsc-merged-")) / "wt"
-        dirs.append(str(merged_dir))
+        merged_home = Path(tempfile.mkdtemp(prefix="delfin-lsc-merged-"))
+        merged_dir = merged_home / "wt"
+        dirs.append(str(merged_home))
         worktree_of_tree(Path(wt), result["merged"]["tree"], merged_dir)
+        if left() <= 0:
+            _skip(result, "the merged tree against current main")
+            raise RuntimeError("no budget for the merged run")
         on_merged = pytest_dir(Path(merged_dir), tests, "merged", limit=left() * 0.4)
         # The CONTROL runs the same selection on the base -- but only the files
         # the base actually has. Passing a test file the bundle ADDS makes
@@ -1051,39 +1291,78 @@ def _measure(wt, base: str, result: dict, *, timeout: int, cap: float,
                 elif state in ("ok", "pass"):
                     result["not_red"].append({"test": node, "reason": "",
                                               "state": "pass"})
+        else:
+            # P7: no budget answers nothing. Saying so is what keeps a skipped
+            # step from reading like a clean one.
+            _skip(result, "the added tests on the base")
 
         # (4a) the mutation gate, on the tests the bundle adds.
         chosen = mutants(Path(wt), base)
         result["mutants_chosen"] = len(chosen)
         if chosen and left() > 0:
             _mutate(wt, base, result, chosen, pytest_dir, dirs, left)
+        else:
+            _skip(result, "the mutation gate")
 
         # (4b) the drift check: one blank line at the top of each file.
         if left() > 0:
             _drift(wt, base, result, pytest_dir, dirs, left)
+        else:
+            _skip(result, "the drift check")
     finally:
         pass
     return None
+
+
+def _skip(result: dict, step: str) -> None:
+    """Record a step the budget did not reach (P7).
+
+    ``truncated`` is what ``blocking_findings`` reads, and ``skipped_steps`` is
+    what it names: a duty that stopped early measured NOTHING after that point,
+    and reporting that as "no survivor, no pin" is the silent pass this gate
+    exists to refuse.
+    """
+    result["truncated"] = True
+    steps = result.setdefault("skipped_steps", [])
+    if step not in steps:
+        steps.append(step)
 
 
 def _base_with_branch_tests(wt, base: str, dirs: list[str]) -> str:
     """A tree of the BASE's product code with the BUNDLE's test files.
 
     This is the tree item 3's measurement needs: the new test must run against
-    main's product, or it measures the branch again. The bundle's test files
-    are copied over the base's, exactly as the diff shows them.
+    main's product, or it measures the branch again.
+
+    Item 12: the bytes are taken from the COMMIT (``git show HEAD:rel``) and
+    written into the BASE worktree -- never copied from ``Path(wt) / rel``. The
+    working tree is the member's to shape: a bundle that replaces an added test
+    with a link made this copy read a file outside its worktree into a tree the
+    cage can read (and a failure text can carry what it read back out).
     """
-    mix = Path(tempfile.mkdtemp(prefix="delfin-lsc-notred-")) / "wt"
-    dirs.append(str(mix))
+    mix_home = Path(tempfile.mkdtemp(prefix="delfin-lsc-notred-"))
+    mix = mix_home / "wt"
+    dirs.append(str(mix_home))
     worktree_of_ref(Path(wt), base, mix)
     for rel in added_or_changed_tests(wt, base):
-        src = Path(wt) / rel
-        if not src.is_file():
+        add = _git(["ls-tree", "--name-only", "HEAD", "--", rel], wt)
+        if add.returncode != 0 or not (add.stdout or "").strip():
+            # The path the diff names is not IN the commit (a worktree-only
+            # change): there is nothing the commit says about it, so nothing is
+            # copied -- a staged/unstaged file is not what a landing ships.
             continue
-        dst = Path(mix) / rel
+        try:
+            data = _source(wt, rel)
+        except (OSError, RuntimeError, UnicodeDecodeError):
+            continue
+        dst = mix / rel
+        # A LINK in the base tree would be followed by a write too: remove it
+        # first, so the copy lands in the worktree and nowhere else.
+        if dst.is_symlink() or dst.exists():
+            dst.unlink()
         dst.parent.mkdir(parents=True, exist_ok=True)
-        dst.write_bytes(src.read_bytes())
-    return mix
+        dst.write_bytes(data)
+    return str(mix)
 
 
 def _mutate(wt, base: str, result: dict, chosen: list[dict],
@@ -1104,8 +1383,9 @@ def _mutate(wt, base: str, result: dict, chosen: list[dict],
     tests = added_tests(Path(wt), base)
     if not tests:
         return
-    tree = Path(tempfile.mkdtemp(prefix="delfin-lsc-mutants-")) / "wt"
-    dirs.append(str(tree))
+    tree_home = Path(tempfile.mkdtemp(prefix="delfin-lsc-mutants-"))
+    tree = tree_home / "wt"
+    dirs.append(str(tree_home))
     worktree_of_tree(Path(wt), result["merged"]["tree"], tree)
     for mutation in chosen:
         if left() <= 0:
@@ -1141,8 +1421,9 @@ def _drift(wt, base: str, result: dict, pytest_dir, dirs: list[str], left) -> No
     if left() <= 0:
         result["truncated"] = True
         return
-    tree = Path(tempfile.mkdtemp(prefix="delfin-lsc-drift-")) / "wt"
-    dirs.append(str(tree))
+    tree_home = Path(tempfile.mkdtemp(prefix="delfin-lsc-drift-"))
+    tree = tree_home / "wt"
+    dirs.append(str(tree_home))
     worktree_of_tree(Path(wt), result["merged"]["tree"], tree)
     for path in drift_files(Path(wt), base):
         if left() <= 0:
@@ -1166,6 +1447,72 @@ def _drift(wt, base: str, result: dict, pytest_dir, dirs: list[str], left) -> No
 def _remove_tree(path) -> None:
     from .branch_cage import remove_tree
     remove_tree(path)
+
+
+# -- the detached duty (P8) ---------------------------------------------------
+
+#: The duty as its own process runs it. The stage's tick must not spend 15+
+#: minutes inside ``stages.advance``: while it does, load and memory caps and
+#: stall detection are not evaluated, which is the guard's whole job. The tick
+#: starts this script detached and TRACKS its pid; the next tick polls the
+#: result, which is the record under the run's directory.
+DUTY_ARGV_HEAD = ("-c", "from delfin.agent.swarm.landcheck import main; raise SystemExit(main())")
+
+
+def duty_lock(run: str):
+    """The lock the duty holds for its whole run (item 13).
+
+    Two duties on one run would each register temporary worktrees in the
+    repository's own ``.git`` and read each other's budget; the lock (the
+    existing ``wave._flock``, on a file of the RUN's) serialises them the way
+    the suite lock serialises the benchmark fixtures.
+    """
+    from . import wave
+    return wave._flock(wave.run_dir(run) / ".landtest.lock")
+
+
+def main(argv=None) -> int:
+    """``python -m``-style entry a detached duty process runs (P8).
+
+    ``--run RUN --tid TID --worktree WT --base REF``: the harness's own
+    arguments, resolved by the stage. It writes the result under the run's
+    directory (``write_record``) and a copy into the member's worktree; its
+    exit code says whether the measurement itself completed (0) or raised (1),
+    never whether the bundle passed -- ``findings`` is the verdict, and a
+    process that exits 0 with findings is a measured refusal, not a pass.
+    """
+    import argparse
+    import sys
+    ap = argparse.ArgumentParser(prog="landcheck", add_help=True)
+    ap.add_argument("--run", default="")
+    ap.add_argument("--tid", default="")
+    ap.add_argument("--worktree", required=True)
+    ap.add_argument("--base", default="origin/main")
+    args = ap.parse_args(sys.argv[1:] if argv is None else list(argv))
+    wt = Path(args.worktree)
+    try:
+        base = check_base(args.base)
+        with duty_lock(args.run) if args.run else _nullctx():
+            result = run(wt, base, run=args.run, tid=args.tid)
+        try:
+            write_result(wt, result)
+        except Exception:
+            pass
+        return 0 if result.get("findings") is not None else 1
+    except Exception as exc:                       # a duty that raised is not a pass
+        if args.run and args.tid:
+            _record(args.run, args.tid, {"seconds": 0.0, "findings": [str(exc)],
+                                        "cage": {"available": False}})
+        print(f"land-test raised: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1
+
+
+class _nullctx:
+    def __enter__(self):
+        return False
+
+    def __exit__(self, *exc):
+        return False
 
 
 def tempdir(prefix: str) -> str:

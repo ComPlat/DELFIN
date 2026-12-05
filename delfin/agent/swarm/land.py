@@ -327,14 +327,34 @@ def consuming_tests(wt: Path, base: str = "origin/main") -> tuple[list[str], str
         listing = git(["ls-files", "tests/"], wt).stdout.split()
     except Exception as exc:
         return [], f"the branch's test files cannot be listed ({exc})"
+    # Item 11: the invariant lists are taken from the BASE's listing, not the
+    # branch's. A branch that DELETES tests/test_every_*.py or one of
+    # INVARIANT_SUITES would otherwise drop it from its own selection -- the
+    # existence guard is for an older base that lacks a suite, not for a bundle
+    # that removes one. The suites main HAS and the branch does not are added to
+    # the selection when the base tree still holds them (they run there and go
+    # red on the missing file), and landcheck reports the removal as a finding.
+    try:
+        base_listing = git(["ls-tree", "-r", "--name-only", base, "tests/"],
+                           wt).stdout.split()
+    except Exception:
+        base_listing = listing
+    invariants = set(INVARIANT_SUITES) | set(listing) | set(base_listing)
     # What the needle scan below CANNOT find: the repo-wide invariants, and
     # the enumerators that count the tree. Both are added here,
     # existence-guarded on the branch's own listing (an older base may lack
     # one, and a name in a constant is not a file in this worktree).
     import fnmatch
-    tests = {t for t in INVARIANT_SUITES if t in listing}
-    tests |= {t for t in listing
-              if fnmatch.fnmatchcase(t, ENUMERATOR_GLOB) and t.endswith(".py")}
+    # The RULE comes from the base's listing (item 11): a suite main has is one
+    # the branch is measured on, even if the branch would rather not list it.
+    # The RUN only gets the files the branch's tree actually HAS -- a deleted
+    # file makes pytest abort the whole selection ("file not found"), which is
+    # why the removal is a finding of its own (landcheck.removed_invariants)
+    # rather than a path handed to a run that cannot collect it.
+    wanted = set(INVARIANT_SUITES) | {t for t in invariants
+                                      if fnmatch.fnmatchcase(t, ENUMERATOR_GLOB)
+                                      and t.endswith(".py")}
+    tests = {t for t in wanted if t in listing}
     needles: list[str] = []
     for f in product:
         p = Path(f)

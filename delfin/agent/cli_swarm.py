@@ -294,6 +294,14 @@ def configure_parser(
     w.add_argument("--no-selfcheck", action="store_true", dest="no_selfcheck",
                    help="Run only the consuming-test duty, not the self-check "
                         "(merged-with-main, red-on-base, mutants, drift)")
+    lc = wsub.add_parser(
+        "land-check",
+        help="Run the lander's self-check in THIS process (what the detached "
+             "duty runs; writes the harness record for the run)")
+    lc.add_argument("run")
+    lc.add_argument("--tid", required=True)
+    lc.add_argument("--worktree", required=True)
+    lc.add_argument("--base", default="origin/main")
     wsub.add_parser("mcp", help="Serve the wave verbs over MCP on stdio")
 
     parser.set_defaults(func=run_args, swarm_help=parser.format_help)
@@ -353,6 +361,10 @@ def _cmd_wave(args: argparse.Namespace) -> int:
     if verb == "land-test":
         from .swarm import land
         return _cmd_land_test(args, land)
+    if verb == "land-check":
+        from .swarm import landcheck
+        return landcheck.main(["--run", args.run, "--tid", args.tid,
+                               "--worktree", args.worktree, "--base", args.base])
     if verb == "start":
         try:
             tasks = json.loads(Path(args.tasks).read_text())
@@ -816,7 +828,15 @@ def _cmd_land_test(args: argparse.Namespace, land) -> int:
               f"held, never tested uncaged")
         return 1
     merged = got.get("merged") or {}
-    if merged.get("ok"):
+    refreshed = merged.get("refreshed") or {}
+    # Item 10: a ref nobody could refresh is not "current". The merge still ran,
+    # on the ref as of the last fetch, and the line says so.
+    stale = bool(merged.get("ok") and refreshed and refreshed.get("ok") is False)
+    if merged.get("ok") and stale:
+        print(f"  merged with STALE {args.base}: {merged['tree'][:12]} -- "
+              f"the base is as of the last fetch "
+              f"({refreshed.get('why') or 'not refreshed'}); not current main")
+    elif merged.get("ok"):
         print(f"  merged with current {args.base}: {merged['tree'][:12]} -- "
               f"{len(got.get('tests') or [])} consuming file(s) run on it")
     else:
