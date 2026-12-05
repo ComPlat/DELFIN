@@ -91,11 +91,14 @@ from delfin.weddell.detectors.find_organic_bond_length import (  # noqa: E402
 # NAMED THRESHOLDS (the calibration script's knobs).  All are keyword parameters of
 # analyze_too_short_bond_w1; these are the defaults the verdict adapter uses.
 # ===================================================================================================
-# FLOOR_PAD (A): extra margin BELOW the shipped low edge before a single bond is flagged.  0.0
-# flags exactly at the band low edge (99.5 % of real bonds are longer).  Raise it (e.g. 0.1) to be
-# more conservative on crystals -- at the cost of missing the weakest 0.35 A shortenings (see the
-# calibration report, which re-checks the 0.35 A test cases at the chosen pad).
-FLOOR_PAD = 0.0
+# FLOOR_PAD (A): extra margin BELOW the shipped low edge before a single bond is flagged.  0.10 is
+# the value calibrated on 173 real crystals (coordinator sweep: 0.00 -> 12.1 % false alarms, 0.05
+# -> 2.9 %, 0.10 -> 0.6 % / 99.4 % sensitivity, 0.15 -> 0.6 % / 77 %): it absorbs the p0.1 tail of
+# the RESOLVED bands (the C-Car and Fe-Osigma flag classes, which are genuine percentiles), which
+# no floor-source change can fix.  Raise it to be more conservative on crystals -- at the cost of
+# missing the weakest 0.35 A shortenings (see the calibration report, which re-checks the 0.35 A
+# test cases at the chosen pad).
+FLOOR_PAD = 0.10
 # SMALL_N_BANDS (int): a shipped (pair, order) / (metal, donor, kind) band with fewer clean
 # observations than this is SMALL-N: the band generator's low edge is lo = v[max(0,
 # int(0.001*n))], which for n < 1000 is v[0] -- the pool's SAMPLE MINIMUM, not a percentile (one

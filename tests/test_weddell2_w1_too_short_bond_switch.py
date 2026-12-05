@@ -176,8 +176,10 @@ def test_ml_clean_is_silent_when_the_switch_is_on(monkeypatch):
 
 def test_ml_all_too_short_is_found_by_both_parts(monkeypatch):
     FV2 = _w1_on(monkeypatch)
-    mu = W1.ml_median("Ni", "N", "sigma")
-    syms, P = _ml4(mu - 0.45)                       # below the shipped low edge
+    fl = W1.ml_floor("Ni", "N", "sigma")
+    assert fl is not None and fl - 1.45 > 0.08      # a W1-only window left between the M-N collision floor (find_tmc_bond_sanity._MN_COLLISION) and the (padded) W1 floor
+    d = (fl + 1.45) / 2.0                           # below the (padded) W1 floor, at/above the collision floor
+    syms, P = _ml4(d)
     v = FV2.run_full(syms, P, "[Ni](N)(N)(N)(N)")
     per = [f for f in v["findings"] if f["type"] == "w1_bond_too_short"]
     sysm = [f for f in v["findings"] if f["type"] == "w1_ml_systematic"]
@@ -205,9 +207,12 @@ def test_ml_systematic_shortening_is_found_even_when_no_bond_is_below_its_floor(
 
 def test_a_single_too_short_ml_bond_is_not_systematic(monkeypatch):
     FV2 = _w1_on(monkeypatch)
+    fl = W1.ml_floor("Ni", "N", "sigma")
     mu = W1.ml_median("Ni", "N", "sigma")
+    assert fl is not None and fl - 1.45 > 0.08      # a W1-only window left between the M-N collision floor (find_tmc_bond_sanity._MN_COLLISION) and the (padded) W1 floor
+    d = (fl + 1.45) / 2.0                           # below the (padded) W1 floor, at/above the collision floor
     syms, P = _ml4(mu)
-    P = _shorten(syms, P, 0, 1, 0.45)               # one M-N crushed, the rest at the median
+    P = _shorten(syms, P, 0, 1, mu - d)             # one M-N crushed below the (padded) floor, the rest at the median
     v = FV2.run_full(syms, P, "[Ni](N)(N)(N)(N)")
     per = [f for f in v["findings"] if f["type"] == "w1_bond_too_short"]
     assert len(per) == 1 and per[0]["hard"] is True
