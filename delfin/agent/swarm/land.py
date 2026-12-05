@@ -1074,7 +1074,15 @@ def _shape_kind(text: str) -> str:
     decoded: list[str] = []
     for n, token in enumerate(_TOKEN.finditer(text)):
         if n >= _MAX_TOKENS:
-            break
+            # The token bound is a bound on WORK, and reaching it means the
+            # text was not decoded from end to end. Returning "" here (the
+            # base's ``break``) was a fail-OPEN: 4,100 filler words in front
+            # of ``base64(" " + ghp_...)`` came back clean, unlooked-at. The
+            # same stance as ``output_guard``'s ``unchecked`` and the
+            # credential store: a pass that did not finish is a refusal
+            # (:func:`_shape_refusal` turns "unscanned" into one), never a
+            # clean answer.
+            return "unscanned"
         for _form, blob in _decodes(token.group(0)):
             try:
                 decoded.append(blob.decode("utf-8", "ignore"))
@@ -1082,10 +1090,33 @@ def _shape_kind(text: str) -> str:
                 continue
     if decoded:
         joined = "\n".join(decoded)[:4 << 20]
-        for i, pattern in enumerate(patterns):
+        # NO LEADING ``\b``. The patterns are written for prose, where a key
+        # starts a word; in a DECODED blob the key sits wherever the encoder
+        # put it, so ``base64("x" + ghp_...)`` decodes to ``xghp_...`` and a
+        # leading word boundary cannot match between ``x`` and ``g``. Every
+        # alignment ``_decodes`` walks adds at most a couple of leading
+        # characters, which is exactly what the boundary rejects.
+        for i, pattern in enumerate(_decoded_shape_patterns(patterns)):
             if pattern.search(joined):
                 return _SHAPE_NAMES[i]
     return ""
+
+
+def _decoded_shape_patterns(patterns):
+    """*patterns* with a leading ``\\b`` removed, for searching DECODED text.
+
+    A decoded blob has no word boundaries to speak of: the encoder's
+    alignment decides what sits in front of the key. Only a LEADING boundary
+    is dropped -- the trailing one still separates a key from what follows
+    it, and the private-key patterns carry none at all.
+    """
+    import re
+    out = []
+    for pattern in patterns:
+        raw = pattern.pattern
+        out.append(re.compile(raw[2:] if raw.startswith("\\b") else raw,
+                              pattern.flags))
+    return out
 
 
 #: One name per entry of :func:`_shape_kind`'s pattern list, in the same order.
@@ -1109,7 +1140,7 @@ def _shape_refusal(wt: Path, base: str) -> str:
     for where, text in parts:
         kind = _shape_kind(text)
         if kind == "unscanned":
-            return ("a credential-shape pass over what the branch publishes did not "
+            return (f"a credential-shape pass over {where} did not "
                     "finish, so the branch cannot be shown to carry none")
         if kind:
             return (f"{where} carries a credential shape ({kind}); a credential leaves "
