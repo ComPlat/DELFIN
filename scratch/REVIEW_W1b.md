@@ -13,9 +13,35 @@ Nothing outside W1 in the diff. *(verified: `git diff weddell2/dev...HEAD --name
 ## Clauses
 
 ### Clause 1 — switch off: byte-identical verdicts vs `weddell2/dev`
-**Status: pending.**
-*(run: off-switch byte-identity probe on a built structure; compare verdict bytes against
-weddell2/dev's verdict on the same structure)*
+
+**Status: PASS.**
+
+Probe: `scratch/probe_clause1_bytes.py` (runner materialised at
+`scratch/clause1_runner.py`, run with `WEDDELL2_SHORT_BOND=0` on both trees,
+same interpreter `~/micromamba/envs/delfin-ci/bin/python`).
+
+The runner asserts `delfin.__file__` is under the tree it was given, and the
+run printed the two measured copies:
+
+- branch: `weddell2-w1b-0412/w14-review/delfin/__init__.py`
+- dev: `w14-review/scratch/dev_snapshot/delfin/__init__.py` (wedell2/dev extracted
+  from git objects via `git archive weddell2/dev delfin/`)
+
+Four cases — ethanol and acetic (relaxed organics), and a hand-built Ni(N)4 at
+1.98 Å (median) and 1.60 Å (W1-relevant short) — serialized with
+`json.dumps(sort_keys=True)` and hashed:
+
+| case | branch | dev | |
+|---|---|---|---|
+| ethanol | IDENTICAL | IDENTICAL | ✔ |
+| acetic | IDENTICAL | IDENTICAL | ✔ |
+| ni_m4_normal | IDENTICAL | IDENTICAL | ✔ |
+| ni_m4_short | IDENTICAL | IDENTICAL | ✔ |
+
+Mechanism confirmed in code: `full_verdict.py:1875` appends `_W1_ENTRY` to
+`_REGISTRY` only when `WEDDELL2_SHORT_BOND=1` — off, the registry object is
+byte-identical, and `run_full` iterates the same detectors over the same
+inputs (verified live: identical verdict bytes, not just registry equality).
 
 ### Clause 2 — fix is universal; each flag class has a root cause
 **Status: pending.**
