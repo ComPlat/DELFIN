@@ -126,6 +126,19 @@ RUN_CALLS = frozenset({
     "run", "Popen", "call", "check_call", "check_output",
 })
 
+#: Keyword arguments that hand a value to a child as its STANDARD INPUT. The
+#: value never becomes a file on disk and never appears in an ``env=``, but
+#: the child reads it from stdin and can echo it, which is the same hand-off
+#: the scan exists to find: ``subprocess.run([...], input=key)``.
+STDIN_KWARGS = frozenset({"input"})
+
+#: Calls that put a value into an environment mapping IN PLACE -- the same
+#: hand-off as ``env["K"] = value``, spelled as a call. ``update`` is the one
+#: the review measured; ``setdefault`` writes when the key is absent and
+#: ``putenv`` writes into the process environment itself, which every child
+#: then inherits.
+ENV_UPDATES = frozenset({"update", "setdefault", "putenv", "environb"})
+
 #: What a tainted value is, and how far the scan could follow it.
 CLEAN = "clean"          # not a credential
 SECRET = "secret"        # the credential itself
@@ -178,6 +191,24 @@ def _join(*kinds: str) -> str:
     return ENVIRON
 
 
+def _stronger(prev: Taint, new: Taint) -> Taint:
+    """The taint that survives when *new* is written over *prev*.
+
+    A write does not always replace what the slot held: ``os.environ`` is one
+    process-wide mapping, and a function that puts an ordinary variable in it
+    later does not remove the credential an earlier line wrote. So the
+    strongest of the two is kept, and :func:`_join` decides which is
+    strongest -- a credential beats a clean value, an unfollowable one beats
+    both.
+    """
+    if not prev:
+        return new
+    if not new:
+        return prev
+    kind = _join(prev.kind, new.kind)
+    return Taint(kind, prev.why or new.why, prev.line or new.line)
+
+
 def _callee(func: Any) -> str:
     """The name a call is made under: ``run`` for ``subprocess.run`` and for
     a bare ``run(...)``, and for a call of a call's result."""
@@ -204,11 +235,17 @@ def _dotted(func: Any) -> str:
 class _Scope:
     """One function's names, and what the scan knows about each."""
 
-    __slots__ = ("names", "unknown")
+    __slots__ = ("names", "unknown", "env_secret")
 
     def __init__(self) -> None:
         self.names: dict[str, Taint] = {}
         self.unknown: list[str] = []
+        #: The taint this function wrote into an environment mapping, or a
+        #: falsy Taint. A child started with no ``env=`` inherits the
+        #: PROCESS environment, so a function that writes a credential into
+        #: ``os.environ`` hands it to every child it starts afterwards --
+        #: without that child naming an environment at all.
+        self.env_secret: Taint = Taint()
 
     def get(self, name: str) -> Taint:
         return self.names.get(name) or Taint()
@@ -340,6 +377,33 @@ def _eval_call(node: ast.Call, scope: _Scope, mod: "_Module") -> Taint:
                  next((t.why for t in inners if t), ""), node.lineno)
 
 
+def _env_update(node: ast.Call, scope: _Scope, mod: "_Module", hit) -> None:
+    """``env.update(K=key)``, ``env.setdefault(...)``, ``os.putenv(...)``.
+
+    The same hand-off as ``env["K"] = value``, spelled as a call, and the
+    base scan did not see it at all: the value reaches the environment
+    mapping and the child that receives the mapping carries it. Both the
+    keyword form (``env.update(K=key)``) and the mapping form
+    (``env.update({"K": key})``) are read, and a write into the process
+    environment is remembered in the scope, because every later child
+    inherits it.
+    """
+    t = Taint()
+    for a in node.args:
+        t = _stronger(t, _eval(a, scope, mod))
+    for kw in node.keywords:
+        t = _stronger(t, _eval(kw.value, scope, mod))
+    if not t:
+        return
+    base = _dotted(getattr(node.func, "value", None))
+    if base in ENV_NAMES:
+        hit(node, f"env-store:{base}", t)
+        scope.env_secret = _stronger(scope.env_secret, t)
+    elif base in ("os.environ", "environ") or base.startswith("os.environ"):
+        hit(node, "env-store:os.environ", t)
+        scope.env_secret = _stronger(scope.env_secret, t)
+
+
 def _bind(target: Any, taint: Taint, scope: _Scope) -> None:
     if isinstance(target, ast.Name):
         scope.set(target.id, taint)
@@ -408,6 +472,14 @@ def _scan_function(mod: _Module, fn: Any) -> list[dict]:
                     base = _dotted(target.value)
                     if base in ENV_NAMES and t:
                         hit(node, f"env-store:{base}", t)
+                        scope.env_secret = _stronger(scope.env_secret, t)
+                        continue
+                    if base in ("os.environ", "environ") and t:
+                        # Writing the PROCESS environment is not a local
+                        # mapping: every child started afterwards inherits
+                        # it, and the store was reached in place.
+                        hit(node, "env-store:os.environ", t)
+                        scope.env_secret = _stronger(scope.env_secret, t)
                         continue
                 _bind(target, t, scope)
         elif isinstance(node, ast.AugAssign):
@@ -418,6 +490,13 @@ def _scan_function(mod: _Module, fn: Any) -> list[dict]:
                                 t.why, t.line))
         elif isinstance(node, ast.Call):
             _check_call(mod, node, scope, hit)
+            # The call's own arguments are evaluated here as well, so a call
+            # STATEMENT -- ``_one(provider, model, key, out)`` -- hands the
+            # caller's taint to the callee's parameters. Without this step
+            # only calls nested inside another expression were followed, and
+            # the measured realrun shape (the key leaves in a bare statement)
+            # was invisible to the scan.
+            _eval(node, scope, mod)
     return found
 
 
@@ -426,12 +505,20 @@ def _check_call(mod: _Module, node: ast.Call, scope: _Scope, hit) -> None:
     for kw in node.keywords:
         if kw.arg in ENV_KWARGS:
             hit(node, f"child-env:{kw.arg}", _eval(kw.value, scope, mod))
+        elif kw.arg in STDIN_KWARGS:
+            hit(node, f"child-stdin:{kw.arg}", _eval(kw.value, scope, mod))
     if name in WRITE_CALLS:
         for a in node.args:
             hit(node, f"file-write:{name}", _eval(a, scope, mod))
     if name in RUN_CALLS:
         for a in node.args:
             hit(node, f"child-argv:{name}", _eval(a, scope, mod))
+        if not any(kw.arg in ENV_KWARGS for kw in node.keywords):
+            # No ``env=``: the child inherits the process environment, and a
+            # credential this function wrote into it goes with the child.
+            hit(node, f"child-env:inherit:{name}", scope.env_secret)
+    if name in ENV_UPDATES:
+        _env_update(node, scope, mod, hit)
 
 
 #: The taints that are a FLOW. ``ENVIRON`` is not: handing a child the whole
@@ -514,13 +601,6 @@ def scan(root: Any) -> list[dict]:
         except (SyntaxError, UnicodeDecodeError, OSError):
             continue
     return rows
-
-
-def describe(row: dict) -> str:
-    """One flow as a person reads it: ``path:line: function -> sink
-    (kind, from origin)``."""
-    return (f"{row['path']}:{row['line']}: {row['function']} -> {row['sink']} "
-            f"({row['kind']}, from {row['origin'] or '?'})")
 
 
 def key(row: dict) -> str:
