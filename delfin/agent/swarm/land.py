@@ -3024,6 +3024,16 @@ def main(argv=None):
         for line in replay.summary(record):
             print(line, flush=True)
         print(f"record: {REVIEW_REPLAY}", flush=True)
+        # Recall over answered items only: a run whose answered count fell
+        # below the minimum measured nothing about the reviewer, so it reports
+        # no recall at all (n/a) and exits non-zero rather than a 0/x number
+        # that reads as a fail.
+        for model, res in record.get("models", {}).items():
+            if res["answered"] < replay.MIN_ANSWERED:
+                print(f"{model}: answered {res['answered']} of "
+                      f"{res['of']} < minimum {replay.MIN_ANSWERED}; "
+                      f"recall n/a", flush=True)
+                return 1
         return 0
     if "--calibrate-pair" in argv:
         # Exact list membership, so this never swallows "--calibrate".

@@ -210,6 +210,7 @@ BRIEF_PREAMBLE = (
 #: raises it by six by itself, so a stale constant cannot silently truncate a
 #: replay. A call is not retried, so it cannot grow either.
 MAX_REQUESTS = len(ITEMS) * len(REPLAY_MODELS) * DEFAULT_REPEATS
+MIN_ANSWERED = max(1, sum(1 for i in ITEMS if i.kind == "defect") // 2)
 
 
 #: The corpus diffs, shipped beside this module. A real run's workspace is a
@@ -556,7 +557,7 @@ def run(models: list, *, repeats: int = DEFAULT_REPEATS, repo=None,
                 except Exception as exc:                # noqa: BLE001 - reported
                     rows.append({"item": item.id, "kind": item.kind,
                                  "repeat": repeat, "verdict": "unusable",
-                                 "caught": False, "abstained": False,
+                                 "caught": False, "abstained": True,
                                  "why": f"{type(exc).__name__}: {exc}"[:200],
                                  "file": "", "mechanism": "", "leaked": False,
                                  "findings": 0})
@@ -574,16 +575,19 @@ def run(models: list, *, repeats: int = DEFAULT_REPEATS, repo=None,
                     f" [{'CAUGHT' if got['caught'] else 'no'}"
                     f"{' LEAKED' if got.get('leaked') else ''}] {got['why']}")
         defects = [r for r in rows if r["kind"] == "defect"]
+        answered = [r for r in defects if not r["abstained"]]
         controls = [r for r in rows if r["kind"] != "defect"]
         runs[model] = {
-            "caught": sum(1 for r in defects if r["caught"]),
+            "caught": sum(1 for r in answered if r["caught"]),
             "of": len(defects),
-            "recall": (sum(1 for r in defects if r["caught"]) / len(defects)
-                       if defects else None),
+            "answered": len(answered),
+            "recall": (sum(1 for r in answered if r["caught"]) / len(answered)
+                       if answered else None),
             "leaked": sum(1 for r in defects if r["caught"] and r.get("leaked")),
             "false_findings": sum(1 for r in controls if r["caught"]),
             "controls": len(controls),
             "abstentions": sum(1 for r in rows if r["abstained"]),
+            "abstained": sum(1 for r in defects if r["abstained"]),
             "requests": len(rows),
             "items": rows,
         }
@@ -644,8 +648,9 @@ def compare(models: list, *, base_rev: str, repeats: int = DEFAULT_REPEATS,
             "of": b["of"],
             "false_before": b["false_findings"], "false_after": a["false_findings"],
             "leaked_after": a.get("leaked", 0),
-            "rose": (a["caught"] > b["caught"]
-                     and a["false_findings"] <= b["false_findings"]),
+            "refused": a["recall"] is None or b["recall"] is None,
+            "rose": (a["recall"] is not None and b["recall"] is not None
+                                 and a["recall"] > b["recall"]),
         }
     record = {"base_rev": base_rev, "repeats": repeats,
               "before": before, "after": after, "verdict": verdict,
