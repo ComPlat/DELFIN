@@ -5407,6 +5407,11 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     from . import doctor as _doc
 
     workspace = getattr(args, "workspace", "") or None
+    if getattr(args, "integrations", False):
+        from .integrations import inventory, format_inventory
+
+        print(format_inventory(inventory()))
+        return 0
     # fast=False is the doctor's network path. No caller reached it before
     # --live: MCP reachability and the live key checks existed and nothing
     # in the product could run them.
@@ -7548,6 +7553,12 @@ def build_parser() -> argparse.ArgumentParser:
                         help="Ask about, and apply with approval, every "
                              "step that fixes a WARN/FAIL; refuses when stdin "
                              "is not a terminal")
+    doctor.add_argument("--integrations", action="store_true",
+                        help="Print the integration inventory instead of "
+                             "the prerequisite report: one row per external "
+                             "integration -- its production transport "
+                             "(module:function), whether it is configured "
+                             "here, and the last live probe result")
     doctor.set_defaults(func=cmd_doctor)
 
     # audit verify -- the audit log's hash chain (audit_log.verify)
