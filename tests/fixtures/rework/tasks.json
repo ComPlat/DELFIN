@@ -1,0 +1,18 @@
+{
+ "meta": {"source": "the operator's recipe (at most 4 findings per package grouped by file, base = origin/<the PR's branch>, integrator per package, lander, the four zz-rev-* reviewers compose builds from REVIEW_FOCUS, zz-fix after them, priority 12), as compose.compose actually composes it from tests/fixtures/rework/record-1042.json. Transcribed from the product's own output -- no stored w150/w151 tasks.json was readable."},
+ "run": "rework-1042",
+ "pr": 1042,
+ "base": "origin/wave/w163/ar-a1",
+ "priority": 12,
+ "tasks": [
+  {"id": "rw-1-int", "base": "origin/wave/w163/ar-a1"},
+  {"id": "rw-2-int", "base": "origin/wave/w163/ar-a1"},
+  {"id": "rw-3-int", "base": "origin/wave/w163/ar-a1"},
+  {"id": "zz-land", "base": "origin/wave/w163/ar-a1"},
+  {"id": "zz-rev-behaviour", "base": "wave/rework-1042/zz-land"},
+  {"id": "zz-rev-tests", "base": "wave/rework-1042/zz-land"},
+  {"id": "zz-rev-safety", "base": "wave/rework-1042/zz-land"},
+  {"id": "zz-rev-claims", "base": "wave/rework-1042/zz-land"},
+  {"id": "zz-fix", "base": "wave/rework-1042/zz-land"}
+ ]
+}

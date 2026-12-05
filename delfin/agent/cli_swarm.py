@@ -291,6 +291,19 @@ def configure_parser(
     w.add_argument("member", help="The member whose worktree is tested")
     w.add_argument("--base", default="origin/main",
                    help="The ref the control side runs on (default: origin/main)")
+    w = wsub.add_parser("rework",
+                        help="Compose and start the rework wave a review verdict "
+                             "asks for (the operator's recipe, as code)",
+                        description="delfin/agent/swarm/rework.py: at most 4 findings "
+                                    "per package grouped by file, base = origin/<the "
+                                    "PR's branch>, priority 12; a second REWORK verdict "
+                                    "closes the PR and keeps the branch.")
+    w.add_argument("pr", help="The PR number the review record belongs to")
+    w.add_argument("--record", default="", help="Path to the review-findings record "
+                                            "(default: <waves_root>/reviews/<pr>.json)")
+    w.add_argument("--repo", default=".", help="The git repository (default: here)")
+    w.add_argument("--dry-run", action="store_true",
+                   help="Compose the wave and print it; start nothing, close nothing")
     wsub.add_parser("mcp", help="Serve the wave verbs over MCP on stdio")
 
     parser.set_defaults(func=run_args, swarm_help=parser.format_help)
@@ -350,6 +363,18 @@ def _cmd_wave(args: argparse.Namespace) -> int:
     if verb == "land-test":
         from .swarm import land
         return _cmd_land_test(args, land)
+    if verb == "rework":
+        from .swarm import rework
+        rec = rework.load_record(args.pr, path=args.record or None)
+        if args.dry_run:
+            out = rework.compose_from_record(rework._rework_run(args.pr), rec,
+                                             repo=args.repo)
+            print(json.dumps(out, indent=1, default=str))
+            return 0
+        out = rework.start_from_record(rework._rework_run(args.pr), rec,
+                                       repo=args.repo)
+        print(json.dumps(out, indent=1, default=str))
+        return 0
     if verb == "start":
         try:
             tasks = json.loads(Path(args.tasks).read_text())
