@@ -244,63 +244,116 @@ def fold_title(context_pct: Optional[float] = None, tools: int = 0,
 #: Every control the second window does NOT carry, and why. A window of its
 #: own opens exactly one session, and the service answers a turn; what the
 #: two cannot do is written here rather than dropped in silence.
-PARITY_ALLOWLIST: dict[str, str] = {
+#:
+#: ``control`` is the control this entry covers, in the same key the parity
+#: test compares by -- ``(widget type, description)``, or
+#: ``(widget type, "placeholder:<text>")`` for a box that has no
+#: description. The test subtracts the controls named here from the tab's
+#: own inventory and fails on whatever is left, so an entry that names
+#: nothing protects nothing, and a control dropped without an entry fails.
+PARITY_ALLOWLIST: dict[str, dict] = {
     # -- the tab's session management ---------------------------------------
-    "session_dropdown": (
-        "a window of its own opens ONE session -- the one its address names -- "
-        "so a selector would offer conversations this window must not switch to"),
-    "load_session_button": (
-        "same reason as the Session selector: loading another conversation here "
-        "would replace the session the window was opened for"),
-    "fork_session_button": (
-        "a fork is made in the tab that runs the session; this window attaches, "
-        "it does not own the conversation"),
-    "delete_session_button": (
-        "deleting a saved session is the session list's, and it is destructive: "
-        "not offered from a window that only watches the running one"),
+    "session_dropdown": {
+        "control": ("Dropdown", "Session:"),
+        "reason": ("a window of its own opens ONE session -- the one its address "
+                   "names -- so a selector would offer conversations this window "
+                   "must not switch to")},
+    "load_session_button": {
+        "control": ("Button", "Load"),
+        "reason": ("same reason as the Session selector: loading another "
+                   "conversation here would replace the session the window was "
+                   "opened for")},
+    "fork_session_button": {
+        "control": ("Button", "Fork"),
+        "reason": ("a fork is made in the tab that runs the session; this window "
+                   "attaches, it does not own the conversation")},
+    "delete_session_button": {
+        "control": ("Button", "Delete"),
+        "reason": ("deleting a saved session is the session list's, and it is "
+                   "destructive: not offered from a window that only watches the "
+                   "running one")},
+    # -- the tab's git group -------------------------------------------------
+    "git_pull_request": {
+        "control": ("Button", "\u21c4 PR"),
+        "reason": ("the git buttons run in the tab's kernel against its own "
+                   "checkout; this window has no shell, and reaching the checkout "
+                   "through the service would be a second way to act on it")},
+    "git_branch": {
+        "control": ("Button", "\u2442 Branch"),
+        "reason": "the git group's, as git_pull_request says"},
+    "git_push": {
+        "control": ("Button", "\u2912 Push"),
+        "reason": "the git group's, as git_pull_request says"},
+    "git_merge": {
+        "control": ("Button", "\u2913 Merge"),
+        "reason": "the git group's, as git_pull_request says"},
+    "git_base": {
+        "control": ("Combobox", "Base:"),
+        "reason": "the git group's base branch, as git_pull_request says"},
+    # -- the bug report ------------------------------------------------------
+    "bug_toggle": {
+        "control": ("ToggleButton", "\U0001f41e"),
+        "reason": ("a report is recorded and sent from the chat that runs the "
+                   "session: the tab keeps that record in its kernel, and the "
+                   "service has no request that carries one. The window says "
+                   "where the report goes (its beetle's tooltip) instead of "
+                   "offering a switch that would record nothing")},
+    "bug_note": {
+        "control": ("Text", "placeholder:What went wrong? (one line)"),
+        "reason": "part of the bug report above"},
+    "bug_send": {
+        "control": ("Button", "Send"),
+        "reason": "part of the bug report above"},
+    "bug_where": {
+        "control": ("HTML", ""),
+        "reason": "where a report would go: shown beside the beetle"},
     # -- tab-only surfaces ---------------------------------------------------
-    "kit_mode_quick_button": (
-        "the KIT quick-mode chip drives the in-kernel permission UI; a service "
-        "session's posture changes through session.setMode, which the Mode "
-        "picker already sends"),
-    "model_refresh_button": (
-        "re-reading the provider's model list is the tab's own engine call; the "
-        "service session's list arrives with session.choices"),
-    "git_group": (
-        "the git buttons run in the tab's kernel against its repository; this "
-        "window has no shell, and running them through the service would be a "
-        "second way to act on the person's checkout"),
-    "terminal_toggle": (
-        "the terminal panel is the launcher's restricted shell beside the tab's "
-        "chat (delfin-voila --agent-terminal); a detached window has none"),
-    "messenger_pairing_row": (
-        "pairing the phone belongs to the tab that runs the session; the phone "
-        "reaches this session through the service already"),
-    "auto_stop_button": (
-        "Stop auto sits inside the tab's auto panel, whose ticker runs in the "
-        "tab's kernel; Auto itself is in the row and sends the session's /auto"),
-    "tool_calls_fold": (
-        "the tool-call log is built from the tab's own event stream, which this "
-        "window does not receive; the tool rows are in the mirrored chat"),
-    "containment_fold": (
-        "the containment report is the tab kernel's sandbox state, not the "
-        "session's; the service publishes no such field"),
-    "subagent_log": (
-        "delegate logs are read from the tab kernel's sub-agent store (a local "
-        "path on the hosting host), so a window cannot read them"),
-    "context_bar": (
-        "the usage bar is drawn from the tab engine's estimate; this window has "
-        "the same number as a fill and says it in the footer title instead"),
-    "plan_accept_button": (
-        "a plan is approved where the turn runs, through the tab's own dialog; "
-        "the service's approvals arrive as permission.asked, which this window "
-        "does answer"),
-    "palette_popup": (
-        "the command list opens over the tab's own input; this window sends a "
-        "slash command by typing it and the toggle prefixes it"),
+    "kit_mode_quick_button": {
+        "control": ("Button", "Plan"),
+        "reason": ("the KIT quick-mode chip cycles the in-kernel permission UI; a "
+                   "service session's posture changes through session.setMode, "
+                   "which the Mode picker already sends")},
+    "model_refresh_button": {
+        "control": ("Button", "\u21bb"),
+        "reason": ("re-reading the provider's model list is the tab engine's own "
+                   "call; a service session's list arrives with session.choices")},
+    "terminal_toggle": {
+        "control": ("Button", "Terminal"),
+        "reason": ("the terminal panel is the launcher's restricted shell beside "
+                   "the tab's chat (delfin-voila --agent-terminal); a detached "
+                   "window has none")},
+    "messenger_pairing_row": {
+        "control": ("Text", "placeholder:6-digit code from your phone"),
+        "reason": ("pairing the phone belongs to the tab that runs the session; "
+                   "the phone reaches this session through the service already")},
+    "auto_stop_button": {
+        "control": ("Button", "Stop auto"),
+        "reason": ("Stop auto sits inside the tab's auto panel, whose ticker runs "
+                   "in the tab's kernel; Auto itself is in the row and sends the "
+                   "session's /auto")},
+    "plan_accept_button": {
+        "control": ("Button", "Accept plan & execute"),
+        "reason": ("a plan is approved where the turn runs, through the tab's own "
+                   "dialog; the service's approvals arrive as permission.asked, "
+                   "which this window does answer")},
 }
+
+#: Controls the second window keeps for the tab's sake: they are in the tab's
+#: frame or row and in the live view's too, so they belong in the comparison
+#: rather than in the allow-list. Kept as a name so a reader can see the
+#: distinction: absent-and-named (the map above) is not the same as
+#: present-in-both (this tuple).
+SHARED_CONTROLS = ("Send", "Auto: off", "Mode:", "Provider:", "Stop",
+                   "Perms:", "Model:", "Effort:", "/", "Files")
 
 
 def allow_reason(name: str) -> str:
     """Why the second window has no control ``name``; "" when it has it."""
-    return PARITY_ALLOWLIST.get(str(name or ""), "")
+    entry = PARITY_ALLOWLIST.get(str(name or "")) or {}
+    return str(entry.get("reason") or "")
+
+
+def allow_control(name: str) -> tuple:
+    """The control an allow-list entry covers, or () for an unknown name."""
+    entry = PARITY_ALLOWLIST.get(str(name or "")) or {}
+    return tuple(entry.get("control") or ())
