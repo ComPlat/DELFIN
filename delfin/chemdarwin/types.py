@@ -85,6 +85,13 @@ class OracleFailure(RuntimeError):
     """An evaluation that produced no number, with the reason it did not."""
 
 
+class OracleUnavailable(OracleFailure):
+    """The oracle cannot measure ANY candidate here: no binary, no building
+    block, or the calculation policy refused. Not a property of the
+    candidate, so the run stops instead of counting it against the
+    operators (``stopped: "oracle_unavailable"``)."""
+
+
 class BudgetExhausted(RuntimeError):
     """The run asked for one evaluation more than its budget allows."""
 

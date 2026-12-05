@@ -43,7 +43,7 @@ from rdkit.Chem import AllChem, Crippen, QED
 
 from .molecule import canonical, mol_from_smiles
 from .registry import check_registrations, register_oracle
-from .types import BudgetExhausted, Candidate, OracleFailure
+from .types import BudgetExhausted, Candidate, OracleFailure, OracleUnavailable
 
 from delfin.tools._types import StepStatus
 
@@ -145,7 +145,8 @@ class XtbGapOracle:
     def __init__(self, *, runner=None, work_root, charge: int = 0,
                  mult: int = 1, method: str = "gfn2",
                  property_name: str = "homo_lumo_gap_eV",
-                 cores: int = 1) -> None:
+                 cores: int = 1, timeout_s: int | None = None,
+                 gate=None) -> None:
         # Imported here, not at module scope: the agent package is heavier
         # than this one and a run of the RDKit oracles must not pay for it.
         from delfin.agent.chemdarwin.oracle import XtbOracle
@@ -164,7 +165,11 @@ class XtbGapOracle:
         self.work_root = Path(work_root)
         self._xtb = XtbOracle(runner=runner, charge=charge, mult=mult,
                               method=method, property_name=property_name,
-                              cores=cores)
+                              cores=cores, timeout_s=timeout_s)
+        # ``gate(geometry, work_dir) -> str``: "" admits the measurement,
+        # anything else is the refusal. The CLI passes the calculation
+        # policy here, so every xTB launch is judged like any other.
+        self._gate = gate
         self._geometries: dict[str, Path] = {}
 
     def score(self, candidate: Candidate) -> float:
@@ -174,8 +179,19 @@ class XtbGapOracle:
             raise OracleFailure(
                 f"{candidate.smiles!r} is not a molecule, so there is nothing "
                 f"to measure")
+        why = self._xtb.unavailable()
+        if why:
+            # Nothing is written for a measurement that cannot happen here.
+            raise OracleUnavailable(why)
         geometry = self._geometry(key)
+        if self._gate is not None:
+            refused = self._gate(geometry, geometry.parent)
+            if refused:
+                raise OracleUnavailable(
+                    f"the calculation policy refused the xTB run: {refused}")
         result = self._xtb.measure(geometry.parent, geometry=geometry)
+        if result.status is StepStatus.SKIPPED:
+            raise OracleUnavailable(result.error or "no xTB measurement")
         if result.status is not StepStatus.SUCCESS or result.value is None:
             # SKIPPED and FAILED are the same thing to a search loop: no
             # number. The seam's reason is kept so the run's failures list
@@ -194,11 +210,14 @@ class XtbGapOracle:
         mol = Chem.AddHs(mol)
         if AllChem.EmbedMolecule(mol, randomSeed=0xF00D) != 0:
             raise OracleFailure(f"{key!r} could not be embedded in 3D")
-        root = self.work_root if self.work_root is not None else Path.cwd()
+        # One directory per structure: xTB writes its restart and output files
+        # into the directory it runs in, and in a shared one each candidate
+        # started from the previous molecule's restart (measured: CC(C)O after
+        # CCCO 12.432272 eV, fresh 12.432251 eV) and overwrote its output.
+        stem = _safe_name(key)
+        root = self.work_root / stem
         root.mkdir(parents=True, exist_ok=True)
-        # A stable file name per structure: the same candidate writes one file
-        # and a reader can point at it.
-        path = root / f"{_safe_name(key)}.xyz"
+        path = root / f"{stem}.xyz"
         path.write_text(_xyz_block(mol), encoding="utf-8")
         self._geometries[key] = path
         return path
@@ -288,6 +307,11 @@ class BudgetedOracle:
             )
         try:
             value = self.oracle.score(candidate)
+        except OracleUnavailable:
+            # Not this candidate's failure and not a spent evaluation: the run
+            # stops on it (Run.execute), and nothing is remembered against the
+            # candidate, which may well measure on a machine that can.
+            raise
         except OracleFailure as exc:
             return self._failed(key, str(exc))
         except Exception as exc:

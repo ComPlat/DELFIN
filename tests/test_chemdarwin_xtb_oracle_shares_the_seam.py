@@ -37,7 +37,8 @@ from delfin.tools._types import StepResult, StepStatus
 def _fake_runner(calls: list) -> object:
     """A runner shaped like the ``xtb_sp`` adapter, without invoking xTB."""
 
-    def runner(work_dir, *, geometry, cores, charge, mult, method):
+    def runner(work_dir, *, geometry, cores, charge, mult, method,
+               timeout=None):
         calls.append({"geometry": geometry, "cores": cores,
                       "charge": charge, "mult": mult, "method": method})
         # A deterministic "measurement" that depends on the file it was

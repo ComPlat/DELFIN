@@ -22,7 +22,7 @@ strategy.
 THE TWO METRICS, AS PMO REPORTS THEM
 ------------------------------------
 ``best_of_run``  the best value the arm saw in its whole budget.
-``top10_mean``   the mean of the arm's ten best distinct values.
+``top10_mean``   the mean of the arm's ten best distinct candidates, each at its best value.
 
 Both are needed because they answer different questions: best-of-run says what
 the arm could reach at all, and top-10 mean says whether it got there once by
@@ -461,6 +461,8 @@ def run_arm(problem: Problem, strategy: Strategy, *, budget: int,
 
     seen: set[Any] = {_candidate_key(current)}
     values: list[float] = [current_fit]
+    # The best value each DISTINCT candidate reached (fitness can be noisy).
+    best_by_candidate: dict[Any, float] = {_candidate_key(current): current_fit}
 
     exhausted = False
     while meter.uses < meter.budget and not exhausted:
@@ -479,7 +481,10 @@ def run_arm(problem: Problem, strategy: Strategy, *, budget: int,
         if callable(observe):
             observe(candidate, fitness)
         values.append(fitness)
-        seen.add(_candidate_key(candidate))
+        ckey = _candidate_key(candidate)
+        seen.add(ckey)
+        if fitness > best_by_candidate.get(ckey, float("-inf")):
+            best_by_candidate[ckey] = fitness
         # elitist: the arm keeps the best it has seen, which both built-in
         # strategies then work from
         if fitness > current_fit:
@@ -487,12 +492,14 @@ def run_arm(problem: Problem, strategy: Strategy, *, budget: int,
 
     best = max(values)
     distinct = len(seen)
-    # Distinct VALUES, not evaluations.  Re-evaluating one candidate ten times
-    # found one good candidate, and averaging the repetition would hand the
-    # standing-still arm a perfect top-10 mean for a budget it never used to
-    # explore.  Whether ten DISTINCT values exist is what decides if the mean
-    # exists at all.
-    distinct_values = sorted(set(values), reverse=True)
+    # Distinct CANDIDATES, each at its best value -- the PMO top-10 metric.
+    # Not evaluations: re-evaluating one candidate ten times found one good
+    # candidate. And not distinct VALUES: on an integer objective many
+    # candidates share a value, and averaging the ten best distinct values
+    # collapsed every arm that reached the optimum of onemax L=20 to
+    # mean(20..11) = 15.5, whatever it had found. Whether ten distinct
+    # candidates exist decides if the mean exists at all.
+    distinct_values = sorted(best_by_candidate.values(), reverse=True)
     if len(distinct_values) >= TOP_N:
         top10 = sum(distinct_values[:TOP_N]) / TOP_N
     else:

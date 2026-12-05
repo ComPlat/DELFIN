@@ -13,7 +13,7 @@ budget, the seeds and the metric definitions cannot be compared to anything.
     seeds:           <the declared list>
     arms:            <strategy names, in run order>
     metric:          best_of_run = best value seen in the arm's whole budget
-                     top10_mean  = mean of the 10 best DISTINCT values
+                     top10_mean  = mean of the 10 best DISTINCT candidates, each at its best value
                                    (absent when fewer than 10 exist)
     budget meter:    every evaluate() call is charged to one meter shared by
                      the driver and the strategy; over_budget_calls records
@@ -21,7 +21,24 @@ budget, the seeds and the metric definitions cannot be compared to anything.
     determinism:     seeded random.Random per (arm, seed); a row reproduces
     host:            independent of what the machine has installed (no skip)
 
-## RUN 1 — built-in onemax, after honest budget accounting
+## RUN 2 — the same configuration, top10_mean over distinct candidates
+
+Recorded 2026-12-05 on `tmp/fix-1051` (second review of #1051): RUN 1's
+`top10_mean` averaged the ten best distinct VALUES, which on integer onemax
+collapses to mean(20..11) = 15.5 for any arm that reaches the optimum. It now
+averages the ten best distinct CANDIDATES, each at its best value (the PMO
+top-10 metric). Same seeds 1..12, same budgets; `best_of_run_mean` is unchanged.
+
+    L=20  budget 200   random_mutation  best_of_run_mean 20.000  top10_mean 19.100
+                       ga               best_of_run_mean 20.000  top10_mean 19.100
+    L=40  budget 200   random_mutation  best_of_run_mean 39.917  top10_mean 38.983
+                       ga               best_of_run_mean 37.667  top10_mean 36.742
+    L=60  budget 300   random_mutation  best_of_run_mean 59.833  top10_mean 58.900
+                       ga               best_of_run_mean 56.583  top10_mean 55.225
+
+The conclusion of RUN 1 stands: the GA does not beat the baseline here.
+
+## RUN 1 — built-in onemax, after honest budget accounting (old top10_mean)
 
 Recorded 2026-12-04 on branch `wave/w158/cf2-a2`.
 

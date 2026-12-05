@@ -122,7 +122,8 @@ def _runner(calls: list):
     """
     from delfin.tools._types import StepResult, StepStatus
 
-    def runner(work_dir, *, geometry, cores, charge, mult, method):
+    def runner(work_dir, *, geometry, cores, charge, mult, method,
+               timeout=None):
         calls.append({"work_dir": work_dir, "geometry": geometry})
         n_atoms = int(geometry.read_text(encoding="utf-8").split()[0])
         return StepResult(

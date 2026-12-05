@@ -92,18 +92,19 @@ def test_an_admitted_calculation_still_measures(tmp_path, monkeypatch):
     from delfin.agent.chemdarwin import oracle as seam
     from delfin.tools._types import StepResult, StepStatus
 
-    def fake_runner(work_dir, *, geometry, cores, charge, mult, method):
+    def fake_runner(work_dir, *, geometry, cores, charge, mult, method,
+                    timeout=None):
         return StepResult(step_name="xtb_sp", status=StepStatus.SUCCESS,
                           data={"homo_lumo_gap_eV": 2.5})
 
     real = seam.XtbOracle
 
     class Fake(real):
-        def _resolve_runner(self):
-            return fake_runner
-
-        def measure(self, work_dir, *, geometry):
-            return real.measure(self, work_dir, geometry=geometry)
+        # The runner goes in through the constructor, as a caller passes one:
+        # overriding _resolve_runner left measure()'s "is xtb on PATH" check
+        # live, so this control failed on every host without xTB.
+        def __init__(self, **kwargs):
+            super().__init__(runner=fake_runner, **kwargs)
 
     monkeypatch.setattr(seam, "XtbOracle", Fake)
 

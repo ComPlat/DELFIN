@@ -3158,8 +3158,6 @@ def _run_oracle_subcommand(args: argparse.Namespace) -> int:
     return 1 if report.of(reference_oracle.DIFFERS) else 0
 
 
-#: The wall-time bound handed to the policy and honoured for the measurement.
-XTB_WALL_LIMIT_S = 900
 
 
 def _measure_with_wall_limit(oracle, workspace, geometry, *, timeout_s: int):
@@ -3220,8 +3218,10 @@ def _run_chemdarwin_subcommand(args: argparse.Namespace) -> int:
     turn started a calculation that the setup, charge/spin and resource
     checks never saw.
     """
+    import shlex
+
     from . import calc_policy
-    from .chemdarwin.oracle import XtbOracle
+    from .chemdarwin.oracle import XTB_WALL_LIMIT_S, XtbOracle
 
     workspace = Path(args.workspace or ".")
     geometry = Path(args.geometry)
@@ -3246,18 +3246,23 @@ def _run_chemdarwin_subcommand(args: argparse.Namespace) -> int:
         run_dir = geometry.resolve().parent
         # A wall-time bound: a local run on a login node has to carry one, and
         # this is the bound the handler honours for the measurement below.
-        segment = (f"timeout {XTB_WALL_LIMIT_S} xtb {geometry.resolve()} "
-                   f"--gfn 2 --chrg 0 --uhf 0 --namespace {run_dir}")
+        segment = (f"timeout {XTB_WALL_LIMIT_S} xtb "
+                   f"{shlex.quote(str(geometry.resolve()))} "
+                   f"--gfn 2 --chrg 0 --uhf 0 --namespace "
+                   f"{shlex.quote(str(run_dir))}")
         verdict = calc_policy.judge_command(
             [segment], run_dir,
             lambda _seg: True,  # this handler runs no other command
         )
-        if verdict.calculation and not verdict.admit:
+        # Fail closed: admitted only when recognised AS a calculation and
+        # admitted. ``calculation and not admit`` let an unrecognised form
+        # through, which is the shape this check exists to close.
+        if not (verdict.calculation and verdict.admit):
             reason = verdict.reason or "not admitted by the calculation policy"
             print(f"REFUSED: {reason}", file=sys.stderr)
             return 2
 
-    oracle = XtbOracle(property_name=args.property)
+    oracle = XtbOracle(property_name=args.property, timeout_s=XTB_WALL_LIMIT_S)
     result = _measure_with_wall_limit(oracle, workspace, geometry,
                                       timeout_s=XTB_WALL_LIMIT_S)
     if result.ok:

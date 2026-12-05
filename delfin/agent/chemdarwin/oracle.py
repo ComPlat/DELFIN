@@ -75,6 +75,10 @@ __all__ = [
 #: The property this seam answers by default.  eV, as xTB prints it.
 DEFAULT_PROPERTY = "homo_lumo_gap_eV"
 
+#: The wall-time bound, in seconds, a measurement is told to the calculation
+#: policy with and killed at (the adapter's ``subprocess.run(timeout=)``).
+XTB_WALL_LIMIT_S = 900
+
 #: The properties the underlying ``xtb_sp`` building block actually produces
 #: and declares in its ``data_keys``.  This is a whitelist ON PURPOSE: the
 #: adapter's ``data`` is a dict, so an unknown key would otherwise come back as
@@ -221,6 +225,7 @@ class XtbOracle:
         method: str = "gfn2",
         property_name: str = DEFAULT_PROPERTY,
         cores: int = 1,
+        timeout_s: Optional[int] = None,
     ) -> None:
         if property_name not in KNOWN_PROPERTIES:
             raise ValueError(
@@ -233,6 +238,24 @@ class XtbOracle:
         self.method = str(method)
         self.property_name = property_name
         self.cores = int(cores)
+        # Handed to the runner as ``timeout=``: the shipped adapter passes it
+        # to ``subprocess.run``, which KILLS xtb at the bound. Abandoning a
+        # waiting thread instead left the process running (measured: a 2 s
+        # limit returned after 2.2 s and the child was still alive).
+        self.timeout_s = int(timeout_s) if timeout_s is not None else None
+
+    def unavailable(self) -> str:
+        """Why this machine cannot measure at all, or "" when it can.
+
+        Asked BEFORE anything is written for a candidate, so a node without
+        the chemistry stack leaves no geometry behind for a run that never
+        happened."""
+        if self._resolve_runner() is None:
+            return ("no xTB measurement available: the xtb_sp building block "
+                    "is not registered on this installation")
+        if self._runner is None and shutil.which("xtb") is None:
+            return "xTB is not installed: xtb is not on PATH"
+        return ""
 
     def _resolve_runner(self) -> Optional[OracleRunner]:
         """The runner to use, or ``None`` when there is nothing to measure with.
@@ -275,6 +298,15 @@ class XtbOracle:
                 property_name=self.property_name,
             )
 
+        # The candidate's own defect first: a missing geometry is FAILED with
+        # its reason on every machine, with or without xTB installed.
+        if not geom.is_file():
+            return OracleResult(
+                StepStatus.FAILED,
+                error=f"geometry not found: {geom}",
+                property_name=self.property_name,
+            )
+
         if self._runner is None and shutil.which("xtb") is None:
             # The real adapter would answer FAILED here (its own guard is this
             # same check).  Asking first keeps the seam's promise without
@@ -286,15 +318,9 @@ class XtbOracle:
                 property_name=self.property_name,
             )
 
-        if not geom.is_file():
-            return OracleResult(
-                StepStatus.FAILED,
-                error=f"geometry not found: {geom}",
-                property_name=self.property_name,
-            )
-
         work.mkdir(parents=True, exist_ok=True)
 
+        bound = {} if self.timeout_s is None else {"timeout": self.timeout_s}
         try:
             result = runner(
                 work,
@@ -303,6 +329,7 @@ class XtbOracle:
                 charge=self.charge,
                 mult=self.mult,
                 method=self.method,
+                **bound,
             )
         except FileNotFoundError as exc:
             # ``run_tool`` raises this when the binary itself is absent.  That

@@ -52,6 +52,7 @@ from .types import (
     BudgetExhausted,
     Candidate,
     OracleFailure,
+    OracleUnavailable,
     Scored,
 )
 
@@ -82,7 +83,7 @@ def _build_oracle(config: "RunConfig"):
     """
     cls = ORACLES.get(config.oracle)
     if isinstance(cls, type) and _accepts_work_root(cls):
-        return cls(work_root=config.work_root)
+        return cls(work_root=config.work_root, **config.oracle_options)
     return get_oracle(config.oracle)
 
 
@@ -112,13 +113,14 @@ class RunConfig:
 
     __slots__ = ("seed", "budget", "oracle", "selectors_population",
                  "parents_per_generation", "breed_retries", "seeds",
-                 "work_root")
+                 "work_root", "oracle_options")
 
     def __init__(self, *, seed: int, budget: int, oracle: str,
                  seeds: list[str], population: int = 8,
                  parents_per_generation: int | None = None,
                  breed_retries: int = 3,
-                 work_root: str | Path | None = None) -> None:
+                 work_root: str | Path | None = None,
+                 oracle_options: dict | None = None) -> None:
         self.seed = int(seed)
         self.budget = int(budget)
         self.oracle = oracle
@@ -130,6 +132,10 @@ class RunConfig:
         # ``None`` keeps every oracle that needs no destination exactly as it
         # was, and lets an oracle that does need one refuse in its own words.
         self.work_root = Path(work_root) if work_root is not None else None
+        # Keyword arguments for an oracle built with a destination (the
+        # binary-running ones): the CLI passes the policy gate and the wall
+        # bound here. Never given to the cheap oracles.
+        self.oracle_options = dict(oracle_options or {})
         self.selectors_population = int(population)
         # ``None`` means "as many as the population", which is what the base
         # did -- the field was written and never read, so every run selected
@@ -190,7 +196,13 @@ class Run:
         base broke out for good on the first empty generation, which is why a
         budget of 100000 stopped after five oracle calls.
         """
-        self._seed_population()
+        try:
+            self._seed_population()
+        except OracleUnavailable as exc:
+            self.failures.append({"smiles": "", "stage": "oracle",
+                                  "reason": str(exc)})
+            self.stopped = "oracle_unavailable"
+            return self.record()
         index = 0
         while not self.oracle.exhausted:
             children, proposed, attempts = self._breed_with_retries()
@@ -212,7 +224,15 @@ class Run:
                 })
                 self.stopped = "no_valid_offspring"
                 break
-            record = self._score_generation(index, children, proposed)
+            try:
+                record = self._score_generation(index, children, proposed)
+            except OracleUnavailable as exc:
+                # This machine (or the policy) cannot measure anything: not a
+                # verdict on the operators, so it is not "no valid offspring".
+                self.failures.append({"smiles": "", "stage": "oracle",
+                                      "reason": str(exc)})
+                self.stopped = "oracle_unavailable"
+                break
             record["retries_used"] = attempts - 1
             self.generations.append(record)
             index += 1
@@ -322,6 +342,8 @@ class Run:
             return False
         try:
             value = self.oracle.score(candidate)
+        except OracleUnavailable:
+            raise
         except OracleFailure as exc:
             self.failures.append({
                 "smiles": candidate.smiles, "stage": "oracle",
