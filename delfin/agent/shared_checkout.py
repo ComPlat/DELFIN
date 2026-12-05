@@ -197,6 +197,15 @@ _CONFIG_WRITE_LONG = ("--unset", "--unset-all", "--replace-all", "--add",
 #: ``git config`` options that name the file (and take a value).
 _CONFIG_FILE_OPTS = ("--local", "--worktree", "--file", "-f",
                      "--global", "--system", "--blob")
+#: ... of which these name a file that is NOT this repository's: the user's
+#: own ``~/.gitconfig`` (``--global``), the machine's (``--system``), or one
+#: this command names (``--file``/``-f``/``--blob``). A write there does not
+#: reach ``<repo>/.git/config``, so this rule is not about it -- and a member
+#: has a confirmation dialog for its own files, which a hard refusal removed
+#: even after the person said yes (measured: ``git config --global
+#: user.email``). ``--local`` and ``--worktree`` STAY writes: both land in the
+#: repository's shared git directory, which is exactly what this rule guards.
+_CONFIG_OTHER_FILE_OPTS = ("--global", "--system", "--file", "-f", "--blob")
 #: Options that consume the next word, so it is not an operand. The bare
 #: TYPE selectors (``--bool``, ``--int``, ``--path``, ``--expiry-date``) are
 #: NOT here: git reads ``git config --bool core.bare false`` as key and
@@ -254,10 +263,13 @@ def _config_write(words: list[str]) -> Optional[str]:
     # consumes the next word; --opt=value carries its own. -C is git's
     # "run there" option and may stand after the sub-command too.
     operands: list[str] = []
+    other_file = False
     j = 0
     while j < len(rest):
         a = rest[j]
         if a.startswith("-"):
+            if a in _CONFIG_OTHER_FILE_OPTS or a.split("=", 1)[0] in _CONFIG_OTHER_FILE_OPTS:
+                other_file = True
             if a in _CONFIG_VALUE_OPTS and j + 1 < len(rest):
                 j += 2
                 continue
@@ -270,10 +282,10 @@ def _config_write(words: list[str]) -> Optional[str]:
     if operands[0] in _CONFIG_READ_VERBS:
         return None
     if operands[0] in _CONFIG_WRITE_VERBS:
-        return operands[0]
+        return operands[0] if not other_file else None
     # ``git config <key> <value>``: two operands, the second the value.
     if len(operands) >= 2:
-        return operands[0]
+        return operands[0] if not other_file else None
     return None
 
 
