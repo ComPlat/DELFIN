@@ -226,6 +226,28 @@ assumed.
 | Repository mints DataCite DOIs and exposes OAI-PMH | secondary source [nfdi4chem] |
 | how analyses/containers/datasets nest | UNVERIFIED: inferred from file names only |
 
+**How a row above stops saying UNVERIFIED.** By a capture, not by a reading:
+`delfin-agent eln probe --capture DIR` asks a configured instance and records
+what it ANSWERED, one JSON fixture per request shape (`delfin/lab/eln_probe.py`,
+format `delfin.lab.eln_capture.shape/1`). A fixture holds keys, types, string
+LENGTHS and list COUNTS -- no string value, no credential, and no header but the
+server's own version, so a token, an e-mail address or a sample's name cannot
+travel in one; a record that still would is refused rather than written. Reads
+run by default; the create calls need `--test-instance` AND the base URL typed
+back, run inside a collection the probe creates and names
+`delfin-probe-<date>`, and every element they make is listed in the capture and
+deleted again where the API has a delete route (an attachment has none, so it is
+listed as not removed instead of claimed). The record prints what could not be
+removed.
+
+One consumer, and it is the point: `eln_write.create_draft` and
+`attach_file` refuse a create whose shape `eln_api.UNVERIFIED` names and no
+capture covers -- `refused_shape_unverified`, before anything is filed and again
+after the grant is consumed. The three names in `UNVERIFIED` are exactly the
+three shapes the probe establishes. Nothing in this file's table is claimed as
+verified on the strength of this paragraph: only a capture does that, and the
+fixture carries the date and the server version it was taken from.
+
 ## 9. Deployment: edge on a Raspberry Pi 5, and a plain workstation
 
 | Item | Pi 5 (Debian arm64) | workstation |
