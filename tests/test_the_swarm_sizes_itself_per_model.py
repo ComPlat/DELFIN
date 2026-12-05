@@ -379,13 +379,15 @@ def test_a_raise_that_does_not_pay_is_put_back(swarm):
     raise do less work than the two before it, so the cap goes back and the row
     says what the raise produced. The score is ``calls + 20 * finals``."""
     swarm["settings"](capacity={"interval_s": 60, "min": 1, "max": 100}, model_caps={})
-    swarm["members"](specs=[("a", M_GLM)], provider="p1")
+    # Eight live under a cap of 8: the cap BINDS, which is the only cap a raise
+    # may touch (a raise of a slack cap changes no load, 2026-12-05 review).
+    swarm["members"](specs=[(f"a{i}", M_GLM) for i in range(8)], provider="p1")
     # A history worth a raise: two intervals of 60 calls each.
     _capacity()._save({"at": swarm["clock"]["now"] - 61,
                        "models": {M_GLM: {"cap": 8, "clean": 2,
                                           "hist": [60.0, 60.0]}}, "clean": 2})
-    for _ in range(60):
-        swarm["turn"](member_="a", model=M_GLM, tool_calls=1)
+    for i in range(60):
+        swarm["turn"](member_=f"a{i % 8}", model=M_GLM, tool_calls=1)
     up = _models(guard.tick()["capacity"])[M_GLM]
     assert up["action"] == "up", up
     assert up["cap"] == 12, up                       # 8 + step 4
@@ -393,7 +395,7 @@ def test_a_raise_that_does_not_pay_is_put_back(swarm):
     for _ in range(2):
         swarm["advance"](61)
         for _ in range(3):
-            swarm["turn"](member_="a", model=M_GLM, tool_calls=1)
+            swarm["turn"](member_="a0", model=M_GLM, tool_calls=1)
         guard.tick()
     last = _audit()[-1]
     assert "gained x" in str(last.get("trial") or ""), last
@@ -406,18 +408,19 @@ def test_a_raise_that_pays_is_kept(swarm):
     stays. Two cases and not one, because a rule that only ever puts a raise
     back is not the measured rule -- the script keeps a raise that pays."""
     swarm["settings"](capacity={"interval_s": 60, "min": 1, "max": 100}, model_caps={})
-    swarm["members"](specs=[("a", M_GLM)])
+    # Eight live under a cap of 8: binding, so a raise is allowed to try.
+    swarm["members"](specs=[(f"a{i}", M_GLM) for i in range(8)])
     _capacity()._save({"at": swarm["clock"]["now"] - 61,
                        "models": {M_GLM: {"cap": 8, "clean": 2,
                                           "hist": [60.0, 60.0]}}, "clean": 2})
-    for _ in range(60):
-        swarm["turn"](member_="a", model=M_GLM, tool_calls=1)
+    for i in range(60):
+        swarm["turn"](member_=f"a{i % 8}", model=M_GLM, tool_calls=1)
     assert _models(guard.tick()["capacity"])[M_GLM]["cap"] == 12
     for _ in range(2):
         swarm["advance"](61)
-        for _ in range(75):
-            swarm["turn"](member_="a", model=M_GLM, tool_calls=1)
-        swarm["ended"]("a")
+        for i in range(75):
+            swarm["turn"](member_=f"a{i % 8}", model=M_GLM, tool_calls=1)
+        swarm["ended"]("a0")
         guard.tick()
     last = _audit()[-1]
     assert "paid" in str(last.get("trial") or ""), last

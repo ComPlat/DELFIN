@@ -247,6 +247,15 @@ def member_records(since: float, until: float) -> list[dict]:
             # interval's boundary was that interval's and must not be
             # counted again in this one.
             if since < ts <= until:
+                # WHICH FILE the row came from is the only reliable statement
+                # of what kind it is: a request row and a turn row both carry
+                # ``tool_calls``, and a request recorder that omits
+                # ``finish_reason`` was indistinguishable from a turn row --
+                # so a consumer that needs to tell them apart counted every
+                # tool call twice (2026-12-05 review, P3). Named here, where
+                # the file is known, instead of guessed from the fields.
+                if p.name.endswith(".requests.jsonl"):
+                    e = dict(e, _record="request")
                 out.append(e)
     return out
 
