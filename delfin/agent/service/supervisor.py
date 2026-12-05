@@ -250,6 +250,11 @@ def _start_ticks(pid: int) -> int | None:
         return None
 
 
+def _process_guard():
+    from .. import process_guard
+    return process_guard
+
+
 def _same_process(pid: int, ticks: int | None) -> bool:
     """Whether ``pid`` still runs as the process that had start time
     ``ticks`` (None: any process of that number counts)."""
@@ -266,6 +271,12 @@ def _same_process(pid: int, ticks: int | None) -> bool:
             with open(f"/proc/{pid}/stat", "rb") as fh:
                 if fh.read().rsplit(b") ", 1)[1][:1] == b"Z":
                     return False          # ended; not reaped yet
+        except (FileNotFoundError, PermissionError):
+            # hidepid=invisible hides a protected process from the others:
+            # alive and ours is not ended. Its start time comes from the
+            # register (proc_identity), checked below.
+            if not _process_guard().hidden(pid):
+                return False
         except (OSError, IndexError):
             return False
     if ticks is None:
@@ -382,7 +393,10 @@ def _a_dashboard_kernel(pid: int) -> bool:
     environment is the normal case and is not refused."""
     if not LINUX or pid <= 1:
         return False
-    if b"ipykernel" not in _cmdline_of(pid):
+    cmdline = _cmdline_of(pid)
+    if not cmdline and _process_guard().hidden(pid):
+        return _a_hidden_dashboard_kernel(pid)
+    if b"ipykernel" not in cmdline:
         return False
     server = _ppid(pid)
     if b"voila" not in _cmdline_of(server):
@@ -390,6 +404,35 @@ def _a_dashboard_kernel(pid: int) -> bool:
     from ..approval_guard import ENV_MARKER
     environ = _environ_of(server)
     return environ is None or f"{ENV_MARKER}=".encode() not in environ
+
+
+def _a_hidden_dashboard_kernel(pid: int) -> bool:
+    """The same question for a kernel /proc does not show (a protected
+    process where /proc is mounted ``hidepid=invisible``): its command
+    line and its parent cannot be read, so they are taken from what the
+    two protected processes registered about themselves. The kernel's
+    record must name a live, hidden dashboard server of this user as its
+    parent (JPY_PARENT_PID, which Jupyter sets for the kernels it starts),
+    and both must serve the same dashboard port.
+
+    The register is written by DELFIN's own processes. An agent's command
+    in the cage cannot write it (only its repository is writable there);
+    an agent run with no cage at all can, but such a run can already read
+    and change everything this user owns. On a host whose /proc shows the
+    kernel this branch is never reached."""
+    pg = _process_guard()
+    kernel = pg.hidden_record(pid, "dashboard kernel")
+    if not kernel:
+        return False
+    try:
+        server_pid = int(kernel.get("jpy_parent_pid") or 0)
+    except (TypeError, ValueError):
+        return False
+    server = pg.hidden_record(server_pid, "dashboard server") if server_pid > 1 else None
+    if not server:
+        return False
+    port = str(kernel.get("voila_port") or "")
+    return bool(port) and port == str(server.get("voila_port") or "")
 
 
 def _environ_of(pid: int) -> bytes | None:
@@ -2786,7 +2829,14 @@ def _cmdline_has(pid: int, needle: bytes) -> bool:
     try:
         return needle in Path(f"/proc/{pid}/cmdline").read_bytes()
     except OSError:
-        return False
+        # A protected process /proc does not show: what it registered.
+        kind = _REGISTERED_KIND.get(needle)
+        return bool(kind) and _process_guard().hidden_record(pid, kind) is not None
+
+
+#: The register kind each command-line needle stands for.
+_REGISTERED_KIND = {b"delfin.agent.service.supervisor": "agent service",
+                    b"delfin.agent.service.worker": "tui session"}
 
 
 def _alive_service(pid: int) -> bool:

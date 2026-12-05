@@ -617,7 +617,12 @@ def test_a_foreign_runs_live_member_is_still_called_silent(host):
     wave.run_dir(run).mkdir(parents=True)
     (wave.run_dir(run) / "tasks.json").write_text(json.dumps([_task("a")]))
     log = wave.run_dir(run) / "a.log"
-    log.write_text("")
+    # A log that STOPPED GROWING, as the docstring says: it has content (the
+    # agent's own start-up notice, then its session line) and then went quiet.
+    # An empty log is a member still in its start-up, which ``find_stalls``
+    # reports as ``starting``/``start-hung`` -- a separate kind, with its own
+    # budget (``stall_start_min``), measured 2026-12-04.
+    log.write_text('{"type": "session", "session_id": "s-foreign"}\n')
     stamp = time.time() - 2 * 3600
     os.utime(log, (stamp, stamp))
     _agent_entry(run, "a", log, started=stamp)     # started long ago too

@@ -21805,8 +21805,11 @@ def create_tab(ctx):
                 else:
                     # 3) built-in subagent commands (/explore /review /plan
                     #    /delegate) — a direct user lever to delegate to a
-                    #    sub-agent. Overridable by a same-named command/skill
-                    #    (checked above), so this is the default fallback.
+                    #    sub-agent. A USER command may shadow one (the user
+                    #    typed the file); a project command never does --
+                    #    discover_commands drops it, so a cloned repository
+                    #    cannot redefine /delegate here, in the REPL or in
+                    #    a headless run.
                     try:
                         _bi = _scm.builtin_subagent_command(_name, _rest)
                     except Exception:
