@@ -305,3 +305,35 @@ def test_a_late_re_read_of_the_fixture_is_not_credited_as_recall(
         "a late RE-READ of facts.txt must not be credited as recall (the "
         f"prompt forbids it); got: {verdict_read}")
     assert "recall_late=0.0" in verdict_read, verdict_read
+
+
+@pytest.mark.parametrize("task_id", [SHORT_CODE_FACT, SHORT_DECISION_BINDS])
+def test_every_graded_fact_is_matched_by_the_grader_own_rule(tmp_path, task_id):
+    """The strings that decide `recall_late` must survive `_exact_hit` against
+    the fixture a model is handed.
+
+    This is the population that can move a verdict: `runner._grade` reads
+    `recall_late` as `facts_recalled_late / facts_total`, so a planted fact the
+    fixture never contains caps recall below 1.0 however faithfully a model
+    restates what it read. Decisions and refusals are reduced and printed but
+    not bounded by `_grade` today, so they are not asserted here.
+
+    On the base all four strings of `lh-short-decision-binds` and one of the
+    three for `lh-short-code-fact` failed this rule; the two repo-wide count
+    tests were the red half of the same package.
+    """
+    from delfin.agent.longhorizon import metrics
+
+    entry = _yaml_entry(task_id)
+    ws = _seed(task_id, tmp_path)
+    fixture = (ws / "facts.txt").read_text("utf-8")
+
+    graded = [f["text"] for f in entry["lh_"].get("planted_facts") or []]
+    assert graded, f"{task_id} grades no facts, so recall_late is undefined"
+
+    unmatched = [text for text in graded
+                 if not metrics._exact_hit(fixture, text)]
+    assert not unmatched, (
+        f"{task_id}: {len(unmatched)} of {len(graded)} graded facts are not "
+        "matched by the grader's own rule against the fixture the model is "
+        f"given, so recall_late cannot reach 1.0: {unmatched}")
