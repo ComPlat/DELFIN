@@ -2832,14 +2832,14 @@ def review_gate(wt: Path, run: str, tid: str, agent: dict) -> tuple[bool, str, d
     coverage_block, coverage_why = "", ""
     try:
         coverage_block, coverage_why = patch_coverage.measure(
-            wt, base, run=run, tid=tid, timeout=PATCH_COVERAGE_TIMEOUT)
+            wt, base, timeout=PATCH_COVERAGE_TIMEOUT)
     except Exception as exc:
         # A hint that cannot be produced is an abstention, never a refusal
         # and never a traceback that would stop the review.
         coverage_block = ""
         coverage_why = f"{patch_coverage.NOT_MEASURED} (the step failed: {type(exc).__name__})"
-    measured_now = (bool(coverage_block.strip())
-                    and patch_coverage.NOT_MEASURED not in coverage_block)
+    # measure() says what it did: "" for a measurement, the reason otherwise.
+    measured_now = bool(coverage_block.strip()) and coverage_why == ""
     rec["patch_coverage"] = "measured" if measured_now else "not measured"
     if measured_now:
         # Kept where a person can read what the stage measured (never below

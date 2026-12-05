@@ -581,7 +581,7 @@ def test_the_coverage_report_directory_is_removed_after_the_measurement(
     monkeypatch.setattr(pr_bot, "run_branch_code",
                         _fake_cage(_report_for({"pkg/mod.py": [4]},
                                                "tests/test_mod.py")))
-    patch_coverage.measure(pcov_tree["wt"], "origin/main", run=RUN, tid=TID)
+    patch_coverage.measure(pcov_tree["wt"], "origin/main")
     assert made, "the measurement created no report directory (nothing was measured)"
     assert [p for p in made if p.exists()] == [], [str(p) for p in made]
 
