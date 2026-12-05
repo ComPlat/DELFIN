@@ -208,15 +208,21 @@ def test_the_forge_watcher_drafts_an_answer_without_the_token_in_the_turn(
     assert len(agent_calls) == 4, len(agent_calls)
 
     # (1) the forge client's child gets the token under GH_TOKEN — and the
-    # token is the ONLY variable DELFIN gave it: the child's environment is
-    # the token plus what the runtime adds to every child behind the
-    # caller's back (``contained_run``'s PYTHONUNBUFFERED, and CPython's own
-    # LC_CTYPE locale coercion). No provider key, no PATH, no HOME.
+    # token is the ONLY secret variable DELFIN gave it: the child's
+    # environment is the token, the cage (P7.4: GH_CONFIG_DIR points at the
+    # watcher's empty config directory, so no alias or extension in a
+    # repository's config is followed) and what the runtime adds to every
+    # child behind the caller's back (``contained_run``'s PYTHONUNBUFFERED,
+    # and CPython's own LC_CTYPE locale coercion). No provider key, no PATH,
+    # no HOME.
     assert gh_calls, "no gh call was recorded"
     runtime_added = {"PYTHONUNBUFFERED", "LC_CTYPE"}
     for call in gh_calls:
         assert call["env"].get("GH_TOKEN") == TOKEN
-        assert set(call["env"]) - runtime_added == {"GH_TOKEN"}, call["env"]
+        cage = call["env"].get("GH_CONFIG_DIR", "")
+        assert set(call["env"]) - runtime_added == {"GH_TOKEN", "GH_CONFIG_DIR"}, call["env"]
+        assert cage.endswith("gh-config") and cage != ""
+        assert not Path(cage).exists() or not list(Path(cage).iterdir()), cage
         for name in ("PATH", "HOME", "GITHUB_TOKEN", "FORGE_BOT_TOKEN"):
             assert name not in call["env"], name
 
