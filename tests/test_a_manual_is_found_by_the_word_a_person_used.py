@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import gzip
 import json
+import socket
 import urllib.parse
 
 import pytest
@@ -415,3 +416,44 @@ def test_the_hosts_asked_are_still_only_the_declared_ones():
         "duckduckgo.com", "api.duckduckgo.com",
     }
     assert urls <= allowed, sorted(urls - allowed)
+
+
+# -- a host with no resolver at all: the local source must still answer --------
+
+def test_a_question_delfin_answers_needs_no_resolver(monkeypatch):
+    """RED on the base: with no DNS at all, ``web_search`` returned the
+    resolver's error and stopped -- ``_gather_and_rank``, and with it the
+    local documentation, was never reached. Measured 2026-12-05 in a real run
+    on a host whose resolver is dead: the question "What does OCCUPIER do in
+    DELFIN and which CONTROL keys belong with it?" came back as
+    ``{"error": "DNS lookup failed: [Errno -3] ..."}``, with no local hit,
+    although that answer is in this checkout and needs no network.
+
+    A source that is read from disk must not be behind a network failure:
+    the engine's failure is recorded in the reply, and the answer a person
+    asked for is still there.
+    """
+    ss._INDEX_CACHE.clear()
+    w._QUERY_CACHE.clear()
+
+    def no_dns(host, port, *a, **k):
+        raise socket.gaierror(-3, "Temporary failure in name resolution")
+
+    def refuse(url, timeout_s, want_status=False, headers=None):
+        raise AssertionError("no request may leave the host: " + url)
+
+    monkeypatch.setattr(w.socket, "getaddrinfo", no_dns)
+    monkeypatch.setattr(w, "_fetch_bytes", refuse)
+    monkeypatch.setattr(w, "_fetch_index", refuse)
+    monkeypatch.setattr(w, "_keyed_search", lambda q, m, t: ([], "", ""))
+
+    out = w.web_search(
+        "What does OCCUPIER do in DELFIN and which CONTROL keys belong with it?",
+        max_results=3)
+
+    docs = [r for r in (out.get("results") or [])
+            if str(r.get("source", "")).startswith("docs")]
+    assert docs, out
+    assert docs[0]["url"].startswith("file://"), docs[0]
+    # The engine's failure is still reported, not hidden.
+    assert out.get("error_ignored") or out.get("note"), out

@@ -1264,6 +1264,19 @@ def web_search(query: str, *, max_results: int = 8,
     url = f"https://duckduckgo.com/html/?{encoded}"
     err = _check_url(url)
     if err:
+        # The engine is unreachable -- but the question may be one DELFIN
+        # answers from its own checkout, which needs no network at all.
+        # Returning here (measured 2026-12-05, a host with no resolver: the
+        # reply was the resolver's error and nothing else) hid a source
+        # that was readable the whole time, so the failure is carried to the
+        # reply instead of ending the search.
+        hits, gathered, whole = _gather_and_rank(query, max_results, timeout_s)
+        if hits:
+            return {"query": query, "results": hits,
+                    "result_count": len(hits),
+                    "source": gathered or "offline",
+                    "note": f"The web search engine was not reachable ({err}); "
+                            "these results were read locally."}
         return {"error": err}
     # This host's slot in the one shared rate limiter (source_apis), the
     # same one the federated search waits on -- not a second limiter.
