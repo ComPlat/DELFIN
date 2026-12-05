@@ -179,9 +179,15 @@ def test_uninstall_is_idempotent(tmp_path):
 
 
 def test_uninstall_removes_the_launcher_where_the_script_writes_it(tmp_path):
+    # A launcher THIS installer wrote, recognised by its marker line. A file
+    # without that line is somebody else's command and is kept (see
+    # tests/test_the_installer_runs_nothing_from_the_current_directory.py,
+    # test_uninstall_removes_only_a_launcher_this_installer_wrote).
     launcher = tmp_path / "home" / ".local" / "bin" / "delfin-agent"
     launcher.parent.mkdir(parents=True)
-    launcher.write_text("#!/usr/bin/env bash\nexit 0\n")
+    launcher.write_text("#!/usr/bin/env bash\n"
+                        "# written by delfin/installers/install_agent.sh\n"
+                        "exit 0\n")
     done = _run("--uninstall", tmp_path=tmp_path)
     assert done.returncode == 0
     assert not launcher.exists()

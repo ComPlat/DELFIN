@@ -42,6 +42,13 @@ CONSTRAINTS="$SCRIPT_DIR/agent-constraints.txt"
 LAUNCHER="$HOME/.local/bin/delfin-agent"
 ENV_DIR="${DELFIN_AGENT_ENV:-$HOME/.delfin-agent-env}"
 
+# The line that says a launcher in that path is this installer's. `--uninstall`
+# removes only a file carrying it, and a write refuses to replace one that does
+# not: a `delfin-agent` someone put there by hand (a checkout, a distribution
+# package, another tool) is theirs, and silently replacing it would take their
+# command away.
+LAUNCHER_MARKER="# written by delfin/installers/install_agent.sh"
+
 # ---- Options ----------------------------------------------------------------
 FROM_SOURCE=""
 WHEEL=""
@@ -103,6 +110,11 @@ fi
 plan() {
     log "plan:"
     log "  1. detect uv or python3 (3.10-3.12) for the isolated environment at $ENV_DIR"
+    if have uv; then
+        log "     uv venv --python 3.11: uv DOWNLOADS a python 3.11 build if this machine has none, and keeps it under uv's own cache (a few tens of MB, no other change to the system)"
+    else
+        log "     no uv: the environment is made with this machine's python3 -m venv; nothing is downloaded"
+    fi
     if [ -n "$FROM_SOURCE" ]; then
         log "  2. install from source: pip install -e \"$FROM_SOURCE\" -c agent-constraints.txt"
     elif [ -n "$WHEEL" ]; then
@@ -110,28 +122,45 @@ plan() {
     else
         log "  2. install the pinned wheel from the package index: pip install delfin-complat==$PINNED_VERSION -c agent-constraints.txt"
     fi
-    log "  3. write the launcher at $LAUNCHER"
+    log "     every pip call, the pip upgrade included, is constrained by agent-constraints.txt"
+    log "  3. write the launcher at $LAUNCHER (it execs $ENV_DIR/bin/delfin-agent, never \`python -m\`)"
     if [ "$FAKE" = 1 ]; then
         log "  4. no key stored (the fake engine answers scripted turns without a model)"
         log "  5. first answer: the fake engine, through delfin-agent's own worker (--fake)"
     elif [ -n "$MODEL" ]; then
-        log "  4. store the key as $(credential_name "$PROVIDER" "$MODEL" || true) (from \$DELFIN_API_KEY, or a hidden prompt; never echoed)"
+        log "  4. store the key as $(credential_name "$PROVIDER" "$MODEL" || true) (from \$DELFIN_API_KEY through the child's environment, or a hidden prompt; never echoed, never in argv)"
         log "  5. first answer: delfin-agent run \"say hello in one line\" --model $MODEL${PROVIDER:+ --provider $PROVIDER}"
     else
         log "  4. connect a model interactively: delfin-agent credentials set <NAME> (hidden prompt, never echoed)"
         log "  5. first answer: delfin-agent run \"say hello in one line\""
     fi
     log "  6. delfin-agent doctor  (pre-flight report)"
+    case ":$PATH:" in
+        *":$(dirname "$LAUNCHER"):"*)
+            log "  7. $LAUNCHER is on PATH already: type delfin-agent" ;;
+        *)
+            log "  7. $(dirname "$LAUNCHER") is NOT on PATH: add it, or call $LAUNCHER by its full path"
+            log "     e.g. for bash: echo 'export PATH=\"\$HOME/.local/bin:\$PATH\"' >> ~/.bashrc" ;;
+    esac
 }
 
 step() { log "-- $*"; }
 
 # ---- Uninstall: the launcher only; the env dir is the person's call ----------
+# Only a launcher carrying LAUNCHER_MARKER is this installer's. Anything else at
+# that path is someone else's command and stays where it is.
+is_our_launcher() {
+    [ -f "$1" ] && grep -qxF "$LAUNCHER_MARKER" "$1" 2>/dev/null
+}
+
 if [ "$UNINSTALL" = 1 ]; then
     step "uninstall: removing the launcher"
-    if [ -f "$LAUNCHER" ]; then
+    if is_our_launcher "$LAUNCHER"; then
         rm "$LAUNCHER"
         log "removed $LAUNCHER"
+    elif [ -e "$LAUNCHER" ]; then
+        warn "$LAUNCHER is not this installer's (no marker line); left as it is"
+        warn "remove it yourself if it should go: rm $LAUNCHER"
     else
         log "no launcher at $LAUNCHER (already removed)"
     fi
@@ -176,8 +205,13 @@ else
 fi
 VENV_PY="$ENV_DIR/bin/python"
 [ -x "$VENV_PY" ] || die "no interpreter in $ENV_DIR"
+[ -f "$CONSTRAINTS" ] || die "constraints file missing at $CONSTRAINTS"
 "$VENV_PY" -m pip --version >/dev/null 2>&1 || "$VENV_PY" -m ensurepip >/dev/null 2>&1 || die "pip is missing in $ENV_DIR"
-"$VENV_PY" -m pip install --upgrade pip
+# -c on EVERY pip call, the pip upgrade included: an unconstrained upgrade
+# resolves pip against whatever index answers, which is the one call that runs
+# before anything is pinned.
+"$VENV_PY" -m pip install -c "$CONSTRAINTS" --upgrade pip \
+    || die "upgrading pip against agent-constraints.txt failed"
 
 # ---- 2. install the pinned wheel, or the checkout ----------------------------
 step "installing DELFIN"
@@ -197,10 +231,24 @@ fi
 
 # ---- 3. the launcher ---------------------------------------------------------
 step "writing the launcher at $LAUNCHER"
+CONSOLE="$ENV_DIR/bin/delfin-agent"
+[ -x "$CONSOLE" ] || die "the install wrote no console script at $CONSOLE"
 mkdir -p "$(dirname "$LAUNCHER")"
+if [ -e "$LAUNCHER" ] && ! is_our_launcher "$LAUNCHER"; then
+    # Replacing it would take a command away that this script did not create.
+    warn "$LAUNCHER already exists and was not written by this installer; it is unchanged"
+    warn "move it aside and run this again if the agent's launcher should take that name:"
+    warn "  mv $LAUNCHER $LAUNCHER.before-delfin-agent"
+    exit 1
+fi
+# exec the CONSOLE SCRIPT, not `python -m delfin.agent.cli`: `-m` puts the
+# current directory first on sys.path, so a json.py (or argparse.py, or any
+# module the CLI imports) in a directory the person happens to stand in runs
+# before any gate. The console script's sys.path[0] is its own bin directory.
 cat > "$LAUNCHER" <<EOF
 #!/usr/bin/env bash
-exec "$VENV_PY" -m delfin.agent.cli "\$@"
+$LAUNCHER_MARKER
+exec "$CONSOLE" "\$@"
 EOF
 chmod +x "$LAUNCHER"
 [ -x "$LAUNCHER" ] || die "launcher was not written"
@@ -208,9 +256,34 @@ chmod +x "$LAUNCHER"
 # ---- 4. the key ---------------------------------------------------------------
 # `delfin-agent credentials set NAME` reads the value through getpass, which
 # opens /dev/tty -- a pipe cannot feed it. With DELFIN_API_KEY in the
-# environment (a CI runner, a script) the value goes to the SAME store the
-# CLI writes, through the same function; on a terminal it stays the CLI's own
-# hidden prompt. Either way the value is never echoed and never in argv.
+# environment (a CI runner, a script) the value is taken from the CHILD's own
+# environment: never passed as an argument, where /proc/<pid>/cmdline shows it
+# to every user on the machine while the store is being written. On a terminal
+# it stays the CLI's own hidden prompt. Either way the value is never echoed.
+#
+# The helper is a FILE run by path, not `-c` or `-m`: for a script python puts
+# the script's own directory first on sys.path, so the current directory is
+# never searched (that is what `-P` buys on 3.11+, in a form 3.10 has too).
+# Exit codes: 0 stored, 3 already stored with this value (a re-run, which the
+# script promises to survive), 1 anything else.
+STORE_KEY="$ENV_DIR/bin/delfin-agent-store-key"
+cat > "$STORE_KEY" <<'PY'
+import os
+import sys
+
+name = sys.argv[1]
+value = os.environ.get("DELFIN_API_KEY", "")
+if not value:
+    sys.exit(1)
+from delfin.agent import credentials
+
+try:
+    stored = credentials.set_credential(name, value)
+except Exception as exc:                     # a refusal names itself on stderr
+    print(f"{type(exc).__name__}: {exc}", file=sys.stderr)
+    sys.exit(1)
+sys.exit(0 if stored else 3)
+PY
 if [ "$FAKE" != 1 ] && { [ -n "$MODEL" ] || [ -t 0 ]; }; then
     CRED_NAME="$(credential_name "$PROVIDER" "$MODEL" || true)"
     step "connecting the model key"
@@ -218,9 +291,15 @@ if [ "$FAKE" != 1 ] && { [ -n "$MODEL" ] || [ -t 0 ]; }; then
         warn "cannot tell which key the provider reads; store it yourself:"
         warn "  delfin-agent credentials set <NAME>"
     elif [ -n "${DELFIN_API_KEY:-}" ]; then
-        log "storing $CRED_NAME from \$DELFIN_API_KEY (never echoed)"
-        "$VENV_PY" -c 'import sys; from delfin.agent import credentials as c; sys.exit(0 if c.set_credential(sys.argv[1], sys.argv[2]) else 1)' \
-            "$CRED_NAME" "$DELFIN_API_KEY" || die "could not store $CRED_NAME"
+        log "storing $CRED_NAME from \$DELFIN_API_KEY (never echoed, never in argv)"
+        if DELFIN_API_KEY="$DELFIN_API_KEY" "$VENV_PY" "$STORE_KEY" "$CRED_NAME"; then
+            :
+        else
+            key_rc=$?
+            [ "$key_rc" = 3 ] \
+                || die "could not store $CRED_NAME (exit $key_rc)"
+            log "$CRED_NAME is already stored with this value (no change)"
+        fi
     elif [ -n "$MODEL" ]; then
         "$LAUNCHER" credentials set "$CRED_NAME" || die "key was not stored"
     else
@@ -237,6 +316,17 @@ step "delfin-agent doctor"
 step "first answer"
 if [ "$FAKE" = 1 ]; then
     log "scripted turns through the fake engine (no model, no key)"
+    # The worker as a FILE, not `-m delfin.agent.service.worker`: `-m` puts the
+    # current directory first on sys.path (item 1's defect, same door).
+    WORKER_SCRIPT="$ENV_DIR/bin/delfin-agent-worker"
+    cat > "$WORKER_SCRIPT" <<'PY'
+import runpy
+import sys
+
+# argv[0] is this file; the worker parses the rest exactly as `-m` would.
+sys.argv[0] = "delfin-agent-worker"
+runpy.run_module("delfin.agent.service.worker", run_name="__main__")
+PY
     # The documented headless scripted entry (worker.py --fake): one
     # JSON-RPC session over stdin. The shapes are measured on the product
     # (2026-12-03), not guessed: initialize MUST carry protocolVersion
@@ -275,7 +365,7 @@ if [ "$FAKE" = 1 ]; then
             printf '{"jsonrpc":"2.0","id":%d,"method":"session.shutdown","params":{"ifIdle":true}}\n' "$i" 2>/dev/null
             i=$((i + 1))
         done
-    } | "$VENV_PY" -m delfin.agent.service.worker --fake --cwd "$REPO_DIR" \
+    } | "$VENV_PY" "$WORKER_SCRIPT" --fake --cwd "$REPO_DIR" \
         > "$TRANSCRIPT"
     WORKER_RC="${PIPESTATUS[1]}"
     set -e
