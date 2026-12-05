@@ -6439,7 +6439,13 @@ def build_parser() -> argparse.ArgumentParser:
         prog="delfin-agent",
         description="The .delfin agent, in a terminal",
     )
-    from delfin import __version__ as _delfin_version
+    # Package metadata is not load-bearing: the parser must build even when
+    # the resolved `delfin` package carries no `__version__` (a bare namespace
+    # install resolves without it), so a missing attribute means "unknown".
+    try:
+        from delfin import __version__ as _delfin_version
+    except ImportError:
+        _delfin_version = "unknown"
     p.add_argument("--version", action="version",
                    version=f"%(prog)s {_delfin_version}",
                    help="Print the DELFIN version and exit")
