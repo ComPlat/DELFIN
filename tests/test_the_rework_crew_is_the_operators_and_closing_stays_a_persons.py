@@ -203,6 +203,34 @@ def test_close_is_refused_before_the_second_rework_verdict(root, no_gh, capsys):
     assert no_gh == [], f"the forge was reached anyway: {no_gh}"
 
 
+def test_an_allowed_close_with_no_forge_answers_instead_of_traceback(
+        root, monkeypatch, capsys):
+    """``--close`` on a record that HAS failed its second review, on a machine
+    with no ``gh``, answers with a JSON error and a non-zero exit.
+
+    The guard passes here, so the call reaches ``close_pr`` -- and on the
+    branch this test was written against it raised ``FileNotFoundError`` out
+    of ``subprocess.run``, replacing the command's answer with a traceback.
+    A person running the recipe on a host without the forge CLI is told that
+    the forge CLI is missing; the recipe does not die inside it.
+
+    Red on the base for the plain reason the base has no ``--close``
+    (argparse exits 2 and prints usage, not this answer).
+    """
+    def no_forge(cmd, repo=None, timeout=1800):
+        raise FileNotFoundError(2, "No such file or directory", "gh")
+
+    monkeypatch.setattr(rework.land, "sh", no_forge)
+    rec = _write_record(root, verdicts=["REWORK", "REWORK"])
+    rc = cli.main(["swarm", "wave", "rework", "1042",
+                   "--record", str(rec), "--close"])
+    out = capsys.readouterr().out
+    assert rc != 0, f"a close that never reached the forge reported success: {out[:300]}"
+    answer = json.loads(out)
+    assert "error" in answer, out[:300]
+    assert "gh" in answer["error"], out[:300]
+
+
 # -- control: the case that must NOT move ---------------------------------
 
 def test_the_first_rework_of_a_pr_still_composes_three_packages(root, capsys):

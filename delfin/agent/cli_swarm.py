@@ -403,8 +403,7 @@ def _cmd_wave(args: argparse.Namespace) -> int:
                         f"({rework.rework_verdicts(rec)} REWORK verdict(s)); closing "
                         "it is not what the recipe asks for")}, indent=1))
                     return 1
-                closed = rework.close_pr(rec, repo=args.repo)
-                print(json.dumps(rework.record_close(run, rec, closed), indent=1))
+                closed = _close_or_answer(rework, rec, run, args)
                 return 0 if closed else 1
             if args.dry_run:
                 out = rework.compose_from_record(run, rec, repo=args.repo)
@@ -839,6 +838,27 @@ def _cmd_merge(args: argparse.Namespace) -> int:
     print(f"  {plan['checkout_command']}")
     print(f"  {plan['merge_command']}")
     return 0
+
+
+def _close_or_answer(rework, rec: dict, run: str, args: argparse.Namespace) -> bool:
+    """Close the PR, and when the forge CLI cannot be run at all, say so.
+
+    ``close_pr`` shells out to ``gh``; on a host without it ``subprocess.run``
+    raises ``FileNotFoundError`` and the command answers with a traceback
+    instead of its own JSON. The failure is reported the way every other one
+    in this body is -- one ``error`` key and a non-zero exit -- because an
+    operator on a machine without the forge still needs to read what happened.
+    """
+    try:
+        closed = rework.close_pr(rec, repo=args.repo)
+    except FileNotFoundError as exc:
+        missing = getattr(exc, "filename", None) or "the forge CLI"
+        print(json.dumps({"error": (
+            f"cannot close PR {args.pr}: {missing} is not installed or not on "
+            "PATH; the record is unchanged and the branch is kept")}, indent=1))
+        return False
+    print(json.dumps(rework.record_close(run, rec, closed), indent=1))
+    return closed
 
 
 def _cmd_land_test(args: argparse.Namespace, land) -> int:
