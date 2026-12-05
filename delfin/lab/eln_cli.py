@@ -59,6 +59,14 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("request_id")
     sub.add_parser("collections",
                    help="The collections the ELN lets this account read")
+    u = sub.add_parser(
+        "upload",
+        help="Send a finished run's import file (person only; needs --confirm)")
+    u.add_argument("run_id", help="the run whose chemotion_import.json to send")
+    u.add_argument("--collection", type=int, default=1,
+                   help="target collection id (default 1)")
+    u.add_argument("--confirm", action="store_true",
+                   help="required: an upload writes into the ELN")
     return p
 
 
@@ -111,4 +119,42 @@ def main(argv=None) -> int:
             print(f"refused: {exc}", file=sys.stderr)
             return 1
         return 0
+    if args.cmd == "upload":
+        _person_only("upload")
+        from . import chemotion, eln_api, eln_tools
+        from .workflow import run_dir
+        try:
+            url = eln_tools.base_url()
+            if not url:
+                raise chemotion.ChemotionError(
+                    f"no ELN address configured; set {eln_tools.BASE_URL_SETTING} "
+                    f"(environment {eln_tools.BASE_URL_ENV} overrides it).")
+            token = eln_tools._credential(eln_api_token_name())
+            if not token:
+                raise chemotion.ChemotionError(
+                    "no ELN API token in the credential store; store it with "
+                    "`delfin-agent key set` (the value never goes in a prompt)")
+            twin = run_dir(args.run_id) / "chemotion_import.json"
+            if not twin.is_file():
+                raise chemotion.ChemotionError(
+                    f"run {args.run_id!r} has no chemotion_import.json; the "
+                    f"import is written when the run records itself")
+            model = json.loads(twin.read_text(encoding="utf-8"))
+            responses = chemotion.upload(
+                model, url, token=token, collection_id=args.collection,
+                confirm=args.confirm)
+        except (chemotion.ChemotionError, OSError, ValueError) as exc:
+            print(f"refused: {exc}", file=sys.stderr)
+            return 1
+        _print({"ok": True, "run_id": args.run_id, "server": eln_api.display_url(url),
+                "collection_id": args.collection,
+                "requests": len(responses),
+                "answers": [r.get("status") for r in responses]})
+        return 0
     return 2
+
+
+def eln_api_token_name() -> str:
+    """The credential store name the ELN API token lives under."""
+    from . import eln_api
+    return eln_api.TOKEN_NAME
