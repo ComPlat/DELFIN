@@ -1413,13 +1413,16 @@ def _foundation_gate_line(wt: Path, base: str = "") -> list[str]:
     file in the member's own tree, so the member can write it: measured state
     before this check was `foundation gate: PASS` printed for a branch whose
     commit had never been measured, from a hand-written
-    ``test-evidence/foundation-gate.json``. Two fields make that a lie that
-    cannot be told quietly: ``head_commit`` must be the commit the worktree is
-    ON (``git rev-parse HEAD``) and ``base_commit`` must be a commit the land's
+    ``test-evidence/foundation-gate.json``. Two fields bind the record to the
+    tree it sits in: ``head_commit`` must be the commit the worktree is ON
+    (``git rev-parse HEAD``) and ``base_commit`` must be a commit the land's
     base actually contains (an ancestor-or-equal). Anything else -- a record
     that measured another commit, a base that is not this one's, a record from
     before the fields existed -- is printed as ``stale`` and its verdict is
-    NOT printed, so the line can no longer be read as a verdict on this code.
+    NOT printed. This catches a STALE record, not a forged one: a member can
+    still write the right two commit ids by hand. The line stays advisory for
+    that reason; the verdict a person relies on is the gate run by the
+    harness, not this file.
 
     The record is written by `bench_gate.write_record` under
     ``test-evidence/foundation-gate.json``; it is read through the same
@@ -1459,6 +1462,10 @@ def _foundation_gate_line(wt: Path, base: str = "") -> list[str]:
             f"-- advisory, not a blocker"]
 
 
+#: A commit id as a record may name it: hex, abbreviated or full.
+_SHA_RE = re.compile(r"[0-9a-f]{7,64}")
+
+
 def _gate_record_stale(wt: Path, base: str, body: dict) -> str:
     """Why this record was not measured on the tree it sits in, or ``""``.
 
@@ -1487,6 +1494,10 @@ def _gate_record_stale(wt: Path, base: str, body: dict) -> str:
     head = str(body.get("head_commit") or "").strip()
     if not head:
         return "the record carries no head_commit"
+    # The record is the thing under suspicion, and its values reach git's
+    # argv: a commit id and nothing else (no "-option", no "HEAD~1").
+    if not _SHA_RE.fullmatch(head):
+        return f"head_commit {head[:20]!r} is not a commit id"
     on_disk = git(["rev-parse", "HEAD"], wt).stdout.strip()
     if not on_disk:
         return "the worktree's HEAD cannot be read"
@@ -1503,8 +1514,11 @@ def _gate_record_stale(wt: Path, base: str, body: dict) -> str:
         behind = git(["merge-base", "--is-ancestor", resolved, "HEAD"], wt)
         if behind.returncode != 0:
             return f"measured {resolved[:12]}, which is not on this branch"
-        touched = git(["diff", "--name-only", f"{resolved}..HEAD"],
-                      wt).stdout.split()
+        # --no-renames: a rename of product code INTO scratch/ is listed by
+        # its new name only, which the filter below allows -- the record then
+        # looked fresh while the product had changed (measured).
+        touched = git(["diff", "--no-renames", "--name-only",
+                       f"{resolved}..HEAD"], wt).stdout.split()
         other = [f for f in touched
                  if f != GATE_RECORD and not f.startswith("scratch/")]
         if other:
@@ -1513,12 +1527,45 @@ def _gate_record_stale(wt: Path, base: str, body: dict) -> str:
     base_commit = str(body.get("base_commit") or "").strip()
     if not base_commit:
         return "the record carries no base_commit"
+    if not _SHA_RE.fullmatch(base_commit):
+        return f"base_commit {base_commit[:20]!r} is not a commit id"
     # ``merge-base --is-ancestor`` answers with the exit code and nothing else,
     # which is what makes it usable here: git answers 1 for "no".
     done = git(["merge-base", "--is-ancestor", base_commit, base], wt)
     if done.returncode != 0:
         return (f"measured against {base_commit[:12]}, which {base} does not "
                 f"contain")
+    return ""
+
+
+_PIN_FILE = "delfin/agent/bench_gate.py"
+_PIN_ID = re.compile(r'^\s*"([a-z0-9_]+)",\s*$', re.MULTILINE)
+
+
+def _pinned_ids(text: str) -> set[str]:
+    """The ids of ``SUITE_TASKS`` in a version of bench_gate.py's source."""
+    m = re.search(r"SUITE_TASKS: tuple\[str, \.\.\.\] = \((.*?)\n\)", text, re.S)
+    return set(_PIN_ID.findall(m.group(1))) if m else set()
+
+
+def _foundation_pin_shrunk(wt: Path, base: str, files: list[str]) -> str:
+    """Why a branch that removes a pinned foundation task may not land, or "".
+
+    The pin lives in the tree being judged, so a branch can delete a task and
+    the pin's entry in one diff; the gate then measures less and says PASS.
+    Compared here against the BASE's own pin: a removed id is refused by name,
+    and a person lands it on purpose if it is meant.
+    """
+    if _PIN_FILE not in files:
+        return ""
+    before = _pinned_ids(git(["show", f"{base}:{_PIN_FILE}"], wt).stdout)
+    after = _pinned_ids(git(["show", f"HEAD:{_PIN_FILE}"], wt).stdout)
+    gone = sorted(before - after)
+    if gone:
+        return ("removes foundation task(s) from the pin: " + ", ".join(gone)
+                + " -- a question that stops being asked is not one that "
+                  "passes; a person lands this, with the reason")
+    return ""
 
 
 def check(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = "") -> tuple[bool, str]:
@@ -1547,6 +1594,9 @@ def check(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = "") 
     hit = [f for f in files if f.startswith(FORBIDDEN_PREFIXES)]
     if hit:
         return False, f"changes {hit[0]} (agent.swarm.land_forbidden_paths: an expert pass first)"
+    shrunk = _foundation_pin_shrunk(wt, base, files)
+    if shrunk:
+        return False, shrunk
     # Only what the branch ADDS: a home path already on main is not this
     # branch's to answer for (it is the personal-data test's on main).
     added = git(["diff", "-U0", f"{base}...HEAD"], wt).stdout

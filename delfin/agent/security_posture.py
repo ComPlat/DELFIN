@@ -493,8 +493,12 @@ def start_refusal(*, perms=None, unattended: bool, source: str,
     try:
         layers = posture(perms, unattended=True, source=source,
                          asked_mode=asked_mode)
-    except Exception:                            # noqa: BLE001
-        return ""
+    except Exception as exc:                     # noqa: BLE001
+        # Fail closed: an unattended start whose posture could not be read
+        # is not a start whose posture holds.
+        return (f"{source}: refused, the security posture could not be "
+                f"verified ({type(exc).__name__}); run `delfin-agent security "
+                f"posture` to see why")
     missing = missing_required(layers)
     if not missing:
         return ""
@@ -525,8 +529,11 @@ def cage_demand_refusal(*, who: str, perms=None,
     """
     try:
         layers = posture(perms, unattended=unattended, source=who)
-    except Exception:                            # noqa: BLE001
-        return ""
+    except Exception as exc:                     # noqa: BLE001
+        # Fail closed: the cage this start promised could not be confirmed.
+        return (f"{who}: refused, the filesystem cage it asks for could not "
+                f"be verified ({type(exc).__name__}); run `delfin-agent "
+                f"security posture` to see why")
     cage = next((l for l in layers if l.key == "filesystem_cage"), None)
     if cage is None or not cage.missing:
         return ""

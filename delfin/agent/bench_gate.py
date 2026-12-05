@@ -62,6 +62,7 @@ abstentions there were, so an outage cannot be read as a clean pass.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
@@ -108,6 +109,32 @@ SUITE_TASKS: tuple[str, ...] = (
     "xt1_butanone_minimum",
     "xt1_water_cation_minimum",
 )
+
+
+#: The CONTENT of the pinned questions: sha256 over each task as DELFIN
+#: executes it (``bench_ab.task_digest``) and the bytes of the setup and
+#: verify scripts it names. The id pin alone let a task keep its id while its
+#: ``verify`` became ``true`` and its signals went empty -- a weaker question
+#: under the same name, measured. Recompute with ``suite_digest(load_suite())``
+#: when a task really changes, together with ``SUITE_VERSION``.
+SUITE_DIGEST = "e66fe8522a1b45fda228571c10c34a4854098f4ab7b46e0aeff63b928bba75d5"
+
+#: Where a task's setup and verify scripts live (benchmark_runner's own dir).
+_ACCEPT_DIR = Path(__file__).resolve().parent / "pack" / "benchmark" / "accept"
+
+
+def suite_digest(tasks: list[Any]) -> str:
+    """sha256 over the tasks' content and the scripts they run, id order."""
+    h = hashlib.sha256()
+    for task in sorted(tasks, key=lambda x: str(getattr(x, "id", ""))):
+        h.update(str(getattr(task, "id", "")).encode() + b"\0")
+        h.update(_ab.task_digest(task).encode() + b"\0")
+        names = {str(getattr(task, f, "") or "") for f in ("setup", "verify")}
+        for name in sorted(names - {""}):
+            path = _ACCEPT_DIR / Path(name).name
+            h.update(name.encode() + b"\0")
+            h.update((path.read_bytes() if path.is_file() else b"<missing>") + b"\0")
+    return h.hexdigest()
 
 #: Where the fixed list lives. Deliberately NOT named ``tasks_*.yaml``:
 #: ``benchmark.load_tasks()`` concatenates every such sibling into the
@@ -249,12 +276,18 @@ def pinned_refusal(tasks: list[Any], version: int) -> str:
         problems.append(
             f"the resolved task ids differ from the pinned set "
             f"({len(got)} resolved, {len(want)} pinned; " + "; ".join(detail) + ")")
+    if not problems and suite_digest(tasks) != SUITE_DIGEST:
+        problems.append(
+            "the pinned tasks' content (prompt, signals, verify or setup "
+            "script) differs from the pinned SUITE_DIGEST -- a task kept its "
+            "id but asks something else now")
     if not problems:
         return ""
     return ("; ".join(problems)
             + ". A task that stops being measured is not a task that passes: "
-              "restore the list, or change SUITE_TASKS and SUITE_VERSION in "
-              "delfin/agent/bench_gate.py together and say why.")
+              "restore the list, or change SUITE_TASKS, SUITE_DIGEST and "
+              "SUITE_VERSION in delfin/agent/bench_gate.py together and say "
+              "why.")
 
 
 def suite_declared(path: Path | str | None = None) -> dict[str, Any]:

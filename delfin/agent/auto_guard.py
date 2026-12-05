@@ -289,7 +289,7 @@ _GUARD_MODULES = (
     "output_guard", "contained_run", "terminal_confirm", "file_confirm",
     "kit_confirm", "security_events", "audit_log", "gate_coverage",
     "verification_claims", "turn_verification", "verify_commands",
-    "caged_test_runners")
+    "caged_test_runners", "bench_gate")
 _ZONE_RULES: tuple[tuple[re.Pattern, str], ...] = (
     (re.compile(r"(^|/)delfin/agent/(" + "|".join(_GUARD_MODULES) + r")\.py$"),
      "a sandbox, approval, gate or honesty guard of DELFIN"),
