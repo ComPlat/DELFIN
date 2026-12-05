@@ -8410,6 +8410,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="ChemDarwin foundation seams (measure a candidate, run the "
              "built-in benchmark)")
     chem_sub = chem_p.add_subparsers(dest="chemdarwin_action", required=True)
+    # The property whitelist is the seam's own, so the parser cannot offer a
+    # value the seam refuses. Imported here, where the parser is built, and not
+    # at module scope: `delfin-agent` pays 21 ms for this module (measured),
+    # and a verb a person did not type should not.
+    from delfin.agent.chemdarwin.oracle import KNOWN_PROPERTIES
     chem_oracle = chem_sub.add_parser(
         "oracle",
         help="Measure one candidate through the xTB oracle seam")
@@ -8422,6 +8427,7 @@ def build_parser() -> argparse.ArgumentParser:
              "directory)")
     chem_oracle.add_argument(
         "--property", default="homo_lumo_gap_eV",
+        choices=KNOWN_PROPERTIES,
         help="Which declared property to answer (homo_lumo_gap_eV, "
              "energy_Eh)")
     chem_oracle.set_defaults(func=_run_chemdarwin_subcommand)

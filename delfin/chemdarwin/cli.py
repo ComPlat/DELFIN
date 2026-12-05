@@ -48,7 +48,16 @@ def run_cli(argv: list[str]) -> int:
     config = RunConfig(seed=args.seed, budget=args.budget,
                        oracle=args.oracle,
                        seeds=["CCO", "c1ccccc1", "CC(=O)O", "CCCO"])
-    record = Run(config).execute()
+    try:
+        run = Run(config)
+    except (KeyError, ValueError) as exc:
+        # A name the registry does not hold (KeyError) or a value the config
+        # refuses (ValueError: a negative budget) is an argument mistake, and
+        # a person typing one gets the command line's answer, not a traceback.
+        # ``parser.error`` prints the message and exits 2, which is what argu-
+        # ment errors already do here, so a script sees one shape.
+        parser.error(exc.args[0] if exc.args else str(exc))
+    record = run.execute()
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
     path = run_record(record, out_dir)
