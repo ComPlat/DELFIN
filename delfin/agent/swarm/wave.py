@@ -108,6 +108,15 @@ _DEFAULTS = {
     # The start gate's memory share: nothing new starts while less than this
     # share of the total is free (the old operator script's 150 of 1511 GB).
     "min_available_frac": 0.10,
+    # The operator's roster for a rework wave (``swarm/rework.py``): the
+    # models a review's findings are worked by. ``{provider, model}`` per
+    # role, plus optionally ``arms`` (a list; default two drawn from the
+    # roles). None -- the shipped state -- refuses a rework wave with the key
+    # named rather than composing one on a model id chosen in code: which
+    # provider serves a package is the operator's measured decision, and one
+    # provider's daily quota is shared with people.
+    "rework_roster": None,
+    "rework_repo": "",
     "seconds": 5400,
     "turns": 60,
     # The ceiling on every wait inside the swarm: a room-gate, a queue that
@@ -1616,10 +1625,27 @@ def status(run: str) -> dict:
         rows.append(row)
     return {"run": run, "root": str(run_dir(run)), "priority": priority(run),
             "packages": packages(run), "members": rows,
+            "rework_close_recommended": _rework_close_rows(),
             "model_holds": _model_holds_for_status(),
             "daily_quota_holds": _daily_quota_holds_for_status(),
             "resume_queue": [e for e in resume_queue() if e.get("run") == run],
             "autoscale": _size_view()}
+
+
+def _rework_close_rows() -> list[dict]:
+    """The PRs whose second REWORK verdict asks a person to close them.
+
+    A rework module that closes nothing (``swarm/rework.py``) needs its
+    recommendation to be where a person looks, so it is a row of ``status``:
+    the PR, its verdicts, and the command. Imported here, at CALL time --
+    ``rework`` imports this module, so a module-level import would be a cycle.
+    An unreadable reviews directory is an empty list: no line is not an error.
+    """
+    try:
+        from . import rework
+        return rework.close_recommendations()
+    except (WaveError, OSError):
+        return []
 
 
 def packages(run: str) -> list[dict]:
