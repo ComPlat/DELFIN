@@ -111,14 +111,19 @@ def choose_runtime(preferred: str = "auto") -> str:
 
 
 def attempt_argv(runtime: str, image: str, command: list[str], *,
-                  mounts: tuple[tuple[str, str, str], ...] = (),
-                  env_names: tuple[str, ...] = (),
-                  workdir: str = WORKDIR) -> list[str]:
+                 mounts: tuple[tuple[str, str, str], ...] = (),
+                 env_names: tuple[str, ...] = (),
+                 env_values: tuple[tuple[str, str], ...] = (),
+                 workdir: str = WORKDIR) -> list[str]:
     """The runtime argv for ``command`` in an attempt container.
 
     ``mounts`` are ``(host_path, container_path, "ro"|"rw")``. ``env_names``
     are variable NAMES the runtime forwards from THIS process's environment:
-    a name, never a value, because argv lands in a process list.
+    a name, never a value, because argv lands in a process list. A name whose
+    value must NOT be the host's -- ``HOME``, which decides where the agent
+    looks for its credential -- is set with ``env_values`` instead: a
+    ``(name, value)`` pair becomes ``-e NAME=VALUE``, so no host value crosses
+    into the container and the value is one the attempt chose.
     """
     image = str(image or "")
     if not image or image.startswith("-"):
@@ -130,6 +135,8 @@ def attempt_argv(runtime: str, image: str, command: list[str], *,
             "--workdir", workdir]
     for name in env_names:
         argv += ["-e", str(name)]
+    for name, value in env_values:
+        argv += ["-e", f"{name}={value}"]
     for host_path, container_path, mode in mounts:
         argv += ["-v", f"{host_path}:{container_path}:{mode}"]
     return argv + [image, *command]
@@ -172,17 +179,24 @@ def container_argv(runtime: str, image: str, name: str,
 
 def exec_argv(runtime: str, name: str, command: list[str], *,
               workdir: str = WORKDIR,
-              env_names: tuple[str, ...] = ()) -> list[str]:
+              env_names: tuple[str, ...] = (),
+              env_values: tuple[tuple[str, str], ...] = ()) -> list[str]:
     """One step INSIDE the attempt container: ``docker exec N <command>``.
 
     Install, agent and tests arrive as ``exec`` on the same name, so each
     step sees the filesystem the previous step left — the wheel installed
     by the first ``exec pip`` is still there when ``exec delfin-agent``
     runs, and the tests run against the machine the agent worked on.
+
+    ``env_names`` / ``env_values`` mean what they mean in ``attempt_argv``,
+    and they matter here for the same reason: the agent step needs ``HOME``
+    SET to the mount point (``env_values``), not forwarded from the host.
     """
     argv = [runtime, "exec", "--workdir", workdir]
     for name_ in env_names:
         argv += ["-e", name_]
+    for key, value in env_values:
+        argv += ["-e", f"{key}={value}"]
     argv += [name, *command]
     return argv
 
@@ -304,9 +318,54 @@ def prepare(task, host_home: Path, *, runtime: str = "auto",
     env = dict(os.environ)
     commands: list[tuple[str, ...]] = []
 
+    # The posture an attempt runs in, and why it is this one.
+    #
+    # ``bash_isolation="auto"``: the container IS the cage, so DELFIN must not
+    # try to build a second one inside it (bubblewrap needs namespaces this
+    # process does not have). "off" was written here before, but the product
+    # does not keep it: ``user_settings._apply_security_updates`` rewrites
+    # "off" to "auto" once per settings file, so the attempt ran with a
+    # setting nobody had chosen -- and the file on disk disagreed with the
+    # protocol in ``experiments/``. "auto" is what the product actually holds,
+    # and it is the value written here so the two agree.
+    #
+    # ``permissions.allow: ["bash"]``: with no layer inside the container the
+    # bash gate admits only the auto-allow list, and a task's own build and
+    # test commands are not on it. The standing grant is the person's decision
+    # for this disposable machine -- the container bounds what any command can
+    # reach, which is exactly the condition ``bypassPermissions`` needs and
+    # cannot get here.
+    #
+    # ``--permission-mode acceptEdits``: writes go through, and shell commands
+    # are answered by the grant above. NOT ``bypassPermissions``: with no
+    # isolation layer the product refuses EVERY command of a bypass run
+    # (``api_client._REFUSAL_BYPASS``), so a bypass attempt could not run
+    # ``ls``. ``isolation_posture.apply_at_start`` would also lower it, so a
+    # bypass attempt announced a mode it did not run in.
+    #
+    # The file is written BEFORE the container starts, because in the
+    # one-container shape the settings and the credential are bind mounts
+    # handed to ``run -d``: a file written after the start would be read by
+    # nothing.
+    settings = host_home / "attempt" / "home" / "settings.json"
+    settings.write_text(
+        json.dumps({"agent": {"bash_isolation": "auto"},
+                    "permissions": {"allow": ["bash"]}},
+                   indent=2) + "\n",
+        encoding="utf-8")
+
     name = attempt_container_name(work)
-    start = container_argv(chosen, image, name,
-                           mounts=((str(work), WORKDIR, "rw"),))
+    start = container_argv(
+        chosen, image, name,
+        mounts=((str(work), WORKDIR, "rw"),
+                # The wheel's directory is mounted for the pip step: the
+                # container is pulled with --pull=never, so the wheel cannot
+                # come from a registry and must arrive as a local path.
+                (str(wheel.parent), WHEELDIR, "ro"),
+                (str(credential), f"{CONTAINER_HOME}/.delfin/credentials.json",
+                 "ro"),
+                (str(settings), f"{CONTAINER_HOME}/.delfin_settings.json",
+                 "ro")))
     commands.append(tuple(start))
     code, out = run_argv(start, env=env, timeout_s=timeout_s)
     if code != 0:
@@ -328,22 +387,23 @@ def prepare(task, host_home: Path, *, runtime: str = "auto",
         # missing and the agent never ran on this machine. No workdir reaches
         # accept, so the row cannot carry a numeric score.
         return Attempt(reason=f"the agent wheel did not install "
-                          f"(exit {code}): {out.strip()[-400:]}",
-                                image=image, runtime=chosen,
-                                commands=tuple(commands))
+                        f"(exit {code}): {out.strip()[-400:]}",
+                       image=image, runtime=chosen,
+                       commands=tuple(commands))
 
-    # The credential and the bash_isolation setting are bind-mounted into
-    # the attempt container's HOME for the agent step (unchanged rules).
-    settings = host_home / "attempt" / "home" / "settings.json"
-    settings.write_text(
-        json.dumps({"agent": {"bash_isolation": "off"}}, indent=2) + "\n",
-        encoding="utf-8")
-
+    # ``--`` before the instruction: it is task DATA, and an instruction that
+    # starts with "-" must not be read as an option of ``delfin-agent run``.
+    #
+    # HOME is SET, not forwarded: ``-e HOME`` hands the container the HOST's
+    # home, so the agent looked for its credential wherever the host keeps it
+    # and never found the file mounted at CONTAINER_HOME.
     agent = exec_argv(
         chosen, name,
         ["delfin-agent", "run", "--unattended", "--json",
-         "--permission-mode", "bypassPermissions",
+         "--permission-mode", "acceptEdits",
+         "--",
          task.instruction],
+        env_values=(("HOME", CONTAINER_HOME),),
     )
     commands.append(tuple(agent))
     code, out = run_argv(agent, env=env, timeout_s=timeout_s)

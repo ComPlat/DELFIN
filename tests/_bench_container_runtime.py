@@ -136,15 +136,20 @@ if head == "rm":
     sys.exit(0)
 
 if head == "exec":
-    # docker exec [--workdir W] [--e KEY] N cmd -- flags precede the name
+    # docker exec [--workdir W] [--e KEY[=VALUE]] N cmd -- flags precede the name
     args = argv[1:]
     workdir = ""
     while args and args[0].startswith("-"):
         if args[0] == "--workdir":
             workdir = args[1]
             args = args[2:]
+        elif args[0] in ("-e", "--env"):
+            # ``-e`` takes ONE value: a bare NAME (forwarded) or NAME=VALUE
+            # (set). Skipping only the flag would leave the value in place of
+            # the container name.
+            args = args[2:]
         else:
-            args = args[1]
+            args = args[1:]
     name = args[0]
     fs = fs_for(name)
     if not fs.exists():
@@ -262,3 +267,34 @@ def shim_calls(log: Path) -> list[list[str]]:
         return []
     return [json.loads(line)
             for line in log.read_text().splitlines() if line.strip()]
+
+
+def exec_env(argv: list[str]) -> dict:
+    """The environment a recorded ``exec`` asks for, as the container sees it.
+
+    ``-e NAME=VALUE`` SETS a name to that value; a bare ``-e NAME`` forwards
+    the host's value, which is reported as ``"<forwarded from host>"`` so an
+    assertion can tell the two apart -- that difference is the defect one of
+    the public-terminal tests measures.
+    """
+    env: dict[str, str] = {}
+    i = 0
+    while i < len(argv):
+        if argv[i] in ("-e", "--env") and i + 1 < len(argv):
+            name, sep, value = argv[i + 1].partition("=")
+            env[name] = value if sep else "<forwarded from host>"
+            i += 2
+            continue
+        i += 1
+    return env
+
+
+def agent_exec(calls: list[list[str]]) -> list[str] | None:
+    """The argv of the ONE agent step (``exec … delfin-agent run …``), or None.
+
+    Found by content rather than by a fixed offset: the agent exec carries
+    ``-e HOME=<mount>`` on some shapes, so its position in the argv is not
+    stable between the two attempt runtimes.
+    """
+    found = [c for c in calls if c and c[0] == "exec" and "delfin-agent" in c]
+    return found[0] if len(found) == 1 else None

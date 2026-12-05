@@ -61,6 +61,10 @@ def rig(tmp_path, monkeypatch):
     (home / ".delfin").mkdir(parents=True)
     (home / ".delfin" / "credentials.json").write_text(
         json.dumps({"providers": {}}), encoding="utf-8")
+    # A credential is written into this directory, so the product refuses one
+    # group/other-accessible attempt home; the fixture must model a private
+    # one rather than rely on tmp_path's default mode.
+    home.chmod(0o700)
 
     monkeypatch.setenv("DELFIN_AGENT_WHEEL", str(wheel))
     monkeypatch.setenv("DELFIN_ATTEMPT_HOME", str(home))
@@ -110,8 +114,9 @@ def test_install_agent_and_tests_run_in_one_container_per_task(rig, monkeypatch)
     assert "pytest" in flat, f"no tests exec: {execs}"
     # the agent step really runs: the shim's exec answers only 0 for it
     # when the pip state is present, and the argv carries the real binary.
-    agent_execs = [c for c in execs
-                    if len(c) > 4 and c[4] == "delfin-agent"]
+    # Found by content, not by fixed offsets: the agent exec also carries
+    # ``-e HOME=<mount>``, so its argv position is not stable.
+    agent_execs = [c for c in execs if "delfin-agent" in c]
     assert agent_execs, f"agent step must be an exec, not a run: {execs}"
 
 
