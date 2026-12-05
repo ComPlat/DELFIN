@@ -25,6 +25,7 @@ any failure.
 
 from __future__ import annotations
 
+import html
 import json
 import shutil
 import subprocess
@@ -192,4 +193,102 @@ def render_status_line(ctx: StatusContext) -> str:
     return _expand_template(tpl, ctx)[:240]
 
 
-__all__ = ["StatusContext", "render_status_line", "has_custom_status_line"]
+def render_footer_line(engine, render=None) -> str:
+    """Render the dashboard's status footer for an engine — or say why it
+    cannot be rendered.
+
+    The footer is an auxiliary display, and on the baseline a bare
+    ``except Exception: status_line_html.value = ""`` wrapped the whole
+    render, so any failure blanked the line: a broken render path looked
+    exactly like "no status line" and the user was told nothing. This
+    returns the rendered line, or a short one-line diagnostic naming the
+    failure — never an empty string for a broken path. An empty string is
+    returned when there is genuinely nothing to show: no engine, or a
+    configured TEMPLATE that legitimately expands to nothing (nothing
+    failed; the template simply has nothing to display — claiming
+    otherwise would spend the one honest warning the footer has on a
+    lie).
+
+    Reading the engine AND rendering happen inside the same try: a
+    malformed engine (a missing attribute) is the same failure the old
+    closure swallowed, and the caller cannot handle a raise, so it must
+    be named here, not propagated. Naming it is itself guarded: the
+    exception's ``__str__`` can raise (it runs arbitrary code), and the
+    diagnostic is capped to one bounded line so a 5 kB multi-line
+    message cannot spread across the tab.
+
+    ``render`` is a seam the tests substitute; it defaults to
+    ``render_status_line``. Side effect-free on purpose: the widget write
+    stays in the tab that owns the widget.
+    """
+    try:
+        ws = None
+        mode = "default"
+        tokens = 0
+        cost = 0.0
+        model = ""
+        if engine is not None:
+            kp = getattr(engine, "kit_permissions", None)
+            if kp is not None:
+                ws = kp.workspace
+                mode = kp.mode
+            tokens = (engine.token_usage.get("input", 0)
+                      + engine.token_usage.get("output", 0))
+            cost = engine.cost_usd
+            model = getattr(engine.client, "model", "")
+        ctx_obj = StatusContext(
+            workspace=ws, mode=mode, model=model,
+            tokens=tokens, cost_usd=cost,
+        )
+        line = (render or render_status_line)(ctx_obj)
+        if line:
+            return line
+        if engine is not None and has_custom_status_line(ws):
+            # render_status_line contracts to return "" when the user's
+            # own statusLine command fails or its workspace vanished
+            # (pinned contract; the TUI relies on it too). Passing that
+            # blank through showed the same silent vanishing the footer
+            # exists to end — but here a line IS configured, so the
+            # blank is a display of a failure, not an absence. ONE case
+            # is not a failure: a TEMPLATE that legitimately expands to
+            # nothing ("{branch}" outside a repository). Nothing broke;
+            # the template has nothing to show, and claiming it "produced
+            # no output" spends the footer's one honest warning on a lie
+            # and trains the reader to ignore the real ones.
+            try:
+                specs = _gather_status_lines(ws)
+                spec = specs[-1] if specs else {}
+            except Exception:                     # noqa: BLE001
+                spec = {}
+            if "command" not in spec and "template" in spec:
+                return ""
+            return ("(status line unavailable: the configured statusLine "
+                    "produced no output)")
+        return ""
+    except Exception as exc:
+        # Naming the failure is itself guarded: __str__ runs arbitrary
+        # code and may raise -- on the base that escape turned this
+        # never-raise helper into a TypeError and LOST the original
+        # error. The line is collapsed to one bounded row: measured on
+        # the base, a 5 kB multi-line message was interpolated whole
+        # and spread across the tab.
+        try:
+            detail = str(exc)
+        except Exception:                         # noqa: BLE001
+            detail = "(the exception's __str__ raised)"
+        line = f"(status line unavailable: {type(exc).__name__}: {detail})"
+        return " ".join(line.split())[:240]
+
+
+def footer_html(value: str) -> str:
+    """Wrap a footer line in the tab's monospace footer div; an empty
+    value renders nothing, exactly as the tab did before."""
+    return (
+        f"<div style='font-family:monospace;font-size:11px;"
+        f"color:#777;border-top:1px solid #333;padding:3px 6px;'>"
+        f"{html.escape(str(value))}</div>" if value else ""
+    )
+
+
+__all__ = ["StatusContext", "render_status_line", "has_custom_status_line",
+           "render_footer_line", "footer_html"]

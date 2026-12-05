@@ -3717,6 +3717,16 @@ _AGENT_READ_ONLY_SUBCOMMANDS: tuple = (
     ("gate\\s+explain", _GATE_FLAGS,
      _GATE_VALUED + ("--tool", "--path", "--content"), True),
     ("report", ("--json",), ("--session", "--since", "--name"), False),
+    # `metrics report|diff` are the quality report: two revisions read out
+    # of git, a scan and a print -- proven read-only by
+    # tests/test_the_quality_report_is_read_only_for_the_bash_gate.py (tree
+    # and history byte-identical after the product command). `record`
+    # writes a row and stays asked; so do `show`/`compare`, which this entry
+    # vouches for nothing about.
+    ("metrics\\s+report", (),
+     ("--root", "--tree", "--coverage", "--bench-history"), False),
+    ("metrics\\s+diff", (),
+     ("--root", "--tree", "--coverage", "--bench-history"), True),
     ("watch", ("--denied",), ("--session", "--seconds", "--since"), False),
     ("where", ("--ssh-config",), (), False),
     ("sessions", ("--load",), ("--limit", "--watch"), False),
@@ -8736,6 +8746,50 @@ _PLAN_READONLY_SUBSTITUTES: dict[str, str] = {
 }
 
 
+# Lookups plan mode refuses at depth 0 (see _PLAN_DELEGATE_TOOLS for why
+# they stay refused). Reached for, they mean a question, not work to plan.
+_PLAN_LOOKUP_TOOLS: frozenset[str] = frozenset({"web_search", "web_fetch"})
+
+_PLAN_QUESTION_WAY_OUT = (
+    "If the user asked a question, nothing has to change, so do not submit a "
+    "plan: answer it now from what you already know and say what you could "
+    "not check. A web search needs plan mode to end first. You may call "
+    "ask_user_question to offer leaving plan mode, but a yes there does not "
+    "change the mode: only exit_plan_mode (the user approves it) or the "
+    "user's own /mode ends it. Do not promise a search before the mode has "
+    "changed; a plan is only for work that changes something.")
+
+
+def _plan_redirect_text(round_results) -> str:
+    """The steer after a round plan mode refused calls in.
+
+    When every refused call was a lookup (web_search, web_fetch), the
+    model was answering a question: it is told to answer or ask, not to
+    submit a plan. Otherwise it is told to present its plan, and still
+    that a pure question is answered rather than planned."""
+    refused = [r for r in round_results or ()
+               if "plan mode (read-only)" in str(r)]
+    lookups_only = bool(refused) and all(
+        any(f"'{t}' is not on the plan-mode" in str(r)
+            for t in _PLAN_LOOKUP_TOOLS)
+        for r in refused)
+    if lookups_only:
+        return ("[system] You are in PLAN MODE (read-only); web lookups are "
+                "refused here and retrying them only wastes turns — do NOT "
+                "call them again. " + _PLAN_QUESTION_WAY_OUT)
+    return ("[system] You are in PLAN MODE. Tools that create tasks "
+            "or change files/run commands are read-only-REJECTED "
+            "here, and retrying them only wastes turns — do NOT call "
+            "them again. To proceed with work that changes something, "
+            "present your plan: call `exit_plan_mode` with the full plan "
+            "(as prose, including the steps you were trying to create as "
+            "tasks) as its argument. That submits the plan for the user's "
+            "approval, which is the ONLY way execution begins. If the user "
+            "only asked a question, answer it instead, or call "
+            "ask_user_question; a plan is only for work that changes "
+            "something.")
+
+
 def _plan_mode_refusal(bare: str) -> str:
     """Why plan mode refused this call, said as what was actually checked.
 
@@ -8755,6 +8809,10 @@ def _plan_mode_refusal(bare: str) -> str:
     lead = (f"plan mode (read-only) — '{bare}' is not on the plan-mode "
             f"read-only tool list, so the call was refused before its "
             f"arguments were looked at.")
+    if bare in _PLAN_LOOKUP_TOOLS:
+        # A lookup refused: there is nothing to plan. Demanding a plan
+        # here left a research question without any answer (2026-12-04).
+        return f"{lead} {_PLAN_QUESTION_WAY_OUT}"
     substitute = _PLAN_READONLY_SUBSTITUTES.get(bare, "")
     if substitute:
         lead += (f" To LOOK at something, use {substitute} — those run in "
@@ -10261,6 +10319,15 @@ _DEFAULT_PATH_PROTECTED_GLOBS: tuple[str, ...] = (
     "**/.delfin/skills",
     ".delfin/skills/**",
     "**/.delfin/skills/**",
+    # Workspace slash commands (workspace_trust kind "commands"): a command
+    # template decides what the first token of a line MEANS, in headless
+    # runs and swarm briefs as well as in the window, so a write here is a
+    # way to redefine a command the user trusts. Same rule as a skill: a
+    # trusted directory whose content changes is withheld again.
+    ".delfin/commands",
+    "**/.delfin/commands",
+    ".delfin/commands/**",
+    "**/.delfin/commands/**",
     # The record of which directories the user trusted. Writable only by
     # the user's own trust command; an edit here would grant the trust
     # the file exists to withhold.
@@ -10277,6 +10344,15 @@ _DEFAULT_PATH_PROTECTED_GLOBS: tuple[str, ...] = (
     "**/.delfin/role_specs",
     ".delfin/role_specs/**",
     "**/.delfin/role_specs/**",
+    # Automations (automations.propose): script.py and test_replay.py are
+    # code the person later runs by name with ``automations run``. A write
+    # here is code the person runs without having seen it; a state root
+    # outside any ``.delfin`` directory is matched by its resolved path
+    # (``_is_automation_store_path``).
+    ".delfin/automations",
+    "**/.delfin/automations",
+    ".delfin/automations/**",
+    "**/.delfin/automations/**",
     # The user's settings file (user_settings.SETTINGS_FILE_NAME): it holds
     # the git roles and the approval posture. It lives in the home
     # directory, which is never a writable root, so the workspace boundary
@@ -10336,6 +10412,34 @@ def _is_role_spec_path(resolved) -> bool:
                  Path(os.path.realpath(str(resolved)))}
         roots: set[Path] = set()
         for r in _role_spec_roots():
+            roots |= {Path(os.path.abspath(str(r))),
+                      Path(os.path.realpath(str(r)))}
+        return any(c == r or r in c.parents for c in cands for r in roots)
+    except Exception:                                   # noqa: BLE001
+        return True
+
+
+def _automation_store_roots() -> tuple[Path, ...]:
+    """``~/.delfin/automations`` and ``<state root>/automations`` when
+    ``$DELFIN_STATE`` moves the state root elsewhere."""
+    roots = [Path.home() / ".delfin" / "automations"]
+    try:
+        from .state_paths import state_root
+        roots.append(Path(state_root()) / "automations")
+    except Exception:                                   # noqa: BLE001
+        pass
+    return tuple(roots)
+
+
+def _is_automation_store_path(resolved) -> bool:
+    """Whether a write to *resolved* writes into an automation store, by
+    the path as given or its real path. Never raises: an error answers
+    True, so the write is asked about rather than let through."""
+    try:
+        cands = {Path(os.path.abspath(str(resolved))),
+                 Path(os.path.realpath(str(resolved)))}
+        roots: set[Path] = set()
+        for r in _automation_store_roots():
             roots |= {Path(os.path.abspath(str(r))),
                       Path(os.path.realpath(str(r)))}
         return any(c == r or r in c.parents for c in cands for r in roots)
@@ -10956,6 +11060,35 @@ def _ask_confirm(perms, name: str, args: dict, preview: str, *,
     elif not ok and token:
         _note_refusal_in_turn(perms)
     return ok
+
+
+PUSH_NO_PHONE = ("No phone connected to this session. /pair connects one, "
+                 "/sync on links this session.")
+
+
+def _push_reaches_nobody(perms) -> str:
+    """Why push_notification can reach nobody now, or "".
+
+    Nobody: this session is not on a phone (messenger.activation: the
+    record /sync on writes after /pair) and this machine has no desktop
+    session a notification could show on (notify.notification_backend).
+    The answer then is final and complete: the model is told what to tell
+    the user rather than left to search for the reason (2026-12-04: five
+    outside-workspace prompts spent on that search). Never raises; a check
+    that fails answers "" and the call takes its usual way."""
+    try:
+        sid = str(getattr(perms, "task_session_id", "") or "")
+        if sid:
+            from delfin.messenger import activation as _act
+            if _act.enabled(sid):
+                return ""
+        from . import notify as _n
+        if (_n.notification_backend() or {}).get("available"):
+            return ""
+    except Exception:
+        return ""
+    return (PUSH_NO_PHONE + " Nothing was sent. Tell the user this; there "
+            "is nothing to look up or retry.")
 
 
 def _with_consequence(perms, name: str, args: dict, preview: str,
@@ -14791,21 +14924,53 @@ def _error_signature(result: str) -> str:
     return _VOLATILE_ERROR_FIELDS.sub('"…"', core)
 
 
+#: Result fields that say nothing about what the tool learned: the time
+#: the call took and echoes of the call's own audit text. Two rounds of
+#: the SAME work differ in these alone; stripping them keeps a real
+#: repeat identical while keeping changed output different.
+_VOLATILE_RESULT_FIELDS = re.compile(
+    r'"(?:elapsed_s|description|cwd)"\s*:\s*'
+    r'(?:"(?:[^"\\]|\\.)*"|[-\d.]+|null|true|false)')
+
+
+def _results_signature(results) -> str:
+    """A fingerprint of one round's tool results, volatile fields stripped.
+
+    The no-net-progress guard compares rounds; two rounds are the same
+    only when their RESULTS are the same too. Measured in the #983
+    review: one identical ``tail`` command polling a growing log was
+    stopped as a loop although every round returned new data, while the
+    stop text claimed the calls "returned the same data each time".
+    Stripping is required in the other direction as well: bash echoes
+    ``elapsed_s`` and the audit ``description`` into every result, so
+    unstripped results would never match and no repeat would ever be
+    counted again.
+    """
+    import hashlib
+    try:
+        core = "|".join(_VOLATILE_RESULT_FIELDS.sub('"…"', str(r))
+                        for r in results)
+        return hashlib.sha256(core.encode("utf-8", "replace")).hexdigest()
+    except Exception:
+        return ""
+
+
 #: Arguments that say how a call is PRESENTED, not what it does. Dropped
 #: before two rounds of calls are compared, so a model that rewords the
-#: audit line (or nudges the timeout) does not reset the repeated-call
+#: audit line does not reset the repeated-call
 #: counter every round. Measured field case, 2026-12-01: a turn issued
 #: ``bash true`` 23 times with a different ``description`` each round --
 #: the counter saw 23 different calls and the guard never fired.
-#: bash/bash_background carry ``description`` and ``timeout_s`` (their
-#: schema makes ``description`` REQUIRED); ``task_create``/``task_update``
-#: carry ``description``/``active_form``; ``subagent`` carries
-#: ``description``; ``ask_user_question`` carries ``description``; and
-#: ``watch_job`` carries ``description``. Everything else is compared
-#: whole.
+#: ``timeout_s`` is deliberately NOT in this list: a retry that raises
+#: the wait is a DIFFERENT action -- the first attempt did not finish in
+#: time, and the model gave it longer. Measured in the #983 review:
+#: escalating timeouts (10 -> 20 -> 30 s) counted as identical rounds
+#: and the guard stopped a model that was adapting.
+#: ``description`` stays: it is REQUIRED by the bash schema and is audit
+#: text only, which is the measured 23x case.
 _COSMETIC_ARG_FIELDS = {
-    "bash": {"description", "timeout_s"},
-    "bash_background": {"description", "timeout_s"},
+    "bash": {"description"},
+    "bash_background": {"description"},
     "task_create": {"description", "active_form"},
     "task_update": {"description", "active_form"},
     "subagent": {"description"},
@@ -14842,8 +15007,12 @@ def _effective_call_signature(name: str, arguments: str) -> str:
         # schema tells the model to pass cwd instead of cd), and merging
         # them stopped ordinary multi-directory work (retrospective review
         # of #983, measured end to end).
+        # And the wait it was given: a retry with a raised timeout_s is
+        # a DIFFERENT action -- the first attempt did not finish in time
+        # and the model gave it longer (#983 review, item 2).
         effective = {"command": " ".join(str(args["command"]).split()),
-                     "cwd": str(args.get("cwd") or "")}
+                     "cwd": str(args.get("cwd") or ""),
+                     "timeout_s": str(args.get("timeout_s", ""))}
     try:
         payload = json.dumps(effective, sort_keys=True, default=str)
     except Exception:
@@ -14858,13 +15027,30 @@ def _effective_call_signature(name: str, arguments: str) -> str:
 def _noop_shell_command(command: str) -> bool:
     """True for a shell command that does nothing and returns nothing new.
 
-    ``true``, ``:``, an ``echo``/``printf`` whose output nobody uses (no
-    redirect into a file, not a pipeline stage feeding another command),
-    and a ``sleep`` under one second are successes whose result carries no
-    information: three rounds of them is the same degenerate loop the
-    repeated-call guard exists for, whichever cosmetic wording wraps them.
+    ``true`` (also by absolute path, or with the arguments it ignores),
+    ``:``, a chain of those through ``&&``/``||``, a bare ``pwd``/``date``,
+    an ``echo``/``printf`` of literal text nobody uses, and a ``sleep``
+    under one second are successes whose result carries no information:
+    three rounds of them is the same degenerate loop the repeated-call
+    guard exists for, whichever cosmetic wording wraps them. An
+    ``echo $HOME`` is NOT on the list: the word EXPANDS, so its result
+    carries machine state the caller did not have; a ``sleep`` of one
+    second or more is the wait the caller asked for, not silence.
     """
     cmd = " ".join(str(command or "").strip().split())
+    if not cmd:
+        return True
+    # A chain of no-ops is itself a no-op: "true && true" does exactly
+    # what one "true" does. A chain holding anything real is not.
+    if "&&" in cmd or "||" in cmd:
+        return all(_noop_simple_command(p)
+                   for p in re.split(r"\s*(?:&&|\|\|)\s*", cmd))
+    return _noop_simple_command(cmd)
+
+
+def _noop_simple_command(cmd: str) -> bool:
+    """The one-simple-command case of :func:`_noop_shell_command`."""
+    cmd = " ".join(cmd.split())
     if not cmd or cmd in ("true", ":"):
         return True
     # One simple command only: a pipeline, a redirect into a file, a
@@ -14873,15 +15059,27 @@ def _noop_shell_command(command: str) -> bool:
         return False
     first, _, rest = cmd.partition(" ")
     if first in ("echo", "printf"):
-        # Literal output and nothing else (no substitution, no redirect --
-        # those were refused above): the result says nothing the model did
-        # not already know, so a round of it is a no-op.
-        return True
+        # Literal text and nothing else: a round of it is a no-op. A
+        # $-word EXPANDS (echo $HOME): the result is information, so the
+        # round is not one.
+        return "$" not in rest
     if first == "sleep":
+        # Under a second is silence wearing a wait's clothes; a wait the
+        # caller asked for (>= 1 s) is an action, not a no-op.
         try:
             return float(rest) < 1.0
         except ValueError:
             return False
+    bare = first.rsplit("/", 1)[-1]
+    if bare == "true":
+        # /bin/true and "true 1" are the same call as "true": it ignores
+        # its arguments and prints nothing.
+        return True
+    if bare in ("pwd", "date"):
+        # The clock and the working directory, unused: information-free
+        # while nothing consumes them (redirects and pipelines were
+        # refused above).
+        return True
     return False
 
 
@@ -18485,6 +18683,25 @@ class _DocToolExecutor:
             _record_gate_refusal("plan_mode", name, "")
             result = json.dumps({"error": _plan_mode_refusal(
                 _bare_tool_name(name))})
+        elif (not block_reason
+                and _bare_tool_name(name) == "push_notification"
+                and (_no_phone := _push_reaches_nobody(permissions))):
+            # Nothing could be delivered, so there is nothing to approve:
+            # answered before any further gate, rule or dialog. Every
+            # refusal above and a blocking settings hook still outrank it;
+            # with a phone or a desktop the call goes on to the gates
+            # exactly as before. The tainted-turn gate still judges the
+            # attempt, without a dialog: a push it would refuse is
+            # recorded as tainted_outward (panel, turn denials, audit)
+            # although nothing could have been sent.
+            try:
+                self._tainted_outward_gate(
+                    name, arguments, permissions,
+                    effective_mode(permissions), ask=False)
+            except Exception:
+                pass
+            result = json.dumps({"error": _no_phone, "status": "noop",
+                                 "sent": False, "phone": False})
         elif block_reason or (block_reason := (
                 _role_spec_pre_tool_block(
                     permissions, _bare_tool_name(name), arguments)
@@ -22225,7 +22442,7 @@ class _DocToolExecutor:
 
     def _tainted_outward_gate(
         self, name: str, args: dict, perms: Optional["KitToolPermissions"],
-        mode: str,
+        mode: str, *, ask: bool = True,
     ) -> Optional[str]:
         """Refusal text for an outward call in a tainted turn, or None.
 
@@ -22247,6 +22464,10 @@ class _DocToolExecutor:
         then open the results would stop in every unattended run); asking
         in bypass (the profile promises no dialog; the user lifts the
         refusal by naming the host in their next message).
+
+        ``ask=False`` judges and records without a dialog, for a call that
+        is answered elsewhere because it could send nothing (a push with
+        no phone and no desktop).
         """
         if perms is None:
             return None
@@ -22302,7 +22523,7 @@ class _DocToolExecutor:
             return (f"'{out.label}' was already refused by the user in this "
                     "session after untrusted text was read. It stays refused; "
                     "do not reach the same destination another way.")
-        can_ask = (perms.confirm_callback is not None
+        can_ask = (ask and perms.confirm_callback is not None
                    and mode not in ("bypassPermissions", "plan"))
         if not can_ask:
             _record_security_event("tainted_outward", base,
@@ -22647,7 +22868,8 @@ class _DocToolExecutor:
         except Exception:
             rel_str = path_arg.replace("\\", "/")
         is_protected = (perms.matches_path_protected(rel_str)
-                        or _is_role_spec_path(resolved))
+                        or _is_role_spec_path(resolved)
+                        or _is_automation_store_path(resolved))
         _low = rel_str.lower()
         _is_gitcfg = is_protected and any(
             fnmatch.fnmatchcase(_low, g.lower())
@@ -26162,9 +26384,21 @@ class _DocToolExecutor:
             if cwd:
                 c = Path(str(cwd)).expanduser()
                 base = c if c.is_absolute() else base / c
+            # One question per path per call: a command naming a path twice
+            # (`~/.delfin` and `$HOME/.delfin`, or a home file whose
+            # directory a yes does not open) asked the same thing twice.
+            # Only a path already let through in THIS call is skipped; a
+            # refusal returns at once, so nothing refused is ever skipped.
+            _answered: set = set()
             for target in _bash_outside_reads(scan, base):
                 path = Path(target).expanduser()
                 if not path.is_absolute():
+                    continue
+                try:
+                    _once = str(path.resolve(strict=False))
+                except Exception:
+                    _once = str(path)
+                if _once in _answered:
                     continue
                 # W1: a path that is ONLY the command's WRITE target must
                 # never produce a read question. For `python3 -m venv
@@ -26203,6 +26437,7 @@ class _DocToolExecutor:
                     return json.dumps({"error": (
                         f"blocked: this command would print '{target}'. {err}"
                     )})
+                _answered.add(_once)
         except Exception as exc:
             # Fail CLOSED under a locked scope. Everywhere else an
             # unparseable command falls through to the other gates and to
@@ -32991,8 +33226,10 @@ def _caged_readonly_paths(perms) -> list[str]:
                               .glob("*/memory"))
         except OSError:
             pass
-    # The role-spec directories and the user's skills, on the same terms.
+    # The role-spec directories, the automation stores and the user's
+    # skills, on the same terms.
     _stores += list(_role_spec_roots())
+    _stores += list(_automation_store_roots())
     _stores.append(Path.home() / ".delfin" / "skills")
     # A protected path that does not exist yet is not bound (_add skips
     # it), and a caged command could then create it: `mkdir -p
@@ -33833,6 +34070,96 @@ def _request_timeout_s() -> float:
 _WAIT_TICK_MIN_S = 0.2
 _WAIT_TICK_MAX_S = 10.0
 
+# A round that streams only reasoning, or nothing, shows the person nothing:
+# the dashboard renders reasoning when it ends, and the "waiting" ticks stop
+# once the response headers arrive. Seen 2026-12-04: one turn of 14 min and
+# ~26k reasoning tokens, and a second with nothing visible after 15 min,
+# stopped by the user. After _SILENT_ROUND_FIRST_S without visible output a
+# notice says the model is still at work, then every _SILENT_ROUND_EVERY_S.
+_SILENT_ROUND_FIRST_S = 60.0
+_SILENT_ROUND_EVERY_S = 60.0
+
+#: What _chunks_with_ticks yields when no chunk arrived for one tick.
+_STREAM_TICK = object()
+
+
+def _chunks_with_ticks(stream, tick_s: float):
+    """The chunks of ``stream``, and ``_STREAM_TICK`` after every ``tick_s``
+    in which none arrived.
+
+    The stream is read on a daemon thread, so a response that holds its
+    next chunk for minutes no longer holds the caller: it can report on
+    the wait. A read error is re-raised here unchanged, so the retry and
+    stop handling around the loop see what they saw before. Closing the
+    stream (the caller's ``finally``) ends the reader."""
+    import queue as _q
+    box: "_q.Queue" = _q.Queue()
+    end = object()
+
+    def _read() -> None:
+        try:
+            for chunk in stream:
+                box.put((chunk, None))
+        except BaseException as exc:            # re-raised on the reader's side
+            box.put((None, exc))
+            return
+        box.put((end, None))
+
+    threading.Thread(target=_read, daemon=True,
+                     name="delfin-stream-read").start()
+    while True:
+        try:
+            item, exc = box.get(timeout=tick_s)
+        except _q.Empty:
+            yield _STREAM_TICK
+            continue
+        if exc is not None:
+            raise exc
+        if item is end:
+            return
+        yield item
+
+
+class _SilentRoundProgress:
+    """When a round without visible output deserves a word, and the word.
+
+    ``reasoning(n)`` / ``arguments(n)`` count characters the person does
+    not see as they arrive; ``visible()`` marks the first answer text, after
+    which nothing more is said. ``due(now, tokens)`` answers the notice to
+    show now, or "". Tokens: the endpoint's count when it reports one
+    mid-stream, else an estimate of four characters per token."""
+
+    def __init__(self, t0: float, *, first_s: float = 0.0,
+                 every_s: float = 0.0) -> None:
+        self.t0 = t0
+        self.first_s = first_s or _SILENT_ROUND_FIRST_S
+        self.every_s = every_s or _SILENT_ROUND_EVERY_S
+        self.chars = 0
+        self.seen_visible = False
+        self.next_at = t0 + self.first_s
+
+    def reasoning(self, n: int) -> None:
+        self.chars += max(0, int(n))
+
+    arguments = reasoning
+
+    def visible(self) -> None:
+        self.seen_visible = True
+
+    def due(self, now: float, tokens: int = 0) -> str:
+        if self.seen_visible or now < self.next_at:
+            return ""
+        while self.next_at <= now:
+            self.next_at += self.every_s
+        minutes = int((now - self.t0) // 60)
+        took = (f"{minutes} min" if minutes >= 1
+                else f"{int(now - self.t0)} s")
+        tokens = max(int(tokens or 0), self.chars // 4)
+        so_far = (f"~{tokens:,} tokens so far" if tokens
+                  else "no tokens received yet")
+        return (f"⏳ Model still thinking: {took}, {so_far}. Nothing "
+                "visible yet; Stop ends the turn.\n")
+
 
 def _retry_notice(exc_name: str, elapsed_s: float, had_partial: bool,
                   attempt: int, max_attempts: int, delay_s: float, *,
@@ -34022,6 +34349,10 @@ def _is_model_unavailable_error(exc: Exception) -> bool:
 _MODEL_NOT_FOUND_HINTS = (
     "model not found", "model_not_found", "no such model", "unknown model",
     "model does not exist", "does not exist or you do not have access",
+    # Blablador's router for an id it lists but cannot place right now
+    # (deepseek-v4.1-flash-at-hzdr, 2026-11-22): HTTP 400 "Unsupported model
+    # or no available clients". The turn moves on to the next ranked model.
+    "unsupported model", "no available clients",
 )
 
 
@@ -36377,8 +36708,14 @@ class OpenAIClient(_BaseClient):
                         raise _got
                     stream = _got
                     break
+                _silent = _SilentRoundProgress(_round_t0)
                 try:
-                    for chunk in stream:
+                    for chunk in _chunks_with_ticks(stream, _tick_s):
+                        _say = _silent.due(time.monotonic(), _round_out)
+                        if _say:
+                            yield StreamEvent(type="notice", text=_say)
+                        if chunk is _STREAM_TICK:
+                            continue
                         if not _round_served:
                             _round_served = _served_model_of(chunk)
                         if chunk.usage:
@@ -36416,10 +36753,13 @@ class OpenAIClient(_BaseClient):
                             # little as one that produced nothing, and
                             # what the engine does with it is declare the
                             # turn empty. See _should_retry_empty_round.
+                            _silent.reasoning(len(_rc))
                             yield StreamEvent(type="thinking_delta", text=_rc)
 
                         # Text content
                         if delta and delta.content:
+                            if delta.content.strip():
+                                _silent.visible()
                             _text_chunks.append(delta.content)
                             yield StreamEvent(type="text_delta", text=delta.content)
 
@@ -36440,6 +36780,7 @@ class OpenAIClient(_BaseClient):
                                     entry["name"] = tc_delta.function.name
                                 if tc_delta.function and tc_delta.function.arguments:
                                     entry["arguments_parts"].append(tc_delta.function.arguments)
+                                    _silent.arguments(len(tc_delta.function.arguments))
 
                         if choice.finish_reason:
                             finish_reason = choice.finish_reason
@@ -37881,17 +38222,8 @@ class OpenAIClient(_BaseClient):
                         and any("plan mode (read-only)" in r
                                 for r in _round_results)):
                     _plan_redirect_sent = True
-                    api_messages.append(_harness_row((
-                        "[system] You are in PLAN MODE. Tools that create tasks "
-                        "or change files/run commands are read-only-REJECTED "
-                        "here, and retrying them only wastes turns — do NOT call "
-                        "them again. To proceed you MUST present your plan: call "
-                        "`exit_plan_mode` with the full plan (as prose, including "
-                        "the steps you were trying to create as tasks) as its "
-                        "argument. That submits the plan for the user's approval, "
-                        "which is the ONLY way execution begins. Call "
-                        "exit_plan_mode now — nothing else."
-                    )))
+                    api_messages.append(_harness_row(
+                        _plan_redirect_text(_round_results)))
                     # ...and the same fact to the PERSON. The steer above
                     # is addressed to the model, and when the model does
                     # not act on it the user is left with an answer that
@@ -37980,6 +38312,14 @@ class OpenAIClient(_BaseClient):
                         for tc in tc_list))
                 except Exception:
                     _round_sig = ""
+                # The round's RESULTS join the signature: a repeated CALL
+                # whose output CHANGED is progress -- polling a growing
+                # log with one command is not a loop, and the stop text
+                # below may say "returned the same data each time" only
+                # when that is true. Volatile echo fields are stripped
+                # first, so a genuine repeat still counts.
+                if _round_sig:
+                    _round_sig += "|" + _results_signature(_round_results)
                 if _round_sig and _round_sig == _last_round_signature:
                     _identical_round_count += 1
                 else:
@@ -39215,6 +39555,11 @@ def create_client(
     _refused = _mp.backend_refusal(backend, provider)
     if _refused:
         raise BackendRefused(_refused)
+    if provider in ("kit", "blablador") and not model:
+        # No model named: the measured best the endpoint serves, never the
+        # OpenAI client's own default, which neither endpoint runs.
+        from .model_capabilities import best_model as _best_model
+        model = _best_model(provider)
     if provider == "kit":
         from .credentials import load_credential as _load_cred
         from .model_capabilities import _KIT_BASE_URL as _kit_base_url

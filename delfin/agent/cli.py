@@ -1413,6 +1413,18 @@ def cmd_run(args: argparse.Namespace, *, prepare: Any = None) -> int:
         return 2
     prompt = " ".join(args.prompt) if isinstance(args.prompt, list) else str(args.prompt)
     repo = Path(args.cwd or os.getcwd()).expanduser().resolve()
+    # A leading slash command expands here, as the dashboard send path and
+    # the REPL dispatcher do: chat -p "/delegate chemistry-reviewer ..."
+    # used to hand "/delegate ..." to the model verbatim, and the model
+    # searched the skill catalogue for a skill named "delegate", found
+    # none, and refused to delegate (measured in a real run on base and
+    # branch alike). Reuses the attended surfaces' three-step lookup.
+    from .slash_commands import (headless_slash_expansion,
+                                 headless_withheld_notice)
+    _withheld = headless_withheld_notice(prompt, repo)
+    if _withheld:
+        print(_withheld, file=sys.stderr)
+    prompt = headless_slash_expansion(prompt, repo)
     if prepare is None:
         # The `run` door: the bypass rule chat -p applies in
         # _cmd_chat_one_shot, which has already decided the posture.
@@ -6083,7 +6095,18 @@ def _print_metrics_usage() -> None:
         "      Two commits side by side: better / worse / within noise per\n"
         "      number; quality from the kept benchmark rounds of each commit,\n"
         "      within noise when the interval on the difference contains 0.\n"
-        "      --bench-history DIR reads another round store (show/compare).")
+        "      --bench-history DIR reads another round store (show/compare).\n"
+        "\n"
+        "  metrics report   [--root DIR] [--coverage FILE] [--bench-history DIR]\n"
+        "      One tree, per NAME: which callables the product reaches, which\n"
+        "      it does not, which nothing anywhere names, the measured\n"
+        "      coverage (the nightly CI's coverage.xml, or a coverage.py JSON\n"
+        "      report) and the last graded benchmark round per model.\n"
+        "\n"
+        "  metrics diff BASE HEAD [--root DIR] [--coverage FILE]\n"
+        "      The same report at the merge base of BASE and HEAD and at\n"
+        "      HEAD, with what improved, what regressed and which dead names\n"
+        "      went away named. Both revisions are resolved to commits first.")
 
 
 def _metrics_summary_line(row: dict) -> str:
@@ -6101,6 +6124,58 @@ def _metrics_summary_line(row: dict) -> str:
         f"{len(agents)} agent surface{'s' if len(agents) != 1 else ''}, "
         f"quality {'not measured' if not repeats else f'from {repeats} kept rounds'}"
     )
+
+
+def cmd_quality(args: argparse.Namespace) -> int:
+    """One read-only report: reachable / dead / measured-better.
+
+    ``metrics report`` scans one tree; ``metrics diff BASE HEAD`` extracts
+    the merge base of the two revisions and HEAD with ``git archive`` (the
+    working tree's uncommitted files must not leak into a BASE side) and
+    names what improved and what regressed. The scan itself is
+    :mod:`delfin.agent.quality`, which consumes the same
+    ``commit_metrics`` instrument the caller ratchet measures with.
+
+    Exit code: 0 only when the scan read a population AND every artifact
+    the operator named could be read. A root that is not that population,
+    a ``--coverage`` file that does not parse, and a revision that does not
+    resolve are all NOT measured -- each says so on stdout/stderr and exits
+    non-zero, because a zero for something that was never read reads as a
+    clean bill of health.
+    """
+    from pathlib import Path as _P
+
+    from . import quality as _q
+
+    root = _P(getattr(args, "root", "") or getattr(args, "tree", "") or
+              ".").resolve()
+    cov = getattr(args, "coverage", "") or None
+    bh = getattr(args, "bench_history", "") or None
+    action = getattr(args, "quality_action", "report")
+    if action == "report":
+        snap = _q.snapshot(root, coverage_json=cov, bench_history_root=bh)
+        print(_q.render_report(snap))
+        if not snap.measured:
+            print(f"ERROR: {root} was not measured", file=sys.stderr)
+            return 2
+        if snap.coverage_given and snap.coverage is None:
+            print(f"ERROR: {snap.coverage_note}", file=sys.stderr)
+            return 2
+        return 0
+    # diff
+    try:
+        text, measured = _q.diff_revs_text(
+            root, args.base, args.head,
+            coverage_json=cov, bench_history_root=bh)
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    print(text)
+    if not measured:
+        print("ERROR: a side of this diff was not measured (see above)",
+              file=sys.stderr)
+        return 2
+    return 0
 
 
 def cmd_report(args: argparse.Namespace) -> int:
@@ -7174,6 +7249,15 @@ def build_parser() -> argparse.ArgumentParser:
     eln_p.add_argument("eln_args", nargs=argparse.REMAINDER)
     eln_p.set_defaults(func=cmd_eln)
 
+    # automations — a process the agent repeated twice, scripted once and
+    # reused (delfin/agent/automations.py). propose | list | run | verify.
+    auto_p = sub.add_parser(
+        "automations",
+        help="Automations: propose <name> SEQ A B | list | run NAME | "
+             "verify NAME (delfin-agent automations --help)")
+    auto_p.add_argument("automations_args", nargs=argparse.REMAINDER)
+    auto_p.set_defaults(func=cmd_automations)
+
     # usage — a read-only report by attribution (molecule / workflow / task
     # / agent). Light: it reads two local JSONL stores and prints a table,
     # so it stays on whatever node it was typed on (see hpc_guard).
@@ -7616,6 +7700,43 @@ def build_parser() -> argparse.ArgumentParser:
                          help="Kept benchmark rounds to read quality from "
                               "(default: the `bench history` store)")
     met_cmp.set_defaults(func=cmd_metrics)
+    # The reachability/dead-name/coverage half LIVES beside record/show/
+    # compare rather than in a second command: `metrics` and the quality
+    # report ask the same instrument about the same commit, and two verbs
+    # for one question is how two answers drift apart. `report` names the
+    # rows for one tree, `diff` compares two revisions.
+    q_rep = met_sub.add_parser(
+        "report",
+        help="Per-name reachability, dead-code candidates, measured coverage "
+             "and the last benchmark per model for one tree (read only)",
+    )
+    q_rep.add_argument("--root", default="",
+                       help="Tree to scan (default: the current directory)")
+    q_rep.add_argument("--tree", default="",
+                       help="Same as --root (metrics' own spelling)")
+    q_rep.add_argument("--coverage", default="",
+                       help="Measured coverage: the nightly CI's "
+                            "coverage.xml (Cobertura) or a coverage.py "
+                            "JSON report; without it the coverage section "
+                            "says 'not measured'")
+    q_rep.add_argument("--bench-history", default="",
+                       help="Benchmark history root (default: the setting)")
+    q_rep.set_defaults(func=cmd_quality, quality_action="report")
+    q_diff = met_sub.add_parser(
+        "diff", help="Same report for two revisions, with better/worse named")
+    q_diff.add_argument("base", help="Base revision (commit, tag, HEAD~3)")
+    q_diff.add_argument("head", help="Head revision")
+    q_diff.add_argument("--root", default="",
+                        help="Repository to read (default: current directory)")
+    q_diff.add_argument("--tree", default="",
+                        help="Same as --root (metrics' own spelling)")
+    q_diff.add_argument("--coverage", default="",
+                        help="Measured coverage for the touched files: the "
+                             "nightly CI's coverage.xml or a coverage.py "
+                             "JSON report")
+    q_diff.add_argument("--bench-history", default="",
+                        help="Benchmark history root (default: the setting)")
+    q_diff.set_defaults(func=cmd_quality, quality_action="diff")
     # A bare `metrics` must print what it can do. Without this the subparser
     # leaves no `func` and main() raises `AttributeError: 'Namespace' object
     # has no attribute 'func'` -- measured 2026-11-25. Defaulting the action
@@ -8268,6 +8389,137 @@ def cmd_eln(args) -> int:
                or 0)
 
 
+def cmd_automations(args) -> int:
+    """``delfin-agent automations ...``: the automation network.
+
+    ``propose NAME SESSION_A SESSION_B`` detects the shared process of two
+    real sessions and writes the script, the skill and the replay test;
+    ``list`` prints one row per stored automation; ``run NAME`` runs the
+    WHOLE process in one call and records the run (or, on failure, the
+    reason and the manual way it fell back to); ``verify NAME`` re-runs
+    the replay test the proposal was proved with.
+    """
+    from . import automations as am
+
+    rest = list(getattr(args, "automations_args", None) or [])
+    action = rest[0] if rest else ""
+
+    if action == "propose":
+        if len(rest) != 4:
+            print("usage: automations propose NAME SESSION_A SESSION_B  "
+                  "(the two sessions the same process was recorded in)")
+            return 2
+        name, session_a, session_b = rest[1], rest[2], rest[3]
+        sequence = am.detect_automation(session_a, session_b)
+        if not sequence:
+            print(f"no shared process in {session_a} / {session_b}: "
+                  "no automation proposed")
+            return 1
+        auto = am.propose(name, sequence, [session_a, session_b])
+        print(f"proposed {auto.name} v{auto.version}: {auto.sequence} "
+              f"(from {auto.provenance[0]}, {auto.provenance[1]})")
+        return 0
+
+    if action == "list":
+        rows = am.list_automations()
+        if not rows:
+            print("no automations stored")
+            return 0
+        for auto in rows:
+            print(f"{auto.name}  v{auto.version}  {auto.sequence}  "
+                  f"runs: {len(auto.runs())}  from: {', '.join(auto.provenance)}")
+        return 0
+
+    if action == "run":
+        if len(rest) < 2:
+            print("usage: automations run NAME [KEY=VALUE ...]")
+            return 2
+        name = rest[1]
+        # KEY=VALUE parameters, no shell: a plain split on the first
+        # '='. The parser never set automation_arguments (PR #1000
+        # review probe C), so the stored process could not receive its
+        # parameters at all; this is the one route that fills the dict.
+        arguments: dict[str, str] = {}
+        for item in rest[2:]:
+            key, sep, value = item.partition("=")
+            if not sep or not key:
+                print(f"usage: automations run NAME [KEY=VALUE ...] "
+                      f"(not {item!r})")
+                return 2
+            arguments[key] = value
+        auto = am.get_automation(name)
+        if auto is None:
+            print(f"no automation {name!r}: the manual way stands "
+                  "(eln_find / eln_read / eln_draft step by step)")
+            return 1
+        try:
+            # Only the code propose generated runs, from the bytes that
+            # were checked (automations.load_pinned); anything else is
+            # refused before a line of it executes.
+            module = am.load_pinned(auto, "script.py",
+                                    "delfin_automation_" + name)
+        except am.CodeRefused as exc:
+            am.record_fallback(name, why=f"refused: {exc}",
+                               version=auto.version)
+            print(f"automation {name} refused ({exc}); "
+                  "the manual way stands")
+            return 1
+        except Exception as exc:  # broken at load: record why
+            # Loading the module runs its top level: a script broken or
+            # hostile at import time is a failure to RECORD, not a
+            # traceback out of the CLI (PR #1000 review SHOULD-FIX 5).
+            am.record_fallback(name, why=str(exc), version=auto.version)
+            print(f"automation {name} failed ({exc}); the manual way stands")
+            return 1
+        try:
+            results = module.run(arguments)
+        except Exception as exc:  # the manual way stands: record why
+            am.record_fallback(name, why=str(exc), version=auto.version)
+            print(f"automation {name} failed ({exc}); the manual way stands")
+            return 1
+        am.record_run(name, ok=True, used=True, version=auto.version)
+        print(f"automation {name} v{auto.version} ran {auto.sequence}: "
+              f"{len(results)} steps in one call")
+        return 0
+
+    if action == "verify":
+        if len(rest) != 2:
+            print("usage: automations verify NAME")
+            return 2
+        name = rest[1]
+        auto = am.get_automation(name)
+        if auto is None:
+            print(f"no automation {name!r}")
+            return 1
+        # The stored replay test runs FOR REAL: its assertions decide.
+        try:
+            am.replay_automation(name)
+        except Exception as exc:
+            print(f"{name}: replay refused — {exc}")
+            return 1
+        print(f"{auto.name} v{auto.version} verified against "
+              f"{len(auto.provenance)} real sessions")
+        return 0
+
+    if action == "accept":
+        if len(rest) != 2:
+            print("usage: automations accept NAME")
+            return 2
+        try:
+            final = am.accept(rest[1])
+        except Exception as exc:
+            print(f"accept refused: {exc}")
+            return 1
+        print(f"automation {rest[1]} is live: its skill was installed to "
+              f"{final} — the skill catalogue now names it")
+        return 0
+
+    print("usage: automations propose NAME A B | list | run NAME | "
+          "verify NAME | accept NAME")
+    return 2
+
+
+
 def main(argv: list[str] | None = None) -> int:
     # A probe or an interview driven through here is nobody's session:
     # with DELFIN_SCRATCH_STATE set it keeps its history, memory, profile
@@ -8282,6 +8534,16 @@ def main(argv: list[str] | None = None) -> int:
     # process ever runs inherits the run it belongs to. An interactive session
     # sets neither variable and nothing changes for it (delfin.agent.attribution).
     _process_attribution()
+    # THE SECURITY ENVIRONMENT OF THE BOX, whatever shell started this process:
+    # the shared installation's root-owned agent.env (MCP isolation, sandbox
+    # keys, tool roots) and settings-defaults.json, applied allow-listed and
+    # only when not already set. Read here, before any parser work, so every
+    # start holds it: an interactive shell, a non-interactive one (sshd runs a
+    # forced command outside .bashrc's interactive guard), cron, a timer, a
+    # service. Found 2026-12-01: until now only the SSH door set them for
+    # itself (delfin/agent/install_env.py is the one reader the door calls too).
+    from . import install_env as _install_env
+    _install_env.shared_install_env()
     parser = build_parser()
     argv = list(sys.argv[1:] if argv is None else argv)
     args = parser.parse_args(_route_argv(argv, _subcommand_names(parser)))

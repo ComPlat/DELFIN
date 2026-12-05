@@ -27,7 +27,8 @@ from . import audit, eventlog, language, pairing, simplex, store
 from . import lang as _lang
 from .lang import command_word, t, yes_no
 from .render import cannot_be_undone, cut, in_forum, more_hint, simplex_text, status_text
-from .people import OWNER
+from . import accounts
+from .people import OWNER, display
 from .bridge_client import BridgeClient, BridgeDown, default_socket_path
 
 HELP = (
@@ -204,7 +205,7 @@ def group_name(title: str, sid: str | None, person: str = OWNER) -> str:
     if sid is None:
         name = f'DELFIN Forum {machine_label()}'.strip()
         if person:
-            name += f' · {person}'
+            name += f' · {display(person)}'
     else:
         name = f'{bot_name()} · {title.strip() or t("New session")}'
     return name[:NAME_LIMIT].rstrip()
@@ -261,13 +262,15 @@ def forum_label(room: dict) -> str:
 
 
 def person_name(person: str) -> str:
-    return person or t('account owner')
+    return display(person) or t('account owner')
 
 
 class Rooms:
     def __init__(self, daemon, bridge=None):
         self.daemon = daemon
-        self.bridge = bridge or BridgeClient(default_socket_path())
+        # The service account's bridge, and on a host with one account per
+        # person each person's own (delfin.messenger.accounts).
+        self.bridge = bridge or accounts.router(BridgeClient(default_socket_path()))
         #: The owner's first verified phone at start (format 1 knew one).
         self.owner = store.paired_contact()
         self._rate = {}

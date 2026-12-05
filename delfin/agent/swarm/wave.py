@@ -77,6 +77,11 @@ _DEFAULTS = {
     # members use, so a provider's rate limit is shared over its keys. The
     # values stay in the credential store; the state records the name only.
     "key_pool": {},
+    # Operator grants for real runs (``realrun.resolve_grants``): a name ->
+    # {"waves": [...], "credentials": [NAMES], "hosts": [...], "env": {...}}.
+    # A member asks for one by name; only what is written HERE is honoured,
+    # for the runs listed, with credential names from a fixed list in code.
+    "realrun_grants": {},
     # Files no member may ever see (matched case-insensitively against each
     # tracked path and its file name). A repository that TRACKS one is not
     # handed to members at all: a worktree carries it, and even a file left
@@ -531,9 +536,15 @@ def policy_cap(provider: str, cfg: dict | None = None) -> tuple[bool, str]:
     n = sum(1 for m in live if m["provider"] == provider)
     if n >= cap:
         return False, f"provider {provider} at its cap ({n}/{cap} live)"
-    max_live = int(cfg.get("max_live") or 0)
+    # ``live_cap`` is the person's ``max_live``, or the allowance autoscale
+    # decided from what the members measured, whichever is smaller -- the
+    # same number ``start`` honours. Reading the raw ``max_live`` here let a
+    # resume launch past the decided size (review 2026-12-03: max_live 0
+    # meant "no limit" to this line while the tick had decided on 2).
+    from . import autoscale
+    max_live = autoscale.live_cap(cfg)
     if max_live and len(live) >= max_live:
-        return False, f"max_live {max_live} reached ({len(live)} live)"
+        return False, f"size cap {max_live} reached ({len(live)} live)"
     return True, ""
 
 
@@ -653,6 +664,21 @@ def drain_resumes() -> list[dict]:
                 continue        # only this provider is full
             break               # max_live or the host: a global place
         try:
+            from ..daily_quota import can_start as _qs
+            q_ok, _qwhy = _qs(provider)
+        except Exception:
+            q_ok = True
+        if not q_ok:
+            # The provider's DAILY REQUEST quota is at its reserve: the
+            # launch would meet the daily 429 at the member's first request
+            # and burn one of its three error resumes on the outage (field
+            # case 2026-12-01: drained resumes re-launched landers onto the
+            # spent key every tick until all three were spent, then the
+            # member held endpoint-failed with zero work). The entry STAYS
+            # queued -- the next tick after the reset launches it (package
+            # kq1).
+            continue
+        try:
             res = _launch_resume(run, tid, note=str(entry.get("note") or ""),
                                  fresh=bool(entry.get("fresh")),
                                  after_stop=bool(entry.get("after_stop")))
@@ -741,19 +767,21 @@ def _launch_resume(run: str, tid: str, *, note: str = "", fresh: bool = False,
         info["resumes"] = int(cur.get("resumes", 0)) + 1
         st["agents"][tid] = info
         _save_state(run, st)
-    # A resume IS the end of an endpoint-failed hold: the session is running
-    # again, so the marker goes WITH the launch -- the one path that starts a
-    # session again, reached from a person's verb, a queued resume's drain,
-    # and every stage restart. Clearing it earlier (in resume(), before the
-    # caps check) left a queued member marker-less while the next tick's
-    # stage re-held it, and the drain's launch never removed the re-written
-    # marker: the member ran on and stayed "held as endpoint-failed" to
-    # every later tick, invisible to ask, real-run and final forever
-    # (2026-12-03 review, probe B).
-    try:
-        (run_dir(run) / f"{tid}.endpoint_failed").unlink()
-    except FileNotFoundError:
-        pass
+    # A resume IS the end of a hold: the endpoint-failed one, or the
+    # no-deliverable one (a member that ended empty/max_tokens twice without
+    # its report, swarm/stages): the session is running again, so the marker
+    # goes WITH the launch -- the one path that starts a session again,
+    # reached from a person's verb, a queued resume's drain, and every stage
+    # restart. Clearing it earlier (in resume(), before the caps check) left
+    # a queued member marker-less while the next tick's stage re-held it, and
+    # the drain's launch never removed the re-written marker: the member ran
+    # on and stayed "held as endpoint-failed" to every later tick, invisible
+    # to ask, real-run and final forever (2026-12-03 review, probe B).
+    for _hold in ("endpoint_failed", "no_deliverable"):
+        try:
+            (run_dir(run) / f"{tid}.{_hold}").unlink()
+        except FileNotFoundError:
+            pass
     record(run, "resumed", tid, note=note[:400])
     return {"run": run, "id": tid, "resumed": True, "pid": info["pid"], "session": sid[:8]}
 
@@ -1062,6 +1090,17 @@ def _refuse_on_a_login_node() -> None:
 
 # -- the verbs ---------------------------------------------------------------------
 
+def _sweep_real_runs() -> list:
+    """The real runs' leftover temporary trees removed
+    (``realrun.sweep_stale_run_dirs``); never raises. Called at each wave start and
+    on each tick (``guard``)."""
+    try:
+        from . import realrun
+        return realrun.sweep_stale_run_dirs()
+    except Exception:
+        return []
+
+
 def start(run: str, tasks: list[dict], repo: str | Path, *, parallel: int | None = None,
           wait: bool = True, poll_s: float = 30.0) -> dict:
     """Start the run's tasks as they become ready, at most ``parallel`` at a
@@ -1069,6 +1108,7 @@ def start(run: str, tasks: list[dict], repo: str | Path, *, parallel: int | None
     started. A task already in the state is not started twice, so a start
     after an interruption continues. Returns ``{"started": [...], "waiting": [...]}``."""
     _refuse_on_a_login_node()
+    _sweep_real_runs()
     tasks = validate_tasks(tasks, admit=False)
     repo = Path(repo).resolve()
     _git(repo, "rev-parse", "--git-dir")
@@ -1133,6 +1173,11 @@ def start(run: str, tasks: list[dict], repo: str | Path, *, parallel: int | None
         running = [a for a in st["agents"].values() if alive(a["pid"])]
         launched = False
         everyone = live_members()
+        # Re-read the decided size on every turn of the wait loop: the tick
+        # may raise or lower the allowance while this call waits, and a size
+        # read once before the loop would hold this start to the old number
+        # until it gave up (review 2026-12-03).
+        max_live = autoscale.live_cap(cfg)
         # A queued resume holds a claim on the next free place OF ITS
         # PROVIDER: a fresh start of a queued task on that provider does not
         # take the last place from a member whose work is being continued
@@ -1158,11 +1203,30 @@ def start(run: str, tasks: list[dict], repo: str | Path, *, parallel: int | None
             for t in queue:
                 _hold_if_not_admitted(run, t, holds, cfg, seen=already,
                                       prober=prober)
+            # The provider's DAILY REQUEST quota (package kq1, field case
+            # 2026-12-01/02): with 3 KIT seats the 2,000/day key was gone by
+            # mid-morning and every new member after it died at its FIRST
+            # request with a daily-quota 429, landing zero work. A start is
+            # refused while the provider's remaining requests for today are
+            # at or below the reserve -- the reserve belongs to the members
+            # ALREADY running, which are never touched by this. The verdict
+            # is cached once per pass (one counter read, one sentence).
+            quota_ok: dict = {}
+
+            def _quota_room(p: str) -> bool:
+                if p not in quota_ok:
+                    try:
+                        from ..daily_quota import can_start as _qs
+                        quota_ok[p] = _qs(p)
+                    except Exception:
+                        quota_ok[p] = (True, "")
+                return quota_ok[p][0]
             pick = next((t for t in queue if ready(t)
                          and live.get(str(t.get("provider") or ""), 0)
                          < caps.get(str(t.get("provider") or ""), 10 ** 6)
                          and not held_by_mass_failure(str(t.get("model") or ""))
-                         and t["id"] not in holds), None)
+                         and t["id"] not in holds
+                         and _quota_room(str(t.get("provider") or ""))), None)
             ready_now = [t for t in queue if ready(t)]
             if pick is None and wait and ready_now and all(
                     held_by_mass_failure(str(t.get("model") or ""))
@@ -1428,6 +1492,19 @@ def _model_holds_for_status() -> dict:
             for m, h in holds.items()}
 
 
+def _daily_quota_holds_for_status() -> dict:
+    """The providers whose DAILY REQUEST quota currently holds new starts,
+    as ``wave status`` shows them (package kq1): one line per provider --
+    used/limit, reserve, reset -- so a person reading the status sees why
+    queued tasks do not start instead of watching an idle queue. Providers
+    with quota left are silent. An unreachable counter answers {}."""
+    try:
+        from ..daily_quota import status_lines
+        return status_lines()
+    except Exception:
+        return {}
+
+
 def resume(run: str, tid: str, note: str = "", *, fresh: bool = False,
            wait_for_room: bool = True, poll_s: float = 60.0,
             after_stop: bool = False, ignore_caps: bool = False,
@@ -1476,20 +1553,23 @@ def resume(run: str, tid: str, note: str = "", *, fresh: bool = False,
                model=str(held_task.get("model") or ""), why=why[:400])
         return {"run": run, "id": tid, "resumed": False, "why": why,
                 "held": {"kind": kind, "reason": why}}
-    # A resume IS the way out of an endpoint-failed hold: whoever resumes a
-    # held member (a person through `wave resume`, after_stop=True being
-    # their declaration) says the model answers again. The marker goes here,
-    # at the request, AND again in _launch_resume with the actual launch: a
-    # resume that lands on the queue clears it now (the member is on its way
-    # back), and the launch-side unlink catches any marker the stage wrote
-    # while the entry waited -- stages.advance is told not to, but the
-    # guarantee belongs at the launch itself (2026-12-03 review, probe B:
-    # the marker the drain left behind made the member "held as
-    # endpoint-failed" to every later tick, invisible forever).
-    try:
-        (run_dir(run) / f"{tid}.endpoint_failed").unlink()
-    except FileNotFoundError:
-        pass
+    # A resume IS the way out of a hold: the endpoint-failed one, or the
+    # no-deliverable one (a member that ended empty/max_tokens twice without
+    # its report, swarm/stages). Whoever resumes a held member (a person
+    # through `wave resume`, after_stop=True being their declaration) says
+    # there is work to go on with. The marker goes here, at the request, AND
+    # again in _launch_resume with the actual launch: a resume that lands on
+    # the queue clears it now (the member is on its way back), and the
+    # launch-side unlink catches any marker the stage wrote while the entry
+    # waited -- stages.advance is told not to, but the guarantee belongs at
+    # the launch itself (2026-12-03 review, probe B: the marker the drain
+    # left behind made the member "held as endpoint-failed" to every later
+    # tick, invisible forever).
+    for _hold in ("endpoint_failed", "no_deliverable"):
+        try:
+            (run_dir(run) / f"{tid}.{_hold}").unlink()
+        except FileNotFoundError:
+            pass
     cfg = settings()
     if not ignore_caps:
         provider = str((a.get("task") or {}).get("provider") or "")
@@ -1653,10 +1733,15 @@ def status(run: str) -> dict:
         res = _last_result(log)
         # An endpoint-failed hold outranks "ended": a member whose session
         # died on a 4xx/5xx and whose resumes are spent is not finished work
-        # -- the state says so, with the error text beside it.
+        # -- the state says so, with the error text beside it. A
+        # no-deliverable hold (ended empty/max_tokens twice without its
+        # report, swarm/stages) says the same about a session that answered
+        # nothing: visible, never counted done.
         epf = (d / f"{tid}.endpoint_failed").exists()
+        nd = (d / f"{tid}.no_deliverable").exists()
         state = ("stopped" if held else
                  "endpoint-failed" if epf else
+                 "no-deliverable" if nd else
                  "running" if alive(a["pid"]) else "ended")
         rows.append({"id": tid, "state": state,
                      "pid": a["pid"], "branch": a["branch"], "commits": commits, "dirty": dirty,
@@ -1669,6 +1754,7 @@ def status(run: str) -> dict:
             "packages": packages(run), "members": rows,
             "model_holds": _model_holds_for_status(),
             "admission_holds": _admission_holds_for_status(run, tasks),
+            "daily_quota_holds": _daily_quota_holds_for_status(),
             "resume_queue": [e for e in resume_queue() if e.get("run") == run],
             "autoscale": _size_view()}
 
