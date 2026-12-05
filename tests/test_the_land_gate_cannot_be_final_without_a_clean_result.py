@@ -39,8 +39,19 @@ from delfin.agent.swarm import landcheck, member_files, stages, wave
 
 # The planted repository and the real-pytest seam are the published fixtures of
 # the harness's own suite; importing them keeps one definition of "a bundle".
+# ``Repo`` and the pytest SEAM are imported as themselves; the ``repo`` FIXTURE
+# is re-declared below rather than imported, because importing a fixture
+# function and then naming it as a test parameter is an F811 redefinition
+# (`repo` at every use site), which CI's lint gate reports. A local fixture is
+# the same object with the same body, and it keeps this file free of a
+# conftest.py -- which is exactly what the gate this file tests refuses.
 from test_the_harness_runs_the_landers_self_check import (   # noqa: F401
-    RUN, TID, _git, _real_pytest, repo)
+    RUN, TID, Repo, _git, _real_pytest)
+
+
+@pytest.fixture
+def repo(tmp_path, monkeypatch):
+    return Repo(tmp_path, monkeypatch)
 
 #: A new test that is RED on the bundle (``decide`` adds 5, this asserts 2).
 RED_TEST = ("from delfin.mod import decide\n\n\n"
