@@ -39,12 +39,15 @@ The server facts, read from the API's own source on 2026-11-24 (the
   server's own sentence and is quoted back -- never paraphrased into
   "request failed".
 
-What was NOT verified, and is therefore not modelled: the exact shape of
-a create body beyond the envelope (`name`/`body`/`collection_id` plus,
-for reactions, the `materials` the source shows it reads), what a
+What was NOT verified from source, and is therefore not modelled: the exact
+shape of a create body beyond the envelope (`name`/`body`/`collection_id`
+plus, for reactions, the `materials` the source shows it reads), what a
 materials entry must carry for the server to accept it, and the
-`attachments` mapping request's body. :data:`UNVERIFIED` lists them and
-:func:`draft_body` refuses instead of guessing.
+`attachments` mapping request's body. :data:`UNVERIFIED` names them, and
+two layers refuse instead of guessing: :func:`delfin.lab.eln_write.draft_body`
+for a key it does not know, and
+:func:`delfin.lab.eln_write.create_draft` for a shape no CAPTURE has
+established (:mod:`delfin.lab.eln_probe`).
 """
 
 from __future__ import annotations
@@ -112,6 +115,41 @@ USER_NAME = "CHEMOTION_USER"
 #: A SHA-256 hex digest, the shape an approval's digest has. Used to refuse
 #: ``send_approved`` anything that is not one.
 _DIGEST_RE = re.compile(r"^[0-9a-f]{64}$")
+
+#: The purpose a PERSON'S own process signs a write ticket under. Its key is
+#: EMPTY inside an agent session (``trust_store.mac`` returns "" there -- the
+#: same property that keeps an agent's shell from approving a write), so a
+#: process an agent started cannot mint one.
+PERSON_PURPOSE = "eln_person_write"
+
+
+def person_ticket(*, base_url: str, method: str, path: str,
+                  body: Any = None) -> str:
+    """The HMAC a person's own process produces for ONE exact write request.
+
+    Input: the base URL, the verb, the path and the body as they would be
+    sent. Output: a hex HMAC, or "" when this process holds no person key (an
+    agent session, or an installation with no account key).
+
+    It is not an approval and does not replace one: it says "a person's own
+    process is the one sending". :meth:`Client.send_approved` still requires
+    the consumed approval's digest, and the routes that cannot be undone
+    (``eln_routes.Route.person_only``) require this ticket on top -- two
+    separate conditions, both required.
+    """
+    from delfin.agent import trust_store
+
+    return trust_store.mac(PERSON_PURPOSE, _ticket_payload(
+        base_url=base_url, method=method, path=path, body=body))
+
+
+def _ticket_payload(*, base_url: str, method: str, path: str,
+                    body: Any = None) -> bytes:
+    """The bytes a ticket covers: the address, the verb, the path, the body."""
+    return json.dumps([display_url(base_url), str(method), str(path),
+                       body if body is not None else None],
+                      sort_keys=True, separators=(",", ":"),
+                      default=str).encode("utf-8")
 
 
 class ClientError(RuntimeError):
@@ -186,9 +224,11 @@ class Answer:
 
 
 #: The response headers a caller may see. ``x-total``/``x-total-pages``
-#: are Grape::Kaminari's; ``content-type`` decides JSON vs text.
+#: are Grape::Kaminari's; ``content-type`` decides JSON vs text; ``server``
+#: is what a capture records as the instance's version, and a version string
+#: is not a secret.
 KEPT_HEADERS = ("x-total", "x-total-pages", "x-page", "x-per-page",
-                "content-type")
+                "content-type", "server")
 
 
 def _as_int(value: Any) -> Optional[int]:
@@ -337,7 +377,7 @@ class Client:
         return self._transfer(method, path, query=query, body=body)
 
     def send_approved(self, method: str, path: str, *, digest: str,
-                      body: Any = None) -> Answer:
+                      body: Any = None, ticket: str = "") -> Answer:
         """Send one WRITE that a person has already approved.
 
         ``digest`` is the approval's digest, and it is required: a caller
@@ -347,15 +387,24 @@ class Client:
         :func:`delfin.lab.eln_write.create_draft` is its only caller, and
         it passes the digest it just consumed.
 
-        The route gate is not consulted again, and that is deliberate
-        rather than a hole. The gate answers "may this be sent WITHOUT a
-        human decision", and its answer for every write is no; this is the
-        case its docstring names as a later layer's work -- "a person
-        confirms, then the transport sends" -- with the confirmation made
-        concrete in ``eln_write``. What this method DOES still require is
-        that the table knows the route: a write to a path
-        :data:`eln_routes.ELN_ROUTES` has never listed is refused here
-        too, so the table stays the single list of what may be reached.
+        ``ticket`` is required IN ADDITION for a route the table marks
+        ``person_only`` -- a delete, or the collection a probe creates to
+        hold what it creates (:func:`person_ticket`). It is empty inside an
+        agent session, so an approval an agent managed to file still cannot
+        delete an element; the two conditions answer different questions
+        ("someone approved this request" and "a person's own process sends
+        it") and neither implies the other.
+
+        The route gate is not consulted again for its read/write verdict,
+        and that is deliberate rather than a hole. The gate answers "may
+        this be sent WITHOUT a human decision", and its answer for every
+        write is no; this is the case its docstring names as a later
+        layer's work -- "a person confirms, then the transport sends" --
+        with the confirmation made concrete in ``eln_write``. What this
+        method DOES still require is that the table knows the route: a
+        write to a path :data:`eln_routes.ELN_ROUTES` has never listed is
+        refused here too, so the table stays the single list of what may be
+        reached.
         """
         from . import eln_routes
 
@@ -369,7 +418,67 @@ class Client:
             raise ClientError(
                 f"not a write the route table knows: {method} {path}",
                 route=f"{method} {path}")
+        if row.person_only:
+            raise ClientError(
+                f"{method} {path} is a route only a person's own process may "
+                "send: an approval cannot authorise it (there is no undelete "
+                "through the API), so it goes through "
+                "`delfin-agent eln probe` in the person's own terminal",
+                route=f"{method} {path}")
         return self._transfer(method, path, body=body)
+
+    def send_as_person(self, method: str, path: str, *, body: Any = None,
+                       ticket: Any = None) -> Answer:
+        """Send one write a PERSON'S OWN PROCESS makes, with its ticket.
+
+        This is the probe's path (:mod:`delfin.lab.eln_probe`): a person runs
+        one command, and the collection it creates, the elements it makes in
+        it and the deletes that take them away again are that person's own
+        actions. There is no approval ledger entry for them -- an operator
+        who had to approve their own probe one element at a time would not
+        run it -- so what replaces the approval is a ticket minted in this
+        process.
+
+        The ticket is required and is checked against THIS request's
+        address, verb, path and body: an agent session mints nothing
+        (``trust_store.derived_key`` answers None there), and a ticket for
+        one request does not cover another. The route must still be one the
+        table lists as a write, so this method cannot reach a path the gate
+        has never heard of.
+        """
+        from . import eln_routes
+
+        row = eln_routes.match_route(method, path)
+        if row is None or not row.writes:
+            raise ClientError(
+                f"not a write the route table knows: {method} {path}",
+                route=f"{method} {path}")
+        if ticket is None:
+            ticket = person_ticket(base_url=self.base_url, method=method,
+                                   path=path, body=body)
+        self._demand_ticket(method, path, body=body, ticket=ticket)
+        return self._transfer(method, path, body=body)
+
+    def _demand_ticket(self, method: str, path: str, *, body: Any,
+                       ticket: Any) -> None:
+        """Refuse unless ``ticket`` is this person's, for this request."""
+        from delfin.agent import trust_store
+
+        given = str(ticket or "")
+        verdict = trust_store.check_mac(
+            PERSON_PURPOSE,
+            _ticket_payload(base_url=self.base_url, method=method, path=path,
+                            body=body),
+            given) if given else None
+        if verdict is not True:
+            raise ClientError(
+                f"{method} {path} is a route only a person's own process may "
+                "send (it cannot be undone through the API)"
+                + (" and this process holds no person key: it was started by "
+                   "an agent session" if verdict is None
+                   else ", and the ticket does not cover this exact "
+                        "request"),
+                route=f"{method} {path}")
 
     def _transfer(self, method: str, path: str, *, query: dict | None = None,
                   body: Any = None) -> Answer:

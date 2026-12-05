@@ -146,6 +146,15 @@ is not a source for an amount and must not be quoted as one.
 - **Say exactly what would be written**: element, name, collection, the
   number of materials. `eln_draft`'s refusal already does; quote it, do not
   paraphrase it into "a draft".
+- **A `refused_shape_unverified` refusal is not a bug and not something you
+  work around.** It means nobody has yet captured what the instance answers
+  for that request shape, so DELFIN will not send a body it has never seen
+  accepted. Quote the refusal, and tell the person to run
+  `delfin-agent eln probe --capture DIR --test-instance` once against the
+  test instance (their own terminal: it creates and deletes inside a
+  collection it names) and then `delfin-agent eln probe --status`. Do not
+  retry the draft with different fields hoping for a different answer, and
+  never describe the shape as verified because a call once returned `ok`.
 - **Never invent ids, collection names, sample numbers or analyses.** An id
   comes from a read in this conversation, or you ask.
 - **An empty result is an answer, with its reason.** "No row matched" is

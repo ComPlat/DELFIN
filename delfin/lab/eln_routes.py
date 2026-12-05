@@ -156,6 +156,13 @@ class Route:
                    route and this clause together.
     ``source``     which SOURCES class the route string came from: "@3657b15"
                    or "exporter".
+    ``person_only``  True when the entry may be sent ONLY by a person's own
+                   process -- a delete, or a create whose whole point is a
+                   place to put something (the probe's collection).
+                   :meth:`eln_api.Client.send_approved` refuses such a route
+                   without a ticket this process could not mint inside an
+                   agent session, so an approval an agent filed does not
+                   reach it.
     """
 
     verb: str
@@ -165,6 +172,7 @@ class Route:
     scope_fields: tuple = ()
     reason: str = ""
     source: str = "@3657b15"
+    person_only: bool = False
 
 
 @dataclass
@@ -184,6 +192,9 @@ class Decision:
     ``reason``        "<token>:<facts>" per the module docstring's table.
     ``route``         the matched entry, or None for a refusal before lookup.
     ``scope``         the scope key/value pairs actually present in the body.
+    ``person_only``   the entry may be sent only by a person's own process
+                      (see :class:`Route`); copied from the entry so a
+                      sender consults the decision, not the table.
     """
 
     allowed: bool
@@ -194,6 +205,7 @@ class Decision:
     reason: str = ""
     route: Optional[Route] = None
     scope: dict = field(default_factory=dict)
+    person_only: bool = False
 
 
 #: Verbs Grape routes here carry. An unknown verb is unparseable, not unknown.
@@ -276,6 +288,28 @@ ELN_ROUTES: tuple = (
     Route("POST", "/api/v1/molecules/delete_name", writes=True,
           reason="deletes a name of a molecule; there is no undo in the API",
           source="@3657b15"),
+    # -- the routes an ELN probe needs to leave the instance as it found it.
+    # They are DELETES, so they are `person_only`: an element model here is
+    # acts_as_paranoid and the API has no undelete, which is why a probe's
+    # cleanup is a person's action and not something an approval filed by an
+    # agent can reach (eln_api.Client.send_approved demands the ticket).
+    Route("POST", "/api/v1/collections", writes=True, person_only=True,
+          reason="creates a collection (parent_id + label). The probe creates "
+                 "its own so a real collection never holds its element; "
+                 "named after the probe",
+          source="@main 2026-12-04"),
+    Route("DELETE", "/api/v1/samples/*", writes=True, person_only=True,
+          reason="deletes a sample (delete '/:id' under resource :samples); "
+                 "acts_as_paranoid, so the delete stands",
+          source="@main 2026-12-04"),
+    Route("DELETE", "/api/v1/reactions/*", writes=True, person_only=True,
+          reason="deletes a reaction (delete do under route_param :id); no "
+                 "undelete via the API",
+          source="@main 2026-12-04"),
+    Route("DELETE", "/api/v1/collections/*", writes=True, person_only=True,
+          reason="deletes an OWN collection (delete '/:id'; a locked one is "
+                 "refused 403). The probe's own collection only",
+          source="@main 2026-12-04"),
 )
 
 
@@ -361,6 +395,7 @@ def _decide_for(route: Route, path: str, body: object) -> Decision:
         "writes": route.writes,
         "route": route,
         "scope": scope,
+        "person_only": bool(route.person_only),
     }
 
     if not route.writes:

@@ -47,6 +47,28 @@ def _person_only(what: str) -> None:
         raise SystemExit(3)
 
 
+def _confirm(base_url: str) -> bool:
+    """Ask the person to type the address of the instance they mean.
+
+    Typing the address is the confirmation, not pressing "y": a probe that
+    creates elements must be aimed at a TEST instance, and the one way to be
+    sure a person looked at WHICH instance is to make them write it.
+    """
+    print(f"`eln probe --test-instance` CREATES a collection and elements on "
+          f"{base_url} and deletes them again where the API allows.\n"
+          "Type that base URL to continue (anything else cancels): ",
+          end="", flush=True)
+    try:
+        typed = input().strip().rstrip("/")
+    except EOFError:
+        return False
+    if typed and typed != base_url.rstrip("/"):
+        print(f"not {typed!r}: nothing was created. The probe would have used "
+              f"{base_url}; if that is wrong, set DELFIN_ELN_URL or "
+              f"lab.eln.base_url.", file=sys.stderr)
+    return bool(typed) and typed == base_url.rstrip("/")
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="delfin-agent eln",
@@ -59,6 +81,19 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("request_id")
     sub.add_parser("collections",
                    help="The collections the ELN lets this account read")
+    pb = sub.add_parser(
+        "probe",
+        help="Capture what the instance really answers, so a write shape "
+             "counts as verified (reads only unless --test-instance)")
+    pb.add_argument("--capture", default="",
+                    help="Directory to write the fixtures to (default: the lab "
+                         "directory's eln_captures)")
+    pb.add_argument("--test-instance", action="store_true",
+                    help="Also make the create calls. They run only inside a "
+                         "collection this probe creates (delfin-probe-<date>), "
+                         "after you type the base URL to confirm")
+    pb.add_argument("--status", action="store_true",
+                    help="Print which shapes a capture verifies, and stop")
     return p
 
 
@@ -111,4 +146,52 @@ def main(argv=None) -> int:
             print(f"refused: {exc}", file=sys.stderr)
             return 1
         return 0
+    if args.cmd == "probe":
+        return _probe(args)
     return 2
+
+
+def _probe(args) -> int:
+    """``delfin-agent eln probe [--capture DIR] [--test-instance]``.
+
+    A person's command, for the reason ``approve`` is one: it CREATES on the
+    instance. The read-only run is a person's too -- it writes the capture
+    into installation state -- but it is not refused inside an agent session,
+    because a capture is what makes the shape gate answer yes and a session
+    that cannot look at one cannot report what is missing.
+    """
+    from . import eln_api, eln_probe, eln_tools
+    from pathlib import Path
+
+    capture_dir = Path(args.capture).expanduser() if args.capture \
+        else eln_probe.default_capture_dir()
+    if args.status:
+        _print({"capture_dirs": [str(p) for p in capture_dirs_for(args)],
+                "shapes": eln_probe.status(capture_dirs_for(args))})
+        return 0
+    if args.test_instance:
+        _person_only("probe --test-instance")
+    try:
+        client = eln_tools._client()
+    except eln_api.ClientError as exc:
+        print(f"refused: {exc}", file=sys.stderr)
+        return 1
+    record = eln_probe.run(
+        client, capture_dir, allow_writes=bool(args.test_instance),
+        confirm=_confirm if args.test_instance else None)
+    for line in eln_probe.summary_lines(record):
+        print(line)
+    bad = [s for s, row in (record.get("shapes") or {}).items()
+           if not row.get("verified")]
+    # A run that established nothing is a failed probe, not a quiet success:
+    # the exit code is what a script (and the operator reading the log) sees.
+    return 0 if (record.get("shapes") and not bad) else 1
+
+
+def capture_dirs_for(args) -> list:
+    """Where ``--status`` reads captures from: ``--capture`` wins if given."""
+    from . import eln_probe
+    if getattr(args, "capture", ""):
+        from pathlib import Path
+        return [Path(args.capture).expanduser()]
+    return eln_probe.capture_dirs()
