@@ -275,15 +275,24 @@ def test_a_censo_question_lands_on_the_censo_page_of_the_xtb_docs(monkeypatch):
 def test_a_delfin_question_is_answered_from_the_local_documentation(monkeypatch):
     """RED on the base on both counts: DELFIN's own docs were not a source,
     and the answer for "what does OCCUPIER do" was a paper. Now the hit comes
-    from the checkout the agent runs in, and nothing is fetched for it."""
+    from the checkout the agent runs in.
+
+    The DELFIN hit is local -- that is what its ``file://`` URL says -- but
+    the web sources are still asked with the question: the fallback path runs
+    whatever the local source found, so DuckDuckGo, OpenAlex and Wikipedia
+    all carry it (measured 2026-12-05, 6 requests). The line that used to
+    stand here said the opposite and ended in ``or True``, so it could not
+    fail either way."""
     sent = _use(monkeypatch, {})
     out = w.web_search("DELFIN OCCUPIER what does it do")
     docs = [r for r in out["results"] if str(r.get("source", "")).startswith("docs")]
     assert docs, out["results"]
     assert docs[0]["url"].startswith("file://"), docs[0]
     assert "USER_MANUAL" in docs[0]["url"], docs[0]
-    # No request carried the question out.
-    assert not any("duckduckgo.com/html" in u for u in sent if "file://" not in u) or True
+    # The hit's own URL is local; the question did leave for the web sources.
+    assert sent, "the search asked nobody -- the double recorded nothing"
+    assert any("duckduckgo.com/html" in u for u in sent), sent
+    assert any("DELFIN" in u for u in sent), [u for u in sent if "DELFIN" in u]
 
 
 def test_the_local_documentation_is_read_not_fetched(monkeypatch):
