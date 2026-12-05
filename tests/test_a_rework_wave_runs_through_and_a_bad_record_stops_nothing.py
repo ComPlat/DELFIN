@@ -130,6 +130,18 @@ def test_no_operator_repository_starts_nothing_and_says_which_key(world):
     assert "agent.swarm.rework_repo" in out[0]["error"]
 
 
+def test_an_empty_dot_git_is_not_the_operators_repository(world, tmp_path):
+    """An empty ``.git`` directory passes ``exists()``; git cannot work
+    there, so no wave is started in it."""
+    fake = tmp_path / "not-a-repo"
+    (fake / ".git").mkdir(parents=True)
+    world["cfg"]["repo"] = str(fake)
+    _record(world, verdicts=["REWORK"])
+    out = guard._rework_wave_starts()
+    assert world["starts"] == []
+    assert "is not a git repository" in out[0]["error"]
+
+
 @pytest.mark.parametrize("bad", [
     {"verdicts": ["REWORK"], "branch": "x", "findings": []},          # no pr
     dict(_RECORD, pr=9001, verdicts=5),
