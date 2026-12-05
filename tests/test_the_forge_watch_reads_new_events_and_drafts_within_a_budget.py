@@ -407,3 +407,19 @@ def test_a_malformed_number_is_skipped_not_raised(forge, capsys, monkeypatch):
     # The control: the well-formed entry beside it was still read.
     assert "x/y:issue:11" in _state(forge).get("handled", {}), _state(forge)
     assert not any("not-a-number" in str(k) for k in _state(forge)["handled"])
+
+
+def test_a_space_around_a_comma_does_not_break_the_pass(forge, capsys):
+    """``--repos "x/y"`` written with padding is the same repository.
+
+    ``cli_forge._repos`` strips each name, but the pass's own watermark and
+    allowlist lookups used the unstripped spelling: the allowlist check
+    passed on ``" x/y"`` only after the caller stripped it, and the per-repo
+    read map was keyed on the raw list, so a padded name raised ``KeyError``
+    out of the pass and the daemon's loop (which catches only ``ForgeError``)
+    stopped. Fails if the pass stops reading one normalised list.
+    """
+    assert _run(["forge", "watch", "--once", "--repos", " x/y "]) == 0
+    out = capsys.readouterr()
+    assert "nothing new" in out.out, out.out + out.err
+    assert "x/y" in _state(forge).get("repos", {}), _state(forge)

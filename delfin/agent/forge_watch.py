@@ -916,13 +916,18 @@ def run_once(repos: Iterable[str], *, dry_run: bool = False,
         return []
     state = load_state()
     done = handled(state)
-    first_pass = [r for r in repos if not _repo_seen(state, r).get("last_seen")]
+    # One stripped, de-duplicated list is the whole pass's view of *repos*:
+    # spacing around a comma (``--repos "x/y, x/z"``) must not make the
+    # allowlist check pass on one spelling and the settings lookup miss on
+    # another.
+    ordered = list(dict.fromkeys(str(r).strip() for r in repos))
+    first_pass = [r for r in ordered if not _repo_seen(state, r).get("last_seen")]
     read_from = {r: (since or str(_repo_seen(state, r).get("last_seen") or ""))
-                 for r in repos}
+                 for r in ordered}
     # The issues read takes one ``since``; the repositories of a pass are
     # read one at a time so each gets its own watermark.
     events: list[Event] = []
-    for repo in dict.fromkeys(str(r).strip() for r in repos):
+    for repo in ordered:
         events.extend(poll([repo], read_from[repo], runner=runner))
     if dry_run:
         return [Draft(event=e.as_dict(), skipped="dry run") for e in events]
@@ -934,7 +939,6 @@ def run_once(repos: Iterable[str], *, dry_run: bool = False,
     #: the next pass re-reads that window instead of one that has moved past
     #: an undrafted item.
     pending: dict[str, int] = {}
-    ordered = list(dict.fromkeys(str(r).strip() for r in repos))
     for event in events:
         if event.id in done:
             continue
