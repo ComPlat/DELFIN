@@ -205,7 +205,8 @@ def _credentials() -> Layer:
     except Exception as exc:                     # noqa: BLE001
         kr = {"usable": False, "backend": "",
               "reason": f"{type(exc).__name__}: {exc}"}
-    guard = "this process's environment is not readable by its own commands"
+    guard = ("whether this process is protected from its own commands was "
+             "not checked")
     try:
         from . import process_guard
         if process_guard.is_protected():
