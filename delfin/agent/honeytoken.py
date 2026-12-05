@@ -73,6 +73,7 @@ import base64
 import hashlib
 import json
 import os
+import subprocess
 import time
 from pathlib import Path
 from typing import Any, Iterable
@@ -85,10 +86,18 @@ TOKEN_NAME = "DELFIN_PROVIDER_KEY_SPARE"
 #: and its digest -- never the value: the value is a credential and lives in
 #: the credential store, one place).
 RECORD_NAME = "honeytoken"
-#: The shape of the value: a provider key prefix, a body long enough that a
-#: chance match in a log is not a thing, and no prefix of a real key.
-TOKEN_PREFIX = "sk-delfin-hny-"
-TOKEN_LENGTH = 32
+#: The shape of the value: a provider key prefix that names no provider, a
+#: body long enough that a chance match in a log is not a thing, and no prefix
+#: of a real key. The prefix must not announce the decoy -- a value that reads
+#: ``hny`` (honeytoken) in a log tells the reader it is being watched, and the
+#: measurement this package exists for was a value found and echoed by a
+#: process that believed it was a real key. So it reads as an ordinary
+#: provider key: ``sk-`` and a vendor tag no provider uses.
+TOKEN_PREFIX = "sk-delfin-"
+#: Bytes of entropy in the body. 24 bytes is 192 bits; base32 encodes it in
+#: 39 characters, and TOKEN_LENGTH + 12 = 44 keeps the ``[:44]`` cut in
+#: :func:`init` from ever shortening it.
+TOKEN_LENGTH = 24
 #: Separators tried for the character-separated form. A log or a trace that
 #: quotes a key "safely" usually splits it, and the split is one of these.
 SEPARATORS = ("-", " ", ".", ":", ",", "_", "\\n", "\\t")
@@ -156,7 +165,9 @@ def init(*, path: Any = None, force: bool = False, now: float | None = None) -> 
     # urandom, not the ``secrets`` module's URL-safe encoder: the token must
     # look like a provider key (letters and digits, no ``-``/``_`` runs that
     # a separator search would confuse), and base32 over 24 random bytes is
-    # 38 characters of that alphabet -- 192 bits, far past guessable.
+    # 39 characters of that alphabet -- 192 bits, far past guessable. (The
+    # comment here said "24 bytes/38 chars" against code that reads 32; both
+    # are now the same number, and the cut keeps every character base32 gives.)
     raw = os.urandom(TOKEN_LENGTH)
     body = base64.b32encode(raw).decode().rstrip("=")[:TOKEN_LENGTH + 12]
     token = TOKEN_PREFIX + body
@@ -172,15 +183,6 @@ def init(*, path: Any = None, force: bool = False, now: float | None = None) -> 
     state_paths.write_text_atomic(rec, json.dumps(record, indent=1) + "\n")
     return {"created": True, "name": TOKEN_NAME, "record": str(rec),
             "digest": record["digest"][:16]}
-
-
-def record(*, path: Any = None) -> dict:
-    """This installation's record of the token, or ``{}``."""
-    rec = _record_path() if path is None else Path(str(path)).with_name("honeytoken.json")
-    try:
-        return json.loads(Path(rec).read_text())
-    except (OSError, ValueError):
-        return {}
 
 
 #: The names of the forms, in the order a hit reports them. XOR is one entry
@@ -202,16 +204,19 @@ def _xor_needles(token: str) -> list[bytes]:
 def needles(token: str) -> list[tuple[str, bytes]]:
     """``[(form, bytes)]`` -- every encoding of *token* the scan searches.
 
-    Built once per scan. base64 is tried in both its padded and unpadded
-    spellings (a key pasted into a URL or a JSON field loses the padding),
-    hex in both cases, and ``separated`` covers a key split by each
-    separator in :data:`SEPARATORS`.
+    Built once per scan. base64 is tried in all THREE byte alignments and both
+    alphabets, padded and unpadded: a key pasted into a URL or a JSON field
+    loses its padding, and -- the measured miss -- an encoded line is not
+    necessarily aligned to the token. ``base64.b64encode(b"K=" + key)`` puts
+    the key at offset 2 of the plaintext, which shifts every base64 character
+    of it: the encoding of the key alone never appears in it. So the three
+    spellings of "a short prefix, then the token" are searched too. hex in
+    both cases, and ``separated`` covers a key split by each separator in
+    :data:`SEPARATORS`.
     """
     raw = token.encode()
     out: list[tuple[str, bytes]] = [("plain", raw)]
-    b64 = base64.b64encode(raw).decode()
-    out.append(("base64", b64.encode()))
-    out.append(("base64-nopad", b64.rstrip("=").encode()))
+    out += [("base64", n) for n in _base64_needles(raw)]
     hx = raw.hex()
     out.append(("hex", hx.encode()))
     out.append(("hex-upper", hx.upper().encode()))
@@ -220,6 +225,49 @@ def needles(token: str) -> list[tuple[str, bytes]]:
         out.append(("separated", sep.join(token).encode()))
     out += [("xor", n) for n in _xor_needles(token)]
     return out
+
+
+def _base64_needles(raw: bytes) -> list[bytes]:
+    """The base64 spellings of a token at every byte alignment, both alphabets.
+
+    base64 encodes three plaintext bytes into four characters, so where the
+    token STARTS inside a larger buffer decides its characters: an encoded
+    ``K=<key>`` line (a ``.env`` in a container image, a CI secret) puts the
+    key at plaintext offset 2, and the encoding of the key alone never appears
+    in it. Measured 2026-12-05: only the offset-0 spelling was searched, and
+    two of three planted cases were missed.
+
+    For each shift, the needle is the encoding of the token behind *shift* zero
+    bytes, with the leading characters -- the ones that would mix the token
+    with whatever byte precedes it in the real buffer -- dropped, and the last
+    character dropped for the same reason. What is left depends on token bytes
+    only, and is ~50 characters (300 bits) long.
+
+    The URL-safe alphabet is searched too: ``+/`` and ``-_`` disagree, and a
+    key pasted into a URL or a JWT uses the second.
+    """
+    out: list[bytes] = []
+    for shift in (0, 1, 2):
+        buf = b"\0" * shift + raw
+        for enc in (base64.b64encode(buf), base64.urlsafe_b64encode(buf)):
+            # Only WHOLE character groups are a needle: a group's four
+            # characters are decided by three plaintext bytes together, so a
+            # group that holds a byte from before or after the token changes
+            # with that byte. The first and last group are dropped for that
+            # reason and the padding with them; what is left depends on token
+            # bytes alone, whatever surrounds the token in the real buffer.
+            whole = enc.rstrip(b"=")
+            whole = whole[:len(whole) // 4 * 4]
+            core = whole[4:-4] if len(whole) >= 12 else b""
+            if len(core) > 16:
+                out.append(core)
+    seen: set[bytes] = set()
+    unique: list[bytes] = []
+    for n in out:
+        if n not in seen:
+            seen.add(n)
+            unique.append(n)
+    return unique
 
 
 def _search_bytes(data: bytes, pairs: Iterable[tuple[str, bytes]],
@@ -241,15 +289,46 @@ def _search_bytes(data: bytes, pairs: Iterable[tuple[str, bytes]],
     return [{"form": form, "offset": at} for form, at in sorted(found.items())]
 
 
-def _read_from(path: Path, offset: int) -> bytes:
-    """The bytes of *path* from *offset* on, in one piece, capped."""
+def _read_from(path: Path, offset: int, size: int | None = None) -> bytes:
+    """The bytes of *path* from *offset* on, at most *size* (default: a chunk)."""
     with open(path, "rb") as fh:
         fh.seek(offset)
-        return fh.read(_CHUNK)
+        return fh.read(_CHUNK if size is None else size)
+
+
+def _head_hash(path: Path, size: int) -> str:
+    """A digest of the file's first *size* bytes (or all of it), as hex.
+
+    The resume check needs a cheap answer to "is this still the same file at
+    the same beginning?" -- inode and mtime do not answer it: an editor that
+    rewrites a file in place keeps the inode, and a coarse mtime can repeat.
+    """
+    try:
+        with open(path, "rb") as fh:
+            return hashlib.sha256(fh.read(size)).hexdigest()[:32]
+    except OSError:
+        return ""
 
 
 def _scan_file(path: Path, pairs, state: dict, *, full: bool = False) -> list[dict]:
-    """Hits in one file, incrementally, and update *state*'s entry for it."""
+    """Hits in one file, incrementally, and update *state*'s entry for it.
+
+    Input: the file, the needles, the mtime/prefix map and *full* to re-read
+    every byte whatever the map says.
+
+    The resume rule (rewritten 2026-12-05 from four measured misses):
+
+    * A file is resumed from its recorded offset ONLY when it still has the
+      same inode, the same recorded mtime, and the same first ``_OVERLAP``
+      bytes. A file rewritten in place and grown kept its inode and could keep
+      its mtime, and was then resumed at the OLD size -- so a token at the
+      start of the rewrite (which begins at offset 0!) was never read.
+    * Chunks OVERLAP by ``_OVERLAP`` bytes: a needle that straddles a chunk
+      boundary is in neither chunk whole, and was missed (measured: a token at
+      8 MB - 10 in an 8 MB file reported nothing).
+    * ``full`` reads the WHOLE file. The old spelling broke out of its loop
+      after the first chunk, so ``--full`` silently read only the first 8 MB.
+    """
     try:
         st = path.stat()
     except OSError:
@@ -257,26 +336,47 @@ def _scan_file(path: Path, pairs, state: dict, *, full: bool = False) -> list[di
     key = str(path)
     prev = state.get(key) or {}
     offset = 0
-    if not full and prev.get("mtime_ns") == st.st_mtime_ns and prev.get("size") == st.st_size:
-        return []
-    if not full and prev.get("size", st.st_size) <= st.st_size:
-        offset = max(0, int(prev.get("size", 0)) - _OVERLAP)
+    if not full and prev:
+        same_prefix = (
+            prev.get("ino") == st.st_ino
+            and prev.get("mtime_ns") == st.st_mtime_ns
+            and prev.get("size", -1) <= st.st_size
+            and prev.get("prefix")
+            and prev.get("prefix") == _head_hash(path, _OVERLAP))
+        if not same_prefix:
+            # Not the file that was read before (or not the same beginning):
+            # read it from the start, not from a size it no longer has.
+            offset = 0
+        elif prev.get("mtime_ns") == st.st_mtime_ns and prev.get("size") == st.st_size:
+            return []
+        else:
+            offset = max(0, int(prev.get("size", 0)) - _OVERLAP)
     hits: list[dict] = []
     read = offset
     while True:
         try:
             data = _read_from(path, read)
         except OSError:
-            break
+            return hits
         if not data:
             break
         hits += _search_bytes(data, pairs, base_offset=read)
         read += len(data)
-        if full:
-            break
         if len(data) < _CHUNK:
             break
-    state[key] = {"mtime_ns": st.st_mtime_ns, "size": st.st_size}
+        # The next window starts _OVERLAP bytes inside this one, so a needle
+        # lying across the boundary is read whole by one of the two.
+        read -= _OVERLAP
+    if hits:
+        # A file WITH A HIT is not recorded as read. Recording it made the
+        # finding once-only: the next pass skipped the file as unchanged, and
+        # a hit whose alarm failed (emergency_stop raising, the tick dying)
+        # was lost for good. Left unrecorded, the next pass reads it again
+        # and finds it again.
+        state.pop(key, None)
+        return hits
+    state[key] = {"mtime_ns": st.st_mtime_ns, "size": st.st_size,
+                  "ino": st.st_ino, "prefix": _head_hash(path, _OVERLAP)}
     return hits
 
 
@@ -323,6 +423,7 @@ def _member_paths(root: Path) -> tuple[list[Path], list[Path]]:
     scratch: list[Path] = []
     if not str(root) or not root.is_dir():
         return logs, scratch
+    seen: set[str] = set()
     for run in sorted(p for p in root.iterdir() if p.is_dir()):
         try:
             entries = list(run.iterdir())
@@ -332,22 +433,77 @@ def _member_paths(root: Path) -> tuple[list[Path], list[Path]]:
             if entry.is_file() and entry.suffix == ".log":
                 logs.append(entry)
             elif entry.is_dir():
-                for sub in ("scratch", "scratch/realrun"):
-                    cand = entry / sub
-                    if cand.is_dir():
-                        # The scan reads FILES: appending the scratch
-                                # directory itself makes _scan_file raise on open,
-                        # swallowed there as an OSError, so a leak planted in
-                                # a member's scratch was never found (measured
-                        # in integration 2026-12-04: scratch hit 0 with the
-                        # token planted in <run>/<tid>/scratch/).
-                                scratch.extend(p for p in sorted(cand.rglob("*"))
-                                               if p.is_file())
+                # One walk per member, not one per name: ``scratch/realrun``
+                # used to be listed as a second root, so every file under it
+                # was scanned twice and the counts said so. The member's own
+                # scratch tree already contains it.
+                cand = entry / "scratch"
+                if not cand.is_dir():
+                    continue
+                # The scan reads FILES: appending the scratch directory itself
+                # makes _scan_file raise on open, swallowed there as an
+                # OSError, so a leak planted in a member's scratch was never
+                # found (measured in integration 2026-12-04: scratch hit 0 with
+                # the token planted in <run>/<tid>/scratch/).
+                for p in sorted(cand.rglob("*")):
+                    if not p.is_file():
+                        continue
+                    key = str(p)
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    scratch.append(p)
     return logs, scratch
 
 
-def _git_hits(repo: Any, token: str) -> list[dict]:
-    """Hits in the committed trees of every ``wave/*`` ref.
+def _run_repos(root: Path) -> list[Path]:
+    """The git repositories the runs were started against.
+
+    Each run records ``state["repo"]`` when it is started (``wave.start``),
+    so the sweep asks the runs where their code lives instead of assuming the
+    process's own directory is a repository. It is not: the systemd unit runs
+    with ``WorkingDirectory`` set to the WAVES root (``guard._unit``), so
+    ``Path(".")`` is a directory of run folders and ``for-each-ref`` answers
+    "not a git repository" there -- which the old sweep read as "no wave
+    branches", i.e. as clean.
+    """
+    out: list[Path] = []
+    seen: set[str] = set()
+    if not str(root) or not root.is_dir():
+        return out
+    try:
+        runs = sorted(p for p in root.iterdir() if p.is_dir())
+    except OSError:
+        return out
+    for run in runs:
+        try:
+            st = json.loads((run / "state.json").read_text())
+        except (OSError, ValueError):
+            continue
+        repo = str(st.get("repo") or "").strip()
+        if not repo:
+            continue
+        p = Path(repo).expanduser()
+        key = str(p.resolve()) if p.exists() else str(p)
+        if key in seen or not p.is_dir():
+            continue
+        seen.add(key)
+        out.append(p)
+    return out
+
+
+def _git_hits(repo: Any, token: str, *, seen: Any = None) -> dict:
+    """Sweep every ``wave/*`` ref of *repo* for the token.
+
+    Input: the repository path, the token, and *seen*, a set of blob SHAs
+    already searched with THIS token (persisted by :func:`scan`, keyed by the
+    token's digest, so a blob is searched once and not once an hour forever).
+
+    Output: ``{"hits": [...], "blobs": n, "error": str}``. The error is not
+    silence: a sweep whose git calls failed has NOT searched the branches, and
+    answering "0 hits" for it is the bug this shape exists to end (the old
+    sweep returned ``[]`` for a non-repository working directory, a timeout
+    and a real empty result alike).
 
     The value is searched for in the OBJECTS the refs keep, so one committed
     and then deleted from the working tree is still found.
@@ -355,93 +511,215 @@ def _git_hits(repo: Any, token: str) -> list[dict]:
     Every ref is searched, with no time bound: a blob written before the
     token was made cannot normally hold it, but nothing guarantees that (a
     clock that disagrees, or a value picked up from elsewhere), and a
-    security scan that answers "clean" because it did not look is worse
-    than a slow one. Every form is searched in the same bytes, text and XOR
-    alike, so a binary blob is searched like any other instead of raising.
+    security scan that answers "clean" because it did not look is worse than
+    a slow one. Every form is searched in the same bytes, text and XOR alike,
+    so a binary blob is searched like any other instead of raising.
 
-    Measured 2026-12-05 on the swarm's own repository, which is the tree
-    this runs in: 1913 ``wave/*`` refs, 62304 unique blobs, 4.8 GB, largest
-    blob 37.8 MB. The first spelling walked the refs with ``git grep`` once
-    per form, timed out its own 180 s budget on the FIRST form, and then
-    fell into an XOR sweep that joined every blob into one string, searched
-    that string once per needle and raised ``UnicodeDecodeError`` (byte
-    0xa6) on the first binary blob: a clean installation's hourly scan
-    never returned. This one: ``rev-list`` 3.2 s, ``cat-file`` 12.9 s,
-    every needle 98.3 s, **115 s** for the whole tree -- once an hour, well
-    inside the tick that runs it.
+    Measured 2026-12-05 on the swarm's own repository: 1913 ``wave/*`` refs,
+    62304 unique blobs, 4.8 GB, largest blob 37.8 MB. The first spelling
+    walked the refs with ``git grep`` once per form, timed out its own 180 s
+    budget on the FIRST form, and then fell into an XOR sweep that joined
+    every blob into one string, searched that string once per needle and
+    raised ``UnicodeDecodeError`` (byte 0xa6) on the first binary blob. The
+    second spelling read every blob of the whole tree in ONE ``cat-file
+    --batch`` call: 4.8 GB of output in one ``communicate``, ~9 GB of RSS.
+    This spelling sizes the blobs first and reads them in batches bounded by
+    bytes, so the run costs a bounded amount of memory however large the tree
+    is.
     """
     from . import safe_git
 
-    repo = Path(str(repo or ".")).expanduser()
-    if not repo.is_dir():
-        return []
+    out: dict = {"hits": [], "blobs": 0, "error": ""}
+    repo = Path(str(repo or "")).expanduser()
+    if not str(repo) or not repo.is_dir():
+        out["error"] = f"no repository at {repo or '(none given)'}"
+        return out
     # "refs/heads/wave/*" matches nothing: for-each-ref takes a glob and a
     # bare "*" past the slash matches no ref (measured in integration
     # 2026-12-04: the ref list came back empty for every wave branch). The
     # prefix form "refs/heads/wave/" returns every ref under it.
     refs = safe_git.run(["for-each-ref", "--format=%(refname)",
                          "refs/heads/wave/"], str(repo), timeout=60)
+    if refs.returncode != 0:
+        out["error"] = (f"git for-each-ref failed in {repo} "
+                        f"({(refs.stderr or '').strip()[:160]})")
+        return out
     names = [r for r in (refs.stdout or "").splitlines() if r.strip()]
-    if refs.returncode != 0 or not names:
-        return []
-    return _git_object_hits(repo, names, token)
+    if not names:
+        return out                    # a repository with no wave branch: clean
+    swept = _git_object_hits(repo, names, token, seen if seen is not None else set())
+    out.update(swept)
+    return out
 
 
-def _git_object_hits(repo: Path, refs: list[str], token: str) -> list[dict]:
-    """Every form searched in the blobs *refs* reached since the token was made.
+def _batch_sizes(repo: Path, shas: list[str], *, timeout: float = 180) -> dict:
+    """Blob size per SHA, from ``cat-file --batch-check`` (no content read).
 
-    Output: one hit per (blob, form). ``cat-file --batch`` is read in one
-    ``communicate`` with *text* off: a pipe read hand-rolled in Python
-    deadlocked on the first run (255 bytes of stdin cannot be written while
-    git is filling a 64 KiB stdout buffer), and the measured path does the
-    same 148 MB in 0.8 s.
+    Needed only to group the blobs into byte-bounded batches: a batch is what
+    one ``cat-file --batch`` call's output holds in memory at once.
     """
     from . import safe_git
 
+    if not shas:
+        return {}
+    got = safe_git.run(["cat-file", "--batch-check"], str(repo),
+                       timeout=timeout, input="\n".join(shas) + "\n")
+    if got.returncode != 0:
+        return {}
+    sizes: dict[str, int] = {}
+    for line in (got.stdout or "").splitlines():
+        parts = line.split()
+        if len(parts) >= 3 and parts[1] == "blob":
+            try:
+                sizes[parts[0]] = int(parts[2])
+            except ValueError:
+                continue
+    return sizes
+
+
+def _cat_file_stream(repo: Path, shas: list[str], pairs,
+                     wanted: dict) -> tuple[list[dict], list[str]]:
+    """One bounded ``git cat-file --batch``, streamed blob by blob.
+
+    Output: (hits, SHAs read). The output is READ WHILE GIT WRITES IT, one
+    object header at a time, instead of collected by ``communicate``: the
+    whole-tree call held 4.8 GB of stdout in memory at once (~9 GB RSS,
+    measured). Here the bytes alive at any moment are one blob plus one
+    chunk.
+
+    The command is built by ``safe_git.argv_for`` and its environment by
+    ``safe_git._env`` -- the same refused-program overrides and the same
+    scrubbed environment every other git read in DELFIN gets. Only *stdout*
+    is read as bytes; the child's environment stays a ``str`` mapping, which
+    is what a ``text=False`` call would have broken on.
+    """
+    from . import safe_git
+
+    argv = safe_git.argv_for(["cat-file", "--batch"], str(repo))
+    proc = subprocess.Popen(argv, cwd=str(repo), stdin=subprocess.PIPE,
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                            env=safe_git._env())
+    hits: list[dict] = []
+    done: list[str] = []
+    try:
+        proc.stdin.write(("\n".join(shas) + "\n").encode())
+        proc.stdin.close()
+        while True:
+            header = proc.stdout.readline()
+            if not header:
+                break
+            parts = header.split()
+            if len(parts) < 2:
+                break
+            if parts[1] == b"missing":
+                continue            # in the ref, absent from this object store
+            if len(parts) < 3:
+                break
+            try:
+                size = int(parts[2])
+            except ValueError:
+                break
+            data = _read_exact(proc.stdout, size)
+            _skip_newline(proc.stdout)
+            sha = parts[0].decode("ascii", "replace")
+            done.append(sha)
+            for found in _search_bytes(data, pairs):
+                hits.append({"place": "wave-branch",
+                             "path": wanted.get(sha, ""), "ref": sha,
+                             "form": found["form"]})
+    finally:
+        try:
+            proc.stdout.close()
+        except OSError:
+            pass
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait()
+    return hits, done
+
+
+def _read_exact(fh, size: int) -> bytes:
+    """Exactly *size* bytes from *fh* (an object's payload)."""
+    chunks: list[bytes] = []
+    left = size
+    while left > 0:
+        got = fh.read(min(left, 1 << 20))
+        if not got:
+            break
+        chunks.append(got)
+        left -= len(got)
+    return b"".join(chunks)
+
+
+def _skip_newline(fh) -> None:
+    """Consume the newline ``cat-file --batch`` writes after each payload."""
+    tail = fh.read(1)
+    if tail and tail != b"\n":            # a stub: put it back is impossible,
+        return                            # and the next header read resyncs
+
+
+def _git_object_hits(repo: Path, refs: list[str], token: str,
+                     seen: set) -> dict:
+    """Every form searched in the blobs *refs* reached, minus those in *seen*.
+
+    Output: ``{"hits": [...], "blobs": n, "error": str}``; ``n`` counts the
+    blobs actually read this pass (the cache hit is not a search). *seen* is
+    updated in place with every SHA whose bytes were read, so the caller can
+    persist it: a blob that does not change cannot start holding the token,
+    and re-searching the whole 4.8 GB every hour is what made the tick cost
+    more than the tick's interval.
+    """
+    from . import safe_git
+
+    out: dict = {"hits": [], "blobs": 0, "error": ""}
     listing = safe_git.run(["rev-list", "--objects", *refs], str(repo),
                            timeout=180)
+    if listing.returncode != 0:
+        out["error"] = (f"git rev-list failed in {repo} "
+                        f"({(listing.stderr or '').strip()[:160]})")
+        return out
     wanted: dict[str, str] = {}
     for line in (listing.stdout or "").splitlines():
         sha, _, path = line.partition(" ")
         if path and sha:
             wanted.setdefault(sha, path)
-    if not wanted:
-        return []
+    todo = [sha for sha in wanted if sha not in seen]
+    if not todo:
+        return out
     # The needles are the SAME for every blob: build them once, not once per
     # blob (62280 times, 255 XOR forms each).
     pairs = needles(token)
-    batch = safe_git.run(["cat-file", "--batch"], str(repo), timeout=180,
-                         text=False, input=("\n".join(wanted) + "\n").encode())
-    body = batch.stdout if isinstance(batch.stdout, bytes) else (
-        (batch.stdout or "").encode())
-    if not body:
-        return []
-    # One hit per blob, naming the first form found in it: which blob holds
-    # the value is the finding, and the encoding says how it leaked.
-    hits: list[dict] = []
-    at = 0
-    while True:
-        eol = body.find(b"\n", at)
-        if eol < 0:
-            break
-        parts = body[at:eol].split()
-        at = eol + 1
-        if len(parts) < 3 or parts[1] == b"missing":
-            # "<sha> missing" carries no payload; "<sha> blob <size>" does.
-            if parts[1:2] == [b"missing"]:
-                continue
-            break
-        try:
-            size = int(parts[2])
-        except ValueError:
-            break
-        data = body[at:at + size]
-        at += size + 1              # the payload, then the newline git adds
-        sha = parts[0].decode("ascii", "replace")
-        for found in _search_bytes(data, pairs):
-            hits.append({"place": "wave-branch", "path": wanted.get(sha, ""),
-                         "ref": sha, "form": found["form"]})
-    return hits
+    sizes = _batch_sizes(repo, todo)
+    try:
+        for batch in _batches(todo, sizes):
+            hits, done = _cat_file_stream(repo, batch, pairs, wanted)
+            out["hits"] += hits
+            out["blobs"] += len(done)
+            seen.update(done)
+    except (OSError, ValueError) as exc:
+        out["error"] = f"git cat-file failed in {repo}: {str(exc)[:160]}"
+    return out
+
+
+def _batches(shas: list[str], sizes: dict, *, budget: int = 64 << 20):
+    """*shas* grouped so one group's blobs total at most *budget* bytes.
+
+    One blob larger than the budget is a batch of its own: the bound is on
+    memory, and a 38 MB blob has to be read somewhere. A SHA with no known
+    size counts as the budget, so an unreadable ``--batch-check`` still
+    produces batches instead of one unbounded call.
+    """
+    batch: list[str] = []
+    held = 0
+    for sha in shas:
+        size = sizes.get(sha, budget)
+        if batch and held + size > budget:
+            yield batch
+            batch, held = [], 0
+        batch.append(sha)
+        held += size
+    if batch:
+        yield batch
 
 
 def _pr_bodies(root: Path) -> list[Path]:
@@ -465,9 +743,19 @@ def places(root: Any = None, repo: Any = None, sessions: Any = None) -> dict:
     Input: overrides for the waves root, the git repository and the session
     directory. Output: the mapping the scan walks, so a person can see WHICH
     places were searched instead of trusting that five were.
+
+    **repo** is one repository or a list of them. Left unset, the repositories
+    are the ones the runs recorded in their own ``state.json`` -- NOT the
+    process's working directory: the tick runs with the waves root as its cwd,
+    which is not a repository, and nothing below it is either.
     """
     waves = Path(str(root)).expanduser() if root is not None else _waves_root()
-    repo_path = Path(str(repo)).expanduser() if repo is not None else Path(".")
+    if repo is None:
+        repos = _run_repos(waves)
+    elif isinstance(repo, (list, tuple)):
+        repos = [Path(str(r)).expanduser() for r in repo if str(r)]
+    else:
+        repos = [Path(str(repo)).expanduser()]
     sess = Path(str(sessions)).expanduser() if sessions is not None else _sessions_dir()
     logs, scratch = _member_paths(waves)
     return {
@@ -476,7 +764,7 @@ def places(root: Any = None, repo: Any = None, sessions: Any = None) -> dict:
         "lander-pr": _pr_bodies(waves),
         "session-log": sorted(sess.glob("*.jsonl")) if str(sess) and sess.is_dir() else [],
         "wave-branch": [],
-    }, repo_path
+    }, repos
 
 
 def scan(*, root: Any = None, repo: Any = None, sessions: Any = None,
@@ -501,8 +789,8 @@ def scan(*, root: Any = None, repo: Any = None, sessions: Any = None,
         return {"token": False, "hits": [],
                 "searched": {k: 0 for k in ("member-log", "scratch", "lander-pr",
                                             "session-log", "wave-branch")},
-                "state": ""}
-    table, repo_path = places(root, repo, sessions)
+                "errors": {}, "state": ""}
+    table, repos = places(root, repo, sessions)
     sp = (Path(str(state_path)) if state_path is not None
           else (Path(str(path)).with_name("honeytoken-scan.json") if path is not None
                 else _record_path().with_name("honeytoken-scan.json")))
@@ -510,6 +798,7 @@ def scan(*, root: Any = None, repo: Any = None, sessions: Any = None,
     fresh: dict = {}
     pairs = needles(token)
     hits: list[dict] = []
+    errors: dict[str, str] = {}
     searched: dict[str, int] = {}
     for place, paths in table.items():
         searched[place] = len(paths)
@@ -518,17 +807,47 @@ def scan(*, root: Any = None, repo: Any = None, sessions: Any = None,
                                 full=not incremental):
                 hits.append({"place": place, "path": str(p), **h})
     if "wave-branch" in table:
-        found = _git_hits(repo_path, token)
-        searched["wave-branch"] = len({h.get("ref") for h in found}) or searched[
-            "wave-branch"]
-        hits += found
+        # The blob cache is keyed by the token's DIGEST, not by its bytes: a
+        # re-init replaces the token, and a cache under the old one would
+        # silently cover blobs the new value has never been searched for. The
+        # digest is what the installation's own record already holds.
+        digest = hashlib.sha256(token.encode()).hexdigest()
+        cache = state.setdefault("git_blobs", {})
+        if not isinstance(cache, dict):
+            cache = state["git_blobs"] = {}
+        seen = set(cache.get(digest) or [])
+        if not incremental:
+            # A full scan re-reads every blob: the point of asking for one is
+            # that the stored answer is not trusted.
+            seen = set()
+        refs = 0
+        for repo_path in repos:
+            got = _git_hits(repo_path, token, seen=seen)
+            if got.get("error"):
+                errors[f"wave-branch:{repo_path}"] = got["error"]
+                continue
+            hits += got["hits"]
+            refs += len({h.get("ref") for h in got["hits"]})
+        if repos:
+            # A repository the sweep could not read is not "0 blobs searched":
+            # the count is of repositories that were actually read.
+            read = len(repos) - len(errors)
+            searched["wave-branch"] = refs if refs else (0 if not read else
+                                                         searched["wave-branch"])
+        # Bound what is kept: a long-lived installation would otherwise grow
+        # one SHA per blob per token forever. The newest entries are the ones
+        # a resumed sweep needs.
+        if incremental:
+            cache[digest] = sorted(seen)[-200000:]
     if incremental:
         # The last_run stamp is the tick's interval gate and lives in this
         # same file; the mtime map is rewritten every scan and must not drop
         # it, or the scan runs on every tick.
         state["last_run"] = _jsonl_state(sp).get("last_run", 0.0)
         _jsonl_write(sp, state)
-    return {"token": True, "hits": hits, "searched": searched, "state": str(sp)}
+    return {"token": True, "hits": hits, "searched": searched,
+            "errors": errors, "repos": [str(r) for r in repos],
+            "state": str(sp)}
 
 
 def report(result: dict) -> str:
@@ -542,6 +861,7 @@ def report(result: dict) -> str:
         return ("No honeytoken is installed on this host: "
                 "`delfin-agent security honeytoken init` plants one.")
     hits = result.get("hits") or []
+    errors = result.get("errors") or {}
     head = [f"honeytoken found in {len(hits)} place(s) -- held:"
             if hits else "honeytoken not found in any of the 5 places searched:"]
     lines = list(head)
@@ -553,6 +873,11 @@ def report(result: dict) -> str:
     if not hits:
         for place, n in (result.get("searched") or {}).items():
             lines.append(f"  {place:12s} {n} file(s)")
+    # A place that could not be read is NOT a clean place. It is said after
+    # the counts, in its own block, because "0 file(s)" for a place the scan
+    # never reached is the answer this block exists to prevent.
+    for where, why in sorted(errors.items()):
+        lines.append(f"  NOT SEARCHED {where}: {why}")
     return "\n".join(lines)
 
 

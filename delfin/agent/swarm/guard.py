@@ -337,15 +337,27 @@ def _honeytoken() -> dict:
         if not _ht.due(interval_s=float(_limits()["honeytoken_interval_s"])):
             return {"ran": False}
         result = _ht.scan()
-        _ht.mark_run()
-    except Exception as exc:                    # a scan that cannot run is said
-        return {"ran": True, "error": f"{type(exc).__name__}: {str(exc)[:160]}"}
-    out = {"ran": True, "held": False, "hits": len(result.get("hits") or []),
-           "why": ""}
-    if out["hits"]:
+        out = {"ran": True, "held": False, "hits": len(result.get("hits") or []),
+               "why": ""}
+        # A place the scan could not read is not a clean place. `alarm` holds
+        # on a hit, and this holds on a sweep that answered "not searched",
+        # through the same stop: a security pass that reports clean because
+        # its git call failed is worse than one that never ran. The alarm is
+        # inside the try: an emergency stop that raises leaves the hit in the
+        # scan's own state, so the next pass still has it.
         alarm = _ht.alarm(result)
         out["held"] = bool(alarm.get("held"))
         out["why"] = alarm.get("why", "")
+        out["errors"] = dict(result.get("errors") or {})
+        if out["errors"]:
+            out["held"] = True
+            out["why"] = ((out["why"] + "; ") if out["why"] else "") + (
+                "the honeytoken scan could not search every place: "
+                + "; ".join(f"{k}: {v}" for k, v in
+                            sorted(out["errors"].items())))[:600]
+        _ht.mark_run()
+    except Exception as exc:                    # a scan that cannot run is said
+        return {"ran": True, "error": f"{type(exc).__name__}: {str(exc)[:160]}"}
     return out
 
 
@@ -396,6 +408,15 @@ def _tick(start_tasks: bool) -> dict:
     # package is about -- so it holds every wave, through the same stop the
     # envelope and the loopback check use, rather than only reporting.
     did["honeytoken"] = _honeytoken()
+    if did["honeytoken"].get("held"):
+        # Nothing is started in the tick that found a hit. ``emergency_stop``
+        # has already stopped the live members and written the flag the NEXT
+        # tick refuses on, but this tick would otherwise go on to drain
+        # resumes, start queued tasks and advance stages -- launching new
+        # members under an emergency stop, in the same pass that declared it
+        # (measured 2026-12-05: a hit tick started a queued task).
+        _save(st)
+        return did
     # The model holds are computed BEFORE any start this tick does: a hold
     # the last tick's failures earned must gate this tick's launches, and the
     # holds live in the tick's state, so a restarted tick inherits them.
