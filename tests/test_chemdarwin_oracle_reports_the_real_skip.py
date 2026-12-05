@@ -13,7 +13,7 @@ These tests run the REAL adapter object (``delfin.tools._registry.get("xtb_sp")`
 and never ask the host what it has installed: PATH is replaced by an empty
 directory, so ``shutil.which`` answers None on every machine, with or without
 xTB.  That is what makes the assertion the same in CI as on a cluster -- a
-``skipif(shutil.which("xtb"))`` would run nowhere and stay green.
+skip guarded on whether this host has ``xtb`` would run nowhere and stay green.
 
 The control case at the bottom passes on the base as well as on the branch: it
 shows the empty-PATH setup did not turn every measurement into a skip.
