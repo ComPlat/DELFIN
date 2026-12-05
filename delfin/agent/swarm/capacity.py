@@ -97,7 +97,8 @@ def _now() -> float:
 def config(cfg: dict | None = None) -> dict | None:
     """The capacity settings, or ``None`` when the decision is off.
 
-    Off is the shipped state: ``agent.swarm.capacity`` is absent, no caps are
+    Off is the shipped state: ``agent.swarm.capacity`` is ``None`` (the key is
+    declared in ``wave.settings()`` so a person can see it), no caps are
     decided from evidence, and ``agent.swarm.model_caps`` alone decides -- the
     same shape ``autoscale`` has, and for the same reason.
     """
