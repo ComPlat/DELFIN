@@ -1182,7 +1182,7 @@ def systemd_user_environment(name: str) -> bool:
         from . import contained_run as _contained
         proc = _contained.run(["systemctl", "--user", "show-environment"],
                               timeout=10)
-    except Exception:
+    except Exception:  # best-effort: a display/cleanup probe: False is 'not offered by the session', so no cleanup is attempted
         return False
     if proc.returncode != 0:
         return False
@@ -1207,7 +1207,7 @@ def unset_in_systemd_user_environment(name: str) -> bool:
         proc = _contained.run(
             ["systemctl", "--user", "unset-environment", name], timeout=10)
         return proc.returncode == 0
-    except Exception:
+    except Exception:  # best-effort: reports whether the cleanup happened; False is shown as 'not done'
         return False
 
 
