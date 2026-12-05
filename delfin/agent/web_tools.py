@@ -25,6 +25,7 @@ install (no extra ``requests`` / ``beautifulsoup4`` dependency).
 from __future__ import annotations
 
 import contextvars
+import functools
 import html as _html
 import http.client
 import ipaddress
@@ -60,6 +61,19 @@ _USER_AGENT = (
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
     "Chrome/124.0 Safari/537.36 DELFIN/1.0 (+https://kit.edu)"
 )
+# The keyless indexes are APIs with a published User-Agent policy
+# (Wikimedia: name/version plus a way to reach whoever runs the tool;
+# OpenAlex asks the same). They are told plainly which tool is calling and
+# where it lives; DuckDuckGo keeps the browser shape measured above.
+_TOOL_USER_AGENT = "DELFIN/1.0 (https://github.com/ComPlat/DELFIN) Python-urllib"
+
+
+def _user_agent_for(url: str) -> str:
+    host = (urllib.parse.urlparse(url).hostname or "").lower()
+    if host == "api.openalex.org" or host.endswith(
+            (".wikipedia.org", ".wikimedia.org")):
+        return _TOOL_USER_AGENT
+    return _USER_AGENT
 _MAX_BYTES = 1_000_000           # 1 MB cap
 _DEFAULT_TIMEOUT_S = 15
 _BLOCKED_HOST_PATTERNS = (
@@ -469,7 +483,7 @@ def _fetch_bytes(url: str, timeout_s: int,
     ``headers`` are added to the request (a keyed engine's token).
     """
     req = urllib.request.Request(
-        url, headers={"User-Agent": _USER_AGENT, "Accept": "text/html,*/*",
+        url, headers={"User-Agent": _user_agent_for(url), "Accept": "text/html,*/*",
                       **(headers or {})}
     )
     # Use the redirect-guarding opener so each hop is re-checked against the
@@ -562,6 +576,67 @@ def web_fetch(url: str, *, timeout_s: int = _DEFAULT_TIMEOUT_S) -> dict:
     }
 
 
+# ---------------------------------------------------------------------------
+# One time limit per web_search
+# ---------------------------------------------------------------------------
+#
+# A search is a chain: keyed engines, DuckDuckGo (with retries), its instant
+# answers, then OpenAlex and three Wikipedia searches for the whole query and
+# for up to two shorter ones. Each request alone is capped at ``timeout_s``;
+# without a limit on the chain a slow index cost minutes (measured with a
+# stub: 8 requests, 5.8 s at timeout_s=1). Every request of one search asks
+# ``_request_timeout`` first and gets what is left of the search's limit.
+
+#: The whole web_search call ends by this multiple of its ``timeout_s``.
+_SEARCH_LIMIT_FACTOR = 2
+
+
+@dataclass
+class _SearchBudget:
+    deadline: float
+    limit_s: float
+    reached: bool = False
+
+
+_SEARCH_BUDGET: contextvars.ContextVar = contextvars.ContextVar(
+    "delfin_web_search_budget", default=None)
+
+
+def _request_timeout(timeout_s: float) -> float | None:
+    """The timeout for the next request of the running search: *timeout_s*,
+    or what is left of the search's time limit when that is less. None once
+    the limit has passed -- the request is then not sent. Outside a search
+    (a helper called on its own) it is *timeout_s* unchanged."""
+    budget = _SEARCH_BUDGET.get()
+    if budget is None:
+        return timeout_s
+    left = budget.deadline - time.monotonic()
+    if left <= 0:
+        budget.reached = True
+        return None
+    return min(timeout_s, left)
+
+
+def _search_limit_reached() -> bool:
+    budget = _SEARCH_BUDGET.get()
+    return bool(budget and (budget.reached or time.monotonic() >= budget.deadline))
+
+
+def _within_one_time_limit(search):
+    """Run *search* under one limit of ``_SEARCH_LIMIT_FACTOR * timeout_s``
+    for all of its requests."""
+    @functools.wraps(search)
+    def run(query: str, **kwargs):
+        limit_s = _SEARCH_LIMIT_FACTOR * kwargs.get("timeout_s", _DEFAULT_TIMEOUT_S)
+        token = _SEARCH_BUDGET.set(
+            _SearchBudget(deadline=time.monotonic() + limit_s, limit_s=limit_s))
+        try:
+            return search(query, **kwargs)
+        finally:
+            _SEARCH_BUDGET.reset(token)
+    return run
+
+
 def _openalex_search(query: str, max_results: int, timeout_s: int) -> list[dict]:
     """Scholarly works from OpenAlex (key optional; mailto only if configured).
 
@@ -583,7 +658,10 @@ def _openalex_search(query: str, max_results: int, timeout_s: int) -> list[dict]
         if mail:
             params["mailto"] = mail
         url = "https://api.openalex.org/works?" + urllib.parse.urlencode(params)
-        body = _fetch_bytes(url, timeout_s)[0]
+        t = _request_timeout(timeout_s)
+        if t is None:
+            return []
+        body = _fetch_bytes(url, t)[0]
         data = json.loads(body.decode("utf-8", errors="replace"))
     except Exception:
         return []
@@ -607,13 +685,84 @@ def _openalex_search(query: str, max_results: int, timeout_s: int) -> list[dict]
     return hits
 
 
+def _wikipedia_fulltext(query: str, lang: str, max_results: int,
+                        timeout_s: int) -> list[dict]:
+    """Articles whose TEXT matches, from one Wikipedia's search API.
+
+    The opensearch below matches title prefixes only: "Chemotion ELN" finds
+    nothing there, while the full-text search finds the article that lists
+    Chemotion (measured from the Pi, 2026-12-04)."""
+    try:
+        url = f"https://{lang}.wikipedia.org/w/api.php?" + urllib.parse.urlencode({
+            "action": "query", "list": "search", "srsearch": query,
+            "srlimit": max(1, min(int(max_results), 10)), "srprop": "snippet",
+            "format": "json"})
+        t = _request_timeout(timeout_s)
+        if t is None:
+            return []
+        body = _fetch_bytes(url, t)[0]
+        found = json.loads(body.decode("utf-8", errors="replace"))["query"]["search"]
+    except Exception:
+        return []
+    hits: list[dict] = []
+    for item in found if isinstance(found, list) else []:
+        title = str((item or {}).get("title") or "").strip()
+        if not title:
+            continue
+        snippet = _html.unescape(re.sub(r"<[^>]+>", "", str(item.get("snippet") or "")))
+        hits.append({
+            "title": title,
+            "url": f"https://{lang}.wikipedia.org/wiki/"
+                   + urllib.parse.quote(title.replace(" ", "_")),
+            "snippet": snippet.strip()[:300], "source": "wikipedia"})
+    return hits
+
+
 def _wikipedia_search(query: str, max_results: int, timeout_s: int) -> list[dict]:
+    """Wikipedia articles for *query* (no key): full text in the English
+    and the German Wikipedia, then title prefixes."""
+    for lang in ("en", "de"):
+        hits = _wikipedia_fulltext(query, lang, max_results, timeout_s)
+        if hits:
+            return hits
+    return _wikipedia_titles(query, max_results, timeout_s)
+
+
+#: Words a narrowed query leaves out: they find everything or nothing.
+_FILLER = frozenset("""
+the and for with from that this what which who how why when where about into
+der die das den dem des ein eine einer eines und oder mit von für fuer über
+ueber wie was wer warum wann wo ist sind auf aus bei zum zur im in an zu
+erzähl erzaehl mir mich bitte tell me please explain erklär erklaer
+hallo hello
+""".split())
+
+
+def _narrower(query: str) -> list[str]:
+    """Shorter versions of *query* to try when it finds nothing: its first
+    three content words, then its first one. A question written out in full
+    ("Chemotion ELN elektronisches Laborbuch open source KIT ...") matches
+    no keyless index as a whole; its leading terms usually name the thing."""
+    words = [w for w in re.findall(r"[\w.+-]+", query)
+             if len(w) > 2 and w.lower() not in _FILLER]
+    out: list[str] = []
+    for n in (3, 1):
+        cand = " ".join(words[:n])
+        if cand and cand.lower() != query.strip().lower() and cand not in out:
+            out.append(cand)
+    return out
+
+
+def _wikipedia_titles(query: str, max_results: int, timeout_s: int) -> list[dict]:
     """Article titles and links from Wikipedia's opensearch (no key)."""
     try:
         url = "https://en.wikipedia.org/w/api.php?" + urllib.parse.urlencode({
             "action": "opensearch", "search": query,
             "limit": max(1, min(int(max_results), 10)), "format": "json"})
-        body = _fetch_bytes(url, timeout_s)[0]
+        t = _request_timeout(timeout_s)
+        if t is None:
+            return []
+        body = _fetch_bytes(url, t)[0]
         data = json.loads(body.decode("utf-8", errors="replace"))
         titles, descs, links = data[1], data[2], data[3]
     except Exception:
@@ -640,8 +789,11 @@ def _ddg_instant_answer(query: str, timeout_s: int) -> list[dict]:
     })
     if _check_url(url):
         return []
+    t = _request_timeout(timeout_s)
+    if t is None:
+        return []
     try:
-        body, _ctype = _fetch_bytes(url, timeout_s)
+        body, _ctype = _fetch_bytes(url, t)
         data = json.loads(body.decode("utf-8", errors="replace"))
     except Exception:
         return []
@@ -760,8 +912,11 @@ def _keyed_search(query: str, max_results: int, timeout_s: int) -> tuple[list[di
     for name, fn in _KEYED_ENGINES:
         if name not in configured:
             continue
+        t = _request_timeout(timeout_s)
+        if t is None:
+            break
         try:
-            hits = fn(query, max_results, timeout_s)
+            hits = fn(query, max_results, t)
         except Exception as exc:
             error = f"{name}: {type(exc).__name__}: {str(exc)[:80]}"
             continue
@@ -779,10 +934,16 @@ def _is_connection_reset(exc: BaseException) -> bool:
     return "connection reset" in text or "errno 104" in text or "econnreset" in text
 
 
+@_within_one_time_limit
 def web_search(query: str, *, max_results: int = 8,
                timeout_s: int = _DEFAULT_TIMEOUT_S) -> dict:
     """DuckDuckGo search: HTML result list, with an Instant-Answer fallback
-    when the HTML endpoint returns nothing (e.g. blocked by a 202 anomaly)."""
+    when the HTML endpoint returns nothing (e.g. blocked by a 202 anomaly).
+
+    Each request waits at most ``timeout_s``, and the whole call -- every
+    engine, retry and shorter query -- ends within ``2 * timeout_s``
+    (``_SEARCH_LIMIT_FACTOR``): what was found by then is returned, and the
+    result says the search stopped at its time limit."""
     if not query.strip():
         return {"error": "query must be non-empty"}
     _why = outbound_secret_reason(query)
@@ -814,15 +975,20 @@ def web_search(query: str, *, max_results: int = 8,
     _attempts = 0
     while True:
         _attempts += 1
+        _t = _request_timeout(timeout_s)
+        if _t is None:
+            return {"error": "network error: the search reached its time "
+                             f"limit of {_SEARCH_BUDGET.get().limit_s:g} s "
+                             f"before the search engine answered{keyed_note}"}
         try:
             # Tolerate a two-value _fetch_bytes: the parameter is new, and a
             # replacement that predates it (a test double, a patched build)
             # must not turn into "search failed". Status 0 then means "not
             # known", which is deliberately NOT evidence of anything below.
             try:
-                _fetched = _fetch_bytes(url, timeout_s, want_status=True)
+                _fetched = _fetch_bytes(url, _t, want_status=True)
             except TypeError:
-                _fetched = _fetch_bytes(url, timeout_s)
+                _fetched = _fetch_bytes(url, _t)
             body, ctype = _fetched[0], _fetched[1]
             status = int(_fetched[2]) if len(_fetched) > 2 else 0
             break
@@ -872,6 +1038,7 @@ def web_search(query: str, *, max_results: int = 8,
             break
 
     source = "duckduckgo-html"
+    narrowed = ""
     if not hits:
         ia = _ddg_instant_answer(query, timeout_s)
         if ia:
@@ -884,14 +1051,39 @@ def web_search(query: str, *, max_results: int = 8,
         # is the scholarly index a scientific question wants first;
         # Wikipedia's opensearch covers names and concepts. Each result
         # says which index it came from.
-        fallback = _openalex_search(query, max_results, timeout_s)
-        if fallback:
-            hits, source = fallback, "openalex"
-        else:
-            fallback = _wikipedia_search(query, max_results, timeout_s)
-            if fallback:
-                hits, source = fallback, "wikipedia"
+        #
+        # A long question finds nothing in either as a whole (Pi,
+        # 2026-12-04: "Chemotion ELN elektronisches Laborbuch open source
+        # KIT ..." -> no result, and the person got "search unavailable").
+        # Then its leading terms are tried, and the result says so. Every
+        # request draws on the search's one time limit (_request_timeout):
+        # once it is spent, no index is asked again.
+        for attempt in [query, *_narrower(query)]:
+            # Both indexes, articles first: OpenAlex alone answers an
+            # everyday question with whatever papers share a word ("Was ist
+            # eine Glovebox" -> two syntheses, Pi 2026-12-04), Wikipedia
+            # alone has no papers for a scientific one.
+            papers = _openalex_search(attempt, max_results, timeout_s)
+            articles = _wikipedia_search(attempt, max_results, timeout_s)
+            if papers and articles:
+                take = max(1, (max_results + 1) // 2)
+                hits = (articles[:take] + papers)[:max_results]
+                source = "wikipedia+openalex"
+            elif papers or articles:
+                hits = (papers or articles)[:max_results]
+                source = "openalex" if papers else "wikipedia"
+            if hits:
+                if attempt != query:
+                    narrowed = attempt
+                break
 
+    _said_empty = any(
+        phrase in text.lower() for phrase in
+        ("no results found", "keine ergebnisse", "no results for"))
+    _budget = _SEARCH_BUDGET.get()
+    limit_note = (
+        f" The search stopped at its time limit of {_budget.limit_s:g} s, so "
+        "not every index was asked." if _search_limit_reached() else "")
     if not hits:
         # "No results" and "the search engine refused to answer" look the
         # same to a caller and mean opposite things. A 202 with no result
@@ -904,9 +1096,6 @@ def web_search(query: str, *, max_results: int = 8,
         # back that way. A 200 needs care -- a query with genuinely nothing
         # to find looks similar, and calling that "blocked" would be a
         # different lie. The engine says so in words when it means it.
-        _said_empty = any(
-            phrase in text.lower() for phrase in
-            ("no results found", "keine ergebnisse", "no results for"))
         if status == 202:
             reason = (f"the search backend refused this request (HTTP {status}"
                       ": an anti-bot challenge, not an empty result set)")
@@ -923,9 +1112,31 @@ def web_search(query: str, *, max_results: int = 8,
                 "rephrasing this query and calling again will fail the same "
                 "way. If a web search tool from another server is available, use "
                 "that; otherwise tell the user the search could not run and "
-                "ask them for a URL."),
+                f"ask them for a URL.{limit_note}"),
                 "query": query, "results": [], "result_count": 0,
                 "source": "duckduckgo-unavailable", "http_status": status}
 
-    return {"query": query, "results": hits, "result_count": len(hits),
-            "source": source}
+    out = {"query": query, "results": hits, "result_count": len(hits),
+           "source": source}
+    note = ""
+    if narrowed:
+        # Why the web search had nothing to give, as it told us: a refusal
+        # and an honest "no results" call for different next steps.
+        if status == 202:
+            why = ("The full web search was not available (the search "
+                   "engine refused automated requests)")
+        elif _said_empty:
+            why = "The web search found nothing for the whole query"
+        elif status:
+            why = "The web search's result page could not be read"
+        else:
+            why = "The web search returned no results"
+        out["searched_for"] = narrowed
+        note = (f"Nothing matched the whole query; these results are for "
+                f"{narrowed!r}. {why}, so these come from "
+                + {"openalex": "OpenAlex", "wikipedia": "Wikipedia"}.get(
+                    source, "Wikipedia and OpenAlex") + ".")
+    note = (note + limit_note).strip()
+    if note:
+        out["note"] = note
+    return out

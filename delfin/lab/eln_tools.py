@@ -322,6 +322,61 @@ def _pending(args: dict, transport=None) -> dict:
                      "cannot do it, and no permission mode can")}
 
 
+def _materials_beyond_checked_scheme(materials, verdict) -> list:
+    """SMILES the written materials carry that the CHECKED scheme lacks.
+
+    A reaction draft's ``materials`` may name structures by SMILES (the
+    shape a model writes when it builds the materials from the same page
+    reading). The scheme check covers the structures in the ``scheme``
+    argument; if a materials entry's SMILES is not one of them, the pass
+    verdict certifies a set that is not the set being written -- exactly
+    the misread-ring scenario the check exists for. Id-referenced
+    materials (``{"reactants": [12]}``, the shape the route reads back)
+    carry no SMILES and add no obligation. Canonical comparison, so a
+    re-ordered spelling of a checked structure is not a mismatch.
+    """
+    if not isinstance(materials, dict) or not materials:
+        return []
+    from . import scheme_check
+    checked = set()
+    for side in scheme_check.SIDES:
+        for entry in (verdict.get("species") or {}).get(side, []):
+            if entry.get("ok"):
+                checked.add(entry.get("canonical_smiles") or entry["smiles"])
+    def _smiles_in(node, depth=0):
+        # Every SMILES a row carries, however it is spelled or nested:
+        # `smiles`, `SMILES`, `cano_smiles`, `{"molecule": {"smiles": ...}}`.
+        # Reading only the key `smiles` let a differently spelled one pass
+        # under the checked flag (review of #1018).
+        if depth > 6:
+            return
+        if isinstance(node, dict):
+            for k, v in node.items():
+                if isinstance(v, str) and "smiles" in str(k).lower():
+                    yield v
+                elif isinstance(v, (dict, list, tuple)):
+                    yield from _smiles_in(v, depth + 1)
+        elif isinstance(node, (list, tuple)):
+            for v in node:
+                yield from _smiles_in(v, depth + 1)
+
+    out: list = []
+    for value in materials.values():
+        rows = value if isinstance(value, (list, tuple)) else [value]
+        found = [r for r in rows if isinstance(r, str)]
+        for row in rows:
+            if isinstance(row, (dict, list, tuple)):
+                found.extend(_smiles_in(row))
+        for smiles in found:
+            if not isinstance(smiles, str) or not smiles.strip():
+                continue
+            entry = scheme_check._species(smiles)
+            canon = (entry.get("canonical_smiles") or smiles)
+            if canon not in checked:
+                out.append(smiles)
+    return out
+
+
 def _draft(args: dict, permissions=None, transport=None) -> dict:
     """Create one DRAFT, or file the approval request that would allow it.
 
@@ -340,6 +395,7 @@ def _draft(args: dict, permissions=None, transport=None) -> dict:
     """
     element = str(args.get("element") or "").strip()
     scheme = args.get("scheme")
+    verdict = None
     if scheme is not None:
         from . import scheme_check
         verdict = scheme_check.check_scheme(
@@ -353,18 +409,38 @@ def _draft(args: dict, permissions=None, transport=None) -> dict:
                              "as failed, not drafted. Fix the SMILES named "
                              "in reasons (or tell the person which to "
                              "check against the page) and call again.")}
-    client = _client(transport)
     fields = dict(args.get("fields") or {})
     if not isinstance(fields, dict) or not fields:
         # Accept the flat spelling a model tends to send.
         fields = {k: v for k, v in args.items()
                   if k in ("name", "collection_id", "materials", "body",
                            "description", "observation")}
-    if scheme is not None:
-        # The passed verdict travels with the draft, so the record the
-        # person approves (and the body that would be sent) carries the
-        # provenance: checked, by what, from which page/figure.
-        fields["scheme_check"] = scheme_check._public(verdict)
+    # The mismatch check runs BEFORE any client is built: it is a purely
+    # local comparison (checked set vs written SMILES), and a refusal that
+    # needs no server must not fail first on a missing ELN address.
+    if verdict is not None:
+        # The passed verdict does NOT ride in the draft body: draft_body
+        # refuses that key (it is not a Chemotion field, and a verdict
+        # travelling through caller-supplied fields is a forgeable one).
+        # It travels to the writer as create_draft's scheme_verdict
+        # argument, which only this checked path can set.
+        mismatch = _materials_beyond_checked_scheme(fields.get("materials"),
+                                                    verdict)
+        if mismatch:
+            from . import scheme_check
+            return {"error": (
+                    "the materials carry SMILES the checked scheme does "
+                    "not cover: " + ", ".join(repr(s) for s in mismatch)
+                    + ". The scheme was checked, but these are not the "
+                    "structures that were checked."),
+                    "code": "scheme_mismatch",
+                    "scheme_check": scheme_check._public(verdict),
+                    "note": ("nothing was filed and nothing was sent: the "
+                             "check must cover the SMILES actually written, "
+                             "not a different set. Add them to the scheme "
+                             "argument (or fix the materials) and call "
+                             "again.")}
+    client = _client(transport)
     collection = args.get("collection")
     if collection not in (None, "") and fields.get("collection_id") is None:
         row = eln_api.resolve_collection(client, str(collection))
@@ -374,10 +450,18 @@ def _draft(args: dict, permissions=None, transport=None) -> dict:
     try:
         return eln_write.create_draft(
             client, element, fields, approval=str(args.get("approval") or ""),
-            session=session)
+            session=session,
+            scheme_verdict=(scheme_check._public(verdict)
+                            if verdict is not None else None))
     except eln_write.WriteRefused as exc:
         out = {"error": str(exc), "code": exc.code, "draft": exc.draft,
                "request_id": exc.request_id, "digest": exc.digest}
+        if verdict is not None:
+            from . import scheme_check
+            # The verdict still travels with the ANSWER: the person (and
+            # the agent reporting it) sees what was checked and from which
+            # page, even though it no longer rides in the sent body.
+            out["scheme_check"] = scheme_check._public(verdict)
         if exc.code == "needs_approval":
             # The one place the mode is read, and only to say it decides
             # nothing. A model that reached this in bypassPermissions is

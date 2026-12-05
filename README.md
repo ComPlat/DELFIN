@@ -573,9 +573,10 @@ The agent is provider-agnostic. A model that cannot call tools is refused with a
 
 | Provider | Primary backend | Notes |
 |----------|------------------|-------|
-| **Claude** (default) | API via `ANTHROPIC_API_KEY` | [Claude Code CLI](https://claude.ai/code) when `claude` is on PATH |
+| **Claude** | API via `ANTHROPIC_API_KEY` | [Claude Code CLI](https://claude.ai/code) when `claude` is on PATH |
 | **OpenAI / Codex** | API via `OPENAI_API_KEY` | [Codex CLI](https://github.com/openai/codex) when `codex` is on PATH |
-| **KIT Toolbox** | API via `KIT_TOOLBOX_API_KEY` | university-hosted, OpenAI-compatible (vLLM) |
+| **KIT Toolbox** | API via `KIT_TOOLBOX_API_KEY` | university-hosted, OpenAI-compatible (vLLM); a session nobody chose a model for starts on the measured best one |
+| **Helmholtz Blablador** | API via `BLABLADOR_API_KEY` | Helmholtz-hosted open-weights models, OpenAI-compatible; same measured default as KIT |
 | **Ollama / vLLM / LM Studio** (local & open source) | OpenAI-compatible endpoint via `OLLAMA_HOST` (default `http://localhost:11434`) | **no API key, runs offline.** Any pulled model, e.g. `ollama pull qwen2.5-coder`. Tool-capable models (`qwen2.5-coder`, `qwen3-coder`, `llama3.3`) are the ones to pick. |
 
 A model-capability layer detects each model's real context window and its tool, vision and reasoning support — live from Ollama's `/api/show` and from OpenAI-compatible `/v1/models`, with a curated fallback table — and sizes context management to it. For Ollama it sends the correct `num_ctx`, so local models are not silently capped at 2–4k; it skips parameters local servers reject and strips `<think>` leaks. Weak or small models automatically get a slimmer prompt and a reduced tool surface.

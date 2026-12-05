@@ -11,7 +11,8 @@ Run as the gateway's user (``delfin-gw``; pi_messenger.sh does it):
                  for when left out; pi_messenger.sh --verify)
     run          serve: daemon events in, gateway decisions, answers out
     revoke [P]   unpair person P's phones; ``revoke --owner`` the account
-                 owner's; neither: everybody
+                 owner's; ``revoke --account NAME`` the phones of the person
+                 with the Linux account NAME; none of them: everybody
     people       every person's phones: label, state, since (no codes)
     status       pairing, rooms, bridge reachability
 
@@ -30,11 +31,16 @@ from . import audit, pairing, simplex, store
 from .bridge_client import BridgeClient, BridgeDown, default_socket_path
 from .gateway import Rooms, bot_name, person_name, _PERSON
 from .lang import t
-from .people import OWNER, valid as valid_person
+from .people import OWNER, account_key, display, valid_key as valid_person
 
 #: How long a just started daemon is given to listen. Pairing right after
 #: the unit's start was refused on a Pi 5 (ConnectionRefusedError).
 DAEMON_WAIT_S = 60.0
+
+#: ``revoke``'s exit code when the person had no phone to unpair: distinct
+#: from 1 (a failure, e.g. an unreadable store) and 2 (a usage error), so a
+#: caller (delfin-accounts lock) tells "nothing was paired" from "not done".
+NONE_PAIRED = 3
 
 
 def _show_qr(invitation: str) -> None:
@@ -209,16 +215,22 @@ def _run(idle_exit_s: float = 0) -> int:
         return 0
 
 
-def _revoke(person: str | None = None, *, owner: bool = False) -> int:
+def _revoke(person: str | None = None, *, owner: bool = False, account: str | None = None) -> int:
     if owner:
         person = OWNER
+    elif account is not None:
+        try:
+            person = account_key(account)
+        except ValueError:
+            print(f"not an account name: {account!r}", file=sys.stderr)
+            return 2
     elif person is None:
         if store.revoke():
             audit.event("messenger_phone_revoked", "every phone unpaired by the admin")
             print("unpaired")
             return 0
         print("was not paired")
-        return 1
+        return NONE_PAIRED
     who = person
     if not valid_person(who):
         print(f"not a person name: {person!r}", file=sys.stderr)
@@ -227,9 +239,9 @@ def _revoke(person: str | None = None, *, owner: bool = False) -> int:
     for entry in gone:
         audit.event("messenger_phone_revoked",
                     f"contact {entry['contact']} of {person_name(who)} unpaired by the admin")
-    print(f"unpaired {len(gone)} phone(s) of {who or 'the owner'}; "
+    print(f"unpaired {len(gone)} phone(s) of {display(who) or 'the owner'}; "
           "the gateway ends their group memberships")
-    return 0 if gone else 1
+    return 0 if gone else NONE_PAIRED
 
 
 def _people() -> int:
@@ -242,7 +254,7 @@ def _people() -> int:
         print("no phone paired")
     for cid, rec in rows:
         since = time.strftime("%Y-%m-%d %H:%M", time.localtime(float(rec.get("since") or 0)))
-        print(f"{rec.get('person') or 'owner':<16} {rec.get('label') or '-':<24} "
+        print(f"{display(rec.get('person') or '') or 'owner':<16} {rec.get('label') or '-':<24} "
               f"{rec.get('state'):<10} since {since}  contact {cid}")
     return 0
 
@@ -263,6 +275,17 @@ def _status() -> int:
     except (BridgeDown, OSError) as exc:
         print(f"bridge: not reachable ({exc})")
         return 1
+    from .accounts import router
+    bridges = router()
+    for name in bridges.accounts():
+        client = bridges.bridge_of(name)
+        try:
+            if client is None:
+                raise BridgeDown("not an active person, or not the person's own directory")
+            client.ask({"cmd": "status"})
+            print(f"bridge of {name}: reachable")
+        except (BridgeDown, OSError) as exc:
+            print(f"bridge of {name}: not reachable ({exc})")
     return 0
 
 
@@ -304,6 +327,8 @@ def main(argv: list[str] | None = None) -> int:
     revoke.add_argument("person", nargs="?")
     revoke.add_argument("--owner", action="store_true",
                         help="the account owner's phones (a person may be called owner)")
+    revoke.add_argument("--account", metavar="NAME",
+                        help="the phones of the person with the Linux account NAME")
     sub.add_parser("people", help="every person's phones")
     sub.add_parser("status", help="pairing, rooms and bridge state")
     sub.add_parser("forum", help="create forum and chats for current sessions")
@@ -315,9 +340,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "verify":
         return _verify(args.code)
     if args.command == "revoke":
-        if args.owner and args.person:
-            parser.error("revoke: a person name or --owner, not both")
-        return _revoke(args.person, owner=args.owner)
+        if sum(bool(x) for x in (args.owner, args.person, args.account)) > 1:
+            parser.error("revoke: one of a person name, --owner or --account")
+        return _revoke(args.person, owner=args.owner, account=args.account)
     if args.command == "run":
         return _run(args.idle_exit)
     return {"pair": _pair, "people": _people, "status": _status}[args.command]()
