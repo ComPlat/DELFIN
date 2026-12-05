@@ -261,6 +261,13 @@ EVENTS: dict[str, dict[str, str]] = {
 HOST_EVENTS: dict[str, dict[str, str]] = {
     "host.released": {"end": "boolean"},
     "host.keep": {"keep": "boolean"},
+    # Which line the hosting tab's working indicator is on: everything a
+    # window needs to draw the tab's own working line for the same turn
+    # (tab_mirror.working_line_html). ``line`` is "" when the turn ended.
+    # Live-only: it changes with the clock, and a window that attaches
+    # later gets the current one from the session's summary.
+    "activity": {"line": "string", "mode": "string?", "hint": "string?",
+                 "phase": "string?"},
 }
 
 # ---------------------------------------------------------------------------
@@ -570,7 +577,14 @@ SESSION_SUMMARY: dict[str, str] = {
     "provider": "string", "model": "string", "approval": "string",
     "state": "string", "pending": "integer", "costUsd": "number",
     "createdAt": "number", "lastActivity": "number", "pid": "integer",
-    "firstPrompt": "string?", "lastPrompt": "string?", "activity": "string?",
+    "firstPrompt": "string?", "lastPrompt": "string?",
+    #: What the session is doing now, in the words its own surface uses.
+    #: A worker's supervisor.Session sets it from its events; for a session
+    #: a dashboard hosts, the tab sends the line its own working indicator
+    #: shows (the ``activity`` event), which is what lets a second window
+    #: draw the same line rather than one of its own.
+    "activity": "string?",
+    "activityMode": "string?", "activityHint": "string?",
     "waiting": "string?", "answer": "string?",
     # What every window calls it (display_name): its title, else the
     # default -- folder name and short id. Absent only in a roster written

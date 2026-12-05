@@ -16,12 +16,12 @@ The routes it serves, and the source of each answer:
 ``GET /api/v1/collections``              ``collection_api.rb``:
                                          ``{own: [...], shared_with_me:
                                          [...]}``
-``GET /api/v1/samples/<id>``             ``sample_api.rb`` +
+``GET /api/v1/samples/<id>``              ``sample_api.rb`` +
                                          ``entities/sample_entity.rb``:
                                          ``{sample: {...}}`` with
                                          ``container.children`` holding the
                                          analyses (``container_entity.rb``)
-``GET /api/v1/reactions/<id>``           ``reaction_api.rb`` +
+``GET /api/v1/reactions/<id>``            ``reaction_api.rb`` +
                                          ``entities/reaction_entity.rb``:
                                          ``{reaction: {...}}``
 ``POST /api/v1/reactions``               ``reaction_api.rb``: creates under
@@ -29,6 +29,13 @@ The routes it serves, and the source of each answer:
                                          ``{reaction: {...}}``
 ``POST /api/v1/samples``                 ``sample_api.rb``: answers
                                          ``{sample: {...}}``
+``POST /api/v1/collections``             ``collection_api.rb``: ``post '/'``
+                                         (``parent_id`` + ``label``) answers
+                                         ``{collection: {...}}``
+``DELETE /api/v1/samples/<id>``          ``sample_api.rb``'s ``delete``
+``DELETE /api/v1/reactions/<id>``        ``reaction_api.rb``'s ``delete``
+``DELETE /api/v1/collections/<id>``      ``collection_api.rb``'s
+                                         ``delete '/:id'``
 ``POST /api/v1/authentication/token``    ``authentication_api.rb``:
                                          ``{token: "chemtoken_..."}``
 =======================================  ===================================
@@ -87,6 +94,11 @@ NOT_MODELLED = (
 #: The bearer prefix ``api.rb`` requires (``current_token.start_with?
 #: ('chemtoken')``).
 TOKEN_PREFIX = "chemtoken"
+
+#: What the fake names as its own version. A real instance states one in the
+#: ``Server`` header, and a capture records it beside the shape -- so the
+#: tests need a value that is recognisably NOT a real instance's.
+SERVER = "chemotion-fake/0"
 
 
 def _analysis(kind: str, name: str) -> dict:
@@ -156,6 +168,7 @@ class FakeELN:
         self.uploaded: list = []
         self.attached: list = []
         self.research_plans: list = []
+        self.deleted: list = []
 
     # -- fixtures ---------------------------------------------------------
 
@@ -297,7 +310,43 @@ class FakeELN:
                                       "attachment_ids")})
             return self._json(200, {"ok": True})
 
+        if path == "/api/v1/collections" and method == "POST":
+            # collection_api.rb `post '/'`: parent_id + label ->
+            # {collection: {...}}. The new collection is OWN and writable.
+            self.next_id += 1
+            row = {"id": self.next_id,
+                   "label": str(payload.get("label") or ""),
+                   "permission_level": 10, "is_shared": False,
+                   "shared_by_id": None}
+            self.own.append(row)
+            return self._json(200, {"collection": row})
+
+        if method == "DELETE":
+            return self._delete(path)
+
         return self._json(404, {"error": "404 Not Found"})
+
+    def _delete(self, path: str) -> tuple:
+        """The three deletes ``collection_api``/``sample_api``/``reaction_api``
+        declare, by route shape. An id this fake does not hold answers the
+        server's own ``Couldn't find`` text with 404."""
+        for plural, rows in (("samples", self.samples),
+                             ("reactions", self.reactions),
+                             ("collections", self.own)):
+            prefix = f"/api/v1/{plural}/"
+            if not path.startswith(prefix):
+                continue
+            try:
+                wanted = int(path.rstrip("/").rsplit("/", 1)[-1])
+            except ValueError:
+                break
+            for index, row in enumerate(rows):
+                if row["id"] == wanted:
+                    del rows[index]
+                    self.deleted.append({"element": plural, "id": wanted})
+                    return self._json(200, {"ok": True})
+            break
+        return self._json(404, {"error": "Couldn't find element"})
 
     # -- helpers ----------------------------------------------------------
 
@@ -355,6 +404,7 @@ class FakeELN:
         start = (page - 1) * per_page
         rows = source[start:start + per_page]
         headers = {"content-type": "application/json",
+                   "server": SERVER,
                    "x-total": str(total),
                    "x-total-pages": str(max(1, -(-total // per_page))),
                    "x-page": str(page), "x-per-page": str(per_page)}
@@ -364,7 +414,8 @@ class FakeELN:
 
     @staticmethod
     def _json(status: int, obj) -> tuple:
-        return (status, {"content-type": "application/json"},
+        return (status, {"content-type": "application/json",
+                         "server": SERVER},
                 json.dumps(obj).encode("utf-8"))
 
 
@@ -373,3 +424,25 @@ class FakeELN:
 #: same path a Docker instance on this host takes. Nothing binds it: the
 #: transport is the in-process function above.
 FAKE_URL = "http://127.0.0.1:8080"
+
+
+def seed_captures(directory, *, fake: "FakeELN | None" = None) -> str:
+    """Run the REAL probe against this fake, leaving captures in ``directory``.
+
+    A write is sent only once a capture of its shape exists
+    (``delfin.lab.eln_probe``), so a test that reaches the send path has to
+    establish the precondition the way an operator does: by probing. Calling
+    the probe here rather than hand-writing a fixture is the point -- a
+    hand-written one would keep passing after the probe stopped writing what
+    the reader expects.
+
+    Returns the directory as a string, ready for ``DELFIN_ELN_CAPTURE``.
+    """
+    from delfin.lab import eln_api, eln_probe
+
+    server = fake or FakeELN()
+    client = eln_api.Client(FAKE_URL, lambda name: server.token,
+                            transport=server.send)
+    eln_probe.run(client, directory, allow_writes=True,
+                  confirm=lambda url: True)
+    return str(directory)

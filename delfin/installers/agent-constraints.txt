@@ -1,0 +1,25 @@
+# Constraints for `pip install delfin-complat==<version> -c agent-constraints.txt`
+# (delfin/installers/install_agent.sh installs the agent against this file).
+#
+# Scope: the agent-minimal core install ONLY — the wheel plus what the agent
+# needs to answer a first question. NOT the chemistry extras: `[chem]` and
+# `[full]` resolve their own ranges from pyproject.toml and are installed by
+# the main installer (install_delfin.sh), which constrains against
+# .github/ci/constraints-ci.txt. Constraining the chemistry stack here would
+# make this file a second source of truth for versions the reference lock
+# already holds (env/reference-environment.lock).
+#
+# Format: version-only lines, the same convention as
+# .github/ci/constraints-ci.txt — a constraint names a version only, so a
+# package listed here and not named on the command line is not installed by
+# it. Regeneration happens at release (docs/RELEASING.md, "Agent
+# constraints"); the release workflow prints the file's SHA-256 beside the
+# script's.
+#
+# The one entry is the installer itself: the venv's bundled pip varies by the
+# python that made it (3.10 ships an old one), and the installer upgrades pip
+# before anything else, so that upgrade is the only resolution this file
+# holds. Dependencies stay pyproject ranges — constraining them here would
+# make the installer's installs drift from what users actually resolve, and
+# the agent wheel's first turn needs no other pin.
+pip==24.2

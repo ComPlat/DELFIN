@@ -100,14 +100,24 @@ def test_an_eln_write_is_asked_about_in_the_modes_that_can_ask(
         f"{out!r}")
 
 
-def test_the_write_refuses_a_bypass_session_without_an_approval(monkeypatch):
+def test_the_write_refuses_a_bypass_session_without_an_approval(monkeypatch,
+                                                               tmp_path):
     """The package's core rule, at the layer that enforces it.
 
     A bypass session has no dialog, so the MCP gate lets the call through.
     The write must then refuse on its own -- which is why the mode is not
     one of ``create_draft``'s parameters.
+
+    The shape precondition is satisfied first (a capture for ``sample.create``
+    exists), because this test measures the APPROVAL gate: without it the
+    refusal would be the shape gate's, and the assertion would pass for the
+    wrong reason.
     """
     from delfin.lab import eln_write, store
+
+    from _eln_fake import seed_captures
+    monkeypatch.setenv("DELFIN_ELN_CAPTURE",
+                       seed_captures(tmp_path / "captures"))
 
     class _Client:
         base_url = "http://eln.invalid"
