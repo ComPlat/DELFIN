@@ -17,16 +17,19 @@ before. So this module asks, in parallel and under the search's one time limit:
   Sphinx search index (ORCA, xtb, Python) -- one download per process;
 * Stack Exchange (Stack Overflow, Unix & Linux, Matter Modeling), whose public
   API needs no key;
-* GitHub's repository search;
-* a general web metasearch through the ``ddgs`` library, when it is installed
-  (``DELFIN_WEB_METASEARCH=off`` switches it off): it reaches the large
-  engines when one of them answers, which from a server is often but not
-  always.
+* GitHub's repository search, for a question that names a language or a
+  tool, never for a compound name;
+* a general web metasearch through the ``ddgs`` library -- OFF unless the
+  person switches it on in the Settings tab (``agent.web_metasearch``), never
+  because the library happens to be installed: it asks third-party engines
+  under a browser identity of its own, which is not what a tool that says it
+  is DELFIN may do unasked.
 
 Every request but the metasearch goes through ``web_tools._fetch_bytes`` (the
-same URL and redirect checks as every other fetch); the metasearch sends only
-the query, which ``web_search`` has already checked for secrets, and only to
-the fixed public engines the library knows.
+same URL and redirect checks as every other fetch) and to a host named in
+``SEARCH_HOSTS``; the metasearch sends only the query, which ``web_search``
+has already checked for secrets, and only to the engines named in
+``METASEARCH_BACKENDS`` -- never to whatever list the library decides on.
 
 ``rank`` then orders everything found -- this module's hits and those of the
 existing indexes -- by how much of the question each one names, and leaves out
@@ -38,14 +41,17 @@ from __future__ import annotations
 
 import concurrent.futures
 import contextvars
-import gzip
 import json
 import math
 import os
 import re
 import threading
+import time
 import urllib.parse
+import zlib
 from typing import Callable, Optional
+
+from .web_tools import _INDEX_MAX_BYTES
 
 #: Words that say nothing about what is asked for (English and German).
 STOPWORDS = frozenset("""
@@ -85,7 +91,45 @@ DOCS: tuple[tuple[str, str, frozenset], ...] = (
 
 _INDEX_CACHE: dict[str, Optional[dict]] = {}
 _INDEX_LOCK = threading.Lock()
-_INDEX_MAX_BYTES = 8 * 1024 * 1024
+# The cap on a manual's search index lives in web_tools, which downloads it
+# (``_fetch_index``): one number, read by the reader and by the parser, so a
+# body can never be fetched under one limit and accepted under another.
+
+
+def search_hosts() -> tuple[str, ...]:
+    """Every host ``web_search`` itself may contact, and the only ones.
+
+    The three manual bases come from ``DOCS``; the rest are fixed APIs. A
+    query is a private thing (a compound name, an error message), so the list
+    is declared in one place and a test drives a search against it: adding a
+    third party means editing this tuple, which is the point of it existing.
+    """
+    hosts = {"duckduckgo.com", "api.duckduckgo.com", "api.stackexchange.com",
+             "api.github.com", "api.openalex.org", "en.wikipedia.org",
+             "de.wikipedia.org"}
+    for _, base, _keys in DOCS:
+        host = urllib.parse.urlparse(base).hostname
+        if host:
+            hosts.add(host)
+    return tuple(sorted(hosts))
+
+
+#: Words that say "this is a programming question", the only ones that send a
+#: query to GitHub. Measured 2026-12-05: every question reached GitHub, so a
+#: compound name or a method question left the building for a code host that
+#: had nothing to say about it.
+CODE_WORDS = frozenset("""
+api bash c c++ clang cmake code compile compiler conda cpp csharp docker
+fortran git github golang java javascript json julia jupyter kernel lua make
+makefile matlab module numpy pandas package perl php pip pytest python regex
+rst rust rscript ruby script shell slurm sphinx sql swift tar tcl tmux tsv
+ubuntu virtualenv wsl yaml zsh
+""".split())
+
+
+def names_code(words) -> bool:
+    """True when *words* name a programming language, tool or file format."""
+    return bool(set(words) & CODE_WORDS)
 
 
 def _stems(word: str) -> list[str]:
@@ -116,6 +160,19 @@ def _load_index(base: str, fetch: Callable, timeout_s: float) -> Optional[dict]:
         if index is not None:
             _INDEX_CACHE[base] = index
     return index
+
+
+def _docs_quality(score: float, n_docs: int) -> float:
+    """A manual page's own index score, on the 0..2 scale the other sources'
+    signals use (an answered question, a starred repository).
+
+    The index's score grows with the corpus, so it is divided by the largest
+    score a single page could reach -- a word in every heading of a one-page
+    manual -- and capped at 2. It ranks pages of the SAME manual against each
+    other, which is all a manual source needs to say.
+    """
+    ceiling = max(1.0, 3.0 * math.log(1 + n_docs))
+    return max(0.0, min(2.0, 2.0 * score / ceiling))
 
 
 def docs_search(query: str, label: str, base: str, fetch: Callable,
@@ -182,8 +239,18 @@ def docs_search(query: str, label: str, base: str, fetch: Callable,
             url += "#" + str(best[1])
             title = f"{title} -- {_plain(best[0])}"
         hits.append({"title": title[:200], "url": url,
-                     "snippet": f"{label}: matches {', '.join(sorted(matched[d]))}",
-                     "source": "docs"})
+                     # The words this page matched, and NOT the sentence
+                     # "</label>: matches <words>". The ranking below counts
+                     # how much of the question a hit's snippet names, so a
+                     # snippet that repeats the matched words made every
+                     # manual hit relevant by construction: "crest conformer
+                     # search" ranked "Abbreviations" first on the real xtb
+                     # index (measured 2026-12-05). ``_quality`` carries the
+                     # index's own score, which is what the ranking uses.
+                     "snippet": f"{label} index: " + ", ".join(sorted(matched[d])),
+                     "source": "docs",
+                     "_matched": set(matched[d]),
+                     "_quality": _docs_quality(scores[d], n_docs)})
     return hits
 
 
@@ -204,15 +271,90 @@ SE_SITES: tuple[tuple[str, frozenset], ...] = (
 )
 
 
+#: The largest a gzip-compressed API body may expand to. A search index is
+#: capped at ``_MAX_BYTES`` before JSON, and its compressed body is under a
+#: megabyte, so 8 MB is the same order of magnitude as what a real answer
+#: takes. Measured 2026-12-05: a 194 KB body was decompressed to 200 MB with
+#: no cap at all, because ``gzip.decompress`` has none.
+_MAX_JSON_BYTES = _INDEX_MAX_BYTES
+
+
 def _json(body: bytes) -> dict:
+    """Parse an API body, decompressing gzip up to ``_MAX_JSON_BYTES``.
+
+    ``gzip.decompress`` expands whatever it is given; a source that answers
+    with a compression bomb would cost the memory before any size check could
+    run. The decompressor is therefore given the output limit itself, and a
+    body that would exceed it is refused instead of truncated: a truncated
+    index is not a smaller index, it is a parse error.
+    """
     if body[:2] == b"\x1f\x8b":                  # the API always gzips
-        body = gzip.decompress(body)
+        inner = zlib.decompressobj(wbits=31)
+        try:
+            body = inner.decompress(body, _MAX_JSON_BYTES + 1)
+        except zlib.error as exc:
+            raise ValueError(f"compressed body could not be read: {exc}") from exc
+        if len(body) > _MAX_JSON_BYTES:
+            raise ValueError(
+                f"compressed body expands past {_MAX_JSON_BYTES} bytes; refused")
     return json.loads(body.decode("utf-8", errors="replace"))
+
+
+#: When the Stack Exchange API may be asked again: a ``backoff`` in its answer
+#: or a spent quota stops the site for every later search in this process.
+#: Keyless access is 300 requests a day per address, and on a cluster login
+#: node that address is shared, so the quota is spent by other people.
+_SE_BACKOFF_UNTIL: dict[str, float] = {}
+_SE_QUOTA_SPENT = False
+_SE_LOCK = threading.Lock()
+
+
+def stack_exchange_paused(site: str = "") -> Optional[str]:
+    """Why Stack Exchange (or one ``site`` of it) may not be asked now, or
+    None. Empty ``site`` asks about the whole API."""
+    now = time.monotonic()
+    with _SE_LOCK:
+        if _SE_QUOTA_SPENT:
+            return "the API quota is spent"
+        until = _SE_BACKOFF_UNTIL.get(site or "") or _SE_BACKOFF_UNTIL.get("")
+    if until and until > now:
+        return f"backing off for another {until - now:.0f} s"
+    return None
+
+
+def _note_se_answer(site: str, data: dict) -> None:
+    """Record what a Stack Exchange answer said about asking again."""
+    global _SE_QUOTA_SPENT
+    backoff = int(data.get("backoff") or 0)
+    quota = data.get("quota_remaining", None)
+    with _SE_LOCK:
+        if backoff > 0:
+            until = time.monotonic() + backoff
+            _SE_BACKOFF_UNTIL[site] = max(_SE_BACKOFF_UNTIL.get(site, 0.0), until)
+            if data.get("error_name") == "throttle_violation":
+                _SE_BACKOFF_UNTIL[""] = max(_SE_BACKOFF_UNTIL.get("", 0.0), until)
+        if quota is not None:
+            try:
+                if int(quota) <= 0:
+                    _SE_QUOTA_SPENT = True
+            except (TypeError, ValueError):
+                pass
+
+
+def forget_stackexchange_pause() -> None:
+    """Forget every recorded pause (a new day, a test, a fresh key)."""
+    global _SE_QUOTA_SPENT
+    with _SE_LOCK:
+        _SE_BACKOFF_UNTIL.clear()
+        _SE_QUOTA_SPENT = False
 
 
 def stackexchange_search(query: str, site: str, fetch: Callable,
                          timeout_s: float, max_results: int = 3) -> list[dict]:
     """Questions on one Stack Exchange site, most relevant first."""
+    paused = stack_exchange_paused(site)
+    if paused:
+        return []
     try:
         url = "https://api.stackexchange.com/2.3/search/advanced?" + urllib.parse.urlencode({
             "order": "desc", "sort": "relevance", "q": query, "site": site,
@@ -220,6 +362,10 @@ def stackexchange_search(query: str, site: str, fetch: Callable,
         data = _json(fetch(url, timeout_s)[0])
     except Exception:
         return []
+    if isinstance(data, dict):
+        # An answer that carries a backoff or a spent quota is not a "no
+        # results" answer, and the next question must not be asked either.
+        _note_se_answer(site, data)
     hits = []
     for item in data.get("items") or []:
         title = _unescape(str(item.get("title") or "")).strip()
@@ -261,18 +407,50 @@ def github_search(query: str, fetch: Callable, timeout_s: float,
 
 # -- the general web, when one of its engines answers ---------------------------
 
+#: The engines the metasearch may name. An explicit list and not ``auto``:
+#: the library treats ``auto`` as "every engine it happens to ship", shuffled
+#: per call and widened when a range is short, and it impersonates a random
+#: browser while doing it. A search tool that says it is DELFIN picks its
+#: engines by name.
+METASEARCH_BACKENDS = ("bing", "brave", "duckduckgo", "mojeek", "wikipedia")
+
+
+def metasearch_enabled() -> bool:
+    """Whether the person switched the metasearch on (Settings tab).
+
+    OFF unless asked for by name: ``agent.web_metasearch`` in the settings
+    file, or ``DELFIN_WEB_METASEARCH=on`` for a scripted run. An installed
+    ``ddgs`` is not consent -- it is a package that asks third-party engines
+    under a browser identity of its own.
+    """
+    env = os.environ.get("DELFIN_WEB_METASEARCH", "").strip().lower()
+    if env:
+        return env in ("on", "1", "yes", "true")
+    try:
+        from delfin.user_settings import load_settings
+        agent = (load_settings() or {}).get("agent") or {}
+        return bool(agent.get("web_metasearch", False))
+    except Exception:
+        return False
+
+
 def metasearch(query: str, timeout_s: float, max_results: int = 6) -> list[dict]:
     """Results of the large web engines through ``ddgs``, or [] when the
-    library is not installed or no engine answered in time."""
-    if os.environ.get("DELFIN_WEB_METASEARCH", "").strip().lower() in ("off", "0", "no", "false"):
+    metasearch is off, the library is not installed, or no engine answered in
+    time."""
+    if not metasearch_enabled():
         return []
     try:
         from ddgs import DDGS  # optional dependency
     except Exception:
         return []
     try:
+        # ``timeout_s`` is what is LEFT of the search's one limit; an int
+        # conversion of the caller's request would let a slow engine run past
+        # the deadline the caller is holding.
         rows = DDGS(timeout=max(1, int(timeout_s))).text(
-            query, max_results=max_results, backend="auto") or []
+            query, max_results=max_results,
+            backend=",".join(METASEARCH_BACKENDS)) or []
     except Exception:
         return []
     hits = []
@@ -306,32 +484,76 @@ def gather(query: str, fetch: Callable, timeout_for: Callable[[], Optional[float
         if not keys or qterms & keys:
             jobs[f"stackexchange:{site}"] = (lambda t, site=site:
                                              stackexchange_search(query, site, fetch, t))
-    jobs["github"] = lambda t: github_search(query, fetch, t)
     jobs["web"] = lambda t: metasearch(query, t, max_results)
+    # GitHub only for a question that names a language or a tool. Every
+    # question used to be sent there, which put a private compound name in
+    # front of a code host that had nothing to say about it (measured
+    # 2026-12-05: 10 requests to 8 hosts for one question, GitHub one of them
+    # whether or not the question was about code).
+    if names_code(qterms):
+        jobs["github"] = lambda t: github_search(query, fetch, t)
     jobs.update(extra or {})
 
     results: dict[str, list[dict]] = {}
+    lock = threading.Lock()
 
     def run(name: str, job: Callable[[float], list[dict]]) -> None:
         t = timeout_for()
         if t is None:
             return
         try:
-            results[name] = job(t) or []
+            hits = job(t) or []
         except Exception:
-            results[name] = []
+            hits = []
+        with lock:
+            results[name] = hits
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=len(jobs)) as pool:
+    # The pool is NOT a context manager, and that is the whole fix. Leaving a
+    # ``with`` block calls ``shutdown(wait=True)``, which waits for every
+    # worker whatever the deadline said -- measured 2026-12-05 with a fake
+    # ddgs that slept: 4.0 s of work at a 2 s limit, 8.0 s at 4 s, and about a
+    # minute at the default 15 s, all of it *after* ``wait`` had returned.
+    #
+    # So: one deadline for the call, ``wait`` until it, then
+    # ``shutdown(wait=False)``. A worker still running is left to finish (or
+    # to its own socket timeout) and its answer is simply not collected; what
+    # was found by the deadline is what the caller gets, which is what
+    # ``web_search`` promises.
+    first = timeout_for()
+    if first is None:
+        return {}
+    deadline = time.monotonic() + first
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=max(1, len(jobs)))
+    try:
         futures = [pool.submit(contextvars.copy_context().run, run, name, job)
                    for name, job in jobs.items()]
-        t = timeout_for()
-        concurrent.futures.wait(futures, timeout=(t or 0) + 1)
-    return {k: v for k, v in results.items() if v}
+        concurrent.futures.wait(
+            futures, timeout=max(0.0, deadline - time.monotonic()))
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+    with lock:
+        return {k: v for k, v in dict(results).items() if v}
 
 
 #: How much a source's kind of answer is worth before its words are counted.
-_PRIOR = {"docs": 2.0, "web": 1.5, "stackexchange": 1.0, "github": 0.5,
+#: GitHub is 0 and not 0.5: a repository that merely shares a name with the
+#: subject is not an answer about it ("Was ist eine Glovebox" put
+#: ``acme/glovebox``, a sandbox for shell scripts, above the article,
+#: measured 2026-12-05). And GitHub is now only asked for a code question
+#: (``names_code``), where the name match is meaningful -- so nothing is lost
+#: by ranking on the words alone there.
+_PRIOR = {"docs": 2.0, "web": 1.5, "stackexchange": 1.0, "github": 0.0,
           "wikipedia": 0.5, "openalex": 0.5}
+
+#: Pages that are a manual's housekeeping rather than its content. A Sphinx
+#: index matches "search" in every changelog entry, so "crest conformer
+#: search" ranked "Abbreviations" and "DFTB+ 21.2 released" above the page
+#: that answers it. They are ranked, not dropped: a question about the version
+#: history is a real question.
+_LOW_VALUE = re.compile(
+    r"(^|/)(abbreviations?|bibliograph\w*|changelogs?|changes|cite|glossar\w*|"
+    r"publications?|release[-_]?notes?|references|versions?)(\.|/|$)", re.I)
+_LOW_VALUE_PENALTY = 1.5
 
 
 def _prior(source: str) -> float:
@@ -341,12 +563,19 @@ def _prior(source: str) -> float:
 def rank(query: str, hits: list[dict], max_results: int) -> list[dict]:
     """Order *hits* by how much of the question each names (a word in the
     title twice what it counts in the snippet), plus what its source and its
-    own signals (an answered question, a starred repository) are worth.
+    own signals (an answered question, a starred repository, a manual page's
+    index score) are worth.
     Hits naming none of the question are left out; at most half the list
-    comes from any one source, so one index cannot crowd out the others."""
+    comes from any one source, so one index cannot crowd out the others.
+
+    A manual hit is scored on the words its index actually matched
+    (``_matched``) and not on its snippet: the snippet is generated from those
+    words, so scoring it made every manual hit relevant by construction.
+    """
     qterms = terms(query)
     if not qterms:
         return hits[:max_results]
+    qset = set(qterms)
     scored = []
     seen = set()
     for i, hit in enumerate(hits):
@@ -354,14 +583,33 @@ def rank(query: str, hits: list[dict], max_results: int) -> list[dict]:
         if url in seen:
             continue
         seen.add(url)
-        title = set(terms(hit.get("title", "")))
-        text = set(terms(hit.get("snippet", "") + " " + url.replace("/", " ").replace("-", " ").replace("_", " ")))
-        in_title = sum(1 for w in qterms if w in title)
-        in_text = sum(1 for w in qterms if w in text and w not in title)
+        source = str(hit.get("source", ""))
+        kind = source.split(":", 1)[0]
+        matched = hit.get("_matched")
+        if isinstance(matched, (set, frozenset, list, tuple)):
+            # The manual's own index says which of the question's words this
+            # page carries; nothing else about it is a word match.
+            in_title = len(qset & set(matched))
+            in_text = 0
+        else:
+            title = set(terms(hit.get("title", "")))
+            text = set(terms(hit.get("snippet", "") + " " + url.replace("/", " ").replace("-", " ").replace("_", " ")))
+            if kind == "github":
+                # A repository's NAME gets no title bonus: "glovebox" in
+                # ``acme/glovebox`` says the project is called that, not that
+                # it is about the thing asked for. It still counts as a word
+                # match, at the weight a snippet match gets, so a repository
+                # that genuinely names the question is not thrown away.
+                text |= title
+                title = set()
+            in_title = sum(1 for w in qterms if w in title)
+            in_text = sum(1 for w in qterms if w in text and w not in title)
         if in_title + in_text == 0:
             continue
         coverage = (2 * in_title + in_text) / (2 * len(qterms))
-        score = 4 * coverage + _prior(str(hit.get("source", ""))) + float(hit.get("_quality", 0.0))
+        score = 4 * coverage + _prior(source) + float(hit.get("_quality", 0.0))
+        if _LOW_VALUE.search(url):
+            score -= _LOW_VALUE_PENALTY
         scored.append((score, -i, hit))
     scored.sort(key=lambda x: (x[0], x[1]), reverse=True)
     cap = max(2, (max_results + 1) // 2)
