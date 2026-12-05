@@ -16,11 +16,20 @@ test_a_lab_experiment_runs_through_the_kernel.py (36 passed).
 ## Result
 
 - Transport call sites found by the scan: **113** across 75 owning functions.
-- Executed by any of these tests: **0** production transport lines.
-- `delfin.lab.eln_api:_urlopen_send` line 231 (`urllib.request.Request`,
-  and the send at 239): **never executed** — the loopback fake sits ABOVE
-  the transport, so the production branch is not reached. This is the
-  package's trigger, reproduced in the tracer.
+- Executed by the three suites measured: **0** production transport lines.
+- **CORRECTION (2026-12-04, after the real runs): the headline was too
+  wide.** `tests/test_a_remote_eln_is_reached_over_urlopen.py` (from
+  commit e0b0b4bf1, the transport fix this package builds on) reaches
+  the real `_urlopen_send` through the lowest-level stub
+  (`urllib.request.urlopen` replaced, not a fake above it). Coverage
+  over that one test: **line 218 executed, line 231 executed, line 239
+  (the send) executed** — verified with the same tracer, not taken
+  from the probe's prose. So the correct claim is: within the ELN/lab
+  suites as originally measured, no transport branch ran; the repo
+  since gained one test that does, and it passes (2 passed in 1.11s
+  on this tree). The earlier claim in commit 3163494b2's message
+  ("no test executes the production transport branch") is falsified
+  by this test; the measurement stands for the three suites it named.
 
 Prediction versus data: the prediction said zero HTTP sends executed —
 confirmed. The prediction said binary exec (git, gh) sites ARE executed;
