@@ -112,3 +112,45 @@ def test_an_admitted_calculation_still_measures(tmp_path, monkeypatch):
 
     assert code == 0, f"an admitted run exited {code}: out={out!r} err={err!r}"
     assert "2.5" in out, f"the measured value is not reported: {out!r}"
+
+
+def test_a_geometry_outside_the_workspace_is_not_refused_as_missing(
+        tmp_path, monkeypatch):
+    """The judged input is the real file, not a name resolved under workspace.
+
+    Measured while fixing this: the first version judged ``xtb water.xyz``
+    with the workspace as its cwd, so a geometry anywhere else answered
+    "input does not exist" or "could not be read" -- the policy's message
+    replaced the seam's, which is the defect the policy was added to remove.
+    Fails on that version; passes when the absolute path and the geometry's
+    own directory are judged.
+    """
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    geom = elsewhere / "water.xyz"
+    geom.write_text("3\nwater\nO 0 0 0\nH 0.96 0 0\nH -0.24 0.93 0\n",
+                    encoding="utf-8")
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+
+    seen: list = []
+
+    def recording(segments, cwd, segment_allowed, **kwargs):
+        seen.append({"segments": list(segments), "cwd": str(cwd)})
+        return calc_policy.Verdict(calculation=True, admit=False,
+                                   reason="refused for this test")
+
+    monkeypatch.setattr(calc_policy, "judge_command", recording)
+
+    code, out, err = _agent(["chemdarwin", "oracle", str(geom),
+                             "--workspace", str(workspace)])
+
+    assert seen, "the policy was never asked"
+    judged = seen[0]["segments"][0]
+    assert str(geom.resolve()) in judged, (
+        f"the judged segment does not carry the real path: {judged!r}")
+    assert "could not be read" not in err, (
+        f"the policy could not see the geometry: {err!r}")
+    assert judged.startswith("timeout "), (
+        f"a local run on a login node needs a wall-time bound: {judged!r}")
+    assert code != 0

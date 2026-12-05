@@ -3127,6 +3127,50 @@ def _run_oracle_subcommand(args: argparse.Namespace) -> int:
     return 1 if report.of(reference_oracle.DIFFERS) else 0
 
 
+#: The wall-time bound handed to the policy and honoured for the measurement.
+XTB_WALL_LIMIT_S = 900
+
+
+def _measure_with_wall_limit(oracle, workspace, geometry, *, timeout_s: int):
+    """``oracle.measure`` under a wall-time ceiling.
+
+    The policy is told about ``timeout <XTB_WALL_LIMIT_S> xtb ...``, so the
+    handler must honour that bound rather than only claim it. A signal alarm
+    is not used: this is called from library code where an alarm would land in
+    somebody else's frame. The measurement runs in a worker thread and is
+    abandoned at the ceiling, which is the same bound the policy was promised.
+
+    A measurement that outlives the ceiling answers FAILED with its reason --
+    not SKIPPED, because there IS something to measure with and it did not
+    finish, and not a number, because none was produced.
+    """
+    from .chemdarwin.oracle import OracleResult, StepStatus
+
+    box: dict = {}
+
+    def run() -> None:
+        try:
+            box["result"] = oracle.measure(workspace, geometry=geometry)
+        except BaseException as exc:  # the seam should not raise; if it does
+            box["error"] = f"{type(exc).__name__}: {exc}"
+
+    worker = threading.Thread(target=run, name="chemdarwin-xTB", daemon=True)
+    worker.start()
+    worker.join(timeout_s)
+    if worker.is_alive():
+        return OracleResult(
+            StepStatus.FAILED,
+            error=(f"xTB did not answer within {timeout_s} s; the run was "
+                   f"abandoned at the ceiling the calculation policy was "
+                   f"told about"),
+            property_name=getattr(oracle, "property_name", ""),
+        )
+    if "error" in box:
+        return OracleResult(StepStatus.FAILED, error=box["error"],
+                            property_name=getattr(oracle, "property_name", ""))
+    return box["result"]
+
+
 def _run_chemdarwin_subcommand(args: argparse.Namespace) -> int:
     """The `chemdarwin` subcommand: the seams another team's swarm extends.
 
@@ -3163,10 +3207,18 @@ def _run_chemdarwin_subcommand(args: argparse.Namespace) -> int:
     # that reason with a resource message, which is a worse answer to the
     # same question.
     if geometry.is_file():
-        segment = (f"xtb {geometry.name} --gfn 2 --chrg 0 --uhf 0 "
-                   f"--namespace {workspace}")
+        # The geometry goes in by its absolute path, and the judged cwd is its
+        # own directory. Measured: with the file name relative to `workspace`,
+        # a geometry outside the workspace was refused as "input does not
+        # exist" -- the policy's check replaced the seam's answer, the same
+        # defect this item exists to remove, wearing a new reason.
+        run_dir = geometry.resolve().parent
+        # A wall-time bound: a local run on a login node has to carry one, and
+        # this is the bound the handler honours for the measurement below.
+        segment = (f"timeout {XTB_WALL_LIMIT_S} xtb {geometry.resolve()} "
+                   f"--gfn 2 --chrg 0 --uhf 0 --namespace {run_dir}")
         verdict = calc_policy.judge_command(
-            [segment], workspace,
+            [segment], run_dir,
             lambda _seg: True,  # this handler runs no other command
         )
         if verdict.calculation and not verdict.admit:
@@ -3175,7 +3227,8 @@ def _run_chemdarwin_subcommand(args: argparse.Namespace) -> int:
             return 2
 
     oracle = XtbOracle(property_name=args.property)
-    result = oracle.measure(workspace, geometry=geometry)
+    result = _measure_with_wall_limit(oracle, workspace, geometry,
+                                      timeout_s=XTB_WALL_LIMIT_S)
     if result.ok:
         print(f"{result.property_name}: {result.value!r}")
         return 0
