@@ -113,3 +113,11 @@ def test_a_persons_session_is_not_narrowed(world, monkeypatch):
     monkeypatch.delenv("DELFIN_SWARM_RUN")
     roots = A._git_metadata_roots(str(world["own"]))
     assert A._member_git_binds(str(world["own"]), roots) == []
+
+
+def test_a_copy_of_the_base_still_works_without_writing_git(world):
+    """Rule J's way to a base copy: `git archive` reads only. A second
+    `git worktree add` is refused by the same mount, and the brief says so."""
+    run = _caged(world, "mkdir -p base && git archive main | tar -x -C base "
+                        "&& test -f base/f && ! git worktree add ../extra main")
+    assert run.returncode == 0, run.stderr
