@@ -491,6 +491,13 @@ class Session:
         #: even before its worker says so (user.message).
         self.prompted = False
         self.activity = ""
+        #: True for a session a dashboard hosts: its tab says its own
+        #: working line (the ``activity`` event), so this side must not
+        #: overwrite it with the generic words a worker's events give.
+        self.host_stream = False
+        #: The variant of that line and its slow-phase hint (the tab's own).
+        self.activity_mode = ""
+        self.activity_hint = ""
         self.answer = ""
         self.subscribers: dict["Client", int] = {}    # client -> last seq replayed
         self._next_id = 0
@@ -609,13 +616,16 @@ class Session:
             self.first_prompt = self.first_prompt or self.last_prompt
             return True
         if kind == "turn.started":
-            self.activity = "thinking…"
+            if not self.host_stream:
+                self.activity = "thinking…"
             return True
         if kind == "tool.started":
-            self.activity = _tool_gist(event)
+            if not self.host_stream:
+                self.activity = _tool_gist(event)
             return True
         if kind == "text.started":
-            self.activity = "writing…"
+            if not self.host_stream:
+                self.activity = "writing…"
             return True
         if kind == "text.ended":
             gist = _answer_gist(str(event.get("text") or ""))
@@ -682,6 +692,8 @@ class Session:
                 "firstPrompt": self.first_prompt or None,
                 "lastPrompt": self.last_prompt or None,
                 "activity": self.activity or None,
+                "activityMode": self.activity_mode or None,
+                "activityHint": self.activity_hint or None,
                 "waiting": _asked_gist(next(iter(self.pending.values()))) if self.pending else None,
                 "answer": self.answer or None,
                 "lastInput": round(self.last_input, 3) or None,
@@ -838,6 +850,9 @@ class HostedSession(Session):
         super().__init__(supervisor, _HostProc(client), settings)  # type: ignore[arg-type]
         self.host_client = client
         self.host_ticks = _start_ticks(client.peer_pid)
+        #: Its own tab says its working line (the ``activity`` event); the
+        #: generic words a worker's events give would replace them.
+        self.host_stream = True
         #: The host said it let go on purpose (host.released): {"end": bool}.
         self.released: dict | None = None
         self.chat_html = ""
@@ -862,6 +877,24 @@ class HostedSession(Session):
         if kind == "host.keep":
             if self.id:
                 self.supervisor.set_keep(None, self.id, bool(event.get("keep")))
+            return
+        if kind == "activity":
+            # The line the hosting tab's own working indicator is on, with
+            # the variant it shows (gated / queued / stale), its slow-phase
+            # hint and its phase. Kept here so the session's summary says it
+            # -- a window that attaches mid-turn draws it at once -- and
+            # passed on to the attached windows, which is what lets a
+            # second window draw the tab's own line rather than one of its
+            # own. The event goes to the subscribers here because it is
+            # live-only: it must not reach a later window's replay, where a
+            # clock of an hour ago would be drawn as the present.
+            self.activity = str(event.get("line") or "")
+            self.activity_mode = str(event.get("mode") or "")
+            self.activity_hint = str(event.get("hint") or "")
+            data = protocol.encode(protocol.event(event))
+            for client in list(self.subscribers):
+                client.send_bytes(data)
+            self.supervisor.broadcast_summary(self)
             return
         super().on_event(message, event)
 

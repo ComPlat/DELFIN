@@ -1370,6 +1370,7 @@ _CHECK_ATTRS: tuple[tuple[str, str], ...] = (
     ("bash isolation", "_check_bash_isolation"),
     ("bash cage", "_check_bash_cage"),
     ("command network", "_check_child_network"),
+    ("security posture", "_check_security_posture"),
     ("document backends", "_check_document_backends"),
     ("terminal window", "_check_tui"),
     ("MLIP", "_check_mlip"),
@@ -1444,6 +1445,61 @@ def _normalise(row: Any, group: str) -> dict:
         str(row.get("detail", "")), str(row.get("fix", "")),
         command=command.strip(), setting=setting,
     )
+
+
+def _check_security_posture(ctx: dict) -> list[dict]:
+    """Every protection layer on this host, and what an unattended run does.
+
+    The rows the person needs in one place: ``security_posture.posture`` --
+    the same six probes ``delfin-agent security posture`` prints and
+    ``cmd_run`` refuses an unattended start from. This check does not probe
+    anything itself; a second detector here could disagree with the one that
+    refuses, and then the report would say a run is fine that the product
+    stops.
+    """
+    from . import security_posture as SP
+    try:
+        # The mode a fire from here would start in -- the scheduler's own
+        # decision (``scheduled_permission_mode``), not a guess: a report of
+        # "no session mode is in force" would be a degraded row on every
+        # host forever, and would not answer the question the row exists for.
+        from .scheduler_daemon import scheduled_permission_mode
+        mode = scheduled_permission_mode(ctx.get("settings") or {})
+        import types as _types
+        perms = _types.SimpleNamespace(mode=mode, supervised=False)
+        layers = SP.posture(perms, unattended=True, source="a scheduled fire")
+    except Exception as exc:                     # noqa: BLE001
+        return [_row("security posture", WARN, f"not verified: {exc}")]
+    rows = []
+    missing = SP.missing_required(layers)
+    names = ", ".join(l.label for l in layers)
+    if missing:
+        rows.append(_row(
+            "security posture", WARN,
+            "an unattended run is refused here: "
+            + ", ".join(l.label for l in missing)
+            + f" (of {names})",
+            "run `delfin-agent security posture` for each layer's state and "
+            "its fix; an unattended start names the same layer and refuses",
+        ))
+    else:
+        rows.append(_row(
+            "security posture", PASS,
+            f"nothing refuses an unattended run ({names}); "
+            "`delfin-agent security posture` shows each layer's state",
+        ))
+    # A layer that does NOT hold while nothing requires it is still the
+    # difference between what the person believes and what is true, so it is
+    # its own row rather than folded into the line above.
+    degraded = [l for l in layers
+                if l.state != SP.ACTIVE and not (l.required and l.missing)]
+    if degraded:
+        rows.append(_row(
+            "security posture", WARN,
+            "; ".join(f"{l.label}: {l.detail}" for l in degraded),
+            "`delfin-agent security posture` prints each layer with its fix",
+        ))
+    return rows
 
 
 def _check_provider_live(ctx: dict) -> list[dict]:
