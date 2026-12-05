@@ -124,6 +124,64 @@ def _lab_run(kernel, actor: dict, args: dict) -> dict:
     return out
 
 
+def upload_run(actor: dict, args: dict) -> dict:
+    """Take one finished run's record to the ELN, as drafts a person approves.
+
+    The tool a model reaches is ``eln_upload_run`` (registered on the ops
+    server beside ``eln_draft``); the person's command is
+    ``delfin-agent lab upload RUN_ID``. Both land HERE, so the two entry points
+    build one sequence and file one approval.
+
+    ``dry_run`` defaults to TRUE, the same posture as ``lab_run``: the model
+    reads the request sequence before anything is filed. Without ``approval``
+    the call FILES one request and answers with its id and the person's
+    command; only ``approval`` -- which no tool argument can mint, because
+    ``eln_write.grant`` refuses an agent session -- sends.
+
+    ``transport`` is a callable on ``arguments`` only when it IS one, exactly
+    as ``eln_tools.execute`` takes its fake server: an in-process function a
+    test can pass, never something a model can send over the wire.
+    """
+    from . import eln_api, eln_upload
+
+    run_id = str(args.get("run_id") or "").strip()
+    if not run_id:
+        return {"error": "the ELN upload needs the run_id of a finished run: "
+                         "its record is what is sent (`lab_run` answers with "
+                         "the id it wrote)."}
+    transport = args.get("_transport")
+    if not callable(transport):
+        transport = None
+    try:
+        return eln_upload.upload(
+            run_id,
+            collection_id=max(1, int(args.get("collection_id") or 1)),
+            approval=str(args.get("approval") or ""),
+            dry_run=bool(args.get("dry_run", True)),
+            person=actor.get("person") or "",
+            session=actor.get("session") or "",
+            transport=transport)
+    except eln_api.ClientError as exc:
+        return {"error": str(exc), "status": exc.status, "route": exc.route}
+    except eln_upload.UploadRefused as exc:
+        out = {"error": str(exc), "code": exc.code}
+        doc = exc.doc or {}
+        if doc.get("requests"):
+            out["entries"] = eln_upload.describe(doc)
+            out["digest"] = str(doc.get("digest") or "")[:12]
+            out["collection_id"] = doc.get("collection_id")
+        if exc.code == "needs_approval" and doc.get("request_id"):
+            rid = doc["request_id"]
+            out["request_id"] = rid
+            out["approve_with"] = f"delfin-agent eln approve {rid}"
+            out["note"] = (
+                "this is not decided by the permission mode, by a prompt or by "
+                "a claimed approval: only the person's "
+                f"`delfin-agent eln approve {rid}` makes it sendable, and the "
+                "sequence is sent once.")
+        return out
+
+
 def execute(name: str, arguments: dict, permissions=None) -> str:
     from .safety import Kernel
     args = arguments if isinstance(arguments, dict) else {}

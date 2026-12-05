@@ -43,7 +43,7 @@ _SERVER = Path(api.__file__).resolve().parent / "ops_server" / "server.py"
 _ELN_READS = ("eln_find", "eln_read", "eln_pending")
 
 #: The ELN writes: each needs one person's approval, in every mode.
-_ELN_WRITES = ("eln_draft", "eln_attach", "eln_approve")
+_ELN_WRITES = ("eln_draft", "eln_attach", "eln_approve", "eln_upload_run")
 
 
 def _perms(tmp_path, mode="default", **kw):
@@ -83,6 +83,7 @@ def test_an_eln_write_is_asked_about_in_the_modes_that_can_ask(
     args = ({"element": "samples", "name": "x", "collection_id": 1}
             if tool == "eln_draft" else
             {"path": "/tmp/x.json", "element_id": 1} if tool == "eln_attach"
+            else {"run_id": "run-1"} if tool == "eln_upload_run"
             else {"request_id": "r1"})
     # The gate is deny-by-default, so `out is not None` alone is satisfied by a
     # name nobody has ever heard of -- and measured, it is: an unknown name gets
