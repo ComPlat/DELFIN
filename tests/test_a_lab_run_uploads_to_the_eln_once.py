@@ -174,6 +174,44 @@ def test_the_dry_run_note_names_a_command_that_exists(finished, capsys):
     assert named <= accepted, (named - accepted, sorted(accepted))
 
 
+def test_the_tool_description_names_the_command_a_blocked_model_cannot_run():
+    """The model reaches this tool through a gate that refuses it without a dialog.
+
+    Measured in a real run on this branch: ``eln_upload_run(run_id="run-1",
+    dry_run=true)`` was called and refused before it ran (``mcp_side_effect``,
+    ``needs_approval``), and the model then had nothing to offer the person --
+    it could describe a path they cannot take, and said so. The description is
+    the one text a refused model still holds, so it has to name the command the
+    PERSON runs. Held to the CLI's own parser: every ``delfin-agent lab upload``
+    form it names must parse, and each flag must belong to the upload subcommand.
+
+    The input that would make this fail is what it caught: a description that
+    names no command, or names a flag the subcommand does not accept.
+    """
+    import re
+
+    from delfin.lab import cli
+    from delfin.ops_server import server
+
+    doc = server.tool_eln_upload_run.__doc__ or ""
+    assert "delfin-agent lab upload RUN_ID" in doc, doc
+
+    # every `--flag` the description names is one the upload subparser accepts
+    named = set(re.findall(r"--[a-z][a-z-]+", doc))
+    assert named, doc
+    parser = cli.build_parser()
+    sub = next(a for a in parser._actions
+               if getattr(a, "choices", None) and "upload" in a.choices)
+    accepted = {o for act in sub.choices["upload"]._actions
+                for o in act.option_strings}
+    assert named <= accepted, (named - accepted, sorted(accepted))
+
+    # and the three forms the description names actually parse
+    for argv in (["upload", "run-1"], ["upload", "run-1", "--send"],
+                 ["upload", "run-1", "--approval", "a1"]):
+        assert cli.build_parser().parse_args(argv).cmd == "upload"
+
+
 # ---------------------------------------------------------------------------
 # 2. The tool a model reaches: files one approval, sends nothing
 # ---------------------------------------------------------------------------

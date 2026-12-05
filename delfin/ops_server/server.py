@@ -2108,6 +2108,14 @@ def tool_eln_upload_run(run_id: str = "", collection_id: int = 1,
     person's command; a second upload of the same run REFUSES and names the ids
     it already has, so no duplicate plan, reaction or sample is created.
 
+    The person's command is ``delfin-agent lab upload RUN_ID``: the same call
+    with no flag is the dry run, ``--send`` files the approval, ``--approval ID``
+    sends it. It is named here because this tool is a WRITE (its dry run stores
+    the plan it prints, so a person approves a digest that does not change under
+    them) and the permission gate therefore refuses it wherever no dialog can be
+    answered. A model refused that way has to be able to tell the person what to
+    run instead, rather than describe a path they cannot take.
+
     Registered through ``_safe`` and never ``_host_gated``, for the reason the
     sibling writers give: this server runs with ``DELFIN_OPS_ALLOW_MUTATE=1``,
     a standing host grant, and an ELN write is a different act every time.
