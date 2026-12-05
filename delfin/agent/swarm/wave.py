@@ -116,6 +116,7 @@ _DEFAULTS = {
     # provider serves a package is the operator's measured decision, and one
     # provider's daily quota is shared with people.
     "rework_roster": None,
+    "rework_repo": "",
     "seconds": 5400,
     "turns": 60,
     # The ceiling on every wait inside the swarm: a room-gate, a queue that

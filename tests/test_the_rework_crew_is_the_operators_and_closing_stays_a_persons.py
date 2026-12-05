@@ -43,6 +43,23 @@ _ROSTER = {
 _RECORD = json.loads(
     (Path(__file__).parent / "fixtures/rework/record-1042.json").read_text())
 
+#: The families of the test roster's models. The roster check refuses a
+#: model whose family is unknown, and a reviewer that shares a family with
+#: any author (arms, integrator, lander, fixer); these three families pass.
+_FAMILIES = {"model-a-flash": "fam-a", "model-a-2-flash": "fam-a",
+             "model-a-glm": "fam-a", "model-b-large": "fam-c",
+             "model-b-mistral": "fam-b"}
+
+
+@pytest.fixture(autouse=True)
+def _known_families_and_forge(monkeypatch):
+    """The test roster's families, and a forge repository named outright: a
+    close on an unreadable forge refuses rather than guessing one."""
+    monkeypatch.setattr(rework.land, "MODEL_FAMILY",
+                        dict(rework.land.MODEL_FAMILY, **_FAMILIES))
+    monkeypatch.setattr(rework.land, "_forge_repo", lambda repo: "owner/repo")
+
+
 
 def _config(root: Path, roster: dict | None) -> dict:
     return dict(wave._DEFAULTS, waves_root=str(root), min_available_gb=0,

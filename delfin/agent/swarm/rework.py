@@ -54,6 +54,8 @@ REWORK_PRIORITY = 12
 #: rework must not trail is the one that decides what a member, a tool or a
 #: process may reach (measured practice: security findings first).
 REWORK_PRIORITY_SECURITY = 14
+#: The highest run priority a record may ask for; above it is a person's call.
+REWORK_PRIORITY_MAX = 20
 MAX_FINDINGS_PER_PACKAGE = 4
 #: How many arms a rework runs when the roster names none: the measured
 #: practice is two, so two independent attempts exist to compare and keep the
@@ -110,7 +112,7 @@ def record_path(pr: int | str) -> Path:
 def _pr_number(pr: int | str) -> int:
     """A PR number as an integer; anything else is refused by name."""
     text = str(pr if pr is not None else "").strip()
-    if not text.isdigit():
+    if not re.fullmatch(r"[0-9]+", text):
         raise RecordError(f"a PR number is an integer (got {pr!r})")
     return int(text)
 
@@ -143,6 +145,8 @@ def validate_record(rec: dict) -> dict:
     severity, file, line, failure, fix. ``probes`` (the reviewer's probe code)
     and ``priority`` are optional and carried through untouched.
     """
+    if not isinstance(rec, dict):
+        raise RecordError("a review record is a JSON object")
     pr = rec.get("pr")
     if not isinstance(pr, int) or isinstance(pr, bool) or pr <= 0:
         raise RecordError(f"a record's pr is an integer (got {pr!r})")
@@ -156,9 +160,16 @@ def validate_record(rec: dict) -> dict:
         if v not in VERDICTS:
             raise RecordError(f"verdict {v!r} is not one of {VERDICTS}")
     findings = rec.get("findings") or []
+    if not isinstance(findings, list):
+        raise RecordError(f"the findings of the record for PR {pr} are a list")
     for f in findings:
         if not isinstance(f, dict):
             raise RecordError(f"a finding in the record for PR {pr} is not an object")
+        wrong = [k for k in _FINDING_KEYS
+                 if f.get(k) is not None and not isinstance(f.get(k), (str, int))]
+        if wrong:
+            raise RecordError(
+                f"a finding in the record for PR {pr} has a non-text {', '.join(wrong)}")
         missing = [k for k in _FINDING_KEYS if not str(f.get(k) or "").strip()]
         missing = [k for k in missing if k not in ("line",)]
         if missing:
@@ -390,9 +401,11 @@ def roster_or_refuse(roster: dict | None = None) -> dict:
     nothing to run on, and a wave composed on guessed ids is a wave whose
     reviewer is not the operator's independent one.
 
-    The reviewer's independence is NOT checked here. ``compose.compose`` owns
-    that check and refuses a same-family review; a second reader of the same
-    rule would drift from the first.
+    The reviewer's independence IS checked here, over every author role:
+    ``compose.compose`` compares only the lander with the reviewer and lets an
+    unknown family through, so a GLM integrator reviewed by GLM, or an unknown
+    reviewer, composed. Every model must have a known family
+    (``land.model_family``) and the reviewer's must differ from each author's.
     """
     value = wave.settings().get("rework_roster") if roster is None else roster
     if not isinstance(value, dict) or not value:
@@ -415,7 +428,31 @@ def roster_or_refuse(roster: dict | None = None) -> dict:
         out["arms"] = [_spec(a, "arms") for a in arms]
     else:
         out["arms"] = default_arms(value)
+    _check_independence(out)
     return out
+
+
+def _check_independence(roster: dict) -> None:
+    """Refuse a roster whose reviewer shares a family with any author, or
+    names a model whose family is unknown (unknown is not independent)."""
+    authors = [("arms", a) for a in roster["arms"]] + [
+        (r, roster[r]) for r in ("integrator", "lander", "fixer")]
+    rev = roster["reviewer"]["model"]
+    rev_family = land.model_family(rev)
+    if not rev_family:
+        raise RecordError(
+            f"{ROSTER_KEY}.reviewer {rev!r} has no known model family; "
+            "independence cannot be shown for it")
+    for role, spec in authors:
+        fam = land.model_family(spec["model"])
+        if not fam:
+            raise RecordError(
+                f"{ROSTER_KEY}.{role} {spec['model']!r} has no known model family")
+        if fam == rev_family:
+            raise RecordError(
+                f"{ROSTER_KEY}: the reviewer {rev!r} and the {role} "
+                f"{spec['model']!r} are both {fam}; a review must come from "
+                "another family")
 
 
 def security_finding(f: dict) -> bool:
@@ -456,11 +493,17 @@ def priority_for(rec: dict) -> int:
     if given is None:
         return floor
     try:
-        return max(floor, int(given))
+        value = max(floor, int(given))
     except (TypeError, ValueError):
         raise RecordError(
             f"the record for PR {rec.get('pr')} names priority {given!r}, "
             "and a priority is an integer")
+    if value > REWORK_PRIORITY_MAX:
+        raise RecordError(
+            f"the record for PR {rec.get('pr')} names priority {value}; a rework "
+            f"runs at most at {REWORK_PRIORITY_MAX} (a higher run priority is a "
+            "person's command, not a record's)")
+    return value
 
 
 def compose_from_record(run: str, rec: dict, *, repo: str | Path = ".",
@@ -530,6 +573,17 @@ def start_from_record(run: str, rec: dict, *, repo: str | Path = ".",
             prior = json.loads(state.read_text())
         except (OSError, ValueError):
             prior = {}
+    if (rework_verdicts(rec) >= 2 and prior.get("attempts")
+            and not prior.get("close_recommended")):
+        # The usual order: the first REWORK started a wave, the second is
+        # recorded afterwards. The recommendation is announced once here too.
+        line = close_recommendation(rec)
+        _save_attempts(run, rec["pr"], prior.get("attempts", 1), closed=False,
+                       attempts_path=attempts_path,
+                       verdicts=rec.get("verdicts"), recommendation=line)
+        announce_close(run, line)
+        return {"run": run, "pr": rec["pr"], "attempts": prior.get("attempts", 1),
+                "started": False, "closed": False, "close_recommended": line}
     if prior.get("attempts") or prior.get("close_recommended"):
         return {"run": run, "pr": rec["pr"], "attempts": prior.get("attempts", 0),
                 "started": False, "closed": False,
@@ -543,14 +597,48 @@ def start_from_record(run: str, rec: dict, *, repo: str | Path = ".",
         return {"run": run, "pr": rec["pr"], "attempts": attempts(rec),
                 "started": False, "closed": False, "close_recommended": line}
     out = compose_from_record(run, rec, repo=repo)
-    wave.start(run, out["tasks"], repo, wait=False)
-    wave.set_priority(run, out["priority"])
+    _start_driven(run, out["tasks"], repo, out["priority"])
     _save_attempts(run, rec["pr"], 1, closed=False, attempts_path=attempts_path,
                    verdicts=rec.get("verdicts"))
     return {"run": run, "pr": rec["pr"], "attempts": 1,
             "started": True, "tasks": len(out["tasks"]),
             "priority": out["priority"], "closed": False,
             "close_recommended": None}
+
+
+def _start_driven(run: str, tasks: list, repo: str | Path, priority: int) -> None:
+    """Start the wave the way ``swarm wave start`` does (``mcp_server.h_start``):
+    refused while the swarm is stopped, and DRIVEN with its stages on, so the
+    tick starts the integrator, lander, reviewers and fixer as their arms end.
+    ``wave.start`` alone does neither: a run it starts is not driven, and the
+    tick only advances driven runs, so the arms were all that ever ran."""
+    from . import guard
+    if guard._flag().exists():
+        raise wave.WaveError(
+            "the swarm is stopped (EMERGENCY_STOPPED): clear the stop first")
+    wave.start(run, tasks, str(repo), wait=False)
+    with wave._state_lock(run):
+        st = wave.load_state(run)
+        st["stages"] = True
+        st["driven"] = True
+        st["priority"] = int(priority)
+        wave._save_state(run, st)
+
+
+def tick_repo() -> Path:
+    """The repository the TICK starts a rework wave in: the operator's
+    ``agent.swarm.rework_repo``. The tick's own working directory is wherever
+    the service manager started it, so it is never the answer; an unset or
+    missing path refuses by name."""
+    value = str(wave.settings().get("rework_repo") or "").strip()
+    if not value:
+        raise RecordError(
+            "the tick starts a rework wave only in the operator's repository "
+            "and agent.swarm.rework_repo is not set")
+    p = Path(value).expanduser()
+    if not (p / ".git").exists():
+        raise RecordError(f"agent.swarm.rework_repo is not a git repository: {p}")
+    return p
 
 
 def announce_close(run: str, line: dict) -> dict | None:
@@ -586,10 +674,9 @@ def close_pr(rec: dict, *, repo: str | Path = ".") -> bool:
 
     Reached only from ``delfin-agent swarm wave rework <pr> --close``; the
     tick records a recommendation and stops (``start_from_record``). Through
-    ``gh pr close --comment``, the body from a 0600 harness temp file -- the
-    same pattern ``land.py`` uses for ``gh pr create`` -- because gh follows
-    links and a file in a member's tree is the member's to swap. The branch is
-    kept: no ``-d``, no force-push, no delete.
+    ``gh pr close --comment <text>`` on the forge repository land's own
+    reader names; an unreadable forge refuses rather than guessing one. The
+    branch is kept: no ``-d``, no force-push, no delete.
     """
     rec = validate_record(rec)
     pr = rec["pr"]
@@ -598,19 +685,11 @@ def close_pr(rec: dict, *, repo: str | Path = ".") -> bool:
             f"{attempts(rec)} reviews in all). The branch is kept, and the "
             "review record with its findings stays in the harness's directory. "
             "A person closed this pull request.")
-    fd, body_path = tempfile.mkstemp(prefix="delfin-rework-close-", suffix=".md")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(body + "\n")
-        cmd = ["gh", "pr", "close", str(pr),
-               "--comment", body_path, "-R", str(_forge(repo))]
-        r = land.sh(cmd, repo)
-        return r.returncode == 0
-    finally:
-        try:
-            os.unlink(body_path)
-        except OSError:
-            pass
+    # ``--comment`` takes the TEXT (gh has no file form for it): a path here
+    # was posted verbatim as the public closing comment.
+    cmd = ["gh", "pr", "close", str(pr), "--comment", body, "-R", _forge(repo)]
+    r = land.sh(cmd, repo)
+    return r.returncode == 0
 
 
 def record_close(run: str, rec: dict, closed: bool) -> dict:
@@ -626,11 +705,16 @@ def record_close(run: str, rec: dict, closed: bool) -> dict:
 
 
 def _forge(repo: str | Path) -> str:
-    """The forge repo, from land's own reader (never a host name of ours)."""
+    """The forge repo, from land's own reader (never a host name of ours).
+    Unreadable or empty refuses: closing a PR on a guessed repository is the
+    one outward act this module performs."""
     try:
-        return land._forge_repo(Path(repo))
-    except Exception:
-        return "ComPlat/DELFIN"
+        name = str(land._forge_repo(Path(repo)) or "").strip()
+    except Exception as exc:
+        raise RecordError(f"the forge repository could not be read: {exc}") from exc
+    if not name:
+        raise RecordError("the forge repository could not be read")
+    return name
 
 
 def _rework_run(pr: int | str) -> str:
@@ -673,7 +757,7 @@ def close_recommendations(root: Path | None = None) -> list[dict]:
             continue
         if not isinstance(rec, dict) or not isinstance(rec.get("pr"), int):
             continue
-        if rework_verdicts(rec) >= 2:
+        if rework_verdicts(rec) >= 2 and not recorded_state(rec["pr"]).get("closed"):
             out.append(close_recommendation(rec))
     return out
 
@@ -701,11 +785,18 @@ def pending_verdicts(root: Path | None = None) -> list[dict]:
             rec = json.loads(p.read_text())
         except (OSError, ValueError):
             continue
-        if not isinstance(rec, dict):
+        # A malformed record is skipped, never raised: one bad file must not
+        # stop the tick (it used to crash it before the tick saved its state,
+        # so every stall alert was sent again each minute).
+        try:
+            rec = validate_record(rec)
+        except (RecordError, TypeError, AttributeError, ValueError):
             continue
-        if "REWORK" not in (rec.get("verdicts") or []):
+        if "REWORK" not in rec["verdicts"]:
             continue
-        if recorded_state(rec.get("pr")):
+        state = recorded_state(rec["pr"])
+        if state and not (rework_verdicts(rec) >= 2
+                          and not state.get("close_recommended")):
             continue
         out.append(rec)
     return out

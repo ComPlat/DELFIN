@@ -1759,6 +1759,8 @@ MODEL_FAMILY: dict[str, str] = {
     "alias-glm-5.3-flash": "glm",
     "alias-kimi-k3-1m": "kimi",
     "alias-muse-spark": "muse",
+    "alias-deepseek-v41-flash-booster": "deepseek",
+    "alias-mistral-large": "mistral",
 }
 
 REVIEW_SYSTEM = """\

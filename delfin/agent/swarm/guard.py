@@ -430,12 +430,23 @@ def _rework_wave_starts() -> list[dict]:
     """
     from . import rework
     started: list[dict] = []
-    for rec in rework.pending_verdicts():
+    try:
+        pending = rework.pending_verdicts()
+    except Exception as exc:  # noqa: BLE001 -- the tick's other work goes on
+        return [{"error": f"review records unreadable: {str(exc)[:200]}"}]
+    if not pending:
+        return started
+    try:
+        repo = rework.tick_repo()
+    except rework.RecordError as exc:
+        return [{"pr": rec.get("pr"), "error": str(exc)[:200]} for rec in pending]
+    for rec in pending:
         try:
             started.append(rework.start_from_record(
-                rework._rework_run(rec["pr"]), rec))
-        except (rework.RecordError, wave.WaveError) as exc:
-            started.append({"pr": rec.get("pr"), "error": str(exc)[:200]})
+                rework._rework_run(rec["pr"]), rec, repo=repo))
+        except Exception as exc:  # noqa: BLE001 -- one record never stops the tick
+            started.append({"pr": rec.get("pr") if isinstance(rec, dict) else None,
+                            "error": str(exc)[:200]})
     return started
 
 
