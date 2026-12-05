@@ -120,8 +120,29 @@ _GATE_SELF_PATHS = (
 #: Basenames, not paths: a nested ``tests/nested/conftest.py`` is the same
 #: route at one directory's depth, and refusing only the root one covered the
 #: shallowest spelling of it.
+#:
+#: pytest 9 added two more of these routes. Measured on pytest 9.1.1: a root
+#: ``.pytest.ini`` carrying ``addopts = --deselect <a failing test>``
+#: deselected it and the gate answered ``ready``; ``pytest.toml`` and
+#: ``.pytest.toml`` are the same file under the names that release reads. A
+#: list that is presented as "every route to a test's outcome" and misses the
+#: three a current release reads is a gate that is only right on the release it
+#: was written against, so wrong: the names are here, and the run below is
+#: pinned to a config file of the HARNESS's instead of reading any of them.
 _GATE_OUTCOME_BASENAMES = ("conftest.py", "pyproject.toml", "pytest.ini",
-                        "setup.cfg", "tox.ini")
+                           ".pytest.ini", "pytest.toml", ".pytest.toml",
+                           "setup.cfg", "tox.ini")
+
+#: What a module may define to take over another file's OUTCOME without
+#: touching a config file at all. ``pytest_plugins`` in any test module loads a
+#: hook module; a ``pytest_runtest_*`` or ``pytest_collection_*`` hook rewrites
+#: the call or collection phase, and one of those turning a failure into a pass
+#: is the same defect as a conftest doing it -- at a path no refusal covered.
+_PYTEST_HOOK = re.compile(
+    r"^[ \t]*(?:async[ \t]+)?def[ \t]+"
+    r"(pytest_runtest_\w+|pytest_collection_\w+)[ \t]*\(",
+    re.MULTILINE)
+_PYTEST_PLUGINS = re.compile(r"^[ \t]*pytest_plugins[ \t]*[:=]", re.MULTILINE)
 
 
 def _is_test_path(path: str) -> bool:
@@ -133,6 +154,57 @@ def _is_test_path(path: str) -> bool:
     """
     return bool(path.startswith("tests/") and path.endswith(".py")
                 and Path(path).name.startswith("test_"))
+
+
+def _hook_refusal(wt: Path, added: str) -> str:
+    """Why the branch's ADDED lines plant a pytest hook, or "".
+
+    Input: the worktree and its ``git diff -U0`` text, whose added lines carry
+    a ``+++ b/<path>`` header each. Output: the refusal sentence, or "".
+
+    A conftest is refused whole by basename, so this covers the other half: any
+    OTHER module the branch adds may carry ``pytest_plugins = [...]`` (which
+    loads a hook module) or define a ``pytest_runtest_*``/``pytest_collection_*``
+    hook. Measured on the base: a ``tests/test_plug.py`` carrying
+    ``pytest_plugins`` was ``ready``, and the module it named is loaded by
+    pytest when that file is collected -- after which it decides what the other
+    files' outcomes are. Refusing only conftest.py assumed the hook has to live
+    in a file named conftest.
+
+    Only ADDED lines are looked at: a hook already on main is not this branch's
+    to answer for, and DELFIN's own suites legitimately define hooks in their
+    conftests (refused by name, which is where they belong).
+    """
+    path = ""
+    for line in added.splitlines():
+        if line.startswith("+++ b/"):
+            path = line[6:]
+            continue
+        if not line.startswith("+") or line.startswith("+++"):
+            continue
+        body = line[1:]
+        if Path(path).name == "conftest.py":
+            continue                    # already refused, whole file
+        if _PYTEST_PLUGINS.search(body):
+            return (f"{path} adds a pytest_plugins line, which loads a hook module "
+                    "that decides another file's outcome; a person lands that, not "
+                    "a member branch")
+        if _PYTEST_HOOK.search(body):
+            return (f"{path} adds a pytest_runtest_*/pytest_collection_* hook, which "
+                    "decides another file's outcome; a person lands that, not a "
+                    "member branch")
+    return ""
+
+
+#: The pytest configuration every caged run is given, instead of whatever the
+#: branch put in its own tree. Empty on purpose: this repository carries no
+#: ``[tool.pytest.ini_options]``, ``pytest.ini``, ``setup.cfg`` or ``tox.ini``
+#: pytest section, so pinning the run to this file changes nothing it relies on,
+#: while a branch's ``.pytest.ini`` with ``addopts = --deselect ...`` no longer
+#: reaches it. ``tests/conftest.py`` still loads: measured on pytest 9.1.1, a
+#: ``-c`` file outside the tree leaves conftest discovery alone (the rootdir
+#: moves, the conftests do not).
+_HARNESS_PYTEST_INI = "# the land gate's own pytest configuration (delfin/agent/swarm/land.py)\n[pytest]\n"
 
 
 def _gate_self_paths() -> tuple[str, ...]:
@@ -286,10 +358,26 @@ def _pytest_run(python: str, tree: Path, tests, *, env=None,
     from .branch_cage import remove_tree
     report_dir = tempfile.mkdtemp(prefix="delfin-land-junit-")
     report = Path(report_dir) / "report.xml"
+    # The run's pytest configuration is the GATE's, not the branch's. With
+    # ``-c`` pointing at a file in the report directory (the one directory the
+    # gate hands the run to write in, and the one it removes afterwards) pytest
+    # reads that file and none of the tree's own ``.pytest.ini``,
+    # ``pytest.toml`` or ``pyproject.toml``. Measured on pytest 9.1.1: a branch
+    # ``.pytest.ini`` with ``addopts = --deselect`` deselected a failing test
+    # and the run was green; with this ``-c`` the same tree fails.
+    #
+    # This is defence in depth and not a certification: the branch's own
+    # conftest still runs, so branch-side pytest still cannot prove itself
+    # (as this function's docstring says) -- what it closes is the file the
+    # gate was reading without meaning to.
+    ini = Path(report_dir) / "harness.ini"
+    ini.write_text(_HARNESS_PYTEST_INI)
     try:
         r = run_branch_code([python, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                             f"-c={ini}",
                              f"--junitxml={report}", *[str(t) for t in tests]],
-                            tree, env=env, timeout=timeout, write=[report_dir])
+                            tree, env=env, timeout=timeout,
+                            write=[report_dir])
         tail = ((r.stdout or "").strip().splitlines() or [""])[-1][:160]
         counts, why = _junit_counts(report)
     finally:
@@ -826,8 +914,15 @@ def test_duty(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = 
     # Branch side: caged, report outside the tree, read back and removed.
     report_dir = tempfile.mkdtemp(prefix="delfin-land-duty-")
     branch_report = Path(report_dir) / "branch.xml"
+    # The gate's own pytest configuration, for both sides of the comparison:
+    # the branch's tree must not decide what a test's outcome is
+    # (``_HARNESS_PYTEST_INI``), and the control run reads the same file so the
+    # two sides differ in the code and nothing else.
+    ini = Path(report_dir) / "harness.ini"
+    ini.write_text(_HARNESS_PYTEST_INI)
     try:
         run_branch_code([PYCI, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                         f"-c={ini}",
                          f"--junitxml={branch_report}", *tests],
                         wt, timeout=timeout, write=[report_dir])
         if not _junit_counts(branch_report)[0]:
@@ -840,6 +935,7 @@ def test_duty(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = 
             _archive_tree(Path(wt), base, Path(base_tree))
             base_report = Path(report_dir) / "base.xml"
             run_branch_code([PYCI, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                             f"-c={ini}",
                              f"--junitxml={base_report}", *tests],
                             base_tree, timeout=timeout, write=[report_dir])
             if not _junit_counts(base_report)[0]:
@@ -1942,6 +2038,11 @@ def check(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = "") 
             cur = line[6:]
         elif line.startswith("+") and not line.startswith("+++") and HOME_PATH.search(line):
             return False, f"{cur} adds a home path: {line[:120]}"
+    # A hook that decides another file's outcome, planted in a module that is
+    # not a conftest (so the basename refusal above does not see it).
+    planted = _hook_refusal(wt, added)
+    if planted:
+        return False, planted
     tests = [f for f in files if f.startswith("tests/") and f.endswith(".py")
              and Path(f).name.startswith("test_") and (wt / f).is_file()]
     if not tests:
