@@ -191,7 +191,7 @@ def docs_search(query: str, label: str, base: str, fetch: Callable,
 
 #: Stack Exchange sites and the words that send a question there.
 SE_SITES: tuple[tuple[str, frozenset], ...] = (
-    ("stackoverflow", frozenset()),             # always: programming, tools
+    ("stackoverflow", frozenset()),             # only for a code question (code_question)
     ("unix", frozenset({"slurm", "sbatch", "squeue", "scancel", "srun", "bash",
                         "shell", "linux", "ssh", "tmux", "cron", "rsync",
                         "chmod", "grep", "sed", "awk", "systemd"})),
@@ -288,6 +288,21 @@ def metasearch(query: str, timeout_s: float, max_results: int = 6) -> list[dict]
 
 # -- asking them together --------------------------------------------------------
 
+#: What makes a question a code question: an error word, or a token that only
+#: code has (a dotted or underscored name, a path, a flag, a call).
+_CODE_WORDS = re.compile(
+    r"\b(?:error|errors|exception|traceback|segfault|segmentation|abort(?:ed)?|"
+    r"crash(?:es|ed)?|failed|fails|warning|undefined|errno|stack ?trace|"
+    r"compile|compiler|import|module|python|bash|script|api)\b", re.IGNORECASE)
+_CODE_TOKEN = re.compile(r"[A-Za-z_][\w]*(?:[._:/][\w]+)+|(?<!\w)--?[A-Za-z][\w-]*|\w+\(\)")
+
+
+def code_question(query: str) -> bool:
+    """Whether *query* reads like a question about code or an error message."""
+    q = query or ""
+    return bool(_CODE_WORDS.search(q) or _CODE_TOKEN.search(q))
+
+
 def gather(query: str, fetch: Callable, timeout_for: Callable[[], Optional[float]],
            max_results: int = 8, extra: Optional[dict] = None) -> dict[str, list[dict]]:
     """Ask every source that fits *query* at once; {source: hits}.
@@ -302,11 +317,17 @@ def gather(query: str, fetch: Callable, timeout_for: Callable[[], Optional[float
         if qterms & keys:
             jobs[label] = (lambda t, label=label, base=base:
                            docs_search(query, label, base, fetch, t))
+    # The general programming places (Stack Overflow, GitHub) are asked only
+    # for a question that looks like code or an error message: every other
+    # question -- a compound, a person's plan -- would otherwise go to two
+    # more third parties for nothing they can answer.
+    code = code_question(query)
     for site, keys in SE_SITES:
-        if not keys or qterms & keys:
+        if (qterms & keys) if keys else code:
             jobs[f"stackexchange:{site}"] = (lambda t, site=site:
                                              stackexchange_search(query, site, fetch, t))
-    jobs["github"] = lambda t: github_search(query, fetch, t)
+    if code:
+        jobs["github"] = lambda t: github_search(query, fetch, t)
     jobs["web"] = lambda t: metasearch(query, t, max_results)
     jobs.update(extra or {})
 
@@ -321,12 +342,28 @@ def gather(query: str, fetch: Callable, timeout_for: Callable[[], Optional[float
         except Exception:
             results[name] = []
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=len(jobs)) as pool:
-        futures = [pool.submit(contextvars.copy_context().run, run, name, job)
-                   for name, job in jobs.items()]
-        t = timeout_for()
-        concurrent.futures.wait(futures, timeout=(t or 0) + 1)
-    return {k: v for k, v in results.items() if v}
+    # Not a ``with`` block: leaving one waits for every worker, so a source
+    # that overran (ddgs walks engines in turn, each with its own timeout)
+    # held the whole search past its limit -- measured 8 s against 4 s.
+    # Waited in rounds of what ``timeout_for`` grants: until every source
+    # answered, the search's limit passed (``timeout_for`` is None), or a
+    # whole round finished nothing -- every source still running has then
+    # outlived the time it was given. A worker still running finishes on
+    # its own and its answer is not read.
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=len(jobs))
+    try:
+        pending = {pool.submit(contextvars.copy_context().run, run, name, job)
+                   for name, job in jobs.items()}
+        while pending:
+            t = timeout_for()
+            if t is None:
+                break
+            done, pending = concurrent.futures.wait(pending, timeout=t)
+            if not done:
+                break
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+    return {k: v for k, v in dict(results).items() if v}
 
 
 #: How much a source's kind of answer is worth before its words are counted.
