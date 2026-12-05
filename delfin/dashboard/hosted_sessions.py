@@ -47,6 +47,12 @@ POLL_S = 0.15
 #: renders about eight times a second while streaming).
 CHAT_EVERY_S = 0.12
 
+#: At most this often the working line goes out while it changes. The tab's
+#: own line is repainted every second by its ticker, but a tool's line
+#: changes with every call; twice a second is what the summary's roster
+#: write already tolerates (supervisor.ACTIVITY_EVENTS).
+WORKING_EVERY_S = 0.5
+
 #: The permission selector's profiles by the posture each one is
 #: (agent_sessions._PROFILE_START, and Bypass).
 PROFILE_OF_MODE = {"plan": "plan", "default": "ask_all", "acceptEdits": "repo_free",
@@ -319,6 +325,7 @@ class TabHost:
         self._released = False
         self._thread: Optional[threading.Thread] = None
         self._chat = {"sent": "", "v": 0, "at": 0.0}
+        self._working = {"line": "", "at": 0.0}
         self._info: dict = {}
         self.session = DashboardSession(
             self.sid, self.state, send=adapter["send"], stop=adapter["stop"],
@@ -435,6 +442,55 @@ class TabHost:
             self._info = info
             link.emit("session.updated", **changed)
         self._send_chat()
+        self._send_working()
+
+    def _send_working(self) -> None:
+        """Say which line the tab's working indicator is on.
+
+        The tab's line is the one thing a second window could not show at
+        all: it lived in a widget the other windows never see, and the
+        summary said nothing, so a session that was plainly working read as
+        idle there. This reads the observed state with `tab_mirror`, the
+        reader the second window uses, and sends an activity line -- the
+        same words the tab's own line shows -- at most WORKING_EVERY_S.
+
+        A blank line is sent when the turn ends: the state changed, they
+        have to hear it, whatever the rate limit says about changes.
+        """
+        link = self.link
+        if link is None or link.closed:
+            return
+        from delfin.dashboard import tab_mirror
+        try:
+            got = tab_mirror.activity_from_state(self.state)
+        except Exception:
+            got = {"text": "", "mode": "streaming", "hint": "", "phase": ""}
+        line = str(got.get("text") or "")
+        if not (line or self._working["line"]):
+            return                                # nothing, and nothing shown
+        kind = (str(got.get("mode") or ""), str(got.get("hint") or ""),
+                str(got.get("phase") or ""))
+        previous = (str(self._working.get("mode") or ""),
+                    str(self._working.get("hint") or ""),
+                    str(self._working.get("phase") or ""))
+        now = time.monotonic()
+        if line and self._working["line"] and kind == previous:
+            # The variant, the hint and the phase are what a person reads as
+            # "what it is doing"; the rest is the clock. A changed clock is
+            # sent at most WORKING_EVERY_S apart, an unchanged one not at
+            # all. A CHANGED line is news and is never held back: a tool
+            # starting, or a turn that begins waiting on the person, is
+            # exactly what the other window is there to show.
+            if line == self._working["line"]:
+                return
+            if now - self._working["at"] < WORKING_EVERY_S:
+                return
+        ok = link.emit_live("activity", line=line, mode=str(got.get("mode") or ""),
+                            hint=str(got.get("hint") or ""),
+                            phase=str(got.get("phase") or ""))
+        if ok:
+            self._working = {"line": line, "at": now, "mode": got.get("mode"),
+                             "hint": got.get("hint"), "phase": got.get("phase")}
 
     def _send_chat(self, *, whole: bool = False) -> None:
         widget = self.adapter.get("chat_html")
