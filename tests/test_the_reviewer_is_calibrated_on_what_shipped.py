@@ -159,7 +159,10 @@ def test_the_corpus_is_the_merges_the_deep_reviews_named():
     assert not any(i.startswith("1002") or i.startswith("1003") for i in ids), (
         "the draft PRs have no merge range in this history and cannot be "
         "replayed from one")
-    assert replay.MAX_REQUESTS == len(replay.ITEMS) * 2 * replay.DEFAULT_REPEATS, (
+    # The cap counts requests, retries included: replayable items x models x
+    # repeats x the attempts the gate allows -- not items x models x repeats.
+    assert replay.max_requests(n_models=2) == (
+        len(replay.replayable()) * 2 * replay.DEFAULT_REPEATS * 2), (
         "the cap has to be the arithmetic of the protocol, not a later guess")
 
 
@@ -227,10 +230,10 @@ def test_the_replay_runs_through_the_swarm_command(tmp_path, monkeypatch):
     assert rc == 0
     rec = json.loads(out.read_text())
     got = rec["models"]["alias-test"]
-    assert got["of"] == len(replay.items("defect")) and got["controls"] >= 5
+    assert got["of"] == len(replay.replayable_defects()) and got["controls"] >= 3
     assert got["caught"] == 1, got
     assert got["false_findings"] == 0, got
-    assert rec["requests"] == len(replay.ITEMS), "one repeat replays every item once"
+    assert rec["requests"] == len(replay.replayable()), "one repeat replays every replayable item once"
     assert rec["review_system_chars"] <= REVIEW_SYSTEM_BUDGET
     assert rec["corpus_digest"] == pr_bot.corpus_digest()
     # The refusal it DID make was scored as the catch, not merely as a refusal.
@@ -252,8 +255,10 @@ def test_the_request_cap_holds_when_more_repeats_are_asked_for(tmp_path, monkeyp
                    "--repeats", "9"])
     assert rc == 0
     rec = json.loads((tmp_path / "r.json").read_text())
-    assert rec["requests"] == replay.MAX_REQUESTS
-    assert "cap" in rec and rec["cap"] == replay.MAX_REQUESTS
+    # Nine repeats asked for, so the cap is for one model and nine repeats --
+    # and the run cannot pass it, which is the property this test is for.
+    assert rec["requests"] == len(replay.replayable()) * 9
+    assert rec["cap"] == replay.max_requests(repeats=9, n_models=1)
 
 
 def test_the_replay_asks_through_the_gates_own_prompt_builder(monkeypatch):
@@ -274,7 +279,7 @@ def test_the_replay_asks_through_the_gates_own_prompt_builder(monkeypatch):
     diff = replay.diff_for(item, repo)
     assert diff.strip(), f"{item.id}: the merge diff came back empty"
     record = replay.run(["alias-test"], repeats=1, repo=repo, write=False)
-    assert record["requests"] == len(replay.ITEMS)
+    assert record["requests"] == len(replay.replayable())
     model, messages = seen[0]
     assert model == "alias-test"
     # The first item, asked with the gate's own builder and its own brief.

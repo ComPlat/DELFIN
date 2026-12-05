@@ -1584,6 +1584,26 @@ REVIEW_MAX_TOKENS = int(os.environ.get("DELFIN_REVIEW_MAX_TOKENS", 16000))
 #: A diff longer than this is refused rather than truncated: a review of half
 #: a diff that reports on all of it is the instrument this gate exists against.
 MAX_REVIEW_DIFF = 160_000
+
+
+def diff_refusal(diff: str) -> str:
+    """Why the gate will not review ``diff``, or ``""`` when it will.
+
+    The refusal's TEXT lives here, not at the call site, because two callers now
+    need the identical sentence: ``review_gate`` refuses the branch with it, and
+    the calibration replay (``swarm/replay.py``) refuses to ask a question the
+    gate would not, exclusions included. A second copy of the comparison would
+    drift from this one, and the replay would then report on a limit the gate no
+    longer applies.
+
+    Input: the diff's text, as ``git diff`` produced it. Output: `""` when it is
+    within ``MAX_REVIEW_DIFF``, otherwise the sentence naming both numbers.
+    """
+    if len(diff) <= MAX_REVIEW_DIFF:
+        return ""
+    return (f"diff too large for one independent review "
+            f"({len(diff)} chars > {MAX_REVIEW_DIFF}); split the branch")
+
 #: How much of the brief the reviewer gets. The briefs here run to ~7k chars,
 #: of which the tail is the wave's shared delivery rules.
 MAX_REVIEW_BRIEF = 12_000
@@ -2759,10 +2779,10 @@ def review_gate(wt: Path, run: str, tid: str, agent: dict) -> tuple[bool, str, d
     if not diff.strip():
         rec["verdict"] = "no-diff"
         return False, f"nothing to review: the diff against {base} is empty", rec
-    if len(diff) > MAX_REVIEW_DIFF:
+    too_long = diff_refusal(diff)
+    if too_long:
         rec["verdict"] = "diff-too-large"
-        return False, (f"diff too large for one independent review "
-                       f"({len(diff)} chars > {MAX_REVIEW_DIFF}); split the branch"), rec
+        return False, too_long, rec
     task = agent.get("task") or {}
     brief = (task.get("orig_brief") or task.get("brief") or "").strip()
     if not brief:
@@ -3000,9 +3020,11 @@ def main(argv=None):
             # numbers from two instructions over the same items -- this is the
             # run that produces both, the base instruction read from history
             # as data, never executed.
-            print(f"comparing: {len(replay.items())} diffs x {len(models)} "
-                  f"model(s) x {repeats} repeat(s) x 2 instructions; "
-                  f"at most {2 * replay.MAX_REQUESTS} requests", flush=True)
+            cap = replay.max_requests(repeats=repeats, n_models=len(models))
+            print(f"comparing: {len(replay.replayable())} of the corpus diffs "
+                  f"x {len(models)} model(s) x {repeats} repeat(s) x 2 "
+                  f"instructions; at most {2 * cap} requests, retries "
+                  "included", flush=True)
             try:
                 record = replay.compare(models, base_rev=compare_rev,
                                         repeats=repeats)
@@ -3013,9 +3035,11 @@ def main(argv=None):
                 print(line, flush=True)
             print(f"record: {REVIEW_REPLAY}", flush=True)
             return 0 if any(v["rose"] for v in record["verdict"].values()) else 1
-        print(f"replaying {len(replay.items())} diffs x {len(models)} model(s) x "
+        cap = replay.max_requests(repeats=repeats, n_models=len(models))
+        print(f"replaying {len(replay.replayable())} of the "
+              f"{len(replay.ITEMS)} corpus diffs x {len(models)} model(s) x "
               f"{repeats} repeat(s) on {replay.REPLAY_PROVIDER}; "
-              f"at most {replay.MAX_REQUESTS} requests", flush=True)
+              f"at most {cap} requests, retries included", flush=True)
         try:
             record = replay.run(models, repeats=repeats)
         except RuntimeError as exc:
