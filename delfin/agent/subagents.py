@@ -67,6 +67,7 @@ import dataclasses
 import json
 import os
 import re
+import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -2302,9 +2303,127 @@ def _delegation_problems(registry) -> dict[str, tuple[str, ...]]:
 #: Filled by :func:`_build_preset_registry`. A preset that fails its own
 #: validation is not loaded -- and a silent skip would be worse than no
 #: check at all, because the person sees a specialist documented and
-#: absent with no reason anywhere. The doctor and the session status read
-#: this; ``validate_preset`` had no caller in the product before.
-PRESET_LOAD_PROBLEMS: dict[str, tuple[str, ...]] = {}
+#: absent with no reason anywhere. ``delfin-agent doctor`` reads this
+#: (``delfin/agent/doctor.py::_check_specialist_presets``), printing one
+#: row per recorded problem with its reason; ``validate_preset`` had no
+#: caller in the product before.
+class _LoadProblemRecord(dict):
+    """``{path: problems}``, re-derived on first read if it was recorded early.
+
+    The registry is built at import, and at that moment the tool vocabulary
+    may be incomplete. There is a real cycle: ``tool_catalog`` imports this
+    module (tool_catalog.py:24, for the ``subagent`` tool's description),
+    this module's build validates every shipped preset through
+    :func:`_known_preset_tool_names`, that function imports
+    ``_DOC_TOOLS_OPENAI`` from ``api_client``, and ``api_client`` in turn
+    imports ``tool_catalog`` (api_client.py:12656) -- which is only half-way
+    through its own body. The import therefore raises, the ``except
+    Exception: pass`` there swallows it, and every shipped preset recorded
+    ``tools: ... is not a known tool`` for names that exist perfectly well.
+    Measured: importing ``subagents`` first records 0 problems; importing
+    ``tool_catalog`` or ``api_client`` first recorded 7 (8 on the base
+    commit), and the record is permanent, so anything that imported the
+    catalogue first -- which a whole test file does -- saw a false red.
+
+    The record is derived data, so it is derived when it can be: the first
+    read after the import graph has settled re-runs the build with the
+    vocabulary complete. If ``api_client`` is still mid-import at that
+    moment the record from the import pass stands untouched -- claiming the
+    presets are fine without having checked them would be the worse answer.
+    """
+
+    #: Set once a refresh has run, so reading cannot loop through a rebuild.
+    _refreshed = False
+
+    def _refresh(self) -> None:
+        if _LoadProblemRecord._refreshed:
+            return
+        _LoadProblemRecord._refreshed = True
+        try:
+            from .api_client import _DOC_TOOLS_OPENAI  # noqa: F401
+        except Exception:                               # noqa: BLE001
+            # Still half-built: keep the honest import-time verdict, and let
+            # a later read try again.
+            _LoadProblemRecord._refreshed = False
+            return
+        # Rebuild into a COLLECTOR first, not into this record. Clearing
+        # before the rebuild and rebuilding into ``self`` was the defect:
+        # an exception mid-rebuild left the record empty (no reason
+        # anywhere), and the rebuilt registry was discarded, so a user
+        # preset that the half-built import had refused -- a tools line
+        # naming a tool the incomplete vocabulary did not know yet --
+        # stayed missing from SUBAGENT_PRESETS while the record, correctly
+        # re-checked against the complete vocabulary, no longer said why.
+        module = sys.modules[__name__]
+        collector: dict = {}
+        original = module.PRESET_LOAD_PROBLEMS
+        module.PRESET_LOAD_PROBLEMS = collector
+        try:
+            rebuilt = _build_preset_registry()
+        except Exception:                               # noqa: BLE001
+            # The rebuild failed: keep the import-time verdict whole rather
+            # than an emptied record, and let a later read try again.
+            module.PRESET_LOAD_PROBLEMS = original
+            _LoadProblemRecord._refreshed = False
+            return
+        module.PRESET_LOAD_PROBLEMS = original
+        dict.clear(self)
+        dict.update(self, collector)
+        # The rebuilt registry replaces the live one: it is the same build,
+        # run with the complete tool vocabulary, so a preset the import-time
+        # pass refused for a phantom unknown tool is now present. The object
+        # is updated in place, keeping every existing importer's reference
+        # (the same contract reload_subagent_presets keeps).
+        SUBAGENT_PRESETS.clear()
+        SUBAGENT_PRESETS.update(rebuilt)
+
+    def __setitem__(self, key, value):
+        # A rebuild writes through this record; it must not trigger another
+        # refresh while it runs.
+        dict.__setitem__(self, key, value)
+
+    def __len__(self):  # noqa: D105 - see the class docstring
+        self._refresh()
+        return dict.__len__(self)
+
+    def __iter__(self):
+        self._refresh()
+        return dict.__iter__(self)
+
+    def __bool__(self):
+        self._refresh()
+        # dict has no ``__bool__`` slot (it inherits ``__len__``), so the
+        # old ``dict.__bool__(self)`` raised AttributeError on the first
+        # ``if PRESET_LOAD_PROBLEMS:``.
+        return dict.__len__(self) > 0
+
+    def __contains__(self, key):
+        self._refresh()
+        return dict.__contains__(self, key)
+
+    def __getitem__(self, key):
+        self._refresh()
+        return dict.__getitem__(self, key)
+
+    def get(self, key, default=None):
+        self._refresh()
+        return dict.get(self, key, default)
+
+    def items(self):
+        self._refresh()
+        return dict.items(self)
+
+    def keys(self):
+        self._refresh()
+        return dict.keys(self)
+
+    def values(self):
+        self._refresh()
+        return dict.values(self)
+
+
+PRESET_LOAD_PROBLEMS: dict[str, tuple[str, ...]] = _LoadProblemRecord()
+
 
 
 def _build_preset_registry() -> dict[str, SubagentPreset]:
@@ -2903,8 +3022,19 @@ def _stem(word: str, english: bool = False) -> str:
 #: first version had 62 of its 149 keys unreachable, because the lookup
 #: stems the request and the table was keyed on full words
 #: ("Prüfung" stems to "pruef", not "pruefung").
+#:
+#: The VALUES are stemmed too, and for the same reason -- a mistake that
+#: survived in the keys only. A cue token is always a stem (``_cue_tokens``
+#: runs ``_route_tokens``), so a value that is not its own stem can never
+#: match one: ``"tabelle" -> ("table",)`` added "table" beside the cue's
+#: "tabl", and 43 of the 190 values ended in a position no cue could reach.
+#: Measured 2026-12-02 on wave/w62/s3-a4: stemming them raised the labelled
+#: set from 11 to 13 correct of 30 with no new wrong pick and no negative
+#: control (``turn the csv into a word table`` among five) changing its
+#: answer. ``test_a_bridge_value_is_a_stem_a_cue_can_hold`` pins it.
 _DE_BRIDGE_STEMMED: dict[str, tuple[str, ...]] = {
-    _stem(k): tuple(v) for k, v in _DE_BRIDGE.items()
+    _stem(k): tuple(_stem(v.lower()) for v in v_list)
+    for k, v_list in _DE_BRIDGE.items()
 }
 
 
@@ -3359,6 +3489,58 @@ def _conforming_sample(schema: object) -> Any:
     return "x"
 
 
+def _preset_ids_available_without_the_global() -> "set[str]":
+    """Every preset id that WILL exist once the registry is built.
+
+    ``may_delegate_to`` used to be checked against ``SUBAGENT_PRESETS``, the
+    module global. That global is filled at the END of this module
+    (``reload_subagent_presets`` runs after ``validate_preset`` is defined),
+    so while ``_build_preset_registry`` runs it is still EMPTY -- and every
+    ``may_delegate_to`` target was reported unknown. Measured 2026-12-02 on
+    wave/w62/s3-a4: the shipped ``reactivity-department`` preset has
+    recorded ``may_delegate_to: 'ts-finder' is not a known preset`` on every
+    process start since it landed, because the check ran before the ids it
+    compares against existed. The same check, run after any reload, returns
+    no problems at all -- the defect is the ORDER, not the preset.
+
+    So the ids are derived from what the build reads, not from the build's
+    output: the built-ins, the pack's shipped ids, and the ids a user file
+    declares. That is the same three sources the builder itself walks, so a
+    preset that will be live validates as live.
+
+    Never raises: a directory or file that cannot be read contributes
+    nothing (the file's own validation reports the read failure).
+    """
+    ids: set[str] = set(_BUILTIN_PRESETS)
+    try:
+        dirs = list(_md_preset_search_dirs())
+    except Exception:                                   # noqa: BLE001
+        return ids
+    try:
+        from .skills import _parse_frontmatter
+    except Exception:                                   # noqa: BLE001
+        _parse_frontmatter = None
+    for d in dirs:
+        try:
+            paths = sorted(Path(d).glob("*_subagent.md"))
+        except OSError:
+            continue
+        for p in paths:
+            stem = p.stem.replace("_subagent", "")
+            if stem and not stem.startswith("_"):
+                ids.add(stem)
+            if _parse_frontmatter is None:
+                continue
+            try:
+                meta, _body = _parse_frontmatter(p.read_text(encoding="utf-8"))
+            except (OSError, Exception):                # noqa: BLE001
+                continue
+            declared = (meta.get("name") or "").strip()
+            if declared:
+                ids.add(declared)
+    return ids
+
+
 def validate_preset(path_or_text: str) -> list[str]:
     """Check one preset definition; return its problems (empty = valid).
 
@@ -3485,8 +3667,18 @@ def validate_preset(path_or_text: str) -> list[str]:
             "does not write presets for safety-frame files")
 
     # may_delegate_to: only known presets.
+    #
+    # The ids a build will produce, UNION the live registry. The union is
+    # not belt-and-braces: during `_build_preset_registry` the live registry
+    # is whatever was loaded before this call (empty on the import build),
+    # and this function has no way to see the entries the loop has not
+    # reached yet. Reading the sources closes that gap once; the live
+    # registry still covers a preset dropped in at runtime and validated
+    # afterwards through `list_subagents`/the builder.
+    known_targets = _preset_ids_available_without_the_global() | set(
+        SUBAGENT_PRESETS)
     for target in _parse_preset_names(meta.get("may_delegate_to")):
-        if target not in SUBAGENT_PRESETS:
+        if target not in known_targets:
             problems.append(
                 f"may_delegate_to: {target!r} is not a known preset")
 
@@ -3590,6 +3782,12 @@ class SubagentResult:
     # correction round. final_text stays available either way.
     structured_output: Optional[dict] = None
     schema_error: str = ""
+    # How the child's round loop ended, when it said so ("end_turn",
+    # "max_tool_rounds", a repeat-guard name, ...). Empty when the run could
+    # not report one, or was stopped before any event arrived. Carried so a
+    # parent can tell a stopped run from a finished one without parsing
+    # ``error`` prose.
+    stop_reason: str = ""
 
     def to_payload(self) -> dict:
         payload = {
@@ -3607,6 +3805,7 @@ class SubagentResult:
             "output_tokens": self.output_tokens,
             "truncated": self.truncated,
             "error": self.error,
+            "stop_reason": self.stop_reason,
             "worktree": self.worktree or {},
         }
         if self.structured_output is not None:
@@ -5211,6 +5410,41 @@ def _isolate_sub_client(sub_client) -> None:
                 pass
 
 
+def _repeat_stop_error(stop_reason: str) -> str:
+    """The error text for a delegate whose round loop was stopped by a guard.
+
+    Empty for every other stop (``end_turn``, ``max_tool_rounds``, a cost or
+    token cap, an empty reason), so a payload gains a field but no verdict it
+    did not earn.
+
+    The stop family is read from ``repeat_stop.REPEAT_STOP_REASONS`` rather
+    than restated here: that module already owns the question "which stops
+    mean the model was going round in circles", and the person-facing turn
+    drivers answer it from there (``cli`` and ``repl``). A second set of names
+    would be a second thing to keep in step. The third guard,
+    ``degenerate_test_loop``, is not in that set because for a person it is a
+    different story; for a parent delegating to it, it is the same unfinished
+    run, so it is named here alongside them.
+    """
+    reason = str(stop_reason or "").strip()
+    if not reason:
+        return ""
+    try:
+        from .repeat_stop import REPEAT_STOP_REASONS
+        _repeat = reason in REPEAT_STOP_REASONS or reason == "degenerate_test_loop"
+    except Exception:
+        _repeat = reason in ("no_progress_loop",
+                             "consecutive_identical_errors",
+                             "degenerate_test_loop")
+    if not _repeat:
+        return ""
+    return (
+        f"unfinished (loop stop: {reason}) -- its text is not a completed "
+        f"report; the same call repeated and the harness ended the run. "
+        f"Retry with a different step or a different specialist."
+    )
+
+
 def run_subagent(
     *,
     subagent_type: str,
@@ -5576,6 +5810,14 @@ def run_subagent(
     t0 = time.monotonic()
     truncated = False
     error = ""
+    # How the child's round loop ended, when it said so. The guards against
+    # a model that repeats itself end a run by yielding a ``notice`` and a
+    # ``message_delta`` carrying this reason -- and one of them also yields
+    # answer-shaped text, so without reading it the harness's own "Stopped:
+    # the same call ..." sentence arrived at the parent as the delegate's
+    # report, with an empty error, indistinguishable from a finished run.
+    # See ``_repeat_stop_error``.
+    stop_reason = ""
     # Live-panel registry entry (removed in the finally below). Resumes
     # keep their original id so the session file accumulates.
     import uuid as _uuid
@@ -5731,6 +5973,9 @@ def run_subagent(
             elif event.type == "message_delta":
                 in_tokens = max(in_tokens, event.input_tokens)
                 out_tokens = max(out_tokens, event.output_tokens)
+                # The last event wins: a round loop ends once, and only the
+                # stop that ended it is worth carrying.
+                stop_reason = str(getattr(event, "stop_reason", "") or "")
     except Exception as exc:
         error = f"sub-agent stream raised: {exc}"
     finally:
@@ -5797,6 +6042,15 @@ def run_subagent(
     # parent (report 20260915-110358). A run that ended on a tool call has
     # no last word; then everything it said is all there is.
     final_text = _delegate_report(final_text_parts, _segment_starts)
+    # A repeat stop is an unfinished run, and it says so in ``error`` --
+    # before the no-text fallback, whose "returned no text" described the
+    # symptom of two of these guards and never named the cause. The
+    # delegate's text stays where it is: the guard's sentence names the one
+    # different step that would get past the loop, which is the most useful
+    # thing the parent can be handed.
+    _repeat_err = _repeat_stop_error(stop_reason)
+    if _repeat_err and not error:
+        error = _repeat_err
     if not final_text and not error:
         error = "sub-agent returned no text"
 
@@ -5906,6 +6160,7 @@ def run_subagent(
         workspace=str(getattr(sub_perms, "workspace", "") or ""),
         structured_output=structured_output,
         schema_error=schema_error,
+        stop_reason=stop_reason,
     )
 
 
