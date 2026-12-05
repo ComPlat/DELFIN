@@ -157,6 +157,14 @@ def forge_home(tmp_path, monkeypatch):
     store = home / ".delfin" / "credentials.json"
     monkeypatch.setattr(credentials, "_DEFAULT_PATH", store, raising=True)
     credentials.set_credential("forge_bot_token", TOKEN, path=store, store="file")
+    # The posture the CLI tests run under, claimed by patching the product's
+    # own answer (the same way the red-team suite's fixture does): without
+    # it, seven of these tests pass only where a confinement layer works and
+    # are refused on a host where none does. The refusal has its own test.
+    from delfin.agent import isolation_posture
+    monkeypatch.setattr(isolation_posture, "isolation_status",
+                        lambda perms=None: isolation_posture.IsolationStatus(
+                            True, layer="bwrap"))
     clone = tmp_path / "clones" / "x" / "y"
     clone.mkdir(parents=True)
     subprocess.run(["git", "init", "-q", str(clone)], check=True)
@@ -172,8 +180,22 @@ def forge_home(tmp_path, monkeypatch):
     # HOME, written the way the product writes it.
     from delfin import user_settings
     user_settings.save_settings(
-        {"agent": {"forge_bot": {"clone_root": str(tmp_path / "clones")}}},
+        {"agent": {"forge_bot": {"allowlist": ["x/y"],
+                                 "clone_root": str(tmp_path / "clones")}}},
         home / ".delfin_settings.json")
+    # The allowlist is the boundary and it fails closed, so it is named here
+    # (an empty one refuses the pass). The repository also carries a
+    # watermark from an earlier pass, so the pass under test is a normal one
+    # that drafts, not the first pass over x/y, which only marks — that
+    # behaviour has its own suite
+    # (test_the_forge_watch_reads_new_events_and_drafts_within_a_budget).
+    state_dir = home / ".delfin" / "forge_watch"
+    state_dir.mkdir(parents=True, exist_ok=True)
+    (state_dir / "state.json").write_text(json.dumps({
+        "schema": "delfin.forge_watch/1",
+        "repos": {"x/y": {"last_seen": "2026-12-01T00:00:00Z",
+                          "last_event": ""}},
+        "handled": {}}), encoding="utf-8")
     return {"tmp": tmp_path, "gh": gh, "agent": agent,
             "gh_record": gh_record, "agent_record": agent_record,
             "drafts": home / ".delfin" / "forge_watch" / "drafts",
@@ -279,12 +301,15 @@ def test_the_forge_watcher_drafts_an_answer_without_the_token_in_the_turn(
 
 
 def test_the_dry_run_lists_the_events_and_consumes_nothing(forge_home, capsys):
+    before = forge_home["state"].read_bytes()   # the fixture's watermark
     code = _run_cli(["forge", "watch", "--once", "--dry-run", "--repos", "x/y"])
     assert code == 0
     out = capsys.readouterr().out
     assert "would be drafted" in out and "x/y#7" in out
     assert _drafts(forge_home) == {}
-    assert not forge_home["state"].exists()
+    # Consumes nothing: the state file is byte for byte what it was, so no
+    # event was marked handled and no watermark moved.
+    assert forge_home["state"].read_bytes() == before
     assert _records(forge_home["agent_record"]) == []
 
 

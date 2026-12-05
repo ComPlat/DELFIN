@@ -1,0 +1,409 @@
+# SPDX-License-Identifier: MIT
+"""The forge watcher sees a NEW event, and one pass drafts within a budget.
+
+Four defects measured in review of the watcher, each with the input that
+made it happen and the assertion that would fail if it came back. Every
+test drives the product's entry point (``delfin.agent.cli.main``) or a
+``forge_watch`` function the CLI itself calls, with a fake ``gh`` the test
+writes and a private state root under ``tmp_path``; nothing here needs
+``gh``, a network, or a model.
+
+1. ``run_once`` read ``/repos/<repo>/issues`` with ``state=all``,
+   ``direction=asc``, one page of 100, and no ``since``: on a repository with
+   more open issues than a page holds, the pass re-read the same 100
+   *oldest* items every time and never saw a new one. The fix is three
+   things that only work together — ``state=open``, newest-updated first,
+   and the repository's recorded ``last_seen`` as the next read's ``since``.
+   One test holds each.
+2. Every event of a repository was drafted on the first pass, closed issues
+   included, each an agent turn of up to 30 minutes: the first run against a
+   real repository was hours. Now the first pass marks and records the
+   watermark, and drafts nothing; the next pass drafts the new events.
+3. Nothing bounded the number of turns in one pass. ``max_drafts_per_pass``
+   (default 5) does, and an event over the budget is left handled=False so
+   the next pass takes it — the watermark does not advance past it.
+4. An empty ``agent.forge_bot.allowlist`` watched whatever ``--repos``
+   named, while ``docs/SECURITY_MODEL.md`` calls the allowlist the boundary.
+   It now refuses, naming the setting, and exits 2.
+
+Each test is red on the base commit it was written against (land/w153):
+the state file had no ``since`` in any request, the first pass drafted,
+no budget setting was read, and an empty allowlist passed everything.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import stat
+import subprocess
+import sys
+
+import pytest
+
+TOKEN = "gh" + "p_" + "R3viewPr0be0123456789abcdefghij"
+
+ISSUE_A = {"number": 11, "title": "Crash on start", "body": "It crashes.",
+           "html_url": "https://forge.invalid/x/y/issues/11",
+           "updated_at": "2026-12-01T10:00:00Z"}
+ISSUE_B = {"number": 12, "title": "Add a flag", "body": "Please add --json.",
+           "html_url": "https://forge.invalid/x/y/issues/12",
+           "updated_at": "2026-12-02T10:00:00Z"}
+
+#: The fake gh writes every request path it was given to ``record`` and
+#: answers from ``issues`` / ``pulls``, so a test can assert what the
+#: watcher ASKED FOR, not only what it made of the answer.
+FAKE_GH = r'''#!{python}
+import json, os, sys
+record = {record!r}
+issues = json.loads({issues!r})
+pulls = json.loads({pulls!r})
+argv = sys.argv[1:]
+with open(record, "a", encoding="utf-8") as fh:
+    fh.write(json.dumps({{"argv": argv, "env": dict(os.environ)}}) + "\n")
+path = argv[1] if len(argv) > 1 else ""
+if path.startswith("/repos/x/y/issues"):
+    print(json.dumps(issues))
+elif path.startswith("/repos/x/y/pulls"):
+    print(json.dumps(pulls))
+else:
+    print("[]")
+'''
+
+
+#: A scripted `delfin-agent run`: the turn's answer is a fixture. On a host
+#: with the real entry point installed, `turn_argv` finds it and a real
+#: model call would be the thing measured; this shim is first on PATH so
+#: the test measures the watcher on any host.
+FAKE_AGENT = r'''#!{python}
+import json, os, sys
+record = {record!r}
+with open(record, "a", encoding="utf-8") as fh:
+    fh.write(json.dumps({{"argv": sys.argv[1:],
+                         "env": dict(os.environ)}}) + "\n")
+print(json.dumps({{"text": "Thanks; delfin/agent/cli.py parses it.",
+                  "files_changed": [], "input_tokens": 1,
+                  "output_tokens": 1, "stop_reason": "end_turn",
+                  "error": None}}))
+'''
+
+
+def _exe(path, body):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(body, encoding="utf-8")
+    path.chmod(path.stat().st_mode | stat.S_IEXEC | stat.S_IXGRP | stat.S_IXOTH)
+    return path
+
+
+def _requests(path):
+    if not path.exists():
+        return []
+    return [json.loads(line) for line in
+            path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+@pytest.fixture()
+def forge(tmp_path, monkeypatch):
+    """A private state root, a fake gh, a real clone, an allowlist of x/y.
+
+    ``allowlist`` is a parameter a test can empty, and ``gh_issues`` is the
+    payload the next pass sees, so one fixture serves the single-pass and
+    two-pass tests.
+    """
+    home = tmp_path / "home"
+    (home / ".delfin").mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("DELFIN_STATE", str(home / ".delfin"))
+    monkeypatch.delenv("DELFIN_SCRATCH_STATE", raising=False)
+    from delfin.agent import credentials
+    store = home / ".delfin" / "credentials.json"
+    monkeypatch.setattr(credentials, "_DEFAULT_PATH", store, raising=True)
+    credentials.set_credential("forge_bot_token", TOKEN, path=store, store="file")
+    # The confinement layer claimed present by patching the product's answer:
+    # without it these tests pass only where bwrap/Landlock works. The
+    # refusal is measured on its own in the red-team suite.
+    from delfin.agent import isolation_posture
+    monkeypatch.setattr(isolation_posture, "isolation_status",
+                        lambda perms=None: isolation_posture.IsolationStatus(
+                            True, layer="bwrap"))
+    monkeypatch.setattr("delfin.agent.forge_watch.host_cage_kind",
+                        lambda: "bwrap")
+    record = tmp_path / "gh.jsonl"
+    gh = _exe(tmp_path / "bin" / "gh", FAKE_GH.format(
+        python=sys.executable, record=str(record),
+        issues=json.dumps([ISSUE_A, ISSUE_B]), pulls="[]"))
+    _exe(tmp_path / "bin" / "delfin-agent", FAKE_AGENT.format(
+        python=sys.executable, record=str(tmp_path / "agent.jsonl")))
+    monkeypatch.setenv("PATH", str(tmp_path / "bin")
+                       + os.pathsep + os.environ.get("PATH", ""))
+    clones = tmp_path / "clones"        # clone_root: the watcher adds owner/name
+    clone = clones / "x" / "y"
+    clone.mkdir(parents=True)
+    git_env = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+               "GIT_COMMITTER_NAME": "t",
+               "GIT_COMMITTER_EMAIL": "t@example.invalid"}
+    subprocess.run(["git", "init", "-q", str(clone)], check=True)
+    (clone / "README.md").write_text("hello\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(clone), "add", "."], check=True,
+                   env=git_env)
+    subprocess.run(["git", "-C", str(clone), "commit", "-qm", "base"],
+                   check=True, env=git_env)
+    settings_path = home / ".delfin_settings.json"
+    _write_settings(settings_path, allowlist=["x/y"], clone_root=clones,
+                    extra={})
+    return {"tmp": tmp_path, "home": home, "gh": gh, "record": record,
+            "clone": clone, "clones": clones, "settings": settings_path,
+            "state": home / ".delfin" / "forge_watch" / "state.json",
+            "drafts": home / ".delfin" / "forge_watch" / "drafts"}
+
+
+def _write_settings(path, *, allowlist, clone_root, extra):
+    from delfin import user_settings
+    bot = {"clone_root": str(clone_root)}
+    if allowlist is not None:
+        bot["allowlist"] = list(allowlist)
+    bot.update(extra)
+    user_settings.save_settings({"agent": {"forge_bot": bot}}, path)
+
+
+def _set_gh(forge, monkeypatch, issues, pulls=()):
+    """Re-point the fake gh at another payload (same executable)."""
+    forge["gh"].write_text(FAKE_GH.format(
+        python=sys.executable, record=str(forge["record"]),
+        issues=json.dumps(list(issues)), pulls=json.dumps(list(pulls))),
+        encoding="utf-8")
+    forge["gh"].chmod(forge["gh"].stat().st_mode
+                      | stat.S_IEXEC | stat.S_IXGRP | stat.S_IXOTH)
+
+
+def _run(argv):
+    from delfin.agent import cli
+    return cli.main(argv)
+
+
+def _drafts(forge):
+    if not forge["drafts"].exists():
+        return {}
+    return {p.name: json.loads(p.read_text(encoding="utf-8"))
+            for p in sorted(forge["drafts"].glob("*.json"))}
+
+
+def _state(forge):
+    assert forge["state"].exists(), "the state file was never written"
+    return json.loads(forge["state"].read_text(encoding="utf-8"))
+
+
+# ---- 1. the read asks for open, newest-first, and from the watermark -------
+
+def test_the_first_read_asks_for_open_items_newest_first(forge, capsys):
+    """The request a pass builds is bounded and ordered, not the oldest page.
+
+    Fails if the query returns to ``state=all`` or ``direction=asc``: with
+    one page of 100, an ascending all-state read of a repository with more
+    than 100 issues never contains a new one.
+    """
+    assert _run(["forge", "watch", "--once", "--repos", "x/y"]) == 0
+    paths = [r["argv"][1] for r in _requests(forge["record"])
+             if r["argv"][1].startswith("/repos/")]
+    issues = [p for p in paths if "/issues?" in p]
+    pulls = [p for p in paths if "/pulls?" in p]
+    assert issues and pulls, paths
+    for path in issues + pulls:
+        assert "state=open" in path, path
+        assert "direction=desc" in path, path
+        assert "direction=asc" not in path, path
+
+
+def test_a_new_event_is_seen_on_the_next_pass(forge, capsys, monkeypatch):
+    """The watermark of pass 1 is the ``since`` of pass 2, so a new item lands.
+
+    This is the defect stated as behaviour: on the base the second read was
+    identical to the first, so an issue that appeared between two passes was
+    never in the page. Fails if ``last_seen`` is written but not read.
+    """
+    assert _run(["forge", "watch", "--once", "--repos", "x/y"]) == 0
+    first = _state(forge)
+    watermark = (first.get("repos") or {}).get("x/y", {}).get("last_seen")
+    assert watermark, first        # pass 1 records where it stopped
+
+    forge["record"].unlink()       # only pass 2's requests are examined
+    capsys.readouterr()
+    assert _run(["forge", "watch", "--once", "--repos", "x/y"]) == 0
+    requests = _requests(forge["record"])
+    issues = [r["argv"][1] for r in requests if "/issues?" in r["argv"][1]]
+    assert issues, requests
+    assert all(f"since={watermark}" in path for path in issues), (
+        "the second pass did not read from the recorded watermark: ", issues)
+
+
+# ---- 2. the first pass marks, the next one drafts --------------------------
+
+def test_the_first_pass_marks_existing_events_and_drafts_none(forge, capsys):
+    """Nothing predating the watch is drafted; the next new event is.
+
+    Fails if the first pass drafts: on a repository with real history that
+    is one agent turn per existing issue before the loop ever returns.
+    """
+    assert _run(["forge", "watch", "--once", "--repos", "x/y"]) == 0
+    out = capsys.readouterr()
+    assert "nothing new" in out.out, out.out + out.err
+    drafts = _drafts(forge)
+    assert drafts, "the existing events were not even recorded as marked"
+    assert all(d.get("skipped") and "first pass" in d["skipped"]
+               for d in drafts.values()), drafts
+    assert all(not d.get("answer") for d in drafts.values()), drafts
+    assert "x/y:issue:11" in _state(forge).get("handled", {})
+
+    # The next pass, with one genuinely new event: that one drafts.
+    newer = dict(ISSUE_B, number=13, title="A new problem",
+                 updated_at="2026-12-05T09:00:00Z")
+    _set_gh(forge, monkeypatch=None, issues=[ISSUE_A, ISSUE_B, newer])
+    capsys.readouterr()
+    assert _run(["forge", "watch", "--once", "--repos", "x/y"]) == 0
+    out = capsys.readouterr()
+    assert "1 draft(s) queued" in out.out, out.out + out.err
+    answered = [d for d in _drafts(forge).values() if d.get("answer")]
+    assert len(answered) == 1, sorted(_drafts(forge))
+    assert answered[0]["event"]["number"] == 13
+
+
+# ---- 3. one pass drafts at most max_drafts_per_pass ------------------------
+
+def test_one_pass_drafts_at_most_the_budget(forge, capsys):
+    """Three new events, a budget of 1: one turn runs, two wait.
+
+    Fails if the budget is not read: the base drafted every event of a pass
+    serially, each a turn of up to 30 minutes.
+    """
+    _write_settings(forge["settings"], allowlist=["x/y"],
+                    clone_root=forge["clones"],
+                    extra={"max_drafts_per_pass": 1})
+    # The first pass marks the two pre-existing events.
+    _run(["forge", "watch", "--once", "--repos", "x/y"])
+    capsys.readouterr()
+
+    new = [dict(ISSUE_A, number=n, title=f"new {n}",
+                updated_at=f"2026-12-0{n}T09:00:00Z") for n in (21, 22, 23)]
+    _set_gh(forge, monkeypatch=None,
+            issues=[ISSUE_A, ISSUE_B, *new])
+    assert _run(["forge", "watch", "--once", "--repos", "x/y"]) == 0
+    out = capsys.readouterr()
+    assert "1 draft(s) queued" in out.out, out.out + out.err
+    answered = [d for d in _drafts(forge).values() if d.get("answer")]
+    assert len(answered) == 1, sorted(d["event"]["id"] for d in answered)
+    handled = _state(forge).get("handled", {})
+    assert sum(1 for i in handled if int(i.rsplit(":", 1)[1]) >= 21) == 1
+
+
+def test_the_default_budget_is_five_and_a_bad_value_is_not_zero():
+    """The setting's default and its refusal of a nonsense value.
+
+    Fails if the default changes silently, or if ``0``/``"many"`` were taken
+    literally — 0 would mean a watcher that drafts nothing for ever, and its
+    queue would look like an empty forge rather than a misconfiguration.
+    """
+    from delfin.agent import forge_watch
+    assert forge_watch.DEFAULT_MAX_DRAFTS == 5
+
+    def settings(value):
+        return {"agent": {"forge_bot": {"max_drafts_per_pass": value}}}
+
+    assert forge_watch.max_drafts_per_pass(settings(None)) == 5
+    assert forge_watch.max_drafts_per_pass(settings("many")) == 5
+    assert forge_watch.max_drafts_per_pass(settings(0)) == 5
+    assert forge_watch.max_drafts_per_pass(settings(-3)) == 5
+    assert forge_watch.max_drafts_per_pass(settings(2)) == 2
+
+
+# ---- 4. an empty allowlist fails closed ------------------------------------
+
+def test_an_empty_allowlist_refuses_instead_of_watching_everything(
+        forge, capsys):
+    """No allowlist, no watch: the setting is the boundary, so it separates.
+
+    Fails on the base, where ``if allowed:`` skipped the filter entirely and
+    ``--repos x/y`` was watched with no allowlist at all. The message names
+    the setting an operator has to write.
+    """
+    _write_settings(forge["settings"], allowlist=[], clone_root=forge["clones"],
+                    extra={})
+    code = _run(["forge", "watch", "--once", "--repos", "x/y"])
+    captured = capsys.readouterr()
+    assert code == 2, "an empty allowlist watched anyway: %s%s" % (
+        captured.out, captured.err)
+    assert "agent.forge_bot.allowlist" in captured.err, captured.err
+    assert _requests(forge["record"]) == [], "a refused pass read the forge"
+    assert _drafts(forge) == {}
+
+
+def test_the_control_an_allowlisted_repo_still_drafts(forge, capsys):
+    """The control: with the allowlist written, the same command drafts.
+
+    Fails if the refusal swallowed the working case — a boundary that
+    refuses everything proves nothing about a boundary.
+    """
+    assert _run(["forge", "watch", "--once", "--repos", "x/y"]) == 0
+    # First pass marks; add one new event so the control has something to
+    # draft without depending on the marking pass.
+    capsys.readouterr()
+    newer = dict(ISSUE_B, number=31, title="new control event",
+                 updated_at="2026-12-05T11:00:00Z")
+    _set_gh(forge, monkeypatch=None, issues=[ISSUE_A, ISSUE_B, newer])
+    assert _run(["forge", "watch", "--once", "--repos", "x/y"]) == 0
+    out = capsys.readouterr()
+    assert "1 draft(s) queued" in out.out, out.out + out.err
+
+
+# ---- 5. a huge body and a malformed entry do not break the pass ------------
+
+def test_a_huge_body_is_cut_before_it_becomes_an_argv(monkeypatch):
+    """A body over the argv limit is truncated and says so, in the fence.
+
+    The brief is ONE argv element, and the kernel refuses an argv over
+    128 KiB with E2BIG — before the turn starts, and after the event was
+    marked handled, so the event was consumed without ever being answered.
+    Fails if ``brief`` still passes an unbounded body: 200 000 characters
+    here, which no argv can carry.
+    """
+    from delfin.agent import forge_watch, untrusted
+    # No title, so the cut is exactly MAX_BODY_CHARS of body text and the
+    # count below is arithmetic, not an approximation.
+    event = forge_watch.Event(repo="x/y", kind="issue", number=41,
+                              title="", body="Q" * 200_000)
+    brief = forge_watch.brief(event)
+    assert len(brief) < 128 * 1024, len(brief)
+    assert len(brief) < 40_000, "the brief is still far too large: %d" % len(brief)
+    inside = untrusted.unwrap(brief)
+    assert "cut at" in inside, "the truncation was not said in the text"
+    # "Q" occurs nowhere in the note the cut appends.
+    assert inside.count("Q") == forge_watch.MAX_BODY_CHARS, inside.count("Q")
+
+
+def test_the_control_a_short_body_reaches_the_turn_whole():
+    """The control: truncation does not shorten an ordinary body."""
+    from delfin.agent import forge_watch, untrusted
+    body = "A short report. " * 100
+    event = forge_watch.Event(repo="x/y", kind="issue", number=42,
+                              title="t", body=body)
+    inside = untrusted.unwrap(forge_watch.brief(event))
+    assert body.strip() in inside
+    assert "cut at" not in inside
+
+
+def test_a_malformed_number_is_skipped_not_raised(forge, capsys, monkeypatch):
+    """One entry with a non-integer number does not end the pass.
+
+    ``int(raw.get("number") or 0)`` raised ``ValueError`` out of ``poll``;
+    the daemon catches only ``ForgeError``, so one malformed entry in a poll
+    answer — which is untrusted text — stopped the loop. Fails if the raise
+    comes back: this test would end with the traceback, not a code.
+    """
+    bad = {"number": "not-a-number", "title": "Broken entry",
+           "body": "b", "html_url": "u", "updated_at": "2026-12-05T08:00:00Z"}
+    _set_gh(forge, monkeypatch=None, issues=[bad, ISSUE_A])
+    code = _run(["forge", "watch", "--once", "--repos", "x/y"])
+    captured = capsys.readouterr()
+    assert code == 0, captured.out + captured.err
+    # The control: the well-formed entry beside it was still read.
+    assert "x/y:issue:11" in _state(forge).get("handled", {}), _state(forge)
+    assert not any("not-a-number" in str(k) for k in _state(forge)["handled"])
