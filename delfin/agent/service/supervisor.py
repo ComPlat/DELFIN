@@ -250,6 +250,11 @@ def _start_ticks(pid: int) -> int | None:
         return None
 
 
+def _process_guard():
+    from .. import process_guard
+    return process_guard
+
+
 def _same_process(pid: int, ticks: int | None) -> bool:
     """Whether ``pid`` still runs as the process that had start time
     ``ticks`` (None: any process of that number counts)."""
@@ -266,6 +271,12 @@ def _same_process(pid: int, ticks: int | None) -> bool:
             with open(f"/proc/{pid}/stat", "rb") as fh:
                 if fh.read().rsplit(b") ", 1)[1][:1] == b"Z":
                     return False          # ended; not reaped yet
+        except (FileNotFoundError, PermissionError):
+            # hidepid=invisible hides a protected process from the others:
+            # alive and ours is not ended. Its start time comes from the
+            # register (proc_identity), checked below.
+            if not _process_guard().hidden(pid):
+                return False
         except (OSError, IndexError):
             return False
     if ticks is None:
@@ -382,7 +393,10 @@ def _a_dashboard_kernel(pid: int) -> bool:
     environment is the normal case and is not refused."""
     if not LINUX or pid <= 1:
         return False
-    if b"ipykernel" not in _cmdline_of(pid):
+    cmdline = _cmdline_of(pid)
+    if not cmdline and _process_guard().hidden(pid):
+        return _a_hidden_dashboard_kernel(pid)
+    if b"ipykernel" not in cmdline:
         return False
     server = _ppid(pid)
     if b"voila" not in _cmdline_of(server):
@@ -390,6 +404,35 @@ def _a_dashboard_kernel(pid: int) -> bool:
     from ..approval_guard import ENV_MARKER
     environ = _environ_of(server)
     return environ is None or f"{ENV_MARKER}=".encode() not in environ
+
+
+def _a_hidden_dashboard_kernel(pid: int) -> bool:
+    """The same question for a kernel /proc does not show (a protected
+    process where /proc is mounted ``hidepid=invisible``): its command
+    line and its parent cannot be read, so they are taken from what the
+    two protected processes registered about themselves. The kernel's
+    record must name a live, hidden dashboard server of this user as its
+    parent (JPY_PARENT_PID, which Jupyter sets for the kernels it starts),
+    and both must serve the same dashboard port.
+
+    The register is written by DELFIN's own processes. An agent's command
+    in the cage cannot write it (only its repository is writable there);
+    an agent run with no cage at all can, but such a run can already read
+    and change everything this user owns. On a host whose /proc shows the
+    kernel this branch is never reached."""
+    pg = _process_guard()
+    kernel = pg.hidden_record(pid, "dashboard kernel")
+    if not kernel:
+        return False
+    try:
+        server_pid = int(kernel.get("jpy_parent_pid") or 0)
+    except (TypeError, ValueError):
+        return False
+    server = pg.hidden_record(server_pid, "dashboard server") if server_pid > 1 else None
+    if not server:
+        return False
+    port = str(kernel.get("voila_port") or "")
+    return bool(port) and port == str(server.get("voila_port") or "")
 
 
 def _environ_of(pid: int) -> bytes | None:
@@ -448,6 +491,13 @@ class Session:
         #: even before its worker says so (user.message).
         self.prompted = False
         self.activity = ""
+        #: True for a session a dashboard hosts: its tab says its own
+        #: working line (the ``activity`` event), so this side must not
+        #: overwrite it with the generic words a worker's events give.
+        self.host_stream = False
+        #: The variant of that line and its slow-phase hint (the tab's own).
+        self.activity_mode = ""
+        self.activity_hint = ""
         self.answer = ""
         self.subscribers: dict["Client", int] = {}    # client -> last seq replayed
         self._next_id = 0
@@ -566,13 +616,16 @@ class Session:
             self.first_prompt = self.first_prompt or self.last_prompt
             return True
         if kind == "turn.started":
-            self.activity = "thinking…"
+            if not self.host_stream:
+                self.activity = "thinking…"
             return True
         if kind == "tool.started":
-            self.activity = _tool_gist(event)
+            if not self.host_stream:
+                self.activity = _tool_gist(event)
             return True
         if kind == "text.started":
-            self.activity = "writing…"
+            if not self.host_stream:
+                self.activity = "writing…"
             return True
         if kind == "text.ended":
             gist = _answer_gist(str(event.get("text") or ""))
@@ -639,6 +692,8 @@ class Session:
                 "firstPrompt": self.first_prompt or None,
                 "lastPrompt": self.last_prompt or None,
                 "activity": self.activity or None,
+                "activityMode": self.activity_mode or None,
+                "activityHint": self.activity_hint or None,
                 "waiting": _asked_gist(next(iter(self.pending.values()))) if self.pending else None,
                 "answer": self.answer or None,
                 "lastInput": round(self.last_input, 3) or None,
@@ -795,6 +850,9 @@ class HostedSession(Session):
         super().__init__(supervisor, _HostProc(client), settings)  # type: ignore[arg-type]
         self.host_client = client
         self.host_ticks = _start_ticks(client.peer_pid)
+        #: Its own tab says its working line (the ``activity`` event); the
+        #: generic words a worker's events give would replace them.
+        self.host_stream = True
         #: The host said it let go on purpose (host.released): {"end": bool}.
         self.released: dict | None = None
         self.chat_html = ""
@@ -819,6 +877,24 @@ class HostedSession(Session):
         if kind == "host.keep":
             if self.id:
                 self.supervisor.set_keep(None, self.id, bool(event.get("keep")))
+            return
+        if kind == "activity":
+            # The line the hosting tab's own working indicator is on, with
+            # the variant it shows (gated / queued / stale), its slow-phase
+            # hint and its phase. Kept here so the session's summary says it
+            # -- a window that attaches mid-turn draws it at once -- and
+            # passed on to the attached windows, which is what lets a
+            # second window draw the tab's own line rather than one of its
+            # own. The event goes to the subscribers here because it is
+            # live-only: it must not reach a later window's replay, where a
+            # clock of an hour ago would be drawn as the present.
+            self.activity = str(event.get("line") or "")
+            self.activity_mode = str(event.get("mode") or "")
+            self.activity_hint = str(event.get("hint") or "")
+            data = protocol.encode(protocol.event(event))
+            for client in list(self.subscribers):
+                client.send_bytes(data)
+            self.supervisor.broadcast_summary(self)
             return
         super().on_event(message, event)
 
@@ -2753,7 +2829,14 @@ def _cmdline_has(pid: int, needle: bytes) -> bool:
     try:
         return needle in Path(f"/proc/{pid}/cmdline").read_bytes()
     except OSError:
-        return False
+        # A protected process /proc does not show: what it registered.
+        kind = _REGISTERED_KIND.get(needle)
+        return bool(kind) and _process_guard().hidden_record(pid, kind) is not None
+
+
+#: The register kind each command-line needle stands for.
+_REGISTERED_KIND = {b"delfin.agent.service.supervisor": "agent service",
+                    b"delfin.agent.service.worker": "tui session"}
 
 
 def _alive_service(pid: int) -> bool:
