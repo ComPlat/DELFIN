@@ -100,8 +100,14 @@ def isolation_status(perms=None) -> IsolationStatus:
                 reason=("confinement is promised (locked folder or "
                         "--isolate) and neither bubblewrap, Landlock nor "
                         "Seatbelt works on this host"))
-    except Exception:
-        pass
+    except Exception as exc:                       # noqa: BLE001
+        # Fail closed: whether this session promised confinement could not
+        # be decided, so neither "it holds" nor "a command may run" is
+        # reported. The caller refuses the command on ``refuses``.
+        return IsolationStatus(
+            False, refuses=True,
+            reason=("whether confinement is promised could not be checked "
+                    f"({type(exc).__name__})"))
     if mode == "off":
         why = ("switched off by --no-isolate" if source == "--no-isolate"
                else 'switched off by agent.bash_isolation = "off"')
