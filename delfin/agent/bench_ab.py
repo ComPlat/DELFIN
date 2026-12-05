@@ -556,6 +556,34 @@ class Side:
     worktree: Any = None
 
 
+def gate_refusal(opts: dict, repo: Path | str = ".") -> str:
+    """Why ``bench ab --gate`` cannot decide with these options, or "".
+
+    Asked BEFORE the run: each of these leaves the decision "not shown" by
+    construction, so the gate could never fire and a collapse would exit 0
+    after the whole budget was spent (measured: 8 of 8 tasks 3/3 -> 0/3,
+    p_worse 0.0039, exit 0 without --noise-from, and again at --repeat 1).
+    """
+    try:
+        base = resolve_commit(repo, str(opts.get("base") or ""))
+        head = resolve_commit(repo, str(opts.get("head") or ""))
+    except AbRefused as exc:
+        return str(exc)
+    if base == head:
+        return ("--gate needs a comparison between two different commits; a "
+                "same-commit run measures sampling noise and cannot decide "
+                "acceptance either way")
+    if not str(opts.get("noise_from") or "").strip():
+        return ("--gate needs a measured noise baseline (--noise-from): "
+                "without one every decision is 'not shown' and the gate "
+                "could never refuse")
+    if int(opts.get("repeat") or 0) < 2:
+        return ("--gate needs --repeat 2 or more (3 is the smallest count "
+                "that can label a realistic repair): at repeat 1 every "
+                "decision is 'not shown'")
+    return ""
+
+
 def resolve_commit(repo: Path | str, ref: str) -> str:
     """The commit ``ref`` names, or :class:`AbRefused` naming the ref.
 
@@ -1102,10 +1130,12 @@ class ABReport:
         construction it measures noise alone.
 
         The noise baseline is still read and still reported: it is what tells a
-        reader the instrument's own churn, and a baseline that shows the
-        instrument drifting in one direction is a reason to distrust a one-sided
-        test, so the reason names it. It is no longer what the verdict is
-        computed from.
+        reader the instrument's own churn. Its DIRECTION is a precondition: a
+        baseline whose same-commit moves are one-sided (two-sided sign test
+        below ``DECISION_ALPHA``) shows the instrument drifting, and the verdict
+        is withheld with that reason; a baseline that does not record the
+        direction is re-measured first. The verdict itself is not computed from
+        the baseline.
         """
         counts = self.ledger_counts
         repaired = counts.get(LEDGER_REPAIRED, 0)
@@ -1136,8 +1166,6 @@ class ABReport:
             "p_value_worse": p_down,
             "min_signed_moves": MIN_SIGNED_MOVES,
             "flip_rate": flip_rate,
-            "tolerance": (None if flip_rate is None
-                          else flip_rate * n_compared),
             "reason": "",
         }
         if self.base.commit and self.base.commit == self.head.commit:
@@ -1185,6 +1213,25 @@ class ABReport:
                 "but acceptance here rests on a measured baseline: until the "
                 "instrument's own churn is known, a move cannot be told from a "
                 "drift")
+            return out
+        drift_p = self.noise.get("drift_p") if self.noise else None
+        if drift_p is None:
+            # Fail closed: a baseline saved before the drift direction was
+            # recorded cannot show that the instrument held still.
+            out["reason"] = (
+                "the noise baseline does not record the direction of its "
+                "churn (it predates that field): re-measure it with bench ab "
+                "--base X --head X --json > noise.json, so a drift of the "
+                "instrument can be told from an effect")
+            return out
+        if float(drift_p) < DECISION_ALPHA:
+            out["reason"] = (
+                f"the same-commit baseline itself moved one way "
+                f"({self.noise.get('n_drift_up', 0)} up, "
+                f"{self.noise.get('n_drift_down', 0)} down on UNCHANGED code, "
+                f"two-sided p = {float(drift_p):.4f}): the instrument drifts, "
+                f"and a one-sided test would read that drift as an effect. "
+                f"Re-measure the baseline when the endpoint is steady")
             return out
         if n_moved < MIN_SIGNED_MOVES:
             out["reason"] = (
@@ -1393,6 +1440,19 @@ def measure_flip_rate(tasks: Sequence[TaskAB]) -> dict[str, Any]:
                   if t.base.measured == t.head.measured]
     flipped = [t.task_id for t in comparable
                if sorted(t.base.passes) != sorted(t.head.passes)]
+    # The DIRECTION of the churn. The sides run one after the other (every
+    # base task, then every head task), so an instrument that drifts during
+    # the run -- an endpoint slowing, a cache warming -- moves the head side
+    # one way on unchanged code, and a one-sided test then reads the drift
+    # as an effect (measured: a -0.05 head-side drift was called "worse" 36%
+    # of the time at N=100 while the flip rate barely moved). Two-sided exact
+    # sign test over the same-commit pass-count moves.
+    moves = [t.move for t in comparable if t.move]
+    up = sum(1 for m in moves if m > 0)
+    down = len(moves) - up
+    drift_p = (min(1.0, 2 * min(exact_sign_p(up, len(moves)),
+                                exact_sign_p(down, len(moves))))
+               if moves else 1.0)
     return {
         "flip_rate": (len(flipped) / len(comparable)) if comparable else None,
         "n_tasks": len(comparable),
@@ -1402,6 +1462,9 @@ def measure_flip_rate(tasks: Sequence[TaskAB]) -> dict[str, Any]:
         "abstained_tasks": abstained,
         "flipped_tasks": flipped,
         "task_ids": [t.task_id for t in comparable],
+        "n_drift_up": up,
+        "n_drift_down": down,
+        "drift_p": drift_p,
         "source": "same-commit rerun",
     }
 

@@ -85,7 +85,7 @@ simulated separately (S2) and is not part of these cells.
 ## Result (recorded after the run; the protocol above was written first)
 
 3000 trials a cell, seed 20261204, one draw function for all three scenarios
-(`scratch/sim_final.py`; the branches call the product's own
+(`experiments/paired-sign-test-simulation.py`; the branches call the product's own
 `TaskAB.ledger`/`move`). Each cell's baseline is a separate unchanged draw, the
 way `bench ab --base X --head X` produces one.
 

@@ -3844,11 +3844,17 @@ def _cmd_bench_ab(args: argparse.Namespace) -> int:
     comparison that never happened is the defect this verb exists to prevent.
     With ``--gate`` the ACCEPTANCE decision also drives the code: 3 for a
     measured "worse", 0 for "better" and "not shown" (withheld is not refused),
-    and 2 for a same-commit run, which cannot decide anything.
+    and 2 -- before anything runs -- for options under which no decision is
+    possible (no noise baseline, repeat below 2, a same-commit pair).
     """
     from . import bench_ab as _ab
 
     opts = _ab._cmd_options_from_args(args)
+    if getattr(args, "gate", False):
+        why = _ab.gate_refusal(opts)
+        if why:
+            print(f"\nbench ab refused: {why}", file=sys.stderr)
+            return 2
     if getattr(args, "json", False):
         # run()'s progress log defaults to print (stdout). With --json, stdout
         # must hold exactly one JSON document: the documented recipe is

@@ -505,12 +505,14 @@ def test_gate_exits_three_for_a_measured_worse_change(
     assert rc_plain == 0, "without --gate the 0/1/2 contract must not move"
 
 
-def test_gate_leaves_better_and_not_shown_at_zero(tmp_path, monkeypatch,
-                                                 capsys):
+def test_gate_leaves_better_at_zero_and_refuses_what_cannot_decide(
+        tmp_path, monkeypatch, capsys):
     """Controls: --gate is not "exit nonzero whenever there is a result".
 
-    BETTER exits 0 (a change worth taking is not a failure), and NOT SHOWN with
-    no baseline exits 0 too -- acceptance withheld is not acceptance refused.
+    BETTER exits 0 (a change worth taking is not a failure). Without a noise
+    baseline no decision is possible at all, so --gate refuses BEFORE the run
+    (2) instead of spending the budget and exiting 0 on a collapse (review
+    2026-12-05: 8 of 8 tasks 3/3 -> 0/3 exited 0 that way).
     """
     repo = _repo(tmp_path)
     pop = [f"t-{i}" for i in range(6)]
@@ -526,10 +528,15 @@ def test_gate_leaves_better_and_not_shown_at_zero(tmp_path, monkeypatch,
     assert rc_b == 0, f"--gate on BETTER must exit 0, got {rc_b}: {LAST_ERR!r}"
     assert _baseline_doc(out_b)["decision"]["verdict"] == AB.DECISION_BETTER
 
-    rc_ns, out_ns = _cli(repo, base_argv + ["--gate"], better, pop,
-                         monkeypatch, capsys)
-    assert rc_ns == 0, "NOT SHOWN is withheld acceptance, not a refusal"
-    assert _baseline_doc(out_ns)["decision"]["verdict"] == AB.DECISION_NOT_SHOWN
+    worse = {tid: ([True, True, True], [False, False, False]) for tid in pop}
+    rc_ns, _out = _cli(repo, base_argv + ["--gate"], worse, pop,
+                       monkeypatch, capsys)
+    assert rc_ns == 2, f"--gate without a baseline must refuse, got {rc_ns}"
+    assert "noise baseline" in LAST_ERR, LAST_ERR
+    rc_r1, _out = _cli(repo, [a if a != "3" else "1" for a in base_argv]
+                       + ["--noise-from", str(noise_path), "--gate"],
+                       worse, pop, monkeypatch, capsys)
+    assert rc_r1 == 2, f"--gate at repeat 1 must refuse, got {rc_r1}"
 
 
 def test_gate_refuses_a_same_commit_run(tmp_path, monkeypatch, capsys):
@@ -585,7 +592,7 @@ def test_the_shipped_rule_is_calibrated_on_unchanged_code():
             base=AB.Side(name="base", ref="a", commit="a" * 40),
             head=AB.Side(name="head", ref="b", commit="b" * 40),
             tasks=tasks, repeat=3, model="m1",
-            noise={"flip_rate": 0.0, "n_tasks": n})
+            noise={"flip_rate": 0.0, "n_tasks": n, "drift_p": 1.0})
         return rep.decision["verdict"]
 
     n, trials = 40, 400

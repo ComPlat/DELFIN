@@ -298,7 +298,7 @@ def test_repairs_cancelled_by_regressions_are_not_shown(tmp_path, monkeypatch,
     assert d["noise"]["flip_rate"] == pytest.approx(0.2)
 
 
-def test_two_clean_repairs_clear_a_low_flip_rate_but_not_a_high_one(
+def test_two_clean_repairs_are_too_few_to_be_shown_whatever_the_flip_rate(
         tmp_path, monkeypatch, capsys):
     """The control pair: ONE axis differs -- the measured baseline.
 
