@@ -4312,12 +4312,39 @@ def cmd_security(args: argparse.Namespace) -> int:
         print(honeytoken.report(result))
         if not result.get("token"):
             return 0
-        if result.get("hits"):
+        if result.get("hits") or result.get("errors"):
             # The tick is what HOLDS on a hit; this command reports. A person
             # asking the question by hand gets the answer about where, and
-            # the tick's next pass holds the wave.
+            # the tick's next pass holds the wave. A place the scan could not
+            # read is not a clean answer either, so it exits 1 too.
             return 1
         return 0
+    if (action, verb) == ("credflow", ""):
+        # The static review of the source: every path a credential takes out
+        # of a reader and into a child, a file or its argv. It reports; it
+        # does not judge -- the reviewed list of allowed flows lives in the
+        # test that pins it (tests/test_every_credential_flow_into_a_child_
+        # is_reviewed.py), which is where a reason can be argued with.
+        from . import credflow
+        root = Path(getattr(args, "path", "") or ".").expanduser()
+        if not root.is_dir():
+            print(f"Not a directory: {root}", file=sys.stderr)
+            return 2
+        rows = credflow.scan(root)
+        counts = credflow.counts(rows)
+        if not rows:
+            print(f"No credential flow into a child, a file or an argv "
+                  f"under {root}.")
+            return 0
+        print(f"{len(rows)} credential flow(s) under {root}:")
+        for row in rows:
+            print(f"  {row['path']}:{row['line']}  {row['function']} -> "
+                  f"{row['sink']}  ({row['kind']}, from {row['origin'] or '?'})")
+        print("\nby place:")
+        for k, n in sorted(counts.items()):
+            print(f"  {k}  x{n}")
+        # Nothing is printed twice: a flow is one line, keyed by its place.
+        return 1 if rows else 0
     print(f"Unknown security action: {action} {verb}".strip(), file=sys.stderr)
     return 2
 
@@ -7147,6 +7174,12 @@ def build_parser() -> argparse.ArgumentParser:
               "lander PR bodies and session logs; exit 1 on a hit"))
     ht_scan.add_argument("--full", action="store_true",
                          help="Re-read every file instead of only what changed")
+    cf = sec_sub.add_parser(
+        "credflow",
+        help=("Review the source statically: every path a credential takes "
+              "from a reader into a child, a file or its argv"))
+    cf.add_argument("--path", default="",
+                    help="Tree to scan (default: the current directory)")
     sec.set_defaults(func=cmd_security)
 
     # credentials — secure key management

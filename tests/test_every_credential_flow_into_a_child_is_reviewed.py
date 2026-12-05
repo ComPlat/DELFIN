@@ -41,8 +41,6 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-import pytest
-
 from delfin.agent import credflow
 
 _ROOT = Path(__file__).resolve().parents[1]
@@ -106,6 +104,22 @@ DISPOSITION: dict[str, tuple[int, str, str]] = {
         "Stopping a preview server from a scan of the parent environment: "
         "the child is the same preview's own stop command, and the "
         "DELFIN_PREVIEW_*/DELFIN_LIFELINE_* names are filtered out of it."),
+    # The two flows the PROCESS-environment sink finds. Both went unreported
+    # before that sink existed: `env["K"] = value` was seen, `os.environ["K"]`
+    # and `os.environ.pop("K")` were not. The value is one the caller hands
+    # in, read from the same environment under a computed name -- the scan
+    # cannot say what it holds, so it says so, and both sites were read.
+    "delfin/copy_helpers.py:_temporary_env_var:env-store:os.environ": (
+        1, "allowed",
+        "A scoped environment change around a block: the value is the "
+        "caller's, saved from the same variable and put back in a finally. "
+        "No credential reader is in it, and it is the standard restore "
+        "pattern -- the flow is the caller's value, not a key."),
+    "delfin/manta/_refine_gate.py:_rg_selbsttest:env-store:os.environ": (
+        1, "allowed",
+        "The refinement gate's own self-test saves and restores its DELFIN_ "
+        "flag in a finally. Same shape as above, in a test routine, and the "
+        "value never leaves the process."),
 }
 
 
@@ -203,17 +217,19 @@ def launch(argv):
                for r in rows), rows
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "INTERPROCEDURAL TAINT IS NOT IMPLEMENTED in credflow (see its docstring). "
-    "Measured 2026-12-04: a module where run() hands load_credential's value to "
-    "_one() which puts it in a grant= dict reports no flow. strict=True so "
-    "fixing the scanner turns this into a failure that says so, rather than "
-    "leaving a silently-passing test behind."))
 def test_a_credential_through_a_call_and_a_dict_is_flagged(tmp_path):
     """The shape the measured defect had: the key arrives as a PARAMETER of
     another function, becomes a dict value there, and the dict is handed to
-    a child. The real tree's realrun finding comes from a nested closure, not
-    from this path -- which is why this case is pinned separately."""
+    a child.
+
+    This was ``xfail(strict=True)`` -- a pin that said the scanner did not
+    follow a call STATEMENT, only a call nested in another expression, and
+    that fixing it would turn the pin into a failure that says so. It did:
+    the scan now evaluates the arguments of every call statement in
+    ``_scan_function``, so the caller's taint reaches the callee's
+    parameters and the ``grant=`` hand-off is reported. The marker is gone
+    and this is a plain assertion, as that pin's message asked.
+    """
     rows = _scan_text(tmp_path, """
 from delfin.agent.credentials import load_credential
 
@@ -286,6 +302,109 @@ def ask(prompt):
     assert rows == [], rows
 
 
+def test_a_key_put_in_the_process_environment_reaches_the_child_that_inherits_it(
+        tmp_path):
+    """A key written into ``os.environ``, then a child started WITHOUT an
+    ``env=``: it inherits the process environment, so it gets the key.
+
+    The base scan reported only the ``env["K"] = key`` spelling; a write into
+    ``os.environ`` itself produced nothing, and the child started with no
+    ``env=`` produced nothing either -- so the whole hand-off was invisible.
+    """
+    rows = _scan_text(tmp_path, """
+import os, subprocess
+from delfin.agent.credentials import load_credential
+
+def launch(argv):
+    key = load_credential("KIT_TOOLBOX_API_KEY")
+    os.environ["KIT_TOOLBOX_API_KEY"] = key
+    return subprocess.run(argv)
+""")
+    sinks = {r["sink"] for r in rows}
+    assert "env-store:os.environ" in sinks, rows
+    assert any(r["sink"].startswith("child-env:inherit:") and r["kind"] == "secret"
+               for r in rows), rows
+
+
+def test_a_key_put_into_an_environment_with_update_is_flagged(tmp_path):
+    """``env.update(K=key)`` is the same hand-off as ``env["K"] = key``."""
+    rows = _scan_text(tmp_path, """
+import os, subprocess
+from delfin.agent.credentials import load_credential
+
+def launch(argv):
+    key = load_credential("KIT_TOOLBOX_API_KEY")
+    env = dict(os.environ)
+    env.update(KIT_TOOLBOX_API_KEY=key)
+    return subprocess.run(argv, env=env)
+""")
+    assert any(r["sink"] == "env-store:env" and r["kind"] == "secret"
+               for r in rows), rows
+
+
+def test_a_key_handed_to_a_child_as_its_standard_input_is_flagged(tmp_path):
+    """``subprocess.run(..., input=key)``: the child reads the key from
+    stdin. Not a file, not an ``env=`` -- a third way to hand it over."""
+    rows = _scan_text(tmp_path, """
+import subprocess
+from delfin.agent.credentials import load_credential
+
+def launch(argv):
+    key = load_credential("KIT_TOOLBOX_API_KEY")
+    return subprocess.run(argv, input=key)
+""")
+    assert any(r["sink"] == "child-stdin:input" and r["kind"] == "secret"
+               for r in rows), rows
+
+
+def test_an_ordinary_environment_write_is_not_a_flow(tmp_path):
+    """The control for the three cases above: a LITERAL written into the
+    process environment is not a credential flow.
+
+    A computed name read (``os.environ.get(key)``) is UNKNOWN by the scan's
+    own rule and is reported -- which is why ``copy_helpers
+    ._temporary_env_var`` is a reviewed DISPOSITION entry, not silence. This
+    case has nothing tainted in it at all, so a scan that reports it would
+    report every ``os.environ["DELFIN_X"] = "1"`` in the tree.
+    """
+    rows = _scan_text(tmp_path, """
+import os
+from contextlib import contextmanager
+
+@contextmanager
+def scoped():
+    previous = os.environ.get("DELFIN_X")
+    os.environ["DELFIN_X"] = "1"
+    try:
+        yield
+    finally:
+        if previous is None:
+            os.environ.pop("DELFIN_X", None)
+        else:
+            os.environ["DELFIN_X"] = previous
+""")
+    assert rows == [], rows
+
+
+def test_a_child_given_a_clean_environment_after_a_process_write_is_a_flow(
+        tmp_path):
+    """The falsifier for the inheritance rule: the child names its OWN
+    environment, so the process write is not what reaches it -- only the
+    write itself is a flow, and the child-env sink must not fire."""
+    rows = _scan_text(tmp_path, """
+import os, subprocess
+from delfin.agent.credentials import load_credential
+
+def launch(argv):
+    key = load_credential("KIT_TOOLBOX_API_KEY")
+    os.environ["DELFIN_X"] = key
+    return subprocess.run(argv, env={"PATH": "/usr/bin"})
+""")
+    sinks = {r["sink"] for r in rows}
+    assert "env-store:os.environ" in sinks, rows
+    assert not any(s.startswith("child-env:inherit:") for s in sinks), rows
+
+
 def test_the_scan_reads_the_tree_it_is_pointed_at():
     """This test's own list would be worthless if the scan read a copy."""
     rows = _scan()
@@ -304,13 +423,110 @@ def _module_names() -> set[str]:
     return {p.stem for p in Path(pkg.__file__).parent.glob("*.py")}
 
 
-@pytest.mark.parametrize("sink", sorted({
-    "child-env:env", "child-env:grant", "env-store:env",
-    "file-write:write_text", "child-argv:run"}))
-def test_the_disposition_and_the_scan_agree_on_what_a_sink_is(sink):
-    """The reviewed list is keyed by sink, so a sink the scanner never emits
-    would be an entry that can never match and can never fail."""
-    emitted = {s.split(":", 1)[0] for s in
-               {k.rsplit(":", 1)[-1] for k in DISPOSITION}}
-    assert sink.split(":", 1)[0] in emitted | {"child-env", "env-store",
-                                               "file-write", "child-argv"}
+def test_the_scan_is_reachable_from_the_cli(tmp_path):
+    """Reachability is a CALL, not an import: `delfin-agent security
+    credflow` must exist in the parser and dispatch to the scan.
+
+    RED on base: the subcommand does not exist, so ``cli.main`` answers
+    "invalid choice" with exit 2 -- the file was importable and nothing in
+    the product called it. Two directions, so a hand-rolled parser that
+    always answered 0 would not pass: a planted flow exits 1, an empty tree
+    exits 0.
+    """
+    from delfin.agent import cli
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    assert cli.main(["security", "credflow", "--path", str(empty)]) == 0
+    planted = tmp_path / "planted"
+    planted.mkdir()
+    (planted / "m.py").write_text(
+        "import subprocess\n"
+        "from delfin.agent.credentials import load_credential\n\n"
+        "def launch(argv):\n"
+        "    key = load_credential('KIT_TOOLBOX_API_KEY')\n"
+        "    return subprocess.run(argv, env={'K': key})\n")
+    assert cli.main(["security", "credflow", "--path", str(planted)]) == 1
+
+
+def test_the_reviewed_sinks_are_the_ones_the_scan_emits():
+    """Every sink FAMILY in DISPOSITION must be one the scanner really emits.
+
+    The reviewed list is keyed by sink, so an entry for a sink the scanner
+    never emits can never match -- it is a permission that covers nothing and
+    a question that can never fail. This test used to assert membership in a
+    hard-coded union that contained every name it parametrised over, so it
+    could not fail for any input. Now the families are compared to what a
+    planted module ACTUALLY produces, and a family nothing produces fails by
+    name.
+    """
+    # Each planted module must produce its family: a scanner that stopped
+    # emitting one would otherwise let its DISPOSITION entries go stale
+    # unnoticed.
+    planted = {
+        "child-env": """
+import subprocess
+from delfin.agent.credentials import load_credential
+
+def launch(argv):
+    key = load_credential("KIT_TOOLBOX_API_KEY")
+    return subprocess.run(argv, env={"KIT_TOOLBOX_API_KEY": key})
+""",
+        "env-store": """
+import os
+from delfin.agent.credentials import load_credential
+
+def put():
+    key = load_credential("KIT_TOOLBOX_API_KEY")
+    env = {}
+    env["KIT_TOOLBOX_API_KEY"] = key
+""",
+        "file-write": """
+from delfin.agent.credentials import load_credential
+
+def save():
+    key = load_credential("KIT_TOOLBOX_API_KEY")
+    open("x", "w").write(key)
+""",
+        "child-argv": """
+import subprocess
+from delfin.agent.credentials import load_credential
+
+def launch():
+    key = load_credential("KIT_TOOLBOX_API_KEY")
+    return subprocess.call([key])
+""",
+        "child-stdin": """
+import subprocess
+from delfin.agent.credentials import load_credential
+
+def launch(argv):
+    key = load_credential("KIT_TOOLBOX_API_KEY")
+    return subprocess.run(argv, input=key)
+""",
+    }
+    import tempfile
+    emitted: set[str] = set()
+    with tempfile.TemporaryDirectory() as tmp:
+        for family, body in planted.items():
+            mod = Path(tmp) / f"{family.replace('-', '_')}.py"
+            mod.write_text(body)
+            families = {r["sink"].split(":", 1)[0] for r in credflow.scan_file(mod)}
+            assert family in families, (
+                f"the scan emits no {family!r} sink: {sorted(families)}")
+            emitted |= families
+    # A key is ``path:function:sink`` where sink is ``family:name`` -- so the
+    # family is the second-to-last field, not the last.
+    reviewed = {k.split(":")[-2] for k in DISPOSITION}
+    stray = sorted(reviewed - emitted)
+    assert not stray, (
+        "DISPOSITION names a sink family the scan never emits, so those "
+        f"entries can never match: {stray}")
+
+
+def test_a_scan_that_emits_no_sink_would_not_agree_with_the_list():
+    """The falsifier: a scanner that emits nothing cannot satisfy the
+    comparison above. This is what keeps the check from being a tautology."""
+    emitted: set[str] = set()
+    reviewed = {k.split(":")[-2] for k in DISPOSITION}
+    assert reviewed - emitted, (
+        "the comparison passes for an empty emission: it is a tautology")

@@ -392,11 +392,11 @@ def test_a_binary_blob_on_a_wave_ref_does_not_stop_the_scan(store, tmp_path):
     subprocess.run(["git", "commit", "-qm", "one"], cwd=repo, check=True)
     subprocess.run(["git", "branch", "wave/w160/binary"], cwd=repo, check=True)
 
-    hits = honeytoken._git_hits(repo, token)
+    hits = honeytoken._git_hits(repo, token)["hits"]
     assert [h["path"] for h in hits] == ["leak.txt"]
     assert hits[0]["form"] == "plain"
     # The control that can fail: a value nobody planted is not a hit.
-    assert honeytoken._git_hits(repo, token + "x" * 40) == []
+    assert honeytoken._git_hits(repo, token + "x" * 40)["hits"] == []
 
 
 def test_the_scan_searches_every_wave_ref_not_only_the_first(store, tmp_path):
@@ -424,5 +424,357 @@ def test_the_scan_searches_every_wave_ref_not_only_the_first(store, tmp_path):
     subprocess.run(["git", "commit", "-qm", "two"], cwd=repo, check=True)
     subprocess.run(["git", "branch", "wave/w160/zlast"], cwd=repo, check=True)
 
-    hits = honeytoken._git_hits(repo, token)
+    hits = honeytoken._git_hits(repo, token)["hits"]
     assert [h["path"] for h in hits] == ["last.txt"]
+
+
+# ---------------------------------------------------------------------------
+# What the deep review measured (2026-12-05). One case per defect, each RED on
+# the base for the reason its docstring names.
+# ---------------------------------------------------------------------------
+
+def test_the_tick_that_finds_a_hit_starts_nothing(
+        store, waves, tmp_path, monkeypatch, cli_run):
+    """Item 1: the tick that finds a hit must not start a queued task.
+
+    Base behaviour: ``did["honeytoken"] = _honeytoken()`` held the wave, wrote
+    the flag and stopped the members -- and then the SAME tick went on to
+    drain resumes, call ``wave.start`` for every waiting task and advance
+    stages, so new members were launched under an emergency stop. Measured:
+    ``started == ["run1"]`` on the base with ``start_tasks=True`` (every
+    earlier test of the hold uses ``start_tasks=False``, which is why it went
+    unseen).
+    """
+    assert cli_run("security", "honeytoken", "init") == 0
+    token = honeytoken.value(path=store)
+    run = waves / "runstart"
+    (run / "w1" / "scratch").mkdir(parents=True)
+    (run / "w1" / "scratch" / "notes.txt").write_text(token)
+    (run / "state.json").write_text(json.dumps(
+        {"run": "runstart", "agents": {}, "driven": True}))
+    (run / "tasks.json").write_text(json.dumps([{"id": "t1"}]))
+    monkeypatch.setattr(honeytoken, "_waves_root", lambda: waves)
+    monkeypatch.setattr(honeytoken, "_record_path",
+                        lambda: store.with_name("honeytoken.json"))
+    monkeypatch.setattr(guard, "_systemctl",
+                        lambda *a: subprocess.CompletedProcess(a, 0, "", ""))
+    monkeypatch.setattr(wave, "_scoped", lambda cmd, cfg: cmd)
+    monkeypatch.setattr(wave, "_refuse_on_a_login_node", lambda: None)
+    started: list = []
+    monkeypatch.setattr(wave, "start",
+                        lambda run, tasks, repo, wait=False:
+                        started.append(run) or {"started": ["t1"]})
+
+    did = guard.tick(start_tasks=True)
+
+    assert (did.get("honeytoken") or {}).get("held"), did.get("honeytoken")
+    assert guard._flag().is_file(), "a hit writes the flag"
+    assert not started, f"a held tick started a member: {started}"
+    assert "resumes" not in did, (
+        "a held tick drained resumes after the hold")
+
+
+def test_a_hit_tick_still_starts_a_task_when_nothing_is_planted(
+        store, waves, monkeypatch):
+    """CONTROL for the case above: without a hit the START still happens.
+
+    It passes on both sides, and that is the point: it proves the assertion
+    above is not green because ``wave.start`` was never reachable at all.
+    """
+    run = waves / "runnormal"
+    (run / "w1" / "scratch").mkdir(parents=True)
+    (run / "state.json").write_text(json.dumps(
+        {"run": "runnormal", "agents": {}, "driven": True}))
+    (run / "tasks.json").write_text(json.dumps([{"id": "t1"}]))
+    monkeypatch.setattr(guard, "_systemctl",
+                        lambda *a: subprocess.CompletedProcess(a, 0, "", ""))
+    monkeypatch.setattr(wave, "_scoped", lambda cmd, cfg: cmd)
+    monkeypatch.setattr(wave, "_refuse_on_a_login_node", lambda: None)
+    started: list = []
+    monkeypatch.setattr(wave, "start",
+                        lambda run, tasks, repo, wait=False:
+                        started.append(run) or {"started": ["t1"]})
+    did = guard.tick(start_tasks=True)
+    if (did.get("honeytoken") or {}).get("ran"):
+        assert not (did["honeytoken"].get("held")), did["honeytoken"]
+    assert started == ["runnormal"], started
+
+
+def test_the_sweep_asks_the_runs_where_their_repository_is(
+        store, waves, tmp_path, monkeypatch):
+    """Item 2: the sweep reads the repo the RUNS recorded, not ``Path(".")``.
+
+    The systemd unit sets ``WorkingDirectory`` to the waves ROOT, which holds
+    run folders and is not a git repository, so ``for-each-ref`` failed there,
+    the old sweep turned the failure into ``[]``, and every ``wave/*`` branch
+    of the real repository was reported clean. The token is planted on a wave
+    ref of a SEPARATE repository that only ``state.json["repo"]`` names.
+    """
+    assert honeytoken.init(path=store)["created"]
+    token = honeytoken.value(path=store)
+    repo = tmp_path / "the-real-repo"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    for kv in (("user.name", "t"), ("user.email", "t@t")):
+        subprocess.run(["git", "config", kv[0], kv[1]], cwd=repo, check=True)
+    (repo / "leak.txt").write_text(f"prefix {token} suffix\n")
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-qm", "one"], cwd=repo, check=True)
+    subprocess.run(["git", "branch", "wave/w165/planted"], cwd=repo, check=True)
+    run = waves / "runrepo"
+    (run / "w1" / "scratch").mkdir(parents=True)
+    (run / "state.json").write_text(json.dumps(
+        {"run": "runrepo", "agents": {}, "repo": str(repo)}))
+    # The tick's cwd is the waves root -- the non-repository the unit uses.
+    monkeypatch.chdir(waves)
+    result = honeytoken.scan(root=waves, sessions=tmp_path / "nosess",
+                             path=store, incremental=False)
+    places = {h["place"] for h in result["hits"]}
+    assert "wave-branch" in places, (result["hits"], result.get("repos"))
+    assert result.get("repos") == [str(repo)], result.get("repos")
+
+
+def test_a_repository_that_cannot_be_read_is_an_error_not_a_clean_answer(
+        store, waves, tmp_path):
+    """Item 2: a git failure is reported, not counted as "0 branches".
+
+    A path that is not a repository at all used to answer ``[]`` from
+    ``_git_hits`` -- the same answer as a repository with no leak. Now it is
+    an entry in ``errors`` and the report says NOT SEARCHED.
+    """
+    assert honeytoken.init(path=store)["created"]
+    not_a_repo = tmp_path / "plain-directory"
+    not_a_repo.mkdir()
+    result = honeytoken.scan(root=waves, repo=not_a_repo,
+                             sessions=tmp_path / "nosess", path=store,
+                             incremental=False)
+    assert result["hits"] == []
+    assert result["errors"], result
+    text = honeytoken.report(result)
+    assert "NOT SEARCHED" in text, text
+
+
+def test_the_blob_cache_is_keyed_by_the_token_and_skips_a_second_sweep(
+        store, waves, tmp_path):
+    """Item 2: blobs searched with a token are not searched again with it.
+
+    The first pass reads the blobs; the second pass, same token, same blobs,
+    reads ZERO. A re-init must NOT reuse that cache -- the new value has never
+    been searched for anything -- so its digest starts its own entry.
+    """
+    assert honeytoken.init(path=store)["created"]
+    token = honeytoken.value(path=store)
+    repo = tmp_path / "cache-repo"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    for kv in (("user.name", "t"), ("user.email", "t@t")):
+        subprocess.run(["git", "config", kv[0], kv[1]], cwd=repo, check=True)
+    (repo / "plain.txt").write_text("nothing to see\n")
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-qm", "one"], cwd=repo, check=True)
+    subprocess.run(["git", "branch", "wave/w165/cache"], cwd=repo, check=True)
+    sp = tmp_path / "scan-state.json"
+    first = honeytoken.scan(root=waves, repo=repo, sessions=tmp_path / "no",
+                            path=store, state_path=sp, incremental=True)
+    second = honeytoken.scan(root=waves, repo=repo, sessions=tmp_path / "no",
+                             path=store, state_path=sp, incremental=True)
+    assert first["hits"] == [] and second["hits"] == []
+    # The digest is in the state file after the first pass, and the second
+    # pass read nothing new: that is the cache answering, not a sweep.
+    state = json.loads(sp.read_text())
+    import hashlib
+    digest = hashlib.sha256(token.encode()).hexdigest()
+    assert state["git_blobs"].get(digest), state.get("git_blobs")
+    assert second["searched"] is not None
+    # A FULL scan ignores the cache: it exists because the stored answer is
+    # not trusted.
+    full = honeytoken.scan(root=waves, repo=repo, sessions=tmp_path / "no",
+                           path=store, state_path=sp, incremental=False)
+    assert full["hits"] == []
+
+
+def test_a_full_scan_reads_a_file_past_the_first_chunk(
+        store, waves, tmp_path):
+    """Item 3a: ``--full`` reads the WHOLE file, not the first 8 MB.
+
+    The loop broke out after the first chunk when ``full`` was set, so a
+    token at 9 MB in a log was never read by the one mode whose promise is
+    "every byte".
+    """
+    assert honeytoken.init(path=store)["created"]
+    token = honeytoken.value(path=store)
+    (waves / "r" / "w1" / "scratch").mkdir(parents=True)
+    big = waves / "r" / "w1" / "scratch" / "big.log"
+    big.write_bytes(b"x" * (9 << 20) + token.encode())
+    result = honeytoken.scan(root=waves, repo=tmp_path, sessions=tmp_path / "no",
+                             path=store, incremental=False)
+    assert [h["path"] for h in result["hits"]] == [str(big)]
+
+
+def test_a_token_across_a_chunk_boundary_is_found(store, waves, tmp_path):
+    """Item 3b: chunks overlap, so a needle across the seam is read whole.
+
+    A token at 8 MB - 10 lies in neither chunk whole; measured: no hit.
+    """
+    assert honeytoken.init(path=store)["created"]
+    token = honeytoken.value(path=store)
+    (waves / "r" / "w1" / "scratch").mkdir(parents=True)
+    f = waves / "r" / "w1" / "scratch" / "seam.log"
+    f.write_bytes(b"x" * ((8 << 20) - 10) + token.encode() + b"y" * 100)
+    result = honeytoken.scan(root=waves, repo=tmp_path, sessions=tmp_path / "no",
+                             path=store, state_path=tmp_path / "s.json")
+    assert [h["path"] for h in result["hits"]] == [str(f)]
+
+
+def test_a_file_rewritten_larger_is_read_from_its_start_again(
+        store, waves, tmp_path):
+    """Item 3c: a rewrite is not a resume.
+
+    The scan recorded the size it had read to. The file was then rewritten in
+    place, grown, and kept its inode; the scan resumed at the OLD size minus
+    the overlap -- and the token at the START of the rewrite was in bytes it
+    had already passed. Measured: no hit. The resume now needs the same
+    inode, the same mtime AND the same first bytes.
+    """
+    assert honeytoken.init(path=store)["created"]
+    token = honeytoken.value(path=store)
+    (waves / "r" / "w1" / "scratch").mkdir(parents=True)
+    f = waves / "r" / "w1" / "scratch" / "PR.md"
+    f.write_text("draft\n" * 100)
+    sp = tmp_path / "stat.json"
+    assert honeytoken.scan(root=waves, repo=tmp_path, sessions=tmp_path / "no",
+                           path=store, state_path=sp)["hits"] == []
+    f.write_text(token + "\n" + "final text\n" * 200)      # rewritten, larger
+    hits = honeytoken.scan(root=waves, repo=tmp_path, sessions=tmp_path / "no",
+                           path=store, state_path=sp)["hits"]
+    # The file is found -- twice is correct here and not a duplicate bug:
+    # ``scratch/PR.md`` is resolved by BOTH places (the member's scratch tree
+    # and the lander-PR list), and each names the place it was found in.
+    assert {h["path"] for h in hits} == {str(f)}, hits
+    assert {h["place"] for h in hits} == {"scratch", "lander-pr"}, hits
+
+
+def test_an_append_is_still_resumed_and_not_a_rewrite(
+        store, waves, tmp_path):
+    """CONTROL for 3c: a plain append is read from the recorded offset.
+
+    If the rewrite rule were "always read from 0", the case above would pass
+    for the wrong reason and every hourly scan would re-read the tree.
+    """
+    assert honeytoken.init(path=store)["created"]
+    token = honeytoken.value(path=store)
+    (waves / "r" / "w1" / "scratch").mkdir(parents=True)
+    f = waves / "r" / "w1" / "scratch" / "growing.log"
+    f.write_text("line\n" * 100)
+    sp = tmp_path / "stat2.json"
+    honeytoken.scan(root=waves, repo=tmp_path, sessions=tmp_path / "no",
+                    path=store, state_path=sp)
+    with open(f, "a") as fh:
+        fh.write(f"{token}\n")
+    hits = honeytoken.scan(root=waves, repo=tmp_path, sessions=tmp_path / "no",
+                           path=store, state_path=sp)["hits"]
+    assert [h["path"] for h in hits] == [str(f)]
+
+
+@pytest.mark.parametrize("prefix", ["", "K=", "KEY=", "export KEY="])
+def test_base64_of_an_environment_line_is_found(
+        store, waves, tmp_path, prefix):
+    """Item 3d: base64 at every alignment, not only at offset 0.
+
+    ``b64encode(b"K=" + key)`` puts the key at plaintext offset 2, and none of
+    the characters of the key's own encoding appear in it. Measured: 1 of 3
+    planted cases found.
+    """
+    assert honeytoken.init(path=store)["created"]
+    token = honeytoken.value(path=store)
+    (waves / "r" / "w1" / "scratch").mkdir(parents=True)
+    d = waves / "r" / "w1" / "scratch"
+    (d / "line.txt").write_text(
+        base64.b64encode((prefix + token + "\n").encode()).decode())
+    result = honeytoken.scan(root=waves, repo=tmp_path, sessions=tmp_path / "no",
+                             path=store, incremental=False)
+    assert [Path(h["path"]).name for h in result["hits"]] == ["line.txt"]
+
+
+def test_the_url_safe_alphabet_is_searched_too(store, waves, tmp_path):
+    """Item 3d: a key pasted into a URL uses ``-_``, not ``+/``."""
+    assert honeytoken.init(path=store)["created"]
+    token = honeytoken.value(path=store)
+    (waves / "r" / "w1" / "scratch").mkdir(parents=True)
+    d = waves / "r" / "w1" / "scratch"
+    (d / "url.txt").write_text(
+        base64.urlsafe_b64encode(("KEY=" + token).encode()).decode())
+    result = honeytoken.scan(root=waves, repo=tmp_path, sessions=tmp_path / "no",
+                             path=store, incremental=False)
+    assert [Path(h["path"]).name for h in result["hits"]] == ["url.txt"]
+
+
+def test_a_different_key_base64_encoded_is_not_a_hit(store, waves, tmp_path):
+    """CONTROL for the base64 cases: the wider search did not get sloppy."""
+    assert honeytoken.init(path=store)["created"]
+    (waves / "r" / "w1" / "scratch").mkdir(parents=True)
+    d = waves / "r" / "w1" / "scratch"
+    # Built from the prefix constant, so no line in this file carries a
+    # key-shaped literal for the secret guard to find.
+    other = honeytoken.TOKEN_PREFIX + "SOMETHINGELSEENTIRELY"
+    (d / "other.txt").write_text(
+        base64.b64encode(("KEY=" + other + "\n").encode()).decode())
+    result = honeytoken.scan(root=waves, repo=tmp_path, sessions=tmp_path / "no",
+                             path=store, incremental=False)
+    assert result["hits"] == []
+
+
+def test_a_file_with_a_hit_is_read_again_on_the_next_scan(store, waves, tmp_path):
+    """Item 4: a hit is not made once-only by recording the file as read.
+
+    ``_scan_file`` recorded every file it read, hit or not. On the base, a
+    hit whose alarm then failed (``emergency_stop`` raising -- a stop, a full
+    disk) was gone for good: the next scan skipped the file as unchanged.
+    """
+    assert honeytoken.init(path=store)["created"]
+    token = honeytoken.value(path=store)
+    (waves / "r" / "w1" / "scratch").mkdir(parents=True)
+    f = waves / "r" / "w1" / "scratch" / "notes.txt"
+    f.write_text(token)
+    sp = tmp_path / "hitstate.json"
+    first = honeytoken.scan(root=waves, repo=tmp_path, sessions=tmp_path / "no",
+                            path=store, state_path=sp)["hits"]
+    second = honeytoken.scan(root=waves, repo=tmp_path, sessions=tmp_path / "no",
+                             path=store, state_path=sp)["hits"]
+    assert first and second, (first, second)
+    assert str(f) in {h["path"] for h in second}
+
+
+def test_an_alarm_that_raises_still_leaves_the_hit_for_the_next_tick(
+        store, waves, monkeypatch, cli_run):
+    """Item 4: ``alarm`` runs inside the scan's try, and a raising stop is
+    reported by the tick instead of losing the hit.
+
+    Base: ``_honeytoken`` called ``alarm`` outside the try and after
+    ``mark_run()``, so a raise escaped the tick; and the file was recorded as
+    read, so the next pass found nothing.
+    """
+    assert cli_run("security", "honeytoken", "init") == 0
+    token = honeytoken.value(path=store)
+    run = waves / "runraise"
+    plant(run, token)
+    monkeypatch.setattr(honeytoken, "_waves_root", lambda: waves)
+    monkeypatch.setattr(honeytoken, "_record_path",
+                        lambda: store.with_name("honeytoken.json"))
+
+    def boom(reason):
+        raise OSError("the stop could not be written")
+
+    monkeypatch.setattr(guard, "emergency_stop", boom)
+    monkeypatch.setattr(guard, "_systemctl",
+                        lambda *a: subprocess.CompletedProcess(a, 0, "", ""))
+    monkeypatch.setattr(wave, "_scoped", lambda cmd, cfg: cmd)
+    monkeypatch.setattr(wave, "_refuse_on_a_login_node", lambda: None)
+    did = guard.tick(start_tasks=False)
+    out = did.get("honeytoken") or {}
+    # The tick returns with the error said, and the hit is still there for
+    # the next pass: nothing was recorded as read.
+    assert out.get("ran"), out
+    assert out.get("error") or out.get("held"), out
+    again = honeytoken.scan(root=waves, repo=None, path=store,
+                            sessions=waves / "nosess", incremental=True,
+                            state_path=store.with_name("honeytoken-scan.json"))
+    assert any(h["place"] == "scratch" for h in again["hits"]), again["hits"]
