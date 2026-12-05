@@ -119,6 +119,65 @@ VERDICT_REGRESSED = "regressed"
 VERDICT_NO_DIFFERENCE = "no difference"
 VERDICT_UNMEASURED = "not measured"
 
+#: Per-task ledger categories (``TaskAB.ledger``). Totals alone hide what the
+#: study of self-evolving loops measured: re-running an UNCHANGED version
+#: flipped 3-10% of per-task outcomes, and most accepted "improvements" sat
+#: inside that noise. A comparison therefore names WHAT happened to each task
+#: -- repaired, regressed, stable, or flipped by noise -- before it is allowed
+#: to call the pair better or worse (``ABReport.decision``).
+LEDGER_REPAIRED = "repaired"
+LEDGER_REGRESSED = "regressed"
+LEDGER_STABLE_PASS = "stable-pass"
+LEDGER_STABLE_FAIL = "stable-fail"
+#: The noise bucket: measured on both sides, neither reliably passing nor
+#: reliably failing, and not moved with an interval that excludes zero --
+#: exactly the band where re-running unchanged code flips outcomes.
+LEDGER_FLIPPED = "flipped"
+
+#: Acceptance verdicts (``ABReport.decision``). "not shown" is its own word:
+#: the change may still be better, but this measurement did not show it.
+DECISION_BETTER = "better"
+DECISION_WORSE = "worse"
+DECISION_NOT_SHOWN = "not shown"
+
+#: The level the paired sign test decides at. Stated, not implied: 0.05 is the
+#: conventional two-word boundary between "shown" and "not shown", and a reader
+#: who wants a stricter study can read ``decision["p_value"]`` and apply their
+#: own. It is a module constant so the report and its tests name the same one.
+DECISION_ALPHA = 0.05
+
+#: The smallest number of MOVED tasks a one-sided sign test can call at
+#: ``DECISION_ALPHA``: 5 moved tasks with 5 up is p = 1/32 = 0.031, 4 moved with
+#: 4 up is p = 1/16 = 0.0625. Named so the refusal can tell a person their study
+#: is too small to decide, rather than leaving them with a silent "not shown".
+MIN_SIGNED_MOVES = 5
+
+#: The smallest baseline this instrument accepts. One task's flip rate is 0 or
+#: 1 -- one coin toss, not a rate -- so an ``--noise-from`` file measured on one
+#: task says nothing about how much the instrument churns.
+MIN_BASELINE_TASKS = 2
+
+
+def exact_sign_p(n_up: int, n_moved: int) -> float:
+    """One-sided exact sign-test p: this many (or more) upward moves out of n.
+
+    The paired sign test's null is that a moved task is equally likely to move
+    either way, so under it the number of upward moves is Binomial(n, 1/2) and
+    ``P(X >= n_up) = sum_{k=n_up}^{n} C(n,k) / 2**n``. Exact, not asymptotic:
+    at the sizes this instrument runs at a normal approximation is the thing
+    that made the old rule miscalibrated. Closed form, no RNG -- the same counts
+    always give the same p, so a report is reproducible without a seed.
+    """
+    n = int(n_moved)
+    k = int(n_up)
+    if n <= 0 or k <= 0:
+        return 1.0
+    if k > n:
+        return 0.0
+    tail = sum(math.comb(n, i) for i in range(k, n + 1))
+    return min(1.0, tail / 2.0 ** n)
+
+
 
 @dataclass
 class SideResult:
@@ -187,6 +246,47 @@ class TaskAB:
             return VERDICT_NO_DIFFERENCE
         return VERDICT_IMPROVED if lo > 0.0 else VERDICT_REGRESSED
 
+    @property
+    def ledger(self) -> str:
+        """What happened to THIS task, in one of five named states.
+
+        ``repaired`` / ``regressed`` require the interval on this task's own
+        difference to exclude zero -- a repair is shown, not guessed.
+        ``stable-pass`` / ``stable-fail``: every attempt agreed on both sides.
+        Everything else measured is ``flipped``: it lives in the band where
+        an unchanged version still moves outcomes, so it counts toward the
+        noise tolerance and toward neither repairs nor regressions.
+        """
+        if self.base.rate is None or self.head.rate is None:
+            return VERDICT_UNMEASURED
+        b, h = self.base.passes, self.head.passes
+        if all(b) and all(h):
+            return LEDGER_STABLE_PASS
+        if not any(b) and not any(h):
+            return LEDGER_STABLE_FAIL
+        if self.verdict == VERDICT_IMPROVED:
+            return LEDGER_REPAIRED
+        if self.verdict == VERDICT_REGRESSED:
+            return LEDGER_REGRESSED
+        return LEDGER_FLIPPED
+
+    @property
+    def move(self) -> Optional[int]:
+        """How many attempts this task gained the head side, or None.
+
+        The signed difference in PASS COUNTS, not in rates: it is the quantity
+        the paired sign test ranks, and it needs both sides measured over the
+        SAME attempt count. A pair whose two sides ran a different number of
+        attempts (one stalled) carries no comparable move -- returning None
+        rather than a number computed across a shrinking denominator, because a
+        stall in the environment is not evidence about the model.
+        """
+        if not self.base.measured or not self.head.measured:
+            return None
+        if self.base.measured != self.head.measured:
+            return None
+        return self.head.n_pass - self.base.n_pass
+
     def as_dict(self) -> dict[str, Any]:
         lo, hi = self.interval
         return {
@@ -202,6 +302,7 @@ class TaskAB:
             "interval_high": hi,
             "contains_zero": lo <= 0.0 <= hi,
             "verdict": self.verdict,
+            "ledger": self.ledger,
             "unmeasured_base": self.base.unmeasured,
             "unmeasured_head": self.head.unmeasured,
             "task_digest": self.base.task_digest,
@@ -254,6 +355,14 @@ _CHANGE_RULES: tuple[tuple[str, str, str], ...] = (
     (r"^delfin/agent/(api_client|engine|tool_catalog|prompt_loader)\.py$",
      "turn-path", "suite"),
     (r"^delfin/agent/cli\.py$", "turn-path", "suite"),
+    # The evolving memory: every task's context may carry a memory note, so a
+    # change here reaches the whole suite -- the conservative reading, said
+    # as a named capability so the report shows the reach before acceptance.
+    (r"^delfin/agent/(memory_store|memory_distill|memory_tidy|memory_nudge"
+     r"|project_memory|swarm_memory|refusal_memory)\.py$",
+     "memory", "suite"),
+    # Shared prompt addenda (principles, playbooks) ride into every turn.
+    (r"^delfin/agent/pack/shared/", "shared-prompt", "suite"),
 )
 
 
@@ -445,6 +554,34 @@ class Side:
     commit: str
     path: Optional[Path] = None
     worktree: Any = None
+
+
+def gate_refusal(opts: dict, repo: Path | str = ".") -> str:
+    """Why ``bench ab --gate`` cannot decide with these options, or "".
+
+    Asked BEFORE the run: each of these leaves the decision "not shown" by
+    construction, so the gate could never fire and a collapse would exit 0
+    after the whole budget was spent (measured: 8 of 8 tasks 3/3 -> 0/3,
+    p_worse 0.0039, exit 0 without --noise-from, and again at --repeat 1).
+    """
+    try:
+        base = resolve_commit(repo, str(opts.get("base") or ""))
+        head = resolve_commit(repo, str(opts.get("head") or ""))
+    except AbRefused as exc:
+        return str(exc)
+    if base == head and not opts.get("switch"):
+        return ("--gate needs a comparison between two different commits; a "
+                "same-commit run measures sampling noise and cannot decide "
+                "acceptance either way")
+    if not str(opts.get("noise_from") or "").strip():
+        return ("--gate needs a measured noise baseline (--noise-from): "
+                "without one every decision is 'not shown' and the gate "
+                "could never refuse")
+    if int(opts.get("repeat") or 0) < 2:
+        return ("--gate needs --repeat 2 or more (3 is the smallest count "
+                "that can label a realistic repair): at repeat 1 every "
+                "decision is 'not shown'")
+    return ""
 
 
 def resolve_commit(repo: Path | str, ref: str) -> str:
@@ -702,6 +839,11 @@ class RunSpec:
     seed: str = ""
     temperature: str = ""
     timeout_s: float = 3600.0
+    #: The declared axis of a same-commit pair (``bench ab --switch``):
+    #: environment keys the worker's env carries on BOTH sides, so the
+    #: two arms differ in the switch and in nothing else. Empty on the
+    #: default route, whose axis is the commit itself.
+    switch: dict[str, str] = field(default_factory=dict)
 
 
 def task_digest(task: Any) -> str:
@@ -746,9 +888,88 @@ PROVIDER_KEY_NAMES: dict[str, str] = {
 DEFAULT_KEY_PROVIDER = "claude"
 
 
+#: The names ``bench ab --switch`` accepts: the behaviour switches a same-commit
+#: pair may move, each one a key some product reader actually answers to.
+#:
+#: WHY A REGISTRY AND NOT "ANY DELFIN_ KEY". The switch dict is applied to the
+#: side's worker environment LAST, after ``_child_env`` has built the isolation
+#: -- so ``--switch DELFIN_STATE=/home/x/.delfin`` would hand the attempt the
+#: real user state, and ``--switch PYTHONPATH=...`` would put another tree ahead
+#: of the side's own code and measure the wrong tree while reporting a clean
+#: pair. ``HOME`` does the same to the fresh home. A key is allowed only when
+#: a product reader turns something on or off by it AND it is none of the
+#: isolation's own keys; the tuple is checked against a real reader by
+#: ``tests/test_a_switch_pair_is_one_commit_and_keeps_the_isolation.py``.
+SWITCH_NAMES: tuple[str, ...] = (
+    # working_state.CANDIDATE_SWITCH, read by working_state._candidate_on and
+    # in_turn_compaction's candidate sections (dotted spelling: the bench arm
+    # sets the key it is given, and the reader accepts exactly this one).
+    "agent.compaction.candidate",
+    # api_client._resolve_auto_verify / _resolve_verify_nudge /
+    # _classifier_settings: the per-process behaviour overrides.
+    "DELFIN_AUTO_VERIFY",
+    "DELFIN_VERIFY_NUDGE",
+    "DELFIN_CLASSIFIER",
+    # context_window.capped_window: the operator's context ceiling.
+    "DELFIN_CONTEXT_WINDOW_CAP",
+)
+
+#: Keys the pair's OWN isolation depends on. A switch may never name one of
+#: them: each is either the fresh home, the side's import path, the process's
+#: command path, a state root, or the credential of the provider under test,
+#: and overriding any of them makes the attempt measure something other than
+#: the side's code -- or write into the real user's state.
+_SWITCH_FORBIDDEN_EXACT = frozenset({
+    "HOME", "PATH", "PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP",
+    "PYTHONDONTWRITEBYTECODE", "LANG", "LC_ALL", "SHELL", "TMPDIR",
+    "DELFIN_STATE", "DELFIN_SCRATCH_STATE", "DELFIN_AGENT_SERVICE_DIR",
+    "DELFIN_NO_BROWSER", "DELFIN_SETTINGS_DEFAULTS",
+})
+#: Prefixes no switch may name: the XDG roots (a redirected XDG_CONFIG_HOME
+#: is how a process finds another account's settings) and the credentials.
+_SWITCH_FORBIDDEN_PREFIX = ("XDG_",)
+_SWITCH_FORBIDDEN_SUFFIX = ("_API_KEY", "_TOKEN", "_SECRET")
+
+
+def switch_key_refusal(key: str, *, provider: str = "") -> str:
+    """Why ``key`` may not be a ``--switch`` axis, or "" when it may.
+
+    Three distinct causes, said apart because the advice differs:
+
+    * the pair's own isolation (``HOME``, ``PYTHONPATH``, ``PATH``, an XDG
+      root, a state root) -- the switch is applied after ``_child_env``, so
+      naming one would undo what the pair is built on;
+    * a credential -- including the very key of the provider under test,
+      which crosses on purpose and is not an axis to move;
+    * a name no product reader answers to -- a switch nothing reads is a
+      declared axis that cannot fail, which is the defect rule 5 names.
+    """
+    name = str(key or "").strip()
+    if not name:
+        return "an empty switch name is not a declared axis"
+    upper = name.upper()
+    if upper in _SWITCH_FORBIDDEN_EXACT or upper.startswith(_SWITCH_FORBIDDEN_PREFIX):
+        return (f"--switch {name} is refused: it is part of the pair's own "
+                "isolation, and the switch is applied after it is built. "
+                "Overriding it makes the attempt measure something other "
+                "than the side's code, or write into the real user's state")
+    if upper.endswith(_SWITCH_FORBIDDEN_SUFFIX) or upper in PROVIDER_KEY_NAMES.values():
+        where = ("" if not provider else
+                 f" ({provider} is the provider under test)")
+        return (f"--switch {name} is refused: it is a credential{where}, and a "
+                "credential is not a behaviour axis. The provider's own key "
+                "already crosses into both arms")
+    if name not in SWITCH_NAMES:
+        return (f"--switch {name} is refused: no product reader answers to it, "
+                "so the pair would differ in a key nothing reads and report a "
+                "difference of zero for an axis that never moved. Known "
+                f"switches: {', '.join(SWITCH_NAMES)}")
+    return ""
+
+
 def _child_env(worktree: Path, home: Path, seed: str,
                temperature: str, *, parent: Optional[dict] = None,
-               provider: str = "") -> dict[str, str]:
+               provider: str = "", switch: Optional[dict] = None) -> dict[str, str]:
     """The environment a side's worker runs in.
 
     ``PYTHONPATH`` first on the import path and the SIDE'S OWN tree opening it:
@@ -793,6 +1014,17 @@ def _child_env(worktree: Path, home: Path, seed: str,
         env["DELFIN_SAMPLING_SEED"] = str(seed)
     if temperature:
         env["DELFIN_SAMPLING_TEMPERATURE"] = str(temperature)
+    # The declared axis of a same-commit pair: the switch keys ride the
+    # worker env on BOTH sides, so the arms differ in the switch and in
+    # nothing else. Set LAST, never overwritten by anything above. An
+    # EMPTY value means the off-arm: the key is left out entirely, so the
+    # off side's environment is the one it has always had (a key set to
+    # "" is not the same environment as a key that is absent, and the
+    # byte-identity check compares the output of exactly that).
+    for key, value in (switch or {}).items():
+        if str(value) == "":
+            continue
+        env[key] = str(value)
     return env
 
 
@@ -845,7 +1077,8 @@ def subprocess_runner(task: Any, spec: RunSpec) -> SideResult:
                str(getattr(task, "id", "")), spec.model, spec.provider,
                spec.backend, str(max(1, int(spec.repeat))), str(out)]
         r = subprocess.run(cmd, cwd=str(wt), env=_child_env(
-            wt, home, spec.seed, spec.temperature, provider=spec.provider),
+            wt, home, spec.seed, spec.temperature, provider=spec.provider,
+            switch=spec.switch),
             capture_output=True, text=True, timeout=spec.timeout_s)
         payload: dict[str, Any] = {}
         try:
@@ -911,6 +1144,20 @@ class ABReport:
     unmatched_tags: list[str] = field(default_factory=list)
     unmatched_files: list[str] = field(default_factory=list)
     selection: str = ""
+    #: The measured noise baseline this decision is allowed to lean on:
+    #: ``{"flip_rate": float|None, "source": str, "n_tasks": int,
+    #:    "n_flipped": int, "flipped_tasks": [id, ...], "model": str}``.
+    #: None flip_rate means NO baseline was measured, and the decision rule
+    #: then refuses to call the pair better or worse -- an unmeasured noise
+    #: floor cannot be beaten by anything.
+    noise: dict[str, Any] = field(default_factory=dict)
+    #: Per changed shared file that routes tasks through it (item 4), built
+    #: when the selection came from ``--changes``: list of
+    #: ``{"file": str, "capability": str, "n_tasks": int}``.
+    shared_impact: list[dict[str, Any]] = field(default_factory=list)
+    #: The declared axis of a same-commit pair (``bench ab --switch``).
+    #: Empty on the default route, whose axis is the commit itself.
+    switch: dict[str, str] = field(default_factory=dict)
 
     @property
     def n_no_difference(self) -> int:
@@ -929,6 +1176,196 @@ class ABReport:
     def n_unmeasured(self) -> int:
         return sum(1 for t in self.tasks if t.verdict == VERDICT_UNMEASURED)
 
+    @property
+    def ledger_counts(self) -> dict[str, int]:
+        """How many tasks sit in each ledger category."""
+        out: dict[str, int] = {}
+        for t in self.tasks:
+            out[t.ledger] = out.get(t.ledger, 0) + 1
+        return out
+
+    @property
+    def moves(self) -> list[TaskAB]:
+        """The tasks that MOVED, compared over the same attempt count.
+
+        The population the sign test runs on. A task whose two sides ran a
+        different number of attempts is not here: its ``move`` is None, because
+        the difference was taken across a shrinking denominator (a stalled
+        attempt), which is an environment event, not a move.
+        """
+        return [t for t in self.tasks if t.move not in (None, 0)]
+
+    @property
+    def decision(self) -> dict[str, Any]:
+        """Is this change SHOWN to be better? A paired sign test, not a ratio.
+
+        The rule is an exact one-sided paired sign test over the per-task
+        differences in PASS COUNT: of the tasks that moved at all, how many
+        moved UP. Under "no effect" a moved task is equally likely to go either
+        way, so the number moving up is Binomial(n_moved, 1/2); ``better`` is
+        that count reaching ``DECISION_ALPHA``.
+
+        WHY THIS AND NOT A TOLERANCE. The rule this replaced compared
+        ``repaired - regressed`` against ``flip_rate x n``, where the flip rate
+        counted ANY change of a task's outcome multiset. That is a rate from a
+        different criterion than the one it gated, and a simulation
+        (``experiments/2026-12-04-paired-sign-test-for-bench-ab.md``, 3000
+        trials per cell) measured its failure: a real +0.5 pass-rate gain on 20%
+        of the tasks was called "better" 0.0% of the time at N=100 and N=200 --
+        the tolerance, at ~0.3n, sits above the number of repairs a repeat-3
+        ledger can ever show for an effect of that size. It is not blind to
+        everything (a fifth of all tasks jumping 0/3 -> 3/3 is still called 38%)
+        but it is blind to the realistic case. The same tolerance computed from
+        the LEDGER's own claim rate instead fires on 9-12% of UNCHANGED runs --
+        anti-conservative, because one or two unchanged-code claims divide down
+        to a tolerance below 1. The sign test measures 3.1% false-better at
+        N=100 on unchanged code and 59.6% power on that same +0.5 effect, at the
+        same 0.05 level.
+
+        ``worse`` is the same test in the other direction. Both need
+        ``MIN_SIGNED_MOVES`` moved tasks: below it no arrangement can reach
+        ``DECISION_ALPHA``, and the reason says so instead of leaving a person
+        with a bare "not shown". A same-commit run never decides -- by
+        construction it measures noise alone.
+
+        The noise baseline is still read and still reported: it is what tells a
+        reader the instrument's own churn. Its DIRECTION is a precondition: a
+        baseline whose same-commit moves are one-sided (two-sided sign test
+        below ``DECISION_ALPHA``) shows the instrument drifting, and the verdict
+        is withheld with that reason; a baseline that does not record the
+        direction is re-measured first. The verdict itself is not computed from
+        the baseline.
+        """
+        counts = self.ledger_counts
+        repaired = counts.get(LEDGER_REPAIRED, 0)
+        regressed = counts.get(LEDGER_REGRESSED, 0)
+        n_compared = sum(v for k, v in counts.items()
+                         if k != VERDICT_UNMEASURED)
+        flip_rate = self.noise.get("flip_rate") if self.noise else None
+        moved = self.moves
+        n_moved = len(moved)
+        n_up = sum(1 for t in moved if (t.move or 0) > 0)
+        n_down = n_moved - n_up
+        p_up = exact_sign_p(n_up, n_moved)
+        p_down = exact_sign_p(n_down, n_moved)
+        out: dict[str, Any] = {
+            "verdict": DECISION_NOT_SHOWN,
+            "repaired": repaired,
+            "regressed": regressed,
+            "n_compared": n_compared,
+            "method": ("exact one-sided paired sign test on per-task pass-count "
+                       "differences"),
+            "alpha": DECISION_ALPHA,
+            "n_moved": n_moved,
+            "n_moved_up": n_up,
+            "n_moved_down": n_down,
+            "n_abstained": sum(1 for t in self.tasks if t.move is None
+                               and t.base.measured and t.head.measured),
+            "p_value": p_up,
+            "p_value_worse": p_down,
+            "min_signed_moves": MIN_SIGNED_MOVES,
+            "flip_rate": flip_rate,
+            "reason": "",
+        }
+        if (self.base.commit and self.base.commit == self.head.commit
+                and not self.switch):
+            out["verdict"] = DECISION_NOT_SHOWN
+            out["reason"] = ("both sides are the SAME COMMIT: this run "
+                             "measures sampling noise, not a change, and "
+                             "cannot decide acceptance either way")
+            return out
+        if self.repeat < 2:
+            # ARITHMETIC, not policy, and it comes BEFORE the baseline check:
+            # no command a person can run at repeat 1 will make a repair
+            # labelable, so this is the answer whatever else is missing.
+            # The ledger's repaired/regressed labels come from a Newcombe
+            # interval on the difference of pass rates, and at repeat 1 the only
+            # two possible moves are 0/1 -> 1/1 (-0.122, +1.000) and its mirror
+            # (+1.000, -0.122): both CONTAIN zero, so no task can ever be
+            # labelled repaired or regressed, and the report's ledger is always
+            # empty of claims. The sign test below would still fire on the
+            # pass-count moves, so a person who ran a one-attempt study would get
+            # a "better" whose supporting ledger says nothing -- the two halves
+            # of the report would disagree. Say which repeat is needed instead of
+            # leaving a person with a verdict whose evidence column is
+            # structurally empty.
+            out["reason"] = (
+                "repeat 1 cannot support a 'repaired' verdict: with one "
+                "attempt per side the only moves are 0/1 -> 1/1, whose "
+                "Newcombe interval is (-0.122, +1.000) and contains zero, so "
+                "the per-task ledger can never label a task repaired or "
+                "regressed. The sign test could still count the pass moves, "
+                "but its supporting ledger would be empty by construction. "
+                "Rerun at --repeat 3 or more: at repeat 2 only 0/2 -> 2/2 "
+                "(+0.070, +1.000) excludes zero, so 3 is the smallest count "
+                "where a realistic repair can be shown")
+            return out
+        if flip_rate is None:
+            # Policy, not arithmetic: the sign test below is calibrated on its
+            # own, but a study that never measured its instrument's churn has
+            # no way to tell a drift from an effect, and this verb's contract
+            # is that acceptance rests on a measured noise baseline. Said as a
+            # command so the person can act on it.
+            out["reason"] = (
+                "no measured noise baseline: rerun the same commit twice "
+                "(bench ab --base X --head X --json > noise.json) and pass that "
+                "file with --noise-from. The sign test can decide without one, "
+                "but acceptance here rests on a measured baseline: until the "
+                "instrument's own churn is known, a move cannot be told from a "
+                "drift")
+            return out
+        drift_p = self.noise.get("drift_p") if self.noise else None
+        if drift_p is None:
+            # Fail closed: a baseline saved before the drift direction was
+            # recorded cannot show that the instrument held still.
+            out["reason"] = (
+                "the noise baseline does not record the direction of its "
+                "churn (it predates that field): re-measure it with bench ab "
+                "--base X --head X --json > noise.json, so a drift of the "
+                "instrument can be told from an effect")
+            return out
+        if float(drift_p) < DECISION_ALPHA:
+            out["reason"] = (
+                f"the same-commit baseline itself moved one way "
+                f"({self.noise.get('n_drift_up', 0)} up, "
+                f"{self.noise.get('n_drift_down', 0)} down on UNCHANGED code, "
+                f"two-sided p = {float(drift_p):.4f}): the instrument drifts, "
+                f"and a one-sided test would read that drift as an effect. "
+                f"Re-measure the baseline when the endpoint is steady")
+            return out
+        if n_moved < MIN_SIGNED_MOVES:
+            out["reason"] = (
+                f"only {n_moved} task(s) moved (up {n_up}, down {n_down}); at "
+                f"least {MIN_SIGNED_MOVES} are needed before a sign test can "
+                f"reach p < {DECISION_ALPHA} at all (5 of 5 up is p = 1/32; 4 "
+                f"of 4 up is p = 1/16 and cannot decide). This is not a "
+                f"verdict about the change -- the study is too small to show "
+                f"one either way. The same-commit baseline measured "
+                f"{float(flip_rate):.2f} of tasks changing outcome on UNCHANGED "
+                f"code")
+            return out
+        if p_up < DECISION_ALPHA and n_up > n_down:
+            out["verdict"] = DECISION_BETTER
+            out["reason"] = (f"of {n_moved} tasks that moved, {n_up} moved up "
+                             f"against {n_down} down (exact sign test, p = "
+                             f"{p_up:.4f} < {DECISION_ALPHA})")
+        elif p_down < DECISION_ALPHA and n_down > n_up:
+            out["verdict"] = DECISION_WORSE
+            out["reason"] = (f"of {n_moved} tasks that moved, {n_down} moved "
+                             f"DOWN against {n_up} up (exact sign test, p = "
+                             f"{p_down:.4f} < {DECISION_ALPHA})")
+        else:
+            out["reason"] = (
+                f"of {n_moved} tasks that moved, {n_up} moved up against "
+                f"{n_down} down (exact sign test, p = {p_up:.4f}); the move "
+                f"is not more one-sided than chance at {DECISION_ALPHA}")
+        # Every reasoned answer carries the instrument's own churn: it is what a
+        # reader needs to judge how much of this movement means anything.
+        out["reason"] += (
+            f". The same-commit baseline measured {float(flip_rate):.2f} of "
+            f"tasks changing outcome on UNCHANGED code")
+        return out
+
     def as_dict(self) -> dict[str, Any]:
         return {
             "base": {"ref": self.base.ref, "commit": self.base.commit},
@@ -937,6 +1374,7 @@ class ABReport:
             "model": self.model,
             "seed": self.seed,
             "temperature": self.temperature,
+            "switch": dict(self.switch),
             "same_commit": self.base.commit == self.head.commit,
             "interval_method": INTERVAL_METHOD,
             "interval_why": INTERVAL_WHY,
@@ -950,6 +1388,10 @@ class ABReport:
             "n_improved": self.n_improved,
             "n_regressed": self.n_regressed,
             "n_unmeasured": self.n_unmeasured,
+            "ledger_counts": self.ledger_counts,
+            "noise": dict(self.noise),
+            "decision": self.decision,
+            "shared_impact": [dict(r) for r in self.shared_impact],
         }
 
 
@@ -974,6 +1416,22 @@ def format_report(rep: ABReport) -> str:
         lines.append("  NOTE: both sides are the SAME COMMIT — this measures "
                      "sampling noise alone, and any difference reported here "
                      "is a false positive by construction.")
+    if rep.switch:
+        axis = ", ".join(f"{k}={v}" for k, v in sorted(rep.switch.items()))
+        # ``run`` refuses a switch pair whose sides resolve different commits,
+        # so a report built by ``run`` always reaches this with one commit.
+        # The sentence states what THIS report holds, though, because a caller
+        # can build an ABReport itself: claiming "same commit" from the mere
+        # presence of a switch is the very claim the gate now has to earn.
+        if d["same_commit"]:
+            lines.append(f"  declared axis: switch {axis} — same commit, the "
+                         "sides differ in the switch and in nothing else")
+        else:
+            lines.append(f"  declared axis: switch {axis} — ⚠️  THE SIDES ARE "
+                         f"DIFFERENT COMMITS ({rep.base.commit[:12]} vs "
+                         f"{rep.head.commit[:12]}), so they differ in the code "
+                         "as well and this is not a switch pair")
+
     lines.append(f"  model {rep.model or '<unset>'} · repeat {rep.repeat} per "
                  f"task per side · seed {rep.seed or '<provider default>'}"
                  f"{' · temperature ' + rep.temperature if rep.temperature else ''}")
@@ -1019,11 +1477,249 @@ def format_report(rep: ABReport) -> str:
     lines.append(f"  {len(rep.tasks)} task(s): {rep.n_improved} improved, "
                  f"{rep.n_regressed} regressed, {rep.n_no_difference} "
                  f"{NO_DIFFERENCE}, {rep.n_unmeasured} not measured")
+    # The per-task ledger: totals alone hide the repairs/regressions/noise
+    # split, and it is the split (not the totals) the decision rule reads.
+    lc = rep.ledger_counts
+    _ledger_txt = ", ".join(
+        f"{k} {lc[k]}" for k in (LEDGER_REPAIRED, LEDGER_REGRESSED,
+                                 LEDGER_STABLE_PASS, LEDGER_STABLE_FAIL,
+                                 LEDGER_FLIPPED, VERDICT_UNMEASURED)
+        if lc.get(k))
+    lines.append("  ledger: " + (_ledger_txt or "(empty)"))
+    dec = rep.decision
+    lines.append(f"  DECISION: {dec['verdict'].upper()} — {dec['reason']}")
+    # The sign test's own population, so the verdict can be re-derived by hand:
+    # moved up / moved down out of how many moved, and the p that came out.
+    lines.append(
+        f"  sign test: {dec['n_moved_up']} up, {dec['n_moved_down']} down, "
+        f"{dec['n_moved']} moved (p = {dec['p_value']:.4f}, alpha "
+        f"{dec['alpha']}); {dec['n_abstained']} task(s) abstained on an "
+        f"unequal attempt count")
+    nz = rep.noise
+    if nz.get("flip_rate") is not None:
+        lines.append(f"  noise baseline: flip rate "
+                     f"{float(nz['flip_rate']):.2f} "
+                     f"({nz.get('n_flipped', 0)}/{nz.get('n_tasks', 0)} "
+                     f"tasks flipped) from {nz.get('source', '?')}"
+                     + (f"; flipped: "
+                        f"{', '.join(nz['flipped_tasks'][:8])}"
+                        + (" …" if len(nz["flipped_tasks"]) > 8 else "")
+                        if nz.get("flipped_tasks") else ""))
+    elif not d["same_commit"]:
+        lines.append("  noise baseline: NOT MEASURED — acceptance stays "
+                     "\"not shown\"; measure one with "
+                     "`bench ab --base X --head X --json > noise.json` and "
+                     "pass it back with --noise-from")
+    if rep.shared_impact:
+        lines.append("  shared-component impact (tasks routing through each "
+                     "changed file):")
+        for row in rep.shared_impact[:8]:
+            lines.append(f"    {row['n_tasks']:>4} task(s) ← "
+                         f"{row['capability']}: {row['file']}")
+        if len(rep.shared_impact) > 8:
+            rest = rep.shared_impact[8:]
+            lines.append(f"    … {len(rest)} more file(s), "
+                         f"{sum(r['n_tasks'] for r in rest)} further "
+                         f"routing(s): {', '.join(r['file'] for r in rest)}")
     lines.append(f"  A task is only called improved or regressed when the "
                  f"interval on its difference EXCLUDES zero; at repeat "
                  f"{rep.repeat} most real differences will not clear that bar, "
                  f"and that is the honest answer rather than a miss.")
     return "\n".join(lines)
+
+
+def measure_flip_rate(tasks: Sequence[TaskAB]) -> dict[str, Any]:
+    """The noise a same-commit rerun shows: how many tasks flipped anyway.
+
+    Under identical code, a task whose base and head outcomes differ flipped
+    for no reason but sampling -- that count IS the instrument's noise, and it
+    is reported beside every acceptance verdict, so a reader can see how much
+    the instrument churns before believing any of it.
+
+    A pair whose two sides ran a DIFFERENT number of attempts ABSTAINS. It used
+    to count as a flip: ``[T,T,T]`` vs ``[T,T]`` differs as multisets only
+    because one attempt reached nothing, so the environment's stall was charged
+    to the model's noise and inflated the rate. An abstention is named in
+    ``abstained_tasks`` rather than dropped -- a stall must be visible in the
+    record, not silently removed from it -- and excluded from the denominator,
+    because a rate over pairs that were not measured over the same count is not
+    a rate of anything.
+
+    ``task_ids`` is the population the rate was measured ON. ``run`` checks a
+    later comparison against it: a floor from another task set is another
+    study's floor.
+    """
+    compared = [t for t in tasks
+                if t.base.measured and t.head.measured]
+    abstained = [t.task_id for t in compared
+                 if t.base.measured != t.head.measured]
+    comparable = [t for t in compared
+                  if t.base.measured == t.head.measured]
+    flipped = [t.task_id for t in comparable
+               if sorted(t.base.passes) != sorted(t.head.passes)]
+    # The DIRECTION of the churn. The sides run one after the other (every
+    # base task, then every head task), so an instrument that drifts during
+    # the run -- an endpoint slowing, a cache warming -- moves the head side
+    # one way on unchanged code, and a one-sided test then reads the drift
+    # as an effect (measured: a -0.05 head-side drift was called "worse" 36%
+    # of the time at N=100 while the flip rate barely moved). Two-sided exact
+    # sign test over the same-commit pass-count moves.
+    moves = [t.move for t in comparable if t.move]
+    up = sum(1 for m in moves if m > 0)
+    down = len(moves) - up
+    drift_p = (min(1.0, 2 * min(exact_sign_p(up, len(moves)),
+                                exact_sign_p(down, len(moves))))
+               if moves else 1.0)
+    return {
+        "flip_rate": (len(flipped) / len(comparable)) if comparable else None,
+        "n_tasks": len(comparable),
+        "n_measured": len(compared),
+        "n_flipped": len(flipped),
+        "n_abstained": len(abstained),
+        "abstained_tasks": abstained,
+        "flipped_tasks": flipped,
+        "task_ids": [t.task_id for t in comparable],
+        "n_drift_up": up,
+        "n_drift_down": down,
+        "drift_p": drift_p,
+        "source": "same-commit rerun",
+    }
+
+
+def load_noise_baseline(path: Path | str, model: str, *,
+                        repeat: Optional[int] = None,
+                        seed: str = "",
+                        temperature: str = "") -> dict[str, Any]:
+    """A recorded flip rate from a saved same-commit report, or AbRefused.
+
+    Refused, never approximated, when the file is not a noise baseline FOR THIS
+    RUN. Each requirement answers a way a wrong baseline silently stood in for
+    the right one:
+
+    * same commit: a baseline measured across two DIFFERENT commits contains
+      real effects and would report the change itself as noise;
+    * same model: one instrument's flip rate is not another's;
+    * same repeat: the per-task outcomes a repeat-3 study labels depend on the
+      attempt count, so a floor measured at repeat 1 describes a different
+      measurement (and at repeat 1 no repair can be labelled at all);
+    * same seed and temperature: noise measured under one sampling is not noise
+      under another -- it is a different experiment;
+    * at least ``MIN_BASELINE_TASKS`` tasks: one task's flip rate is 0 or 1,
+      which is one coin toss, not a rate;
+    * a task set covering this comparison (a superset is the same study, only
+      wider): a floor measured on tasks this comparison does not run is another
+      study's floor.
+
+    Each refusal NAMES which requirement failed: a person fixing a refused
+    baseline needs to know which command to change, and "refused" alone sends
+    them to rewrite a file that was fine on the axis they guessed.
+    """
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise AbRefused(
+            f"--noise-from {str(path)!r} could not be read as a saved "
+            f"bench ab JSON report: {exc}") from exc
+    if not isinstance(data, dict):
+        raise AbRefused(
+            f"--noise-from {str(path)!r} is not a bench ab report "
+            "(expected a JSON object). Produce one with "
+            "`bench ab --base X --head X --json > noise.json`.")
+    if not data.get("same_commit"):
+        raise AbRefused(
+            f"--noise-from {str(path)!r} was measured between two different "
+            "commits, so its differences include the change itself. A noise "
+            "baseline must come from running the SAME commit twice "
+            "(--base X --head X).")
+    noise = data.get("noise") or {}
+    rate = noise.get("flip_rate")
+    if rate is None:
+        raise AbRefused(
+            f"--noise-from {str(path)!r} carries no recorded flip rate "
+            "(an old report format, or nothing was measured). Re-measure it "
+            "with this version: `bench ab --base X --head X --json`.")
+
+    def _mismatch(what: str, detail: str) -> AbRefused:
+        return AbRefused(
+            f"--noise-from {str(path)!r} does not match this comparison: "
+            f"{what} mismatch -- {detail}")
+
+    base_model = str(data.get("model") or "")
+    if model and base_model and base_model != model:
+        raise _mismatch("model",
+                        f"the baseline was measured with model "
+                        f"{base_model!r}, this comparison uses {model!r}. One "
+                        f"instrument's flip rate is not another's")
+    if repeat is not None:
+        base_repeat = data.get("repeat")
+        if base_repeat is None:
+            raise _mismatch(
+                "repeat", "the baseline records no repeat count; re-measure "
+                          "it with this version, which cannot check it")
+        if int(base_repeat) != int(repeat):
+            raise _mismatch(
+                "repeat",
+                f"the baseline was measured at repeat {base_repeat}, this "
+                f"comparison runs at repeat {repeat}. The per-task outcomes a "
+                f"comparison labels depend on the attempt count, so a floor "
+                f"from another repeat describes a different measurement")
+    base_seed = str(data.get("seed") or "")
+    if base_seed != str(seed or ""):
+        raise _mismatch("seed",
+                        f"the baseline ran with seed {base_seed!r}, this "
+                        f"comparison runs with seed {str(seed or '')!r}. Noise "
+                        f"measured under one sampling is not noise under "
+                        f"another")
+    base_temp = str(data.get("temperature") or "")
+    if base_temp != str(temperature or ""):
+        raise _mismatch("temperature",
+                        f"the baseline ran at temperature {base_temp!r}, this "
+                        f"comparison runs at {str(temperature or '')!r}")
+    n_tasks = noise.get("n_tasks")
+    if n_tasks is None or int(n_tasks) < MIN_BASELINE_TASKS:
+        raise _mismatch(
+            "n_tasks",
+            f"the baseline measured noise on {n_tasks} task(s); at least "
+            f"{MIN_BASELINE_TASKS} are needed before its rate means anything "
+            f"(one task's flip rate is 0 or 1, which is one coin toss, not a "
+            f"rate)")
+    base_ids = noise.get("task_ids")
+    if base_ids is None:
+        raise _mismatch("task set",
+                        "the baseline records no task ids; re-measure it with "
+                        "this version, which cannot check the task set without "
+                        "them")
+    out = dict(noise)
+    out["_baseline_ids"] = [str(t) for t in base_ids]
+    out["source"] = f"saved report {Path(path).name}"
+    return out
+
+
+def shared_component_impact(tasks: Sequence[Any],
+                            changed: Sequence[str],
+                            pack_dir: Path | str | None = None
+                            ) -> list[dict[str, Any]]:
+    """Per changed shared file: how many benchmark tasks route through it.
+
+    Item 4 of the acceptance discipline: before a change to a shared
+    prompt/skill/memory component is accepted, the report states its REACH —
+    the population it actually alters, counted by the same ``_CHANGE_RULES``
+    that selects the tasks, so the number cannot disagree with what ran.
+    """
+    out: list[dict[str, Any]] = []
+    for rel in changed:
+        rel = str(rel or "").strip()
+        if not rel:
+            continue
+        picked, _unmatched = select_by_changes(list(tasks), [rel],
+                                               pack_dir=pack_dir)
+        cap = ""
+        if picked:
+            cap = str(picked[0][1]).split(" (", 1)[0]
+        out.append({"file": rel, "capability": cap or "unmapped",
+                    "n_tasks": len(picked)})
+    out.sort(key=lambda r: (-r["n_tasks"], r["file"]))
+    return out
 
 
 def _check_pair(rep_tasks: Sequence[TaskAB], model: str,
@@ -1079,6 +1775,8 @@ def run(*,
         worktree_parent: Path | str | None = None,
         seed: str = "",
         temperature: str = "",
+        noise_from: str = "",
+        switch: dict[str, str] | None = None,
         log: Callable[[str], None] = print,
         after_sides: Optional[Callable[[dict[str, Path]], None]] = None,
         ) -> ABReport:
@@ -1115,6 +1813,11 @@ def run(*,
             "own default, and two models measured against each other is not an "
             "A/B of the code.")
 
+    # Noise baseline: a saved report is read BEFORE any attempt, so a file that
+    # is not a baseline FOR THIS RUN (different commits, another model, another
+    # repeat/seed/temperature, another task set) refuses the run instead of
+    # silently deciding "not shown" at the end. It is read after the sampling
+    # is resolved, because the sampling is one of the things it must match.
     # Seed: ask both sides for the same sampling. Read from the parent's own
     # configuration when the caller names none, so the number in the report is
     # the one the attempts were given rather than a guess.
@@ -1122,6 +1825,10 @@ def run(*,
     cfg = _sampling.configured()
     seed = str(seed or cfg.get("seed") or "")
     temperature = str(temperature or cfg.get("temperature") or "")
+
+    baseline = (load_noise_baseline(noise_from, model, repeat=repeat,
+                                    seed=seed, temperature=temperature)
+                if noise_from else None)
 
     if accounting is None:
         from .bench_holdout_glue import GlueAccounting
@@ -1132,6 +1839,65 @@ def run(*,
     budget = float(budget)
     runner = runner or subprocess_runner
     factory = worktree_factory or make_worktree
+    # The declared axis, when the pair is one switch on vs off on the SAME
+    # commit: ``switch`` rides the RunSpec into _child_env, so each side's
+    # worker carries exactly these keys and the sides differ in the switch
+    # and in nothing else — the one-instrument rule holds and the axis is
+    # named in the report. A key or value left empty is not a declared
+    # axis: refused as a pair.
+    switch = {str(k): str(v) for k, v in (switch or {}).items()}
+    for key, value in switch.items():
+        if not key.strip() or not value.strip():
+            raise AbRefused(
+                f"--switch needs KEY=VALUE (got {key!r}={value!r}); an empty "
+                "key or value is not a declared axis")
+    # ONE axis. A same-commit pair with two switches would confound them:
+    # a difference could not be attributed to either, and the one-instrument
+    # rule this form exists to keep would be broken silently. Checked BEFORE
+    # the per-key gate, so two axes are always answered as "two axes" even
+    # when one of the names is also unreadable.
+    if len(switch) > 1:
+        raise AbRefused(
+            f"--switch declares {len(switch)} axes "
+            f"({', '.join(sorted(switch))}); a pair compares ONE switch, so "
+            "run one pair per switch")
+    # Each axis has to be a behaviour switch the product reads, and none of
+    # them may be a key the pair's own isolation rests on: _child_env applies
+    # the switch LAST, so HOME / PYTHONPATH / a state root named here would
+    # undo the fresh home or put another tree ahead of the side's code --
+    # measuring something other than the side's code while reporting a clean
+    # pair. A name nothing reads is the other half: an axis that cannot fail.
+    for key in sorted(switch):
+        why = switch_key_refusal(key, provider=provider)
+        if why:
+            raise AbRefused(why)
+
+    # A switch pair compares ONE switch on ONE commit, and this is checked
+    # BEFORE the selection: it is a property of the pair the person named, not
+    # of the task list, and a pair that cannot be a switch pair should be
+    # answered as that rather than with advice about task ids. Two different
+    # commits already differ in the code, so the report's "the sides differ in
+    # the switch and in nothing else" would be false about the pair it
+    # describes and a difference could be credited to neither. Both sides are
+    # named -- ref and abbreviated commit each -- because which ref is which is
+    # what a reader needs to fix the command. Nothing is created before this.
+    #
+    # ONLY when a switch was declared: a commit pair resolves its refs further
+    # down, as it always has, so which refusal a caller sees first is unchanged
+    # for every caller that does not use --switch.
+    if switch:
+        _base_commit = resolve_commit(repo_path, base)
+        _head_commit = resolve_commit(repo_path, head)
+        if _base_commit != _head_commit:
+            axis = ", ".join(f"{k}={v}" for k, v in sorted(switch.items()))
+            raise AbRefused(
+                f"--switch {axis} is only a same-commit pair's axis, and these "
+                f"are two different commits: {base!r} is {_base_commit[:12]}, "
+                f"{head!r} is {_head_commit[:12]}. The sides would differ in "
+                "the switch AND in the code, so a difference could be credited "
+                "to neither. Pin both sides to one commit (e.g. --base HEAD "
+                "--head HEAD) to measure the switch, or drop --switch to "
+                "compare the two commits")
 
     # --- task selection ---------------------------------------------------
     from . import benchmark as bm
@@ -1149,6 +1915,9 @@ def run(*,
     unmatched_files: list[str] = []
     rules: dict[str, str] = {}
     chosen: list[Any] = []
+    #: Set only by the --changes branch below; drives the shared-component
+    #: impact census in the report.
+    changed_for_impact: list[str] = []
 
     if task_ids:
         picked, missing = bm.select_tasks(all_tasks, list(task_ids))
@@ -1180,6 +1949,7 @@ def run(*,
             f"{len(files)} changed file(s) between {base} and "
             f"{changes or head}")
         unmatched_files.extend(unmatched)
+        changed_for_impact = files
     if not (task_ids or tags or changes or changed is not None):
         chosen = list(all_tasks)
         selection_parts.append("all tasks")
@@ -1193,6 +1963,24 @@ def run(*,
             + ". A comparison over an empty population reports a difference "
               "of zero and means nothing.")
 
+    # The baseline's rate was measured on ITS tasks. A comparison that includes
+    # a task the baseline never ran has no floor under it: the noise of that
+    # task was never measured. A SUPERSET baseline (wider than this run) is the
+    # same study, only wider, and stays accepted -- refusing it would make a
+    # broad measurement useless for every narrow comparison drawn from it.
+    if baseline is not None:
+        chosen_ids = {str(t.id) for t in chosen}
+        base_ids = set(baseline.get("_baseline_ids") or [])
+        missing = sorted(chosen_ids - base_ids)
+        if missing:
+            raise AbRefused(
+                f"--noise-from {noise_from!r} does not match this comparison: "
+                f"task set mismatch -- the baseline measured noise on "
+                f"{sorted(base_ids)}, which does not cover "
+                f"{', '.join(missing)}. A floor from another task set is "
+                f"another study's floor; measure it over the tasks you want "
+                f"to compare (`bench ab --base X --head X --json`).")
+
     # --- the two sides ----------------------------------------------------
     base_commit = resolve_commit(repo_path, base)
     head_commit = resolve_commit(repo_path, head)
@@ -1205,7 +1993,17 @@ def run(*,
                       budget_limit=budget,
                       unmatched_tags=sorted(set(unmatched_tags)),
                       unmatched_files=sorted(set(unmatched_files)),
-                      selection="; ".join(selection_parts))
+                        selection="; ".join(selection_parts),
+                        switch=switch)
+    if baseline is not None:
+        # ``_baseline_ids`` is a field of the CHECK, not of the report: it stays
+        # out of the document a person reads and out of the saved baseline.
+        report.noise = {k: v for k, v in baseline.items()
+                        if k != "_baseline_ids"}
+    if changed_for_impact:
+        report.shared_impact = shared_component_impact(
+            all_tasks, changed_for_impact,
+            pack_dir=(repo_path / "delfin" / "agent" / "pack" / "benchmark"))
 
     opened: list[Any] = []
     try:
@@ -1241,9 +2039,20 @@ def run(*,
                     continue
                 accounting.charge(est)
                 spent += est
+                # The axis is OFF on the base side and at its declared
+                # value on the head side. Handing both sides the same dict
+                # (the earlier shape) made the pair differ in NOTHING while
+                # still reporting a "declared axis" -- the defect rule 5
+                # names: a flag that cannot fail. With no switch the dict is
+                # empty on both sides and the pair is the commit pair it
+                # has always been.
+                side_switch = ({k: v for k, v in switch.items()}
+                               if side.name == "head" else
+                               {k: "" for k in switch})
                 spec = RunSpec(repo=repo_path, side=side, repeat=repeat,
                                model=model, provider=provider, backend=backend,
-                               seed=seed, temperature=temperature)
+                               seed=seed, temperature=temperature,
+                               switch=side_switch)
                 try:
                     pairs[tid][side.name] = runner(task, spec)
                 except AbRefused:
@@ -1263,6 +2072,16 @@ def run(*,
                 selection_rule=rules.get(tid, "")))
 
         _check_pair(report.tasks, model, seed)
+
+        # --- the noise baseline ------------------------------------------
+        # Same commit on both sides: this run IS the noise measurement, so
+        # it records its own flip rate. Different commits: the flip rate is
+        # only what a saved baseline says it is -- never guessed from this
+        # run's own differences, which contain the change.
+        # A SWITCH pair runs one commit on purpose: its axis is the switch,
+        # so it is a comparison, never a noise measurement.
+        if base_commit == head_commit and not switch:
+            report.noise = measure_flip_rate(report.tasks)
 
         if after_sides is not None:
             # Inside the try, so the trees are still there: the caller measures
@@ -1300,6 +2119,20 @@ def _cmd_options_from_args(args: Any) -> dict[str, Any]:
             out.extend(p.strip() for p in str(item).split(",") if p.strip())
         return out
 
+    def _switch(name: str) -> dict[str, str]:
+        """`--switch KEY=VALUE` (repeatable) as one dict; a row without
+        '=' is refused by run()'s own gate, so the parsing here only
+        splits."""
+        out: dict[str, str] = {}
+        for raw in getattr(args, name, None) or []:
+            for item in str(raw).split(","):
+                item = item.strip()
+                if not item:
+                    continue
+                key, _, value = item.partition("=")
+                out[key.strip()] = value.strip()
+        return out
+
     return {
         "base": getattr(args, "base", "") or "origin/main",
         "head": getattr(args, "head", "") or "HEAD",
@@ -1313,4 +2146,6 @@ def _cmd_options_from_args(args: Any) -> dict[str, Any]:
         "budget": getattr(args, "budget", None),
         "seed": getattr(args, "seed", "") or "",
         "temperature": getattr(args, "temperature", "") or "",
+        "noise_from": getattr(args, "noise_from", "") or "",
+        "switch": _switch("ab_switch"),
     }

@@ -937,6 +937,8 @@ export interface SessionSummary {
   "firstPrompt"?: string | null
   "lastPrompt"?: string | null
   "activity"?: string | null
+  "activityMode"?: string | null
+  "activityHint"?: string | null
   "waiting"?: string | null
   "answer"?: string | null
   "name"?: string | null
