@@ -264,6 +264,10 @@ def test_only_the_slash_commands_grant_trust():
         "delfin/agent/hooks_editor.py",        # /hooks trust
         "delfin/agent/mcp_editor.py",          # /mcp trust
         "delfin/agent/skills.py",              # /trust grant skills
+        # /trust grant commands. A project slash command is executable in
+        # the sense this module means: it decides what the first token of a
+        # line MEANS, and the grant lives beside the loader it gates.
+        "delfin/agent/slash_commands.py",
     }
     callers = set()
     for path in sorted(root.joinpath("delfin").rglob("*.py")):

@@ -1,0 +1,54 @@
+{
+  "properties": {
+    "agents": {
+      "items": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "prompt_file": {
+            "type": "string"
+          },
+          "purpose": {
+            "type": "string"
+          },
+          "writes_production_code": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "prompt_file"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "pack_name": {
+      "type": "string"
+    },
+    "purpose": {
+      "type": "string"
+    },
+    "routing": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "shared_context": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "version": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "pack_name",
+    "version"
+  ],
+  "type": "object"
+}

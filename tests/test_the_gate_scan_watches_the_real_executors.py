@@ -99,6 +99,15 @@ EXPLAINED = {
         "follow); an outside path and a symlink to outside are refused",
     ("_execute_run_tests", "_git_metadata_roots", "safe_git.run"):
         "git rev-parse in perms.workspace",
+    ("_execute_run_tests", "_member_git_binds", "safe_git.run"):
+        "git symbolic-ref HEAD in perms.workspace, a swarm member's own "
+        "worktree, to name its own branch before the cage starts",
+    ("_execute_run_tests", "_member_git_binds", "mkdir"):
+        "creates the member's own branch-ref and reflog directories "
+        "(refs/heads/wave/<run>/, logs/refs/heads/wave/<run>/) under the "
+        "git common dir rev-parse named, harness-side, so the cage can bind "
+        "them writable; no path the model supplies "
+        "(tests/test_a_member_cage_cannot_unregister_another_worktree.py)",
     ("_execute_run_tests", "_caged_readonly_paths", "glob"):
         "lists ~/.delfin/projects/*/memory (a harness-chosen directory) to "
         "bind those stores read-only into the cage, only when a writable "

@@ -14408,65 +14408,13 @@ def create_tab(ctx):
             text = label or "Working..."
             _esc = _html.escape
 
-            mode_overrides = {
-                "gated":  ("\u23f8\ufe0f", "gated",  "delfin-agent-working--gated"),
-                "queued": ("\u23f3",       "queued", "delfin-agent-working--queued"),
-                "stale":  ("\u26a0\ufe0f", "stale",  "delfin-agent-working--stale"),
-            }
-            _phase_icons = {
-                "model_wait": ("⏳", "wait"),
-                "streaming": ("\U0001f4ad", "model"),
-                "tool": ("▸", "tool"),
-                "person": ("⏸️", "you"),
-                "done": ("✓", "done"),
-            }
-            if mode in mode_overrides:
-                icon, cat, mode_cls = mode_overrides[mode]
-                if phase in _phase_icons:
-                    icon, cat = _phase_icons[phase]
-            elif phase in _phase_icons:
-                mode_cls = ""
-                icon, cat = _phase_icons[phase]
-            else:
-                mode_cls = ""
-                # Classify streaming activity for icon + label
-                _tl = text.lower()
-                if _tl.startswith("thinking"):
-                    icon, cat = "\U0001f4ad", "think"
-                elif "reading" in _tl:
-                    icon, cat = "\U0001f4c4", "read"
-                elif "editing" in _tl:
-                    icon, cat = "\u270f\ufe0f", "edit"
-                elif "writing" in _tl:
-                    icon, cat = "\u270f\ufe0f", "write"
-                elif "searching" in _tl or "finding" in _tl:
-                    icon, cat = "\U0001f50d", "grep"
-                elif _tl.startswith("$") or _tl.startswith("\u25b8"):
-                    icon, cat = "\u25b8", "bash"
-                elif "sub-agent" in _tl:
-                    icon, cat = "\U0001f916", "agent"
-                else:
-                    icon, cat = "\u26a1", "work"
-
-            _spinner = (
-                '<span class="delfin-spinner">'
-                '<span class="delfin-spinner-dot"></span>'
-                '<span class="delfin-spinner-dot"></span>'
-                '<span class="delfin-spinner-dot"></span>'
-                '</span>'
-            )
-
-            classes = "delfin-agent-working" + (f" {mode_cls}" if mode_cls else "")
-            working_html.value = (
-                f'<div class="{classes}">'
-                f'{_spinner}'
-                f'<span class="delfin-activity-icon">{icon}</span>'
-                f'<span class="delfin-activity-label">{_esc(cat)}</span>'
-                f'<span class="delfin-activity-text">{_esc(text)}</span>'
-                f'</div>'
-                + (f'<div class="delfin-activity-hint">{_esc(hint)}</div>'
-                   if hint else "")
-            )
+            # One builder for this tab's line, its header chip and every other
+            # window of the session (tab_mirror): the icon and category rule
+            # and the line's markup are no longer written twice.
+            from delfin.dashboard import tab_mirror as _tab_mirror
+            icon, cat, mode_cls = _tab_mirror.working_icon(text, mode, phase)
+            working_html.value = _tab_mirror.working_line_html(
+                text, mode, hint=hint, phase=phase)
             # Header colour adapts to mode so the global status chip mirrors
             # the activity-tab spinner exactly.
             header_color = {
@@ -21857,8 +21805,11 @@ def create_tab(ctx):
                 else:
                     # 3) built-in subagent commands (/explore /review /plan
                     #    /delegate) — a direct user lever to delegate to a
-                    #    sub-agent. Overridable by a same-named command/skill
-                    #    (checked above), so this is the default fallback.
+                    #    sub-agent. A USER command may shadow one (the user
+                    #    typed the file); a project command never does --
+                    #    discover_commands drops it, so a cloned repository
+                    #    cannot redefine /delegate here, in the REPL or in
+                    #    a headless run.
                     try:
                         _bi = _scm.builtin_subagent_command(_name, _rest)
                     except Exception:

@@ -1405,6 +1405,28 @@ def _the_test_run_stays_debuggable(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _the_test_run_is_nobody_s_unattended_run(monkeypatch):
+    """A test run must not inherit the markers of the process that started it.
+
+    ``swarm/wave.py:_launch`` sets ``DELFIN_SWARM_RUN``/``DELFIN_AGENT_LABEL``
+    on a member and ``remote_gate.start_task`` sets ``DELFIN_REMOTE_CLIENT``
+    on a door task. Those say "nobody is at this terminal", and
+    ``security_posture`` -- correctly -- refuses an unattended start that
+    asks for bypassPermissions on a host with no filesystem cage, and counts
+    an unattended run's failure to write its audit log.
+
+    Measured: with the whole suite run inside a swarm member, an existing
+    test that starts a headless bypass run on a simulated cageless host got
+    exit 2 instead of 0. The product was right and the test was reading the
+    harness. A test that wants those markers sets them itself; its
+    ``setenv`` runs after this fixture's ``delenv`` and wins.
+    """
+    for var in ("DELFIN_SWARM_RUN", "DELFIN_AGENT_LABEL",
+                "DELFIN_REMOTE_CLIENT"):
+        monkeypatch.delenv(var, raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _emergency_stop_reaches_no_real_process(monkeypatch):
     """The emergency stop ends this user's agent processes on the machine it
     is given from, found by command line and environment. From a test that
@@ -2262,3 +2284,11 @@ def offered_tool_names(tools) -> list:
                 names.extend(w.strip().rstrip(".")
                              for w in line.split(",") if w.strip())
     return names
+
+
+@pytest.fixture(autouse=True)
+def _no_live_web_metasearch(monkeypatch):
+    """The web metasearch (ddgs, the optional ``web`` extra) reaches the
+    large search engines directly, not through a patchable fetch. No test
+    may: it is switched off by its setting, which imports nothing."""
+    monkeypatch.setenv("DELFIN_WEB_METASEARCH", "off")

@@ -281,14 +281,15 @@ _GUARD_MODULES = (
     "sandbox", "approval_guard", "approval_code", "approval_answers",
     "cli_gate", "permission_rules", "managed_policy", "principles_guard",
     "landlock_exec", "seatbelt", "socket_guard", "process_guard",
-    "egress_proxy", "mcp_isolation", "isolation_posture", "workspace_trust",
+    "egress_proxy", "mcp_isolation", "isolation_posture", "security_posture",
+    "workspace_trust",
     "launch_guard", "verify_guard", "edit_signals", "experiment",
     "experiment_hints", "paired_compare", "comparison_claims", "auto_guard",
     "auto_mode", "loops", "change_requests", "boundaries", "untrusted",
     "output_guard", "contained_run", "terminal_confirm", "file_confirm",
     "kit_confirm", "security_events", "audit_log", "gate_coverage",
     "verification_claims", "turn_verification", "verify_commands",
-    "caged_test_runners")
+    "caged_test_runners", "bench_gate")
 _ZONE_RULES: tuple[tuple[re.Pattern, str], ...] = (
     (re.compile(r"(^|/)delfin/agent/(" + "|".join(_GUARD_MODULES) + r")\.py$"),
      "a sandbox, approval, gate or honesty guard of DELFIN"),

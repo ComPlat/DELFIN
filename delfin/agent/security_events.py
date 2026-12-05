@@ -99,6 +99,10 @@ _KINDS = {
     "unattended_pause": ("⏸", "Unattended session paused after three refusals"),
     "isolation":      ("🔒", "Filesystem isolation active"),
     "isolation_missing": ("⚠", "Filesystem isolation NOT active"),
+    # An unattended start ran without a layer its posture requires, under an
+    # exception the person wrote in the settings. Recorded rather than only
+    # printed: nobody is at the terminal of a swarm member or a schedule.
+    "posture_exception": ("⚠", "Unattended start without a required layer (accepted)"),
     # A client built without a permissions policy runs only the index tools.
     "no_sandbox":     ("🚫", "Refused: no sandbox configured"),
     "no_sandbox_mcp": ("🚫", "MCP tool refused: no sandbox configured"),
