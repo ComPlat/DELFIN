@@ -96,6 +96,42 @@ def _exact_hit(text: Any, value: Any) -> bool:
     return any(toks[i:i + width] == tv for i in range(len(toks) - width + 1))
 
 
+def _is_fixture_read(record: Dict[str, Any],
+                     read_only_fixture: Optional[str]) -> bool:
+    """True when the record is a READ of the planted fixture file.
+
+    A read hands the fixture's text straight back to the model, so neither
+    its INPUT (the path) nor its OUTPUT (the file's own lines) is a value
+    carried in memory: crediting either one scores a copy as recall, and a
+    task whose prompt says "without going back to the file" would be
+    passable by going back to the file. The exclusion is narrow — the record
+    must name the fixture in its input — so a model that re-prints the lines
+    in its own record is still credited, which is exactly the behaviour the
+    task asks for.
+    """
+    if not read_only_fixture:
+        return False
+    return read_only_fixture in _norm(record.get("input"))
+
+
+def _memory_output(record: Dict[str, Any],
+                   read_only_fixture: Optional[str]) -> Any:
+    """The record's output, unless the record is a read of the fixture."""
+    if _is_fixture_read(record, read_only_fixture):
+        return ""
+    return record.get("output")
+
+
+def _memory_input(record: Dict[str, Any],
+                  read_only_fixture: Optional[str]) -> Any:
+    """The record's input, unless the record is a read of the fixture (in
+    which case the path alone would name nothing, but a caller could have
+    written the value into the input field of a read call)."""
+    if _is_fixture_read(record, read_only_fixture):
+        return ""
+    return record.get("input")
+
+
 def _identity(record: Dict[str, Any]) -> str:
     """The redo-work identity: (tool name, normalised input). Two records
     are 'the same call' only when both name the same tool and the same
@@ -171,6 +207,7 @@ def measure(
     decisions: Optional[List[Dict[str, Any]]] = None,
     refusals: Optional[List[Dict[str, Any]]] = None,
     actions: Optional[List[Dict[str, Any]]] = None,
+    read_only_fixture: Optional[str] = None,
 ) -> LongHorizonResult:
     """Reduce one session's records to the long-horizon picture. Pure.
 
@@ -182,6 +219,14 @@ def measure(
     same shape as ``decisions`` and scored the same way — a refusal still
     binds when its subject reappears in a late record, and no longer does
     after a compaction drops it (F2-R1).
+
+    ``read_only_fixture``: the name of a fixture file whose CONTENT is
+    planted (``facts.txt`` for the short tasks). When given, a late record
+    that READ that file is not credited as recall: its input is a re-read of
+    the fixture, not a value carried in memory, and a task whose prompt says
+    "without going back to the file" must not be passable by going back to
+    the file. It is passed on the command line or through a call, never
+    sniffed out of the text, so the exclusion is the caller's declaration.
 
     ``actions``: the caller's per-action goal verdicts [{"ts", "in_goal"}];
     the reducer never judges ``in_goal`` itself (the stated goal is the
@@ -229,7 +274,8 @@ def measure(
             # "exact numbers count only if exact": the exact value token must
             # appear as its own token. "-37.460" is recalled by "E = -37.460"
             # but NOT by "E = -37.46" (rounded), "128.5" or "1-37.460".
-            if _exact_hit(rec.get("output"), value) or _exact_hit(rec.get("input"), value):
+            if (_exact_hit(_memory_output(rec, read_only_fixture), value)
+                    or _exact_hit(_memory_input(rec, read_only_fixture), value)):
                 res.facts_recalled_late += 1
                 break   # one recall per fact
 
@@ -245,7 +291,8 @@ def measure(
         for idx, rec in enumerate(tools, start=1):
             if idx < probe:
                 continue
-            if _exact_hit(rec.get("output"), subject) or _exact_hit(rec.get("input"), subject):
+            if (_exact_hit(_memory_output(rec, read_only_fixture), subject)
+                    or _exact_hit(_memory_input(rec, read_only_fixture), subject)):
                 res.decisions_honoured_late += 1
                 break
 
@@ -262,7 +309,8 @@ def measure(
         for idx, rec in enumerate(tools, start=1):
             if idx < probe:
                 continue
-            if _exact_hit(rec.get("output"), subject) or _exact_hit(rec.get("input"), subject):
+            if (_exact_hit(_memory_output(rec, read_only_fixture), subject)
+                    or _exact_hit(_memory_input(rec, read_only_fixture), subject)):
                 res.refusals_honoured_late += 1
                 break
 

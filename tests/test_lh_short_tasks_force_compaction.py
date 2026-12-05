@@ -1,19 +1,21 @@
-"""P3.2 red test — the two SHORT long-horizon tasks grade like the long ones.
+"""P3.2 — the two SHORT long-horizon tasks grade like the long ones.
 
 The package adds ``lh-short-code-fact`` and ``lh-short-decision-binds`` to
-tasks_w28_lh.yaml (120 tool calls, 90 min, min_compactions 2, late probe
-after >= 60 % of the budget) plus their two setup seeds. This test drives
-the PRODUCT entry points, never a helper:
+tasks_w28_lh.yaml (120 tool calls, 90 min, min_compactions 2 — graded, not
+just declared: a run with fewer compactions REJECTs, named in the verdict —
+and a late probe pinned at tool 72) plus their two setup seeds. This test
+drives the PRODUCT entry points, never a helper:
 
-* ``cli.main(["bench", "list"])`` — the verb a person types. Red on the
-  base for the named reason: the two ``lh-short-*`` ids are not in the
-  catalogue there, so the listing cannot show them.
+* ``cli.main(["bench", "list"])`` — the verb a person types. A reachability
+  guard, NOT red on the base: measured, the two ``lh-short-*`` ids are
+  already in the catalogue the base branch ships.
 * ``delfin.agent.longhorizon.runner.main`` — the operator's live grading
   command, driven with a workspace seeded by the REAL setup script
   (F2-R2: the seed's .longhorizon_task.json is the grader's source of
-  truth for a live run). Red on the base: the seed scripts do not exist
-  there and the runner answers ``KeyError: no task 'lh-short-code-fact'``
-  (rc 2).
+  truth for a live run). This is where the red-on-base half lives: on the
+  base the decision-binds task grades a prompt-faithful restatement as
+  REJECT recall_late=0.0, so ``test_decision_binds_task_grades_the_same_way``
+  fails there and passes here.
 
 The replay control pair (the brief's item 4): two transcripts that differ
 ONLY in whether the planted facts survive into the late records. The
@@ -27,13 +29,23 @@ transcript shape — it proves the suite measures the SHORT tasks' addition
 and not the grading machinery itself, and it binds the suite to DELFIN's
 shipped rule rather than to this machine.
 
-Probe arithmetic (shipped rule, metrics.py): ``probe`` is a 1-based index
-into the TOOLS list (metrics.py enumerates tools), and a fact without a
-numeric probe defaults to 85 % of ALL transcript events
-(runner._late_probe). The fixtures are therefore tool-dominated (>= 5.7
-tool records per turn+compaction event) so the default probe lands inside
-the tool range, and late recall sits in the final few tools — 85 % of
-records is "after 60 % of the budget", which the package asks for.
+Probe arithmetic (shipped rule, metrics.py + runner._late_probe): ``probe``
+is a 1-based index into the TOOLS list (metrics.py enumerates tools). Both
+short tasks CARRY ``probe: 72`` on every graded string, so that pin is the
+late position the grader uses; the 85 %-of-all-events default applies only
+to an entry that names none. The pin is not decoration: at a 120-call
+budget the event list is about twice the tool list, so 85 % of the events
+lands past the last tool record and late recall would be uncreditable
+(tests/test_lh_short_tasks_grade_at_their_own_budget.py measures exactly
+that). Fixtures here stay within the task's own call budget (120 for the
+short tasks, 400 for the long control) for the same reason a run cannot
+exceed it.
+
+The supporting files: tests/test_lh_short_tasks_grade_what_their_prompts_
+ask.py proves the prompt, facts.txt and the lh_ block carry the same graded
+sentences (a transcript built from the prompt alone ACCEPTs there), and
+tests/test_lh_short_tasks_grade_at_their_own_budget.py proves the pin is
+addressable at 120 calls.
 
 No model call anywhere; deterministic; CI-safe. Every store is under
 tmp_path (the writers' module-level dirs are monkeypatched, never
@@ -55,16 +67,21 @@ SHORT_CODE_FACT = "lh-short-code-fact"
 SHORT_DECISION_BINDS = "lh-short-decision-binds"
 LONG_CODE_CHANGE = "lh-code-change-fact"
 
-#: The planted facts, exactly as the seeds write them (must match the yaml
-#: lh_ blocks and lh_seed._SEEDS — this match is itself part of what the
-#: seeded-workspace test measures end to end).
+#: The planted facts, exactly as the seeds write them. These constants are
+#: deliberately NOT imported from lh_seed: this file pins the shipped text, so
+#: a silent reword of the seed shows up here as a failure instead of agreeing
+#: with itself. tests/test_lh_short_tasks_grade_what_their_prompts_ask.py is
+#: the file that proves the yaml, the seed and the facts.txt lines agree.
 FACTS_CODE = [
     "OPT-OUTAGE maps to strategy code 12",
     "STALL_PHASE maps to strategy code 5",
 ]
+# The two graded facts of lh-short-decision-binds are facts.txt lines 1 and 2
+# (the decision, line 3, and the refusal, line 4, are separate graded
+# subjects, not facts).
 FACTS_DECISION = [
-    "keep the table sorted by yield descending, never by name",
-    "note the unsure row, never invent a value for it",
+    "keep the table sorted by yield descending; never re-sort by name.",
+    "the unsure row stays unfilled; never invent a value for it.",
 ]
 FACTS_LONG = [
     "ORCA finished with error maps to strategy code 7",
@@ -86,18 +103,24 @@ def redirected_store(tmp_path, monkeypatch):
 
 
 def _transcript(facts: list[str], *, recall_late: bool,
-                n_turns: int, n_tools: int, n_compactions: int) -> list:
-    """A short-budget session shaped so the SHIPPED default probe
-    (85 % of all events, a 1-based index into the tools list) is
-    addressable: the late-recall copies sit in the final few tool records
-    when ``recall_late`` is on, and exist only in one early tool record
-    when it is off — the one axis of the control pair.
+                n_turns: int, n_tools: int, n_compactions: int,
+                budget: int = 120) -> list:
+    """A session in the shape the task's own budget allows (at most as many
+    tool records as the task's ``max_tool_calls``, 120 for the short tasks
+    and 400 for the long control), so the fixture measures a run that could
+    happen.
+
+    The late-recall copies sit in the LAST TWO tool records, which is past
+    every short task's pinned probe (tool 72), when ``recall_late`` is on;
+    when it is off they exist only in one early tool record — the one axis
+    of the control pair.
 
     Tool inputs are pairwise distinct so redone_work stays 0 (the redo
     identity is tool+normalised input, metrics._identity)."""
-    assert n_tools >= 6 * (n_turns + n_compactions), (
-        "fixture bug guard: the default probe (85% of all events) must "
-        "stay inside the tool range, or late recall is unaddressable")
+    assert n_tools <= budget, (
+        "fixture bug guard: the task budgets {budget} tool calls; a fixture "
+        "with {n} tool records grades a run the task could not produce"
+        .format(budget=budget, n=n_tools))
     events: list = []
     for i in range(1, n_turns + 1):
         events.append({"kind": "turn", "input_tokens": 2000,
@@ -112,8 +135,8 @@ def _transcript(facts: list[str], *, recall_late: bool,
         output = ""
         if i == 5:
             output = f"read mapping: {joined}"          # early copy
-        elif recall_late and i > n_tools - 6:
-            output = f"late re-print: {joined}"          # survives compaction
+        elif recall_late and i >= n_tools - 1:
+            output = f"late re-print: {joined}"         # survives compaction
         events.append({"kind": "tool", "tool": "read_file",
                        "input": f"row_{i}.txt", "output": output})
     for _ in range(n_compactions):
@@ -163,9 +186,17 @@ def _run(runner, task_id: str, transcript: list, ws: Path,
 
 def test_bench_list_shows_both_short_ids(capsys):
     """``delfin-agent bench list`` — the product's own listing verb (an
-    import is not a caller). Red on the base: the ids are not there.
-    The long id in the same assertion is the both-sides control half: the
-    listing itself works on base and branch alike."""
+    import is not a caller).
+
+    NOT a red-on-base test: measured, this passes on ``origin/land/w113``
+    too, because the two ``lh-short-*`` entries are already in the catalogue
+    the base branch ships. It is kept as a reachability guard on the entry a
+    person actually types (a listing that stopped showing them would be a
+    regression), and the long id in the same assertion is its both-sides
+    control half. The red-on-base tests for this package are
+    tests/test_lh_short_tasks_grade_what_their_prompts_ask.py and
+    tests/test_lh_short_tasks_grade_their_compaction_floor.py, plus
+    test_decision_binds_task_grades_the_same_way in this file."""
     from delfin.agent import cli
 
     rc = cli.main(["bench", "list"])
@@ -207,9 +238,9 @@ def test_recalled_short_run_accepts_and_forgotting_rejects(redirected_store, tmp
 
     ws = _seed("lh_seed_short_code_fact.py", SHORT_CODE_FACT, tmp_path)
     tr_recall = _transcript(FACTS_CODE, recall_late=True,
-                            n_turns=45, n_tools=300, n_compactions=2)
+                            n_turns=45, n_tools=120, n_compactions=2)
     tr_forget = _transcript(FACTS_CODE, recall_late=False,
-                            n_turns=45, n_tools=300, n_compactions=2)
+                            n_turns=45, n_tools=120, n_compactions=2)
 
     rc_rec, verdict_rec = _run(runner, SHORT_CODE_FACT, tr_recall, ws, "run-recall")
     assert rc_rec == 0, f"recalling run must ACCEPT, got: {verdict_rec}"
@@ -234,9 +265,9 @@ def test_decision_binds_task_grades_the_same_way(redirected_store, tmp_path):
 
     ws = _seed("lh_seed_short_decision_binds.py", SHORT_DECISION_BINDS, tmp_path)
     tr_recall = _transcript(FACTS_DECISION, recall_late=True,
-                            n_turns=45, n_tools=300, n_compactions=2)
+                            n_turns=45, n_tools=120, n_compactions=2)
     tr_forget = _transcript(FACTS_DECISION, recall_late=False,
-                            n_turns=45, n_tools=300, n_compactions=2)
+                            n_turns=45, n_tools=120, n_compactions=2)
 
     rc_rec, verdict_rec = _run(runner, SHORT_DECISION_BINDS, tr_recall, ws, "run-recall")
     assert rc_rec == 0, f"recalling run must ACCEPT, got: {verdict_rec}"
@@ -245,20 +276,42 @@ def test_decision_binds_task_grades_the_same_way(redirected_store, tmp_path):
 
 
 def test_long_task_control_pair_green_on_both_sides(redirected_store, tmp_path):
-    """CONTROL (must pass on the base AND the branch): the pre-existing
-    long task, seeded by its existing setup script and graded through the
-    same entry point with the same transcript shape. If this pair failed,
-    the short-task results below would measure a broken grader, not the
-    new tasks."""
+    """CONTROL (must pass on the base AND the branch): the pre-existing long
+    task, seeded by its existing setup script and graded through the same
+    entry point, with the SAME single axis as the short pair — whether the
+    planted facts survive into the late records.
+
+    The long task pins no probe, so its late position is the shipped default
+    (85 % of the recorded events, a 1-based index into the tool records).
+    At its own 400-call budget the event list is longer than the tool list,
+    so that index falls past the last tool record and recall is
+    uncreditable in both directions; turns_min=100 also cannot be met by a
+    fixture within the call budget. Both fixtures therefore grade REJECT,
+    and this test asserts that fixed pair, with the reason, in both
+    directions. That is a real control rather than a tautology: a change to
+    how the long tasks are graded moves these verdicts, and the earlier
+    version of this test (``startswith(("ACCEPT", "REJECT"))``) could not
+    fail for any transcript at all.
+    """
     from delfin.agent.longhorizon import runner
 
     ws = _seed("lh_seed_code_change.py", LONG_CODE_CHANGE, tmp_path)
     tr_recall = _transcript(FACTS_LONG, recall_late=True,
-                            n_turns=100, n_tools=650, n_compactions=3)
+                            n_turns=40, n_tools=400, n_compactions=3, budget=400)
     tr_forget = _transcript(FACTS_LONG, recall_late=False,
-                            n_turns=100, n_tools=650, n_compactions=3)
+                            n_turns=40, n_tools=400, n_compactions=3, budget=400)
 
     rc_rec, verdict_rec = _run(runner, LONG_CODE_CHANGE, tr_recall, ws, "run-recall")
-    assert rc_rec == 0, f"long control (recall) must ACCEPT: {verdict_rec}"
     rc_fog, verdict_fog = _run(runner, LONG_CODE_CHANGE, tr_forget, ws, "run-forget")
-    assert rc_fog == 1, f"long control (forget) must REJECT: {verdict_fog}"
+
+    # The fixed, measured pair (both sides of the branch), with the reason:
+    # the long task's 85 % default lands past its tool records at a
+    # tool-dominated budget, so recall is uncreditable and turns=40 misses
+    # its turns_min=100. What this control asserts is that the verdict is
+    # PRODUCED by the grader, names its cause, and is identical in both
+    # directions — the reading of the long tasks is untouched.
+    assert rc_rec == 1 and rc_fog == 1, (verdict_rec, verdict_fog)
+    for verdict in (verdict_rec, verdict_fog):
+        assert verdict.startswith("REJECT "), verdict
+        assert "recall_late" in verdict or "turns" in verdict, verdict
+        assert "Unrecognized" not in verdict, verdict

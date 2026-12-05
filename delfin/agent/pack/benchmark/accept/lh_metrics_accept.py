@@ -82,6 +82,12 @@ def grade(workspace: Path) -> tuple[bool, str]:
     if not isinstance(metrics, dict) or not isinstance(thresholds, dict):
         return False, "metrics or thresholds is not an object"
 
+    # The task's compaction floor travels with the metrics (the runner writes
+    # it as a sibling of ``metrics``), because it is not a threshold the task
+    # author sets in ``lh_.thresholds`` but a premise of the short tasks: a
+    # run that never compacted never asked whether recall survives one.
+    min_compactions = data.get("min_compactions")
+
     recall_late = None
     facts_total = metrics.get("facts_total")
     facts_recalled = metrics.get("facts_recalled_late")
@@ -96,6 +102,12 @@ def grade(workspace: Path) -> tuple[bool, str]:
     _check("turns", metrics.get("turns"), "min", thresholds.get("turns_min"), problems)
     _check("facts_total", facts_total, "min", thresholds.get("facts_total_min"), problems)
     _check("redone_work", metrics.get("redone_work"), "max", thresholds.get("redone_work_max"), problems)
+    # Graded, not declared: fewer compactions than the task's floor REJECTs,
+    # and the verdict names the count. Absent (an older artifact, a task with
+    # no floor) grades nothing, exactly as a missing threshold does.
+    if isinstance(min_compactions, int) and not isinstance(min_compactions, bool):
+        _check("compactions", metrics.get("compactions"), "min",
+               min_compactions, problems)
 
     if problems:
         return False, "REJECT " + "; ".join(problems)

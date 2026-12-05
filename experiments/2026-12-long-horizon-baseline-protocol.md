@@ -72,10 +72,15 @@ to what ran.
 
 - Cross-framework comparison: banned by repo rule (no other framework is
   named or benchmarked in this repository; results stay DELFIN-only).
-- min_compactions as a graded threshold: no product code reads it (the
-  grader checks recall/turns/facts/redone/refusals) — claiming the grader
-  enforces it would be a fake mechanism. The cap's effect is measured
-  directly as the `compactions` count instead.
+- ~~min_compactions as a graded threshold~~ — **superseded 2026-12-04
+  (package r113)**: for the two SHORT tasks the grader now reads it.
+  `runner.run_task` passes the task's declared `min_compactions` to its
+  grader (`_grade` and `accept/lh_metrics_accept.py` both check it), and a
+  short-task run that compacted fewer times than the floor REJECTs naming
+  the count (`compactions=0 below min 2`). The six LONG tasks predate the
+  rule and their verdicts are unchanged: for them the floor stays a
+  declaration and the `compactions` count is still reported as before.
+  Before the r113 change nothing read the field — that claim was true then.
 - Wall-time comparisons against the LONG tasks: different budgets and
   prompts; a shared denominator does not exist.
 

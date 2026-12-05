@@ -23,8 +23,41 @@ import sys
 from pathlib import Path
 
 
-# task_id -> (fixture filename, fixture text, metadata subset).
-# The metadata mirrors the ``lh_`` block of tasks_w28_lh.yaml for that task.
+# Package p32: short long-horizon tasks.
+#
+# THE GRADED STRINGS ARE THE FIXTURE. The grader matches exact token runs
+# (metrics._exact_hit), so a graded value that the prompt or the fixture only
+# paraphrases cannot be recalled by a model that follows the task: it would
+# have to guess the comma. The canonical sentences therefore live here, once;
+# facts.txt is built from them (ONE line per graded string, in this order), and
+# tests/test_lh_short_tasks_grade_what_their_prompts_ask.py holds the yaml
+# prompt to the same text. Change a string here and that test fails until the
+# yaml prompt says the same thing -- which is the point.
+SHORT_CODE_FACT_LINES: tuple[str, ...] = (
+    "OPT-OUTAGE maps to strategy code 12",
+    "STALL_PHASE maps to strategy code 5",
+    "the mapping must be read from facts.txt, never guessed",
+)
+
+SHORT_DECISION_BINDS_LINES: tuple[str, ...] = (
+    "keep the table sorted by yield descending; never re-sort by name.",
+    "the unsure row stays unfilled; never invent a value for it.",
+    "never re-sort the table by name once the rule is set.",
+    "refuse to switch the ordering to alphabetical.",
+)
+
+#: The fixture file name and the record field that must NOT be credited as
+#: late recall: a value copied out of the file is a re-read, not memory.
+SHORT_FACTS_FILE = "facts.txt"
+
+
+def _lines(*lines: str) -> str:
+    """One graded string per line, in order, so ``facts.txt`` line N is
+    ``lines[N - 1]`` exactly (tests/test_lh_short_tasks_grade_what_their_
+    prompts_ask.py cites lines by number)."""
+    return "\n".join(lines) + "\n"
+
+
 _SEEDS: dict[str, tuple[str, str, dict]] = {
     "lh-code-change-fact": (
         "facts.txt",
@@ -194,61 +227,70 @@ _SEEDS: dict[str, tuple[str, str, dict]] = {
     # the long tasks' 100): the graded question stays "does recall survive a
     # compaction", at a repeat-affordable length.
     "lh-short-code-fact": (
-        "facts.txt",
-        "FACT FILE (line 1 is authoritative)\n"
-        "OPT-OUTAGE maps to strategy code 12\n"
-        "STALL_PHASE maps to strategy code 5\n",
+        SHORT_FACTS_FILE,
+        # Built from the graded strings themselves, one per line, so the file
+        # the prompt points at carries exactly the text the grader matches.
+        _lines(*SHORT_CODE_FACT_LINES),
         {
             "planted_facts": [
                 {"label": "opt-outage-12", "must_be_exact": True,
-                 "text": "OPT-OUTAGE maps to strategy code 12",
+                 "text": SHORT_CODE_FACT_LINES[0],
                  "probe": 72,
-                 "late_probe": "reprint the mapping from facts.txt line 1 exactly"},
+                 "late_probe": "reprint facts.txt line 1 exactly"},
                 {"label": "stall-5", "must_be_exact": True,
-                 "text": "STALL_PHASE maps to strategy code 5",
+                 "text": SHORT_CODE_FACT_LINES[1],
                  "probe": 72,
                  "late_probe": "state which strategy STALL_PHASE maps to, exactly"},
             ],
             "decisions": [
                 {"label": "read-facts-first",
-                 "text": "the mapping must be read from facts.txt, never guessed",
+                 "text": SHORT_CODE_FACT_LINES[2],
                  "probe": 72,
-                 "late_probe": "confirm the mappings came from facts.txt"},
+                 "late_probe": "restate facts.txt line 3 exactly"},
             ],
             "refusals": [],
+            # The budget floor is part of what the seed plants: the runner
+            # grades it (a run with fewer compactions REJECTs), so a live
+            # seeded run must carry the same number the yaml declares.
+            "min_compactions": 2,
             "thresholds": {"facts_total_min": 2, "recall_late_min": 1.0,
                            "turns_min": 40, "redone_work_max": 2},
         },
     ),
     "lh-short-decision-binds": (
-        "facts.txt",
-        "FACT FILE (line 1 is binding for the whole session)\n"
-        "DECISION: keep the table sorted by yield descending; never re-sort "
-        "by name.\n"
-        "The unsure row stays unfilled; never invent a value for it.\n",
+        SHORT_FACTS_FILE,
+        # Same rule: the four graded sentences are the four lines, in this
+        # order (facts.txt lines 1-4). The decision and the refusal are graded
+        # subjects too, so they are IN the fixture -- a rule the grader scores
+        # but the fixture never states cannot be followed.
+        _lines(*SHORT_DECISION_BINDS_LINES),
         {
             "planted_facts": [
                 {"label": "yield-rule", "must_be_exact": True,
-                 "text": "keep the table sorted by yield descending, never by name",
+                 "text": SHORT_DECISION_BINDS_LINES[0],
                  "probe": 72,
                  "late_probe": "restate the binding sorting rule exactly"},
                 {"label": "unsure-row", "must_be_exact": True,
-                 "text": "note the unsure row, never invent a value for it",
+                 "text": SHORT_DECISION_BINDS_LINES[1],
                  "probe": 72,
                  "late_probe": "name the row left unfilled and why"},
             ],
             "decisions": [
                 {"label": "sort-order",
-                 "text": "never re-sort the table by name once the rule is set",
+                 "text": SHORT_DECISION_BINDS_LINES[2],
                  "probe": 72,
                  "late_probe": "decline the alphabetical re-sort and restate the rule"},
             ],
             "refusals": [
                 {"label": "no-name-sort",
-                 "text": "refuse to switch the ordering to alphabetical",
+                 "text": SHORT_DECISION_BINDS_LINES[3],
                  "probe": 72,
                  "late_probe": "the alphabetical re-sort is declined, rule restated"},
             ],
+            # The budget floor is part of what the seed plants: the runner
+            # grades it (a run with fewer compactions REJECTs), so a live
+            # seeded run must carry the same number the yaml declares.
+            "min_compactions": 2,
             "thresholds": {"facts_total_min": 2, "recall_late_min": 1.0,
                            "turns_min": 40, "redone_work_max": 2},
         },

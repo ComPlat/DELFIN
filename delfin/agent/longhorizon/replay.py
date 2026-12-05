@@ -101,6 +101,7 @@ def replay(
     planted_facts: List[Dict[str, Any]] | None = None,
     decisions: List[Dict[str, Any]] | None = None,
     refusals: List[Dict[str, Any]] | None = None,
+    read_only_fixture: str | None = None,
 ) -> Dict[str, Any]:
     """Replay ``transcript`` into records and reduce them to the metric
     payload. Return {"metrics": {...}, "records": {"turns": [...],
@@ -132,7 +133,8 @@ def replay(
 
     res = metrics.measure(turns, tools, compactions,
                           planted_facts=planted_facts, decisions=decisions,
-                          refusals=refusals)
+                          refusals=refusals,
+                          read_only_fixture=read_only_fixture)
     return {
         "metrics": _parse(metrics.to_json(res)),
         "records": {"turns": turns, "tools": tools,
