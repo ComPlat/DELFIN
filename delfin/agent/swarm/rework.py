@@ -43,6 +43,7 @@ import re
 import tempfile
 from pathlib import Path
 
+from .. import safe_git
 from . import compose as compose_mod
 from . import wave
 from . import land
@@ -636,7 +637,8 @@ def tick_repo() -> Path:
             "the tick starts a rework wave only in the operator's repository "
             "and agent.swarm.rework_repo is not set")
     p = Path(value).expanduser()
-    if not (p / ".git").exists():
+    # An empty ``.git`` directory passes ``exists()``; git cannot work there.
+    if not safe_git.is_checkout(p):
         raise RecordError(f"agent.swarm.rework_repo is not a git repository: {p}")
     return p
 
