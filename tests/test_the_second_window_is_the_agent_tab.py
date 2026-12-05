@@ -314,3 +314,33 @@ def test_the_footer_still_says_only_details_and_that_is_recorded(live_view):
     assert tuple(refs["details"].titles) == ("Details",), (
         "the footer says something now: replace this record with a test that "
         "compares it to the tab's own _fold_title for the same numbers")
+
+
+# -- one word, one table -------------------------------------------------------------
+
+def test_the_view_keeps_no_provider_word_of_its_own(live_view):
+    """Measured by a real run on 2026-12-05: after the view's Provider control
+    started reading ``tab_mirror.provider_label``, the view's own private
+    ``_PROVIDER_LABELS`` table had one definition and no reader -- the same
+    trap that caused the 2026-12-04 divergence, since the next person adding a
+    provider would edit whichever table they find first.
+
+    The input that makes this fail: any second provider table in ``live_tab``,
+    which is what a reader-less definition is. Checked on the module, not on a
+    name -- a later table under another name is the same defect.
+    """
+    from delfin.dashboard import live_tab, tab_mirror
+
+    shared = tab_mirror.PROVIDER_LABELS
+    tables = {name: value for name, value in vars(live_tab).items()
+              if isinstance(value, dict)
+              and any(k in shared and shared[k] == v for k, v in value.items())}
+    assert tables == {}, (
+        "live_tab keeps a provider table of its own; the view reads "
+        f"tab_mirror.provider_label: {sorted(tables)}")
+    # And the one table answers for every provider the tab's picker offers,
+    # so "agrees by two literals" cannot come back either.
+    for provider in ("claude", "anthropic", "openai", "kit", "blablador", "ollama"):
+        assert tab_mirror.provider_label(provider) != provider, (
+            f"{provider} has no word in the shared table, so the view would "
+            "show its raw id")

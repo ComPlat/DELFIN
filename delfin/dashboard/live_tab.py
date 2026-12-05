@@ -62,10 +62,6 @@ def mode_label(value: str, detail: str = "") -> str:
     return f"{label} ({detail})" if detail else label
 
 
-#: The provider's name, as the full chat's Provider picker says it.
-_PROVIDER_LABELS = {"kit": "KIT Toolbox", "claude": "Anthropic", "anthropic": "Anthropic",
-                    "openai": "OpenAI"}
-
 _MODEL_PREFIXES = {"kit": "KIT", "azure": "Azure", "google": "Google"}
 
 
