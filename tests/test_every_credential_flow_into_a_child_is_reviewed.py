@@ -61,20 +61,21 @@ DISPOSITION: dict[str, tuple[int, str, str]] = {
         "with; the member is a DELFIN session, not branch code. The key is "
         "the one pick_key chose and the value travels only in the member's "
         "environment, never into its worktree."),
-    "delfin/agent/swarm/realrun.py:caged:child-env:grant": (
-        1, "known-bad",
-        "THE MEASURED FLOW of 2026-12-04: the model key is granted to the "
-        "cage that runs the member's BRANCH code, which then prints it past "
-        "_redact. Fixed separately by the credential-injecting proxy on "
-        "branch feat/realrun-grants: the grant becomes the proxy's dummy key "
-        "and the real value never enters the child. This entry must go when "
-        "that lands."),
+    # The measured realrun grant (`caged:child-env:grant`) is GONE, and its
+    # absence is the record that the debt was paid: the credential-injecting
+    # proxy landed (2d7d0af4a, "A real run's child holds no credential; the
+    # cage's forwarder adds it"), so the model key no longer enters the cage
+    # that runs branch code. Re-measured on this bundle: the scan reports 8
+    # flows and that key is not among them. Its entry said "This entry must go
+    # when that lands", and `test_a_reviewed_flow_still_exists` is what
+    # refused to let it stay -- a stale entry would silently cover the next
+    # flow written into the same function.
     "delfin/agent/swarm/realrun.py:_one:file-write:write_text": (
         1, "known-bad",
         "The summary writer redacts with the granted key and writes the "
         "result into the member's worktree. Redaction is not the control "
         "(19 of 22 encodings leaked past it), so this is the same debt as "
-        "the grant above and is paid by the same proxy."),
+        "the grant that used to sit here and is paid by the same proxy."),
     "delfin/agent/bench_ab.py:_child_env:env-store:env": (
         1, "allowed",
         "The benchmark's worker is an agent that is MEANT to call the model, "
@@ -164,12 +165,13 @@ def test_a_known_bad_flow_is_a_debt_that_gets_paid():
                        "one; if it is fixed, delete the entry AND this check")
     for k in known_bad:
         assert DISPOSITION[k][0] >= 1
-    # The one that was measured, named so a rename cannot lose the pointer.
-    assert any(k.startswith("delfin/agent/swarm/realrun.py:")
-               for k in known_bad), (
-        "the entry that points at the feat/realrun-grants proxy fix is gone; "
-        "either the fix landed (delete this assertion with the debt) or the "
-        "flow was renamed away from under the pointer")
+    # `caged:child-env:grant` was the entry this block pointed at, and the
+    # proxy fix paid it: the flow is gone from the scan, so the entry is gone
+    # from DISPOSITION and the assertion that named it is deleted WITH the
+    # debt, as that assertion's own message said to do. The mechanism is still
+    # pinned twice: a known-bad entry that remains means unpaid debt (above),
+    # and the scan finding no flow for a reviewed entry is refused by
+    # `test_a_reviewed_flow_still_exists`.
 
 
 # ---------------------------------------------------------------------------
