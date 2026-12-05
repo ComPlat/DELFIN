@@ -45,9 +45,19 @@ def run_cli(argv: list[str]) -> int:
     """Entry point behind ``delfin chemdarwin ...``."""
     parser = build_parser()
     args = parser.parse_args(argv)
+    # Made before the run, not after: an oracle that runs a binary writes the
+    # geometry and its output into this directory while it measures, so
+    # creating it at the end meant the first measurement had nowhere to go.
+    out_dir = Path(args.out)
+    out_dir.mkdir(parents=True, exist_ok=True)
     config = RunConfig(seed=args.seed, budget=args.budget,
                        oracle=args.oracle,
-                       seeds=["CCO", "c1ccccc1", "CC(=O)O", "CCCO"])
+                       seeds=["CCO", "c1ccccc1", "CC(=O)O", "CCCO"],
+                       # Where an oracle that runs a binary writes. The run
+                       # directory is the one the user asked for, so a
+                       # measurement never lands in the checkout the command
+                       # was typed in.
+                       work_root=out_dir)
     try:
         run = Run(config)
     except (KeyError, ValueError) as exc:
@@ -58,8 +68,6 @@ def run_cli(argv: list[str]) -> int:
         # ment errors already do here, so a script sees one shape.
         parser.error(exc.args[0] if exc.args else str(exc))
     record = run.execute()
-    out_dir = Path(args.out)
-    out_dir.mkdir(parents=True, exist_ok=True)
     path = run_record(record, out_dir)
     print(f"chemdarwin run written: {path}")
     return 0

@@ -33,6 +33,7 @@ differs between identical runs cannot witness determinism.
 from __future__ import annotations
 
 import json
+import inspect
 import random
 from pathlib import Path
 
@@ -40,7 +41,13 @@ from . import operators as _operators  # registers the shipped operators
 from . import selectors as _selectors  # registers the shipped selector
 from .molecule import canonical
 from .oracles import BudgetedOracle
-from .registry import check_registrations, get_operator, get_oracle, get_selector
+from .registry import (
+    ORACLES,
+    check_registrations,
+    get_operator,
+    get_oracle,
+    get_selector,
+)
 from .types import (
     BudgetExhausted,
     Candidate,
@@ -52,6 +59,48 @@ __all__ = ["Run", "RunConfig", "run_record"]
 
 SCHEMA_VERSION = 1
 
+
+def _build_oracle(config: "RunConfig"):
+    """The oracle ``config`` names, built the way its own class asks to be.
+
+    :func:`get_oracle` constructs a registered class with no arguments, which
+    is right for an oracle that needs nothing and impossible for one that must
+    be told where to write. Measured on the bundle before this existed: a
+    registered ``xtb_gap`` -- an oracle the CLI accepts by name -- died in
+    ``get_oracle`` with ``TypeError: XtbGapOracle.__init__() missing 1
+    required keyword-only argument: 'work_root'``, an uncaught traceback out
+    of ``delfin chemdarwin run``. An oracle registered but unconstructible is
+    a name the product offers and cannot honour.
+
+    Only a class that can take ``work_root`` is given one, so the cheap
+    oracles keep the exact construction they had. "Can take" is asked of the
+    whole class, because a subclass may forward ``**kwargs`` to a parent that
+    requires it -- reading only the registered class's own signature said no
+    to a class that needed it. An oracle that requires it and is given none
+    keeps refusing in its own words -- the caller, not this helper, decides
+    whether a destination exists.
+    """
+    cls = ORACLES.get(config.oracle)
+    if isinstance(cls, type) and _accepts_work_root(cls):
+        return cls(work_root=config.work_root)
+    return get_oracle(config.oracle)
+
+
+def _accepts_work_root(cls: type) -> bool:
+    """Whether ``cls`` can be constructed with ``work_root=``.
+
+    MRO-wide: a subclass that declares ``**kwargs`` and forwards them needs
+    the argument as much as its parent does.
+    """
+    for klass in getattr(cls, "__mro__", (cls,)):
+        try:
+            params = inspect.signature(klass.__init__).parameters
+        except (TypeError, ValueError):
+            continue
+        if "work_root" in params:
+            return True
+    return False
+
 # Every registering module above has now been imported, so this is the first
 # point where the check sees the finished stores. A guard that nothing runs is
 # what the base had; this one refuses a mis-named registration at import.
@@ -62,16 +111,25 @@ class RunConfig:
     """What one run is asked to do. Plain data, no behaviour."""
 
     __slots__ = ("seed", "budget", "oracle", "selectors_population",
-                 "parents_per_generation", "breed_retries", "seeds")
+                 "parents_per_generation", "breed_retries", "seeds",
+                 "work_root")
 
     def __init__(self, *, seed: int, budget: int, oracle: str,
                  seeds: list[str], population: int = 8,
                  parents_per_generation: int | None = None,
-                 breed_retries: int = 3) -> None:
+                 breed_retries: int = 3,
+                 work_root: str | Path | None = None) -> None:
         self.seed = int(seed)
         self.budget = int(budget)
         self.oracle = oracle
         self.seeds = list(seeds)
+        # Where an oracle that runs a binary writes its geometry and output.
+        # The registry constructs a class with no arguments, so a registered
+        # oracle that REQUIRES a destination cannot be built that way; the run
+        # passes this one when the oracle asks for it (see ``Run.__init__``).
+        # ``None`` keeps every oracle that needs no destination exactly as it
+        # was, and lets an oracle that does need one refuse in its own words.
+        self.work_root = Path(work_root) if work_root is not None else None
         self.selectors_population = int(population)
         # ``None`` means "as many as the population", which is what the base
         # did -- the field was written and never read, so every run selected
@@ -103,7 +161,7 @@ class Run:
     def __init__(self, config: RunConfig) -> None:
         self.config = config
         self.rng = random.Random(config.seed)
-        self.oracle = BudgetedOracle(get_oracle(config.oracle),
+        self.oracle = BudgetedOracle(_build_oracle(config),
                                      config.budget)
         self.selector = get_selector("tournament")
         # Sorted, so the operator that runs is a function of the seed and
