@@ -962,6 +962,11 @@ def compare(models: list, *, base_rev: str, repeats: int = DEFAULT_REPEATS,
             "recall_before": b["recall"], "recall_after": a["recall"],
             "caught_before": b["caught"], "caught_after": a["caught"],
             "of": b["of"],
+            # The denominator the recall is actually computed over, per side:
+            # ``of`` stays the corpus count (a reader needs to see how much was
+            # excluded), and an abstention makes the two differ.
+            "answered_before": b.get("answered", b["of"]),
+            "answered_after": a.get("answered", a["of"]),
             "false_before": b["false_findings"], "false_after": a["false_findings"],
             "leaked_after": a.get("leaked", 0),
             # Both conditions, from both sides of the conflict. Recall is
@@ -997,9 +1002,16 @@ def compare_lines(record: dict) -> list:
              f"prompt {record['before']['review_system_chars']} chars; "
              f"live prompt {record['after']['review_system_chars']} chars"]
     for model, v in sorted((record.get("verdict") or {}).items()):
+        # A side that answered nothing has no rate; printing ``0/of`` beside
+        # ``n/a`` is a count of zero catches on a run that was never asked. Name
+        # the answered items instead, and keep ``of`` as the corpus count.
+        sides = []
+        for before, caught in ((True, v["caught_before"]), (False, v["caught_after"])):
+            n = v.get("answered_before" if before else "answered_after", v["of"])
+            rate = v["recall_before" if before else "recall_after"]
+            sides.append("n/a" if rate is None else f"{caught}/{n}")
         lines.append(
-            f"{model}: recall {v['caught_before']}/{v['of']} -> "
-            f"{v['caught_after']}/{v['of']} "
+            f"{model}: recall {sides[0]} -> {sides[1]} "
             f"({_pct(v['recall_before'])} -> {_pct(v['recall_after'])}), "
             f"false findings {v['false_before']}/{record['before']['models'][model]['controls']}"
             f" -> {v['false_after']}/{record['after']['models'][model]['controls']}, "
@@ -1029,8 +1041,18 @@ def summary(record: dict) -> list:
     lines = []
     for model, got in sorted((record.get("models") or {}).items()):
         d = got.get("diffs") or {}
-        lines.append(f"{model}: recall {got['caught']}/{got['of']} "
-                     f"({_pct(got['recall'])}), false findings "
+        # A recall computed over answered items cannot be printed as a count
+        # over the corpus: an all-abstained run would read "recall 0/7", the
+        # same lie the record change removes, one line before ``_pct`` prints
+        # "n/a" beside it. Below the stated minimum there is no rate at all, so
+        # the count is withheld and the answered items are named instead.
+        answered = got.get("answered", got["of"])
+        if got["recall"] is None:
+            counted = (f"n/a, answered {answered} of {got['of']}")
+        else:
+            counted = (f"{got['caught']}/{answered}"
+                       f" ({_pct(got['recall'])})")
+        lines.append(f"{model}: recall {counted}, false findings "
                      f"{got['false_findings']}/{got['controls']}, "
                      f"leaked catches {got.get('leaked', 0)}, "
                      f"abstentions {got['abstentions']}, "
