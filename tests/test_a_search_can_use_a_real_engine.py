@@ -20,16 +20,29 @@ def test_without_a_key_no_engine_is_configured_and_the_chain_is_untouched(monkey
     assert W._keyed_search("x", 5, 5) == ([], "", "")
 
 
+def _manual_index(url: str) -> bytes:
+    """The ORCA manual's index, for the one fetch a keyed engine's answer now
+    makes (the manual of the program the question names)."""
+    body = {"docnames": ["contents/changelog", "contents/spectroscopyproperties/tddft"],
+            "titles": ["Changelog", "Excited States via TD-DFT"],
+            "terms": {"tddft": [1], "nroot": [1], "chang": [0], "releas": [0]},
+            "titleterms": {"excit": 1}, "alltitles": {}}
+    return ("Search.setIndex(" + json.dumps(body) + ")").encode()
+
+
 def test_google_answers_first_when_its_key_is_there(monkeypatch):
     _creds(monkeypatch, GOOGLE_CSE_API_KEY="k", GOOGLE_CSE_CX="cx")
     seen = {}
 
     def fake_fetch(url, timeout_s, want_status=False, headers=None):
+        if "searchindex.js" in url:
+            return _manual_index(url), "application/json"
         seen["url"] = url
         body = json.dumps({"items": [{"title": "ORCA 6", "link": "https://orcaforum.kofo.mpg.de/x",
                                       "snippet": "released July 2024"}]}).encode()
         return body, "application/json"
     monkeypatch.setattr(W, "_fetch_bytes", fake_fetch)
+    monkeypatch.setattr(W, "_fetch_index", lambda url, t: fake_fetch(url, t)[:2])
     out = W.web_search("ORCA 6 release")
     assert out["source"] == "google"
     assert out["results"][0]["url"].startswith("https://orcaforum")

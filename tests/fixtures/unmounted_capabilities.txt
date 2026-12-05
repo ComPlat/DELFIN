@@ -325,3 +325,22 @@ test-only	esd_inputs_equivalent	delfin/tools/esd_opi.py:181
 # Deleting it is not right either: it is the only callable that states all the
 # relspin rules in one place, and 17 test call sites exercise it directly.
 test-only	validate_relspin	delfin/tools/adapters/orca_relspin_opi.py:220
+
+# search_hosts STAYS test-only, measured 2026-12-05 (wave w169). It is the one
+# place that DECLARES which hosts web_search may contact, and the product does
+# not need to ask it: the hosts are reached through DOCS, SE_SITES and the two
+# API endpoints individually. Its only caller is the test that holds the
+# declaration (tests/test_a_search_keeps_its_promise_to_the_caller.py:196,
+# "every host a search contacts is on this list"), which is a real guarantee
+# about where a private query can travel. Mounting it would mean routing the
+# per-source calls through a lookup that answers a different question (may I
+# contact this?) after the URL is already built, and that changes no answer.
+test-only	search_hosts	delfin/agent/search_sources.py:396
+# forget_stackexchange_pause STAYS test-only, measured 2026-12-05 (wave w169).
+# It is the reset half of a process-wide memory (the Stack Exchange backoff and
+# spent-quota flags that stack_exchange_paused reads), in the same shape as
+# reset_figure_ledger and reset_* above: a product caller would be a reset with
+# nothing to reset, because the memory only outlives a single search when the
+# process is long-lived. The suite needs it so a pause recorded by one test
+# does not silence the next one.
+test-only	forget_stackexchange_pause	delfin/agent/search_sources.py:803
