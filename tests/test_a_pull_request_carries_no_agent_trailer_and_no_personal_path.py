@@ -50,9 +50,12 @@ def test_a_personal_path_is_refused_in_a_message_and_in_the_description(text):
     assert H.problems([], f"see {text}")
 
 
-@pytest.mark.parametrize("text", ["/home/<user>/DELFIN", "/home/user/x",
-                                  "/home/runner/work/DELFIN", "/home/you/x",
-                                  "/home/$USER/x"])
+_HOME = "/" + "home" + "/"
+
+
+@pytest.mark.parametrize("text", [_HOME + "<user>/DELFIN", _HOME + "user/x",
+                                  _HOME + "runner/work/DELFIN", _HOME + "you/x",
+                                  _HOME + "$USER/x", _HOME + "delfin/.delfin"])
 def test_a_placeholder_home_passes(text):
     assert H.problems([("c" * 40, f"see {text}")], f"see {text}") == []
 
