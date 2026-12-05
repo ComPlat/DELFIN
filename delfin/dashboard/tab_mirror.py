@@ -31,12 +31,10 @@ and a difference cannot creep back in quietly:
     is a defect, and `tests/test_the_second_window_is_the_agent_tab.py`
     fails on it.
 
-  Why the markup is here and not imported from ``tab_agent``: that file is
-on the self-modification guard (`api_client._DEFAULT_PATH_PROTECTED_GLOBS`),
-so an agent cannot move the builder out of it. A person can: the move is
-written as a unified diff beside this package's report. Until it is
-applied, this module is the one copy the second window uses, and the test
-pins it to the tab's output for the same state.
+  The agent tab draws its working line and its header chip through
+``working_line_html`` and ``working_icon`` too (``tab_agent._set_working_now``),
+so there is one builder; the test still pins the two windows' output for the
+same state.
 
 ``activity_from_state``
     the line a running turn is in, read from a tab's ``state`` exactly as
@@ -55,7 +53,7 @@ from typing import Optional
 __all__ = [
     "PROVIDER_LABELS", "provider_label", "INPUT_HINT", "COMMAND_TOGGLE_WORD",
     "FILES_DESCRIPTION", "FILES_TOOLTIP", "UPLOAD_CLASS",
-    "working_line_html", "WORKING_SLOT_CLASS", "fold_title",
+    "working_icon", "working_line_html", "WORKING_SLOT_CLASS", "fold_title",
     "activity_from_state",
     "PARITY_ALLOWLIST", "allow_reason",
 ]
@@ -149,6 +147,24 @@ def _classify(text: str) -> tuple[str, str]:
     return "\u26a1", "work"
 
 
+def working_icon(text: str, mode: str = "streaming",
+                 phase: str = "") -> tuple[str, str, str]:
+    """``(icon, category, mode class)`` of a working line: the one rule both
+    the agent tab's line and its header chip, and the second window, use."""
+    if mode in _MODE_ICONS:
+        icon, cat = _MODE_ICONS[mode]
+        mode_cls = _MODE_CLASSES[mode]
+        if phase in _PHASE_ICONS:
+            icon, cat = _PHASE_ICONS[phase]
+    elif phase in _PHASE_ICONS:
+        mode_cls = ""
+        icon, cat = _PHASE_ICONS[phase]
+    else:
+        mode_cls = ""
+        icon, cat = _classify(str(text or ""))
+    return icon, cat, mode_cls
+
+
 def working_line_html(text: str, mode: str = "streaming", *,
                       hint: str = "", phase: str = "") -> str:
     """The line under the chat while a turn runs; "" for no line.
@@ -161,17 +177,7 @@ def working_line_html(text: str, mode: str = "streaming", *,
     if not text:
         return ""
     esc = _html.escape
-    if mode in _MODE_ICONS:
-        icon, cat = _MODE_ICONS[mode]
-        mode_cls = _MODE_CLASSES[mode]
-        if phase in _PHASE_ICONS:
-            icon, cat = _PHASE_ICONS[phase]
-    elif phase in _PHASE_ICONS:
-        mode_cls = ""
-        icon, cat = _PHASE_ICONS[phase]
-    else:
-        mode_cls = ""
-        icon, cat = _classify(text)
+    icon, cat, mode_cls = working_icon(text, mode, phase)
     classes = "delfin-agent-working" + (f" {mode_cls}" if mode_cls else "")
     line = (f'<div class="{classes}">'
             f'{_SPINNER}'
