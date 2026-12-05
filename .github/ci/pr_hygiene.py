@@ -18,9 +18,9 @@ Rules
     * No commit message and no description names a personal home directory
       (``/home/<name>/``, ``/Users/<name>/``) or an assistant scratch path
       (``claude-<uid>`` under ``/tmp``). Placeholders a document uses on purpose --
-      ``/home/<user>/``, ``/home/user/``, ``/home/you/``, ``/home/runner/``,
-      and the Pi's service account ``/home/delfin/`` -- are not personal
-      and pass.
+      ``/home/<user>/`` and the home directories named ``user``, ``you``,
+      ``runner`` (the CI runner) and ``delfin`` (the Pi's service account) --
+      are not personal and pass.
 
 The repository's files are checked for personal data by
 ``tests/test_no_personal_data_is_committed.py``; this is the same rule for
