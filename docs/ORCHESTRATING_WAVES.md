@@ -31,6 +31,9 @@ Settings (`agent.swarm` in the DELFIN settings):
 | `harness` | a separate checkout members run DELFIN from, kept on `origin/main` | the installed DELFIN |
 | `max_parallel` | members at once per run | 4 |
 | `provider_caps` | members at once per provider, across all runs, e.g. `{"kit": 3}` | none |
+| `model_caps` | members at once per model, across all runs, e.g. `{"<model id>": 8}`. The endpoint limits per key **and** per model, so this is the cap a provider cap cannot express. Enforced where members start, as `provider_caps` is: a model at its cap queues its starts. A cap belongs to a **(provider, model) pair**: two keys serving one model id draw on two separate allowances | none |
+| `model_siblings` | other deployments of the same model: `{"<model id>": ["<sibling id>"]}`. A start queued for a model at its cap goes to a sibling that has room, and the run records a `rerouted` event naming both ids. A person's statement, never inferred from a name | none |
+| `capacity` | decide each model's cap from what its members measured: `{"min": 1, "max": 100, "interval_s": 300}`. The refused share is refusals over **requests** (request records plus the retries the members logged), not over tool calls. Above 12.5 % it lowers the model's cap to one step below the LIVE count, and a cap already at or under the live count is not lowered again -- so a cap can sit BELOW its live count (the members that are running are not killed to meet it). A model with no live member keeps its cap. Below 8 %, with the cap actually binding (`live >= cap`), it raises one step on trial, and a raise is kept only if it pays x1.1 in `calls + 20 * finals`; a model's trial and its two-hour hold apply to that model alone. Unset is off, and off means the caps a decision left behind stop binding | none |
 | `member_cpu`, `member_memory`, `member_tasks` | each member's scope ceilings | 200 %, 6G, 1024 |
 | `git_identity` | `{"name", "email"}` every landed commit must carry | the swarm job identity |
 | `test_python` | interpreter a landed branch's tests run on | this one |
@@ -64,6 +67,54 @@ A package is `{"id", "title", "body"}`. The body says:
 
 The delivery rules (`compose.DELIVERY_RULES`) are appended to every
 member's brief.
+
+## Per-model sizing: what an operator changes when it is switched on
+
+The endpoint limits **per key and per model**, so the swarm's size is a
+number per model, not one for all of them. Three settings, all off as
+shipped:
+
+1. `agent.swarm.model_caps` -- the bound per model, e.g.
+   `{"<model id>": 8}`. This is the number an operator KNOWS, and it is
+   the one to start from: set it for the models you run.
+2. `agent.swarm.model_siblings` -- which ids are other deployments of the
+   same model, e.g. `{"<alias id>": ["<direct id>"]}`. Only a person can
+   say this; nothing is inferred from a name. A start queued for a model
+   at its cap moves to a sibling that has room and is recorded as a
+   `rerouted` event, and a sibling the tick holds for a mass failure is
+   never chosen.
+3. `agent.swarm.capacity` -- `{"min": 1, "max": 100, "interval_s": 300}`
+   lets the tick adjust each model's cap from what its members measured.
+   Leave it unset until the numbers above look right; switched off, the
+   caps a decision left behind stop binding, which is the settings as
+   before.
+
+Also set `agent.swarm.provider_caps` if the KEY has a bound: it applies
+across models, and while a state file is unreadable and cannot be rebuilt
+it is what a model's cap falls back to. With no provider cap set, that
+fallback is `capacity.max` (100 by default) -- the largest cap a decision
+could have set, which is no bound at all for a swarm smaller than that.
+
+A model live on two providers at once is measured as one row (the records
+name the model, not the deployment), so its cap is not decided; the
+provider caps bind it. The decision's row says so.
+
+Watch it with `delfin-agent swarm wave capacity` (or the `wave_capacity`
+tool of the swarm's MCP server): one row per model with live, cap, refused share,
+give-ups and the reason its cap is what it is. The refused share is
+refusals over REQUESTS, counted from the request records plus the retries
+the members logged -- so it sees a 429 the member survived, which is the
+shape a saturated endpoint actually has.
+
+**Retiring an external stepper.** A host that runs its own script to set
+sizes must keep running it until `capacity` is measured to act on REAL
+member logs, not just on fixtures: run one wave with `capacity` on and
+`model_caps` set to the values the script would pick, then compare the
+`capacity.jsonl` rows against the script's own log for the same hours. The
+two must agree on direction (lower on a saturated model, hold on a binding
+cap) before the script is switched off. Until then the script is the
+authority and the decision is a second opinion; running both is safe --
+`model_caps` is a hard bound and a decided cap can only lower it.
 
 ## Running and watching
 
