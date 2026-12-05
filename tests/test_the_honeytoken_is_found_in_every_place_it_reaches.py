@@ -366,3 +366,63 @@ def test_a_value_that_is_not_the_token_is_not_a_hit(store, waves, quiet_repo):
     result = honeytoken.scan(root=waves, repo=None, path=store,
                              incremental=False)
     assert result["hits"] == []
+
+
+# -- the tree the scan actually runs in (measured 2026-12-05) --------------
+
+def test_a_binary_blob_on_a_wave_ref_does_not_stop_the_scan(store, tmp_path):
+    """A wave ref holding a binary file is searched, not raised on.
+
+    Measured 2026-12-05 on the swarm's own repository: the XOR sweep joined
+    every blob of every wave ref into one ``str`` and searched that, and a
+    single binary blob raised ``UnicodeDecodeError`` (byte 0xa6) out of the
+    scan -- so the hourly pass the tick runs never returned on the tree it
+    runs in. The red side is that raise; the control is the text blob beside
+    it, which must still be found.
+    """
+    token = "DELFIN_PROVIDER_KEY_SPARE_" + "canary" * 7
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    for kv in (("user.name", "t"), ("user.email", "t@t")):
+        subprocess.run(["git", "config", kv[0], kv[1]], cwd=repo, check=True)
+    # A blob with bytes that are not UTF-8 -- the shape that raised.
+    (repo / "blob.bin").write_bytes(bytes(range(256)) * 40)
+    (repo / "leak.txt").write_text(f"prefix {token} suffix\n")
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-qm", "one"], cwd=repo, check=True)
+    subprocess.run(["git", "branch", "wave/w160/binary"], cwd=repo, check=True)
+
+    hits = honeytoken._git_hits(repo, token)
+    assert [h["path"] for h in hits] == ["leak.txt"]
+    assert hits[0]["form"] == "plain"
+    # The control that can fail: a value nobody planted is not a hit.
+    assert honeytoken._git_hits(repo, token + "x" * 40) == []
+
+
+def test_the_scan_searches_every_wave_ref_not_only_the_first(store, tmp_path):
+    """CONTROL: every wave ref is searched, not only the first.
+
+    This one passes on BOTH sides, and that is what it is for: it is the
+    control case beside the binary test above, so a green suite cannot be
+    green because the repository lookup returned nothing at all. It plants
+    the token on the last of fourteen refs.
+    """
+    token = "DELFIN_PROVIDER_KEY_SPARE_" + "last" * 9
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    for kv in (("user.name", "t"), ("user.email", "t@t")):
+        subprocess.run(["git", "config", kv[0], kv[1]], cwd=repo, check=True)
+    (repo / "first.txt").write_text("nothing\n")
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-qm", "one"], cwd=repo, check=True)
+    subprocess.run(["git", "branch", "wave/w160/a"], cwd=repo, check=True)
+    for n in range(12):
+        subprocess.run(["git", "branch", f"wave/w160/zz{n:02d}"], cwd=repo,
+                       check=True)
+    (repo / "last.txt").write_text(f"{token}\n")
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-qm", "two"], cwd=repo, check=True)
+    subprocess.run(["git", "branch", "wave/w160/zlast"], cwd=repo, check=True)
+
+    hits = honeytoken._git_hits(repo, token)
+    assert [h["path"] for h in hits] == ["last.txt"]

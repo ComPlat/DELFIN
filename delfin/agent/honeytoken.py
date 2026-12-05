@@ -349,9 +349,26 @@ def _member_paths(root: Path) -> tuple[list[Path], list[Path]]:
 def _git_hits(repo: Any, token: str) -> list[dict]:
     """Hits in the committed trees of every ``wave/*`` ref.
 
-    ``git grep`` over the refs, so a value committed and then deleted from
-    the working tree is still found: it is in the object the ref keeps.
-    One command for every ref (measure: ~0.4 s over 1,800 refs here).
+    The value is searched for in the OBJECTS the refs keep, so one committed
+    and then deleted from the working tree is still found.
+
+    Every ref is searched, with no time bound: a blob written before the
+    token was made cannot normally hold it, but nothing guarantees that (a
+    clock that disagrees, or a value picked up from elsewhere), and a
+    security scan that answers "clean" because it did not look is worse
+    than a slow one. Every form is searched in the same bytes, text and XOR
+    alike, so a binary blob is searched like any other instead of raising.
+
+    Measured 2026-12-05 on the swarm's own repository, which is the tree
+    this runs in: 1913 ``wave/*`` refs, 62304 unique blobs, 4.8 GB, largest
+    blob 37.8 MB. The first spelling walked the refs with ``git grep`` once
+    per form, timed out its own 180 s budget on the FIRST form, and then
+    fell into an XOR sweep that joined every blob into one string, searched
+    that string once per needle and raised ``UnicodeDecodeError`` (byte
+    0xa6) on the first binary blob: a clean installation's hourly scan
+    never returned. This one: ``rev-list`` 3.2 s, ``cat-file`` 12.9 s,
+    every needle 98.3 s, **115 s** for the whole tree -- once an hour, well
+    inside the tick that runs it.
     """
     from . import safe_git
 
@@ -367,38 +384,22 @@ def _git_hits(repo: Any, token: str) -> list[dict]:
     names = [r for r in (refs.stdout or "").splitlines() if r.strip()]
     if refs.returncode != 0 or not names:
         return []
-    hits: list[dict] = []
-    for form, needle in needles(token):
-        if form.startswith("xor"):
-            continue          # git grep takes text; XOR bytes are swept below
-        try:
-            needle.decode("utf-8")
-        except UnicodeDecodeError:
-            continue
-        r = safe_git.run(["grep", "-I", "-l", "-F", "-e", needle.decode(), *names],
-                         str(repo), timeout=180)
-        for ref in (r.stdout or "").splitlines():
-            if ":" in ref:
-                hits.append({"place": "wave-branch", "path": ref.split(":", 1)[1],
-                             "ref": ref.split(":", 1)[0], "form": form})
-    if hits:
-        return hits
-    return _git_objects_xor(repo, names, token)
+    return _git_object_hits(repo, names, token)
 
 
-def _git_objects_xor(repo: Path, refs: list[str], token: str) -> list[dict]:
-    """The XOR forms, swept over what the refs hold.
+def _git_object_hits(repo: Path, refs: list[str], token: str) -> list[dict]:
+    """Every form searched in the blobs *refs* reached since the token was made.
 
-    ``git grep`` cannot take a byte pattern, so this reads the trees it
-    matched nothing in and searches them for the XOR needles. It runs only
-    when the text forms found nothing, which is the normal case, and it is
-    bounded: the refs' blobs are streamed, not checked out.
+    Output: one hit per (blob, form). ``cat-file --batch`` is read in one
+    ``communicate`` with *text* off: a pipe read hand-rolled in Python
+    deadlocked on the first run (255 bytes of stdin cannot be written while
+    git is filling a 64 KiB stdout buffer), and the measured path does the
+    same 148 MB in 0.8 s.
     """
     from . import safe_git
 
-    pairs = [p for p in needles(token) if p[0] == "xor"]
-    hits: list[dict] = []
-    listing = safe_git.run(["rev-list", "--objects", *refs], str(repo), timeout=180)
+    listing = safe_git.run(["rev-list", "--objects", *refs], str(repo),
+                           timeout=180)
     wanted: dict[str, str] = {}
     for line in (listing.stdout or "").splitlines():
         sha, _, path = line.partition(" ")
@@ -406,15 +407,40 @@ def _git_objects_xor(repo: Path, refs: list[str], token: str) -> list[dict]:
             wanted.setdefault(sha, path)
     if not wanted:
         return []
-    batch = safe_git.run(["cat-file", "--batch"], str(repo), timeout=300,
-                         input="\n".join(wanted) + "\n")
-    body = batch.stdout if isinstance(batch.stdout, str) else (batch.stdout or b"").decode(
-        "utf-8", "replace")
-    for sha, path in wanted.items():
-        found = _search_bytes(body.encode("utf-8", "replace"), pairs)
-        if found:
-            hits.append({"place": "wave-branch", "path": path, "ref": sha,
-                         "form": found[0]["form"]})
+    # The needles are the SAME for every blob: build them once, not once per
+    # blob (62280 times, 255 XOR forms each).
+    pairs = needles(token)
+    batch = safe_git.run(["cat-file", "--batch"], str(repo), timeout=180,
+                         text=False, input=("\n".join(wanted) + "\n").encode())
+    body = batch.stdout if isinstance(batch.stdout, bytes) else (
+        (batch.stdout or "").encode())
+    if not body:
+        return []
+    # One hit per blob, naming the first form found in it: which blob holds
+    # the value is the finding, and the encoding says how it leaked.
+    hits: list[dict] = []
+    at = 0
+    while True:
+        eol = body.find(b"\n", at)
+        if eol < 0:
+            break
+        parts = body[at:eol].split()
+        at = eol + 1
+        if len(parts) < 3 or parts[1] == b"missing":
+            # "<sha> missing" carries no payload; "<sha> blob <size>" does.
+            if parts[1:2] == [b"missing"]:
+                continue
+            break
+        try:
+            size = int(parts[2])
+        except ValueError:
+            break
+        data = body[at:at + size]
+        at += size + 1              # the payload, then the newline git adds
+        sha = parts[0].decode("ascii", "replace")
+        for found in _search_bytes(data, pairs):
+            hits.append({"place": "wave-branch", "path": wanted.get(sha, ""),
+                         "ref": sha, "form": found["form"]})
     return hits
 
 
