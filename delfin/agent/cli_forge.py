@@ -52,7 +52,14 @@ def _forge_watch_command(args) -> int:
     if args.dry_run:
         # A dry run neither drafts nor records: it lists what the next real
         # pass would take, so an operator can check the allow-list first.
-        drafts = forge_watch.run_once(repos, dry_run=True)
+        # Its failure is reported like the --once branch's below: the dry run
+        # is the pre-flight for a real pass, so a missing `gh` must name
+        # itself here rather than reach the operator as a traceback.
+        try:
+            drafts = forge_watch.run_once(repos, dry_run=True)
+        except forge_watch.ForgeError as exc:
+            print(f"forge watch: {exc}", file=sys.stderr)
+            return 2
         if not drafts:
             print("forge watch: no events on " + ", ".join(repos))
             return 0

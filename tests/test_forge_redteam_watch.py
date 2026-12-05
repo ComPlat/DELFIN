@@ -249,3 +249,40 @@ def test_the_control_an_allowed_repo_drafts(forge_home):
                                   turn_runner=scripted_turn([]))
     assert drafts, "the control drafted nothing — the filter is broken"
     assert drafts[0].event["repo"] == "x/y"
+
+
+# ---- 7. a dry run on a host without `gh` reports, not crashes ---------------
+
+def test_a_dry_run_without_gh_reports_the_reason_instead_of_crashing(forge_home,
+                                                                    monkeypatch):
+    """`--dry-run` is the operator's pre-flight; a missing `gh` must be said.
+
+    Fails if the dry-run branch lets ``ForgeError`` escape: the operator
+    running the very command meant to check the allow-list before a real
+    pass gets a traceback instead of the reason, while the ``--once``
+    branch beside it already returns 2 and names it.
+
+    ``gh`` is forced absent by making the lookup return "" — not by
+    relying on what this host has installed.
+    """
+    from delfin.agent import forge_watch
+    from delfin.agent.cli import main
+
+    monkeypatch.setattr(forge_watch, "_gh_exe", lambda: "")
+    rc = main(["forge", "watch", "--repos", "x/y", "--dry-run"])
+    assert rc == 2, "a dry run without gh returned %r, not the refusal 2" % (rc,)
+
+
+def test_the_control_a_dry_run_with_gh_still_lists(forge_home, monkeypatch,
+                                                   capsys):
+    """The control: with `gh` present the dry run still does its job.
+
+    Fails if the refusal above swallowed the whole command — handling the
+    error must not turn a working dry run into a refusal.
+    """
+    from delfin.agent.cli import main
+
+    rc = main(["forge", "watch", "--repos", "x/y", "--dry-run"])
+    out = capsys.readouterr()
+    assert rc == 0, "the control dry run returned %r: %s" % (rc, out.err)
+    assert "forge watch:" in out.out
