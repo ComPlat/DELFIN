@@ -75,6 +75,13 @@ def _use_real_eln(monkeypatch, tmp_path):
     trust_store.forget_cached_keys()
     credentials.set_credential("CHEMOTION_API_TOKEN", "chemtoken_secret_XYZ",
                                store="file")
+    # This test measures the KEY=VALUE parameters reaching the tool, not the
+    # shape gate: a create is sent only for a captured shape
+    # (delfin.lab.eln_probe), so the precondition is established the way an
+    # operator establishes it.
+    from _eln_fake import seed_captures
+    monkeypatch.setenv("DELFIN_ELN_CAPTURE",
+                       seed_captures(tmp_path / "captures"))
     fake = FakeELN()
     real = sys.modules.get("delfin.lab.eln_tools") \
         or __import__("delfin.lab.eln_tools", fromlist=["execute"])

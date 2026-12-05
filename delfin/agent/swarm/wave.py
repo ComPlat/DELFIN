@@ -761,7 +761,7 @@ def _launch_resume(run: str, tid: str, *, note: str = "", fresh: bool = False,
     # the drain's launch never removed the re-written marker: the member ran
     # on and stayed "held as endpoint-failed" to every later tick, invisible
     # to ask, real-run and final forever (2026-12-03 review, probe B).
-    for _hold in ("endpoint_failed", "no_deliverable"):
+    for _hold in ("endpoint_failed", "no_deliverable", "dirty", "start_failed"):
         try:
             (run_dir(run) / f"{tid}.{_hold}").unlink()
         except FileNotFoundError:
@@ -958,6 +958,29 @@ def _scoped(cmd: list[str], cfg: dict) -> list[str]:
     return [*nice, *cmd]
 
 
+def _member_pin(cfg: dict | None = None) -> int:
+    """The thread count a member's start is pinned to.
+
+    ``calc_policy.default_threads`` on the member's own host, which is the one
+    place that number is decided (the agent's shell environment sets it from
+    the same call). The member's scope grants ``member_cpu`` -- 200 % -- so a
+    count above that only oversubscribes two cores: capped at the quota when
+    the quota is a whole number of cores, never below 1. 1 when the policy
+    cannot be consulted: never more than any host's unasked limit.
+    """
+    try:
+        from .. import calc_policy as _cp
+        n = int(_cp.default_threads(_cp.host_kind()))
+    except Exception:
+        return 1
+    try:
+        quota = str((cfg or {}).get("member_cpu") or "").strip().rstrip("%")
+        cores = max(1, int(round(float(quota) / 100.0)))
+    except (TypeError, ValueError):
+        cores = 1
+    return max(1, min(n, cores))
+
+
 #: What the harness's own environment must not hand a member's agent
 #: process: credentials and routes to them (a GitHub token, an SSH agent, an
 #: askpass helper), git configuration that would run programs, and Python
@@ -1004,6 +1027,25 @@ def _launch(run: str, task: dict, repo: Path, session: str = "") -> dict:
     for name in list(env):
         if name.startswith("VSCODE_") or name in _MEMBER_ENV_DROPPED:
             env.pop(name, None)
+    # The thread pin the member's start inherits, from the one source that
+    # decides it (calc_policy.default_threads: the user's own setting, else
+    # the allocation, else the unasked local limit). It was absent here, so a
+    # member started what its tick happened to carry -- and a tick under a
+    # systemd user unit carries none. Measured 2026-12-04 on a 384-core host:
+    # `import numpy` 302.7 ms unpinned against 82.6 ms at 1 thread, and the
+    # member's whole start 498 ms against 343 ms at the local limit of 4.
+    # numpy reaches a member's start through `delfin/tools/geometry_edit.py`
+    # and `delfin/agent/campaign.py` (both import it), and its BLAS sizes a
+    # thread pool per process, so an unpinned start asks for as many threads
+    # as the host has while the member's scope grants two cores. The start
+    # path for the 2026-12-04 defect is recorded UNVERIFIED in
+    # experiments/2026-12-04-member-startup-numpy.md: the pin's value does
+    # not depend on which importer carried numpy in.
+    # A value the tick already set wins: a person's own setting is theirs.
+    _pin = _member_pin(cfg)
+    for _name in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS",
+                  "NUMEXPR_NUM_THREADS"):
+        env.setdefault(_name, str(_pin))
     key = pick_key(str(task.get("provider") or ""), cfg)
     if key:
         from delfin.agent.credentials import load_credential
@@ -1351,6 +1393,71 @@ def _last_result(log: Path) -> dict:
     return {}
 
 
+#: The first line the agent emits once a turn is under way: the session id it
+#: will resume under. It appears BEFORE the turn's first model request
+#: (``cli.py``, right after the session id is settled) and AFTER the start-up
+#: notices a member's stream can carry (a permission refusal, a retry banner),
+#: so its presence is what tells "reached a turn" from "died on the way to one".
+#: A pinning test reads this line out of the product's own event writer and
+#: checks that it contains this text, so a renamed or reformatted session event
+#: fails the suite instead of making the marker silently stop matching.
+_SESSION_EVENT = '"type": "session"'
+
+
+def log_is_empty(log) -> bool:
+    """Whether a member has written anything at all yet.
+
+    A member that has written nothing is still starting: the agent's first
+    output (a start-up notice, then its session line) comes before any turn.
+    A log that cannot be read counts as empty -- the member wrote nothing
+    visible, which is the same reading.
+    """
+    try:
+        return not Path(log).read_text(errors="replace").strip()
+    except OSError:
+        return True
+
+
+def never_started(log) -> str:
+    """Why a member's ending is a START failure rather than the member's: "" if
+    the start got as far as a turn, else the start's own last line.
+
+    Two things are needed, and both are read from the member's log, which is
+    what the state has: the log carries NO ``{"type": "session"}`` line (the
+    agent's first event of a turn, ``cli.py``, right after the session id is
+    settled), and it DOES carry a start-up failure -- a Python traceback. That
+    combination is what an interrupt inside an import leaves: the process died
+    between ``Popen`` and its first turn, with its stack in the log (measured
+    2026-12-04: ``import numpy`` inside ``importlib._bootstrap``,
+    ``KeyboardInterrupt``).
+
+    Only the traceback, not the missing session line alone: a member killed
+    from outside by SIGKILL writes nothing at all, and that is an outside kill
+    the stage already resumes -- it must keep doing so, which is the case
+    ``test_a_member_killed_from_outside_is_resumed_not_finished`` pins.
+
+    The reason is the traceback's last line, so the report names what happened
+    (``KeyboardInterrupt``) instead of a generic "killed from outside".
+    """
+    try:
+        text = Path(log).read_text(errors="replace")
+    except OSError:
+        return ""
+    if _SESSION_EVENT in text:
+        return ""                    # a turn began: the member's ending is its own
+    lines = [x.strip() for x in text.splitlines() if x.strip()]
+    if not any(x.startswith("Traceback (most recent call last)") or
+               x.startswith("Traceback (most recent call last), ") for x in lines):
+        return ""                    # no start-up failure was written: not this case
+    if not lines:
+        return "exit before its first output line"
+    for line in reversed(lines):
+        if line.startswith('{"type": '):
+            continue                 # a stray event line, not the reason
+        return line[:200]
+    return "no reason in its log"
+
+
 def held_by_mass_failure(model: str) -> str | None:
     """Why this model may take no new member (``mass-failure`` /
     through any door -- the tick, the CLI, an orchestrator -- refuses the
@@ -1429,7 +1536,7 @@ def resume(run: str, tid: str, note: str = "", *, fresh: bool = False,
     # the launch itself (2026-12-03 review, probe B: the marker the drain
     # left behind made the member "held as endpoint-failed" to every later
     # tick, invisible forever).
-    for _hold in ("endpoint_failed", "no_deliverable"):
+    for _hold in ("endpoint_failed", "no_deliverable", "dirty", "start_failed"):
         try:
             (run_dir(run) / f"{tid}.{_hold}").unlink()
         except FileNotFoundError:
@@ -1570,6 +1677,12 @@ def status(run: str) -> dict:
         a = st["agents"].get(tid)
         d = run_dir(run)
         marks = [m for m in ("asked", "realrun", "final") if (d / f"{tid}.{m}").exists()]
+        # A held-dirty member is shown as one: its row carries the marker that
+        # says why it is not final (state ``dirty``, below), so a person
+        # reading ``wave status`` sees the member the stage held rather than
+        # an "ended" row that looks like finished work.
+        if (d / f"{tid}.dirty").exists():
+            marks.append("dirty")
         # A person's stop is a mark of its own, and it outranks "ended":
         # both have a dead pid, and telling them apart is the whole point.
         held = stopped_by_a_person(run, tid)
@@ -1609,16 +1722,33 @@ def status(run: str) -> dict:
         # nothing: visible, never counted done.
         epf = (d / f"{tid}.endpoint_failed").exists()
         nd = (d / f"{tid}.no_deliverable").exists()
+        # A dirty hold (ended twice with work its worktree still carried and
+        # its branch did not -- package dty) says the same: the work exists,
+        # nobody has taken it, and the row names the files. Read from the
+        # marker the stage wrote, not by asking git again: the status of a
+        # run of thirty members is one window on a running system, and the
+        # marker is what the hold IS.
+        dy = (d / f"{tid}.dirty").exists()
+        sf = (d / f"{tid}.start_failed").exists()
         state = ("stopped" if held else
                  "endpoint-failed" if epf else
+                 "start-failed" if sf else
                  "no-deliverable" if nd else
+                 "dirty" if dy else
                  "running" if alive(a["pid"]) else "ended")
-        rows.append({"id": tid, "state": state,
-                     "pid": a["pid"], "branch": a["branch"], "commits": commits, "dirty": dirty,
-                     "pr_md": _member_file(wt, "scratch/PR.md"),
-                     "stop_reason": res.get("stop_reason"), "error": (res.get("error") or "")[:200],
-                     "resumes": a.get("resumes", 0), "marks": marks, "idle_min": idle_min,
-                     "provider": t.get("provider"), "model": t.get("model")})
+        row = {"id": tid, "state": state,
+               "start_failed": ((d / f"{tid}.start_failed").read_text().strip()[:200]
+                                if sf else ""),
+               "pid": a["pid"], "branch": a["branch"], "commits": commits, "dirty": dirty,
+               "pr_md": _member_file(wt, "scratch/PR.md"),
+               "stop_reason": res.get("stop_reason"), "error": (res.get("error") or "")[:200],
+               "resumes": a.get("resumes", 0), "marks": marks, "idle_min": idle_min,
+               "provider": t.get("provider"), "model": t.get("model")}
+        if dy:
+            row["uncommitted"] = [p for p in
+                                  (d / f"{tid}.dirty").read_text(errors="replace").splitlines()
+                                  if p.strip()]
+        rows.append(row)
     return {"run": run, "root": str(run_dir(run)), "priority": priority(run),
             "packages": packages(run), "members": rows,
             "model_holds": _model_holds_for_status(),
@@ -1669,6 +1799,8 @@ def packages(run: str) -> list[dict]:
             row["integrator"]["commits"] = n
             if (d / f"{tid}.integrator_empty").exists():
                 row["decision"] = "integrator-empty: handed on with the best arm named"
+            elif (d / f"{tid}.dirty").exists():
+                row["decision"] = "held as dirty: its uncommitted work is named, not handed on"
             elif (d / f"{tid}.empty_resumed").exists() \
                     and not (d / f"{tid}.final").exists():
                 row["decision"] = "resumed with an empty branch"
@@ -1677,7 +1809,8 @@ def packages(run: str) -> list[dict]:
             continue
         for pkg, row in out.items():
             if tid.startswith(f"{pkg}-a"):
-                row["arms"].append({"id": tid, "commits": n, "branch": a["branch"]})
+                row["arms"].append({"id": tid, "commits": n, "branch": a["branch"],
+                                    "dirty": (d / f"{tid}.dirty").exists()})
     for row in out.values():
         row["arms_with_commits"] = sum(1 for x in row["arms"] if x["commits"])
     return [out[pkg] for pkg in sorted(out)]
