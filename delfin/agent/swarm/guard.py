@@ -560,32 +560,31 @@ def find_stalls(lim: dict | None = None, now: float | None = None) -> list[dict]
             if isinstance(started, (int, float)) and started > last:
                 last = float(started)
             idle = (now - last) / 60
-            if idle >= float(lim["stall_silent_min"]):
-                # A member whose log is still EMPTY has not reached a turn yet:
-                # its start-up is still going, and that is not a silent answer
-                # (a stalled model turn). The two get different budgets and
-                # different names -- an import that took a minute was reported
-                # as a silent ANSWER (measured 2026-12-04: 8 member logs hung in
-                # `import numpy`). Past the start-up budget it is still its own
-                # kind, never a silent answer.
-                #
-                # "Empty" and not "no session line": the agent writes its
-                # start-up notices (a refused permission, a retry banner) before
-                # the session line, so a log with content has said where it is,
-                # and a member killed from outside is the outside-kill case the
-                # stage owns -- not a start-up.
-                empty = wave.log_is_empty(a["log"])
-                up_min = (now - float(started)) / 60 if isinstance(started, (int, float)) else idle
-                if not empty:
-                    out.append({**at, "kind": "silent", "min": round(idle),
-                                "why": "alive, nothing written to its log"})
-                elif up_min >= float(lim["stall_start_min"]):
+            # A member whose log is still EMPTY has not reached a turn yet: its
+            # start-up is still going, and that is not a silent answer (a
+            # stalled model turn). The two get different budgets and different
+            # names -- an import that took a minute was reported as a silent
+            # ANSWER (measured 2026-12-04: 8 member logs hung in `import
+            # numpy`). Its own budget is checked on its own, not behind the
+            # silent one: a start that hangs is named after stall_start_min,
+            # not after stall_silent_min. A start still within its budget is
+            # not a stall and raises nothing.
+            #
+            # "Empty" and not "no session line": the agent writes its start-up
+            # notices (a refused permission, a retry banner) before the session
+            # line, so a log with content has said where it is, and a member
+            # killed from outside is the outside-kill case the stage owns --
+            # not a start-up.
+            if wave.log_is_empty(a["log"]):
+                up_min = ((now - float(started)) / 60
+                          if isinstance(started, (int, float)) else idle)
+                if up_min >= float(lim["stall_start_min"]):
                     out.append({**at, "kind": "start-hung", "min": round(up_min),
                                 "why": "still starting: its log is empty and its "
                                        "start-up budget is spent"})
-                else:
-                    out.append({**at, "kind": "starting", "min": round(up_min),
-                                "why": "in its start-up: nothing written yet"})
+            elif idle >= float(lim["stall_silent_min"]):
+                out.append({**at, "kind": "silent", "min": round(idle),
+                            "why": "alive, nothing written to its log"})
     return out
 
 

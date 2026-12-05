@@ -219,22 +219,52 @@ def _plant_live(waves, run, tid, brief, log_text, age_s):
     return wave.load_state(run)["agents"][tid]
 
 
-def test_a_member_that_died_before_its_first_turn_is_a_start_failure(waves):
+def test_a_member_that_died_before_its_first_turn_is_started_again_once(
+        waves, monkeypatch):
     """RED on origin/main: the ending was an outside kill -- one error resume
-    spent, and nothing said the start failed."""
+    spent, and nothing said the start failed. The first start failure is the
+    host's: the member is started again, fresh, and no error resume is spent."""
     _plant_dead(waves, "r3", "a", "die-before-turn")
+    calls = []
+    monkeypatch.setattr(wave, "resume", lambda run, tid, note="", **kw: (
+        calls.append((run, tid, note, kw)) or {"run": run, "id": tid,
+                                                "resumed": True}))
     done = stages.advance("r3")
     row = next(r for r in done if r["id"] == "a")
-    assert row["did"] == "start failed", row
+    assert row["did"] == "started again", row
     assert "KeyboardInterrupt" in row["why"], row["why"]
-    # No error resume was spent: this ending is not the member's.
+    assert len(calls) == 1 and calls[0][3].get("fresh") is True, calls
     assert not (wave.run_dir("r3") / "a.error_resumes").exists()
-    assert (wave.run_dir("r3") / "a.start_failed").exists()
-    # And the status a person reads says so, with the reason.
-    status = wave.status("r3")
+    assert not (wave.run_dir("r3") / "a.start_failed").exists()
+
+
+def test_a_second_start_failure_is_held_and_a_resume_clears_the_hold(
+        waves, monkeypatch):
+    """A start that fails again is held, visible with its reason; it is not
+    restarted forever, and a person's resume lifts the hold."""
+    _plant_dead(waves, "r7", "a", "die-before-turn")
+    calls = []
+    real_resume = wave.resume
+    monkeypatch.setattr(wave, "resume", lambda run, tid, note="", **kw: (
+        calls.append(tid) or {"run": run, "id": tid, "resumed": True}))
+    stages.advance("r7")                       # first failure: started again
+    done = stages.advance("r7")                # still no turn: held
+    row = next(r for r in done if r["id"] == "a")
+    assert row["did"] == "start failed", row
+    assert calls == ["a"], "a second start failure must not restart again"
+    assert (wave.run_dir("r7") / "a.start_failed").exists()
+    status = wave.status("r7")
     member = next(m for m in status["members"] if m["id"] == "a")
     assert member["state"] == "start-failed", member["state"]
     assert "KeyboardInterrupt" in member["start_failed"], member["start_failed"]
+    monkeypatch.setattr(wave, "resume", real_resume)
+    # The person's resume: the hold markers are cleared before the launch is
+    # decided, so the row stops saying start-failed once it goes on.
+    monkeypatch.setattr(wave, "_launch_resume", lambda *a, **k: {"resumed": True})
+    monkeypatch.setattr(wave, "_queue_resume", lambda *a, **k: {"resumed": False,
+                                                                 "why": "queued"})
+    wave.resume("r7", "a", "go on", after_stop=True)
+    assert not (wave.run_dir("r7") / "a.start_failed").exists()
 
 
 def test_a_member_killed_during_its_first_turn_is_still_an_outside_kill(waves):
@@ -262,12 +292,12 @@ _SESSION_LINE = (json.dumps({"type": "session", "session_id": "sX"}) + "\n")
 
 def test_a_start_that_has_not_finished_is_not_a_silent_answer(waves):
     """RED on origin/main: a member still in its start-up was reported as
-    ``kind: "silent"`` -- an import read as a stalled model turn."""
+    ``kind: "silent"`` -- an import read as a stalled model turn. Within its
+    start-up budget it is not a stall at all: nothing is raised."""
     lim = dict(guard._limits(), stall_silent_min=0.0, stall_start_min=60.0)
     a = _plant_live(waves, "r5", "c", "quiet", "", 120.0)
     found = [s for s in guard.find_stalls(lim) if s["run"] == "r5" and s["id"] == "c"]
-    assert found, "the member was not reported at all"
-    assert {s["kind"] for s in found} == {"starting"}, found
+    assert found == [], found
     assert wave.alive(a["pid"])
     wave.stop("r5")
 
@@ -275,7 +305,9 @@ def test_a_start_that_has_not_finished_is_not_a_silent_answer(waves):
 def test_a_start_past_its_own_budget_is_named_as_such(waves):
     """The other side of the same rule: past the start-up budget the report
     says start-hung, still never a silent answer."""
-    lim = dict(guard._limits(), stall_silent_min=0.0, stall_start_min=1.0)
+    # The silent budget is far away: the start budget is checked on its own,
+    # so a hung start is named after ITS budget, not after the silent one.
+    lim = dict(guard._limits(), stall_silent_min=600.0, stall_start_min=1.0)
     _plant_live(waves, "r6", "d", "quiet", "", 600.0)
     found = [s for s in guard.find_stalls(lim) if s["run"] == "r6" and s["id"] == "d"]
     assert found and {s["kind"] for s in found} == {"start-hung"}, found

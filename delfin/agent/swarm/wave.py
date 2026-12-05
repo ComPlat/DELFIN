@@ -712,7 +712,7 @@ def _launch_resume(run: str, tid: str, *, note: str = "", fresh: bool = False,
     # the drain's launch never removed the re-written marker: the member ran
     # on and stayed "held as endpoint-failed" to every later tick, invisible
     # to ask, real-run and final forever (2026-12-03 review, probe B).
-    for _hold in ("endpoint_failed", "no_deliverable"):
+    for _hold in ("endpoint_failed", "no_deliverable", "start_failed"):
         try:
             (run_dir(run) / f"{tid}.{_hold}").unlink()
         except FileNotFoundError:
@@ -889,6 +889,7 @@ def member_argv(run: str, task: dict, *, session: str = "", cfg: dict | None = N
 def _scoped(cmd: list[str], cfg: dict) -> list[str]:
     """The member in a scope of the swarm slice where a user service manager
     runs one, at the lowest CPU and I/O priority everywhere.
+
     ``OOMPolicy=continue``: a command the member runs that outgrows the
     scope's memory is killed, and the member lives on to read exit 137. The
     default (stop) ended the whole scope on that kill, so a full test suite
@@ -1406,7 +1407,7 @@ def resume(run: str, tid: str, note: str = "", *, fresh: bool = False,
     # the launch itself (2026-12-03 review, probe B: the marker the drain
     # left behind made the member "held as endpoint-failed" to every later
     # tick, invisible forever).
-    for _hold in ("endpoint_failed", "no_deliverable"):
+    for _hold in ("endpoint_failed", "no_deliverable", "start_failed"):
         try:
             (run_dir(run) / f"{tid}.{_hold}").unlink()
         except FileNotFoundError:
