@@ -1,0 +1,335 @@
+"""Oracles: a cheap RDKit score, and the wrapper that enforces the budget.
+
+Two shipped oracles, both RDKit descriptors and both cheap, so the minimal
+path needs no compute:
+
+``qed``
+    RDKit's quantitative estimate of drug-likeness, 0..1, higher is better.
+``penalised_logp``
+    ``-|logP - 2.0|``: a Lipinski-shaped target, higher (closer to zero) is
+    better. Registered because a second oracle is what shows the registry
+    is a registry and not a switch statement.
+
+The budget, the cache and the failure rule are NOT implemented by either.
+They are implemented once, in :class:`BudgetedOracle`, which the run wraps
+around whatever oracle it was given. That is the seam an xTB or DFT oracle
+uses later: register the scoring function, inherit the guarantees.
+
+What the wrapper guarantees, in the terms the conformance tests check:
+
+* ``score`` never makes more than ``budget`` real oracle calls; the
+  (``budget + 1``)-th raises :class:`~delfin.chemdarwin.types.BudgetExhausted`
+  instead of evaluating.
+* A canonical SMILES that was already evaluated is answered from the cache:
+  ``calls`` does not move, ``hits`` does.
+* An oracle that raises, or returns something that is not a finite float,
+  is recorded as a FAILURE: ``score`` raises
+  :class:`~delfin.chemdarwin.types.OracleFailure` and the failure is
+  neither cached as a number nor counted as a score. A failed evaluation is
+  never a number, which is the difference between a GA that reports a
+  molecule as bad and one that reports it as unmeasured.
+* The calls are recorded with provenance -- the canonical SMILES, the
+  oracle name, whether it was a cache hit, and (on failure) the reason -- so
+  a run record says what was actually computed.
+"""
+
+from __future__ import annotations
+
+import math
+from pathlib import Path
+
+from rdkit import Chem
+from rdkit.Chem import AllChem, Crippen, QED
+
+from .molecule import canonical, mol_from_smiles
+from .registry import check_registrations, register_oracle
+from .types import BudgetExhausted, Candidate, OracleFailure, OracleUnavailable
+
+from delfin.tools._types import StepStatus
+
+__all__ = ["BudgetedOracle", "OracleCall", "PenalisedLogP", "QEDOracle",
+           "XtbGapOracle"]
+
+
+class OracleCall:
+    """One recorded call of the wrapper, for the run record."""
+
+    __slots__ = ("smiles", "oracle", "cached", "value", "reason")
+
+    def __init__(self, smiles: str, oracle: str, *, cached: bool,
+                 value: float | None = None, reason: str = "") -> None:
+        self.smiles = smiles
+        self.oracle = oracle
+        self.cached = cached
+        self.value = value
+        self.reason = reason
+
+    def as_dict(self) -> dict:
+        out = {"smiles": self.smiles, "oracle": self.oracle,
+               "cached": self.cached}
+        if self.reason:
+            out["reason"] = self.reason
+        else:
+            out["value"] = self.value
+        return out
+
+
+@register_oracle
+class QEDOracle:
+    """RDKit QED, higher is better. Cheap: no quantum chemistry at all."""
+
+    name = "qed"
+
+    def score(self, candidate: Candidate) -> float:
+        mol = mol_from_smiles(candidate.smiles)
+        if mol is None:
+            raise OracleFailure(f"{candidate.smiles!r} is not a molecule")
+        return float(QED.qed(mol))
+
+
+@register_oracle
+class PenalisedLogP:
+    """``-|crippen logP - 2.0|``: zero at the Lipinski optimum, negative away.
+
+    The second oracle exists so the registry is exercised with two entries of
+    genuinely different shape (absolute vs. distance to a target); a
+    contributor adding an xTB energy lands in the same slot.
+    """
+
+    name = "penalised_logp"
+    target = 2.0
+
+    def score(self, candidate: Candidate) -> float:
+        mol = mol_from_smiles(candidate.smiles)
+        if mol is None:
+            raise OracleFailure(f"{candidate.smiles!r} is not a molecule")
+        return -abs(float(Crippen.MolLogP(mol)) - self.target)
+
+
+@register_oracle
+class XtbGapOracle:
+    """An xTB measurement behind the same seam as the two cheap descriptors.
+
+    This is the glue the two packages needed and did not have. The GA hands an
+    oracle a :class:`Candidate` -- a SMILES string -- while
+    :class:`delfin.agent.chemdarwin.oracle.XtbOracle` measures an xyz file, so
+    the missing piece was the SMILES -> geometry step, named here and nowhere
+    else:
+
+    1. canonicalise the candidate and embed it to a 3D xyz with RDKit;
+    2. hand that file to ``XtbOracle.measure``;
+    3. map its three-outcome answer onto the GA's contract -- SUCCESS becomes
+       the number, SKIPPED and FAILED both become an :class:`OracleFailure`,
+       because a candidate that was not measured must never be scored.
+
+    The budget and the cache are NOT implemented here: ``Run`` wraps this
+    oracle in :class:`BudgetedOracle` like any other, which is what
+    "register the scoring function, inherit the guarantees" means. A repeat
+    therefore costs no measurement and writes no second geometry.
+
+    Args:
+        runner: the measurement callable, forwarded to ``XtbOracle``. Tests
+            pass a fake; ``None`` means the registered ``xtb_sp`` adapter.
+        work_root: where the embedded geometry is written. One file per
+            canonical SMILES, so a re-run can inspect what was measured.
+        charge, mult, method, property_name, cores: forwarded unchanged.
+
+    NOT built here: a conformer search. One embedded conformer is enough for
+    the foundation -- it demonstrates the seam without claiming the number is
+    the molecule's best geometry, which a contributed oracle must decide for
+    itself.
+    """
+
+    name = "xtb_gap"
+
+    def __init__(self, *, runner=None, work_root, charge: int = 0,
+                 mult: int = 1, method: str = "gfn2",
+                 property_name: str = "homo_lumo_gap_eV",
+                 cores: int = 1, timeout_s: int | None = None,
+                 gate=None) -> None:
+        # Imported here, not at module scope: the agent package is heavier
+        # than this one and a run of the RDKit oracles must not pay for it.
+        from delfin.agent.chemdarwin.oracle import XtbOracle
+
+        # Required, with no cwd default. Measured: with a cwd default, the
+        # conformance suite's "every registered oracle scores CCO" case drove
+        # a real xTB run and wrote CCO.xyz, xtb_sp.out and five more files
+        # into the checkout. An oracle that measures with a binary must be
+        # told where to write, so a caller that did not think about it cannot
+        # scatter a run into whatever directory it happened to be in.
+        if work_root is None:
+            raise ValueError(
+                "work_root is required: the embedded geometry and the xTB run "
+                "go there, and defaulting to the current directory scattered "
+                "them into the caller's checkout")
+        self.work_root = Path(work_root)
+        self._xtb = XtbOracle(runner=runner, charge=charge, mult=mult,
+                              method=method, property_name=property_name,
+                              cores=cores, timeout_s=timeout_s)
+        # ``gate(geometry, work_dir) -> str``: "" admits the measurement,
+        # anything else is the refusal. The CLI passes the calculation
+        # policy here, so every xTB launch is judged like any other.
+        self._gate = gate
+        self._geometries: dict[str, Path] = {}
+
+    def score(self, candidate: Candidate) -> float:
+        """The declared property for *candidate*, or ``OracleFailure``."""
+        key = canonical(candidate.smiles)
+        if key is None:
+            raise OracleFailure(
+                f"{candidate.smiles!r} is not a molecule, so there is nothing "
+                f"to measure")
+        why = self._xtb.unavailable()
+        if why:
+            # Nothing is written for a measurement that cannot happen here.
+            raise OracleUnavailable(why)
+        geometry = self._geometry(key)
+        if self._gate is not None:
+            refused = self._gate(geometry, geometry.parent)
+            if refused:
+                raise OracleUnavailable(
+                    f"the calculation policy refused the xTB run: {refused}")
+        result = self._xtb.measure(geometry.parent, geometry=geometry)
+        if result.status is StepStatus.SKIPPED:
+            raise OracleUnavailable(result.error or "no xTB measurement")
+        if result.status is not StepStatus.SUCCESS or result.value is None:
+            # SKIPPED and FAILED are the same thing to a search loop: no
+            # number. The seam's reason is kept so the run's failures list
+            # says which of the two it was.
+            raise OracleFailure(result.error or "no xTB measurement")
+        return float(result.value)
+
+    def _geometry(self, key: str) -> Path:
+        """The xyz for canonical *key*, embedded once and reused."""
+        known = self._geometries.get(key)
+        if known is not None:
+            return known
+        mol = mol_from_smiles(key)
+        if mol is None:
+            raise OracleFailure(f"{key!r} is not a molecule")
+        mol = Chem.AddHs(mol)
+        if AllChem.EmbedMolecule(mol, randomSeed=0xF00D) != 0:
+            raise OracleFailure(f"{key!r} could not be embedded in 3D")
+        # One directory per structure: xTB writes its restart and output files
+        # into the directory it runs in, and in a shared one each candidate
+        # started from the previous molecule's restart (measured: CC(C)O after
+        # CCCO 12.432272 eV, fresh 12.432251 eV) and overwrote its output.
+        stem = _safe_name(key)
+        root = self.work_root / stem
+        root.mkdir(parents=True, exist_ok=True)
+        path = root / f"{stem}.xyz"
+        path.write_text(_xyz_block(mol), encoding="utf-8")
+        self._geometries[key] = path
+        return path
+
+
+def _safe_name(key: str) -> str:
+    """A filesystem-safe stem for a canonical SMILES."""
+    out = []
+    for char in key:
+        if char.isalnum():
+            out.append(char)
+        else:
+            out.append(f"_{ord(char):x}")
+    return "".join(out)[:80] or "molecule"
+
+
+def _xyz_block(mol) -> str:
+    """The xyz text for a molecule with explicit hydrogens."""
+    conf = mol.GetConformer()
+    lines = [str(mol.GetNumAtoms()), ""]
+    for index, atom in enumerate(mol.GetAtoms()):
+        pos = conf.GetAtomPosition(index)
+        lines.append(f"{atom.GetSymbol():2s} {pos.x:12.6f} {pos.y:12.6f} "
+                     f"{pos.z:12.6f}")
+    return "\n".join(lines) + "\n"
+
+
+class BudgetedOracle:
+    """The run's view of an oracle: budget, cache, failure discipline.
+
+    Constructed by :class:`delfin.chemdarwin.run.Run` around the registered
+    oracle, so an oracle author writes only ``score``.
+    """
+
+    def __init__(self, oracle, budget: int) -> None:
+        if budget < 0:
+            raise ValueError("an oracle budget cannot be negative")
+        self.oracle = oracle
+        self.name = getattr(oracle, "name", type(oracle).__name__)
+        self.budget = int(budget)
+        self.calls: list[OracleCall] = []
+        self._cache: dict[str, float] = {}
+        self._failures: dict[str, str] = {}
+
+    # -- what the run and the tests read -------------------------------
+    @property
+    def used(self) -> int:
+        """Real (uncached) evaluations made so far."""
+        return sum(1 for call in self.calls if not call.cached)
+
+    @property
+    def hits(self) -> int:
+        """Answers served from the cache."""
+        return sum(1 for call in self.calls if call.cached)
+
+    @property
+    def remaining(self) -> int:
+        return max(0, self.budget - self.used)
+
+    @property
+    def exhausted(self) -> bool:
+        return self.used >= self.budget
+
+    def score(self, candidate: Candidate) -> float:
+        """The score for *candidate*, from the cache when it was seen.
+
+        Raises :class:`OracleFailure` when the evaluation produced no number
+        (including on a repeat of a candidate that failed before -- the
+        failure is remembered, not retried, so a broken input cannot eat the
+        budget), and :class:`BudgetExhausted` when there is no budget left.
+        """
+        key = canonical(candidate.smiles) or candidate.smiles
+        if key in self._cache:
+            value = self._cache[key]
+            self.calls.append(OracleCall(key, self.name, cached=True,
+                                         value=value))
+            return value
+        if key in self._failures:
+            reason = self._failures[key]
+            self.calls.append(OracleCall(key, self.name, cached=True,
+                                         reason=reason))
+            raise OracleFailure(reason)
+        if self.used >= self.budget:
+            raise BudgetExhausted(
+                f"the {self.name} oracle had a budget of {self.budget} "
+                f"evaluations and all of them are spent"
+            )
+        try:
+            value = self.oracle.score(candidate)
+        except OracleUnavailable:
+            # Not this candidate's failure and not a spent evaluation: the run
+            # stops on it (Run.execute), and nothing is remembered against the
+            # candidate, which may well measure on a machine that can.
+            raise
+        except OracleFailure as exc:
+            return self._failed(key, str(exc))
+        except Exception as exc:
+            return self._failed(key, f"{type(exc).__name__}: {exc}")
+        if not isinstance(value, (int, float)) or isinstance(value, bool):
+            return self._failed(
+                key, f"the oracle returned {value!r}, which is not a number")
+        as_float = float(value)
+        if not math.isfinite(as_float):
+            return self._failed(
+                key, f"the oracle returned {as_float!r}, which is not finite")
+        self._cache[key] = as_float
+        self.calls.append(OracleCall(key, self.name, cached=False,
+                                     value=as_float))
+        return as_float
+
+    def _failed(self, key: str, reason: str) -> float:
+        self._failures[key] = reason
+        self.calls.append(OracleCall(key, self.name, cached=False,
+                                     reason=reason))
+        raise OracleFailure(reason)
