@@ -40,7 +40,7 @@ from . import operators as _operators  # registers the shipped operators
 from . import selectors as _selectors  # registers the shipped selector
 from .molecule import canonical
 from .oracles import BudgetedOracle
-from .registry import get_operator, get_oracle, get_selector
+from .registry import check_registrations, get_operator, get_oracle, get_selector
 from .types import (
     BudgetExhausted,
     Candidate,
@@ -52,22 +52,43 @@ __all__ = ["Run", "RunConfig", "run_record"]
 
 SCHEMA_VERSION = 1
 
+# Every registering module above has now been imported, so this is the first
+# point where the check sees the finished stores. A guard that nothing runs is
+# what the base had; this one refuses a mis-named registration at import.
+check_registrations()
+
 
 class RunConfig:
     """What one run is asked to do. Plain data, no behaviour."""
 
     __slots__ = ("seed", "budget", "oracle", "selectors_population",
-                 "parents_per_generation", "seeds")
+                 "parents_per_generation", "breed_retries", "seeds")
 
     def __init__(self, *, seed: int, budget: int, oracle: str,
                  seeds: list[str], population: int = 8,
-                 parents_per_generation: int = 2) -> None:
+                 parents_per_generation: int | None = None,
+                 breed_retries: int = 3) -> None:
         self.seed = int(seed)
         self.budget = int(budget)
         self.oracle = oracle
         self.seeds = list(seeds)
         self.selectors_population = int(population)
-        self.parents_per_generation = int(parents_per_generation)
+        # ``None`` means "as many as the population", which is what the base
+        # did -- the field was written and never read, so every run selected
+        # ``selectors_population`` parents. Defaulting it to a smaller number
+        # here would silently narrow the search of every existing caller
+        # (measured: 9 oracle calls became 5), so the old behaviour is the
+        # default and the field is only live when somebody sets it.
+        self.parents_per_generation = (
+            self.selectors_population if parents_per_generation is None
+            else int(parents_per_generation)
+        )
+        # How many times a generation may be re-drawn before the run reports
+        # itself stuck. Three, not one: the first draw of a small population
+        # repeats often (measured on the base: the first breeding generation
+        # exhausted the operators' novel children), and a retry costs no
+        # oracle calls -- the budget is spent only on scored candidates.
+        self.breed_retries = int(breed_retries)
 
 
 class Run:
@@ -94,17 +115,30 @@ class Run:
         self.generations: list[dict] = []
         self.failures: list[dict] = []
         self.rejected_children = 0
+        # Why the loop ended. Set by execute(), so a caller that read only the
+        # record does not have to know that a 'stopped' key in the last
+        # generation was the run's verdict.
+        self.stopped = ""
 
     # -- the loop ------------------------------------------------------
     def execute(self) -> dict:
-        """Run until the budget is spent or nothing new can be proposed."""
+        """Run until the budget is spent or nothing new can be proposed.
+
+        An empty generation is not the end: a small population draws the same
+        parents often enough that one draw can repeat itself, so the proposal
+        is retried up to :attr:`RunConfig.breed_retries` times -- with parents
+        re-selected each round, which is what makes the retry a different draw
+        and not the same one again -- before the run says it is stuck. The
+        base broke out for good on the first empty generation, which is why a
+        budget of 100000 stopped after five oracle calls.
+        """
         self._seed_population()
         index = 0
         while not self.oracle.exhausted:
-            children, proposed = self._breed()
+            children, proposed, attempts = self._breed_with_retries()
             if not children:
-                # Nothing valid can be proposed any more. Recording why is
-                # the point: a run that stops early must say so.
+                # Every retry was empty. Recording why is the point: a run
+                # that stops early must say so, and say how hard it tried.
                 self.generations.append({
                     "index": index,
                     "children_proposed": proposed,
@@ -115,13 +149,37 @@ class Run:
                     if self.population else "",
                     "best_score": self.population[0][1]
                     if self.population else None,
+                    "retries_used": attempts - 1,
                     "stopped": "no valid offspring",
                 })
+                self.stopped = "no_valid_offspring"
                 break
             record = self._score_generation(index, children, proposed)
+            record["retries_used"] = attempts - 1
             self.generations.append(record)
             index += 1
+        else:
+            # The while condition ended it: the budget, not the operators.
+            self.stopped = "budget_exhausted"
         return self.record()
+
+    def _breed_with_retries(self) -> tuple[list[Candidate], int, int]:
+        """Breed, re-drawing parents while the proposal comes back empty.
+
+        Returns the valid children, the raw product count, and how many
+        attempts it took (1 when the first draw bred something). Nothing is
+        appended to the population here, so a failed attempt costs no budget.
+        """
+        proposed = 0
+        attempts = 0
+        limit = max(1, self.config.breed_retries)
+        while attempts < limit:
+            attempts += 1
+            children, this_round = self._breed()
+            proposed += this_round
+            if children:
+                return children, proposed, attempts
+        return [], proposed, attempts
 
     def _seed_population(self) -> None:
         for smiles in self.config.seeds:
@@ -143,9 +201,12 @@ class Run:
         """
         if not self.population:
             return [], 0
-        wanted = max(2, self.config.selectors_population)
+        # Two different numbers, which the base conflated: how many parents a
+        # generation selects, and how many proposals it attempts.
+        # ``parents_per_generation`` had no reader before this.
+        wanted_parents = max(2, self.config.parents_per_generation)
         parents = self.selector.select(
-            self.population, wanted, self.rng)
+            self.population, wanted_parents, self.rng)
         known = {candidate.smiles for candidate, _ in self.population}
         children: list[Candidate] = []
         proposed = 0
@@ -229,6 +290,7 @@ class Run:
             "budget": self.config.budget,
             "budget_used": self.oracle.used,
             "budget_remaining": self.oracle.remaining,
+            "stopped": self.stopped,
             "cache_hits": self.oracle.hits,
             "oracle": self.oracle.name,
             "selector": self.selector.name,

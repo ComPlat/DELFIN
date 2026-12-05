@@ -19,24 +19,42 @@ must reject -- an unsanitised Mol would carry it into the population.
 
 from __future__ import annotations
 
-from rdkit import Chem, RDLogger
+from rdkit import Chem, rdBase
 
-# RDKit writes parse errors to stderr by default. A GA proposes a lot of
-# molecules, most of them invalid on purpose (that is what the validity
-# filter is for), so the noise is switched off once here rather than
-# filtered per call.
-RDLogger.DisableLog("rdApp.*")
+__all__ = ["canonical", "mol_from_smiles"]
 
-__all__ = ["canonical", "mol_from_smiles", "valid_smiles"]
+
+def _parse(smiles: str):
+    """Parse with RDKit's parser noise blocked FOR THIS CALL only.
+
+    ``RDLogger.DisableLog("rdApp.*")`` was called at import time before this,
+    which switched the logging off process-wide: every other module in the
+    process lost RDKit's parse diagnostics because it imported this one. The
+    block is now scoped to the call that needs it -- a GA proposes many
+    invalid molecules on purpose and none of that is worth a line of stderr.
+
+    ``BlockLogs`` comes from ``rdBase``, not ``RDLogger``: the latter has no
+    such name, and a bare ``except Exception`` around it turned that mistake
+    into every molecule reading as invalid.
+    """
+    with rdBase.BlockLogs():
+        return Chem.MolFromSmiles(smiles)
 
 
 def mol_from_smiles(smiles: str) -> "Chem.Mol | None":
-    """A sanitised molecule, or ``None`` (never an exception)."""
+    """A sanitised molecule, or ``None`` (never an exception).
+
+    Only RDKit's own parse/valence failures become ``None``. A ``TypeError``
+    or ``AttributeError`` from this module is a bug here, not an invalid
+    molecule, and must not be swallowed -- a bare ``except Exception`` made a
+    broken logger import read as "every SMILES is invalid", which the tests
+    caught only because the molecules stopped parsing.
+    """
     if not smiles or not isinstance(smiles, str):
         return None
     try:
-        return Chem.MolFromSmiles(smiles)
-    except Exception:  # RDKit raises on a few pathological inputs
+        return _parse(smiles)
+    except (ValueError, RuntimeError):  # RDKit raises these on bad input
         return None
 
 
@@ -49,8 +67,3 @@ def canonical(smiles: str) -> str | None:
         return Chem.MolToSmiles(Chem.RemoveHs(mol), canonical=True)
     except Exception:
         return None
-
-
-def valid_smiles(smiles: str) -> bool:
-    """Whether *smiles* is a molecule this package can score."""
-    return canonical(smiles) is not None

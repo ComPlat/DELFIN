@@ -36,14 +36,19 @@ What the wrapper guarantees, in the terms the conformance tests check:
 from __future__ import annotations
 
 import math
+from pathlib import Path
 
-from rdkit.Chem import Crippen, QED
+from rdkit import Chem
+from rdkit.Chem import AllChem, Crippen, QED
 
 from .molecule import canonical, mol_from_smiles
-from .registry import register_oracle
+from .registry import check_registrations, register_oracle
 from .types import BudgetExhausted, Candidate, OracleFailure
 
-__all__ = ["BudgetedOracle", "OracleCall", "PenalisedLogP", "QEDOracle"]
+from delfin.tools._types import StepStatus
+
+__all__ = ["BudgetedOracle", "OracleCall", "PenalisedLogP", "QEDOracle",
+           "XtbGapOracle"]
 
 
 class OracleCall:
@@ -99,6 +104,126 @@ class PenalisedLogP:
         if mol is None:
             raise OracleFailure(f"{candidate.smiles!r} is not a molecule")
         return -abs(float(Crippen.MolLogP(mol)) - self.target)
+
+
+@register_oracle
+class XtbGapOracle:
+    """An xTB measurement behind the same seam as the two cheap descriptors.
+
+    This is the glue the two packages needed and did not have. The GA hands an
+    oracle a :class:`Candidate` -- a SMILES string -- while
+    :class:`delfin.agent.chemdarwin.oracle.XtbOracle` measures an xyz file, so
+    the missing piece was the SMILES -> geometry step, named here and nowhere
+    else:
+
+    1. canonicalise the candidate and embed it to a 3D xyz with RDKit;
+    2. hand that file to ``XtbOracle.measure``;
+    3. map its three-outcome answer onto the GA's contract -- SUCCESS becomes
+       the number, SKIPPED and FAILED both become an :class:`OracleFailure`,
+       because a candidate that was not measured must never be scored.
+
+    The budget and the cache are NOT implemented here: ``Run`` wraps this
+    oracle in :class:`BudgetedOracle` like any other, which is what
+    "register the scoring function, inherit the guarantees" means. A repeat
+    therefore costs no measurement and writes no second geometry.
+
+    Args:
+        runner: the measurement callable, forwarded to ``XtbOracle``. Tests
+            pass a fake; ``None`` means the registered ``xtb_sp`` adapter.
+        work_root: where the embedded geometry is written. One file per
+            canonical SMILES, so a re-run can inspect what was measured.
+        charge, mult, method, property_name, cores: forwarded unchanged.
+
+    NOT built here: a conformer search. One embedded conformer is enough for
+    the foundation -- it demonstrates the seam without claiming the number is
+    the molecule's best geometry, which a contributed oracle must decide for
+    itself.
+    """
+
+    name = "xtb_gap"
+
+    def __init__(self, *, runner=None, work_root, charge: int = 0,
+                 mult: int = 1, method: str = "gfn2",
+                 property_name: str = "homo_lumo_gap_eV",
+                 cores: int = 1) -> None:
+        # Imported here, not at module scope: the agent package is heavier
+        # than this one and a run of the RDKit oracles must not pay for it.
+        from delfin.agent.chemdarwin.oracle import XtbOracle
+
+        # Required, with no cwd default. Measured: with a cwd default, the
+        # conformance suite's "every registered oracle scores CCO" case drove
+        # a real xTB run and wrote CCO.xyz, xtb_sp.out and five more files
+        # into the checkout. An oracle that measures with a binary must be
+        # told where to write, so a caller that did not think about it cannot
+        # scatter a run into whatever directory it happened to be in.
+        if work_root is None:
+            raise ValueError(
+                "work_root is required: the embedded geometry and the xTB run "
+                "go there, and defaulting to the current directory scattered "
+                "them into the caller's checkout")
+        self.work_root = Path(work_root)
+        self._xtb = XtbOracle(runner=runner, charge=charge, mult=mult,
+                              method=method, property_name=property_name,
+                              cores=cores)
+        self._geometries: dict[str, Path] = {}
+
+    def score(self, candidate: Candidate) -> float:
+        """The declared property for *candidate*, or ``OracleFailure``."""
+        key = canonical(candidate.smiles)
+        if key is None:
+            raise OracleFailure(
+                f"{candidate.smiles!r} is not a molecule, so there is nothing "
+                f"to measure")
+        geometry = self._geometry(key)
+        result = self._xtb.measure(geometry.parent, geometry=geometry)
+        if result.status is not StepStatus.SUCCESS or result.value is None:
+            # SKIPPED and FAILED are the same thing to a search loop: no
+            # number. The seam's reason is kept so the run's failures list
+            # says which of the two it was.
+            raise OracleFailure(result.error or "no xTB measurement")
+        return float(result.value)
+
+    def _geometry(self, key: str) -> Path:
+        """The xyz for canonical *key*, embedded once and reused."""
+        known = self._geometries.get(key)
+        if known is not None:
+            return known
+        mol = mol_from_smiles(key)
+        if mol is None:
+            raise OracleFailure(f"{key!r} is not a molecule")
+        mol = Chem.AddHs(mol)
+        if AllChem.EmbedMolecule(mol, randomSeed=0xF00D) != 0:
+            raise OracleFailure(f"{key!r} could not be embedded in 3D")
+        root = self.work_root if self.work_root is not None else Path.cwd()
+        root.mkdir(parents=True, exist_ok=True)
+        # A stable file name per structure: the same candidate writes one file
+        # and a reader can point at it.
+        path = root / f"{_safe_name(key)}.xyz"
+        path.write_text(_xyz_block(mol), encoding="utf-8")
+        self._geometries[key] = path
+        return path
+
+
+def _safe_name(key: str) -> str:
+    """A filesystem-safe stem for a canonical SMILES."""
+    out = []
+    for char in key:
+        if char.isalnum():
+            out.append(char)
+        else:
+            out.append(f"_{ord(char):x}")
+    return "".join(out)[:80] or "molecule"
+
+
+def _xyz_block(mol) -> str:
+    """The xyz text for a molecule with explicit hydrogens."""
+    conf = mol.GetConformer()
+    lines = [str(mol.GetNumAtoms()), ""]
+    for index, atom in enumerate(mol.GetAtoms()):
+        pos = conf.GetAtomPosition(index)
+        lines.append(f"{atom.GetSymbol():2s} {pos.x:12.6f} {pos.y:12.6f} "
+                     f"{pos.z:12.6f}")
+    return "\n".join(lines) + "\n"
 
 
 class BudgetedOracle:

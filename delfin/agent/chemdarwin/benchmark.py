@@ -147,10 +147,6 @@ class Onemax:
     def evaluate(self, candidate: Sequence[int]) -> float:
         return float(sum(1 for bit in candidate if bit))
 
-    @property
-    def optimum(self) -> float:
-        return float(self.length)
-
 
 # ---------------------------------------------------------------------------
 # the two built-in strategies
@@ -375,10 +371,11 @@ class MeteredProblem:
     so a strategy "cannot buy more search by evaluating more candidates inside
     its own steps".  That was FALSE until this class existed: the driver counted
     its own loop iterations and nothing counted what a strategy called
-    internally.  MEASURED, before the fix (``scratch/measure_eval_calls.py``):
-    the random arm called ``evaluate`` 200 times for a declared budget of 200,
-    and the GA arm called it **3185** times -- 16x the budget it was credited
-    with.  The comparison was not at equal budget at all.
+    internally.  MEASURED, before the fix, by running each arm with its
+    ``evaluate`` wrapped in a counter: the random arm called ``evaluate`` 200
+    times for a declared budget of 200, and the GA arm called it **3185**
+    times -- 16x the budget it was credited with.  The comparison was not at
+    equal budget at all.
 
     So the budget is not a counter in the driver any more; it is a meter every
     evaluation passes through, whichever code asks for it.  ``uses`` is charged
@@ -418,7 +415,7 @@ class MeteredProblem:
 
 
 def _candidate_key(candidate: Any) -> Any:
-    """A hashable identity for a candidate, for the meter's cache."""
+    """A hashable identity for a candidate, for the driver's ``seen`` set."""
     try:
         hash(candidate)
     except TypeError:

@@ -39,7 +39,7 @@ Contracts, in the terms the conformance tests check them:
 from __future__ import annotations
 
 import random
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Protocol, Sequence, runtime_checkable
 
 __all__ = [
@@ -122,16 +122,3 @@ class Selector(Protocol):
     def select(self, scored: Sequence[Scored], n: int,
                rng: random.Random) -> list[Candidate]:
         ...
-
-
-@dataclass
-class GenerationRecord:
-    """One generation, as it is written into the run record."""
-
-    index: int
-    scored: list[dict] = field(default_factory=list)
-    children_proposed: int = 0
-    children_valid: int = 0
-    oracle_calls_in_generation: int = 0
-    best_smiles: str = ""
-    best_score: float | None = None

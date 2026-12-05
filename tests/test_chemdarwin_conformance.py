@@ -64,9 +64,41 @@ def test_operator_offspring_are_valid(name):
 
 
 @pytest.mark.parametrize("name", ORACLE_NAMES)
-def test_oracle_scores_are_finite(name):
-    oracle = ORACLES[name]()
-    score = oracle.score(Candidate("CCO", ("seed",)))
+def test_oracle_scores_are_finite(name, tmp_path):
+    """A contributed oracle answers a number, or says why it cannot here.
+
+    Two outcomes are correct and the suite asserts whichever this node
+    supports:
+
+    * a number, for an oracle that needs no external binary;
+    * ``OracleFailure`` saying xTB is not available, for an oracle that does.
+
+    Both are the documented contract, and neither depends on what the host
+    happens to have installed: the branch is taken from the oracle's own
+    answer, not from a ``skipif``. What is refused outright is what the base
+    version of this oracle actually did -- running a real xTB inside the
+    checkout and scoring whatever came back.
+    """
+    import inspect
+
+    params = inspect.signature(ORACLES[name]).parameters
+    if "work_root" in params:
+        oracle = ORACLES[name](work_root=tmp_path)
+    else:
+        oracle = ORACLES[name]()
+    try:
+        score = oracle.score(Candidate("CCO", ("seed",)))
+    except OracleFailure as exc:
+        reason = str(exc)
+        assert ("xTB" in reason or "xtb" in reason), (
+            f"{name} failed for a reason that is not 'no measurement "
+            f"available': {reason}")
+        # A binary oracle that could not measure must not have written
+        # anything: nothing ran.
+        assert not list(tmp_path.iterdir()), (
+            f"{name} wrote files while reporting no measurement: "
+            f"{list(tmp_path.iterdir())}")
+        return
     assert isinstance(score, float)
     assert math.isfinite(score)
 

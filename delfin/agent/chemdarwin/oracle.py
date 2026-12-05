@@ -39,12 +39,25 @@ other building block understands this one unmodified:
               folding it into FAILED is how a search loop silently starts
               penalising every molecule on a machine that has no binary.
 
+    HOW THE MISSING BINARY ACTUALLY ARRIVES
+    ---------------------------------------
+    Measured against the shipped ``xtb_sp`` adapter, not assumed.  Its guard is
+    ``shutil.which("xtb") is None`` and it then returns
+    ``StepResult(StepStatus.FAILED, error="xtb binary not found on PATH")`` -- it
+    does NOT raise ``FileNotFoundError`` and it does NOT return SKIPPED.  So the
+    seam recognises the absence in three places, because all three are real: no
+    runner resolves at all, ``shutil.which("xtb")`` answers nothing, or the runner
+    answered FAILED with the adapter's own "not found on PATH" wording.  Handling
+    only the FileNotFoundError case -- what this module did first -- left the one
+    path the product actually takes mapped to FAILED.
+
 A FAILED result still carries ``error`` rather than a sentinel number.  A loop
 that cannot tell 0.0 eV from "did not run" will select on the sentinel.
 """
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 from typing import Any, Optional, Protocol
 
@@ -71,6 +84,23 @@ KNOWN_PROPERTIES: tuple[str, ...] = ("homo_lumo_gap_eV", "energy_Eh")
 
 #: The name of the registered building block that does the measuring.
 _ADAPTER_NAME = "xtb_sp"
+
+#: The words the ``xtb_sp`` adapter uses when the binary is not on PATH
+#: (``delfin/tools/adapters/xtb_native.py:218``).  Matched case-insensitively
+#: against a FAILED result's error, because that adapter reports a missing
+#: binary as a FAILED StepResult rather than by raising.
+_NOT_ON_PATH_MARKERS: tuple[str, ...] = (
+    "not found on path",
+    "command not found",
+)
+
+
+def _says_binary_is_missing(error: Optional[str]) -> bool:
+    """Whether *error* is a runner reporting that the binary is not installed."""
+    text = (error or "").lower()
+    if "xtb" not in text:
+        return False
+    return any(marker in text for marker in _NOT_ON_PATH_MARKERS)
 
 
 class OracleResult:
@@ -245,6 +275,17 @@ class XtbOracle:
                 property_name=self.property_name,
             )
 
+        if self._runner is None and shutil.which("xtb") is None:
+            # The real adapter would answer FAILED here (its own guard is this
+            # same check).  Asking first keeps the seam's promise without
+            # depending on how the runner words it -- and costs nothing, since
+            # ``which`` is a PATH lookup.
+            return OracleResult(
+                StepStatus.SKIPPED,
+                error="xTB is not installed: xtb is not on PATH",
+                property_name=self.property_name,
+            )
+
         if not geom.is_file():
             return OracleResult(
                 StepStatus.FAILED,
@@ -292,9 +333,19 @@ class XtbOracle:
             )
 
         if status is not StepStatus.SUCCESS:
+            error = str(getattr(result, "error", "") or "xTB measurement failed")
+            if _says_binary_is_missing(error):
+                # The shipped adapter's own wording for "there is nothing to
+                # measure with".  Its FAILED word is a runner detail; the
+                # seam's three-outcome contract outranks it.
+                return OracleResult(
+                    StepStatus.SKIPPED,
+                    error=f"xTB is not installed: {error}",
+                    property_name=self.property_name,
+                )
             return OracleResult(
                 StepStatus.FAILED,
-                error=str(getattr(result, "error", "") or "xTB measurement failed"),
+                error=error,
                 property_name=self.property_name,
             )
 

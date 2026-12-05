@@ -3127,6 +3127,50 @@ def _run_oracle_subcommand(args: argparse.Namespace) -> int:
     return 1 if report.of(reference_oracle.DIFFERS) else 0
 
 
+#: The wall-time bound handed to the policy and honoured for the measurement.
+XTB_WALL_LIMIT_S = 900
+
+
+def _measure_with_wall_limit(oracle, workspace, geometry, *, timeout_s: int):
+    """``oracle.measure`` under a wall-time ceiling.
+
+    The policy is told about ``timeout <XTB_WALL_LIMIT_S> xtb ...``, so the
+    handler must honour that bound rather than only claim it. A signal alarm
+    is not used: this is called from library code where an alarm would land in
+    somebody else's frame. The measurement runs in a worker thread and is
+    abandoned at the ceiling, which is the same bound the policy was promised.
+
+    A measurement that outlives the ceiling answers FAILED with its reason --
+    not SKIPPED, because there IS something to measure with and it did not
+    finish, and not a number, because none was produced.
+    """
+    from .chemdarwin.oracle import OracleResult, StepStatus
+
+    box: dict = {}
+
+    def run() -> None:
+        try:
+            box["result"] = oracle.measure(workspace, geometry=geometry)
+        except BaseException as exc:  # the seam should not raise; if it does
+            box["error"] = f"{type(exc).__name__}: {exc}"
+
+    worker = threading.Thread(target=run, name="chemdarwin-xTB", daemon=True)
+    worker.start()
+    worker.join(timeout_s)
+    if worker.is_alive():
+        return OracleResult(
+            StepStatus.FAILED,
+            error=(f"xTB did not answer within {timeout_s} s; the run was "
+                   f"abandoned at the ceiling the calculation policy was "
+                   f"told about"),
+            property_name=getattr(oracle, "property_name", ""),
+        )
+    if "error" in box:
+        return OracleResult(StepStatus.FAILED, error=box["error"],
+                            property_name=getattr(oracle, "property_name", ""))
+    return box["result"]
+
+
 def _run_chemdarwin_subcommand(args: argparse.Namespace) -> int:
     """The `chemdarwin` subcommand: the seams another team's swarm extends.
 
@@ -3137,11 +3181,54 @@ def _run_chemdarwin_subcommand(args: argparse.Namespace) -> int:
     measure with. A skip is its own exit code so a scripting caller can
     tell "the candidate is bad" from "this node has no chemistry stack"
     without parsing the line.
+
+    This launches real xTB, so it goes through the calculation policy first.
+    Measured before this: the handler ran ``measure`` directly, and
+    ``calc_policy._parse_run`` matches a bare ``xtb`` and a closed set of
+    ``delfin <subcommand>`` forms -- not this one -- so a model-driven bash
+    turn started a calculation that the setup, charge/spin and resource
+    checks never saw.
     """
+    from . import calc_policy
     from .chemdarwin.oracle import XtbOracle
 
+    workspace = Path(args.workspace or ".")
+    geometry = Path(args.geometry)
+
+    # The segment judged is the xTB command this handler would run, not the
+    # `delfin-agent chemdarwin` line, because that is the segment the policy
+    # can check (input present, cores, wall time). "A calculation that never
+    # reached a check" is the defect; asking the checker about its own form
+    # would put the hole back.
+    #
+    # Only when there is something to launch: with no input file no
+    # calculation starts, and the seam's own "geometry not found" (FAILED,
+    # exit 1) is the answer a caller needs -- a policy refusal there replaced
+    # that reason with a resource message, which is a worse answer to the
+    # same question.
+    if geometry.is_file():
+        # The geometry goes in by its absolute path, and the judged cwd is its
+        # own directory. Measured: with the file name relative to `workspace`,
+        # a geometry outside the workspace was refused as "input does not
+        # exist" -- the policy's check replaced the seam's answer, the same
+        # defect this item exists to remove, wearing a new reason.
+        run_dir = geometry.resolve().parent
+        # A wall-time bound: a local run on a login node has to carry one, and
+        # this is the bound the handler honours for the measurement below.
+        segment = (f"timeout {XTB_WALL_LIMIT_S} xtb {geometry.resolve()} "
+                   f"--gfn 2 --chrg 0 --uhf 0 --namespace {run_dir}")
+        verdict = calc_policy.judge_command(
+            [segment], run_dir,
+            lambda _seg: True,  # this handler runs no other command
+        )
+        if verdict.calculation and not verdict.admit:
+            reason = verdict.reason or "not admitted by the calculation policy"
+            print(f"REFUSED: {reason}", file=sys.stderr)
+            return 2
+
     oracle = XtbOracle(property_name=args.property)
-    result = oracle.measure(args.workspace or ".", geometry=Path(args.geometry))
+    result = _measure_with_wall_limit(oracle, workspace, geometry,
+                                      timeout_s=XTB_WALL_LIMIT_S)
     if result.ok:
         print(f"{result.property_name}: {result.value!r}")
         return 0
@@ -8410,6 +8497,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="ChemDarwin foundation seams (measure a candidate, run the "
              "built-in benchmark)")
     chem_sub = chem_p.add_subparsers(dest="chemdarwin_action", required=True)
+    # The property whitelist is the seam's own, so the parser cannot offer a
+    # value the seam refuses. Imported here, where the parser is built, and not
+    # at module scope: `delfin-agent` pays 21 ms for this module (measured),
+    # and a verb a person did not type should not.
+    from delfin.agent.chemdarwin.oracle import KNOWN_PROPERTIES
     chem_oracle = chem_sub.add_parser(
         "oracle",
         help="Measure one candidate through the xTB oracle seam")
@@ -8422,6 +8514,7 @@ def build_parser() -> argparse.ArgumentParser:
              "directory)")
     chem_oracle.add_argument(
         "--property", default="homo_lumo_gap_eV",
+        choices=KNOWN_PROPERTIES,
         help="Which declared property to answer (homo_lumo_gap_eV, "
              "energy_Eh)")
     chem_oracle.set_defaults(func=_run_chemdarwin_subcommand)

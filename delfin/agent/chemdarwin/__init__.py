@@ -10,6 +10,13 @@ DELFIN is a small number of stable interfaces with documented contracts:
   equal budget, with the metrics recorded the way PMO reports them
   (best-of-run and top-10 mean).
 
+The search half is a separate package, :mod:`delfin.chemdarwin`: Candidate,
+Operator, Oracle, Selector, the registries and the run record behind
+``delfin chemdarwin run``. The bridge between the two is
+``delfin.chemdarwin.oracles.XtbGapOracle`` -- it embeds a candidate, calls
+:class:`~delfin.agent.chemdarwin.oracle.XtbOracle` here, and registers like
+any other oracle.
+
 Both run against an injected runner/strategy in tests, so neither depends on
 what a given machine has installed.
 
