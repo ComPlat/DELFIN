@@ -266,7 +266,7 @@ test-only	workflow_is	delfin/agent/pack/benchmark/accept/w20_common.py:15
 # models, then 2281 when w136's gate-record and entry-parity lines grew it,
 # then 2364 when wave 143 moved the patch-coverage measurement into the gate);
 # the row's tier is unchanged.
-test-only	calibration_record	delfin/agent/swarm/land.py:2364
+test-only	calibration_record	delfin/agent/swarm/land.py:2366
 # ---------------------------------------------------------------------------
 # Rows added 2026-11-25 by the widening of the census to delfin/tools/.
 # Measured on the tree BEFORE that widening: delfin/tools/ held 591
