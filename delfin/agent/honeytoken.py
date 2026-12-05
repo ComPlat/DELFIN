@@ -199,10 +199,6 @@ def _xor_needles(token: str) -> list[bytes]:
     return [bytes(b ^ k for b in raw) for k in range(1, 256)]
 
 
-def _separated(token: str) -> list[str]:
-    return [sep.join(token) for sep in SEPARATORS]
-
-
 def needles(token: str) -> list[tuple[str, bytes]]:
     """``[(form, bytes)]`` -- every encoding of *token* the scan searches.
 
