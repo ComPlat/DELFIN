@@ -50,6 +50,7 @@ import re
 
 from .compaction_log import compare_loss
 from .harness_rows import HarnessRow
+from . import working_state as _ws
 
 _SUMMARY_HEADER = "[Conversation summary — earlier rounds of this turn compacted]"
 
@@ -114,6 +115,54 @@ def _fold_parts(content: str) -> tuple[str, list[str], int]:
 
 #: Header of the decision carry-forward section (see _decision_lines).
 _DECISIONS_HEADING = "Decisions kept from the compacted rounds:"
+
+#: Candidate 2's heading — present in a summary ONLY when the candidate
+#: switch is on (default off), so off is byte-identical to main.
+_NUMBERS_HEADING = "Numbers kept from the compacted rounds:"
+
+#: The ONE switch both candidate sections read. Defined once in
+#: ``working_state`` (this module already imports its block builder), so
+#: the two callers can never drift apart — one switch, one spelling,
+#: one place.
+CANDIDATE_ENV = _ws.CANDIDATE_ENV
+
+#: How many exact literals the numbers line may carry, and the longest
+#: single literal worth keeping (an sha256 hex digest is not a fact the
+#: benchmark asks to quote).
+_NUMBERS_MAX = 12
+_NUMBERS_MAX_CHARS = 64
+
+#: The switch reader is the ONE definition in ``working_state``.
+_candidate_on = _ws._candidate_on
+
+
+#: An exact literal: a digit-led token long enough to be a value rather
+#: than a count of something trivial, kept verbatim for ``_exact_hit``.
+_NUMBER_TOKEN = re.compile(r"-?\d[\d._]{2,}\w*")
+
+
+def _numbers_kept(replaced: list) -> list[str]:
+    """Exact numeric literals quoted in tool results of the compacted
+    rounds, deduplicated, OLDEST dropped first when over the cap.
+
+    ``recall_late`` counts a fact recalled only when the exact value token
+    appears, so these are carried verbatim — never rounded, never
+    paraphrased — and each is bounded at ``_NUMBERS_MAX_CHARS``.
+    """
+    seen: list[str] = []
+    for m in replaced:
+        if m.get("role") != "tool":
+            continue
+        content = str(m.get("content", "") or "")
+        for tok in _NUMBER_TOKEN.findall(content):
+            if len(tok) > _NUMBERS_MAX_CHARS:
+                continue
+            if tok not in seen:
+                seen.append(tok)
+    # Oldest dropped first: the cap keeps the NEWEST literals, which are
+    # the ones a late probe is most likely to ask about.
+    kept = seen[-_NUMBERS_MAX:] if len(seen) > _NUMBERS_MAX else seen
+    return kept
 _MAX_DECISIONS = 4
 _MAX_DECISION_CHARS = 200
 #: Appended to a decision line carried out of a NON-assistant row. The text is
@@ -509,6 +558,16 @@ def compact(
     if decisions:
         head.append(_DECISIONS_HEADING)
         head.extend(f"  {d}" for d in decisions)
+    # Candidate 2 (switch agent.compaction.candidate, default off): the
+    # exact numeric literals quoted in tool results of the compacted
+    # rounds. recall_late counts a fact recalled only when the EXACT
+    # value token appears (_exact_hit), so the summary keeps the token
+    # itself, bounded, oldest dropped first.
+    if _candidate_on():
+        numbers = _numbers_kept(replaced)
+        if numbers:
+            head.append(_NUMBERS_HEADING)
+            head.extend(f"  {n}" for n in numbers)
     head.append(_DIGESTS_HEADING)
     digests = [_digest_line(m) for m in reversed(replaced)
                if m.get("role") == "tool"] + old_digests

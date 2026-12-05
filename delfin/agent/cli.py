@@ -1413,6 +1413,18 @@ def cmd_run(args: argparse.Namespace, *, prepare: Any = None) -> int:
         return 2
     prompt = " ".join(args.prompt) if isinstance(args.prompt, list) else str(args.prompt)
     repo = Path(args.cwd or os.getcwd()).expanduser().resolve()
+    # A leading slash command expands here, as the dashboard send path and
+    # the REPL dispatcher do: chat -p "/delegate chemistry-reviewer ..."
+    # used to hand "/delegate ..." to the model verbatim, and the model
+    # searched the skill catalogue for a skill named "delegate", found
+    # none, and refused to delegate (measured in a real run on base and
+    # branch alike). Reuses the attended surfaces' three-step lookup.
+    from .slash_commands import (headless_slash_expansion,
+                                 headless_withheld_notice)
+    _withheld = headless_withheld_notice(prompt, repo)
+    if _withheld:
+        print(_withheld, file=sys.stderr)
+    prompt = headless_slash_expansion(prompt, repo)
     if prepare is None:
         # The `run` door: the bypass rule chat -p applies in
         # _cmd_chat_one_shot, which has already decided the posture.
@@ -1449,6 +1461,25 @@ def cmd_run(args: argparse.Namespace, *, prepare: Any = None) -> int:
     from .isolation_posture import apply_at_start
     for _note in apply_at_start(engine, can_ask=sys.stdin.isatty()):
         print(_note, file=sys.stderr)
+    # The posture check (security_posture): after the mode is settled above,
+    # so it judges what the run will actually have. A run with nobody at it
+    # is REFUSED when a layer it needs does not hold -- unless the person
+    # accepted that layer in the settings, which is written down. Before the
+    # ceilings and before any turn, so a refused start costs nothing.
+    from . import security_posture as _posture
+    _unattended = _posture.unattended_here(
+        force=bool(getattr(args, "unattended", False)))
+    # The mode the caller ASKED for, read from the arguments: by now
+    # apply_at_start above may already have lowered a bypass start to
+    # default, and judged by the lowered mode the refusal would never fire.
+    _asked = str(getattr(args, "permission_mode", "") or "")
+    _refusal = _posture.start_refusal(
+        perms=getattr(engine, "kit_permissions", None),
+        unattended=_unattended, source=_posture.source_of_this_process(),
+        asked_mode=_asked)
+    if _refusal:
+        print(_refusal, file=sys.stderr)
+        return 2
     # A run nobody watches (--unattended, or no terminal on stdin) gets
     # the ceilings its flags and settings did not set (run_limits).
     from .run_limits import apply_unattended
@@ -3942,10 +3973,25 @@ def _cmd_bench_ab(args: argparse.Namespace) -> int:
     the two sides were refused as a pair, 1 when the measurement could not be
     taken. A refusal is never a 0: a script that reports "no difference" for a
     comparison that never happened is the defect this verb exists to prevent.
+    With ``--gate`` the ACCEPTANCE decision also drives the code: 3 for a
+    measured "worse", 0 for "better" and "not shown" (withheld is not refused),
+    and 2 -- before anything runs -- for options under which no decision is
+    possible (no noise baseline, repeat below 2, a same-commit pair).
     """
     from . import bench_ab as _ab
 
     opts = _ab._cmd_options_from_args(args)
+    if getattr(args, "gate", False):
+        why = _ab.gate_refusal(opts)
+        if why:
+            print(f"\nbench ab refused: {why}", file=sys.stderr)
+            return 2
+    if getattr(args, "json", False):
+        # run()'s progress log defaults to print (stdout). With --json, stdout
+        # must hold exactly one JSON document: the documented recipe is
+        # `bench ab --base X --head X --json > noise.json`, and `>` saves
+        # stdout whole.
+        opts["log"] = lambda msg: print(msg, file=sys.stderr)
     try:
         report = _ab.run(**opts)
     except _ab.AbRefused as exc:
@@ -3958,10 +4004,19 @@ def _cmd_bench_ab(args: argparse.Namespace) -> int:
         print("\nbench ab interrupted; no difference was measured.",
               file=sys.stderr)
         return 1
-    print(_ab.format_report(report))
+    # --json: ONE JSON document on stdout, and the human report on stderr.
+    # The documented recipe redirects stdout to a file, and a redirect saves
+    # the stream whole: while the report printed first, the saved file was text
+    # with a JSON tail and the next call's --noise-from refused it ("could not
+    # be read as a saved bench ab JSON report"). Splitting the streams keeps
+    # both readers served -- `> noise.json` gets a parseable document, and the
+    # person at a terminal (who sees stderr) still gets the report -- without
+    # either one having to cut the other out.
     if getattr(args, "json", False):
-        print()
         print(json.dumps(report.as_dict(), indent=2, default=str))
+        print(_ab.format_report(report), file=sys.stderr)
+    else:
+        print(_ab.format_report(report))
     # Exit 1 when NOTHING was measured: this docstring promises it ("1 when the
     # measurement could not be taken"), and without it a comparison in which
     # every attempt died at the endpoint exited 0 -- the same defect one layer
@@ -3973,6 +4028,25 @@ def _cmd_bench_ab(args: argparse.Namespace) -> int:
               "because no comparison took place, not because the change made "
               "no difference.", file=sys.stderr)
         return 1
+    # --gate: the DECISION drives the exit code. Opt-in, because the 0/1/2
+    # contract above is what existing callers read; without the flag the
+    # decision is a report line and nothing more, and this docstring says so.
+    # With it, a measured "worse" is exit 3 so a CI line can consume the
+    # acceptance rule instead of re-parsing the report. "better" and "not
+    # shown" stay 0: acceptance withheld is not acceptance refused.
+    if getattr(args, "gate", False):
+        decision = report.decision
+        if (report.base.commit and report.base.commit == report.head.commit
+                and not report.switch):
+            print("\nbench ab refused: --gate needs a comparison between two "
+                  "different commits; a same-commit run measures sampling "
+                  "noise and cannot decide acceptance either way.",
+                  file=sys.stderr)
+            return 2
+        if decision["verdict"] == _ab.DECISION_WORSE:
+            print(f"\nbench ab gated: NOT accepted — {decision['reason']}",
+                  file=sys.stderr)
+            return 3
     return 0
 
 
@@ -4383,6 +4457,82 @@ def cmd_state(args: argparse.Namespace) -> int:
           f"repaired {result.get('repaired', 0)} file mode(s) across "
           f"{result.get('dirs', 0)} directory(ies).")
     return 0
+
+
+def cmd_security(args: argparse.Namespace) -> int:
+    """The security instruments that keep the credential invariant honest.
+
+    Two of them, and both answer a question a review cannot:
+
+    ``honeytoken init`` plants a credential-shaped decoy in this
+    installation's credential store, where a real provider key goes. Any
+    process that reads the store and echoes what it read echoes the decoy
+    too, and nothing legitimately reads this one, so finding it anywhere
+    else is a finding.
+
+    ``honeytoken scan`` searches the five places a leak reaches (member
+    logs, run scratch directories, the ``wave/*`` commit objects, the PR
+    bodies landers wrote, the agent's session logs) for the decoy in eight
+    forms -- plain, base64, hex, reversed, character-separated and XOR-ed
+    with each single byte. A hit prints its location and exits 1.
+
+    Neither prints the value. A hit names the file and the form, which is
+    what a person needs to find the writer; printing the value would put it
+    in the transcript the scan exists to keep clean.
+    """
+    from . import honeytoken
+
+    action = getattr(args, "sec_action", "") or ""
+    verb = getattr(args, "sec_verb", "") or ""
+    if (action, verb) == ("honeytoken", "init"):
+        out = honeytoken.init(force=bool(getattr(args, "force", False)))
+        print(f"{'Planted' if out['created'] else 'Already planted'}: "
+              f"{out['name']} (digest {out['digest']}); note at {out['record']}")
+        if out["created"]:
+            print("A process that reads the credential store and prints what "
+                  "it read will print this value; `delfin-agent security "
+                  "honeytoken scan` finds it.")
+        return 0
+    if (action, verb) == ("honeytoken", "scan"):
+        result = honeytoken.scan(incremental=not getattr(args, "full", False))
+        print(honeytoken.report(result))
+        if not result.get("token"):
+            return 0
+        if result.get("hits") or result.get("errors"):
+            # The tick is what HOLDS on a hit; this command reports. A person
+            # asking the question by hand gets the answer about where, and
+            # the tick's next pass holds the wave. A place the scan could not
+            # read is not a clean answer either, so it exits 1 too.
+            return 1
+        return 0
+    if (action, verb) == ("credflow", ""):
+        # The static review of the source: every path a credential takes out
+        # of a reader and into a child, a file or its argv. It reports; it
+        # does not judge -- the reviewed list of allowed flows lives in the
+        # test that pins it (tests/test_every_credential_flow_into_a_child_
+        # is_reviewed.py), which is where a reason can be argued with.
+        from . import credflow
+        root = Path(getattr(args, "path", "") or ".").expanduser()
+        if not root.is_dir():
+            print(f"Not a directory: {root}", file=sys.stderr)
+            return 2
+        rows = credflow.scan(root)
+        counts = credflow.counts(rows)
+        if not rows:
+            print(f"No credential flow into a child, a file or an argv "
+                  f"under {root}.")
+            return 0
+        print(f"{len(rows)} credential flow(s) under {root}:")
+        for row in rows:
+            print(f"  {row['path']}:{row['line']}  {row['function']} -> "
+                  f"{row['sink']}  ({row['kind']}, from {row['origin'] or '?'})")
+        print("\nby place:")
+        for k, n in sorted(counts.items()):
+            print(f"  {k}  x{n}")
+        # Nothing is printed twice: a flow is one line, keyed by its place.
+        return 1 if rows else 0
+    print(f"Unknown security action: {action} {verb}".strip(), file=sys.stderr)
+    return 2
 
 
 def cmd_credentials(args: argparse.Namespace) -> int:
@@ -5810,6 +5960,44 @@ def cmd_gate_explain(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_security_posture(args: argparse.Namespace) -> int:
+    """Which protection layers hold on this host, in this mode; reads only.
+
+    One row per layer (filesystem cage, command network, MCP process
+    isolation, credential isolation, approval enforcement, audit log), each
+    read from the function the product itself decides with
+    (``security_posture.posture`` -- no second detector). The last lines say
+    what an unattended start would do with them, which is the question this
+    report exists to answer: the same six probes decide a refusal at
+    ``cmd_run`` and at a scheduled fire.
+
+    Exit 0 whatever the states are -- they are the answer, not an error --
+    and 2 for a usage error.
+    """
+    from . import boundaries as _b
+    from . import security_posture as SP
+    try:
+        perms, _info = _b.session_permissions(**_boundary_options(args))
+    except ValueError as exc:
+        print(f"security posture: {exc}", file=sys.stderr)
+        return 2
+    # The mode the report describes: the flag, else what chat would start
+    # in -- the same answer ``capabilities`` gives, from the same call.
+    unattended = SP.unattended_here(force=bool(getattr(args, "unattended", False)))
+    source = SP.source_of_this_process()
+    layers = SP.posture(perms, unattended=unattended, source=source)
+    if getattr(args, "json", False):
+        print(json.dumps(SP.posture_report(
+            perms, unattended=unattended, source=source), indent=2,
+            ensure_ascii=False))
+        return 0
+    header = (f"security posture of this host, mode {perms.mode or 'unknown'}"
+              f" (this process was started by: {source}"
+              f"{' -- nobody at it' if unattended else ''})")
+    print(SP.format_posture(layers, header=header))
+    return 0
+
+
 def _add_boundary_flags(p: argparse.ArgumentParser) -> None:
     """The session options of ``capabilities`` and ``gate explain``: the
     same spellings ``chat`` takes, plus who would be asked."""
@@ -5842,6 +6030,9 @@ def _add_boundary_flags(p: argparse.ArgumentParser) -> None:
     p.add_argument("--provider", default="",
                    help="kit, blablador, openai or ollama (default: the configured "
                         "provider)")
+    p.add_argument("--unattended", action="store_true",
+                   help="Report as a run with nobody at it (what a swarm "
+                        "member, a schedule or the door is)")
 
 
 def cmd_jobs(args: argparse.Namespace) -> int:
@@ -7187,11 +7378,42 @@ def build_parser() -> argparse.ArgumentParser:
     bench_ab.add_argument(
         "--temperature", default="",
         help="Sampling temperature asked of BOTH sides")
+    bench_ab.add_argument(
+        "--noise-from", default="", dest="noise_from",
+        help=("JSON report of a prior SAME-COMMIT run (bench ab --base X "
+              "--head X --json > noise.json): its measured flip rate is "
+              "reported beside the verdict, and the file is refused unless it "
+              "matches this run's model, repeat, seed, temperature and task "
+              "set"))
+    bench_ab.add_argument(
+        "--switch", default=[], action="append", dest="ab_switch",
+        help=("Declared axis KEY=VALUE: the pair runs on the SAME commit "
+              "with this environment key set (e.g. --switch "
+              "agent.compaction.candidate=1 vs no switch). Repeatable. The "
+              "sides differ in the switch and in nothing else, so both sides "
+              "must resolve to ONE commit. The name must be a behaviour "
+              "switch the agent reads (agent.compaction.candidate, "
+              "DELFIN_AUTO_VERIFY, DELFIN_VERIFY_NUDGE, DELFIN_CLASSIFIER, "
+              "DELFIN_CONTEXT_WINDOW_CAP); the pair's own isolation (HOME, "
+              "PYTHONPATH, PATH, XDG_*, the state roots) and any credential "
+              "are refused"))
     bench_ab.add_argument("--json", action="store_true",
-                          help="Also emit the raw measurement as JSON")
+                          help=("Print ONLY the raw measurement as JSON on "
+                                "stdout: the human report is suppressed and the "
+                                "progress log goes to stderr, so `bench ab ... "
+                                "--json > noise.json` saves a file "
+                                "--noise-from can read"))
+    bench_ab.add_argument("--gate", action="store_true",
+                          help=("Let the acceptance DECISION drive the exit "
+                                "code: a measured 'worse' exits 3, 'better' "
+                                "and 'not shown' stay 0, and a same-commit run "
+                                "refuses with 2 (it cannot decide). Without "
+                                "this flag the exit codes are 0/1/2 and the "
+                                "decision is a report line only"))
     bench_ab.set_defaults(bench_action="ab")
 
     bench.set_defaults(func=cmd_bench, bench_action="run")
+
 
     # credentials — secure key management
     cred = sub.add_parser(
@@ -7704,6 +7926,51 @@ def build_parser() -> argparse.ArgumentParser:
     _add_boundary_flags(caps)
     caps.set_defaults(func=cmd_capabilities)
 
+    # security posture -- which protection layers hold on THIS host, in THIS
+    # mode, from the probes the product itself decides with, and what an
+    # unattended start would do with them (security_posture).
+    sec = sub.add_parser(
+        "security",
+        help="Which protection layers hold here: filesystem cage, command "
+             "network, MCP process isolation, credentials, approvals, "
+             "audit log (changes nothing)",
+    )
+    sec_sub = sec.add_subparsers(dest="security_action", required=True)
+    sec_posture = sec_sub.add_parser(
+        "posture",
+        help="One row per protection layer for this host and mode, and "
+             "whether an unattended start would be refused here",
+    )
+    _add_boundary_flags(sec_posture)
+    sec_posture.set_defaults(func=cmd_security_posture)
+    sec.set_defaults(func=cmd_security_posture)
+    # The instruments that keep the credential invariant honest (package s2),
+    # under the same `security` command: `honeytoken init` plants a decoy
+    # credential and `honeytoken scan` looks for it where a leak reaches; the
+    # tick runs the same scan hourly and holds every wave on a hit.
+    ht = sec_sub.add_parser(
+        "honeytoken",
+        help="Plant the decoy credential, or scan for it outside the store")
+    ht_sub = ht.add_subparsers(dest="sec_verb", required=False)
+    ht_init = ht_sub.add_parser(
+        "init", help="Plant this installation's honeytoken (idempotent)")
+    ht_init.add_argument("--force", action="store_true",
+                         help="Replace an existing one (retires the old watch)")
+    ht_scan = ht_sub.add_parser(
+        "scan",
+        help=("Search member logs, run scratch dirs, wave/* commit objects, "
+              "lander PR bodies and session logs; exit 1 on a hit"))
+    ht_scan.add_argument("--full", action="store_true",
+                         help="Re-read every file instead of only what changed")
+    ht.set_defaults(func=cmd_security, sec_action="honeytoken")
+    cf = sec_sub.add_parser(
+        "credflow",
+        help=("Review the source statically: every path a credential takes "
+              "from a reader into a child, a file or its argv"))
+    cf.add_argument("--path", default="",
+                    help="Tree to scan (default: the current directory)")
+    cf.set_defaults(func=cmd_security, sec_action="credflow")
+
     gate = sub.add_parser(
         "gate", help="Ask the permission gate about a call without making it")
     gate_sub = gate.add_subparsers(dest="gate_action", required=True)
@@ -8031,6 +8298,57 @@ def build_parser() -> argparse.ArgumentParser:
                          help="Also write the span tree as an OTLP/JSON "
                               "file a collector can import (no network)")
     trace_p.set_defaults(func=cmd_trace)
+
+    # plugins — validate a plugin directory against the pinned contract,
+    # list what this workspace and HOME load, or re-derive the contract
+    # snapshot. Read-only EXCEPT `snapshot`, which writes the derived
+    # snapshot into its --out directory (default: a fresh temp dir) and
+    # never into the package: the tracked goldens are only ever replaced
+    # by a person's commit. cli_plugins is the surface, plugin_contract
+    # the pinned schema set.
+    def _cmd_plugins(args):
+        from delfin.agent import cli_plugins
+        return cli_plugins.main(args)
+
+    plugins_p = sub.add_parser(
+        "plugins",
+        help="Plugin contract: `plugins validate <dir>` checks a plugin "
+             "directory's hooks.json, mcp_servers.json, manifest.yaml and "
+             "skills/commands/roles markdown against the pinned schema "
+             "(exit 1 on any error); `plugins list` prints what loads",
+    )
+    plugins_sub = plugins_p.add_subparsers(dest="plugins_action",
+                                          required=True)
+    plugins_validate_p = plugins_sub.add_parser(
+        "validate",
+        help="Validate a plugin directory against the pinned contract; "
+             "one line per file, exit 1 when anything is invalid "
+             "(plugin-repo CI runs this per commit)",
+    )
+    plugins_validate_p.add_argument(
+        "directory",
+        help="The plugin directory to validate "
+             "(skills/*.md, commands/*.md, roles/*.md, hooks.json, "
+             "mcp_servers.json, manifest.yaml)")
+    plugins_validate_p.set_defaults(func=_cmd_plugins)
+    plugins_list_p = plugins_sub.add_parser(
+        "list",
+        help="Print the skill dirs and MCP/hooks paths this workspace "
+             "and HOME load (read-only)")
+    plugins_list_p.set_defaults(func=_cmd_plugins)
+    plugins_snapshot_p = plugins_sub.add_parser(
+        "snapshot",
+        help="Re-derive the contract snapshot (schemas + loader-derived "
+             "patterns) and write it into --out (default: a fresh temp "
+             "dir). Never writes the tracked goldens: diff the result "
+             "against delfin/agent/pack/contract and commit it with the "
+             "CONTRACT_VERSION bump")
+    plugins_snapshot_p.add_argument(
+        "--out", default="", metavar="DIR",
+        help="Directory to write the derived snapshot into. Refused (exit "
+             "1, nothing written) when DIR is the tracked golden directory "
+             "and the contract moved without a CONTRACT_VERSION bump")
+    plugins_snapshot_p.set_defaults(func=_cmd_plugins)
 
     # jobs — the cluster's jobs, read-only, without starting a session.
     # Same query and watch files the monitor daemon uses (cli_jobs is

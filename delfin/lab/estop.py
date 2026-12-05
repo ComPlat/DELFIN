@@ -85,7 +85,13 @@ def trigger(*, module: Optional[str] = None, reason: str = "",
                  f"e-stop by {by}: {entry['reason']}; safe: {len(stopped)}, "
                  f"not confirmed: {len(failed)}")
     return {"ok": not failed, "scope": module or "global", "stopped": stopped,
-            "not_confirmed": failed}
+            "not_confirmed": failed,
+            # Why nothing was in scope, when nothing was: an unreadable or
+            # absent manifest left ``stopped`` empty and ``ok`` True, and the
+            # operator's screen reported that as "0 device(s) safe" in green.
+            "load_error": ("" if kernel.manifest is not None else
+                           (kernel.load_error or
+                            "no lab manifest on this installation"))}
 
 
 def clear(*, module: Optional[str] = None, by: Optional[str] = None) -> dict:

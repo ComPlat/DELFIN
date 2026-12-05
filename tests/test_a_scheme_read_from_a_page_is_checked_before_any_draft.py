@@ -76,6 +76,12 @@ def home(tmp_path, monkeypatch):
     from delfin.agent import credentials
     credentials.set_credential("CHEMOTION_API_TOKEN", "chemtoken_secret_XYZ",
                                store="file")
+    # A create is SENT only once a capture of its shape exists
+    # (delfin.lab.eln_probe), so the precondition is established the way an
+    # operator establishes it: by probing the instance once.
+    from _eln_fake import seed_captures
+    monkeypatch.setenv("DELFIN_ELN_CAPTURE",
+                       seed_captures(tmp_path / "captures"))
     return tmp_path
 
 
@@ -348,6 +354,14 @@ def test_control_a_draft_without_a_scheme_still_files_normally(home):
 
 
 def test_control_the_five_eln_tools_are_unchanged(home):
+    """The five reading/writing ELN tools, and the run upload beside them.
+
+    ``eln_tools.TOOL_NAMES`` is still its own six (the upload does not hand to
+    ``eln_tools.execute``, it hands to ``delfin.lab.tools.upload_run``), so the
+    registered set is compared to that set PLUS ``eln_upload_run`` rather than
+    folding a name into ``TOOL_NAMES`` that ``eln_tools.execute`` has no branch
+    for -- a name there with no branch is the "Unknown tool" defect.
+    """
     from delfin.lab import eln_tools
     assert eln_tools.TOOL_NAMES == {"eln_find", "eln_read", "eln_pending",
                                     "eln_draft", "eln_approve",
@@ -355,7 +369,7 @@ def test_control_the_five_eln_tools_are_unchanged(home):
     block = _SERVER_SRC[_SERVER_SRC.index("# Chemotion ELN."):]
     block = block[:block.index("mcp.run(")]
     assert set(re.findall(r'mcp\.tool\(name="([a-z_]+)"\)', block)) == \
-        eln_tools.TOOL_NAMES
+        eln_tools.TOOL_NAMES | {"eln_upload_run"}
 
 
 def test_control_the_writes_are_still_refused_in_default_mode(tmp_path):
