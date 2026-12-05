@@ -34,8 +34,10 @@ REDACTOR_NAMES = {"scrub_secrets", "_without_secrets", "_redact_secrets",
 #   working_state.py::_scrub           -- except returns the unscrubbed arg
 #   output_guard.py::scrub_secrets     -- :231-232 replace-loop swallow with
 #       `text` returned; :236-238 except returns the raw input
-#   output_guard.py::run_output_guards -- :309-310 resets `guarded = text`
-#       (the raw, unscrubbed input) and returns it
+#   output_guard.py::run_output_guards -- FIXED (w177/fce): a raising
+#       redactor now returns WITHHELD plus a finding instead of resetting
+#       `guarded = text` to the raw, unscrubbed input; the entry is removed
+#       -- it was a follow-up marker, not a licence.
 #   session_store.py::_walk            -- :626-627 except returns the value
 #       unredacted into the crash-recovery checkpoint; the scan also
 #       attributes the nested closure's hit to the enclosing
@@ -50,7 +52,6 @@ KNOWN_FOLLOWUPS = {
     ("api_client.py", "_redact_tool_result"),
     ("working_state.py", "_scrub"),
     ("output_guard.py", "scrub_secrets"),
-    ("output_guard.py", "run_output_guards"),
     ("session_store.py", "_walk"),
     ("session_store.py", "_redact_checkpoint"),
     ("turn_metrics.py", "_clean_error"),
