@@ -7,9 +7,27 @@ a question that matches nothing as a whole is tried by its leading terms.
 """
 
 import json
+import socket
 import urllib.parse
 
+import pytest
+
 from delfin.agent import web_tools as w
+
+
+@pytest.fixture(autouse=True)
+def _resolvable_hosts(monkeypatch):
+    """``_check_url`` resolves every host to reject private IPs (DNS
+    rebinding), and this file's doubles replace only ``_fetch_bytes`` --
+    so the resolver reaches the real DNS and every answer dies as
+    ``DNS lookup failed`` in the cage. A recorded public address keeps the
+    address checks running, offline."""
+    def fake(host, *args, **kwargs):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "",
+                 ("93.184.216.34", 443 if not args else args[0]))]
+
+    monkeypatch.setattr(socket, "getaddrinfo", fake)
+
 
 _CHALLENGE = (b"<html><body>anomaly</body></html>", "text/html", 202)
 _LONG_QUESTION = ("Chemotion ELN elektronisches Laborbuch open source KIT Stuttgart "

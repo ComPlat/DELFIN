@@ -624,6 +624,22 @@ def _the_suite_opens_no_browser():
 
 
 @pytest.fixture(autouse=True)
+def _each_test_starts_with_a_cold_query_cache():
+    """web_search's query cache is module state: without a reset the
+    answer one test records is served to every later test that asks the
+    same query, and a suite then measured a hit that belonged to another
+    test's mock."""
+    try:
+        from delfin.agent import web_tools as _w
+    except Exception:
+        yield
+        return
+    _w._QUERY_CACHE.clear()
+    yield
+    _w._QUERY_CACHE.clear()
+
+
+@pytest.fixture(autouse=True)
 def _each_test_starts_as_a_headless_process():
     """The endpoint gate's session kind is a process-wide flag that an
     attended session start sets (endpoint_gate.set_process_interactive).
