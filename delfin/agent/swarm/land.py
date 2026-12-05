@@ -175,11 +175,11 @@ def _is_test_path(path: str) -> bool:
                 and Path(path).name.startswith("test_"))
 
 
-def _hook_refusal(wt: Path, added: str) -> str:
+def _hook_refusal(added: str) -> str:
     """Why the branch's ADDED lines plant a pytest hook, or "".
 
-    Input: the worktree and its ``git diff -U0`` text, whose added lines carry
-    a ``+++ b/<path>`` header each. Output: the refusal sentence, or "".
+    Input: the branch's ``git diff -U0`` text, whose added lines carry a
+    ``+++ b/<path>`` header each. Output: the refusal sentence, or "".
 
     A conftest is refused whole by basename, so this covers the other half: any
     OTHER module the branch adds may carry ``pytest_plugins = [...]`` (which
@@ -1225,7 +1225,6 @@ def _decoded_shape_patterns(patterns):
     is dropped -- the trailing one still separates a key from what follows
     it, and the private-key patterns carry none at all.
     """
-    import re
     out = []
     for pattern in patterns:
         raw = pattern.pattern
@@ -2059,7 +2058,7 @@ def check(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = "") 
             return False, f"{cur} adds a home path: {line[:120]}"
     # A hook that decides another file's outcome, planted in a module that is
     # not a conftest (so the basename refusal above does not see it).
-    planted = _hook_refusal(wt, added)
+    planted = _hook_refusal(added)
     if planted:
         return False, planted
     tests = [f for f in files if f.startswith("tests/") and f.endswith(".py")
