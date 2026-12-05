@@ -18,10 +18,15 @@ WHAT THIS DETECTOR ADDS (behind ONE switch, WEDDELL2_SHORT_BOND, default off)
 ------------------------------------------------------------------------------
 (a) A TOO-SHORT-BOND check for every bond of the SMILES graph against the element-pair (and,
     where available, bond-order) FLOORS of the statistics WEDDELL already ships.  The floor for a
-    bond is the LOW EDGE of the shipped clean-crystal band for that bond's type:
+    bond is the LOW EDGE of the shipped clean-crystal band for that bond's type -- except where the
+    band is SMALL-N, where its low edge is NOT a percentile (the generator's lo = v[int(0.001*n)]
+    degenerates to the pool's sample minimum for n < 1000, so one outlier crystal pins the floor):
       * organic (both endpoints non-metal): the (element-pair, bond-order) band of
-        `calibration/_org_bond_prior.json` (key "eLo|eHi|order"); where that (pair, order) is not
-        shipped, the per-element-pair absolute floor the always-on `too_short_bonds` already ships.
+        `calibration/_org_bond_prior.json` (key "eLo|eHi|order") when it is RESOLVED (n >=
+        SMALL_N_BANDS); for a small-n band -- and where the (pair, order) is not shipped at all --
+        the per-element-pair absolute floor the always-on `too_short_bonds` already ships (the
+        shortest REAL bond of that element pair, multiple-bond-aware).  No bond type is dropped:
+        a small-n bond type is checked at the pair level instead.
       * metal-ligand (exactly one endpoint a coordination centre): the (metal, donor, kind) band of
         `calibration/_ml_prior.json` (key "Metal|Donor|kind", kind in {sigma, me}); the always-on
         detector excludes metals by design (dative / M=E bonds are legitimately short), so this is
@@ -91,6 +96,16 @@ from delfin.weddell.detectors.find_organic_bond_length import (  # noqa: E402
 # more conservative on crystals -- at the cost of missing the weakest 0.35 A shortenings (see the
 # calibration report, which re-checks the 0.35 A test cases at the chosen pad).
 FLOOR_PAD = 0.0
+# SMALL_N_BANDS (int): a shipped (pair, order) / (metal, donor, kind) band with fewer clean
+# observations than this is SMALL-N: the band generator's low edge is lo = v[max(0,
+# int(0.001*n))], which for n < 1000 is v[0] -- the pool's SAMPLE MINIMUM, not a percentile (one
+# outlier crystal pins the floor).  1000 is exactly the n at which that formula stops degenerating.
+# A small-n band's edge is therefore NOT used as a "shortest real bond" floor: the organic
+# floor falls back to the per-element-pair absolute floor the always-on `too_short_bonds` ships
+# (the shortest REAL bond of that pair, multiple-bond-aware), and the M-L floor stays at the band
+# edge (there is no non-metal pair floor for metals -- excluded from that table by design); the
+# FLOOR_PAD above is the extra margin below it.
+SMALL_N_BANDS = 1000
 # ML_SYS_MARGIN (A): per-bond deviation from the shipped MEDIAN (mu) beyond which an M-L bond counts
 # as "too long / too short" for the systematic check.  0.25 A is inside the normal Jahn-Teller /
 # trans-influence spread a SINGLE bond can show, but a whole sphere moving >0.25 A together is not.
@@ -146,15 +161,20 @@ def _ml_bands():
 # ===================================================================================================
 def organic_floor(e1: str, e2: str, order: str, pad: float = FLOOR_PAD) -> Optional[float]:
     """Too-short floor (A) for an organic bond of element pair (e1,e2) and bond order (1/2/3/ar):
-    the LOW edge of the shipped (pair, order) band; where that (pair, order) is not shipped, the
-    per-element-pair absolute floor the always-on `too_short_bonds` already ships.  None when no
-    shipped floor exists for the pair (no fallback length is fabricated)."""
+    the LOW edge of the shipped (pair, order) band when that band is RESOLVED (n >= SMALL_N_BANDS,
+    where the generator's lo is a genuine p0.1); for a small-n band -- whose lo is the pool's
+    sample minimum, not a percentile -- and where the (pair, order) is not shipped at all, the
+    per-element-pair absolute floor the always-on `too_short_bonds` ships (the shortest REAL bond
+    of that pair, multiple-bond-aware).  None when no shipped floor exists for the pair (no
+    fallback length is fabricated)."""
     lo, hi = sorted((e1, e2))
     key = f"{lo}|{hi}|{order}"
     b = _org_bands().get(key)
-    if b is not None:
-        return b[1] - pad                    # lo of the (pair, order) band
-    # fall back to the always-on pair absolute floor (shortest real bond of the element pair)
+    if b is not None and len(b) > 3 and int(b[3]) >= SMALL_N_BANDS:
+        return b[1] - pad                    # lo of the RESOLVED (pair, order) band
+    # small-n band (lo = the sample minimum of < 1000 crystals, not a percentile) or no shipped
+    # (pair, order) band -> the always-on pair absolute floor (shortest real bond of the element
+    # pair).  A small-n bond type is thus checked at the PAIR level, not dropped.
     try:
         from delfin.weddell.detectors import too_short_bonds as _tsb
     except Exception:
