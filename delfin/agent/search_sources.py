@@ -466,17 +466,6 @@ def _docs_quality(score: float, n_docs: int) -> float:
     return max(0.0, min(2.0, 2.0 * score / ceiling))
 
 
-def _plain_md(text: str) -> str:
-    """Markdown reduced to its words: link targets, code fences and markup
-    out, so a page's prose is what is scored."""
-    text = re.sub(r"```.*?```", " ", text or "", flags=re.DOTALL)
-    text = re.sub(r"{%[^%]*%}", " ", text)
-    text = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", text)
-    text = re.sub(r"<[^>]+>", " ", text)
-    text = re.sub(r"[#*_>`|]", " ", text)
-    return re.sub(r"\s+", " ", text).strip()
-
-
 def _score_pages(query: str, pages: list[tuple[str, str, str]],
                  max_results: int) -> list[dict]:
     """Rank ``(title, url, text)`` pages by how many of the question's words
