@@ -1104,6 +1104,29 @@ unless the person approves one command unconfined, and records the same
 kind. `delfin-agent capabilities` prints which
 row applies.
 
+`delfin-agent security posture` states all six layers above in one place --
+filesystem cage, command network, MCP process isolation, credential
+isolation, approval enforcement and the audit log -- each `active`,
+`degraded` (with the reason) or `unavailable`, read from the same functions
+the product decides with (`security_posture`). `delfin-agent doctor` carries
+the same report as one row, and the dashboard's Settings tab as a block.
+
+Two of them are REQUIRED of a start with nobody at it, and a start that
+lacks one is REFUSED by name rather than lowered: the audit log always (it
+is the only evidence an unattended run can be reviewed from), and the
+filesystem cage when the machine started the run in `bypassPermissions` -- a
+swarm member (`DELFIN_SWARM_RUN`), the SSH door (`DELFIN_REMOTE_CLIENT`) or
+a scheduled fire. The lowering to `default` still applies to a start a
+person typed, who is at the terminal the notice goes to. The other four are
+reported and not required, each for a stated reason recorded in
+`security_posture._NOT_REQUIRED`.
+
+A person may accept a missing required layer in the settings
+(`agent.security_posture.allow_missing`, a list of layer keys). Every start
+that then runs without it is written to the audit log and recorded as a
+`posture_exception`, so an exception is findable afterwards rather than
+being a silent downgrade.
+
 ## Where a decision is recorded
 
 Every refusal and every routed approval is recorded as a security event
