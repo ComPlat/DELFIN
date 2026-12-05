@@ -206,13 +206,46 @@ names either.""",
 describes work: it has no commits, so there is nothing to merge. Find the \
 branch its report actually measured, or record that the package is empty and \
 say so.""",
+    # G-K: the five classes behind most failed deep reviews on 2026-12-05
+    # (20 reviews of swarm pull requests). They bind every stage that writes
+    # code, and the reviewers check the bundle against them.
+    "G": """THE HARNESS MEASURES; YOU NEVER CERTIFY YOURSELF. No result, \
+score, coverage, gate record or grade that decides landing may come from a \
+file you write or from your own process or container: the harness measures \
+it outside your cage, for the commit it measured. Name in scratch/PR.md every \
+change to test configuration (conftest.py at any depth, pytest.ini, \
+setup.cfg, tox.ini, the pytest section of pyproject.toml). A gate that read \
+the member's own result file was passed with an empty findings list, and a \
+grader in the agent's container was fooled by a planted conftest.""",
+    "H": """ENFORCE AT THE LAYER THAT RUNS. A refusal that matches command \
+text is a convenience, never the control: the control is the cage, the \
+mount, the harness step or the API boundary every spelling passes through. \
+A text rule against `git worktree prune` was passed by an alias, `bash -c`, \
+`env`, a shell variable and Python's subprocess -- twelve spellings.""",
+    "I": """FAIL CLOSED. A guard, gate or scan that cannot run, times out, \
+hits a size or token cap, or raises, refuses and says why; it never returns \
+an empty answer, passes, or reports clean. `except Exception: return ""` in \
+a guard let tool arguments, a redaction and a security-posture check through \
+unread.""",
+    "J": """A TEST PROVES THE CHANGE OR IT IS NOT A TEST. Every new test is \
+RED on the base for the reason it states (run it there and say so in \
+scratch/PR.md); it drives the real component when the claim is about that \
+component (a fake that behaves unlike the adapter proves the fake); and it \
+passes on any machine: no live repository state, no host cage, network or \
+service, no skip that hides the claim. Seven pull requests in one day shipped \
+tests that were green on main or bound to the host.""",
+    "K": """SAY ONLY WHAT YOU MEASURED. "0 failures", "measured", "real \
+run" and "every ..." each need the command and its output in scratch/PR.md, \
+run on the finished tree; a suite selection names every suite that imports \
+the changed modules and the repository's invariant suites. Five pull request \
+descriptions in one day claimed results nobody had run.""",
 }
 
 #: The keys of each stage's share of ``LANDING_RULES``.
 LANDER_RULES = tuple(LANDING_RULES)
 #: The fixer edits the bundle itself, so it carries the two rules that decide
 #: what a line of that bundle may look like -- not the merge rules.
-FIXER_RULES = ("B", "E")
+FIXER_RULES = ("B", "E", "G", "H", "I", "J", "K")
 
 #: What a revision name may carry into a brief. The briefs are full of shell
 #: commands the members are told to run, and ``base`` is filled into them, so
@@ -225,6 +258,9 @@ _BASE_OK = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/~^-]*$")
 #: the branch someone else merges. Only the public-text rule is theirs: they
 #: merge nothing, and the other five would dilute their own package text.
 COMMIT_RULES = ("E",)
+#: What every stage that WRITES code carries, and every reviewer checks the
+#: bundle against: rules G-K.
+BUILD_RULES = ("G", "H", "I", "J", "K")
 
 
 def _rules_text(keys, *, land_ref: str, base: str) -> str:
@@ -368,7 +404,7 @@ def compose(run: str, packages: list[dict], *, arms: list[dict], integrator: dic
                 tasks.append({"id": tid, "base": base, "seconds": 7200, "turns": 120, **m(spec),
                               "no_realrun": True,
                               "brief": f"PACKAGE {pid}: {title}\n\n{body}\n{ARM_NOTE}"
-                                       f"{_rules_text(COMMIT_RULES, land_ref=land_ref, base=base)}\n{rules}"})
+                                       f"{_rules_text(COMMIT_RULES + BUILD_RULES, land_ref=land_ref, base=base)}\n{rules}"})
         if "integrate" in stages:
             listing = "\n".join(f"  - {a}: branch {_branch_of(a)}, its scratch/ in scratch/arms/{a.split('/')[1]}/"
                                 for a in arm_ids) or "  (none: you work the package yourself)"
@@ -408,7 +444,7 @@ STEPS
 The package:
 {body}
 {real_runs}
-{_rules_text(COMMIT_RULES, land_ref=land_ref, base=base)}
+{_rules_text(COMMIT_RULES + BUILD_RULES, land_ref=land_ref, base=base)}
 {rules}"""}
             if arm_ids:
                 t.update(after=arm_ids, collect=arm_ids, after_min=min(quorum, len(arm_ids)),
@@ -487,6 +523,10 @@ the command): a `pytest` that does not exist on PATH is the WRONG INTERPRETER,
 not a red test. Say which interpreter you used.
 
 {text.format(base=base)}
+
+Check the bundle against these rules too; each breach is a finding:
+
+{_rules_text(BUILD_RULES, land_ref=land_ref, base=base)}
 
 Write scratch/REVIEW.md: first line "REVIEW {key}: <n> findings". Then one
 row per finding: severity (blocks / should fix / note), file:line, what is
