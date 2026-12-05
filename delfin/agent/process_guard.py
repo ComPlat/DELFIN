@@ -151,6 +151,17 @@ def uid_of(pid: int) -> Optional[int]:
         for line in Path(f"/proc/{pid}/status").read_text().splitlines():
             if line.startswith("Uid:"):
                 return int(line.split()[1])
+    except (FileNotFoundError, PermissionError):
+        # /proc mounted hidepid=invisible hides a non-dumpable process from
+        # the user's other processes. One this user may signal is the
+        # user's own; a pid that is gone, or another user's, stays None.
+        if pid <= 0 or not hasattr(os, "getuid"):
+            return None
+        try:
+            os.kill(pid, 0)
+        except OSError:
+            return None
+        return os.getuid()
     except (OSError, ValueError, IndexError):
         return None
     return None

@@ -5,7 +5,7 @@ window.DELFIN_CONTENT = {
     eyebrow: 'COMPUTATIONAL CHEMISTRY / AGENTIC SCIENCE',
     title: 'Molecular insight.',
     accent: 'Scientific impact.',
-    description: 'From SMILES to reproducible predictions. DELFIN connects structure generation, molecular mutation, quantum chemistry and AI agents in one open research platform.'
+    description: 'DELFIN is open-source software that turns a molecule (SMILES or XYZ) into computed properties — redox potentials, spectra, excited-state rates — by running ORCA, xTB and CREST workflows, with an optional AI agent that operates them.'
   },
   workflow: [
     { title: 'Start with an idea.', label: 'Molecular input', tag: '01 / DEFINE',
@@ -36,7 +36,8 @@ window.DELFIN_CONTENT = {
     { name: 'DELFIN', role: 'Connect the science.', description: 'The platform bringing molecular workflows, AI agents and evidence together.', image: 'assets/delfin.png', href: 'https://github.com/ComPlat/DELFIN' },
     { name: 'MANTA', role: 'Build the possibilities.', description: 'Deterministic coordination construction for transition-metal complexes.', image: 'assets/manta.png', href: 'https://github.com/ComPlat/DELFIN/tree/main/delfin/manta' },
     { name: 'ChemDarwin', role: 'Explore what could evolve.', description: 'Enumerate molecular variants. Let the chemist choose what comes next.', image: 'assets/chemdarwin.png', href: 'https://github.com/ComPlat/DELFIN#what-delfin-can-do' },
-    { name: 'WEDDELL', role: 'Part of the Animal Loop.', description: 'A growing part of the DELFIN ecosystem.', image: 'assets/weddell.png', href: 'https://github.com/ComPlat/DELFIN' }
+    /* No href: WEDDELL has no public page, so its card is not a link. */
+    { name: 'WEDDELL', role: 'Check what was built.', description: 'A structure auditor whose detectors flag geometric defects in MANTA builds.', image: 'assets/weddell.png' }
   ],
   /* Empty on purpose: the video section appears when real videos are added.
      Use local MP4/WebM or a YouTube embed URL, a local poster, and captions.

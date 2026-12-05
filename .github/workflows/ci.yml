@@ -49,7 +49,14 @@ on:
 # says, and with one runner most pushes to main sit queued behind the run
 # before them. So on main the commit itself is the group -- a run there is
 # alone in its group, waits its turn, and is never superseded. Elsewhere
-# the ref is the group, which is what makes a new revision replace the old.
+# the branch is the group, which is what makes a new revision replace the old.
+# The branch, not github.ref: a pull request's ref is refs/pull/N/merge and a
+# dispatch on the same branch has refs/heads/<branch>, so with github.ref the
+# two ran side by side on the same commit -- twice the jobs, from a runner
+# pool the whole organisation shares (20 concurrent jobs on the free plan;
+# on 2026-12-04 those duplicates kept another repository's jobs queued).
+# The head repository is part of the key, so a fork's branch never shares a
+# group with a branch of this repository that happens to have its name.
 #
 # A merge-queue run is the main case, not the pull-request one: its commit
 # is what main becomes if it passes, and the queue removes or rebuilds an
@@ -57,7 +64,7 @@ on:
 # of the same commit after the merge never shares its group) and never
 # cancelled from here.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event_name == 'merge_group' && format('queue-{0}', github.sha) || github.event_name == 'push' && github.ref == 'refs/heads/main' && github.sha || github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'merge_group' && format('queue-{0}', github.sha) || github.event_name == 'push' && github.ref == 'refs/heads/main' && github.sha || (github.event_name == 'pull_request' && format('{0}:{1}', github.event.pull_request.head.repo.full_name, github.head_ref) || format('{0}:{1}', github.repository, github.ref_name)) }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.event_name != 'merge_group' }}
 
 permissions:
