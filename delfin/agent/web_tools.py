@@ -950,6 +950,33 @@ def _is_connection_reset(exc: BaseException) -> bool:
     return "connection reset" in text or "errno 104" in text or "econnreset" in text
 
 
+def _throttled_source_note() -> str:
+    """Which earlier-question source is currently skipping itself, and why.
+
+    A spent Stack Exchange quota or its ``backoff`` makes the site stop
+    answering, and until now that was indistinguishable from "no results":
+    the refusal blamed only DuckDuckGo (measured 2026-12-05, a recorded
+    ``throttle_violation`` answer left the caller with the anti-bot wording
+    and nothing about the index that had actually been throttled). The
+    keyless API allows 300 requests a day per address, and on a cluster login
+    node that address is shared, so this is other people's usage as often as
+    the person's own.
+    """
+    try:
+        from . import search_sources as _ss
+    except Exception:
+        return ""
+    try:
+        paused = _ss.stack_exchange_paused()
+    except Exception:
+        return ""
+    if not paused:
+        return ""
+    return (f" Stack Exchange was not asked: {paused} (its keyless API allows "
+            "300 requests a day per address, and a cluster login node shares "
+            "one). It is asked again once the backoff has passed.")
+
+
 def _gather_and_rank(query: str, max_results: int, timeout_s: int):
     """Every keyless source for the whole *query* at once: the ones of
     ``search_sources`` and the two indexes. Returns (ranked hits, the kinds
@@ -1144,6 +1171,7 @@ def web_search(query: str, *, max_results: int = 8,
     limit_note = (
         f" The search stopped at its time limit of {_budget.limit_s:g} s, so "
         "not every index was asked." if _search_limit_reached() else "")
+    throttled = _throttled_source_note()
     if not hits:
         # "No results" and "the search engine refused to answer" look the
         # same to a caller and mean opposite things. A 202 with no result
@@ -1166,13 +1194,16 @@ def web_search(query: str, *, max_results: int = 8,
         else:
             reason = ""
         if reason:
+            # A source that stopped answering is news about the search, not
+            # about the query: say which one, so "the web had nothing" is not
+            # confused with "one of the places that would answer is throttled".
             return {"error": (
                 f"{reason}. No results were retrieved and none should be "
                 "inferred. The reason does not depend on the wording, so "
                 "rephrasing this query and calling again will fail the same "
                 "way. If a web search tool from another server is available, use "
                 "that; otherwise tell the user the search could not run and "
-                f"ask them for a URL.{limit_note}"),
+                f"ask them for a URL.{throttled}{limit_note}"),
                 "query": query, "results": [], "result_count": 0,
                 "source": "duckduckgo-unavailable", "http_status": status}
 
@@ -1197,6 +1228,8 @@ def web_search(query: str, *, max_results: int = 8,
                 + {"openalex": "OpenAlex", "wikipedia": "Wikipedia"}.get(
                     source, "Wikipedia and OpenAlex") + ".")
     note = (note + limit_note).strip()
+    if throttled:
+        note = (note + throttled).strip()
     if note:
         out["note"] = note
     return out

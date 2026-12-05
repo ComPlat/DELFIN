@@ -250,3 +250,35 @@ repository's LGPL-3.0, so depending on any of them does not move the
 combined work's licence. A test that needs one skips by naming that
 package; the skip is legitimate on a machine that does not have it, and the
 test must not silently depend on anything else.
+
+## The optional web metasearch: why it is pinned exactly
+
+`ddgs` (`pyproject.toml`, extra `web`) is a **metasearch** library: one call
+of it asks several third-party search engines, choosing which by a list the
+library owns. That makes two things about it properties of a *version* and
+not of the package in general:
+
+- **which engines a query reaches.** v9.16.1 ships bing, brave, duckduckgo,
+  google, mojeek, wikipedia and yandex for text, and its own `auto` backend
+  means "all of them, shuffled per call, widened when a range is short".
+  `search_sources.METASEARCH_BACKENDS` therefore names the engines DELFIN
+  uses, and `search_sources.metasearch` is OFF unless the person switches it
+  on (`agent.web_metasearch`, Settings tab).
+- **who the request says it is.** Its HTTP client is
+  `primp.Client(impersonate="random", impersonate_os="random")`, i.e. a
+  random browser fingerprint. DELFIN's own fetches name the tool
+  (`web_tools._USER_AGENT`), and that difference is exactly why the library
+  may not run unasked.
+
+So the dependency is an **exact pin** (`ddgs==9.16.1`) and not a range: a
+newer release can add an engine, drop one or change the identity it presents,
+and none of that may arrive as a silent upgrade.
+
+- `ddgs` — **MIT**. It brings `primp` (**MIT**), `lxml` (**BSD-3-Clause**,
+  optional C accelerator) and `click` (**BSD-3-Clause**). All permissive and
+  compatible with LGPL-3.0; none is distributed with this repository, only
+  installed beside it when the person asks for the extra.
+- Licence texts: `REUSE.toml` records this repository's own files. The
+  third-party licences above are those of PyPI distributions, not vendored
+  code: nothing of `ddgs` is copied into this repository.
+
