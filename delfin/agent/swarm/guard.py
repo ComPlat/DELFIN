@@ -493,8 +493,42 @@ def _tick(start_tasks: bool) -> dict:
     # deduplicated it forever.
     did["stalls"] = raise_stalls(found, st.setdefault("stalls", {}))
     did["friction"] = _ledger(lim)
+    did["rework"] = _rework_wave_starts()
     _save(st)
     return did
+
+
+def _rework_wave_starts() -> list[dict]:
+    """Start the rework wave a recorded REWORK verdict asks for, once.
+
+    The tick is the consumer that makes the operator's recipe automatic: a
+    review-findings record under ``<waves_root>/reviews/`` whose verdicts
+    hold a REWORK starts its wave on the tick that notices it, and a
+    second tick starts nothing more (``rework.start_from_record`` is
+    idempotent -- the attempt count it already recorded answers "started").
+    A rework that cannot be composed is reported, never raised: a record
+    with a bad shape must not stop the tick's other work.
+    """
+    from . import rework
+    started: list[dict] = []
+    try:
+        pending = rework.pending_verdicts()
+    except Exception as exc:  # noqa: BLE001 -- the tick's other work goes on
+        return [{"error": f"review records unreadable: {str(exc)[:200]}"}]
+    if not pending:
+        return started
+    try:
+        repo = rework.tick_repo()
+    except rework.RecordError as exc:
+        return [{"pr": rec.get("pr"), "error": str(exc)[:200]} for rec in pending]
+    for rec in pending:
+        try:
+            started.append(rework.start_from_record(
+                rework._rework_run(rec["pr"]), rec, repo=repo))
+        except Exception as exc:  # noqa: BLE001 -- one record never stops the tick
+            started.append({"pr": rec.get("pr") if isinstance(rec, dict) else None,
+                            "error": str(exc)[:200]})
+    return started
 
 
 def _size_it(lim: dict, members: list[dict], outside: str = "") -> dict:

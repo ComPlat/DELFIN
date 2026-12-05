@@ -1672,6 +1672,10 @@ def main(argv: list[str] | None = None) -> int:
         return _run_tadf_xtb_subcommand(arg_list[1:])
     if arg_list and arg_list[0] in {"hyperpol", "hyperpol_xtb"}:
         return _run_hyperpol_subcommand(arg_list[1:])
+    if arg_list and arg_list[0] == "chemdarwin":
+        from .chemdarwin.cli import run_cli as _chemdarwin_cli
+
+        return _chemdarwin_cli(arg_list[1:])
     if arg_list and arg_list[0] == "chain":
         from delfin.cli_chain import main as _chain_main
 

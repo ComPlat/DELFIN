@@ -35,6 +35,8 @@ Settings (`agent.swarm` in the DELFIN settings):
 | `git_identity` | `{"name", "email"}` every landed commit must carry | the swarm job identity |
 | `test_python` | interpreter a landed branch's tests run on | this one |
 | `github_repo`, `land_base` | where PRs are opened | the repository's own, `main` |
+| `rework_roster` | the models a rework wave runs on: `arms` (a list, default two from the roles), `integrator`, `lander`, `reviewer`, `fixer`, each `{provider, model}` | none; a rework wave is refused until this is set. The reviewer's model family must be known and differ from every author's (arms, integrator, lander, fixer) |
+| `rework_repo` | the repository the tick starts a rework wave in (the tick's own working directory is never used) | none; the tick starts no rework wave until this is set |
 
 ## The shape of a wave
 
@@ -121,6 +123,72 @@ every branch. That is the design: a review that did not happen is never
 reported as one.
 
 Merging stays with a person.
+
+## A review verdict: the rework wave
+
+A review that answers REWORK starts its own wave. The review is written where
+the harness owns it, and the recipe reads it from there:
+
+```bash
+delfin-agent swarm wave review-record 1058 --verdict REWORK \
+    --branch land/w163 --findings review.json
+delfin-agent swarm wave rework 1058 --dry-run   # compose it, start nothing
+delfin-agent swarm wave rework 1058             # compose and start it
+```
+
+The record is `<waves_root>/reviews/<pr>.json`, written 0600 through a
+temporary and renamed, validated by the reader. Its shape:
+
+```json
+{
+ "pr": 1058,
+ "branch": "land/w163",
+ "verdicts": ["MERGE AFTER SMALL FIXES", "REWORK"],
+ "priority": 12,
+ "probes": "def test_the_brief_carries_the_preamble(): ...",
+ "findings": [
+  {"id": "f1", "severity": "blocks", "file": "delfin/agent/swarm/rework.py",
+   "line": 151, "failure": "the roster is hard-wired to one provider",
+   "fix": "read it from agent.swarm.rework_roster", "verdict": "REWORK"}
+ ]
+}
+```
+
+- `pr` (an integer) and `branch` name the wave's base: `origin/<branch>`.
+- `verdicts` is the PR's reviews in order; the attempt count is its length,
+  and the review-record verb APPENDS to it. Two REWORK verdicts are what the
+  recipe's second-failure rule is about.
+- `findings`: `id`, `severity` (`blocks` / `should fix` / `note`), `file`,
+  `line` (optional), `failure` (what happens) and `fix` (what to do about it).
+  Both halves are required -- a finding with no fix asked is one a member
+  cannot work, and the verb refuses it rather than writing it.
+- `probes` (optional) is the reviewer's probe code, carried verbatim into
+  every package brief.
+- `priority` (optional) is this PR's, else 12. A `blocks` finding on a
+  containment file (`credential`, `sandbox`, `cage`, `guard`, `policy`, `auth`
+  …) raises the floor to 14; a higher number is never lowered. A finding can
+  say `"security": true` itself.
+
+The wave is 2 arms + an integrator per package, the lander, four reviewers
+and a fixer, on the models `agent.swarm.rework_roster` names -- there is no
+fallback model id in the recipe, so an unset roster refuses with the key
+named. Packages hold at most 4 findings, grouped by file, and each brief
+starts with what the item is about: the PR and its branch as the base, a test
+RED on the base and GREEN after, machine-independent tests, keep the PR's
+scope; then every finding with its failure and its fix, then the probes.
+
+A PR that fails its **second** review is not closed by the tick. The tick
+records a recommendation -- an event in the run's log and a row of
+`wave_status` (`rework_close_recommended`) naming the PR and its verdicts --
+and stops. Closing it is outward and hard to undo, so it takes a person:
+
+```bash
+delfin-agent swarm wave rework 1058 --close
+```
+
+That command refuses a PR whose record has not collected its second REWORK
+verdict, closes it through `gh pr close --comment`, keeps the branch, and
+records that it was closed.
 
 ## Safety
 
