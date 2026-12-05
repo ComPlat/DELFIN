@@ -37,29 +37,40 @@ STORE_NAME = "integration_probes.json"
 NEVER_PROBED = "never probed"
 
 #: Attribution: which scanned module carries which integration's
-# transport. Derived from where the transports live in this tree, not
-#: invented: each pattern is the module that owns the client.
+#: transport. The prefix is what :func:`scan` yields -- the module name
+#: relative to the ``delfin`` package, dotted (``lab.eln_api``, not
+#: ``delfin/lab/eln_api``). The first version of this table was written
+#: with path-shaped prefixes, and the two forms never met: measured on
+#: this tree, 0 of 113 scanned sites matched a pattern, so the whole
+#: inventory collapsed into a single ``UNNAMED`` row. The row names are
+#: the keys ``integration_probes.PROBES`` uses, so the probe column joins
+#: the store instead of always reading "never probed".
 _PATTERNS: tuple[tuple[str, str], ...] = (
-    # HTTP clients
-    ("delfin/model_capabilities", "model"),
-    ("delfin/lab/eln_api", "chemotion-eln"),
-    ("delfin/agent/api_client", "blablador"),
-    ("delfin/agent/lit_fetch", "pubchem"),
-    ("delfin/agent/prerequisites", "kit"),
-    # process binaries
-    ("delfin/orca_binary", "orca"),
-    ("delfin/xg.gwt", "xtb"),
-    ("delfin/crest_binary", "crest"),
-    ("delfin/safe_git", "git"),
-    ("delfin/agent/gh", "gh"),
-    ("delfin/mlp_tools", "mlp"),
-    ("delfin/agent/simplex", "simplex-chat"),
-    ("delfin/containerize", "docker-podman"),
-    ("delfin/agent/sandbox", "bwrap"),
-    # sockets
-    ("delfin/agent/service", "agent-service"),
-    ("delfin/agent/bridge", "messenger-bridge"),
+    # The model providers: one HTTP client serves all of them, and the
+    # doctor's own key and model checks go through the same endpoints.
+    ("agent.model_capabilities", "model"),
+    ("agent.api_client", "model"),
+    ("doctor", "model"),
+    # The Chemotion ELN: the client, and the export that uploads to it.
+    ("lab.eln_api", "eln"),
+    ("lab.chemotion", "eln"),
+    # Process binaries, and the qube runtimes that drive them.
+    ("orca", "orca"),
+    ("qm_health", "orca"),
+    ("qm_runtime", "qm-runtime"),
+    ("mlp_tools", "mlp"),
+    # Sockets.
+    ("agent.service", "service"),
 )
+
+#: Which store keys answer "has this integration been probed", per row
+#: name. A row whose name is already a probe key needs no entry. The
+#: model row is served by one probe per provider, so the column reports
+#: the first of them that has a record.
+_PROBE_KEYS: dict[str, tuple[str, ...]] = {
+    "model": ("model-kit", "model-blablador", "model-ollama"),
+    "qm-runtime": ("xtb", "orca"),
+}
 
 #: Binary-looking call names the scan recognises as process execs.
 #: "get"/"post" are NOT here: they match dict.get everywhere and the
@@ -98,11 +109,23 @@ class Integration:
     probe: str = NEVER_PROBED
 
     def transport(self) -> str:
-        """``module:function`` of the production send/exec function."""
+        """``module:function`` of the production send/exec function.
+
+        The first site in (module, line) order. Sorted rather than taken
+        in walk order because ``os.walk`` yields a directory in whatever
+        order the filesystem hands back: the same tree reported
+        ``lab.chemotion`` on one host and ``lab.eln_api`` on another, so
+        nobody could compare two inventories. ``all_sites`` names the
+        rest; this column is the row's headline.
+        """
         if not self.sites:
             return "-"
         site = self.sites[0]
         return f"{site.module}:{site.func}"
+
+    def all_sites(self) -> list[str]:
+        """Every ``module:function`` this row covers, in a stable order."""
+        return [f"{s.module}:{s.func}" for s in self.sites]
 
 
 def _dotted(node: ast.expr) -> str:
@@ -175,6 +198,10 @@ def scan(root: Path | None = None) -> list[Site]:
                     )
 
             _V().visit(tree)
+    # A stable order: os.walk yields a directory in filesystem order, so
+    # the row headline and "the first site" differed between hosts for the
+    # same tree. Sorting here makes two inventories comparable.
+    sites.sort(key=lambda s: (s.module, s.line, s.func))
     return sites
 
 
@@ -193,6 +220,7 @@ def _configured(name: str, root: Path | None = None) -> bool:
         "gh": "gh",
         "docker-podman": "docker",
         "bwrap": "bwrap",
+        "qm-runtime": "xtb",
     }
     if name in binaries:
         return shutil.which(binaries[name]) is not None
@@ -206,7 +234,20 @@ def _last_probe(name: str, store: dict | None = None) -> str:
 
     The store is x2's ``integration_probes.json``; its records carry the
     outcome under ``status``. Absent store, absent record: never probed.
+    A row name that is not itself a store key is looked up through
+    ``_PROBE_KEYS`` -- the model row is served by one probe per provider,
+    so it reports the first provider that has a record rather than
+    "never probed" while three of its probes sit in the same store.
     """
+    for key in _PROBE_KEYS.get(name, (name,)):
+        got = _read_probe(key, store)
+        if got != NEVER_PROBED:
+            return got
+    return NEVER_PROBED
+
+
+def _read_probe(key: str, store: dict | None = None) -> str:
+    """The stored status for one probe key, or ``NEVER_PROBED``."""
     if store is None:
         try:
             from delfin.agent import state_paths
@@ -223,7 +264,7 @@ def _last_probe(name: str, store: dict | None = None) -> str:
         probes = store.get("probes")
     if not isinstance(probes, dict):
         return NEVER_PROBED
-    record = probes.get(name)
+    record = probes.get(key)
     if not isinstance(record, dict):
         return NEVER_PROBED
     status = str(record.get("status", "")).strip()

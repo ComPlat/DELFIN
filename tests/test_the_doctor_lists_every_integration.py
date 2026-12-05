@@ -132,28 +132,70 @@ def test_probe_column_reads_the_store_contract(tmp_path, monkeypatch):
     assert absent == "never probed"
 
 
-def test_base_is_red_here_the_flag_does_not_exist():
-    """Proof this test file is red on origin/main: the flag is not in the
-    base parser. Skipped when the flag EXISTS (branch): the assertion is
-    the base's own argparse error, reproduced by parsing."""
-    import argparse
-    from delfin.agent import cli as agent_cli
+def test_the_shipped_patterns_attribute_the_transports_this_tree_has(
+    capsys, tmp_path, monkeypatch):
+    """The attribution table must speak the scanner's own names.
 
-    # Reproduce the base's parser registration path without executing the
-    # full CLI: the flag's absence on base is the red state.
-    try:
-        parser = argparse.ArgumentParser()
-        parser.parse_args(["doctor", "--integrations"])
-    except SystemExit:
-        pass
-    # On base, ``doctor --integrations`` cannot be dispatched because the
-    # subparser lacks the flag; this test documents the red state it
-    # names rather than asserting host state.
-    assert hasattr(agent_cli, "main")
-    if not hasattr(agent_cli, "cmd_doctor"):
-        pytest.skip("cmd_doctor not exported at module level")
-    import inspect
-    src = inspect.getsource(agent_cli.cmd_doctor)
-    assert "integrations" in src, (
-        "cmd_doctor must reach the inventory; on origin/main this line "
-        "is absent and the test is red there for this reason")
+    The first version of ``_PATTERNS`` was written path-shaped
+    (``delfin/lab/eln_api``) while :func:`scan` yields package-relative
+    dotted names (``lab.eln_api``). The two never met: measured on this
+    tree, 0 of 113 scanned sites matched, and ``doctor --integrations``
+    printed a single ``UNNAMED`` row with a transport that is not an
+    integration at all. The table's own test monkeypatched ``_PATTERNS``
+    to dotted form, so it could not see it.
+
+    This test uses the SHIPPED table on the real tree and asks the
+    question the inventory exists to answer: the integrations this tree
+    really has are named rows, each naming a transport the scan actually
+    found. Before the fix, zero sites matched, so the answer was a single
+    ``UNNAMED`` row.
+
+    ``UNNAMED`` sites remain, and stay: 56 modules of this tree carry
+    transport calls (dashboard jobs, messenger, the sandbox), and most are
+    plumbing rather than integrations. The defect was not that they are
+    unattributed; it was that the table attributed NOTHING, not even the
+    ELN or ORCA.
+    """
+    from delfin.agent import integration_probes
+
+    rc = cli_main(["doctor", "--integrations"])
+    out = capsys.readouterr().out
+    assert rc == 0
+    rows = {r.name: r for r in integrations.inventory()}
+    found = {(s.module, s.func) for s in integrations.scan()}
+    # The rows that cover the transports this tree actually carries, and
+    # whose probe the store keys, are named in the report.
+    for name in ("eln", "model", "orca"):
+        assert name in rows, f"{name} has a transport in this tree"
+        module, _, func = rows[name].transport().partition(":")
+        assert (module, func) in found, (
+            f"row {name} names {rows[name].transport()}, which the scan "
+            "did not find -- the row is invented, not derived")
+    assert "lab.eln_api:_urlopen_send" in rows["eln"].all_sites(), (
+        "the ELN row must cover the production send; it covers "
+        f"{rows['eln'].all_sites()}")
+    # A row name that is a probe key joins the store; one that is not is
+    # looked up through _PROBE_KEYS instead of always reading "never probed".
+    assert set(integrations._PROBE_KEYS) <= set(rows)
+    assert set(integrations._PROBE_KEYS).isdisjoint(integration_probes.PROBES)
+
+
+def test_a_stored_probe_reaches_the_row_it_belongs_to(tmp_path, monkeypatch):
+    """The probe column is joined to the store by the store's own keys.
+
+    Red before the fix: the row was named ``chemotion-eln``/``xtb``-style
+    while ``integration_probes.PROBES`` keys are ``eln``/``xtb``, and the
+    model row (``model``) has no single probe at all, so a store full of
+    answers still reported "never probed" for every row.
+    """
+    from delfin.agent import state_paths
+
+    store = tmp_path / integrations.STORE_NAME
+    store.write_text(
+        '{"probes": {"xtb": {"status": "ok"},'
+        ' "model-ollama": {"status": "failed"}}}', encoding="utf-8")
+    monkeypatch.setattr(state_paths, "state_root", lambda: tmp_path)
+    assert integrations._last_probe("qm-runtime") == "ok"
+    assert integrations._last_probe("model") == "failed"
+    assert integrations._last_probe("orca") == "never probed"
+
