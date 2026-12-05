@@ -7296,36 +7296,6 @@ def build_parser() -> argparse.ArgumentParser:
 
     bench.set_defaults(func=cmd_bench, bench_action="run")
 
-    # security -- the instruments that keep the credential invariant honest
-    # (package s2). `honeytoken init` plants a decoy credential and
-    # `honeytoken scan` looks for it in the five places a leak reaches; the
-    # tick runs the same scan hourly and holds every wave on a hit.
-    sec = sub.add_parser(
-        "security",
-        help=("Security instruments: a honeytoken credential and the scan "
-              "that finds it outside the store"))
-    sec_sub = sec.add_subparsers(dest="sec_action", required=False)
-    ht = sec_sub.add_parser(
-        "honeytoken",
-        help="Plant the decoy credential, or scan for it outside the store")
-    ht_sub = ht.add_subparsers(dest="sec_verb", required=False)
-    ht_init = ht_sub.add_parser(
-        "init", help="Plant this installation's honeytoken (idempotent)")
-    ht_init.add_argument("--force", action="store_true",
-                         help="Replace an existing one (retires the old watch)")
-    ht_scan = ht_sub.add_parser(
-        "scan",
-        help=("Search member logs, run scratch dirs, wave/* commit objects, "
-              "lander PR bodies and session logs; exit 1 on a hit"))
-    ht_scan.add_argument("--full", action="store_true",
-                         help="Re-read every file instead of only what changed")
-    cf = sec_sub.add_parser(
-        "credflow",
-        help=("Review the source statically: every path a credential takes "
-              "from a reader into a child, a file or its argv"))
-    cf.add_argument("--path", default="",
-                    help="Tree to scan (default: the current directory)")
-    sec.set_defaults(func=cmd_security)
 
     # credentials — secure key management
     cred = sub.add_parser(
@@ -7856,6 +7826,32 @@ def build_parser() -> argparse.ArgumentParser:
     _add_boundary_flags(sec_posture)
     sec_posture.set_defaults(func=cmd_security_posture)
     sec.set_defaults(func=cmd_security_posture)
+    # The instruments that keep the credential invariant honest (package s2),
+    # under the same `security` command: `honeytoken init` plants a decoy
+    # credential and `honeytoken scan` looks for it where a leak reaches; the
+    # tick runs the same scan hourly and holds every wave on a hit.
+    ht = sec_sub.add_parser(
+        "honeytoken",
+        help="Plant the decoy credential, or scan for it outside the store")
+    ht_sub = ht.add_subparsers(dest="sec_verb", required=False)
+    ht_init = ht_sub.add_parser(
+        "init", help="Plant this installation's honeytoken (idempotent)")
+    ht_init.add_argument("--force", action="store_true",
+                         help="Replace an existing one (retires the old watch)")
+    ht_scan = ht_sub.add_parser(
+        "scan",
+        help=("Search member logs, run scratch dirs, wave/* commit objects, "
+              "lander PR bodies and session logs; exit 1 on a hit"))
+    ht_scan.add_argument("--full", action="store_true",
+                         help="Re-read every file instead of only what changed")
+    ht.set_defaults(func=cmd_security, sec_action="honeytoken")
+    cf = sec_sub.add_parser(
+        "credflow",
+        help=("Review the source statically: every path a credential takes "
+              "from a reader into a child, a file or its argv"))
+    cf.add_argument("--path", default="",
+                    help="Tree to scan (default: the current directory)")
+    cf.set_defaults(func=cmd_security, sec_action="credflow")
 
     gate = sub.add_parser(
         "gate", help="Ask the permission gate about a call without making it")

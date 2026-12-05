@@ -348,8 +348,11 @@ def _honeytoken() -> dict:
         out = {"ran": True, "held": False, "hits": len(result.get("hits") or []),
                "why": ""}
         # A place the scan could not read is not a clean place. `alarm` holds
-        # on a hit, and this holds on a sweep that answered "not searched",
-        # through the same stop: a security pass that reports clean because
+        # on a hit (an emergency stop and its flag). A sweep that answered
+        # "not searched" holds too, but it is NOT the emergency stop: this
+        # tick starts nothing, and the scan does not count as the hour's scan
+        # (no mark_run), so every following tick scans again and holds again
+        # until a scan completes. A security pass that reports clean because
         # its git call failed is worse than one that never ran. The alarm is
         # inside the try: an emergency stop that raises leaves the hit in the
         # scan's own state, so the next pass still has it.
@@ -363,9 +366,20 @@ def _honeytoken() -> dict:
                 "the honeytoken scan could not search every place: "
                 + "; ".join(f"{k}: {v}" for k, v in
                             sorted(out["errors"].items())))[:600]
-        _ht.mark_run()
-    except Exception as exc:                    # a scan that cannot run is said
-        return {"ran": True, "error": f"{type(exc).__name__}: {str(exc)[:160]}"}
+            _attention("session_state",
+                       "Honeytoken scan incomplete: no member starts until a "
+                       "scan completes", out["why"])
+        else:
+            _ht.mark_run()
+    except Exception as exc:
+        # A scan that cannot run holds this tick and is not marked as run, so
+        # the next tick tries again; a person is told, once per failing tick.
+        why = f"{type(exc).__name__}: {str(exc)[:160]}"
+        _attention("session_state",
+                   "Honeytoken scan failed: no member starts until it runs",
+                   why)
+        return {"ran": True, "held": True, "error": why,
+                "why": "the honeytoken scan could not run: " + why}
     return out
 
 

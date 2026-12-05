@@ -74,6 +74,7 @@ import hashlib
 import json
 import os
 import subprocess
+import threading
 import time
 from pathlib import Path
 from typing import Any, Iterable
@@ -101,10 +102,13 @@ TOKEN_LENGTH = 24
 #: Separators tried for the character-separated form. A log or a trace that
 #: quotes a key "safely" usually splits it, and the split is one of these.
 SEPARATORS = ("-", " ", ".", ":", ",", "_", "\\n", "\\t")
-#: How far back a resumed scan re-reads before its recorded offset: the
-#: longest needle is a character-separated form, so its length plus a
-#: separator per character is the widest a needle can be.
-_OVERLAP = (TOKEN_LENGTH + len(TOKEN_PREFIX)) * 3
+#: How far back a resumed scan re-reads before its recorded offset, and how
+#: much two chunks overlap: at least the widest needle. Computed from
+#: TOKEN_LENGTH it was 102 bytes while the escaped-separator forms of the
+#: token ``init`` actually plants are 136 (measured), so those forms were
+#: missed across a chunk boundary. A fixed margin well above any needle, and
+#: a test holds it above the needles of a real token.
+_OVERLAP = 512
 #: How much of a file the scan reads at a time when it is large. A log can be
 #: hundreds of MB and a needle is short; reading it whole to search it would
 #: cost more memory than the tick may take.
@@ -577,6 +581,11 @@ def _batch_sizes(repo: Path, shas: list[str], *, timeout: float = 180) -> dict:
     return sizes
 
 
+#: One cat-file batch may take this long before git is killed and the sweep
+#: reports itself incomplete.
+CAT_FILE_DEADLINE_S = 300.0
+
+
 def _cat_file_stream(repo: Path, shas: list[str], pairs,
                      wanted: dict) -> tuple[list[dict], list[str]]:
     """One bounded ``git cat-file --batch``, streamed blob by blob.
@@ -601,9 +610,25 @@ def _cat_file_stream(repo: Path, shas: list[str], pairs,
                             env=safe_git._env())
     hits: list[dict] = []
     done: list[str] = []
+    missing = 0
+    # Written from a thread: writing every SHA before reading any output
+    # filled both pipes once a batch held ~1600 SHAs, and git and this
+    # process then waited on each other forever -- with the tick's lock held
+    # (measured on this repository's wave refs). A watchdog kills git at the
+    # deadline, and an incomplete read is an error, never a clean result.
+    def feed() -> None:
+        try:
+            proc.stdin.write(("\n".join(shas) + "\n").encode())
+            proc.stdin.close()
+        except (OSError, ValueError):
+            pass
+    writer = threading.Thread(target=feed, name="honeytoken-cat-file-feed",
+                              daemon=True)
+    timer = threading.Timer(CAT_FILE_DEADLINE_S, proc.kill)
+    timer.daemon = True
     try:
-        proc.stdin.write(("\n".join(shas) + "\n").encode())
-        proc.stdin.close()
+        writer.start()
+        timer.start()
         while True:
             header = proc.stdout.readline()
             if not header:
@@ -612,6 +637,7 @@ def _cat_file_stream(repo: Path, shas: list[str], pairs,
             if len(parts) < 2:
                 break
             if parts[1] == b"missing":
+                missing += 1
                 continue            # in the ref, absent from this object store
             if len(parts) < 3:
                 break
@@ -628,6 +654,7 @@ def _cat_file_stream(repo: Path, shas: list[str], pairs,
                              "path": wanted.get(sha, ""), "ref": sha,
                              "form": found["form"]})
     finally:
+        timer.cancel()
         try:
             proc.stdout.close()
         except OSError:
@@ -635,6 +662,12 @@ def _cat_file_stream(repo: Path, shas: list[str], pairs,
         if proc.poll() is None:
             proc.kill()
         proc.wait()
+        writer.join(5)
+    if len(done) + missing < len(shas):
+        raise TimeoutError(
+            f"git cat-file answered {len(done) + missing} of {len(shas)} "
+            f"objects (killed at its {CAT_FILE_DEADLINE_S:g} s deadline or "
+            f"ended early); the sweep is incomplete, not clean")
     return hits, done
 
 
@@ -695,13 +728,17 @@ def _git_object_hits(repo: Path, refs: list[str], token: str,
             hits, done = _cat_file_stream(repo, batch, pairs, wanted)
             out["hits"] += hits
             out["blobs"] += len(done)
-            seen.update(done)
+            # A blob that HIT stays unseen: a failed alarm, or a person's own
+            # scan, must not use the finding up -- the next pass finds it again.
+            hit_shas = {h["ref"] for h in hits}
+            seen.update(sha for sha in done if sha not in hit_shas)
     except (OSError, ValueError) as exc:
         out["error"] = f"git cat-file failed in {repo}: {str(exc)[:160]}"
     return out
 
 
-def _batches(shas: list[str], sizes: dict, *, budget: int = 64 << 20):
+def _batches(shas: list[str], sizes: dict, *, budget: int = 64 << 20,
+             max_count: int = 500):
     """*shas* grouped so one group's blobs total at most *budget* bytes.
 
     One blob larger than the budget is a batch of its own: the bound is on
@@ -713,7 +750,7 @@ def _batches(shas: list[str], sizes: dict, *, budget: int = 64 << 20):
     held = 0
     for sha in shas:
         size = sizes.get(sha, budget)
-        if batch and held + size > budget:
+        if batch and (held + size > budget or len(batch) >= max_count):
             yield batch
             batch, held = [], 0
         batch.append(sha)
