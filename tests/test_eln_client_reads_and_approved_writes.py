@@ -48,6 +48,12 @@ def eln(tmp_path, monkeypatch):
     assert not credentials._DEFAULT_PATH.exists()
     credentials.set_credential("CHEMOTION_API_TOKEN", "chemtoken_secret_XYZ",
                                store="file")
+    # A create is SENT only once a capture of its shape exists
+    # (delfin.lab.eln_probe), so the precondition is established the way an
+    # operator establishes it: by probing the instance once.
+    from _eln_fake import seed_captures
+    monkeypatch.setenv("DELFIN_ELN_CAPTURE",
+                       seed_captures(tmp_path / "captures"))
     return tmp_path
 
 
