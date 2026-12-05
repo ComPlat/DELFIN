@@ -145,23 +145,24 @@ def render_blocks(rep: dict) -> str:
         "tree for a write to that name (`x[k] = v`, `x = v`, `x.append(..)`, "
         "`global x`, `del x`).*\n")
     out.append("| module | ContextVar | thread-local | lock | singleton "
-               "| mutated container | constant table | never-mutated others |")
-    out.append("|---|---|---|---|---|---|---|")
+               "| mutated container | rebound global | constant table "
+               "| never-mutated others |")
+    out.append("|---|---|---|---|---|---|---|---|---|")
     for f in rep["files"]:
         c = f["state"]["counts"]
         others = sum(v for k, v in c.items() if k in (
             "constant", "instance-constant", "export-list", "annotation-only"))
-        out.append("| `%s` | %d | %d | %d | %d | %d | %d | %d |"
+        out.append("| `%s` | %d | %d | %d | %d | %d | %d | %d | %d |"
                    % (f["path"], c.get("contextvar", 0), c.get("thread-local", 0),
                       c.get("lock", 0), c.get("singleton", 0),
-                      c.get("mutable-container", 0), c.get("constant-table", 0),
-                      others))
+                      c.get("mutable-container", 0), c.get("rebound-global", 0),
+                      c.get("constant-table", 0), others))
     out.append("")
     named: list[tuple[str, dict]] = []
     for f in rep["files"]:
         for e in f["state"]["entries"]:
             if e["kind"] in ("contextvar", "thread-local", "lock", "singleton",
-                             "mutable-container"):
+                             "mutable-container", "rebound-global"):
                 named.append((f["path"], e))
     if named:
         out.append("The names that make a module stateful, with the write "
@@ -171,7 +172,10 @@ def render_blocks(rep: dict) -> str:
         for path, e in named[:MAX_ROWS]:
             out.append("| `%s` | %s | `%s` | %s |"
                        % (e["name"], e["kind"], path,
-                          ", ".join("`%s`" % m for m in e["mutated_at"][:1])
+                          ", ".join("`%s`" % m for m in (
+                              [x for x in e["mutated_at"]
+                               if x.rsplit(":", 1)[0] == path]
+                              or e["mutated_at"])[:1])
                           or "-"))
         if len(named) > MAX_ROWS:
             out.append("")
@@ -195,9 +199,8 @@ def render_blocks(rep: dict) -> str:
     out.append("### Extraction candidates, with what a move would cost\n")
     out.append(
         "*Fan-in per symbol: files that name it in an import, files that "
-        "reach it as an attribute of an imported module (`ac.X`), and the "
-        "files that only mention it in prose -- a grep counts those, a move "
-        "does not have to carry them. Patch count is how many test files "
+        "reach it as an attribute of an imported module (`ac.X`). Patch "
+        "count is how many test files "
         "patch the symbol on its module path; see the monkeypatch rule "
         "below.\n")
     patchers = {}
@@ -212,22 +215,21 @@ def render_blocks(rep: dict) -> str:
         % ", ".join("`%s` %d" % (k.rsplit("/", 1)[-1], v)
                     for k, v in patchers.items()))
     out.append("| module | symbol | import (P/T/S) | attribute (P/T/S) "
-               "| prose (P/T/S) | patched by (test files) |")
-    out.append("|---|---|---|---|---|---|")
+               "| patched by (test files) |")
+    out.append("|---|---|---|---|---|")
     for _mod, _label, names in CANDIDATES:
         for name in names:
             hit = index.get(name)
             if not hit:
-                out.append("| - | `%s` | **not found** | | | |" % name)
+                out.append("| - | `%s` | **not found** | | |" % name)
                 continue
             f, _sym = hit
             sf = f["symbol_fan_in"].get(name) or {}
             patched = len(set(sf.get("patched_by_tests") or []))
-            out.append("| `%s` | `%s` | %s | %s | %s | %d |"
+            out.append("| `%s` | `%s` | %s | %s | %d |"
                        % (f["path"], name,
                           _role_cell(sf.get("n_named_by_role")),
                           _role_cell(sf.get("n_attribute_by_role")),
-                          _role_cell(sf.get("n_prose_by_role")),
                           patched))
     out.append("")
 
@@ -269,8 +271,10 @@ def render_blocks(rep: dict) -> str:
         "carries a test asserting the patch still bites (patch the new "
         "location, call through the old public entry, assert the patched "
         "value was used). On this tree `_bash_isolation_argv` is patched "
-        "from 12 places and `KitToolPermissions` from 289 test files, so "
-        "this is not a corner case.\n")
+        "from %d test files and `_landlock_functional` from %d, so this is "
+        "not a corner case.\n"
+        % (_patched(index, "_bash_isolation_argv"),
+           _patched(index, "_landlock_functional")))
     out.append(
         "2. **A re-export must not import back.** The new module imports "
         "nothing from `api_client`; the old one imports from the new. The "
@@ -282,6 +286,15 @@ def render_blocks(rep: dict) -> str:
         "patched the old module is rewritten with it.\n")
     out.append(END)
     return "\n".join(out) + "\n"
+
+
+def _patched(index: dict, name: str) -> int:
+    """How many test files patch ``name`` on its module path (0: not found)."""
+    hit = index.get(name)
+    if not hit:
+        return 0
+    sf = hit[0]["symbol_fan_in"].get(name) or {}
+    return len(set(sf.get("patched_by_tests") or []))
 
 
 def _span_lines(index: dict, name: str) -> int:

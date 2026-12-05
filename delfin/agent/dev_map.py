@@ -429,11 +429,15 @@ def _classify(name: str, value, evidence: list[str], declared_at: int,
             # A module-level instance of a class: a singleton when code
             # reaches into it or rebinds it later, a plain constant when not.
             return "singleton" if (same_file or reached_in) else "instance-constant"
+    # A name this module rebinds later (``global x`` then ``x = ...``) is
+    # runtime state whatever its first value: a flag, a cache, a semaphore.
+    # Called a "constant table" it read as costing a move nothing (21 such
+    # names in api_client alone, measured 2026-12-05).
     if _tuple_literal(value):
-        return "constant-table"
+        return "rebound-global" if same_file else "constant-table"
     if name == "__all__":
         return "export-list"
-    return "constant-table" if same_file else "constant"
+    return "rebound-global" if same_file else "constant"
 
 
 def _contextvar_name(value):

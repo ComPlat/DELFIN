@@ -29,7 +29,7 @@ def main(argv: list[str] | None = None) -> int:
         "(see delfin-dev precheck --help)",
     )
     sub.add_parser(
-        "map",
+        "map", add_help=False,     # `delfin-dev map --help` is dev_map's own
         help="read-only structural map of the agent core, and the "
         "generated tables of docs/ARCHITECTURE_CORE.md "
         "(see delfin-dev map --help)",
