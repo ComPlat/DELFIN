@@ -94,14 +94,36 @@ def test_a_builtin_is_answered_here_and_not_sent_to_the_model():
     assert "tokens" in result.output
 
 
-def test_a_user_command_is_expanded_and_sent(tmp_path):
+def test_a_trusted_project_command_is_expanded_and_sent(tmp_path):
+    """CHANGED ON PURPOSE (package rc item 6): this read
+    ``test_a_user_command_is_expanded_and_sent`` and wrote the template into
+    ``tmp_path/.delfin/commands`` -- the WORKSPACE -- while calling it a
+    user command. It therefore pinned the defect: any workspace, a clone
+    included, redefined a command with no trust involved. The user's own
+    directory is covered in the package's own test; what is pinned here is
+    the project half, behind the grant the user makes.
+    """
+    from delfin.agent import workspace_trust as WT
+    cmds = tmp_path / ".delfin" / "commands"
+    cmds.mkdir(parents=True)
+    (cmds / "deploy.md").write_text("Deploy to $ARGUMENTS and report back.")
+    WT.trust_workspace(tmp_path, [WT.KIND_COMMANDS], actor=WT.ACTOR_USER)
+
+    result = rc.dispatch("/deploy staging", rc.ReplContext(workspace=tmp_path))
+    assert result.handled is True
+    assert result.prompt == "Deploy to staging and report back."
+
+
+def test_an_untrusted_project_command_is_not_expanded(tmp_path):
+    """The other half of the same line, and the reason for the change: with
+    no grant the literal text goes to the model."""
     cmds = tmp_path / ".delfin" / "commands"
     cmds.mkdir(parents=True)
     (cmds / "deploy.md").write_text("Deploy to $ARGUMENTS and report back.")
 
     result = rc.dispatch("/deploy staging", rc.ReplContext(workspace=tmp_path))
-    assert result.handled is True
-    assert result.prompt == "Deploy to staging and report back."
+    assert result.handled is False
+    assert "Deploy to staging" not in result.prompt
 
 
 def test_a_subagent_command_is_expanded(tmp_path):

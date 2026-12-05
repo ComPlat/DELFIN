@@ -751,8 +751,8 @@ def _trust(ctx, args: str) -> CommandResult:
         return _trust_change(ctx, action, kind)
     if action:
         return CommandResult(output=(
-            "usage: /trust  |  /trust grant hooks|mcp|skills  |  "
-            "/trust revoke hooks|mcp|skills"))
+            "usage: /trust  |  /trust grant hooks|mcp|skills|commands  |  "
+            "/trust revoke hooks|mcp|skills|commands"))
     try:
         from . import workspace_trust
         notices = workspace_trust.pending_notices(ctx.workspace)
@@ -761,8 +761,8 @@ def _trust(ctx, args: str) -> CommandResult:
         body = "\n".join(f"  {n}" for n in notices)
         return CommandResult(output=(
             f"{body}\n"
-            "  /trust grant hooks | mcp | skills — only you can, and "
-            "only for what is listed above."))
+            "  /trust grant hooks | mcp | skills | commands — only you can, "
+            "and only for what is listed above."))
     except Exception as exc:
         return CommandResult(output=f"trust state unavailable ({exc})")
 
@@ -780,8 +780,11 @@ def _trust_change(ctx, action: str, kind: str) -> CommandResult:
             from . import mcp_editor as editor
         elif kind == "skills":
             from . import skills as editor
+        elif kind == "commands":
+            from . import slash_commands as editor
         else:
-            return CommandResult(output="/trust grant|revoke hooks|mcp|skills")
+            return CommandResult(output=
+                                 "/trust grant|revoke hooks|mcp|skills|commands")
     except Exception as exc:
         return CommandResult(output=f"{kind} trust is unavailable here ({exc})")
     try:
