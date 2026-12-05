@@ -2350,6 +2350,49 @@ def _strip_exec_wrappers(segment: str) -> str:
     return out
 
 
+#: The shell's own words in front of a command, and the grouping marks:
+#: `then git stash pop` runs `git stash pop`.
+_SHELL_LEAD_WORD_RE = re.compile(
+    r"^\s*(?:if|then|else|elif|do|while|until|!|\{|\()(?:\s+|$)?")
+
+#: A shell that reads its commands from a here-document.
+_SHELL_FED_HEREDOC_RE = re.compile(r"^(?:sh|bash|zsh|dash|ksh)\b[^\n]*<<")
+
+
+def _deny_views(cmd: str, _depth: int = 0):
+    """The texts a deny pattern is asked about: the whole line, then each
+    command in it from its first real word.
+
+    Three deny patterns anchor on the start of a command (the start of the
+    string, or ``; | & ` (``) so that a word in a message is not refused.
+    A command after a newline, after ``then``/``do``/``{``/``!``, or behind
+    ``env``/``nohup``/``time`` stood at no such start and ran unattended,
+    the stash and the keyring read among them. Each command, its lead words
+    peeled, is a start of its own. The split is ``_split_shell_segments``'s:
+    quotes are respected, and a here-document body stays DATA inside its
+    command -- a commit message fed by ``-F - <<EOF`` is not read as
+    commands -- except where a shell reads it, which runs every line.
+    """
+    cmd = cmd or ""
+    yield cmd
+    if _depth > 2:
+        return
+    text = _with_shell_bodies(cmd.replace("\r", "\n"))
+    for seg in _split_shell_segments(text):
+        prev = None
+        while seg != prev:
+            prev = seg
+            seg = _strip_exec_wrappers(_SHELL_LEAD_WORD_RE.sub("", seg, count=1))
+        seg = seg.strip()
+        if not seg:
+            continue
+        if seg != cmd:
+            yield seg
+        if _SHELL_FED_HEREDOC_RE.match(seg):
+            body = seg.split("\n", 1)[1] if "\n" in seg else ""
+            yield from _deny_views(body, _depth + 1)
+
+
 _REQUIRED_BY_TOOL: dict[str, tuple[str, ...]] | None = None
 
 # Keys a tool accepts INSTEAD of the one its schema names. Weak models
@@ -3540,9 +3583,12 @@ _DEFAULT_BASH_DENY_PATTERNS: tuple[str, ...] = (
     # Anchored on the SUBCOMMAND, past git's own options: matching the
     # word anywhere would refuse `git commit -m "drop the stash usage"`,
     # which is how the shutdown pattern once cost a session its commit.
-    # `list` and `show` are reads and stay available.
+    # `list` and `show` are reads and stay available. Any of git's own
+    # options may stand before the subcommand: `--git-dir=X stash` and
+    # `--work-tree X stash` passed while only four were listed.
     r"""(?:^|[;|&`(])[\s'\"]*(?:sudo\s+)?git\s+"""
-    r"(?:(?:--no-pager|--paginate|-C\s+\S+|-c\s+\S+)\s+)*"
+    r"(?:(?:(?:-C|-c|--git-dir|--work-tree|--namespace|--exec-path|"
+    r"--config-env|--super-prefix)\s+\S+|--?[\w-]+(?:=\S+)?)\s+)*"
     r"stash\b(?!\s+(?:list|show)\b)",
     # `-fd` was the only spelling this caught. `git clean -f -d` and
     # `git clean -xdf` — the forms people actually type, and the more
@@ -11920,9 +11966,10 @@ class KitToolPermissions:
                    for g in self.path_protected_globs)
 
     def matches_bash_deny(self, cmd: str) -> Optional[str]:
-        for pat in self.bash_deny_patterns:
-            if re.search(pat, cmd, re.IGNORECASE):
-                return pat
+        for text in _deny_views(cmd):
+            for pat in self.bash_deny_patterns:
+                if re.search(pat, text, re.IGNORECASE):
+                    return pat
         return None
 
     def _custom_allow_matches(self, text: str) -> bool:
