@@ -340,6 +340,15 @@ def test_picking_suggestions_one_after_another_leaves_no_widgets_behind():
 # -- the swarm tab's board -------------------------------------------------------
 
 def _swarm_tab(tmp_path):
+    """The board tab and its refs, so the test can stop its tick loop.
+
+    ``create_tab`` starts a timer per open board that redraws every
+    ``SWARM_REFRESH_S``; the loop ends only when the state's ``_stopped`` is
+    set, which is what the test does on the way out. A board left ticking
+    writes into the tab of the NEXT suite to run -- the session-list suite
+    asserts that no earlier test's refresh loop is still alive, and read
+    this as its own failure.
+    """
     from delfin.dashboard import tab_swarm
 
     spec = tmp_path / "swarm.yaml"
@@ -352,19 +361,29 @@ def _swarm_tab(tmp_path):
     ctx.run_js = lambda script: None
     for attr in ("calc_dir", "archive_dir", "office_dir", "agent_dir"):
         setattr(ctx, attr, tmp_path)
-    return tab_swarm.create_tab(ctx)[0]
+    tab, refs = tab_swarm.create_tab(ctx)
+    return tab, refs
 
 
 def test_refreshing_the_swarm_board_leaves_no_widgets_behind(tmp_path):
     """Every refresh redraws a card per package and its waiting list."""
-    tab = _swarm_tab(tmp_path)
-    refresh = next(w for w in _walk(tab)
-                   if isinstance(w, widgets.Button) and "efresh" in w.description)
-    refresh.click()
-    before = _live()
-    for _ in range(20):
+    tab, refs = _swarm_tab(tmp_path)
+    try:
+        refresh = next(w for w in _walk(tab)
+                       if isinstance(w, widgets.Button) and "efresh" in w.description)
         refresh.click()
-    assert _live() <= before
+        before = _live()
+        for _ in range(20):
+            refresh.click()
+        assert _live() <= before
+    finally:
+        # The flag stops the loop; the pending timer is cancelled with it,
+        # because the next suite checks for a live ``_tick`` immediately and
+        # the timer would otherwise outlive this test by up to its delay.
+        refs["state"]["_stopped"] = True
+        timer = refs["state"].get("_timer")
+        if timer is not None:
+            timer.cancel()
 
 
 # -- the dashboards menu ---------------------------------------------------------
