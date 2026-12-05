@@ -164,9 +164,11 @@ exception PR_W1.md states, exposed in the report rather than hidden.
   of truth, no drift). Verified live in the Clause 4 run output:
   `thresholds: FLOOR_PAD=0.0 ML_SYS_MARGIN=0.25 ML_SYS_MIN_BONDS=3`,
   matching the PR table.
-- **Tests fast:** the W1 switch suite runs in seconds (RDKit-embed + detector;
-  no ORCA/xtb, no crystal data). The Clause 1 and 3 probes ran in 7.0 s /
-  3.5 s under `nice -n 15`, single process, ≤4 cores.
+- **Tests fast (run, not estimated):** `pytest
+  tests/test_weddell2_w1_too_short_bond_switch.py` with the CI interpreter —
+  **13 passed in 4.40 s** (RDKit-embed + detector; no ORCA/xtb, no crystal
+  data). The Clause 1 and 3 probes ran in 7.0 s / 3.5 s under `nice -n 15`,
+  single process, ≤4 cores.
 - **Nothing unrelated in the diff:** `git diff weddell2/dev...HEAD --name-only`
   lists exactly 9 files — detector, wiring, calibration script, W1 tests, PR
   doc, 4 scratch probes. The always-on `too_short_bonds.py` is unchanged
