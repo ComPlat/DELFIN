@@ -51,6 +51,10 @@ def decide(value):
     return value
 """
 
+#: The import line a test that consumes ``delfin.mod`` starts with. Exported so
+#: the gate's own exploit suite plants the same shape without a second copy.
+RED_TEST_HEADER = "from delfin.mod import decide\n\n\n"
+
 # An EXISTING consumer of ``delfin.mod`` that main already has red: the
 # control side must run it too, and its failure must be ``pre-existing``.
 BASE_TEST = ("from delfin.mod import decide\n\n\n"
@@ -80,6 +84,14 @@ class Repo:
         for k, v in env.items():
             monkeypatch.setenv(k, v)
         _git("init", "-q", "-b", "main", cwd=self.wt)
+        # A real (empty) origin: ``refresh_base`` fetches per land, and its
+        # failure is a blocking "stale base" finding (item 10). A planted
+        # repository with no remote would make every bundle look stale -- the
+        # base here is the local ref the fixture sets, which IS what a person
+        # would be merging from.
+        origin = tmp_path / "origin.git"
+        _git("init", "-q", "--bare", str(origin), cwd=tmp_path)
+        _git("remote", "add", "origin", str(origin), cwd=self.wt)
         (self.wt / ".gitignore").write_text("scratch/\n")
         (self.wt / "delfin").mkdir()
         (self.wt / "delfin" / "__init__.py").write_text("")
@@ -90,6 +102,8 @@ class Repo:
         _git("add", "-A", cwd=self.wt)
         _git("commit", "-qm", "base", cwd=self.wt)
         _git("update-ref", "refs/remotes/origin/main", "HEAD", cwd=self.wt)
+        # main on the remote too, so a per-land fetch finds the ref it asks for.
+        _git("push", "-q", "origin", "main", cwd=self.wt)
         # The bundle works on its own branch: that is what makes a later commit
         # on main a base the bundle has never seen (w62's defect).
         _git("checkout", "-q", "-b", "bundle", cwd=self.wt)
@@ -115,6 +129,7 @@ class Repo:
         _git("add", "-A", cwd=self.wt)
         _git("commit", "-qm", "main moves on", cwd=self.wt)
         _git("update-ref", "refs/remotes/origin/main", "HEAD", cwd=self.wt)
+        _git("push", "-q", "origin", "main", cwd=self.wt)
         _git("checkout", "-q", "bundle", cwd=self.wt)
 
     def land_test_state(self, monkeypatch) -> None:
@@ -134,6 +149,25 @@ class Repo:
         monkeypatch.setattr(wave, "root", lambda: self.root)
         monkeypatch.setattr(wave, "_state_path", lambda r: self.root / r / "state.json")
         monkeypatch.setattr(wave, "alive", lambda pid: False)
+
+
+@pytest.fixture
+def inline_duty(monkeypatch):
+    """A land-test STARTER that runs the duty now, as the detached process would.
+
+    The product starts the duty detached (P8) and the next tick polls it. A
+    test cannot wait for a real child process, so this seam replaces ONLY the
+    start: it calls the same ``landcheck.main`` argv the child runs, in this
+    process, and writes the pid marker/record the child writes. Everything the
+    verdict depends on -- the base, the record keyed by HEAD, the read path --
+    stays the product's.
+    """
+    def start(run, tid, wt, base):
+        import delfin.agent.swarm.landcheck as lc
+        code = lc.main(["--run", run, "--tid", tid,
+                        "--worktree", str(wt), "--base", base])
+        return {"id": tid, "did": "land-test started", "why": f"inline (exit {code})"}
+    return start
 
 
 @pytest.fixture
@@ -215,7 +249,7 @@ def test_the_verb_asks_the_cage_and_holds_when_it_is_unavailable(repo, capsys,
 
 
 def test_the_stage_serves_the_request_and_writes_the_result_into_the_worktree(
-        repo, monkeypatch):
+        repo, monkeypatch, inline_duty):
     """The member asks (``scratch/landtest.json``), the STAGE runs the duty in
     its own process, writes the result through ``member_files`` and resumes the
     member. Nothing about the duty is the member's own call: its sandbox cannot
@@ -238,7 +272,8 @@ def test_the_stage_serves_the_request_and_writes_the_result_into_the_worktree(
         return {"resumed": True}
 
     monkeypatch.setattr(wave, "resume", fake_resume)
-    rows = stages.advance(RUN)
+    # P8: the stage STARTS the duty detached; the next pass serves its record.
+    rows = stages.advance(RUN, start_land_test=inline_duty)
     assert rows, "the stage did nothing: the member was treated as running"
     row = [r for r in rows if r["id"] == TID][0]
     assert row["did"] == "land-test findings", row
@@ -254,7 +289,8 @@ def test_the_stage_serves_the_request_and_writes_the_result_into_the_worktree(
     assert any("no namespace here" in line for line in body["findings"])
 
 
-def test_a_branch_the_self_check_refuses_is_not_marked_final(repo, monkeypatch):
+def test_a_branch_the_self_check_refuses_is_not_marked_final(repo, monkeypatch,
+                                                             inline_duty):
     """The land stage does not mark the lander final while its result carries a
     finding: it measures again, and after the same blocking result repeats it
     HOLDS the member for a person instead of finalizing it.
@@ -269,10 +305,13 @@ def test_a_branch_the_self_check_refuses_is_not_marked_final(repo, monkeypatch):
     member_files.write_text(repo.wt, landcheck.REQUEST_REL, '{"base": "origin/main"}\n',
                             make_dirs=True)
     (repo.root / RUN / f"{TID}.realrun").write_text("")     # its runs are read
-    (repo.root / RUN / f"{TID}.landtest_done").write_text(head + "\n")
     member_files.write_text(repo.wt, landcheck.RESULT_REL, json.dumps(
         {"findings": ["not red on the base: tests/test_new.py::test_new"]}) + "\n",
         make_dirs=True)
+    # The HARNESS's record for this HEAD -- never the member's copy (P1).
+    landcheck.write_record(RUN, TID, {
+        "head": head, "seconds": 1.0, "cage": {"available": True, "why": ""},
+        "findings": ["not red on the base: tests/test_new.py::test_new"]})
     resumed = []
     monkeypatch.setattr(wave, "resume",
                         lambda run, tid, note="", **kw: (resumed.append(note),
@@ -280,12 +319,16 @@ def test_a_branch_the_self_check_refuses_is_not_marked_final(repo, monkeypatch):
     rows = stages.advance(RUN)
     assert rows, "the stage did nothing: the member was treated as running"
     row = [r for r in rows if r["id"] == TID][0]
+    # Its real run is read, so the tick reaches the real-run branch -- and that
+    # branch now HOLDS on the harness's record instead of marking it final.
     assert row["did"] == "self-check again", row
+    assert resumed and "not red on the base" in resumed[0], resumed
     assert not (repo.root / RUN / f"{TID}.final").exists()
-    # Enough identical results and the stage holds it, saying a person decides
-    # (the cap is MAX_RESUMES resumes of one unchanged finding).
+    # Ending again on the unchanged HEAD: the duty is not re-run on a measured
+    # HEAD, and the HOLD is what ends the loop -- every final mark goes through
+    # it, so the lander never reaches final on a record that carries findings.
     for _ in range(stages.MAX_RESUMES + 3):
-        (repo.root / RUN / f"{TID}.landtest_done").write_text(head + "\n")
+        (repo.root / RUN / f"{TID}.realrun").write_text("")
         rows = stages.advance(RUN)
     row = [r for r in rows if r["id"] == TID][0]
     assert row["did"] == "held on its self-check", row
@@ -356,7 +399,8 @@ def test_a_new_test_that_passes_on_main_is_not_red_on_the_base(repo):
     assert "tests/test_never_red.py::test_other_is_one" not in ids, ids
 
 
-def test_a_clean_bundle_has_no_findings_and_the_stage_proceeds(repo, monkeypatch):
+def test_a_clean_bundle_has_no_findings_and_the_stage_proceeds(repo, monkeypatch,
+                                                          inline_duty):
     """(c) A bundle whose new test is red on main and whose mutants are killed:
     no findings, ``ok`` true, and the stage marks the lander final.
 
@@ -387,13 +431,12 @@ def test_a_clean_bundle_has_no_findings_and_the_stage_proceeds(repo, monkeypatch
     assert result["findings"] == [], result["findings"]
     assert result["ok"] is True, result
 
-    # And the stage lets it through.
+    # And the stage lets it through -- on ITS record for this HEAD (P1/P2).
     member_files.write_text(repo.wt, landcheck.REQUEST_REL, '{"base": "origin/main"}\n',
                             make_dirs=True)
-    member_files.write_text(repo.wt, landcheck.RESULT_REL,
-                            json.dumps({"findings": []}) + "\n", make_dirs=True)
     head = land_mod.git(["rev-parse", "HEAD"], repo.wt).stdout.strip()
-    (repo.root / RUN / f"{TID}.landtest_done").write_text(head + "\n")
+    landcheck.write_record(RUN, TID, {"head": head, "seconds": 1.0, "findings": [],
+                                      "cage": {"available": True, "why": ""}})
     (repo.root / RUN / f"{TID}.realrun").write_text("")
     rows = stages.advance(RUN)
     assert rows, "the stage did nothing: the member was treated as running"
@@ -587,7 +630,7 @@ def test_the_base_is_fetched_so_current_main_means_current(repo):
     # copy, so `git fetch origin` has somewhere to go.
     origin = repo.root / "origin.git"
     _git("init", "-q", "--bare", str(origin), cwd=repo.root)
-    _git("remote", "add", "origin", str(origin), cwd=repo.wt)
+    _git("remote", "set-url", "origin", str(origin), cwd=repo.wt)
     _git("push", "-q", "origin", "main", cwd=repo.wt)
 
     repo.change("delfin/mod.py", "def decide(value):\n    return value + 1\n")
@@ -635,7 +678,7 @@ def test_an_unreachable_remote_is_reported_and_never_called_current(repo):
     sentence says the ref is as of the last fetch, so "merged with current
     main" is never printed for a ref nobody refreshed.
     """
-    _git("remote", "add", "origin", str(repo.root / "nowhere.git"), cwd=repo.wt)
+    _git("remote", "set-url", "origin", str(repo.root / "nowhere.git"), cwd=repo.wt)
     refreshed = landcheck.refresh_base(repo.wt, repo.base)
     assert refreshed["ok"] is False, refreshed
     assert "as of the last fetch" in refreshed["why"], refreshed

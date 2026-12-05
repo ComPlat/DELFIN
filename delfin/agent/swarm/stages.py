@@ -353,7 +353,8 @@ def _integrator_empty(run: str, task: dict, a: dict, wt: Path) -> dict | None:
     return {"id": tid, "did": "integrator-empty", "why": f"arms with commits: {listing}"}
 
 
-def advance(run: str, busy: set | None = None, *, start_real_run=None) -> list[dict]:
+def advance(run: str, busy: set | None = None, *, start_real_run=None,
+            start_land_test=None) -> list[dict]:
     """One pass over the run; returns what it did. ``start_real_run(run,
     tid)`` starts the real runs and the resume after them (default: a
     thread); ``busy`` holds the members whose real runs are in flight."""
@@ -562,6 +563,17 @@ def advance(run: str, busy: set | None = None, *, start_real_run=None) -> list[d
             _mark(run, tid, "final", "ended; no real run asked of it\n")
             done.append({"id": tid, "did": "final", "why": "no real run asked of it"})
         elif (d / f"{tid}.realrun").exists():
+            # P4: a lander's HEAD that nobody measured is measured HERE, before
+            # any final mark -- the real-run marker says its probes were read,
+            # not that the branch it now leaves was. (The base ran this branch
+            # first and never compared the record's HEAD, so a commit after a
+            # clean result was marked final on the old verdict.)
+            if _is_lander(tid) and _land_test_wanted(run, tid, wt):
+                row = _land_test_gate(run, tid, wt, task,
+                                      start=start_land_test or _start_land_test)
+                if row is not None:
+                    done.append(row)
+                    continue
             held = _self_check_hold(run, tid, wt)
             if held:
                 done.append(held)
@@ -599,9 +611,10 @@ def advance(run: str, busy: set | None = None, *, start_real_run=None) -> list[d
             _mark(run, tid, "realrun", str(pending.get("rc", "0")))
             done.append({"id": tid, "did": "real run read delivered",
                          "why": "the note reached the member; final at its ending"})
-        elif _land_test_wanted(run, tid, wt):
-            row = _land_test_then_resume(run, tid, wt, task)
-            if row:
+        elif _land_test_step_due(run, tid, wt):
+            row = _land_test_gate(run, tid, wt, task,
+                                  start=start_land_test or _start_land_test)
+            if row is not None:
                 done.append(row)
         elif wave._member_file(wt, "scratch/realrun.json"):
             busy.add(tid)
@@ -632,6 +645,14 @@ def advance(run: str, busy: set | None = None, *, start_real_run=None) -> list[d
                 continue
             done.append({"id": tid, "did": "asked for a real run"})
         else:
+            # P5: EVERY lander final mark goes through the hold. Before this,
+            # "land-test findings" -> "asked for a real run" -> "final: ended
+            # twice without asking" reached final with no clean result at all:
+            # the else branch had no hold and the ask marker was enough.
+            held = _self_check_hold(run, tid, wt)
+            if held:
+                done.append(held)
+                continue
             _mark(run, tid, "final", "ended twice without asking for a real run\n")
             done.append({"id": tid, "did": "final", "why": "ended twice without asking"})
     return done
@@ -660,75 +681,201 @@ hand-picked selection is what missed the failures of 2026-12-03.
 """
 
 
-def _land_test_then_resume(run: str, tid: str, wt: Path, task: dict) -> dict | None:
-    """Serve ``scratch/landtest.json``: the self-check, then resume or hold.
+def _harness_base(task: dict, wt: Path) -> str:
+    """The base the HARNESS measures on (P1b), never the member's.
 
-    Runs ``land.land_check`` HERE -- the stage's process, on the host, outside
-    the member's sandbox -- because a member's sandbox cannot build the cage
-    (``branch_cage.available()`` answers "bwrap: loopback: Failed RTM_NEWADDR"
-    inside a nested unprivileged namespace). That is the whole reason this step
-    exists in the stage rather than in the member: the member asks, the stage
-    runs, and nothing is ever run uncaged.
+    ``task["base"]`` is the run's own base, resolved by the harness. The
+    member's ``scratch/landtest.json`` is a REQUEST for the check, not a vote on
+    what to compare with: a member that could name ``bundle~1`` made the
+    selection empty and went final on "land-test clean". The ref is validated
+    because it reaches a git argv (``check_base``).
+    """
+    raw = str(task.get("base") or "origin/main")
+    try:
+        return landcheck.check_base(raw)
+    except ValueError as exc:
+        raise wave.WaveError(f"the run's base is not usable: {exc}")
 
-    Output: the row for the tick (what it did), or None when the work is running
-    in a started thread (the marker ``<tid>.landtest_running`` then says so).
+
+def _start_land_test(run: str, tid: str, wt: Path, base: str) -> dict:
+    """Start the duty as a DETACHED, TRACKED process (P8), never in the tick.
+
+    Measured: the duty ran synchronously inside ``stages.advance`` from
+    ``guard.py``'s tick, so load/memory caps and stall detection stopped for the
+    15+ minutes a real selection takes -- the guard's whole job, suspended by the
+    code it is guarding. The pid goes in ``<tid>.landtest_running`` (the next
+    tick polls it the way ``_in_flight`` polls a real run), the log beside it.
+
+    Returns the row for this tick: the duty is STARTED, its verdict arrives as
+    the record under the run's directory.
+    """
+    import subprocess
+    import sys
+    d = wave.run_dir(run)
+    log = d / f"{tid}.landtest.log"
+    argv = [sys.executable, "-P", "-W", "ignore", "-m", "delfin.agent.cli",
+            "swarm", "wave", "land-check", "--run", run, "--tid", tid,
+            "--worktree", str(wt), "--base", base]
+    env = dict(os.environ)
+    harness = str(wave.settings().get("harness") or "")
+    if harness:
+        env["PYTHONPATH"] = str(Path(harness).expanduser())
+    with open(log, "ab") as fh:
+        proc = subprocess.Popen(argv, cwd=str(wave.root()), env=env,
+                                stdin=subprocess.DEVNULL, stdout=fh,
+                                stderr=subprocess.STDOUT, start_new_session=True)
+    (d / f"{tid}.landtest_running").write_text(str(proc.pid))
+    wave.record(run, "land_selfcheck_started", tid, pid=proc.pid, base=base,
+                head=_head_of(wt))
+    return {"id": tid, "did": "land-test started",
+            "why": f"detached pid {proc.pid}, base {base}; the tick polls its result"}
+
+
+def _land_test_step_due(run: str, tid: str, wt: Path) -> bool:
+    """Whether this tick has any land-test business for ``tid``.
+
+    True when the duty is IN FLIGHT (the tick then polls it) or when the
+    lander's current HEAD has no clean record (P3/P4). Both are needed in one
+    predicate: the tick that polls a running duty must reach the gate, and the
+    tick after a breaking commit must start a new one.
+    """
+    if not _is_lander(tid):
+        return False
+    running = wave.run_dir(run) / f"{tid}.landtest_running"
+    if running.exists() and _in_flight_pid(running):
+        return True
+    return _land_test_wanted(run, tid, wt)
+
+
+def _land_test_gate(run: str, tid: str, wt: Path, task: dict, *,
+                    start=None) -> dict | None:
+    """One tick of a lander's self-check: poll a running duty, or start one.
+
+    The decision order is the whole P3/P4/P8 fix in one place:
+
+    1. a duty IN FLIGHT (``<tid>.landtest_running`` names a live pid) -> poll;
+       a process that is gone without a record is a FAILED duty, never a pass;
+    2. a record for THIS HEAD exists -> serve it (resume with findings, or
+       report clean);
+    3. otherwise -> start the duty detached (``_start_land_test``).
+
+    Nothing here returns None as a verdict: None means "nothing to say this
+    tick" (a duty still running), which the caller reports as no row.
     """
     d = wave.run_dir(run)
     running = d / f"{tid}.landtest_running"
-    if running.exists() and _in_flight_pid(running):
-        return None
-    base = str(task.get("base") or "origin/main")
+    if running.exists():
+        if _in_flight_pid(running):
+            return {"id": tid, "did": "land-test running",
+                    "why": f"detached pid {running.read_text().strip()}; the tick only polls"}
+        running.unlink(missing_ok=True)
+        if _measured(run, tid) is None:
+            wave.record(run, "land_selfcheck_failed", tid,
+                        error="the duty process ended without writing a result")
+            n = _bump(d / f"{tid}.landtest_failed")
+            if n > MAX_RESUMES:
+                wave.record(run, "land_selfcheck_held", tid, attempts=n)
+                return {"id": tid, "did": "held: the duty keeps failing",
+                        "why": f"{n} duty runs without a result; a person decides "
+                               f"({d / f'{tid}.landtest.log'})"}
+            return {"id": tid, "did": "land-test failed",
+                    "why": "the duty process ended without a result; it runs again"}
+    got = _measured(run, tid)
+    if got is not None and str(got.get("head") or "") == _head_of(wt):
+        # Measured for THIS head: serve it ONCE. Serving the same record every
+        # tick would resume the lander for ever on one unchanged result.
+        key = hashlib.sha256(
+            (str(got.get("head") or "") + "\n"
+             + "\n".join(map(str, got.get("findings") or []))).encode()
+        ).hexdigest()[:16]
+        served = d / f"{tid}.landtest_served"
+        seen = served.read_text().split() if served.exists() else []
+        if key in seen:
+            return None
+        served.write_text(" ".join(seen[-10:] + [key]) + "\n")
+        return _land_test_served(run, tid, wt)
     try:
-        req = landcheck.read_request(wt)
+        landcheck.read_request(wt)
     except Exception as exc:
         return {"id": tid, "did": "land-test refused",
-                "why": f"scratch/landtest.json cannot be read: {exc}"}
-    base = str(req.get("base") or base)
-    running.write_text(str(os.getpid()))
+                "why": f"{landcheck.REQUEST_REL} cannot be read: {exc}"}
+    if not wave._member_file(wt, landcheck.REQUEST_REL):
+        return _ask_for_self_check(run, tid)
     try:
-        result = landcheck.run(wt, base, run=run, tid=tid)
-    except Exception as exc:                     # a duty that raised is not a pass
-        running.unlink(missing_ok=True)
-        wave.record(run, "land_selfcheck_failed", tid, error=str(exc)[:300])
-        return {"id": tid, "did": "land-test failed",
-                "why": f"the self-check raised: {exc}"}
-    running.unlink(missing_ok=True)
-    try:
-        landcheck.write_result(wt, result)
-    except Exception as exc:
-        return {"id": tid, "did": "land-test result not written",
-                "why": f"scratch/landtest/result.json cannot be written ({exc})"}
-    # The marker holds the HEAD that was measured: a later commit must be
-    # measured again (``_land_test_wanted``), and the final mark reads the same
-    # file, so "some result exists" can never stand in for "this HEAD passed".
-    (d / f"{tid}.landtest_done").write_text((_head_of(wt) or "no-head") + "\n")
-    findings = list(result.get("findings") or [])
-    if not findings:
-        return {"id": tid, "did": "land-test clean",
-                "why": f"{result.get('seconds')} s; no finding"}
-    # The same blocking result twice is not progress: count identical runs and
-    # hold the member once it stops changing, as the stage's other resumes do.
-    try:
-        got = wave.resume(run, tid, _YOUR_SELF_CHECK.format(
-            findings="\n".join(f"- {f}" for f in findings)),
-            wait_max_s=_stage_wait_s())
-    except wave.WaitTimeout:
-        (d / f"{tid}.landtest_done").unlink(missing_ok=True)
-        return {"id": tid, "did": "land-test resume wait",
-                "why": "no room for the resume; the duty runs again next pass"}
-    if isinstance(got, dict) and not got.get("resumed"):
-        (d / f"{tid}.landtest_done").unlink(missing_ok=True)
-        return {"id": tid, "did": "land-test resume queued",
-                "why": str(got.get("why") or "")}
-    wave.record(run, "land_selfcheck_resume", tid, findings=len(findings))
-    return {"id": tid, "did": "land-test findings",
-            "why": f"{len(findings)} blocking finding(s); the lander was resumed"}
+        base = _harness_base(task, wt)
+    except wave.WaveError as exc:
+        return {"id": tid, "did": "land-test refused", "why": str(exc)}
+    row = (start or _start_land_test)(run, tid, wt, base)
+    # The starter may have finished inside this call (a test's inline starter, or
+    # a duty that ends before the tick returns): serve that record now instead of
+    # making the lander wait a whole tick for a result already on disk.
+    got = _measured(run, tid)
+    if got is not None and str(got.get("head") or "") == _head_of(wt):
+        d = wave.run_dir(run)
+        key = hashlib.sha256(
+            (str(got.get("head") or "") + "\n"
+             + "\n".join(map(str, got.get("findings") or []))).encode()
+        ).hexdigest()[:16]
+        served = d / f"{tid}.landtest_served"
+        seen = served.read_text().split() if served.exists() else []
+        if key not in seen:
+            served.write_text(" ".join(seen[-10:] + [key]) + "\n")
+            served_row = _land_test_served(run, tid, wt)
+            if served_row is not None:
+                return served_row
+    return row
+
+
+def _bump(path: Path) -> int:
+    """Increment a counter file and return the new value."""
+    n = int(path.read_text().strip() or 0) + 1 if path.exists() else 1
+    path.write_text(str(n) + "\n")
+    return n
 
 
 #: How often the stage re-runs a lander's self-check on the same blocking result
 #: before it holds the member for a person. Taken from the landcheck module so
 #: the two caps cannot drift apart.
 MAX_RESUMES = landcheck.MAX_RESUMES
+
+
+def _land_test_served(run: str, tid: str, wt: Path) -> dict | None:
+    """Serve a finished record: resume the lander with its findings, or say clean.
+
+    Reads the HARNESS's record only (P1). The member's
+    ``scratch/landtest/result.json`` is (re)written here so it can read what was
+    measured -- that copy is output, never input.
+    """
+    got = _measured(run, tid)
+    if got is None:
+        return None
+    head = _head_of(wt)
+    try:
+        landcheck.write_result(wt, got)
+    except Exception:
+        pass
+    findings = list(got.get("findings") or [])
+    # Kept for a person reading the run dir (and for the stage's own history):
+    # the marker holds the HEAD the harness measured. The VERDICT is read from
+    # the record, never from this file.
+    if str(got.get("head") or "") == head:
+        (wave.run_dir(run) / f"{tid}.landtest_done").write_text((head or "no-head") + "\n")
+    if not findings:
+        return {"id": tid, "did": "land-test clean",
+                "why": f"{got.get('seconds')} s; no finding on {str(got.get('head') or '')[:12]}"}
+    try:
+        res = wave.resume(run, tid, _YOUR_SELF_CHECK.format(
+            findings="\n".join(f"- {f}" for f in findings)),
+            wait_max_s=_stage_wait_s())
+    except wave.WaitTimeout:
+        return {"id": tid, "did": "land-test resume wait",
+                "why": "no room for the resume; the record stands, served next pass"}
+    if isinstance(res, dict) and not res.get("resumed"):
+        return {"id": tid, "did": "land-test resume queued",
+                "why": str(res.get("why") or "")}
+    wave.record(run, "land_selfcheck_resume", tid, findings=len(findings))
+    return {"id": tid, "did": "land-test findings",
+            "why": f"{len(findings)} blocking finding(s); the lander was resumed"}
 
 #: compose names the lander of a run ``zz-land``. Its whole product is one
 #: branch that has to be green, so its self-check decides whether it may be
@@ -763,6 +910,17 @@ def _ask_for_self_check(run: str, tid: str) -> dict:
     that ends twice without asking is reported, never looped on.
     """
     d = wave.run_dir(run)
+    # Item 13: the ask has a CAP. ``landtest_asked`` was written but never read,
+    # so a lander that kept ending without the request was resumed for ever.
+    # MAX_RESUMES asks, then a person decides -- the stage's own convention.
+    asked = d / f"{tid}.landtest_asked"
+    n = int(asked.read_text().strip() or 0) if asked.exists() else 0
+    if n >= MAX_RESUMES:
+        wave.record(run, "land_selfcheck_held", tid, asked=n,
+                    why="asked for the request this many times")
+        return {"id": tid, "did": "held: no self-check requested",
+                "why": (f"asked {n}x and the lander still wrote no "
+                        f"{landcheck.REQUEST_REL}; a person decides")}
     try:
         got = wave.resume(run, tid, _ASK_FOR_SELF_CHECK, wait_max_s=_stage_wait_s())
     except wave.WaitTimeout:
@@ -771,10 +929,10 @@ def _ask_for_self_check(run: str, tid: str) -> dict:
     if isinstance(got, dict) and not got.get("resumed"):
         return {"id": tid, "did": "self-check ask queued",
                 "why": str(got.get("why") or "")}
-    (d / f"{tid}.landtest_asked").write_text("1\n")
-    wave.record(run, "land_selfcheck_asked", tid)
+    asked.write_text(f"{n + 1}\n")
+    wave.record(run, "land_selfcheck_asked", tid, attempt=n + 1)
     return {"id": tid, "did": "asked for the self-check",
-            "why": "a lander's branch is not final unmeasured"}
+            "why": f"a lander's branch is not final unmeasured (ask {n + 1})"}
 
 
 def _head_of(wt: Path) -> str:
@@ -785,56 +943,117 @@ def _head_of(wt: Path) -> str:
         return ""
 
 
-def _land_test_wanted(run: str, tid: str, wt: Path) -> bool:
-    """Whether the self-check has to run: a request exists and its HEAD is
-    unmeasured.
+def _measured(run: str, tid: str) -> dict | None:
+    """The HARNESS's result for ``tid`` in ``run``, or None (P1/P2).
 
-    Keyed on the HEAD that was measured (``<tid>.landtest_done`` holds it), not
-    on "some result exists": a member that fixes a finding and commits must be
-    measured again, or the resume would hand it a clean result for code nobody
-    looked at.
+    Read from ``landcheck.read_record``: the record the stage wrote under the
+    RUN's directory, keyed by the HEAD it measured. Never from the member's
+    worktree -- the member can write that, and did, in the measured exploit
+    (``{"findings": []}`` over "2 blocking findings").
     """
-    if not wave._member_file(wt, landcheck.REQUEST_REL):
-        return False
-    done = wave.run_dir(run) / f"{tid}.landtest_done"
-    if not done.exists():
-        return True
+    return landcheck.read_record(run, tid)
+
+
+def _clean_for_head(run: str, tid: str, wt: Path) -> tuple[bool, str]:
+    """``(clean, why)``: whether the harness measured THIS HEAD and found nothing.
+
+    Three things make it not clean, and each of them used to reach ``final``:
+
+    * no record at all (P3: a lander that asked for a real run and never for the
+      self-check) -- "missing clean result means HOLD, never None";
+    * a record for another HEAD (P4: a later breaking commit was never measured
+      again);
+    * a record with findings (P5: the ``else`` final mark had no hold at all).
+    """
     head = _head_of(wt)
-    return bool(head) and done.read_text().strip() != head
+    if not head:
+        return False, "the worktree has no readable HEAD"
+    got = _measured(run, tid)
+    if got is None:
+        return False, f"no self-check result for {head[:12]} (the harness has not measured it)"
+    measured = str(got.get("head") or "")
+    if measured != head:
+        return False, (f"the self-check measured {measured[:12] or 'no head'}, "
+                       f"the branch is at {head[:12]}")
+    findings = list(got.get("findings") or [])
+    if findings:
+        return False, f"{len(findings)} blocking finding(s) on {head[:12]}"
+    return True, f"clean on {head[:12]}"
+
+
+def _land_test_wanted(run: str, tid: str, wt: Path) -> bool:
+    """Whether the self-check has to run: a lander's HEAD is unmeasured.
+
+    P3: not keyed on the member's request any more. A lander that wrote only
+    ``scratch/realrun.json`` used to skip the duty entirely (``_self_check_hold``
+    returned None when ``<tid>.landtest_done`` was missing) and went final
+    "after its real run". For a lander the duty is due until its CURRENT HEAD
+    has a clean record -- request or not.
+
+    P4: the record's own ``head`` is compared, so a commit AFTER a clean result
+    is measured again instead of inheriting the old verdict.
+    """
+    if not _is_lander(tid):
+        return False
+    head = _head_of(wt)
+    if not head:
+        return False
+    got = _measured(run, tid)
+    if got is None:
+        return True
+    # P4: a commit AFTER a clean result is a HEAD nobody measured. Deliberately
+    # NOT "when the result has findings": a measured refusal was already served
+    # to the lander, and re-running the duty on the same HEAD would just report
+    # the same findings again (the hold counts identical results instead).
+    return str(got.get("head") or "") != head
 
 
 def _self_check_hold(run: str, tid: str, wt: Path) -> dict | None:
-    """The row that HOLDS a lander whose branch the self-check refuses, or None.
+    """The row that HOLDS a lander whose current HEAD has no clean result, or None.
 
-    The lander can be resumed with a finding and still end; a final mark on a
-    bundle that fails the merged-with-main run, has a test that is green on the
-    base, leaves a security-relevant mutant alive or pins line numbers would
-    report a landing nobody measured. So the final mark waits for a clean result
-    on the HEAD the member leaves behind -- and a person is told when it stops
-    moving (``MAX_RESUMES`` identical blocking results).
+    EVERY path to a lander's ``final`` passes through here (P5: the ``else``
+    branch of "ended twice without asking" had no hold at all, and neither had
+    the real-run path when a record was missing). The answer comes from
+    ``_clean_for_head``: the harness's own record, for this HEAD.
+
+    A blocking result still resumes the lander with its findings -- up to
+    ``MAX_RESUMES`` identical results, after which a person decides. A run that
+    keeps FAILING to produce a result at all is held on its failure count
+    (P7: a pytest timeout used to raise into "land-test failed" with no done
+    marker and re-run every tick, forever).
     """
     if not _is_lander(tid):
         return None
     d = wave.run_dir(run)
-    if not (d / f"{tid}.landtest_done").exists():
+    clean, why = _clean_for_head(run, tid, wt)
+    if clean:
         return None
-    from . import member_files
-    try:
-        result = json.loads(member_files.read_text(wt, landcheck.RESULT_REL,
-                                                   limit=1 << 22))
-    except (OSError, ValueError):
-        return {"id": tid, "did": "held: no readable self-check result",
-                "why": f"{landcheck.RESULT_REL} is missing or unreadable"}
-    findings = list(result.get("findings") or [])
+    got = _measured(run, tid)
+    findings = list((got or {}).get("findings") or [])
     if not findings:
-        return None
+        # No usable result for this HEAD: a failure, not a finding to argue
+        # with. Count it, and hold the lander once the count stops moving.
+        failed = d / f"{tid}.landtest_failed"
+        n = int(failed.read_text().strip() or 0) + 1 if failed.exists() else 1
+        failed.write_text(str(n) + "\n")
+        wave.record(run, "land_selfcheck_missing", tid, attempt=n, why=why[:200])
+        if n > MAX_RESUMES:
+            wave.record(run, "land_selfcheck_held", tid, why=why[:200], attempts=n)
+            return {"id": tid, "did": "held: no clean self-check result",
+                    "why": f"{why}; {n} attempts. A person decides "
+                           f"(scratch/landtest/result.json holds the last report)"}
+        try:
+            wave.resume(run, tid,
+                        _YOUR_SELF_CHECK.format(findings=f"- {why}\n"
+                                                "- nothing measured this HEAD yet"),
+                        wait_max_s=_stage_wait_s())
+        except wave.WaitTimeout:
+            return {"id": tid, "did": "self-check resume wait",
+                    "why": "no room; the find held next pass"}
+        return {"id": tid, "did": "self-check missing", "why": why}
     seen_p = d / f"{tid}.landtest_seen"
     seen = seen_p.read_text().split() if seen_p.exists() else []
     key = hashlib.sha256("\n".join(findings).encode()).hexdigest()[:16]
-    # Record this occurrence HERE: the hold is the path a lander takes when it
-    # ends again on an unchanged HEAD, so the marker stays and the duty does not
-    # re-run. Counting only in the duty's own step made the hold unreachable
-    # (measured: five identical results, every one reported "self-check again").
     seen.append(key)
     seen_p.write_text(" ".join(seen[-10:]) + "\n")
     n = seen.count(key)
@@ -843,9 +1062,6 @@ def _self_check_hold(run: str, tid: str, wt: Path) -> dict | None:
         return {"id": tid, "did": "held on its self-check",
                 "why": (f"the same {len(findings)} finding(s) {n}x; a person "
                         f"decides (scratch/landtest/result.json)")}
-    # The marker STAYS: the measured HEAD has not changed, so re-running the duty
-    # on it would report the same result again and burn the budget. The lander is
-    # resumed with the list instead, and the cap above is what ends the loop.
     try:
         wave.resume(run, tid, _YOUR_SELF_CHECK.format(
             findings="\n".join(f"- {x}" for x in findings)),
