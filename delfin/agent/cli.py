@@ -7011,7 +7011,13 @@ def build_parser() -> argparse.ArgumentParser:
         help=("Declared axis KEY=VALUE: the pair runs on the SAME commit "
               "with this environment key set (e.g. --switch "
               "agent.compaction.candidate=1 vs no switch). Repeatable. The "
-              "sides differ in the switch and in nothing else"))
+              "sides differ in the switch and in nothing else, so both sides "
+              "must resolve to ONE commit. The name must be a behaviour "
+              "switch the agent reads (agent.compaction.candidate, "
+              "DELFIN_AUTO_VERIFY, DELFIN_VERIFY_NUDGE, DELFIN_CLASSIFIER, "
+              "DELFIN_CONTEXT_WINDOW_CAP); the pair's own isolation (HOME, "
+              "PYTHONPATH, PATH, XDG_*, the state roots) and any credential "
+              "are refused"))
     bench_ab.add_argument("--json", action="store_true",
                           help="Also emit the raw measurement as JSON")
     bench_ab.set_defaults(bench_action="ab")
