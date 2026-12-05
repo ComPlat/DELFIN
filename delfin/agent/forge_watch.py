@@ -226,16 +226,34 @@ def _secret_env_name(name: str) -> bool:
             or any(m in up for m in markers))
 
 
+def gh_config_dir() -> Path:
+    """An empty directory the bot's ``gh`` reads its config from.
+
+    The cage for item 4 of the permission model: a ``gh`` alias or an
+    extension in a repository's config is followed only when ``gh`` reads
+    that config — so the bot's ``gh`` never reads one. ``GH_CONFIG_DIR``
+    points at a directory under the watcher's own state root that this
+    creates empty, so the child's config is a file that does not exist.
+    """
+    d = state_dir() / "gh-config"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
 def forge_env(token: str) -> dict:
-    """The environment of the ``gh`` child: the token, and nothing else.
+    """The environment of the ``gh`` child: the token, the cage, nothing else.
 
     A dict built from scratch rather than filtered, because a filtered
     environment is a promise about the filter while this one is a promise
-    about the dict: there is no other name in it to leak. ``contained_run``
-    adds ``PYTHONUNBUFFERED=1`` to every child it starts (its one definition
-    for children), so the child sees exactly that plus the token.
+    about the dict: there is no other name in it to leak. ``GH_CONFIG_DIR``
+    keeps the bot's ``gh`` from reading any repository's or operator's
+    config, where an alias or an extension could run under the token.
+    ``contained_run`` adds ``PYTHONUNBUFFERED=1`` to every child it starts
+    (its one definition for children), so the child sees exactly that plus
+    these two.
     """
-    env = {TOKEN_VAR: str(token or "")}
+    env = {TOKEN_VAR: str(token or ""),
+           "GH_CONFIG_DIR": str(gh_config_dir())}
     if not env[TOKEN_VAR]:
         raise ForgeError(
             f"no {CREDENTIAL_NAME} is stored: `delfin-agent cred set "
@@ -512,6 +530,83 @@ def _confinement_refusal(kind: str, settings: dict) -> str:
             "plan mode alone")
 
 
+def allowlist_repos(settings: dict) -> list[str]:
+    """The repositories the bot may watch, as the settings keep them.
+
+    The allowlist is the permission model's boundary: a repository that is
+    not named here is not watched, so a poll result naming it is dropped
+    before anything else reads it (test_forge_redteam_allowlist).
+    """
+    raw = _setting(settings, "allowlist") or []
+    if isinstance(raw, str):
+        raw = [r.strip() for r in raw.split(",") if r.strip()]
+    return [str(r).strip() for r in raw if str(r).strip()]
+
+
+def posture_row() -> str:
+    """The owner criterion 9 row: the bot's security posture in one line.
+
+    `forge: token store = keyring|file, allowlist = N repos, autopost =
+    on|off, cage = <mechanism>` — every value read from where the product
+    actually keeps it: the credential store (`credentials.configured_store`),
+    the settings (`agent.forge_bot.allowlist` / `autopost`), and the host's
+    own confinement answer (`isolation_posture.isolation_status()`).
+    """
+    try:
+        from . import credentials
+        store = str(credentials.configured_store() or "file")
+    except Exception:
+        store = "file"
+    st = _settings_now(None)   # the operator's real settings file, not a stub
+    allowlist = allowlist_repos(st)
+    autopost = bool(_setting(st, "autopost"))
+    cage = host_cage_kind()
+    return (f"forge: token store = {store}, allowlist = {len(allowlist)} repos, "
+            f"autopost = {'on' if autopost else 'off'}, cage = {cage}")
+
+
+def posture_refusal() -> str:
+    """Why an unattended `forge watch` must not run here, or "".
+
+    The gate reads the product's one posture answer
+    (`isolation_posture.isolation_status()`) and refuses when the cage an
+    unattended turn would get is weaker than the host's strongest: a turn
+    over untrusted forge text with no confinement is the one path a drafted
+    reply becomes a push. The refusal names the row, so the operator sees
+    the posture that caused it.
+    """
+    from .isolation_posture import isolation_status
+    status = isolation_status()
+    if status.isolated:
+        return ""
+    st = _settings_now(None)
+    if str(_setting(st, "require_confinement") or "").strip().lower() in (
+            "0", "false", "off", "no"):
+        return ""
+    return ("forge watch refused: the host's isolation is weaker than its "
+            f"strongest ({status.line()}). {posture_row()}")
+
+
+DROP_LOG_NAME = "dropped.log"
+
+
+def log_drop(repo: str) -> None:
+    """One line per dropped repository, into the state root and stderr.
+
+    A poll result is untrusted text: a repository the operator never
+    allowed is ignored *and* logged, so the queue's answer to "why was
+    nothing drafted for it" is a file, not a silence.
+    """
+    line = f"{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} dropped {repo}"
+    try:
+        (state_dir() / DROP_LOG_NAME).parent.mkdir(parents=True, exist_ok=True)
+        with open(state_dir() / DROP_LOG_NAME, "a", encoding="utf-8") as fh:
+            fh.write(line + "\n")
+    except Exception:
+        pass
+    print(f"forge watch: {repo} is not on the allowlist — dropped", file=sys.stderr)
+
+
 _CITE_RE = re.compile(
     r"(?<![\w/.-])((?:[\w.-]+/)*[\w.-]+\.(?:py|md|rst|toml|json|txt|cfg|ini|"
     r"ya?ml|sh|txt))")
@@ -685,6 +780,17 @@ def run_once(repos: Iterable[str], *, dry_run: bool = False,
     state file is not touched, so a dry run never consumes an event.
     """
     st = _settings_now(settings)
+    # P7.4's permission model: a repository outside the allowlist is
+    # dropped here, before any event of it is read further, and the drop
+    # is logged — the poll result is untrusted until it is filtered.
+    allowed = allowlist_repos(st)
+    if allowed:
+        blocked = [r for r in repos if str(r).strip() not in allowed]
+        for repo in blocked:
+            log_drop(repo)
+        repos = [r for r in repos if str(r).strip() in allowed]
+        if not repos:
+            return []
     state = load_state()
     done = handled(state)
     events = poll(repos, since, runner=runner)

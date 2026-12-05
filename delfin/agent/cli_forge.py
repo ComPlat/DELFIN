@@ -42,6 +42,12 @@ def _forge_watch_command(args) -> int:
         print("forge watch: --repos is required (e.g. --repos owner/name)",
               file=sys.stderr)
         return 2
+    # P7.4's gate, at the start: an unattended watch runs only where the
+    # host's confinement is at its strongest, and names the posture row.
+    refusal = forge_watch.posture_refusal()
+    if refusal:
+        print(refusal, file=sys.stderr)
+        return 2
     interval = max(int(args.interval or 300), 30)
     if args.dry_run:
         # A dry run neither drafts nor records: it lists what the next real
