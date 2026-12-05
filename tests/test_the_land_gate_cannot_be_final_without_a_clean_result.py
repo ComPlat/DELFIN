@@ -205,6 +205,69 @@ def test_p1b_a_base_that_could_be_a_git_option_is_refused():
 # -- P3 / P4 / P5: every path to final goes through the hold ------------------
 
 
+def test_p3_a_request_less_lander_is_measured_not_refused(repo, seam):
+    """P3, second half: the duty RUNS for a request-less lander.
+
+    Failing input, in the two trees that were measured:
+
+    * **base** -- the lander is marked ``final`` with ``why='after its real
+      run'`` and NO duty ever runs (measured below: the row read
+      ``{'did': 'final', 'why': 'after its real run'}``). That is the P3 defect
+      itself: a landing nobody measured.
+    * **this branch before the fix** -- the gate read ``scratch/landtest.json``
+      BEFORE asking whether it was there, so the same lander was answered
+      ``land-test refused`` with *"cannot be read"* and the duty still never
+      started, contradicting ``_land_test_wanted``'s own docstring ("due ...
+      request or not").
+
+    After: the request is read only when it is present, so the duty starts. The
+    second test below keeps the fail-closed half (a request that IS there and
+    cannot be read still refuses).
+    """
+    start, _resumed = seam
+    repo.change("delfin/mod.py", BREAKING)
+    repo.change("tests/test_new.py", RED_TEST)
+    repo.commit()
+    # Deliberately NO scratch/landtest.json: only the real-run marker is set.
+    (repo.root / RUN / f"{TID}.realrun").write_text("0")
+
+    rows = _advance(start)
+    got = rows.get(TID) or {}
+    assert "refused" not in str(got.get("did") or ""), (
+        f"the duty was refused instead of started: {got}")
+    # It was measured: the harness holds a record for this HEAD, and the record
+    # is the duty's own -- its probe could not run here, so it says so.
+    record = _record(repo)
+    assert record is not None, f"the duty never started: {got}"
+    assert record.get("head") == _git("rev-parse", "HEAD",
+                                     cwd=repo.wt).stdout.strip()
+    # And a record that measured nothing still does not finalize the lander:
+    # failures are reported, never a pass (FAIL CLOSED).
+    assert not _final(repo), f"final on an unmeasured duty: {rows[TID]}"
+
+
+def test_p3_an_unreadable_request_still_refuses(repo, seam):
+    """The other half of the fix: a request that IS there and cannot be read.
+
+    An absent request is due-and-startable; a corrupt one is a person's
+    problem and must refuse loudly rather than be measured as if it were
+    valid -- the same fail-closed rule the gate applied to the absent file by
+    accident.
+    """
+    start, _resumed = seam
+    repo.change("delfin/mod.py", BREAKING)
+    repo.commit()
+    member_files.write_text(repo.wt, landcheck.REQUEST_REL, "{not json",
+                            make_dirs=True)
+
+    rows = _advance(start)
+    got = rows.get(TID) or {}
+    assert "refused" in str(got.get("did") or ""), (
+        f"a corrupt request was measured anyway: {got}")
+    assert "cannot be read" in str(got.get("why") or ""), got
+    assert _record(repo) is None, "the duty ran on a corrupt request"
+
+
 def test_p3_a_real_run_without_a_request_is_not_final(repo, seam):
     """P3: a lander that asks for real runs and never for the check.
 

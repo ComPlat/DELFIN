@@ -794,13 +794,20 @@ def _land_test_gate(run: str, tid: str, wt: Path, task: dict, *,
             return None
         served.write_text(" ".join(seen[-10:] + [key]) + "\n")
         return _land_test_served(run, tid, wt)
-    try:
-        landcheck.read_request(wt)
-    except Exception as exc:
-        return {"id": tid, "did": "land-test refused",
-                "why": f"{landcheck.REQUEST_REL} cannot be read: {exc}"}
-    if not wave._member_file(wt, landcheck.REQUEST_REL):
-        return _ask_for_self_check(run, tid)
+    # A request that IS there and cannot be read is a person's problem: refuse
+    # loudly (fail closed) instead of measuring a bundle whose request nobody
+    # could parse. An absent request is NOT an error -- P3: for a lander the
+    # duty is due on its current HEAD "request or not", so the gate starts the
+    # duty and the ask below is the separate, once-per-ending nudge at :627.
+    # (Before: an unconditional ``read_request`` refused EVERY request-less
+    # lander with "cannot be read" and started no duty -- measured by running
+    # the gate on a lander worktree that holds no scratch/landtest.json.)
+    if wave._member_file(wt, landcheck.REQUEST_REL):
+        try:
+            landcheck.read_request(wt)
+        except Exception as exc:
+            return {"id": tid, "did": "land-test refused",
+                    "why": f"{landcheck.REQUEST_REL} cannot be read: {exc}"}
     try:
         base = _harness_base(task, wt)
     except wave.WaveError as exc:
