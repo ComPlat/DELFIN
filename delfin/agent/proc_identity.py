@@ -71,23 +71,11 @@ def _registered_start_ticks(pid: int) -> Optional[int]:
     is never vouched for by a leftover file.
     """
     try:
-        os.kill(pid, 0)
-    except OSError:
-        return None
-    try:
-        import json
-
         from . import process_guard
-        rec = json.loads(process_guard._record_path(pid).read_text(
-            encoding="utf-8"))
-        if int(rec.get("pid") or 0) != pid:
-            return None
-        if rec.get("uid") not in (None, -1) and hasattr(os, "getuid") \
-                and int(rec["uid"]) != os.getuid():
-            return None
-        ticks = rec.get("ticks")
+        rec = process_guard.hidden_record(pid)
+        ticks = (rec or {}).get("ticks")
         return int(ticks) if ticks is not None else None
-    except (OSError, ValueError, TypeError, ImportError):
+    except (ValueError, TypeError, ImportError):
         return None
 
 

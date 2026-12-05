@@ -1632,13 +1632,21 @@ class PromptLoader:
         except Exception:
             return ""
         # A trusted project skill refused for having a built-in's or a
-        # user skill's name is withheld too, and as silently otherwise.
+        # user skill's name is withheld too, and as silently otherwise. So
+        # is a project slash command: it decides what the first token of a
+        # line means, and a withheld one reads exactly like a command the
+        # repository does not ship.
         if not bare:
             try:
                 from .skills import shadow_notices
                 notes = list(notes) + shadow_notices(root)
             except Exception:
                 pass
+        try:
+            from .slash_commands import shadow_notices as _cmd_shadows
+            notes = list(notes) + _cmd_shadows(root)
+        except Exception:
+            pass
         return "\n".join(f"- {n}" for n in notes)
 
     def _load_repo_map_context(self, task_text: str) -> str:
@@ -2069,32 +2077,80 @@ class PromptLoader:
         return spec.prompt if spec else ""
 
     def _preset_body(self, role_id: str) -> str:
-        """The markdown body of the subagent preset *role_id*, or "".
+        """The body of the subagent preset *role_id*, or "".
 
-        Read from the same search dirs the registry reads, so a preset
-        dropped into ~/.delfin/subagents/ is routable by mode exactly as
-        it is delegable.
+        THREE SOURCES, because a preset id is not a filename. In order:
+
+        1. a built-in preset (``subagents._BUILTIN_PRESETS``), whose body is
+           its ``system_prompt`` — ``explore``, ``plan``, ``code-reviewer``,
+           ``general-purpose`` have no markdown at all and are the roles the
+           generalist delegates to most;
+        2. a markdown file whose FILENAME matches (the fast path, and the
+           only one that worked before);
+        3. a markdown file whose FRONTMATTER ``name`` matches.
+
+        Source 3 is why this changed. A preset may declare a name its file
+        does not carry: ``metal-smiles-builder`` lives in
+        ``smiles-builder_subagent.md``. Resolved by filename alone, that
+        shipped specialist did not exist as a role — ``delfin-agent
+        prompt-size --role metal-smiles-builder`` refused it as unknown and
+        ``metrics record`` reported ``error: unknown role`` for it, while
+        the delegate path ran it fine. Measured 2026-12-02 on
+        wave/w62/s3-a4: 5 of 20 presets unresolvable, 1 of them for this
+        reason and 4 for source 1.
+
+        The declared name is compared to the REGISTRY's id for the file, not
+        parsed independently, so this agrees with the one builder that
+        decides which ids exist. Never raises and never invents a body: a
+        file that cannot be read is skipped, and no match returns "".
         """
         try:
-            from .subagents import _md_preset_search_dirs
+            from .subagents import _BUILTIN_PRESETS, _md_preset_search_dirs
+        except Exception:                               # noqa: BLE001
+            return ""
+        builtin = _BUILTIN_PRESETS.get(role_id)
+        if builtin is not None:
+            return builtin.system_prompt or ""
+        try:
             dirs = list(_md_preset_search_dirs())
         except Exception:                               # noqa: BLE001
             return ""
+
+        def _body_of(text: str) -> str:
+            if text.startswith("---"):
+                parts = text.split("---", 2)
+                if len(parts) == 3:
+                    return parts[2].lstrip("\n")
+            return text
+
         for d in dirs:
             for name in (f"{role_id}_subagent.md", f"{role_id}.md"):
                 p = Path(d) / name
                 if not p.is_file():
                     continue
                 try:
+                    return _body_of(p.read_text(encoding="utf-8"))
+                except OSError:
+                    continue
+        # Filename did not match: ask each file what it DECLARES.
+        for d in dirs:
+            try:
+                paths = sorted(Path(d).glob("*_subagent.md"))
+            except OSError:
+                continue
+            for p in paths:
+                try:
                     text = p.read_text(encoding="utf-8")
                 except OSError:
                     continue
-                # Drop the YAML frontmatter; keep the body.
-                if text.startswith("---"):
-                    parts = text.split("---", 2)
-                    if len(parts) == 3:
-                        return parts[2].lstrip("\n")
-                return text
+                try:
+                    from .skills import _parse_frontmatter
+                    meta, _body = _parse_frontmatter(text)
+                except Exception:                       # noqa: BLE001
+                    continue
+                declared = (meta.get("name") or "").strip()
+                if declared and declared == role_id:
+                    return _body_of(text)
         return ""
 
     # ------- Generated blocks (one list, one renderer) --------------------

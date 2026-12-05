@@ -148,6 +148,15 @@ It needs no root and no module system: a Python 3.10/3.11 is taken from the mach
 
 Whatever is left out can be added later, three ways that share one list of tools (`delfin/installer.py`): `install.sh --only …`, the install buttons in the dashboard's Settings tab, or automatically the moment a calculation needs a tool (`DELFIN_AUTO_INSTALL_QM_TOOLS=0` switches that off). `python -m delfin.installer --list` shows what can be installed, `--status` what is.
 
+**Just the agent (Linux, macOS, WSL):** one command installs the agent alone into its own environment, without ORCA or the chemistry stack — the pinned wheel from the package index (or `--from-source DIR` for a checkout), a launcher at `~/.local/bin/delfin-agent`, your key stored through `delfin-agent credentials set` (hidden prompt, or `$DELFIN_API_KEY` on a CI runner), and a first answer to check it worked:
+
+```bash
+git clone https://github.com/ComPlat/DELFIN.git
+bash DELFIN/delfin/installers/install_agent.sh --model kit.<id> --provider kit
+```
+
+`--dry-run` prints that plan and changes nothing; running the script again reuses the environment and repairs what is missing; `--uninstall` takes the launcher back. Under WSL the script says so and runs the Linux path. There is no pipe-to-shell one-liner: clone or download first, and `sha256sum` the script against the release's recorded digest if you want to check it before running (`docs/RELEASING.md`).
+
 **PyPI install:**
 ```bash
 pip install delfin-complat

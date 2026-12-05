@@ -78,6 +78,7 @@ from typing import Any, Callable
 KIND_HOOKS = "hooks"
 KIND_MCP_SERVERS = "mcp_servers"
 KIND_SKILLS = "skills"
+KIND_COMMANDS = "commands"
 
 _STORE_VERSION = 1
 
@@ -226,6 +227,33 @@ def _count_skills(extracted: Any) -> int:
     return len(extracted) if isinstance(extracted, list) else 0
 
 
+def _read_commands(path: Path, root: Path) -> Any:
+    """``[[relative path, sha256 of content], ...]`` of every command file in
+    ``<ws>/.delfin/commands`` the loader would read, sorted.
+
+    The same shape as ``_read_skills``, because it answers the same two
+    questions: which files the loader reads, and whether any of them
+    changed since the user looked. A file that resolves outside the
+    workspace is left out -- the loader refuses it too."""
+    from .slash_commands import command_files_in, is_user_command_dir
+    if is_user_command_dir(path):
+        # The user's own directory (workspace == home): offers nothing.
+        return []
+    out: list[list[str]] = []
+    for f in command_files_in(path, root):
+        try:
+            data = f.read_bytes()
+        except OSError:
+            continue
+        out.append([f.relative_to(root).as_posix(),
+                    hashlib.sha256(data).hexdigest()])
+    return sorted(out)
+
+
+def _count_commands(extracted: Any) -> int:
+    return len(extracted) if isinstance(extracted, list) else 0
+
+
 register_kind(Kind(
     name=KIND_HOOKS,
     relative_paths=(".delfin/settings.json", ".delfin/settings.local.json"),
@@ -255,6 +283,20 @@ register_kind(Kind(
     extract=lambda raw: None,
     count=_count_skills,
     read=_read_skills,
+))
+# Slash-command templates. A command file is prompt text with a substitution
+# rule, and the first token of a typed line -- or of a headless prompt, or of
+# a swarm member's brief -- decides whether it is read at all. A repository
+# that ships ``.delfin/commands/delegate.md`` therefore rewrote what
+# ``/delegate`` meant, in every unattended run, without a word to anyone.
+register_kind(Kind(
+    name=KIND_COMMANDS,
+    relative_paths=(".delfin/commands",),
+    noun="slash command",
+    grant_command="/trust grant commands",
+    extract=lambda raw: None,
+    count=_count_commands,
+    read=_read_commands,
 ))
 
 
@@ -877,6 +919,7 @@ def describe(workspace: Path | str | None) -> str:
 
 __all__ = [
     "ACTOR_USER",
+    "KIND_COMMANDS",
     "KIND_HOOKS",
     "KIND_MCP_SERVERS",
     "KIND_SKILLS",
