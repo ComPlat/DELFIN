@@ -324,10 +324,13 @@ def prepare(task, host_home: Path, *, runtime: str = "auto",
     code, out = run_argv(install, env=env, timeout_s=timeout_s)
     if code != 0:
         _remove_attempt(chosen, name, commands)
+        # UNMEASURED: the wheel never installed, so the agent binary is
+        # missing and the agent never ran on this machine. No workdir reaches
+        # accept, so the row cannot carry a numeric score.
         return Attempt(reason=f"the agent wheel did not install "
-                              f"(exit {code}): {out.strip()[-400:]}",
-                       image=image, runtime=chosen, workdir=work,
-                       commands=tuple(commands))
+                          f"(exit {code}): {out.strip()[-400:]}",
+                                image=image, runtime=chosen,
+                                commands=tuple(commands))
 
     # The credential and the bash_isolation setting are bind-mounted into
     # the attempt container's HOME for the agent step (unchanged rules).
