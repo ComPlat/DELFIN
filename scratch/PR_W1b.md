@@ -106,15 +106,65 @@ too-short) vs **M-L flags** (≥1 M-L too-short) vs systematic centres, and sens
 bond / that have a metal with a mappable M-L bond). This is what the coordinator needs to read the
 2-crystal M-L number for what it is: two cases, and now any metal crystal contributes.
 
-## Test list (added in `tests/test_weddell2_w1b_...`)
+## Test list (`tests/test_weddell2_w1b_too_short_bond_fix.py`, 6 tests)
 
 Per class the brief names — at **normal length the detector is silent, shortened by 0.35 Å it
-flags** — plus the on/off discrimination (full list in the final report section below).
+flags** — asserted on the W1 detector's output (`per_detector` / the merged finding's `sources`),
+because a 0.35 Å organic crush also lands below the always-on pair floor and the merged finding's
+surviving type depends on severity:
+
+1. `test_nitrile_at_normal_length_is_silent_and_shortened_is_found` — CC#N: silent at ~1.16 Å,
+   found at −0.35 Å (the C-N recorded as order 3, source org; the C|N|3 band is small-n → pair
+   floor 1.103, below the normal nitrile);
+2. `test_aromatic_ring_at_normal_length_is_silent_and_shortened_is_found` — benzene: silent at
+   ~1.39 Å, one ring bond found at −0.35 Å (C-C recorded as `ar`; the band is RESOLVED, n=35516,
+   so its own edge − FLOOR_PAD stays the floor);
+3. `test_phosphoryl_at_normal_length_is_silent_and_shortened_is_found` — phosphate triester
+   O=[P](OC)(OC)OC: silent (P=O ~1.44, P-O ester ~1.61 both above the floor), the P=O found at
+   −0.35 Å (both O|P|1 and O|P|2 bands small-n → pair floor 1.409);
+4. `test_metal_ligand_at_normal_inband_length_is_silent_and_shortened_is_found` — Ni(N)₄ at a
+   normal in-band 1.81 Å: silent, the same bond found at −0.35 Å (→1.46 Å, below the padded
+   floor 1.539, at/above the TMC collision floor 1.45 so no merge). The wide-sigma median case
+   (2.045 → 1.695 Å) is the documented exception, owned by the systematic flag — the W1 suite
+   covers it;
+5. `test_w1b_touched_no_verdict_wiring` — `full_verdict.py` is byte-identical to the W1 tip
+   (4543734b1): W1b changed only the gated detector module, which the switch-off path never
+   imports;
+6. `test_switch_off_verdicts_are_byte_identical_to_weddell2_dev` — with the switch off, the
+   verdict over a battery spanning every W1b change (clean organic, crushed C-C, nitrile,
+   phosphate, clean M(N)₄, crushed M-N) equals what the pre-W1 base `full_verdict`
+   (`git show 8087d3a2b...`, the `weddell2/dev` commit) produces.
+
+Plus the re-pinned W1 suite (`tests/test_weddell2_w1_too_short_bond_switch.py`, 13 tests): the
+two M-L crush tests now build their crushed bond in the W1-only window between the TMC M-N
+collision floor (1.45) and the padded W1 floor — the invariant they express (a bond below the
+current floor is found) holds for any pad the calibration chooses.
+
+## Verification (worktree, `nice -n 15`, `~/micromamba/envs/delfin-ci/bin/python`, `PYTHONPATH=.`)
+
+- **W1b tests — 6 passed**; **W1 suite — 13 passed**; together with the off-switch regression
+  `test_weddell_judges_a_built_structure_without_crystal_data.py` (6 tests): **25 passed**.
+- **Lint**: `ruff check --select F821,F811,F601,F402,F823` clean on all four changed
+  python files.
+- **Floor grounding** (`scratch/probe_w1b_fix_floors.py`): resolved bands keep `lo − pad`
+  (C-C ar 1.299, C-C 1 1.325, Fe-O σ 1.781, Ni-N σ 1.639 at pad 0.10: 1.199/1.225/1.681/1.539);
+  all six small-n classes return the pair floor − pad (C-N 3 → 1.103, O-P 1/2 → 1.409, N-N 1 →
+  1.090, N-S 1 → 1.445, B-C 1 → 1.418); element-order independent.
+- **Calibration dry-run** (`scratch/dryrun_w1b_calib.py`, synthetic pool, no crystal data): split
+  false-alarm rates (organic 1/9, M-L 1/9) and separate denominators — organic sensitivity 5/5,
+  M-L sensitivity 2/4 on the 4 metal crystals (wide-band misses exposed, as designed).  The
+  real-crystal numbers are the coordinator's to measure on the 173; the script now reports them
+  separately.
 
 ## Files (final state)
 
-- `delfin/weddell/detectors/too_short_bond_w1.py` — small-n floor rule, `FLOOR_PAD = 0.10`
+- `delfin/weddell/detectors/too_short_bond_w1.py` — small-n floor rule, `FLOOR_PAD = 0.10`,
+  `SMALL_N_BANDS = 1000`
 - `delfin/weddell/tools/calibration/calibrate_short_bond_w1.py` — M-L sensitivity + split rates
-- `tests/test_weddell2_w1b_too_short_bond_fix.py` — new W1b tests
+- `tests/test_weddell2_w1b_too_short_bond_fix.py` — new W1b tests (6)
+- `tests/test_weddell2_w1_too_short_bond_switch.py` — the two M-L crush tests re-pinned
+  floor-relative (W1 suite, 13)
 - `scratch/PR_W1b.md` — this report
-- (probes) `scratch/probe_w1b_{band_classes,typing,test_bands}.py`
+- (probes) `scratch/probe_w1b_{band_classes,typing,test_bands,fix_floors,single_ml}.py`,
+  `scratch/dryrun_w1b_calib.py`
+
