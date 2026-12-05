@@ -99,6 +99,18 @@ PROVIDER_KEY_NAMES: dict[str, str] = {
 }
 DEFAULT_KEY_PROVIDER = "claude"
 
+
+def _credential_file(path_raw: str) -> str:
+    """The credential in ``path_raw``, or an empty string.
+
+    The file form exists because ``--api-key`` put the credential on the
+    command line, where ``ps`` shows it to every other user of the machine
+    for as long as the run lasts. Read whole and stripped; an unreadable
+    file is the caller's error, raised so the CLI can name it.
+    """
+    return Path(path_raw).expanduser().read_text(encoding="utf-8").strip()
+
+
 #: The arms of the public benchmark. ``plain`` is the control, ``delfin`` the
 #: issue-patch suite above.
 ARMS: tuple[str, ...] = ("plain", "delfin")
@@ -126,6 +138,20 @@ def attempt_home_root(work_dir: Path) -> Path:
     stable name is easier to inspect than a fresh random one.
     """
     return Path(work_dir) / "homes"
+
+
+def _default_predictions_path() -> Path:
+    """Where a run that names no ``--predictions`` writes its rows.
+
+    A PRIVATE directory, created here, and not the shared temp root. The
+    default used to be ``<tmp>/public_issue_predictions_<stamp>.jsonl``: the
+    stamp had one-second resolution and the directory is world-listable, so
+    another local user could predict the name and plant a symlink that this
+    run then appended through. ``mkdtemp`` creates the directory 0o700 with
+    an unguessable name, so only this run can reach the file inside it.
+    """
+    return Path(tempfile.mkdtemp(prefix="public-issue-predictions-")) \
+        / "predictions.jsonl"
 
 
 def export_attempt_env(environ: dict, *, task_id: str, home: Path,
@@ -302,9 +328,7 @@ def run_public_issue(args: argparse.Namespace, *,
     predictions = Path(
         getattr(args, "predictions", "") or "").expanduser()
     if not str(predictions):
-        stamp = _timestamp()
-        predictions = Path(tempfile.gettempdir()) / \
-            f"public_issue_predictions_{stamp}.jsonl"
+        predictions = _default_predictions_path()
     try:
         predictions.parent.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
@@ -404,11 +428,6 @@ def _workspace_for_public_issue() -> Path | None:
     from . import benchmark_runner as _br
 
     return _br.workspace_for(Path.cwd(), task_class=suite.TASK_CLASS)
-
-
-def _timestamp() -> str:
-    import time
-    return time.strftime("%Y%m%dT%H%M%S", time.localtime())
 
 
 # ---------------------------------------------------------------------------
@@ -577,13 +596,21 @@ def _run_plain_arm(args: argparse.Namespace) -> int:
 
     workspace = Path(args.workspace).expanduser().resolve()
     workspace.mkdir(parents=True, exist_ok=True)
+    # The control arm's own default provider; an empty --provider keeps the
+    # plain loop on the provider it documents.
+    provider = str(getattr(args, "provider", "") or "openai")
+    try:
+        api_key, key_source = _credential_for(args, provider)
+    except OSError as exc:
+        print(f"ERROR: could not read the credential file: {exc}",
+              file=sys.stderr)
+        return 2
+    print(f"credential: {key_source}", flush=True)
     try:
         results = _plain_arm(
             tasks, model=args.model,
-            # The control arm's own default provider; an empty --provider
-            # keeps the plain loop on the provider it documents.
-            provider=str(getattr(args, "provider", "") or "openai"),
-            api_key=getattr(args, "api_key", "") or "",
+            provider=provider,
+            api_key=api_key,
             base_url=getattr(args, "base_url", "") or "",
             workspace=workspace,
             max_tokens=int(getattr(args, "max_tokens", 0) or 0))
@@ -650,8 +677,11 @@ def configure_parser(parser: argparse.ArgumentParser) -> argparse.ArgumentParser
                      help=("The endpoint. Defaults to the named provider's "
                            "own, which is how the two arms are kept on one "
                            "endpoint"))
-    run.add_argument("--api-key", default="", dest="api_key",
-                     help="Credential (default: the stored one)")
+    run.add_argument("--api-key-file", default="", dest="api_key_file",
+                     help=("File holding the credential, read whole "
+                           "(default: the provider's own environment "
+                           "variable). There is no --api-key: a credential "
+                           "in argv is readable by every user via ps"))
     run.add_argument("--max-tokens", type=int, default=0, dest="max_tokens")
     run.add_argument("--repeats", type=int, default=1,
                      help=("N attempts per instance, for pass@k and pass^k "
@@ -715,10 +745,29 @@ def run_public_issue_or_plain(args: argparse.Namespace) -> int:
     return run_public_issue(args)
 
 
+def _credential_for(args, provider: str) -> tuple[str, str]:
+    """``(key, source)`` for the plain arm, from the file or the environment.
+
+    ``--api-key`` is deliberately absent: a credential passed as a command
+    line argument is readable by every user of the machine through ``ps``.
+    The environment variable is the provider's usual one
+    (``PROVIDER_KEY_NAMES``), and ``--api-key-file`` names a file only its
+    owner can read.
+    """
+    path_raw = str(getattr(args, "api_key_file", "") or "").strip()
+    if path_raw:
+        return _credential_file(path_raw), f"--api-key-file {path_raw}"
+    name = PROVIDER_KEY_NAMES.get(str(provider or "").strip().lower(),
+                                  PROVIDER_KEY_NAMES[DEFAULT_KEY_PROVIDER])
+    return (os.environ.get(name) or "").strip(), name
+
+
 
 __all__ = [
     "ARMS",
     "PROVIDER_KEY_NAMES",
+    "_credential_for",
+    "_default_predictions_path",
     "attempt_home_root",
     "configure_parser",
     "export_attempt_env",
