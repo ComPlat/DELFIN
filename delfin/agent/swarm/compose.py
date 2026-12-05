@@ -391,7 +391,11 @@ STEPS
    its report. Do not trust the report: re-run its new tests on {base}
    (red, for the reason they name) and on its branch (green). An arm may
    have ended unfinished or still run: read its branch as it stands and
-   say so.
+   say so. An arm that ended with work its worktree still carried and its
+   branch did not is held as dirty, and its files are named in
+   scratch/arms/<arm>/UNCOMMITTED.md: the work is in that arm's worktree,
+   uncommitted, and nothing lands unless you take it or say in scratch/PR.md
+   that you did not and why.
 3. Decide per item: take, combine (cherry-pick, resolve conflicts against
    {base}), or reject -- one table row each with the reason. Where arms
    solved the same thing, keep the better measured one, not the longer.
@@ -423,6 +427,12 @@ scratch/arms/<pkg>-int/realrun/). Bundle what their reports say should land:
 
 1. Read every report. Skip a package whose first line says it should not
    land, and say so.
+1b. A package whose integrator or arm ended held as dirty carries
+   scratch/arms/<id>/UNCOMMITTED.md: that member's work is in its worktree,
+   uncommitted, and the file names it. It is not in the branch. Take it
+   (the member's branch, its worktree path in the wave status) or say in the
+   report that the package lands without it and why -- never that it was
+   silently lost.
 2. Merge the landing branches onto {base} one by one (git merge --no-ff),
    resolving conflicts three-way per hunk -- a merge hunk holds rows
    nobody touched, so neither union nor intersection is right. A package
