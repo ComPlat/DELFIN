@@ -211,3 +211,30 @@ def test_an_explicit_provider_does_not_read_the_settings_file(monkeypatch):
 class _Stub:
     granted_dirs: tuple = ()
     read_dirs: tuple = ()
+
+
+# ---------------------------------------------------------------------------
+# The same refusal, through the product's own entry point
+# ---------------------------------------------------------------------------
+
+def test_capabilities_exits_2_when_it_cannot_read_the_provider(
+        monkeypatch, tmp_path, capsys):
+    """``cli.main`` is what a person runs; the refusal must reach them.
+
+    A guard that refuses deep inside but lets the command exit 0 with an
+    empty report has still told the person nothing. Unfixed, the same call
+    prints a capabilities report for the gated ``kit`` provider it never
+    verified -- exit 0."""
+    from delfin.agent import cli as agent_cli
+
+    def _raise():
+        raise OSError("the settings file is unreadable")
+
+    monkeypatch.setattr("delfin.user_settings.load_settings", _raise)
+    code = agent_cli.main(["capabilities", "--json",
+                           "--permission-mode", "default", "--cwd",
+                           str(tmp_path)])
+    err = capsys.readouterr().err
+    assert code == 2, err
+    assert "could not be read" in err
+    assert "OSError" in err
