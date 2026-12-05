@@ -1268,28 +1268,10 @@ def _last_result(log: Path) -> dict:
 #: (``cli.py``, right after the session id is settled) and AFTER the start-up
 #: notices a member's stream can carry (a permission refusal, a retry banner),
 #: so its presence is what tells "reached a turn" from "died on the way to one".
-#: Written through the product's own event writer rather than a copy of the
-#: JSON: a renamed or reformatted event must move the marker with it.
+#: A pinning test reads this line out of the product's own event writer and
+#: checks that it contains this text, so a renamed or reformatted session event
+#: fails the suite instead of making the marker silently stop matching.
 _SESSION_EVENT = '"type": "session"'
-
-
-def _session_event_marker() -> str:
-    """The text a member's log carries once a turn is under way.
-
-    Built from the product's own event writer (``cli._json_line``) -- the
-    function the member's ``{"type": "session"}`` line goes through -- rather
-    than from a copy of the JSON: a renamed or reformatted event moves this
-    marker with it. A test pins the two together
-    (``test_the_turn_marker_is_the_products_own_event``).
-    """
-    import io
-    from contextlib import redirect_stdout
-    from .. import cli as _cli
-    buf = io.StringIO()
-    with redirect_stdout(buf):
-        _cli._json_line({"type": "session", "session_id": "pinned"})
-    line = buf.getvalue().strip()
-    return line[:line.rindex("}") + 1] if "}" in line else line
 
 
 def log_is_empty(log) -> bool:
