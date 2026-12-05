@@ -1043,21 +1043,31 @@ def gather(query: str, fetch: Callable, timeout_for: Callable[[], Optional[float
     # ddgs that slept: 4.0 s of work at a 2 s limit, 8.0 s at 4 s, and about a
     # minute at the default 15 s, all of it *after* ``wait`` had returned.
     #
-    # So: one deadline for the call, ``wait`` until it, then
+    # So: wait until the SEARCH's one limit is spent, then
     # ``shutdown(wait=False)``. A worker still running is left to finish (or
     # to its own socket timeout) and its answer is simply not collected; what
     # was found by the deadline is what the caller gets, which is what
     # ``web_search`` promises.
-    first = timeout_for()
-    if first is None:
+    #
+    # The limit to wait for is the search's, not one request's.
+    # ``timeout_for()`` answers "what may the NEXT request have", so it falls
+    # to the per-request timeout while the search still has time left; waiting
+    # that long ended the search at half its budget, and the caller then
+    # narrowed the query with the budget unspent (a second OpenAlex request)
+    # and was told nothing about a time limit it had not reached. Asking it
+    # instead of assuming: keep waiting while it still returns a value, and
+    # stop the moment it says the limit is gone -- which is also what marks
+    # the budget spent, so the caller is told.
+    if timeout_for() is None:
         return {}
-    deadline = time.monotonic() + first
     pool = concurrent.futures.ThreadPoolExecutor(max_workers=max(1, len(jobs)))
     try:
         futures = [pool.submit(contextvars.copy_context().run, run, name, job)
                    for name, job in jobs.items()]
-        concurrent.futures.wait(
-            futures, timeout=max(0.0, deadline - time.monotonic()))
+        while True:
+            _done, pending = concurrent.futures.wait(futures, timeout=0.05)
+            if not pending or timeout_for() is None:
+                break
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
     with lock:
