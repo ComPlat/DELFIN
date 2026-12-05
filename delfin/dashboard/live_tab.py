@@ -30,6 +30,7 @@ import html
 import json
 import threading
 import time
+from pathlib import Path
 from typing import Any, Callable, Optional
 
 import ipywidgets as widgets
@@ -60,10 +61,6 @@ def mode_label(value: str, detail: str = "") -> str:
     detail = str(detail or "").strip()
     return f"{label} ({detail})" if detail else label
 
-
-#: The provider's name, as the full chat's Provider picker says it.
-_PROVIDER_LABELS = {"kit": "KIT Toolbox", "claude": "Anthropic", "anthropic": "Anthropic",
-                    "openai": "OpenAI"}
 
 _MODEL_PREFIXES = {"kit": "KIT", "azure": "Azure", "google": "Google"}
 
@@ -281,6 +278,7 @@ def build_live_tab(client: LS.LiveClient, sid: str, *, attached: Optional[dict] 
     detaches -- the session keeps running. ``on_change`` is called after
     each render (the session list's dot and name follow it)."""
     from delfin.dashboard import tab_agent as T
+    from delfin.dashboard import tab_mirror
 
     transcript = LS.Transcript(sid)
     render = _Renderer()
@@ -369,6 +367,12 @@ def build_live_tab(client: LS.LiveClient, sid: str, *, attached: Optional[dict] 
         dd.add_class(f"delfin-agent-chip-{kind}")
 
     chat = _classed(widgets.HTML(""), "delfin-agent-chat-host")
+    # The tab's working line, in the tab's own markup and its own slot class
+    # (the stylesheet places the slot over the transcript's lower edge, so
+    # its coming and going never resizes the chat). Drawn by
+    # tab_mirror.working_line_html -- one builder, so the two lines are the
+    # same string for the same state -- from the line the hosting tab says.
+    working_html = _classed(widgets.HTML(value=""), tab_mirror.WORKING_SLOT_CLASS)
     approval_box = widgets.VBox([])
     # "change the command" (key c): the asked command, to edit and run once.
     change_input = widgets.Text(layout=widgets.Layout(width="100%"))
@@ -378,13 +382,13 @@ def build_live_tab(client: LS.LiveClient, sid: str, *, attached: Optional[dict] 
     change_box = _classed(widgets.HBox([change_input, change_run, change_cancel],
                                        layout=widgets.Layout(display="none")), "delfin-live-change")
     wait_html = _classed(widgets.HTML(""), "delfin-live-where")
-    frame = _classed(widgets.VBox([chat, transit_html, approval_box, change_box, wait_html]),
+    frame = _classed(widgets.VBox([chat, working_html, transit_html, approval_box,
+                                   change_box, wait_html]),
                      "delfin-agent-chat-frame")
 
-    input_box = _classed(widgets.Textarea(placeholder=(
-        "Message this session. Enter sends; while it works the message waits "
-        "for the turn to end."), layout=widgets.Layout(width="100%", height="56px")),
-        "delfin-agent-input")
+    input_box = _classed(widgets.Textarea(placeholder=tab_mirror.INPUT_HINT,
+                                          layout=widgets.Layout(width="100%", height="56px")),
+                         "delfin-agent-input")
     send_btn = _classed(widgets.Button(description="Send", button_style="primary",
                                        tooltip="Send (Enter)",
                                        layout=widgets.Layout(width="34px", height="34px")),
@@ -399,8 +403,24 @@ def build_live_tab(client: LS.LiveClient, sid: str, *, attached: Optional[dict] 
     send_row = _classed(widgets.HBox([send_btn, submit_channel]),
                         "delfin-agent-send-row", "delfin-live-send-row")
     gap = _classed(widgets.HTML(""), "delfin-agent-composer-gap")
-    composer_bar = _classed(widgets.HBox([perm_dd, model_dd, effort_dd, gap, steer_btn,
-                                          send_row]), "delfin-agent-composer-bar")
+    # The composer's command toggle and attach button, as the tab has them:
+    # "/" puts a slash command in front of what is typed (the tab opens its
+    # command list there; a window has no list to open, so it fills the
+    # command in and the person completes it), and Files puts the file into
+    # the session's own workspace, where the agent that runs the session can
+    # read it.
+    toggle_btn = _classed(widgets.Button(description=tab_mirror.COMMAND_TOGGLE_WORD,
+                                         layout=widgets.Layout(width="auto", height="28px"),
+                                         tooltip="Type a command (/ for the list)"),
+                          "delfin-agent-toggle")
+    image_upload = widgets.FileUpload(multiple=True,
+                                      description=tab_mirror.FILES_DESCRIPTION,
+                                      tooltip=tab_mirror.FILES_TOOLTIP,
+                                      layout=widgets.Layout(width="auto", height="28px"))
+    image_upload.add_class(tab_mirror.UPLOAD_CLASS)
+    composer_bar = _classed(widgets.HBox([toggle_btn, image_upload, perm_dd, model_dd,
+                                          effort_dd, gap, steer_btn, send_row]),
+                            "delfin-agent-composer-bar")
     composer = _classed(widgets.VBox([input_box, composer_bar]), "delfin-agent-composer")
     input_area = _classed(widgets.VBox([composer]), "delfin-agent-input-area")
 
@@ -459,11 +479,31 @@ def build_live_tab(client: LS.LiveClient, sid: str, *, attached: Optional[dict] 
             provider_html.value = (f"provider {html.escape(provider)} (set when it started)"
                                    if provider else "")
             if provider and provider_dd.value != provider:
-                provider_dd.options = [(_PROVIDER_LABELS.get(provider, provider), provider)]
+                provider_dd.options = [(tab_mirror.provider_label(provider), provider)]
                 provider_dd.value = provider
             provider_dd.tooltip = "Set when the session started"
         finally:
             view["syncing"] = False
+
+    def _sync_working() -> None:
+        """Draw the tab's working line, or clear it.
+
+        The line comes from the hosting tab (``Transcript.activity``), which
+        says the words its own indicator shows; it is drawn with the tab's
+        builder, so "the model is answering ... 20 s" reads identically in
+        both windows -- the gated / queued / stale variant and the
+        slow-phase hint included -- and nothing is drawn when no turn runs.
+        """
+        with transcript.lock:
+            line = transcript.activity
+            mode = transcript.activity_mode
+            hint = transcript.activity_hint
+            phase = transcript.activity_phase
+        value = (tab_mirror.working_line_html(line, mode or "streaming",
+                                              hint=hint, phase=phase)
+                 if line else "")
+        if working_html.value != value:
+            working_html.value = value
 
     def _sync_head() -> None:
         name_html.value = html.escape(transcript.name)
@@ -609,6 +649,7 @@ def build_live_tab(client: LS.LiveClient, sid: str, *, attached: Optional[dict] 
                 if chat.value != value:
                     chat.value = value
             _sync_head()
+            _sync_working()
             _sync_controls()
             _sync_approvals()
         if on_change is not None:
@@ -660,6 +701,77 @@ def build_live_tab(client: LS.LiveClient, sid: str, *, attached: Optional[dict] 
 
     def on_stop(_b=None) -> None:
         stop_confirm.layout.display = ""
+
+    def on_toggle_command(_b=None) -> None:
+        """The command toggle: put a slash command in front of the box.
+
+        The tab opens its command list on this button. A window has no list
+        to open -- the commands run in the kernel that holds the session --
+        so it does the part that still works here: it starts the box with
+        "/", and what the person types after it goes through the service as
+        a slash command, exactly as the tab's send does.
+        """
+        text = str(input_box.value or "")
+        if not text.startswith(tab_mirror.COMMAND_TOGGLE_WORD):
+            input_box.value = tab_mirror.COMMAND_TOGGLE_WORD + text
+        input_box.focus()
+
+    def on_upload(change) -> None:
+        """Files: put the upload in the session's own workspace.
+
+        The second window is the same person on the same host, so the
+        workspace the session's summary names is a folder this kernel can
+        write. A file written there is one the agent running the session can
+        read -- that is the whole point of attaching it.
+
+        Refused, with the reason, when the session runs on another host: a
+        copy left in this kernel's folder would be invisible to the agent,
+        which is worse than a refusal because the person would spend a turn
+        finding out.
+        """
+        import base64
+
+        from delfin.dashboard import upload_limits
+
+        uploads = change.get("new") or {}
+        items = (uploads.items() if isinstance(uploads, dict)
+                 else [(f.get("name"), f) for f in uploads])
+        where = str((transcript.summary or {}).get("host") or "")
+        workspace = str(transcript.info.get("workspace")
+                        or (transcript.summary or {}).get("workspace") or "")
+        saved: list[str] = []
+        for name, meta in items:
+            raw = (meta or {}).get("content") if isinstance(meta, dict) else None
+            if not raw:
+                continue
+            if isinstance(raw, str):
+                raw = base64.b64decode(raw)
+            if where and where != "dashboard" and where != "local":
+                say(f"Not attached: this session runs on {where}, and a file left "
+                    "in this window's folder would not be one its agent can read.")
+                break
+            if not workspace:
+                say("Not attached: the session's folder is not known yet "
+                    "(the summary arrives when it is attached).")
+                break
+            try:
+                safe = upload_limits.upload_name(name)
+                target = Path(workspace) / ".delfin" / "uploads" / safe
+                target.parent.mkdir(parents=True, exist_ok=True)
+                upload_limits.write_replacing(target, bytes(raw))
+            except upload_limits.UploadRefused as exc:
+                say(f"Not attached: {exc}")
+                continue
+            except OSError as exc:
+                say(f"Not attached: {exc}")
+                continue
+            saved.append(f"{safe} (\u2192 {target})")
+        image_upload.value = ()
+        if saved:
+            say("Attached to the session's workspace: " + "; ".join(saved)
+                + " \u2014 say in your message that it is there.")
+        elif items:
+            say("Nothing was attached.")
 
     def on_stop_no(_b=None) -> None:
         stop_confirm.layout.display = "none"
@@ -756,6 +868,8 @@ def build_live_tab(client: LS.LiveClient, sid: str, *, attached: Optional[dict] 
     change_cancel.on_click(on_change_cancel)
     send_btn.on_click(send)
     steer_btn.on_click(lambda _b: send(how="steer"))
+    toggle_btn.on_click(on_toggle_command)
+    image_upload.observe(on_upload, names="value")
     cancel_btn.on_click(lambda _b: call(lambda: client.cancel(sid), "Not stopped"))
     rename_btn.on_click(on_rename_open)
     rename_ok.on_click(on_rename_save)

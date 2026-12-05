@@ -717,7 +717,7 @@ def docs_search(query: str, label: str, base: str, fetch: Callable,
 
 #: Stack Exchange sites and the words that send a question there.
 SE_SITES: tuple[tuple[str, frozenset], ...] = (
-    ("stackoverflow", frozenset()),             # always: programming, tools
+    ("stackoverflow", frozenset()),             # only for a code question (code_question)
     ("unix", frozenset({"slurm", "sbatch", "squeue", "scancel", "srun", "bash",
                         "shell", "linux", "ssh", "tmux", "cron", "rsync",
                         "chmod", "grep", "sed", "awk", "systemd"})),
@@ -961,6 +961,21 @@ def metasearch(query: str, timeout_s: float, max_results: int = 6) -> list[dict]
 
 # -- asking them together --------------------------------------------------------
 
+#: What makes a question a code question: an error word, or a token that only
+#: code has (a dotted or underscored name, a path, a flag, a call).
+_CODE_WORDS = re.compile(
+    r"\b(?:error|errors|exception|traceback|segfault|segmentation|abort(?:ed)?|"
+    r"crash(?:es|ed)?|failed|fails|warning|undefined|errno|stack ?trace|"
+    r"compile|compiler|import|module|python|bash|script|api)\b", re.IGNORECASE)
+_CODE_TOKEN = re.compile(r"[A-Za-z_][\w]*(?:[._:/][\w]+)+|(?<!\w)--?[A-Za-z][\w-]*|\w+\(\)")
+
+
+def code_question(query: str) -> bool:
+    """Whether *query* reads like a question about code or an error message."""
+    q = query or ""
+    return bool(_CODE_WORDS.search(q) or _CODE_TOKEN.search(q))
+
+
 def gather(query: str, fetch: Callable, timeout_for: Callable[[], Optional[float]],
            max_results: int = 8, extra: Optional[dict] = None,
            always: Optional[list[dict]] = None) -> dict[str, list[dict]]:
@@ -988,8 +1003,13 @@ def gather(query: str, fetch: Callable, timeout_for: Callable[[], Optional[float
     # the whole paste ("ORCA terminated normally is missing ..." finds
     # nothing as one long query).
     asked = error_query(query) if names_error(query) else query
+    # The general programming places (Stack Overflow; GitHub below) only for
+    # a question that reads like code or an error message: any other
+    # question -- a compound, a person's plan -- would reach two more third
+    # parties for nothing they can answer.
+    code = code_question(query) or names_code(qterms)
     for site, keys in SE_SITES:
-        if not keys or qterms & keys:
+        if (qterms & keys) if keys else code:
             jobs[f"stackexchange:{site}"] = (lambda t, site=site:
                                              stackexchange_search(asked, site, fetch, t))
     # GitHub's repository search is asked only for a question that names a
@@ -997,7 +1017,7 @@ def gather(query: str, fetch: Callable, timeout_for: Callable[[], Optional[float
     # private compound name in front of a code host that had nothing to say
     # about it (measured 2026-12-05: 10 requests to 8 hosts for one question,
     # GitHub one of them whether or not the question was about code).
-    if names_code(qterms):
+    if code:
         jobs["github"] = lambda t: github_search(query, fetch, t)
     # Its ISSUE search answers a different question -- a program's own error
     # message -- so it is asked where the question names a program, on the
