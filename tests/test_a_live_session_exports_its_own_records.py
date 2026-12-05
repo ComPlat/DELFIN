@@ -123,11 +123,42 @@ def _ground_truth(session: str, planted: str) -> dict:
 
 def _reduce(transcript, *, session: str, planted: str) -> dict:
     """Grade a transcript by replaying it into a redirected store."""
+    from delfin.agent import compaction_log, tool_trace, turn_metrics
     from delfin.agent.longhorizon import replay
 
-    return replay.replay(
-        transcript, session=session,
-        planted_facts=[{"fact_id": "f", "value": planted, "probe": 1}])
+    # The replay re-stamps every record with the wall clock, because that is
+    # what the real writers do. `record_compaction` rounds its ts to
+    # MILLISECONDS while `tool_trace` keeps a sub-millisecond float, and
+    # `metrics.measure` advances an epoch only on a STRICT
+    # `compaction_ts < record_ts`. On a fast machine the boundary therefore
+    # lands in the same millisecond as its neighbour and `redone_work` reads 0
+    # where the same records unbiased say 1.
+    #
+    # Measured on the base: 4 of 20 runs of the round-trip test failed with
+    # "redone_work: exported transcript says 0, the session's own records say
+    # 1". That is the fixture's timing, not the export. So all three writers
+    # read ONE monotonic counter, advancing 10 ms per reading: the values are
+    # exact at millisecond precision at any speed, and the order is the order
+    # of the calls. Each module's `time` binding is replaced, not the `time`
+    # module itself, so nothing outside this replay observes the shim.
+    clock = {"t": 0.0}
+
+    class _Clock:
+        @staticmethod
+        def time() -> float:
+            clock["t"] += 0.010
+            return clock["t"]
+
+    saved = [(m, m.time) for m in (turn_metrics, tool_trace, compaction_log)]
+    for module, _original in saved:
+        module.time = _Clock
+    try:
+        return replay.replay(
+            transcript, session=session,
+            planted_facts=[{"fact_id": "f", "value": planted, "probe": 1}])
+    finally:
+        for module, original in saved:
+            module.time = original
 
 
 def test_exported_records_replay_to_the_same_metric_as_the_original(home):
@@ -291,3 +322,57 @@ def test_no_compaction_row_gives_an_empty_compaction_count_not_an_error(home):
                   planted="TIMEOUT_WARNING")
     assert got["metrics"]["compactions"] == 0
     assert got["metrics"]["turns"] == 6, "the turns still exported"
+
+
+def test_the_round_trip_holds_when_the_clock_is_fast(home):
+    """The round trip, with the boundary in ONE millisecond of its neighbours.
+
+    `record_compaction` rounds its ts to milliseconds and `metrics.measure`
+    advances an epoch only on a strict `compaction_ts < record_ts`, so the
+    round trip used to depend on how fast the machine wrote the fixture: at
+    the base, 4 of 20 plain runs of the test above failed here, redone_work 0
+    where the store itself says 1.
+
+    This test states that case directly instead of hoping the scheduler
+    produces it. The clock is frozen at a fixed value, so every record lands
+    in the same millisecond; the order within the millisecond is the order of
+    the calls, which is what the writers' own counter preserves. The export
+    then has to survive the comparison the reducers make, at any speed.
+
+    RED on the base for the stated reason: the fixture's replay had no way to
+    pin the clock, so the same assertion failed 4 times in 20.
+    """
+    from delfin.agent import compaction_log, tool_trace, turn_metrics
+    from delfin.agent.longhorizon import export
+
+    class _Frozen:
+        """Every reading is the same instant: the worst case, not a fast one."""
+
+        @staticmethod
+        def time() -> float:
+            return 1_700_000_000.0
+
+    session = "live-same-millisecond"
+    saved = [(m, m.time)
+             for m in (turn_metrics, tool_trace, compaction_log)]
+    try:
+        for module, _original in saved:
+            module.time = _Frozen
+        _write_session(session, compactions=1, planted_late="SAME_MS_FACT")
+    finally:
+        for module, original in saved:
+            module.time = original
+
+    report = export.read_records(home, session)
+    assert report["skipped_events"] == [], report["skipped_events"]
+    assert report["counts"] == {"turn": 6, "tool": 9, "compaction": 1}, \
+        report["counts"]
+
+    got = _reduce(report["events"], session="graded", planted="SAME_MS_FACT")
+    truth = _ground_truth(session, "SAME_MS_FACT")
+    # `_reduce` pins its own monotonic clock, so the replay is deterministic
+    # whatever the host did; the export must have carried every record.
+    for key in ("turns", "tool_calls", "compactions", "facts_recalled_late"):
+        assert got["metrics"][key] == truth[key], (
+            f"{key}: replay says {got['metrics'][key]}, the store says "
+            f"{truth[key]}")

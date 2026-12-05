@@ -34,6 +34,7 @@ Red on origin/main: the module, the subcommand and the flag do not exist.
 from __future__ import annotations
 
 import json
+import os
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -167,6 +168,11 @@ def _run(tmp_path: Path, endpoint: _Endpoint, extra=()):
     from delfin.agent import cli
     workspace = tmp_path / "ws"
     runs = tmp_path / "runs"
+    # The credential reaches the arm through the provider's own variable, the
+    # route `--api-key` was replaced with: a token in argv is readable by
+    # every user of the machine through ps for the length of the run.
+    previous = os.environ.get("OPENAI_API_KEY")
+    os.environ["OPENAI_API_KEY"] = "not-a-real-key"
     argv = [
         "bench", "public-issue", "run",
         "--arm", "plain",
@@ -174,12 +180,17 @@ def _run(tmp_path: Path, endpoint: _Endpoint, extra=()):
         "--model", "test-model",
         "--provider", "openai",
         "--base-url", endpoint.url,
-        "--api-key", "not-a-real-key",
         "--workspace", str(workspace),
         "--runs-dir", str(runs),
         *extra,
     ]
-    rc = cli.main(argv)
+    try:
+        rc = cli.main(argv)
+    finally:
+        if previous is None:
+            os.environ.pop("OPENAI_API_KEY", None)
+        else:
+            os.environ["OPENAI_API_KEY"] = previous
     return rc, workspace, runs
 
 
