@@ -20,6 +20,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from conftest import child_env
 
 REPO = Path(__file__).resolve().parents[1]
 SCRIPT = REPO / "scripts" / "dev" / "map_agent_core.py"
@@ -116,12 +117,13 @@ def test_markdown_carries_one_row_per_json_symbol(tmp_path):
         assert "| %s |" % s["name"] in md, s["name"]
 
 
-def test_the_agent_core_files_measure_through_the_script():
+def test_the_agent_core_files_measure_through_the_script(tmp_path):
     """The five named files map on this tree (no git, no scan: fast)."""
     res = subprocess.run(
         [sys.executable, str(SCRIPT), "--repo", str(REPO),
          "--no-git", "--scan-dirs", "--json", "-"],
-        capture_output=True, text=True, timeout=1200)
+        capture_output=True, text=True, timeout=1200,
+        env={**child_env(tmp_path), "PYTHONPATH": str(REPO)})
     assert res.returncode == 0, res.stderr
     rep = json.loads(res.stdout)
     paths = [f["path"] for f in rep["files"]]

@@ -26,8 +26,10 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+import tempfile
 import sys
 from pathlib import Path
+from conftest import child_env
 
 REPO = Path(__file__).resolve().parents[1]
 DOC = REPO / "docs" / "ARCHITECTURE_CORE.md"
@@ -43,6 +45,9 @@ IN_MODULE = re.compile(
 ROW_MODULE = re.compile(r"^\|\s*`(?P<path>[A-Za-z0-9_/]+\.py)`\s*\|\s*`(?P<name>[A-Za-z_][A-Za-z0-9_]*)`")
 
 _CACHE: dict = {}
+#: The mapper reads the tree and writes nothing, but a DELFIN child still
+#: gets a home that is not the person's (tests/conftest.child_env).
+_CHILD_HOME = Path(tempfile.mkdtemp(prefix="core-map-home-"))
 
 
 def mapper_report() -> dict:
@@ -53,7 +58,7 @@ def mapper_report() -> dict:
              "from delfin.agent.dev_map import main; raise SystemExit(main("
              "['--no-git', '--scan-dirs', '--json', '-']))"],
             cwd=str(REPO), capture_output=True, text=True, timeout=300,
-            env={"PYTHONPATH": str(REPO), "PATH": "/usr/bin:/bin"})
+            env={**child_env(_CHILD_HOME), "PYTHONPATH": str(REPO)})
         if res.returncode != 0:
             raise AssertionError(
                 "delfin-dev map would not report the five core files:\n"
