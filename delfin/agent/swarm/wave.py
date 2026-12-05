@@ -400,6 +400,101 @@ def _ended_at(ref: str) -> float:
         return time.time()
 
 
+def branch_moved_by_another(run: str, tid: str) -> str:
+    """"" when member ``run/tid``'s branch points at a commit its OWN HEAD
+    held; otherwise the sentence that says it does not.
+
+    The member cage (``api_client._member_git_binds``) makes the directory of
+    a member's branch ref writable, because git writes a ref through a lock
+    file beside it -- and that directory, ``refs/heads/wave/<run>/``, holds
+    every member of the run. A member can therefore move or delete a
+    sibling's branch (measured 2026-12-05: ``git update-ref`` on a sibling's
+    ref from inside the cage). No mount can narrow that to one file, so it is
+    DETECTED instead: a member's ``logs/HEAD`` lives in its own worktree
+    directory, which no other member can write, and git appends to it every
+    time the branch HEAD is on moves -- by a commit, an amend, a reset, or an
+    update-ref of that branch. So while HEAD is on the member's branch, the
+    branch's tip IS the last commit in that log; a tip that is not was put
+    there by someone else (a rollback to the member's own base included). A
+    HEAD that left the branch proves nothing and is answered as such. Unreadable or missing evidence answers with a sentence too:
+    this check fails closed.
+
+    A worktree that is gone (cleaned up after landing) has nothing to compare
+    and answers "".
+    """
+    try:
+        a = load_state(run)["agents"].get(tid) or {}
+    except (WaveError, OSError, ValueError):
+        return ""
+    wt, branch = a.get("worktree"), a.get("branch")
+    if not wt or not branch or not Path(wt).is_dir():
+        return ""
+    try:
+        git_dir = Path(_git(Path(wt), "rev-parse", "--absolute-git-dir", cwd=Path(wt)))
+    except (subprocess.CalledProcessError, OSError):
+        return f"{run}/{tid}: its worktree's git directory cannot be read"
+    try:
+        tip = _git(Path(wt), "rev-parse", "--verify", "--quiet",
+                   f"refs/heads/{branch}^{{commit}}", cwd=Path(wt))
+    except (subprocess.CalledProcessError, OSError):
+        tip = ""
+    if not tip:
+        return f"{run}/{tid}: its branch {branch} is gone (another member deleted it)"
+    try:
+        lines = (git_dir / "logs" / "HEAD").read_text(errors="replace").splitlines()
+    except OSError:
+        return (f"{run}/{tid}: its own HEAD log is missing, so its branch "
+                f"{branch} cannot be shown to be its own work")
+    try:
+        on = _git(Path(wt), "symbolic-ref", "--quiet", "HEAD", cwd=Path(wt))
+    except (subprocess.CalledProcessError, OSError):
+        on = ""
+    if on != f"refs/heads/{branch}":
+        return (f"{run}/{tid}: its HEAD is not on its branch {branch}, so the "
+                "branch cannot be shown to be its own work")
+    last = next((ln.split()[1] for ln in reversed(lines) if len(ln.split()) >= 2), "")
+    if tip == last:
+        return ""
+    return (f"{run}/{tid}: its branch {branch} points at {tip[:9]}, not at the "
+            f"commit its own HEAD last held ({last[:9] or 'none'}): another "
+            "member moved it")
+
+
+def _hold_moved(run: str, tid: str, why: str) -> None:
+    """Record a moved branch ONCE, as an event a person sees."""
+    mark = run_dir(run) / f".{tid}.branch_moved"
+    if mark.exists():
+        return
+    try:
+        mark.write_text(why + "\n")
+        record(run, "branch_moved", tid, why=why)
+    except OSError:
+        pass
+
+
+def moved_dependencies(task: dict) -> list[str]:
+    """The sentences for every member in ``after`` whose branch was moved by
+    someone other than the member itself, each recorded once as a
+    ``branch_moved`` event.
+
+    OBSERVED, NOT ENFORCED. Measured 2026-12-05 over 2,658 recorded members:
+    47 would be flagged, and the ones read were legitimate stage work -- a
+    run's fixer or lander rewriting a sibling's branch (trailers), members
+    working on a helper branch of their own. Holding a stage on them would
+    stall waves. The events show what moves branches in practice; the hold,
+    or a ref layout that needs none, comes when that is known.""" 
+    out = []
+    for ref in task.get("after") or []:
+        run, _, tid = ref.partition("/")
+        if not tid or tid.endswith(".final"):
+            continue
+        why = branch_moved_by_another(run, tid)
+        if why:
+            _hold_moved(run, tid, why)
+            out.append(why)
+    return out
+
+
 def waiting_on_a_stop(task: dict) -> list[str]:
     """The refs in ``after`` that a person stopped, so the gate can say why
     it is holding instead of leaving the stage looking forgotten."""
@@ -420,6 +515,8 @@ def ready(task: dict, now: float | None = None) -> bool:
     if not refs:
         return True
     done = [r for r in refs if ended(r)]
+    if done:
+        moved_dependencies({"after": done})
     if len(done) == len(refs):
         return True
     need = int(task.get("after_min") or 0)
@@ -1557,6 +1654,9 @@ def status(run: str) -> dict:
             waited = waiting_on_a_stop(t)
             row = {"id": tid, "state": "waiting" if not ready(t) else "queued",
                    "marks": marks}
+            moved = moved_dependencies(t)
+            if moved:
+                row["branch_moved"] = moved
             if waited:
                 row["waiting_on"] = waited
                 row["why"] = (f"waiting on a stop: {', '.join(waited)} was stopped by a "
