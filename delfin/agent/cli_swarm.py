@@ -814,12 +814,14 @@ def _cmd_land_pcov(args: argparse.Namespace) -> int:
     """`delfin-agent swarm wave land-pcov RUN MEMBER [--base REF] [--timeout S]`.
 
     Runs the land stage's patch-coverage hint (``patch_coverage.measure``):
-    the lines the member's branch adds that no consuming test runs, written
-    to the member's ``scratch/PATCH_COVERAGE.md`` for the reviewer to look
-    at first. The phase's wall-clock seconds go into the run's event log
-    (kind ``patch_coverage``), the same shape as ``land_tests``. A hint,
-    never a verdict: every outcome that is not a missing diff exits 0 —
-    an abstention says "coverage not measured" and never blocks a landing.
+    the lines the member's branch adds that no consuming test runs, returned in
+    memory and — when measured — recorded under the run directory
+    (``<run>/patch-coverage/<member>.md``), never in the member's worktree,
+    which the member could rewrite into a fake measurement. The phase's
+    wall-clock seconds go into the run's event log (kind ``patch_coverage``),
+    the same shape as ``land_tests``. A hint, never a verdict: every outcome
+    that is not a missing diff exits 0 — an abstention says "coverage not
+    measured" and never blocks a landing.
     """
     import time
 
@@ -837,18 +839,17 @@ def _cmd_land_pcov(args: argparse.Namespace) -> int:
     wt = Path(a["worktree"])
     started = time.monotonic()
     try:
-        ok, why = patch_coverage.measure(
+        block, why = patch_coverage.measure(
             wt, args.base, run=args.run, tid=args.member,
             timeout=args.timeout)
     except Exception as exc:
         print(f"ERROR: the coverage step did not run: {exc}", file=sys.stderr)
         return 1
     seconds = round(time.monotonic() - started, 1)
-    try:
-        block = patch_coverage.read_block(wt)
-    except Exception:
-        block = ""
     measured = bool(block.strip()) and patch_coverage.NOT_MEASURED not in block
+    path = ""
+    if measured:
+        path = patch_coverage.write_snapshot(args.run, args.member, block)
     try:
         wave.record(args.run, "patch_coverage", args.member,
                     seconds=seconds, measured=measured, why=why[:200])
@@ -858,7 +859,11 @@ def _cmd_land_pcov(args: argparse.Namespace) -> int:
           + ("measured" if measured else (why or "coverage not measured")))
     if block.strip():
         print("\n".join(block.splitlines()[:12]))
-    return 0 if ok else 1
+    if path:
+        print(f"(block recorded at {path})")
+    # A hint never blocks a landing: only a diff that cannot be READ at all
+    # is an error here, and it says so without a block.
+    return 0 if (measured or block.strip()) else 1
 
 
 def _cmd_verdict(args: argparse.Namespace) -> int:
