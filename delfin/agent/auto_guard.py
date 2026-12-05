@@ -157,10 +157,24 @@ def _entry_within(entry: str, ceiling: Iterable[str]) -> bool:
     return ssh_host_allowed(e, ceiling)
 
 
+#: Why the last ``allowed_ssh_hosts`` call allowed no host, when the reason
+#: was an error rather than an absent list. Read by ``_shell_verdict`` so the
+#: refusal says "could not be read" instead of "not in agent.auto_ssh_hosts".
+_SSH_HOSTS_ERROR = ""
+
+
 def allowed_ssh_hosts(settings: Optional[dict] = None) -> list[str]:
     """The user's ``agent.auto_ssh_hosts`` (a list of strings; anything else
     is no list), narrowed by every ``auto_ssh_hosts_max`` ceiling of the
-    managed policy. Never raises; an error allows no host."""
+    managed policy. Never raises; an error allows no host, and the reason is
+    left in :data:`_SSH_HOSTS_ERROR` for the refusal text.
+
+    An empty list is the safe answer either way: ``_shell_verdict`` refuses
+    every host it does not find here, so a reader that failed refuses all of
+    them. The one thing it must not do is return a host it could not check
+    against the administrator's ceiling."""
+    global _SSH_HOSTS_ERROR
+    _SSH_HOSTS_ERROR = ""
     try:
         if settings is None:
             from delfin.user_settings import load_settings
@@ -174,7 +188,9 @@ def allowed_ssh_hosts(settings: Optional[dict] = None) -> list[str]:
         for ceiling in managed_policy.load().auto_ssh_hosts_max:
             entries = [e for e in entries if _entry_within(e, ceiling)]
         return entries
-    except Exception:
+    except Exception as exc:                       # noqa: BLE001
+        _SSH_HOSTS_ERROR = (f"the allowed ssh hosts could not be read "
+                            f"({type(exc).__name__})")
         return []
 
 
@@ -322,9 +338,18 @@ def protected_reason(path: str) -> str:
             return ("a grader file: test-runner configuration, a benchmark, "
                     "an acceptance script, a threshold or a snapshot")
         return ""
-    except Exception:
-        return ("a grader file (test-runner, benchmark, acceptance or "
-                "threshold)") if _GRADER_PATH.search(rel) else ""
+    except Exception as exc:                       # noqa: BLE001
+        # Fail closed. ``_GRADER_PATH`` alone knows fewer grader files than
+        # ``edit_signals.role`` does (no noxfile.py, snapshots/, benchmarks/,
+        # golden/ or expected/), so answering from it and returning "" for
+        # the rest would let an unreadable classifier widen what a loop may
+        # commit. A path it does not recognise is reported protected, and
+        # the caller turns that into a change request a person answers.
+        if _GRADER_PATH.search(rel):
+            return ("a grader file (test-runner, benchmark, acceptance or "
+                    "threshold)")
+        return ("a file the protected zone could not be judged for "
+                f"({type(exc).__name__}), so it is treated as protected")
 
 
 def _bare(name: str) -> str:
@@ -400,9 +425,13 @@ def _shell_verdict(cmd: str, workspace: str, measure: Iterable[str],
         allowed = list(ssh_hosts or ())
         refused = [h for h in hosts if not ssh_host_allowed(h, allowed)]
         if refused or not hosts:
+            # The reader may have failed rather than found no hosts; say
+            # which, so the refusal is not read as "the user left it out".
             return Verdict("outward", "the command reaches "
                            + (", ".join(sorted(set(refused))) or "a host")
-                           + ", which is not in agent.auto_ssh_hosts", True)
+                           + (f", and {_SSH_HOSTS_ERROR}" if _SSH_HOSTS_ERROR
+                              else ", which is not in agent.auto_ssh_hosts"),
+                           True)
     defaults = set(default_branches) | _DEFAULT_NAMES
     for m in _LEAVE_BRANCH.finditer(text):
         target = m.group(1).strip("'\"")
