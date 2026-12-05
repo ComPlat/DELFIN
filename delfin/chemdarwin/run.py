@@ -40,7 +40,7 @@ from . import operators as _operators  # registers the shipped operators
 from . import selectors as _selectors  # registers the shipped selector
 from .molecule import canonical
 from .oracles import BudgetedOracle
-from .registry import get_operator, get_oracle, get_selector
+from .registry import check_registrations, get_operator, get_oracle, get_selector
 from .types import (
     BudgetExhausted,
     Candidate,
@@ -52,6 +52,11 @@ __all__ = ["Run", "RunConfig", "run_record"]
 
 SCHEMA_VERSION = 1
 
+# Every registering module above has now been imported, so this is the first
+# point where the check sees the finished stores. A guard that nothing runs is
+# what the base had; this one refuses a mis-named registration at import.
+check_registrations()
+
 
 class RunConfig:
     """What one run is asked to do. Plain data, no behaviour."""
@@ -61,14 +66,23 @@ class RunConfig:
 
     def __init__(self, *, seed: int, budget: int, oracle: str,
                  seeds: list[str], population: int = 8,
-                 parents_per_generation: int = 2,
+                 parents_per_generation: int | None = None,
                  breed_retries: int = 3) -> None:
         self.seed = int(seed)
         self.budget = int(budget)
         self.oracle = oracle
         self.seeds = list(seeds)
         self.selectors_population = int(population)
-        self.parents_per_generation = int(parents_per_generation)
+        # ``None`` means "as many as the population", which is what the base
+        # did -- the field was written and never read, so every run selected
+        # ``selectors_population`` parents. Defaulting it to a smaller number
+        # here would silently narrow the search of every existing caller
+        # (measured: 9 oracle calls became 5), so the old behaviour is the
+        # default and the field is only live when somebody sets it.
+        self.parents_per_generation = (
+            self.selectors_population if parents_per_generation is None
+            else int(parents_per_generation)
+        )
         # How many times a generation may be re-drawn before the run reports
         # itself stuck. Three, not one: the first draw of a small population
         # repeats often (measured on the base: the first breeding generation
@@ -187,9 +201,12 @@ class Run:
         """
         if not self.population:
             return [], 0
-        wanted = max(2, self.config.selectors_population)
+        # Two different numbers, which the base conflated: how many parents a
+        # generation selects, and how many proposals it attempts.
+        # ``parents_per_generation`` had no reader before this.
+        wanted_parents = max(2, self.config.parents_per_generation)
         parents = self.selector.select(
-            self.population, wanted, self.rng)
+            self.population, wanted_parents, self.rng)
         known = {candidate.smiles for candidate, _ in self.population}
         children: list[Candidate] = []
         proposed = 0

@@ -107,10 +107,32 @@ def get_selector(name: str) -> "Selector":
     return cls() if isinstance(cls, type) else cls
 
 
-def _self_check() -> None:  # pragma: no cover - import-time assertion
-    for store, kind in ((OPERATORS, "operator"), (ORACLES, "oracle"),
-                        (SELECTORS, "selector")):
+def check_registrations(stores: dict[str, dict[str, type]] | None = None) -> None:
+    """Refuse a store whose key disagrees with the class's own ``name``.
+
+    Called at the end of this module, so a mis-registered class cannot survive
+    ``import``. The base had a ``_self_check`` with exactly this body and no
+    caller -- a guard nothing ran is not a guard.
+
+    Args:
+        stores: ``{kind: store}`` to check. ``None`` checks the three real
+            stores; the test passes a scratch one to show it can object.
+
+    Raises:
+        RuntimeError: naming the class, the key it sits under and its own name.
+    """
+    if stores is None:
+        stores = {"operator": OPERATORS, "oracle": ORACLES,
+                  "selector": SELECTORS}
+    for kind, store in stores.items():
         for name, cls in store.items():
             if getattr(cls, "name", "") != name:
-                raise RuntimeError(f"{kind} {cls.__name__} is registered "
-                                   f"under {name!r}")
+                raise RuntimeError(
+                    f"{kind} {cls.__name__} is registered under {name!r} but "
+                    f"its own name is {getattr(cls, 'name', '')!r}")
+
+
+# The check itself is called from the package's __init__, after the modules
+# that register classes have been imported. Calling it here would inspect
+# three empty stores and report success, which is the kind of guard the base
+# already had.
