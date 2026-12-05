@@ -93,6 +93,26 @@ def build_parser() -> argparse.ArgumentParser:
     o.add_argument("--prepare-heating", action="store_true",
                    help="switch the stirrer and fume hood on first (what a "
                         "reactor interlock above 40 degC requires)")
+    u = sub.add_parser(
+        "upload",
+        help="Upload a finished run's record to the Chemotion ELN as drafts "
+             "a person approves (dry run unless --send)")
+    u.add_argument("run_id", help="the run whose record.json is sent")
+    u.add_argument("--collection", type=int, default=1,
+                   help="the ELN collection id the elements go into "
+                        "(default 1)")
+    u.add_argument("--send", action="store_true",
+                   help="file the approval this sequence needs (or send it, "
+                        "with --approval). Without it the request sequence is "
+                        "printed and nothing is filed or sent.")
+    u.add_argument("--approval", default="",
+                   help="the id a person approved: sends the stored sequence "
+                        "once")
+    u.add_argument("--settle", default="", metavar="ID|absent",
+                   help="answer for a request whose reply was lost: the id it "
+                        "has on the server, or 'absent' when it is not there. "
+                        "This is a person's decision and is refused inside an "
+                        "agent session.")
     sub.add_parser("smoke", help="Simulator plan end to end; prints ok")
     w = sub.add_parser(
         "run", help="Judge a workflow document, and run it (--dry-run judges "
@@ -211,9 +231,56 @@ def main(argv=None) -> int:
     if args.cmd == "smoke":
         from . import smoke
         return smoke.main([])
+    if args.cmd == "upload":
+        return _upload_command(args)
     if args.cmd == "run":
         return _run_command(args)
     return 2
+
+
+def _upload_command(args) -> int:
+    """``delfin-agent lab upload RUN_ID``: one run to the ELN, once.
+
+    The default is a DRY RUN that prints the request sequence: a person reads
+    what would be written before anything is filed. ``--send`` files the one
+    approval the sequence needs and stops with its id; the same command with
+    ``--approval ID`` sends it. Every request goes through the ELN client's
+    approved-write route, so no flag here can make a write happen without a
+    grant a person signed.
+    """
+    from . import eln_api, eln_upload
+    if args.settle:
+        try:
+            out = eln_upload.settle(args.run_id, args.settle)
+        except eln_upload.UploadRefused as exc:
+            print(f"stopped ({exc.code or 'refused'}): {exc}", file=sys.stderr)
+            return 1
+        _print(out)
+        return 0
+    try:
+        out = eln_upload.upload(
+            args.run_id, collection_id=max(1, int(args.collection)),
+            approval=args.approval, dry_run=not args.send)
+    except eln_api.ClientError as exc:
+        print(f"refused: {exc}", file=sys.stderr)
+        return 1
+    except eln_upload.UploadRefused as exc:
+        doc = exc.doc or {}
+        if doc.get("requests"):
+            _print({"run_id": args.run_id, "entries": eln_upload.describe(doc),
+                    "collection_id": doc.get("collection_id"),
+                    "digest": str(doc.get("digest") or "")[:12]})
+        print(f"stopped ({exc.code or 'refused'}): {exc}", file=sys.stderr)
+        return 1
+    doc = out.get("doc") or {}
+    _print({"run_id": out.get("run_id"), "entries": eln_upload.describe(doc),
+            "collection_id": doc.get("collection_id"),
+            "digest": str(doc.get("digest") or "")[:12],
+            "sent": out.get("sent"), "ids": out.get("ids") or [],
+            "note": out.get("note") or (
+                f"{out.get('sent')} element(s) written; a second upload of "
+                "this run refuses instead of creating them again")})
+    return 0
 
 
 

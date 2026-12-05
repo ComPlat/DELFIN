@@ -175,6 +175,28 @@ class Kernel:
                                 f"{d.node}, not {self.node}")
         return d, None
 
+    def _fresh_from(self, got: Optional[dict], device=None) -> dict:
+        """The same shape as :meth:`_fresh`, from an answer already received.
+
+        ``got`` is one device's entry of :meth:`read`'s ``readings``:
+        ``{channel: {value, unit, age_s, fresh}}``. Converting it costs no
+        driver call, which is the whole point -- see :meth:`devices`.
+        """
+        if not got:
+            return {"__error__": "not read"}
+        if "__unread__" in got:
+            return {"__error__": str(got["__unread__"])}
+        out = {}
+        for ch, r in got.items():
+            if not isinstance(r, dict):
+                continue
+            if not r.get("fresh"):
+                out[ch] = _expr.UNKNOWN
+            else:
+                out[ch] = (r.get("value"), r.get("unit"))
+            out.setdefault("__age__", {})[ch] = r.get("age_s")
+        return out
+
     def _fresh(self, device) -> dict:
         """``{channel: (value, unit)}`` or UNKNOWN per channel, read now."""
         try:
@@ -326,7 +348,17 @@ class Kernel:
 
     # -- public ----------------------------------------------------------------
 
-    def devices(self) -> list[dict]:
+    def devices(self, readings: Optional[dict] = None) -> list[dict]:
+        """Every device with its capabilities, state, lock and latch.
+
+        ``readings`` is an already-taken :meth:`read`-shaped answer
+        (``{device_id: {channel: {...}}}``). Passing it makes this a FORMAT
+        of what was read instead of a second round of driver reads -- the
+        model's ``lab_devices`` call read every device twice, once here and
+        once through the operator view it also asks for, and a Shelly read can
+        block for five seconds. ``None`` keeps the old behaviour for the
+        callers that only want this shape.
+        """
         if self.manifest is None:
             return []
         snap = _store.snapshot()
@@ -334,7 +366,9 @@ class Kernel:
         for d in self.manifest.devices.values():
             if self.node and d.node != self.node:
                 continue
-            fresh = self._fresh(d)
+            fresh = (self._fresh_from(readings.get(d.id))
+                     if readings is not None and d.id in readings
+                     else self._fresh(d))
             state = {}
             for ch, v in fresh.items():
                 if ch.startswith("__"):
