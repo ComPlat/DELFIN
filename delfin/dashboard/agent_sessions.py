@@ -3647,7 +3647,9 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
         import time as _time
         held_long = (_time.monotonic() - rec.get("await_since", _time.monotonic())
                      > _held_grace())
-        if summary.get("host") == "dashboard" and held_long and not busy:
+        window = _holders_window(rec["session_id"])
+        if summary.get("host") == "dashboard" and (
+                window == "open" or (not window and held_long and not busy)):
             text = ("Open in another dashboard; it moves here once that one is "
                     "closed. You can type meanwhile.")
         elif summary.get("host") == "dashboard":
@@ -3662,6 +3664,30 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
         else:
             text = "Moving into this dashboard; a moment."
         transit(text)
+
+    def _holders_window(sid: str) -> str:
+        """Whether the dashboard kernel that writes ``sid`` still has a
+        window: ``"open"``, ``"closed"``, or ``""`` when that is not known.
+
+        Known only for a kernel on this host that named itself in the
+        writer lock (``set_lock_identity``), from the record the server
+        keeps of kernels without a window (``window_state``). A dashboard
+        that is still open is never announced as "closed" because the view
+        was opened inside a closed window's grace; when nothing is known,
+        the grace decides as before.
+        """
+        try:
+            from delfin.agent.session_store import session_lock_holder
+            from delfin.dashboard import window_state
+            holder = session_lock_holder(sid)
+            if not holder or holder.get("elsewhere"):
+                return ""
+            kid = str(holder.get("kernel") or "")
+            if not kid:
+                return ""
+            return "closed" if window_state.is_windowless(kid) else "open"
+        except Exception:
+            return ""
 
     def _held_by_another_process(sid: str) -> bool:
         """Whether a live process (a service worker, another kernel) holds
