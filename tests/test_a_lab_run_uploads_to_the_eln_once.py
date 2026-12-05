@@ -15,8 +15,9 @@ What this file binds to -- the route each test DRIVES, not a helper:
   fake server answers zero calls.
 * ``delfin.ops_server.server.tool_eln_upload_run`` -- the module function the
   ops server registers as ``eln_upload_run`` (the route a model reaches),
-  which hands off to ``delfin.lab.tools.execute("lab_upload", ...)``, the same
-  dispatch the native lab tools go through. Without ``approval`` it files ONE
+  which hands off to ``delfin.lab.tools.upload_run`` -- the function behind
+  the tool -- and so to ``delfin.lab.eln_upload``, the same path
+  ``delfin-agent lab upload`` takes. Without ``approval`` it files ONE
   request and sends nothing.
 * the person's grant, then the same call again: the research plan, the
   reaction and every sample with its analyses are created on the fake ELN, in
@@ -32,8 +33,8 @@ real server, no credential beyond a placeholder in the test's own store.
 RED on origin/main: this file does not exist there; copied there, ``lab
 upload`` is not a subcommand (``SystemExit 2`` from argparse), the ops server
 has no ``tool_eln_upload_run``, ``delfin.lab.eln_upload`` does not exist, and
-``delfin.lab.tools.TOOL_NAMES`` has no ``lab_upload`` -- every test here fails
-for the reason it names.
+``delfin.lab.tools`` has no ``upload_run`` outside ``TOOL_NAMES`` (the six lab
+in-kernel tools) -- every test here fails for the reason it names.
 """
 
 from __future__ import annotations
@@ -243,7 +244,7 @@ def test_the_tool_files_one_approval_and_sends_nothing(finished, eln):
 
 
 # ---------------------------------------------------------------------------
-# 3. After the person approves: plan, reaction, samples with analyses
+# 3. After the person approves: plan and samples with analyses
 # ---------------------------------------------------------------------------
 
 def test_after_the_approval_the_run_is_created_in_the_eln(finished, eln,
@@ -252,9 +253,19 @@ def test_after_the_approval_the_run_is_created_in_the_eln(finished, eln,
 
     The model the upload sends is ``record.to_chemotion``'s -- the one the
     bundle holds -- and this asserts the server ends up holding what that model
-    says: one research plan whose body is the whole record, one reaction whose
-    products name the run's samples, and one sample per run sample with its
-    analyses nested in the container tree.
+    says for the shapes whose bodies are established: one research plan whose
+    body is the whole record, and one sample per run sample with its analyses
+    nested in the container tree.
+
+    THE REACTION IS NOT SENT, and that is the assertion this test makes about
+    it now. ``POST /api/v1/reactions`` used to be created with ``materials``
+    holding lists of sample-NAME strings, which ``eln_api.UNVERIFIED`` says is
+    not an established shape (``draft_body`` documents material OBJECTS), and
+    it was created BEFORE the samples it names existed while a reaction cannot
+    be undeleted. It is refused by name in the plan and sent to nobody; the
+    run's conditions and products travel in the plan's body, which IS the
+    record. ``test_the_reaction_is_refused_until_its_shape_is_established``,
+    in this file, is the test for that refusal.
     """
     from delfin.lab import chemotion, tools as lab_tools
 
@@ -287,7 +298,8 @@ def test_after_the_approval_the_run_is_created_in_the_eln(finished, eln,
     # the requests the server answered, in order
     paths = [c["path"] for c in fake.calls]
     assert paths[0] == "/api/v1/research_plans", paths
-    assert "/api/v1/reactions" in paths, paths
+    assert "/api/v1/reactions" not in paths, (
+        "a reaction was created from a body no source establishes")
     assert paths.count("/api/v1/samples") == len(finished["record"]["samples"])
 
     # the research plan create carried the WHOLE record as its body
@@ -297,16 +309,13 @@ def test_after_the_approval_the_run_is_created_in_the_eln(finished, eln,
         "the plan's body is not the record the bundle carries")
     assert plan_create["collection_id"] == 3
 
-    # the reaction create names the run's samples as its products, in the key
-    # the route reads (``materials`` -> Usecases::Reactions::UpdateMaterials)
-    rx = [c for c in fake.calls if c["path"] == "/api/v1/reactions"][0]["body"]
-    assert rx["materials"]["products"] == sorted(finished["record"]["samples"]), rx
-    # The create is the envelope ``eln_write.draft_body`` sends for a reaction
-    # and nothing invented beside it. This is the assertion that fails if a
-    # body is assembled from entity attributes instead: ``conditions`` and a
-    # top-level ``products`` list are keys no source in this tree establishes,
-    # and the fake server would store them without complaint.
-    assert set(rx) == {"name", "collection_id", "materials"}, rx
+    # The reaction is refused in the plan, by the shape name the client
+    # already gives it, so a person reading the sequence sees what did NOT go
+    # to the server and why. (See this file's
+    # ``test_the_reaction_is_refused_until_its_shape_is_established`` for the
+    # dedicated test.)
+    refused_shapes = {s["shape"] for s in sent["doc"]["refused"]}
+    assert "reaction.create" in refused_shapes, sent["doc"]["refused"]
 
     # every sample create carries the container tree, analyses and their data
     model = chemotion.build_import(finished["record"])

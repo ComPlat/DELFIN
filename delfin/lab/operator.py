@@ -48,6 +48,7 @@ need the agent, which may be the thing that hangs).
 from __future__ import annotations
 
 import html
+import time
 from pathlib import Path
 from typing import Optional
 
@@ -176,13 +177,41 @@ def _last_readbacks() -> dict:
 
 # -- the view -----------------------------------------------------------------
 
-def _readings(kernel, devices) -> dict:
-    """``{device_id: {channel: {value, unit, fresh}}}``, read now, once."""
-    out = {}
+#: How long the operator view may spend reading devices before it reports the
+#: rest as unread. A Shelly read can block for 5 s and an MQTT connect for 10 s,
+#: all of it on the thread that handles the E-STOP click; with ten devices the
+#: unbounded read was 3 s at 0.3 s each and far longer on a wedged driver. The
+#: bound is per VIEW, not per device, because what a person waits for is the
+#: whole table.
+VIEW_READ_BUDGET_S = 2.0
+
+
+def _readings(kernel, devices, *, budget_s: Optional[float] = None) -> dict:
+    """``{device_id: {channel: {value, unit, fresh}}}``, read once, bounded.
+
+    The budget is a DEADLINE over all devices rather than a timeout per read:
+    a driver that hangs must cost the view one budget, not one budget per
+    device. A device whose read did not happen in time is reported as
+    UNREADABLE (``{"__unread__": reason}``) rather than silently missing from
+    the table -- "the read did not finish" is information the operator needs,
+    and an absent row looks like a device that is fine.
+    """
+    limit = VIEW_READ_BUDGET_S if budget_s is None else float(budget_s)
+    out, deadline = {}, time.monotonic() + limit
     for dev in devices:
-        got = kernel.read(dev.id)
+        if time.monotonic() >= deadline:
+            out[dev.id] = {"__unread__": (f"not read within the view's "
+                                          f"{limit:g} s budget")}
+            continue
+        try:
+            got = kernel.read(dev.id)
+        except Exception as exc:                    # a broken driver is a row
+            out[dev.id] = {"__unread__": f"{type(exc).__name__}: {exc}"}
+            continue
         if got.get("ok"):
             out[dev.id] = got["readings"]
+        else:
+            out[dev.id] = {"__unread__": str(got.get("reason") or "unreadable")}
     return out
 
 
@@ -216,20 +245,29 @@ def _interlock_status(manifest, readings: dict, device_id: str) -> list[dict]:
     return out
 
 
-def view(*, kernel=None) -> dict:
-    """Every module, every device, from the installation's own files."""
+def view(*, kernel=None, read_now: bool = True) -> dict:
+    """Every module, every device, from the installation's own files.
+
+    ``read_now=False`` renders everything the installation's FILES know and
+    reports each device's state as ``not read``. A caller that has just
+    stopped the lab uses it: the click must not wait on the drivers, and after
+    an e-stop the readings are the least informative thing on the screen.
+    """
     from .safety import Kernel
     kernel = kernel or Kernel.load()
     if kernel.manifest is None:
         return {"ok": False, "error": kernel.load_error or
                 "no lab manifest on this installation",
                 "modules": [], "devices": [], "approvals": [],
-                "estop": {"global": None, "modules": {}}}
+                "readings": {}, "estop": {"global": None, "modules": {}}}
     manifest = kernel.manifest
     snap = _store.snapshot()
     checkpoints = _checkpoints()
     devices = list(manifest.devices.values())
-    readings = _readings(kernel, devices)
+    readings = (_readings(kernel, devices) if read_now else
+                {d.id: {"__unread__": "not read: this view was redrawn "
+                                      "without reading the devices"}
+                 for d in devices})
     readbacks = _last_readbacks()
     pending = [rec for rec in (snap.get("approvals") or {}).values()
                if rec.get("status") == "pending"]
@@ -253,8 +291,13 @@ def view(*, kernel=None) -> dict:
             if dev is None:
                 continue
             got = readings.get(dev_id) or {}
-            state = {ch: ("unknown (stale)" if not r.get("fresh") else r["value"])
-                     for ch, r in got.items()}
+            if "__unread__" in got:
+                # The read did not finish or threw. The row still exists: a
+                # device missing from the table reads as a device that is fine.
+                state = {"unreadable": str(got["__unread__"])}
+            else:
+                state = {ch: ("unknown (stale)" if not r.get("fresh")
+                              else r["value"]) for ch, r in got.items()}
             rows.append({
                 "id": dev_id, "module": mod_id, "node": dev.node,
                 "driver": dev.driver, "model": dev.model,
@@ -278,6 +321,11 @@ def view(*, kernel=None) -> dict:
                   "modules": snap["estop"].get("modules") or {}},
         "modules": modules,
         "devices": rows,
+        # The readings this view was built FROM. Returned so a caller that
+        # also wants the kernel's own device shape (``lab_devices``) formats
+        # these instead of driving every device a second time. Not part of the
+        # JSON a model is sent -- ``tools.lab_devices`` names its keys.
+        "readings": readings,
         "approvals": pending,
         "runs": [{"run_id": cp["run_id"], "status": cp.get("status")}
                  for cp in checkpoints],
@@ -290,18 +338,47 @@ def _who(by: Optional[str]) -> str:
     return by or _store.person()
 
 
+def _stop_answer(out: dict, *, scope: str, who: str) -> dict:
+    """Attach the sentence a person reads, and make a stop that reached
+    nothing say so.
+
+    ``estop.trigger`` answers ``ok`` about the devices it TRIED: with no
+    readable manifest it has nothing in scope, so it returned ``ok: True``,
+    ``stopped: []``, and the operator was told "0 device(s) safe" in GREEN.
+    A stop that reached no device is not a success -- the devices are exactly
+    as they were -- so it is turned into a refusal here, with the reason the
+    manifest could not be read. ``stopped`` and ``not_confirmed`` are kept so a
+    caller that already reads them still can.
+    """
+    stopped = list(out.get("stopped") or [])
+    failed = list(out.get("not_confirmed") or [])
+    out["ok"] = bool(out.get("ok")) and bool(stopped)
+    if out.get("load_error") or not stopped:
+        problem = out.get("load_error") or (
+            "no device of the manifest was in scope"
+            if out.get("ok") else "no safe-state write succeeded")
+        out["code"] = out.get("code") or "estop_no_device"
+        out["error"] = problem
+        out["message"] = (
+            f"{scope} e-stop by {who} REACHED NO DEVICE ({problem}): "
+            f"{len(stopped)} device(s) put in their safe state, "
+            f"{len(failed)} not confirmed. The devices may still be running — "
+            "use the HARDWARE STOP, and check the lab manifest "
+            "(`delfin-agent lab manifest show`).")
+        return out
+    out["message"] = (
+        f"{scope} e-stop by {who}: {len(stopped)} device(s) safe"
+        + ("; NOT CONFIRMED: " + ", ".join(failed) if failed else ""))
+    return out
+
+
 def global_stop(*, reason: str = "operator e-stop", by: Optional[str] = None,
                 kernel=None) -> dict:
     """Stop every module, in this process, through the one e-stop path."""
     from . import estop
     who = _who(by)
     out = estop.trigger(module=None, reason=reason, by=who, kernel=kernel)
-    out["message"] = (
-        f"global e-stop by {who}: {len(out.get('stopped') or [])} device(s) "
-        "safe"
-        + ("; NOT CONFIRMED: " + ", ".join(out["not_confirmed"])
-           if out.get("not_confirmed") else ""))
-    return out
+    return _stop_answer(out, scope="global", who=who)
 
 
 def module_stop(module: str, *, reason: str = "operator e-stop",
@@ -313,9 +390,7 @@ def module_stop(module: str, *, reason: str = "operator e-stop",
     if out.get("code") == "unknown_module":
         out["message"] = str(out.get("error") or "no such module")
         return out
-    out["message"] = (f"e-stop of {module} by {_who(by)}: "
-                      f"{len(out.get('stopped') or [])} device(s) safe")
-    return out
+    return _stop_answer(out, scope=str(module), who=_who(by))
 
 
 def reset(*, module: Optional[str] = None, by: Optional[str] = None) -> dict:
@@ -363,7 +438,15 @@ def _esc(value) -> str:
 
 
 def _state_text(state: dict) -> str:
-    return ", ".join(f"{ch}={_esc(val)}" for ch, val in state.items()) or "-"
+    """``channel=value`` pairs, BOTH halves escaped.
+
+    The channel name used to go in raw: it comes from the manifest, a file a
+    person edits, and this string is put inside the tab's HTML. A channel
+    named ``x<script>...`` was markup on the operator's screen, beside an
+    E-STOP button.
+    """
+    return ", ".join(f"{_esc(ch)}={_esc(val)}"
+                     for ch, val in state.items()) or "-"
 
 
 def _readback_text(rec: Optional[dict]) -> str:

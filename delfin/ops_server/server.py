@@ -2124,7 +2124,17 @@ def tool_eln_upload_run(run_id: str = "", collection_id: int = 1,
 
     args: dict = {"run_id": run_id, "dry_run": bool(dry_run)}
     if collection_id:
-        args["collection_id"] = int(collection_id)
+        # ``collection_id`` is typed int on this tool, but a caller at the MCP
+        # boundary can hand it a string: refuse it here with a sentence rather
+        # than raising out of the tool.
+        try:
+            args["collection_id"] = int(collection_id)
+        except (TypeError, ValueError):
+            return _dumps({"error": f"collection_id must be a whole number; "
+                                    f"{collection_id!r} is not one. Nothing "
+                                    "was built and nothing was sent.",
+                           "code": "refused_bad_collection",
+                           "tool": "eln_upload_run"})
     if approval:
         args["approval"] = approval
     return _dumps(_lab_tools.upload_run({}, args))

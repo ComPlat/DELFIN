@@ -58,6 +58,7 @@ from pathlib import Path
 from typing import Optional
 
 from . import eln_api, eln_write, store
+from . import audit as _audit
 
 #: The document this module writes, and the format it declares. A separate
 #: file from ``record.json`` -- see the module docstring for why.
@@ -69,10 +70,29 @@ RECORD_FILE = "record.json"
 #: answers to. Read from ``eln_routes.ELN_ROUTES`` (the gate that decides
 #: whether a request may be sent at all) -- this map only says which of them
 #: this module sends, and never widens what the gate allows.
+#:
+#: ``/api/v1/reactions`` USED TO BE HERE AND IS NOT, deliberately. What the
+#: sequence sent for it was ``materials`` holding lists of sample-NAME
+#: strings, and ``eln_api.UNVERIFIED["reaction.create"]`` says the attribute
+#: set that route requires is not established -- ``eln_write.draft_body``
+#: documents material objects (``[{"smiles": ...}]``), not names. Worse, the
+#: reaction create went out BEFORE the samples it names existed, and a
+#: reaction cannot be undeleted (``acts_as_paranoid``). A guessed body on an
+#: irreversible server is not a step this module takes on a person's
+#: approval: the step is now REFUSED by the shape name and text
+#: ``eln_api.UNVERIFIED`` already gives it, until a capture establishes the
+#: shape. Nothing in the science is lost -- the plan's body is the whole
+#: record and each sample carries its own container tree.
 ELEMENT_STEPS = {
     "/api/v1/research_plans": "research_plan.create",
-    "/api/v1/reactions": "reaction.create",
     "/api/v1/samples": "sample.create",
+}
+
+#: A step this module KNOWS about and refuses by name. Separate from
+#: :data:`ELEMENT_STEPS` so the refusal can quote the shape's own text in
+#: :data:`delfin.lab.eln_api.UNVERIFIED` instead of reporting "unknown".
+REFUSED_STEPS = {
+    "/api/v1/reactions": "reaction.create",
 }
 
 #: For each element shape :data:`delfin.lab.eln_api.UNVERIFIED` still names,
@@ -93,12 +113,6 @@ WITHIN_ESTABLISHED = {
         "to send (``attachments``) was the guess :data:`UNVERIFIED` names, "
         "and it is gone -- the bytes reach the element through the analysis "
         "datasets inside the samples' containers, which the server persists"),
-    "reaction.create": (
-        "sent as a draft in the shape ``eln_write.draft_body`` sends for a "
-        "reaction -- name, collection_id and ``materials``. reaction_api.rb "
-        "hands ``params[:materials]`` to Usecases::Reactions::UpdateMaterials "
-        "(eln_routes: @main 2026-11-24), which is why the material lists go in "
-        "that key and no attribute list is invented beside them"),
     "sample.create": (
         "the container tree is the shape the server persists: sample_api.rb "
         "runs ``sample.container = update_datamodel(params[:container])`` and "
@@ -178,12 +192,17 @@ def _save(run_id: str, doc: dict) -> Path:
 
 
 def _ids(doc: dict) -> list[dict]:
-    """The elements this run already has on the server, in sequence order."""
+    """The elements this run HAS on the server, in sequence order.
+
+    An entry still marked ``sending`` is not one of them: whether the server
+    holds it is exactly what nobody knows yet. Reporting it here would claim
+    an id that was never received, and the resume check would then skip it.
+    """
     out = []
     for req in doc.get("requests") or []:
         key = req.get("key")
         got = (doc.get("created") or {}).get(key)
-        if got:
+        if got and got.get("state") != "sending":
             out.append({"key": key, "path": req.get("path"),
                         "id": got.get("id"), "name": req.get("name")})
     return out
@@ -196,16 +215,33 @@ def _describe_ids(ids: list[dict]) -> str:
         f" {i['name']!r}" for i in ids)
 
 
+def _describe_unsent(doc: dict) -> str:
+    """The steps this upload REFUSED, named -- or "" when there are none.
+
+    A person checking what a run left on the server needs the whole picture
+    in one sentence: the elements that are there, and the ones that are not
+    and why. The reaction is the one that matters most, because it is refused
+    (``eln_api.UNVERIFIED``) rather than absent by design.
+    """
+    out = []
+    for step in doc.get("refused") or []:
+        what = step.get("path", "").rsplit("/", 1)[-1]
+        out.append(f"{what} ({step.get('shape')} NOT sent: "
+                   f"{str(step.get('reason') or '').split(';')[0]})")
+    return "; ".join(out)
+
+
 # ---------------------------------------------------------------------------
 # The sequence: one model, split into what is sent and what is refused
 # ---------------------------------------------------------------------------
 
-def build_sequence(rec: dict, collection_id: int = 1) -> dict:
+def build_sequence(rec: dict, collection_id: int = 1, server: str = "") -> dict:
     """The requests an upload of ``rec`` would send, and those it refuses.
 
     Returns ``{"digest", "requests", "refused", "model_format"}``. The digest
-    is over the SENT sequence only: a person approves what will happen, and
-    the skipped steps are reported in the refusal list of the same document.
+    is over the SENT sequence AND the server it is sent to: a person approves
+    what will happen, where, and the skipped steps are reported in the refusal
+    list of the same document.
     """
     from . import chemotion
 
@@ -222,8 +258,8 @@ def build_sequence(rec: dict, collection_id: int = 1) -> dict:
             # that IS an element step but carries no WITHIN_ESTABLISHED note is
             # caught by the suite, not sent silently: every SENT request has to
             # say which source establishes its body.
-            key = ("attachment.attach" if "attachment" in path
-                   else "unknown")
+            key = REFUSED_STEPS.get(path) or (
+                "attachment.attach" if "attachment" in path else "unknown")
             reason = eln_api.UNVERIFIED.get(key)
             refused.append({
                 "step": n, "method": req.method, "path": path,
@@ -243,7 +279,7 @@ def build_sequence(rec: dict, collection_id: int = 1) -> dict:
             "within_established": WITHIN_ESTABLISHED.get(shape, ""),
         })
     return {
-        "digest": sequence_digest(requests),
+        "digest": sequence_digest(requests, server),
         "requests": requests,
         "refused": refused,
         "model_format": model.get("format"),
@@ -251,25 +287,79 @@ def build_sequence(rec: dict, collection_id: int = 1) -> dict:
     }
 
 
-def plan(run_id: str, *, collection_id: int = 1) -> dict:
-    """Build (or return) this run's upload document. Writes nothing to a server."""
+def ledger_entry(request_id: str) -> Optional[dict]:
+    """The approval record for ``request_id``, or None. Read-only."""
+    from . import store
+    return dict((store.snapshot().get("eln_writes") or {}).get(
+        str(request_id or "")) or {}) or None
+
+
+def plan(run_id: str, *, collection_id: int = 1, server: str = "") -> dict:
+    """Build, or return, this run's upload document. Writes nothing to a server.
+
+    Three cases, and the difference between them is what a person's grant is
+    already bound to -- each one was a measured defect before it was a rule
+    here:
+
+    * a document that CREATED something (or is ``sent``) IS this run's place
+      in the ELN, and it is returned unchanged. Asking for a DIFFERENT
+      collection is refused, naming the ids it already has. Rebuilding the
+      document for another collection used to clear ``created`` and the
+      ``sent`` state, and the run was then uploaded a SECOND time -- research
+      plan, samples and all -- while the approver was never told the run was
+      already in the ELN. A dry run is model-callable and defaults to on, so
+      the erasure needed no decision by anyone.
+    * a document that created NOTHING can be rebuilt. Its record may have
+      changed since it was planned, or it may have been written by a version
+      of this module whose digest covered something else; the alternative was
+      a refusal that told the person to "run the upload again" while every
+      repeat refused identically. Nothing can be duplicated here: there is no
+      created element to duplicate.
+    * no document at all: build one.
+    """
     doc = stored(run_id)
-    if doc is not None and doc.get("collection_id") == collection_id:
-        return doc
+    if doc is not None:
+        created = doc.get("created") or {}
+        if created or doc.get("state") == "sent":
+            if doc.get("collection_id") == collection_id:
+                return doc                        # this run's place: return it
+            raise UploadRefused(
+                f"run {run_id!r} is already in the ELN at "
+                f"{doc.get('server') or '(the configured server)'} (collection "
+                f"{doc.get('collection_id')}): {_describe_ids(_ids(doc))}. "
+                f"Uploading it into collection {collection_id} as well would "
+                "create a SECOND copy of the same run, so nothing was built "
+                "and nothing was sent. An upload is of one run into one "
+                "collection; a run that is in the ELN already stays there.",
+                code="refused_other_collection", doc=doc)
+
     rec, sha, _path = load_record(run_id)
-    seq = build_sequence(rec, collection_id)
+    if doc is not None and doc.get("collection_id") == collection_id \
+            and doc.get("server") == eln_api.display_url(server or "") \
+            and doc.get("record_sha256") == sha \
+            and doc.get("digest") == sequence_digest(doc.get("requests"),
+                                                     doc.get("server") or ""):
+        return doc                                # still this record's plan
+    seq = build_sequence(rec, collection_id, eln_api.display_url(server))
+    kept = None
+    if doc is not None:
+        # Anything already created stays: a re-plan must never claim the run
+        # has nothing on the server. (``plan`` refuses that case above, so
+        # this is the belt to that braces -- a document whose ``created`` was
+        # non-empty cannot reach here.)
+        kept = dict(doc.get("created") or {})
     doc = {
         "format": FORMAT,
         "run_id": rec.get("run_id"),
         "record_sha256": sha,
         "collection_id": int(collection_id),
-        "server": "",
+        "server": eln_api.display_url(server),
         "digest": seq["digest"],
         "model_format": seq["model_format"],
         "requests": seq["requests"],
         "refused": seq["refused"],
         "unverified": seq["unverified"],
-        "created": {},
+        "created": kept or {},
         "state": "planned",
         "request_id": "",
     }
@@ -277,29 +367,39 @@ def plan(run_id: str, *, collection_id: int = 1) -> dict:
     return doc
 
 
-def sequence_digest(requests: list) -> str:
-    """The digest of a sequence: verb, path and body of every step it sends.
+def sequence_digest(requests: list, server: str = "") -> str:
+    """The digest of a sequence: the SERVER, and every step's verb, path, body.
 
     Computed from the STORED requests, never from a fresh build.
     ``build_import`` stamps each container with fresh ``uuid4`` ids, so a
     second build of the same record is a different sequence -- which is why
     the digest has to be taken over the document that was written down and
     the send has to use those bodies.
+
+    The SERVER is part of it, the rule ``eln_write.digest_for`` already
+    applied to drafts: a grant for one server never carries a write to
+    another. Without it, a grant filed against server A authorised the same
+    bodies to be sent to server B after ``DELFIN_ELN_URL`` changed, and the
+    upload document still named A -- so the person's approval was silently
+    for a different machine than the one that received the elements.
     """
-    blob = json.dumps([[r.get("method"), r.get("path"), r.get("body")]
-                       for r in requests or []],
+    blob = json.dumps([eln_api.display_url(server),
+                       [[r.get("method"), r.get("path"), r.get("body")]
+                        for r in requests or []]],
                       sort_keys=True, separators=(",", ":"), default=str)
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
 
-def _with_check(doc: dict, run_id: str) -> dict:
+def _with_check(doc: dict, run_id: str, client) -> dict:
     """The stored plan, after re-checking that it is still this record's.
 
-    Two checks, and neither re-derives the sequence (see
+    Three checks, and none re-derives the sequence (see
     :func:`sequence_digest`): the record's bytes are the ones the plan was
-    made for, and the body actually about to be sent is the body the digest
-    was taken over. An edit to the document changes the second; a re-written
-    record changes the first. Both are refusals BEFORE any request is sent.
+    made for; the body actually about to be sent is the body the digest was
+    taken over; and the server about to receive it is the one the document
+    and the grant name. An edit to the document changes the first two, a
+    re-written record the first, a changed ``DELFIN_ELN_URL`` the third.
+    Each is a refusal BEFORE any request is sent.
     """
     _rec, sha, _path = load_record(run_id)
     if doc.get("record_sha256") != sha:
@@ -310,7 +410,17 @@ def _with_check(doc: dict, run_id: str) -> dict:
             "approval for the old sequence does not carry the new one. Run "
             "the upload again to plan the changed record.",
             code="refused_record_changed", doc=doc)
-    got = sequence_digest(doc.get("requests"))
+    now_server = eln_api.display_url(client.base_url) if client is not None \
+        else str(doc.get("server") or "")
+    if now_server != str(doc.get("server") or ""):
+        raise UploadRefused(
+            f"this upload was planned and approved for "
+            f"{doc.get('server') or '(no server recorded)'}, but the client "
+            f"about to send it is {now_server}. A grant for one server never "
+            "carries a write to another: nothing was sent. An approval is given "
+            "for a machine, not only for a body.",
+            code="refused_server_changed", doc=doc)
+    got = sequence_digest(doc.get("requests"), now_server)
     if got != doc.get("digest"):
         raise UploadRefused(
             f"the upload's own digest does not match its stored sequence "
@@ -343,14 +453,62 @@ def upload(run_id: str, *, collection_id: int = 1, approval: str = "",
     from . import eln_tools
 
     who = person or store.person()
-    doc = plan(run_id, collection_id=collection_id)
+    # The server is resolved BEFORE the plan, because the plan's digest covers
+    # it: a sequence planned with no server and stamped afterwards would have
+    # a digest over "" that no send to a real address can match.
+    #
+    # A DRY RUN resolves it too, from ``base_url()`` -- the address, which is
+    # in the environment or the settings and is never a credential. Without it
+    # the sequence a person reads named no server at all, and the plan written
+    # by the dry run (the default, and the call a model makes) could never be
+    # sent: the send found a digest over "" and refused.
+    server_url = str((client.base_url if client is not None else "")
+                     or eln_tools.base_url())
+    if client is None and not dry_run:
+        client = eln_tools._client(transport)
+        server_url = str(client.base_url)
+
+    # A grant that is about to be SPENT is bound to two things beyond its
+    # body, and both are refused here -- BEFORE ``plan``, which re-plans a
+    # document whose record changed. Re-planning first would replace the
+    # digest the person signed and answer with "the ledger does not match",
+    # a refusal about the wrong subject. Neither check re-derives a sequence.
+    if approval and not dry_run:
+        before = stored(run_id)
+        entry = ledger_entry(approval)
+        if entry is not None and str(entry.get("base_url") or "") != \
+                eln_api.display_url(server_url):
+            raise UploadRefused(
+                f"approval {approval} was given for "
+                f"{entry.get('base_url') or '(no server recorded)'}, but the "
+                f"ELN this process reaches is "
+                f"{eln_api.display_url(server_url)}. A grant for one server "
+                "never carries a write to another: nothing was sent.",
+                code="refused_server_changed", doc=before or {})
+        if before is not None:
+            _rec, sha, _path = load_record(run_id)
+            if before.get("record_sha256") != sha:
+                raise UploadRefused(
+                    f"the record of run {run_id!r} changed after approval "
+                    f"{approval} was filed for it (record sha256 {sha[:12]}, "
+                    f"the plan was made for "
+                    f"{str(before.get('record_sha256'))[:12]}). Nothing was "
+                    "sent: the approval covers the sequence the person saw, "
+                    "not this one. Run the upload again with no approval to "
+                    "plan the changed record, then approve THAT request.",
+                    code="refused_record_changed", doc=before)
+
+    doc = plan(run_id, collection_id=collection_id, server=server_url)
 
     existing = _ids(doc)
     if existing and doc.get("state") == "sent":
         raise UploadRefused(
             f"run {run_id!r} is already in the ELN at "
             f"{doc.get('server') or '(the configured server)'}: "
-            f"{_describe_ids(existing)}. Nothing was sent, so no duplicate was "
+            f"{_describe_ids(existing)}"
+            + (f". NOT sent: {_describe_unsent(doc)}"
+               if _describe_unsent(doc) else "")
+            + ". Nothing was sent, so no duplicate was "
             "created. The record and its import bundle are unchanged; a "
             "changed run is a NEW run, not a second upload of this one.",
             code="refused_already_uploaded", doc=doc)
@@ -366,14 +524,9 @@ def upload(run_id: str, *, collection_id: int = 1, approval: str = "",
                          "with dry_run=false) to file the approval this "
                          "sequence needs.")}
 
-    if client is None:
-        client = eln_tools._client(transport)
-    if not doc.get("server"):
-        doc["server"] = eln_api.display_url(client.base_url)
-        _save(run_id, doc)
-
     if not approval:
-        rec_ = _with_check(doc, run_id)
+        _with_check(doc, run_id, client)
+        _refuse_unresolved(run_id, doc)
         request = eln_write.file_request(
             digest_=doc["digest"], person=who, session=session,
             element="run", body={"name": f"Automated run {run_id}",
@@ -396,13 +549,80 @@ def upload(run_id: str, *, collection_id: int = 1, approval: str = "",
             "this is repeated with that id.",
             code="needs_approval", doc=doc)
 
-    _with_check(doc, run_id)
+    _with_check(doc, run_id, client)
     sent = _send_all(client, doc, run_id, approval=approval, person=who)
     doc["state"] = "sent"
     _save(run_id, doc)
     return {"dry_run": False, "sent": sent["sent"], "run_id": run_id,
             "doc": doc, "skipped": len(doc["refused"]),
             "ids": _ids(doc)}
+
+
+def settle(run_id: str, decision: str, *, by: str = "") -> dict:
+    """A person's answer about a request whose fate was unknown.
+
+    ``decision`` is an element id (the person found it on the server) or
+    ``absent`` (it is not there, so it may be sent). Only the FIRST unresolved
+    entry is settled per call, because the sequence is ordered: the next entry
+    was never sent while an earlier one is in doubt.
+
+    Refused inside an agent session. This is the same class of act as
+    granting: it decides whether a write that may already exist is repeated,
+    and no model may decide that about its own action.
+    """
+    from delfin.agent.approval_guard import inside_agent_session
+
+    if inside_agent_session():
+        raise UploadRefused(
+            "whether an element reached the server is a question a person "
+            "answers: this process was started by an agent session",
+            code="refused_agent_session")
+    doc = stored(run_id)
+    if doc is None:
+        raise UploadRefused(f"no upload of run {run_id!r} is planned here",
+                            code="refused_no_upload")
+    open_ = _unresolved(doc)
+    if not open_:
+        raise UploadRefused(
+            f"run {run_id!r} has no request waiting for an answer; nothing to "
+            "settle", code="refused_nothing_to_settle", doc=doc)
+    entry, req = open_[0], None
+    for r in doc.get("requests") or []:
+        if r.get("key") == entry["key"]:
+            req = r
+            break
+    value = str(decision or "").strip()
+    if not value:
+        raise UploadRefused(
+            "settle needs the id the element has on the server, or the word "
+            "'absent' when it is not there", code="refused_unsettled", doc=doc)
+    when = store.now()
+    who = by or store.person()
+    if value.lower() == "absent":
+        # Not there: the key goes, so the next send creates the element.
+        doc["created"].pop(entry["key"], None)
+        outcome = "absent"
+    else:
+        try:
+            element_id = int(value)
+        except ValueError:
+            raise UploadRefused(
+                f"{value!r} is neither an element id nor 'absent'; nothing was "
+                "changed", code="refused_unsettled", doc=doc) from None
+        doc["created"][entry["key"]] = {"state": "created", "id": element_id,
+                                        "status": None, "settled_by": who,
+                                        "settled": when}
+        outcome = f"id {element_id}"
+    _save(run_id, doc)
+    _audit.record("lab_upload_settled", run_id=run_id, by=who,
+                  element=str((req or {}).get("path") or ""),
+                  name=str((req or {}).get("name") or ""), outcome=outcome)
+    return {"ok": True, "run_id": run_id, "settled": entry["key"],
+            "outcome": outcome, "still_open": len(_unresolved(doc)),
+            "message": (f"{entry['key']} settled as {outcome} by {who}; "
+                        + (f"{len(_unresolved(doc))} request(s) still need an "
+                           "answer" if _unresolved(doc)
+                           else "the upload can be run again"))}
 
 
 def _element_id(path: str, answer) -> Optional[int]:
@@ -426,19 +646,93 @@ def _element_id(path: str, answer) -> Optional[int]:
     return None
 
 
+def _unresolved(doc: dict) -> list[dict]:
+    """Entries a send left ``sending``: on the server, or lost on the way there.
+
+    Written BEFORE each request goes out, so an entry in this state means the
+    request may have reached the server and its answer did not come back. That
+    is a question only a person looking at the server can answer: a retry
+    would create the element a second time.
+    """
+    out = []
+    for req in doc.get("requests") or []:
+        got = (doc.get("created") or {}).get(req.get("key"))
+        if isinstance(got, dict) and got.get("state") == "sending":
+            out.append({"key": req.get("key"), "path": req.get("path"),
+                        "name": req.get("name"),
+                        "since": got.get("since")})
+    return out
+
+
+def _refuse_unresolved(run_id: str, doc: dict) -> None:
+    """Refuse to go on while a request's fate is unknown, naming what to check.
+
+    The state is not an error the module can clear: only a person looking at
+    the server can say whether that element exists. Resuming past it would
+    either duplicate it or skip an element that never landed, so the answer is
+    "look, then say" -- with the element, the id to look for and the two
+    commands that settle it.
+    """
+    open_ = _unresolved(doc)
+    if not open_:
+        return
+    where = doc.get("server") or "(the configured server)"
+    lines = [f"{o['path'].rsplit('/', 1)[-1]} {o['name']!r}" for o in open_]
+    raise UploadRefused(
+        f"the last upload of run {run_id!r} sent {len(open_)} request(s) to "
+        f"{where} and never got an answer: {', '.join(lines)}. Whether the "
+        "server created them is not known here, and sending them again would "
+        "create a second copy if it did. Nothing was sent. A person checks "
+        f"{where} for those elements, then records the answer with "
+        f"`delfin-agent lab upload {run_id} --settle <id>|--settle absent` "
+        "(one per element, in the order they were sent).",
+        code="refused_unresolved", doc=doc)
+
+
 def _send_all(client, doc: dict, run_id: str, *, approval: str,
               person: str) -> dict:
-    """Send the stored sequence once, under one grant, skipping what landed."""
+    """Send the stored sequence once, under one grant, skipping what landed.
+
+    ``created[key]`` is written TWICE around every request, and the first
+    write is the one that matters: ``{"state": "sending"}`` is persisted
+    BEFORE the request goes out, and only the reply replaces it with the id.
+    Storing the id only after the reply lost the difference between "the
+    server has it" and "the server does not": a request that created its
+    element and whose answer timed out was sent again on the next grant, and
+    the server held two. An entry left ``sending`` is therefore a question for
+    a person -- :func:`upload` refuses the resume and names the element.
+    """
     done = {"sent": 0}
 
     def call() -> dict:
         for req in doc["requests"]:
             if req["key"] in (doc.get("created") or {}):
                 continue                    # a stopped upload continues here
-            answer = client.send_approved(req["method"], req["path"],
-                                          digest=doc["digest"],
-                                          body=req["body"])
             doc.setdefault("created", {})[req["key"]] = {
+                "state": "sending", "since": store.now()}
+            _save(run_id, doc)              # BEFORE the request: see docstring
+            try:
+                answer = client.send_approved(req["method"], req["path"],
+                                              digest=doc["digest"],
+                                              body=req["body"])
+            except Exception as exc:        # noqa: BLE001 - reported, not hidden
+                # The request may or may not have reached the server. The
+                # ``sending`` entry stays (that is what it is FOR), and the
+                # failure is answered as a refusal a person can act on instead
+                # of an exception out of the tool.
+                done["sent"] = done.get("sent", 0)
+                raise UploadRefused(
+                    f"{req['method']} {req['path']} was sent to "
+                    f"{doc.get('server') or '(the configured server)'} and the "
+                    f"answer was lost ({type(exc).__name__}: {exc}). Whether "
+                    "the server created it is not known here, so nothing "
+                    "further was sent: sending it again would create a second "
+                    "copy if it did. A person checks the server and records "
+                    f"the answer with `delfin-agent lab upload {run_id} "
+                    "--settle <id>|--settle absent`.",
+                    code="refused_answer_lost", doc=doc) from None
+            doc["created"][req["key"]] = {
+                "state": "created",
                 "id": _element_id(req["path"], answer.body),
                 "status": answer.status,
                 "answer_keys": sorted(answer.body) if isinstance(answer.body,

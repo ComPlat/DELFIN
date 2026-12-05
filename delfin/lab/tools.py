@@ -153,9 +153,20 @@ def upload_run(actor: dict, args: dict) -> dict:
     if not callable(transport):
         transport = None
     try:
+        collection = max(1, int(args.get("collection_id") or 1))
+    except (TypeError, ValueError):
+        # A model can send any string here. A ValueError escaping this tool is
+        # answered by the MCP layer as "Error executing tool" -- no reason, and
+        # the run's sequence is not shown. The refusal names the value.
+        return {"error": f"collection_id must be a whole number, the ELN "
+                         f"collection the run goes into; "
+                         f"{args.get('collection_id')!r} is not one. Nothing "
+                         "was built and nothing was sent.",
+                "code": "refused_bad_collection"}
+    try:
         return eln_upload.upload(
             run_id,
-            collection_id=max(1, int(args.get("collection_id") or 1)),
+            collection_id=collection,
             approval=str(args.get("approval") or ""),
             dry_run=bool(args.get("dry_run", True)),
             person=actor.get("person") or "",
@@ -210,7 +221,11 @@ def execute(name: str, arguments: dict, permissions=None) -> str:
         # shape callers already read.
         from . import operator as _operator
         doc = _operator.view(kernel=kernel)
-        return json.dumps({"devices": kernel.devices(),
+        # ``kernel.devices`` is FORMATTED from the readings the view already
+        # took, never re-read: passing no readings drove every device a second
+        # time (12 driver calls for 6 devices), and a Shelly read can block for
+        # five seconds -- on the model's own path, in a conversation.
+        return json.dumps({"devices": kernel.devices(doc.get("readings") or {}),
                            "estop": estop.status(),
                            "device_rows": doc.get("devices") or [],
                            "modules": doc.get("modules") or [],

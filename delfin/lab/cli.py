@@ -108,6 +108,11 @@ def build_parser() -> argparse.ArgumentParser:
     u.add_argument("--approval", default="",
                    help="the id a person approved: sends the stored sequence "
                         "once")
+    u.add_argument("--settle", default="", metavar="ID|absent",
+                   help="answer for a request whose reply was lost: the id it "
+                        "has on the server, or 'absent' when it is not there. "
+                        "This is a person's decision and is refused inside an "
+                        "agent session.")
     sub.add_parser("smoke", help="Simulator plan end to end; prints ok")
     w = sub.add_parser(
         "run", help="Judge a workflow document, and run it (--dry-run judges "
@@ -244,6 +249,14 @@ def _upload_command(args) -> int:
     grant a person signed.
     """
     from . import eln_api, eln_upload
+    if args.settle:
+        try:
+            out = eln_upload.settle(args.run_id, args.settle)
+        except eln_upload.UploadRefused as exc:
+            print(f"stopped ({exc.code or 'refused'}): {exc}", file=sys.stderr)
+            return 1
+        _print(out)
+        return 0
     try:
         out = eln_upload.upload(
             args.run_id, collection_id=max(1, int(args.collection)),
