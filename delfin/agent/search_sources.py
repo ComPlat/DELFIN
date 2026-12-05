@@ -14,14 +14,30 @@ the documentation of the program asked about, and reads what others asked
 before. So this module asks, in parallel and under the search's one time limit:
 
 * the documentation of the programs DELFIN drives, through each manual's own
-  Sphinx search index (ORCA, xtb, Python) -- one download per process;
+  search index (ORCA and the xtb docs, which carries CENSO's pages, are
+  Sphinx: one ``searchindex.js`` download per process). CREST's documentation
+  is a Jekyll/just-the-docs site, so its search data (a row per section) is
+  read instead of a Sphinx index that does not exist;
+* DELFIN's own documentation, read from the local checkout and never fetched:
+  a question about a CONTROL key or OCCUPIER is answered from ``docs/`` here,
+  so it needs no network at all;
 * Stack Exchange (Stack Overflow, Unix & Linux, Matter Modeling), whose public
   API needs no key;
-* GitHub's repository search;
+* GitHub's repository search, and -- where the question carries an error
+  string or a program's keyword words -- its ISSUE search, because a
+  program's own tracker is where its error messages are answered;
 * a general web metasearch through the ``ddgs`` library, when it is installed
   (``DELFIN_WEB_METASEARCH=off`` switches it off): it reaches the large
   engines when one of them answers, which from a server is often but not
   always.
+
+Words are stemmed the way the index stems them (``porter_stem``: the
+snowball ``porter`` algorithm Sphinx runs, so ``optimization`` asks for
+``optim``), and split the way Sphinx splits a page, so ``B3LYP-D3(BJ)
+def2-TZVP`` is looked up as ``b3lyp``, ``d3``, ``bj``, ``def2``, ``tzvp``.
+Every host asked is on one declared list (``DOCS``, ``SE_SITES``, the two
+GitHub endpoints and the engine in ``web_tools``).
+
 
 Every request but the metasearch goes through ``web_tools._fetch_bytes`` (the
 same URL and redirect checks as every other fetch); the metasearch sends only
@@ -60,14 +76,289 @@ erzähl erzaehl mir mich bitte tell me please explain erklär erklaer hallo hell
 
 
 def terms(text: str) -> list[str]:
-    """The content words of *text*, lower case, in order, without repeats."""
+    """The content words of *text*, lower case, in order, without repeats.
+
+    Split the way Sphinx splits a page (``SearchLanguage.split``: ``\\w+``),
+    so a method name keeps its parts: ``B3LYP-D3(BJ) def2-TZVP`` is
+    ``b3lyp``, ``d3``, ``bj``, ``def2``, ``tzvp``, and each is looked up in
+    the index. Keeping the hyphens (the previous ``[\\w][\\w.+-]*``) made the
+    whole compound one token, which matched only ``bj`` -- and the ORCA
+    manual's ``bj`` page is the Bibliography, so a method question was
+    answered with a citation list. A dotted or hyphenated token that names a
+    keyword is kept as well (``%tddft``, ``gfn2-xtb``), because an index may
+    hold it whole and the split parts cost nothing.
+    """
     out: list[str] = []
-    for w in re.findall(r"[\w][\w.+-]*", (text or "").lower()):
+    raw = (text or "").lower()
+    for w in re.findall(r"\w+", raw):
+        if len(w) >= 2 and w not in STOPWORDS and w not in out:
+            out.append(w)
+    for w in re.findall(r"[\w][\w.+-]*[\w]", raw):
         w = w.strip(".-+")
-        if len(w) < 2 or w in STOPWORDS or w in out:
-            continue
-        out.append(w)
+        if ("-" in w or "." in w) and len(w) >= 4 and w not in STOPWORDS and w not in out:
+            out.append(w)
     return out
+
+
+#: A quoted phrase or a code span, which a question about an error message or
+#: a keyword is usually written in.
+_QUOTED = re.compile(r"[\"'`]([^\"'`]{3,200})[\"'`]")
+#: What an error message or a program's own output looks like: a line that
+#: names an error, an abort, or a missing file, in the words programs use.
+_ERROR_WORDS = frozenset({
+    "error", "errors", "failed", "failure", "fatal", "abort", "aborted",
+    "terminated", "crash", "crashed", "exception", "traceback", "segfault",
+    "warning", "denied", "refused", "unable", "cannot", "invalid", "not",
+    "segmentation", "nan", "diverged", "convergence", "converged", "timeout",
+    "killed", "missing", "unknown", "unsupported", "overflow", "underflow",
+})
+#: A keyword a person writes when asking how to get something DONE, in the
+#: words of a manual's headings rather than of prose.
+_CODE_WORDS = frozenset({
+    "keyword", "keywords", "block", "input", "output", "syntax", "flag",
+    "option", "options", "setting", "settings", "command", "commandline",
+    "example", "examples", "restart", "exit", "exitcode", "status", "log",
+})
+
+
+def error_text(text: str) -> str:
+    """The part of *text* that is an error message or a code word, or "".
+
+    Measured 2026-12-05: a question that pastes a program's error line
+    ("ORCA terminated normally is missing - the run aborted with SIGKILL")
+    was sent whole to Stack Exchange's search, which ranks a long paste
+    against question text and finds nothing. What finds the earlier question
+    is the quoted message, or a short run of its distinctive words.
+    """
+    m = _QUOTED.search(text or "")
+    if m:
+        return " ".join(m.group(1).split())[:200]
+    return ""
+
+
+def names_error(text: str) -> bool:
+    """Whether *text* carries an error string or a program's keyword words."""
+    words = set(re.findall(r"\w+", (text or "").lower()))
+    return bool(words & (_ERROR_WORDS | _CODE_WORDS))
+
+
+def error_query(text: str) -> str:
+    """The shortest query that finds earlier questions about *text*.
+
+    A quoted message wins (it is what the person copied); otherwise the
+    content words are narrowed to the ones that say what went wrong, capped
+    so the query stays short enough for a search that ranks by relevance.
+    """
+    quoted = error_text(text)
+    if quoted:
+        return quoted
+    words = [w for w in terms(text) if w in _ERROR_WORDS or w in _CODE_WORDS]
+    return " ".join(words[:6])
+
+
+
+#: What a Sphinx index's HTML pages are served as, and where the manual's own
+#: searchable text is. CREST's documentation is a Jekyll site running
+#: just-the-docs: its keyword pages and its search data are files of the
+#: ``crest-docs`` repository, so a CREST question reads them from there rather
+#: than from a search index the site does not have.
+CREST_DOCS_BASE = ("https://crest-lab.github.io/crest-docs", "crest-lab/crest-docs")
+#: The CREST keyword, input-file and example pages, in the repository, which is
+#: the one address a fetch may reach without the site's DNS. Each entry is
+#: (page title, path in the repository).
+CREST_PAGES: tuple[tuple[str, str], ...] = (
+    ("CREST keywords", "page/documentation/keywords.md"),
+    ("CREST input files", "page/documentation/inputfiles.md"),
+    ("CREST input-file examples", "page/documentation/inputfiles_examples.md"),
+    ("CREST coordinates", "page/documentation/coords.md"),
+    ("CREST QCQ keywords", "page/documentation/qcg_keywords.md"),
+    ("CREST MSREACT keywords", "page/documentation/msreact_keywords.md"),
+    ("CREST standard calculation", "page/examples/standard.md"),
+    ("CREST optimisation", "page/examples/standard_opt.md"),
+    ("CREST single point", "page/examples/standard_sp.md"),
+    ("CREST conformer sampling", "page/examples/sampling.md"),
+    ("CREST sorting", "page/examples/sorting.md"),
+    ("CREST IRMSD", "page/examples/irmsd.md"),
+    ("CREST MECP", "page/examples/mecp.md"),
+    ("CREST with ORCA", "page/examples/orca.md"),
+    ("CREST with a machine-learned potential", "page/examples/mlip.md"),
+    ("CREST installation", "page/installation/install_basic.md"),
+    ("CREST workflows", "page/overview/workflows.md"),
+)
+CREST_RAW = "https://raw.githubusercontent.com/crest-lab/crest-docs/main/"
+
+
+#: The vowels of the snowball ``porter`` algorithm (``g_v``); a masked ``Y``
+#: is deliberately not one.
+_G_V = frozenset("aeiouy")
+#: ``g_v_WXY``: the vowels plus the letters that behave like one at the end
+#: of a short syllable (``y`` before masking, plus ``w`` and ``x``).
+_G_V_WXY = frozenset("aeiouywxY")
+
+
+def _porter_regions(word: str) -> tuple[int, int]:
+    """``(I_p1, I_p2)``: where R1 and R2 end in *word*.
+
+    R1 is the first non-vowel followed by a vowel followed by a non-vowel
+    ("based": ``b a s`` -> 3); R2 the same rule applied after R1. Snowball
+    computes both once for the whole word and then compares them with a word
+    that only ever gets shorter, which is why they are positions here and not
+    a mask of the tail.
+    """
+    n = len(word)
+
+    def end_of_region(start: int) -> int:
+        i = start
+        while i < n and word[i] not in _G_V:
+            i += 1
+        while i < n and word[i] in _G_V:
+            i += 1
+        while i < n and word[i] not in _G_V:
+            i += 1
+        return i
+
+    p1 = end_of_region(0)
+    return p1, end_of_region(p1)
+
+
+def _porter_mask_y(word: str) -> str:
+    """The initial ``y`` and every ``y`` that follows a vowel become ``Y``,
+    so step 1c cannot treat them as a vowel."""
+    chars = list(word)
+    if chars and chars[0] == "y":
+        chars[0] = "Y"
+    for i in range(1, len(chars)):
+        if chars[i] == "y" and chars[i - 1] in _G_V:
+            chars[i] = "Y"
+    return "".join(chars)
+
+
+def _porter_short(word: str) -> bool:
+    """A short syllable at the end: consonant, vowel, consonant (snowball's
+    ``shortv``, with ``g_v_WXY`` for the last letter)."""
+    if len(word) < 3:
+        return False
+    return word[-1] not in _G_V_WXY and word[-2] in _G_V and word[-3] not in _G_V
+
+
+#: ``a_0`` of the snowball script, longest suffix first.
+_PORTER_PLURALS = (("sses", "ss"), ("ies", "i"), ("ss", None), ("s", ""))
+#: ``a_2``, longest first.
+_PORTER_VERB = ("eed", "ing", "ed")
+#: ``a_1``: what is left after -ed/-ing, and what it becomes.
+_PORTER_DOUBLES = frozenset({"bb", "dd", "ff", "gg", "mm", "nn", "pp", "rr", "tt"})
+#: Step 2's table (snowball ``a_3``), longest suffix first.
+_PORTER_STEP2 = tuple(sorted((
+    ("anci", "ance"), ("enci", "ence"), ("abli", "able"), ("eli", "e"),
+    ("alli", "al"), ("ousli", "ous"), ("entli", "ent"), ("aliti", "al"),
+    ("biliti", "ble"), ("iviti", "ive"), ("tional", "tion"),
+    ("ational", "ate"), ("alism", "al"), ("ation", "ate"),
+    ("ization", "ize"), ("izer", "ize"), ("ator", "ate"),
+    ("iveness", "ive"), ("fulness", "ful"), ("ousness", "ous"),
+), key=lambda pair: -len(pair[0])))
+#: Step 3 (snowball ``a_4``), longest suffix first.
+_PORTER_STEP3 = tuple(sorted((("icate", "ic"), ("ative", ""), ("alize", "al"),
+                              ("iciti", "ic"), ("ical", "ic"), ("ful", ""),
+                              ("ness", "")), key=lambda pair: -len(pair[0])))
+#: Step 4 (snowball ``a_5``), longest suffix first.
+_PORTER_STEP4 = tuple(sorted(
+    ("ic", "ance", "ence", "able", "ible", "ate", "ive", "ize", "iti", "al",
+     "ism", "ion", "er", "ous", "ant", "ent", "ment", "ement", "ou"),
+    key=len, reverse=True))
+
+
+def porter_stem(word: str) -> str:
+    """The stem a Sphinx manual's search index stores for *word*.
+
+    Sphinx stems with the snowball ``porter`` algorithm
+    (``sphinx.search.en.SearchEnglish``: ``snowballstemmer.stemmer('porter')``),
+    so the only way to match a manual's index is to produce the same stems:
+    it holds ``optim``, ``frequenc`` and ``conform``, and the hand-rolled
+    suffix table this replaces asked for ``optimizat``, ``frequencie`` and
+    ``conformer`` -- which is why "ORCA excited state optimization" ranked the
+    changelog and the publication list above the optimisation chapter.
+
+    Written out here rather than taken from ``snowballstemmer`` because this
+    module runs in a bare install with no third-party package, and the
+    equivalence is pinned instead by a recorded table of stems in the tests
+    (``tests/test_a_manual_is_found_by_the_word_a_person_used.py``). The
+    reference algorithm is Porter (1980) as the snowball ``porter`` script
+    states it; every rule below is one of its steps.
+    """
+    if not word:
+        return word
+    w = _porter_mask_y(word.lower())
+    p1, p2 = _porter_regions(w)
+
+    # Step 1a: plural
+    for suffix, repl in _PORTER_PLURALS:
+        if w.endswith(suffix):
+            if repl is not None:
+                w = w[: len(w) - len(suffix)] + repl
+            break
+
+    # Step 1b: -eed, -ed, -ing
+    for suffix in _PORTER_VERB:
+        if not w.endswith(suffix):
+            continue
+        stem = w[: -len(suffix)]
+        if suffix == "eed":
+            if len(stem) >= p1:            # R1 holds: -eed -> -ee
+                w = stem + "ee"
+            break
+        if not any(c in _G_V for c in stem):
+            break
+        w = stem
+        if w.endswith(("at", "bl", "iz")):
+            w += "e"
+        elif w[-2:] in _PORTER_DOUBLES:
+            w = w[:-1]
+        elif len(w) == p1 and _porter_short(w):
+            w += "e"
+        break
+
+    # Step 1c: a final y after a vowel becomes i
+    if w.endswith(("y", "Y")) and any(c in _G_V for c in w[:-1]):
+        w = w[:-1] + "i"
+
+    # Steps 2 and 3: both need R1
+    for table in (_PORTER_STEP2, _PORTER_STEP3):
+        for suffix, repl in table:
+            if w.endswith(suffix):
+                if len(w) - len(suffix) >= p1:
+                    w = w[: len(w) - len(suffix)] + repl
+                break
+
+    # Step 4: needs R2, and -ion only after s or t
+    for suffix in _PORTER_STEP4:
+        if not w.endswith(suffix):
+            continue
+        if len(w) - len(suffix) >= p2:
+            if suffix != "ion" or w[:-3][-1:] in ("s", "t"):
+                w = w[: len(w) - len(suffix)]
+        break
+
+    # Step 5a: a final e in R2, or in R1 and not a short syllable
+    if w.endswith("e"):
+        stem = w[:-1]
+        if len(stem) >= p2 or (len(stem) >= p1 and not _porter_short(stem)):
+            w = stem
+    # Step 5b: a final double l in R2
+    if w.endswith("ll") and len(w) - 1 >= p2:
+        w = w[:-1]
+
+    return w.replace("Y", "y")
+
+
+def stem_forms(word: str) -> list[str]:
+    """The forms *word* may have in a Sphinx index, in lookup order.
+
+    Sphinx stores the stemmed AND the unstemmed word ("add stemmed and
+    unstemmed as the stemmer must not remove words from search index"), so
+    both are tried: the stem first, then the word as written.
+    """
+    stem = porter_stem(word)
+    return [stem] if stem == word else [stem, word]
 
 
 # -- documentation of the programs DELFIN drives --------------------------------
@@ -78,7 +369,11 @@ DOCS: tuple[tuple[str, str, frozenset], ...] = (
      frozenset({"orca"})),
     ("xtb documentation", "https://xtb-docs.readthedocs.io/en/latest/",
      frozenset({"xtb", "gfn", "gfn2", "gfn1", "gfnff", "gfn-ff", "gfn2-xtb",
-                "alpb", "gbsa", "crest", "censo"})),
+                "alpb", "gbsa"})),
+    ("CENSO documentation", "https://xtb-docs.readthedocs.io/en/latest/",
+     frozenset({"censo", "censo2rc", "crst", "nmrplot", "uvvisplot", "c2anmr"})),
+    ("CREST documentation", CREST_RAW, frozenset({"crest", "imec", "mecp",
+                                                  "irmsd", "cregen", "crestopt"})),
     ("Python documentation", "https://docs.python.org/3/",
      frozenset({"python"})),
 )
@@ -89,14 +384,8 @@ _INDEX_MAX_BYTES = 8 * 1024 * 1024
 
 
 def _stems(word: str) -> list[str]:
-    """The forms a Sphinx (Porter-stemmed) index may hold for *word*."""
-    out = [word]
-    for suffix, repl in (("ations", "at"), ("ation", "at"), ("ings", ""),
-                         ("ing", ""), ("ies", "i"), ("es", ""), ("ed", ""),
-                         ("s", ""), ("y", "i"), ("e", "")):
-        if word.endswith(suffix) and len(word) - len(suffix) >= 3:
-            out.append(word[: len(word) - len(suffix)] + repl)
-    return out
+    """Kept as the name earlier code and tests use; Sphinx's own stems."""
+    return stem_forms(word)
 
 
 def _load_index(base: str, fetch: Callable, timeout_s: float) -> Optional[dict]:
@@ -116,6 +405,181 @@ def _load_index(base: str, fetch: Callable, timeout_s: float) -> Optional[dict]:
         if index is not None:
             _INDEX_CACHE[base] = index
     return index
+
+
+def _plain_md(text: str) -> str:
+    """Markdown reduced to its words: link targets, code fences and markup
+    out, so a page's prose is what is scored."""
+    text = re.sub(r"```.*?```", " ", text or "", flags=re.DOTALL)
+    text = re.sub(r"{%[^%]*%}", " ", text)
+    text = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", text)
+    text = re.sub(r"<[^>]+>", " ", text)
+    text = re.sub(r"[#*_>`|]", " ", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _score_pages(query: str, pages: list[tuple[str, str, str]],
+                 max_results: int) -> list[dict]:
+    """Rank ``(title, url, text)`` pages by how many of the question's words
+    each names, rare words counting more; the same rule ``docs_search``
+    applies to a Sphinx index, for a manual whose pages are plain files.
+
+    Extracted so both manuals are ranked by ONE rule rather than two that
+    drift: the Sphinx path gets its document frequencies from the index, this
+    one counts them over the pages it was handed.
+    """
+    words = terms(query)
+    if not words or not pages:
+        return []
+    per_page: list[set] = []
+    for _title, _url, text in pages:
+        per_page.append(set(terms(text)))
+    n = max(1, len(pages))
+    scores: dict[int, float] = {}
+    matched: dict[int, set] = {}
+    for word in words:
+        forms = stem_forms(word)
+        df = sum(1 for have in per_page if any(f in have for f in forms)) or 1
+        idf = math.log(1 + n / df)
+        for i, have in enumerate(per_page):
+            if any(f in have for f in forms):
+                scores[i] = scores.get(i, 0.0) + idf
+                matched.setdefault(i, set()).add(word)
+    ranked = sorted(scores, key=lambda i: (len(matched[i]), scores[i]), reverse=True)
+    hits = []
+    for i in ranked[:max_results]:
+        title, url, _text = pages[i]
+        hits.append({"title": title[:200], "url": url,
+                     "snippet": f"matches {', '.join(sorted(matched[i]))}",
+                     "source": "docs"})
+    return hits
+
+
+def crest_docs_search(query: str, fetch: Callable, timeout_s: float,
+                      max_results: int = 3) -> list[dict]:
+    """The CREST documentation's own pages for *query*.
+
+    CREST is documented in a Jekyll site (``crest-docs``, the just-the-docs
+    theme), not in a Sphinx manual: there is no ``searchindex.js``, which is
+    why a CREST question used to be sent to the xtb documentation and came
+    back with unrelated pages. just-the-docs does ship a per-section
+    ``assets/js/search-data.json``, and that is what this reads -- one
+    download per process, every section of every page, each with the anchor
+    of its own heading.
+    """
+    base = CREST_DOCS_BASE[0]
+    with _INDEX_LOCK:
+        cached = _INDEX_CACHE.get(base)
+    if cached is None:
+        try:
+            body = fetch(base + "/assets/js/search-data.json", timeout_s)[0]
+            if len(body) <= _INDEX_MAX_BYTES:
+                cached = json.loads(body.decode("utf-8", errors="replace"))
+        except Exception:
+            cached = None
+        if cached is not None:
+            with _INDEX_LOCK:
+                _INDEX_CACHE[base] = cached
+    if not cached:
+        return []
+    pages: list[tuple[str, str, str]] = []
+    try:
+        for row in (cached.values() if isinstance(cached, dict) else cached):
+            if not isinstance(row, dict):
+                continue
+            url = str(row.get("url") or "")
+            title = _plain(str(row.get("title") or row.get("doc") or ""))
+            doc = _plain(str(row.get("doc") or ""))
+            text = _plain(str(row.get("content") or ""))
+            if not url.startswith("https://"):
+                continue
+            pages.append((f"CREST documentation -- {doc} -- {title}" if doc else title,
+                          url, text))
+    except AttributeError:
+        return []
+    hits = _score_pages(query, pages, max_results)
+    for hit in hits:
+        hit["snippet"] = "CREST documentation: " + hit["snippet"]
+    return hits
+
+
+#: DELFIN's own documentation, relative to the repository root. Read from
+#: disk, never fetched: these are the files the checkout the agent is running
+#: in already holds, and a question about DELFIN must not need the network.
+DELFIN_DOC_FILES: tuple[str, ...] = (
+    "docs/USER_MANUAL.md", "docs/SETTINGS_AND_SETUP.md",
+    "docs/WORKFLOW_CONNECTIVITY.md", "docs/RETRY_LOGIC.md",
+    "docs/TROUBLESHOOTING.md", "docs/agent_experiments.md",
+    "docs/methodology.md", "docs/RELEASING.md", "docs/SECURITY_MODEL.md",
+    "docs/MAIN_PROTECTION.md", "README.md", "CHANGELOG.md",
+)
+#: Words that send a question to DELFIN's own documentation.
+DELFIN_KEYS = frozenset({"delfin", "control", "occupier", "recalc", "occupier.txt",
+                         "pipeline", "orca5", "smart"})
+
+
+def _repo_root() -> Optional[str]:
+    """The checkout this module is running from, or None when installed.
+
+    ``delfin/agent/search_sources.py`` -> the directory two levels above
+    ``delfin``. A wheel install has no docs/ next to the package, and then
+    this source is simply not asked.
+    """
+    here = os.path.dirname(os.path.abspath(__file__))
+    root = os.path.dirname(os.path.dirname(here))
+    return root if os.path.isdir(os.path.join(root, "docs")) else None
+
+
+def local_docs_search(query: str, max_results: int = 3,
+                      root: Optional[str] = None) -> list[dict]:
+    """DELFIN's own manual for *query*, read from the local checkout.
+
+    No request: a question about DELFIN ("what does OCCUPIER do", "which
+    CONTROL key sets the number of cores") was answered by OpenAlex papers
+    and Wikipedia, because DELFIN's documentation was not a source at all.
+    Each hit carries the section heading it matched, so the answer can be
+    cited the way ``read_section`` expects.
+    """
+    base = root or _repo_root()
+    if not base:
+        return []
+    pages: list[tuple[str, str, str]] = []
+    for rel in DELFIN_DOC_FILES:
+        path = os.path.join(base, rel)
+        try:
+            with open(path, "r", encoding="utf-8", errors="replace") as handle:
+                text = handle.read(400_000)
+        except OSError:
+            continue
+        # Each section is a page of its own, so the link names the heading.
+        for heading, body in _markdown_sections(text):
+            anchor = re.sub(r"[^a-z0-9]+", "-", heading.lower()).strip("-")
+            url = f"file://{path}" + (f"#{anchor}" if anchor else "")
+            pages.append((f"DELFIN: {rel.rsplit('/', 1)[-1]} -- {heading}",
+                          url, heading + " " + body))
+    hits = _score_pages(query, pages, max_results)
+    for hit in hits:
+        hit["source"] = "docs:delfin"
+        hit["snippet"] = "DELFIN's own documentation: " + hit["snippet"]
+    return hits
+
+
+def _markdown_sections(text: str) -> list[tuple[str, str]]:
+    """``(heading, body)`` per Markdown heading; the text before the first
+    heading is filed under the file's own title."""
+    out: list[tuple[str, str]] = []
+    heading, body = "", []
+    for line in (text or "").splitlines():
+        if line.startswith("#"):
+            if heading or body:
+                out.append((heading or "opening", "\n".join(body)))
+            heading = line.lstrip("#").strip()
+            body = []
+        else:
+            body.append(line)
+    if heading or body:
+        out.append((heading or "opening", "\n".join(body)))
+    return out
 
 
 def docs_search(query: str, label: str, base: str, fetch: Callable,
@@ -168,13 +632,17 @@ def docs_search(query: str, label: str, base: str, fetch: Callable,
     # word many times.
     ranked = sorted(scores, key=lambda d: (len(matched[d]), scores[d]), reverse=True)
     hits = []
+    stemmed_words = {f for w in words for f in _stems(w)}
     for d in ranked[:max_results]:
         url = base + docnames[d] + ".html"
         best, best_overlap = "", 0
         for section, places in alltitles.items():
             for place in places:
                 if place and place[0] == d:
-                    overlap = len(set(terms(section)) & set(words))
+                    # Compare stems, not spellings: a heading says
+                    # "Optimization" where the question said "optimize".
+                    overlap = sum(1 for w in terms(section)
+                                  if set(_stems(w)) & stemmed_words)
                     if overlap > best_overlap:
                         best, best_overlap = (section, place[1]), overlap
         title = _plain(str(titles[d]))
@@ -259,6 +727,42 @@ def github_search(query: str, fetch: Callable, timeout_s: float,
     return hits
 
 
+def github_issue_search(query: str, fetch: Callable, timeout_s: float,
+                        max_results: int = 3) -> list[dict]:
+    """Issues and pull requests on GitHub (no key: ten searches a minute).
+
+    A program's error message is usually answered in its own tracker, not in
+    a repository description: "ORCA: the run aborted" was answered by
+    whichever repository the words happened to describe. Issues are asked
+    only where the question names a program, so an ordinary question does not
+    spend the rate limit on a tracker.
+    """
+    try:
+        url = "https://api.github.com/search/issues?" + urllib.parse.urlencode({
+            "q": query, "per_page": max(1, min(int(max_results), 10)),
+            "sort": "relevance"})
+        data = _json(fetch(url, timeout_s)[0])
+    except Exception:
+        return []
+    hits = []
+    for item in data.get("items") or []:
+        title = str(item.get("title") or "").strip()
+        link = str(item.get("html_url") or "")
+        repo = str((item.get("repository_url") or "").rsplit("/repos/", 1)[-1])
+        if not title or not link.startswith("https://github.com/"):
+            continue
+        state = str(item.get("state") or "")
+        comments = int(item.get("comments") or 0)
+        body = str(item.get("body") or "")[:200]
+        hits.append({"title": title[:200], "url": link,
+                     "snippet": (f"{repo}: {state}, {comments} comments"
+                                 + (f"; {body}" if body else ""))[:300],
+                     "source": "github:issues",
+                     "_quality": (1.0 if state == "closed" else 0.0)
+                     + min(2.0, comments / 5)})
+    return hits
+
+
 # -- the general web, when one of its engines answers ---------------------------
 
 def metasearch(query: str, timeout_s: float, max_results: int = 6) -> list[dict]:
@@ -289,25 +793,42 @@ def metasearch(query: str, timeout_s: float, max_results: int = 6) -> list[dict]
 # -- asking them together --------------------------------------------------------
 
 def gather(query: str, fetch: Callable, timeout_for: Callable[[], Optional[float]],
-           max_results: int = 8, extra: Optional[dict] = None) -> dict[str, list[dict]]:
+           max_results: int = 8, extra: Optional[dict] = None,
+           always: Optional[list[dict]] = None) -> dict[str, list[dict]]:
     """Ask every source that fits *query* at once; {source: hits}.
 
     ``timeout_for()`` gives each request what is left of the search's time
     limit (None: nothing is left, the request is not sent); the calling
     context is carried into the worker threads so that limit is the one the
-    whole search shares."""
+    whole search shares. ``always`` are hits already found (DELFIN's own
+    documentation, read from disk) which are returned under their own key
+    whatever the network does.
+    """
     qterms = set(terms(query))
     jobs: dict[str, Callable[[float], list[dict]]] = {}
     for label, base, keys in DOCS:
-        if qterms & keys:
+        if not qterms & keys:
+            continue
+        if label.startswith("CREST"):
+            jobs["CREST documentation"] = lambda t: crest_docs_search(query, fetch, t)
+        else:
             jobs[label] = (lambda t, label=label, base=base:
                            docs_search(query, label, base, fetch, t))
+    # An error string or a program's own words are answered by earlier
+    # questions, so those are asked with the narrowed text rather than with
+    # the whole paste ("ORCA terminated normally is missing ..." finds
+    # nothing as one long query).
+    asked = error_query(query) if names_error(query) else query
     for site, keys in SE_SITES:
         if not keys or qterms & keys:
             jobs[f"stackexchange:{site}"] = (lambda t, site=site:
-                                             stackexchange_search(query, site, fetch, t))
+                                             stackexchange_search(asked, site, fetch, t))
     jobs["github"] = lambda t: github_search(query, fetch, t)
+    if qterms & {w for _, _, keys in DOCS for w in keys}:
+        jobs["github:issues"] = lambda t: github_issue_search(asked, fetch, t)
     jobs["web"] = lambda t: metasearch(query, t, max_results)
+    for label, hits in (always or []):
+        jobs[label] = (lambda t, hits=hits: hits)
     jobs.update(extra or {})
 
     results: dict[str, list[dict]] = {}
