@@ -89,6 +89,160 @@ def _segments(command: str) -> list[list[str]]:
     return [s for s in segs if s]
 
 
+#: The ``git worktree`` sub-commands that change or delete a worktree's
+#: REGISTRATION under the shared ``<repo>/.git/worktrees/<name>``, or move
+#: its administrative link. ``list`` and ``add`` are not here: the first
+#: reads, the second creates a registration of its own.
+_WORKTREE_ADMIN_SUBCOMMANDS = frozenset({"prune", "remove", "move", "repair",
+                                        "unlock"})
+
+
+def _worktree_admin(words: list[str]) -> str:
+    """The ``worktree`` sub-command when *words* administers another
+    worktree, else ""."""
+    while words and "=" in words[0] and words[0].split("=", 1)[0].isidentifier():
+        words = words[1:]
+    if not words or os.path.basename(words[0]) != "git":
+        return ""
+    i = 1
+    while i < len(words) and words[i].startswith("-"):
+        # git's own options, with the value of the ones that take one.
+        if words[i] in ("-C", "-c", "--git-dir", "--work-tree", "--namespace") \
+                and i + 1 < len(words):
+            i += 2
+            continue
+        i += 1
+    if i >= len(words) or words[i] != "worktree":
+        return ""
+    rest = words[i + 1:]
+    sub = next((w for w in rest if not w.startswith("-")), "")
+    return sub if sub in _WORKTREE_ADMIN_SUBCOMMANDS else ""
+
+
+def worktree_admin_refusal(command: str) -> str:
+    """Why *command* would change a worktree's shared administration, or "".
+
+    A worktree's administrative entry lives under ``<repo>/.git/worktrees/
+    <name>``, which every checkout of that repository shares. ``prune``
+    deletes the entry of every worktree whose directory it cannot see, and
+    it is blind exactly where a swarm member runs: the cage's ``/tmp`` and
+    the member's home are fresh tmpfs, so a sibling's checkout reads as gone
+    and its registration goes with it -- the checkout then fails with
+    "fatal: not a git repository ... .git/worktrees/<name>" mid-work
+    (measured 2026-12-04: five members ran prune, two people's checkouts
+    broke). ``remove``, ``move``, ``repair`` and ``unlock`` act on the same
+    entries just as directly, so they are refused with it.
+
+    This is the text tier only: the mount keeps the other entries read-only
+    inside the cage, and the harness locks what it creates, so a spelling
+    this function has not thought of is still held.
+    """
+    for words in _segments(command):
+        if words and words[0] == "cd" and len(words) >= 2:
+            continue
+        sub = _worktree_admin(words)
+        if sub:
+            return (
+                f"`git worktree {sub}` changes a worktree's shared "
+                "registration under .git/worktrees/, and the harness owns "
+                "those: a prune cannot see a sibling's directory inside a "
+                "cage (its /tmp is a fresh tmpfs) and deletes the live "
+                "entry, which breaks that checkout mid-work. The harness "
+                "locks the worktrees it creates and removes them itself. "
+                "HINT: `git worktree list` reads them; to work on a branch "
+                "of your own, enter_worktree(base_ref=\"origin/main\") and "
+                "leave the removal to exit_worktree.")
+    return ""
+
+
+#: ``git config`` options that WRITE the file, including the ones that
+#: name which file. A plain ``git config <key> <value>`` writes too, and is
+#: matched separately (see :func:`repository_config_write_refusal`).
+_CONFIG_WRITE_LONG = ("--unset", "--unset-all", "--replace-all", "--add",
+                      "--rename-section", "--remove-section", "--edit")
+_CONFIG_FILE_OPTS = ("--local", "--worktree", "--file", "-f",
+                     "--global", "--system")
+
+
+def _config_write(words: list[str]) -> Optional[str]:
+    """The sub-command of a ``git config`` that writes the repository's
+    configuration, else None. Reads (``--get``, ``--list``, ``--get-all``)
+    and ``--unset-all``'s read-shaped cousins are left alone."""
+    while words and "=" in words[0] and words[0].split("=", 1)[0].isidentifier():
+        words = words[1:]
+    if not words or os.path.basename(words[0]) != "git":
+        return None
+    i = 1
+    while i < len(words) and words[i] in ("-C", "-c") and i + 1 < len(words):
+        i += 2
+    while i < len(words) and words[i].startswith("-") and words[i] not in ("config",):
+        i += 1
+    if i >= len(words) or words[i] != "config":
+        return None
+    rest = words[i + 1:]
+    if any(a in ("-l", "--list", "--get", "--get-all", "--get-regexp",
+                 "--get-urlmatch", "-e") and a != "-e" for a in rest):
+        return None
+    for a in rest:
+        if a in _CONFIG_WRITE_LONG:
+            return a
+    # `git config <key> [<value>]` -- a write when no read option was
+    # named and at least one non-option operand is present.
+    operands = [a for a in rest if not a.startswith("-")]
+    if operands and not any(a in _CONFIG_FILE_OPTS or a.startswith("--")
+                            for a in rest):
+        return operands[0]
+    return None
+
+
+def repository_config_write_refusal(command: str) -> str:
+    """Why *command* would rewrite a repository's git configuration, or "".
+
+    ``<repo>/.git/config`` is the same file for every worktree of the
+    repository. ``gc.worktreePruneExpire``, ``gc.pruneExpire``,
+    ``core.logAllRefUpdates``, a ``core.hooksPath`` -- one write there
+    applies to every checkout at once, including the ones other sessions
+    and the dashboard are running from, and it outlives the command that
+    made it. That is how one session turned the worktree prune back on for
+    everyone after it had been switched off (2026-12-04).
+
+    A read stays a read: ``--get``, ``--list`` and ``--get-regexp`` name no
+    write, and ``git config --get core.bare`` is not this rule's.
+
+    Two narrower rules answer first, and are left to do so. The keys a
+    command runs as a program are ``_git_program_config_write``'s, which
+    asks in every mode. A key whose VALUE removes the way back (a reflog
+    switch, a mirror push, a prune expiry) is ``reversibility``'s: it names
+    the specific consequence and, with it, the route that works, and a
+    generic "the harness owns the file" answer would replace that with
+    less. So this rule is the last one asked about a config write, and it
+    catches the writes those two do not consider dangerous -- which are
+    still shared state nobody but the harness should set.
+    """
+    try:
+        from . import reversibility as _reversibility
+    except Exception:
+        _reversibility = None
+    for words in _segments(command):
+        if words and words[0] == "cd" and len(words) >= 2:
+            continue
+        wrote = _config_write(words)
+        if wrote and _reversibility is not None:
+            if _reversibility.git_history_refusal(command):
+                return ""
+        if wrote:
+            return (
+                f"`git config {wrote}` writes the repository's configuration, "
+                "which every worktree of it shares: gc.worktreePruneExpire, "
+                "gc.pruneExpire and core.logAllRefUpdates there change what "
+                "happens to every member's checkout at once, and the write "
+                "outlives this command. The harness owns that file. HINT: "
+                "`git config --get <key>` and `git config --list` read it; "
+                "a setting that should change for one command goes in `git "
+                "-c <key>=<value> <command>`.")
+    return ""
+
+
 def _moves(words: list[str], cwd: Path) -> Optional[tuple[Path, str]]:
     """``(directory, sub-command text)`` when *words* is a branch move."""
     while words and "=" in words[0] and words[0].split("=", 1)[0].isidentifier():
@@ -134,9 +288,21 @@ def _moves(words: list[str], cwd: Path) -> Optional[tuple[Path, str]]:
 
 
 def refusal(command: str, cwd, *, shared: Optional[Iterable] = None) -> str:
-    """The refusal for *command* run in *cwd*, or ""."""
+    """The refusal for *command* run in *cwd*, or "".
+
+    Two rules, and the worktree one does not depend on *cwd* being a shared
+    checkout: a worktree's registration under ``.git/worktrees/`` is shared
+    by every checkout of ONE repository, whether or not that repository is
+    the one DELFIN runs from (a swarm works in the harness's repository, a
+    session in a user's). The branch-move rule does depend on it and is
+    answered second, so the message a caller gets is the one that applies
+    to what it asked.
+    """
     if "git" not in (command or ""):
         return ""
+    other = worktree_admin_refusal(command) or repository_config_write_refusal(command)
+    if other:
+        return other
     try:
         shared_tops = [Path(p).resolve() for p in
                        (shared if shared is not None else shared_checkouts())]
