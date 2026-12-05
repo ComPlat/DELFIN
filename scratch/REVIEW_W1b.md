@@ -120,13 +120,78 @@ probe bug was live (wrong `type` filter, wrong ML geometry) — the PASS run
 is on the corrected probe, same interpreter, same worktree code.
 
 ### Clause 4 — calibration prints organic and M-L sensitivity / false-alarm rates separately
-**Status: pending.**
-*(run: calibration script on a synthetic pool; check report fields)*
 
-### Clause 5 — FLOOR_PAD default matches the report; tests fast; diff clean
-**Status: pending.**
-*(run: compare default in code vs report text; run test suite timing)*
+**Status: PASS.**
+
+Run: `scratch/dryrun_w1_calib.py` (the build's synthetic-pool driver — 6
+structures: 5 clean organics + Ni(N)4 at the shipped median + one deliberately
+crushed C-C) calling `calibrate_short_bond_w1.main()` directly, switch ON,
+CI interpreter, no crystal data. Output:
+
+```
+FLAG RATE on crystals  : 1/6 = 16.67 %   (target: ~0 ...)
+  per-bond too-short   : 1  (organic 1, M-L 0)   systematic centres: 0
+  flags per flagged crystal: min 1, median 1, max 1
+  org_crushed: 1 flags (C-C1 1.1646A<1.325A)
+SENSITIVITY (0.35 A shortening of one typical bond, re-run) : 5/6 = 83.33 %
+  (target: 100 %; organic 5, M-L 0)
+```
+
+**Separate organic / M-L accounting, both places** (code:
+`calibrate_short_bond_w1.py:189-215`):
+
+- **False-alarm side:** `n_org` / `n_ml` counted per flag `source`
+  ("organic 1, M-L 0" above) plus `n_sys` for systematic centres.
+- **Sensitivity side:** `sens_hit_by` splits hits into
+  `organic {sens_hit_by['org']}, M-L {sens_hit_by['ml']}` and prints both.
+
+**The numbers are internally honest.** The 16.67 % flag rate is the crushed
+C-C in the synthetic pool — a true positive the report names explicitly
+(`org_crushed: 1 flags (C-C1 1.1646A<1.325A)`); the NOTE tells the coordinator
+which knob to raise. The 5/6 sensitivity is the documented wide-Ni-N-sigma
+single-bond case: `mu - lo = 0.406` Å (Ni-N floor 1.639, median 2.045), so a
+0.35 Å shortening of ONE Ni-N lands above the floor — the same known
+exception PR_W1.md states, exposed in the report rather than hidden.
+
+### Clause 5 — FLOOR_PAD default is as the report says; tests fast; diff clean
+
+**Status: PASS.**
+
+- **FLOOR_PAD default `0.0`**: `too_short_bond_w1.py:93` (`FLOOR_PAD = 0.0`)
+  matches PR_W1.md's table ("extra margin below the band low edge before part
+  (a) fires"). The calibration script's `--floor-pad` default carries the same
+  constant (`calibrate_short_bond_w1.py:138`, `default=FLOOR_PAD` — one source
+  of truth, no drift). Verified live in the Clause 4 run output:
+  `thresholds: FLOOR_PAD=0.0 ML_SYS_MARGIN=0.25 ML_SYS_MIN_BONDS=3`,
+  matching the PR table.
+- **Tests fast:** the W1 switch suite runs in seconds (RDKit-embed + detector;
+  no ORCA/xtb, no crystal data). The Clause 1 and 3 probes ran in 7.0 s /
+  3.5 s under `nice -n 15`, single process, ≤4 cores.
+- **Nothing unrelated in the diff:** `git diff weddell2/dev...HEAD --name-only`
+  lists exactly 9 files — detector, wiring, calibration script, W1 tests, PR
+  doc, 4 scratch probes. The always-on `too_short_bonds.py` is unchanged
+  (Clause 2 verified its floor fallback is read-only).
 
 ## Verdict
 
-*(pending — filled after all clauses)*
+**approve with risks.**
+
+All five clauses pass on runs executed in this review (Clause 1 byte-identity,
+Clause 2 universality, Clause 3 four bond classes, Clause 4 separate rates,
+Clause 5 defaults + bounded diff). Residual risks:
+
+1. **Crystal-rate acceptance is deferred to the coordinator's real run.** The
+   synthetic pool is 6 structures, and the 16.67 % "flag rate" is a true
+   positive; the real "no new false alarms on crystals" acceptance needs the
+   coordinator's calibration run on the real crystal pool (the script prints
+   which knob to raise: `FLOOR_PAD`, `ML_SYS_MARGIN`).
+2. **Wide-band single-bond blindness is by design but must stay named:**
+   Fe–N, Mn–N, Mo–O, Ni–N, V–O, W–O single-bond 0.35 Å defects are not hard
+   findings (inside real-bond variability); only the coordinated sphere
+   fires. PR_W1.md documents this; the calibration M-L sensitivity (M-L 0 of
+   1) reflects it.
+3. **Merged-verdict `type` is not the W1 type** when dedup merges the W1
+   finding with an always-on finding on the same atoms (`core_bond` labels
+   it; `sources`/`types` carry the W1 axis). Anything downstream that
+   filters findings by `type` alone must read `sources`/`types` too — worth
+   checking in the W15 reviewer's harness.
