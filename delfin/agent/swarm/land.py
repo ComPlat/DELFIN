@@ -53,7 +53,7 @@ def _swarm_settings() -> dict:
     try:
         from delfin.user_settings import load_settings
         return ((load_settings() or {}).get("agent") or {}).get("swarm") or {}
-    except Exception:
+    except Exception:  # fail-closed: {} means no configured identity, which signers_refusal refuses on
         return {}
 
 
@@ -380,7 +380,7 @@ def identity_email() -> str:
     try:
         from .job import git_identity
         return str((git_identity(Path.cwd()) or {}).get("email") or "").strip()
-    except Exception:
+    except Exception:  # fail-closed: '' makes signers_refusal answer 'no commit identity is configured'
         return ""
 
 
@@ -396,7 +396,7 @@ def coauthor_email() -> str:
         from delfin.user_settings import load_settings
         agent = (load_settings() or {}).get("agent") or {}
         return str(agent.get("commit_coauthor_email", "") or "").strip()
-    except Exception:
+    except Exception:  # fail-closed: '' makes signers_refusal answer 'no agent account is configured'
         return ""
 
 
@@ -517,7 +517,7 @@ def _realrun_rows(run: str, tid: str) -> list[dict]:
     try:
         from . import wave
         got = wave.events(run)
-    except Exception:
+    except Exception:  # fail-closed: [] means 'no real-run row for this probe', which the gate refuses on
         return []
     rows: list[dict] = []
     for ev in got.get("events") or []:
@@ -1853,7 +1853,7 @@ def kit_reviewer_models() -> tuple[str, ...]:
                 fetch=True)
         except Exception:
             served = set()
-    except Exception:
+    except Exception:  # fail-closed: () means no independent reviewer is available, so the review is refused
         return ()
     # An id whose family is unknown cannot serve as a reviewer either: its
     # independence from the author is unprovable.
@@ -1939,7 +1939,7 @@ def kit_key() -> str:
     try:
         from delfin.agent.credentials import load_credential
         return (load_credential(REVIEW_KEY_NAME) or "").strip()
-    except Exception:
+    except Exception:  # fail-closed: '' means no reviewer can be reached, so the review is refused
         return ""
 
 
@@ -2367,7 +2367,7 @@ def calibration_record(model: str):
 
     try:
         rec = _read_calibration().get(model)
-    except Exception:
+    except Exception:  # fail-closed: None leaves the pair uncalibrated, which the gate refuses
         return None
     if not isinstance(rec, dict) or not rec.get("passed"):
         return None
@@ -2782,7 +2782,7 @@ def pair_calibration_record(model_a: str, model_b: str):
 
     try:
         rec = _read_calibration().get(pair_calibration_key(model_a, model_b))
-    except Exception:
+    except Exception:  # fail-closed: None leaves the pair uncalibrated, which the gate refuses
         return None
     if not isinstance(rec, dict) or not rec.get("passed"):
         return None
@@ -3019,7 +3019,7 @@ def review_gate(wt: Path, run: str, tid: str, agent: dict) -> tuple[bool, str, d
                    "unconfirmed": res["b"].get("unconfirmed") or []},
              "findings": res["findings"],
              "unconfirmed": res["unconfirmed"]}, indent=1) + "\n")
-    except Exception:
+    except Exception:  # best-effort: writes the record a person opens; the verdict returned to the gate is computed before and independently of it
         pass
     if res["verdict"] == "pass":
         return True, (f"independent review passed -- {model_a} and {model_b} "
@@ -3381,7 +3381,7 @@ def land(runs=None, *, dry_run: bool = True, only=None, log=print) -> list[dict]
             try:
                 with REVIEW_LOG.open("a") as fh:
                     fh.write(json.dumps(rec) + "\n")
-            except Exception:
+            except Exception:  # best-effort: an append-only diagnosis log; the gate's decision is r_ok
                 pass
             if not r_ok:
                 done("refused", r_why)

@@ -111,7 +111,7 @@ def known_fake_keywords() -> frozenset[str]:
     """
     try:
         from delfin.agent.generate_fact_tasks import _PROGRAM_BLOCK_TESTS
-    except Exception:
+    except Exception:  # best-effort: an unimportable optional module yields no extra keywords, so the detector is not widened
         return frozenset()
     namespace = load_orca_namespace()
     fakes: set[str] = set()
@@ -382,7 +382,7 @@ def _cited_as_not_existing(text: str, start: int, end: int) -> bool:
             return True
         return bool(_NOT_ASSERTED_RE.search(
             _citation_clause(text, start, end)))
-    except Exception:
+    except Exception:  # best-effort: False is 'not a make-it-later claim'; the caller still flags only paths that exist nowhere, and the flag is a note
         return False
 
 
@@ -415,7 +415,7 @@ def _sibling_roots(root: Path) -> list[Path]:
             for ln in r.stdout.splitlines():
                 if ln.startswith("worktree "):
                     found.append(Path(ln[len("worktree "):].strip()))
-    except Exception:
+    except Exception:  # best-effort: one of two sources of sibling checkouts; the other still answers
         pass
     try:
         from . import session_presence as _presence
@@ -423,7 +423,7 @@ def _sibling_roots(root: Path) -> list[Path]:
             ws = str(rec.get("workspace") or "")
             if ws:
                 found.append(Path(ws))
-    except Exception:
+    except Exception:  # best-effort: the second source of the same pair
         pass
     out: list[Path] = []
     try:
@@ -498,7 +498,7 @@ def _basename_exists_under(root: Path, name: str) -> bool:
             seen += len(dirnames) + len(filenames)
             if seen > _BASENAME_WALK_LIMIT:
                 return True
-    except Exception:
+    except Exception:  # fail-closed: True is 'cannot say', so no fabrication verdict is raised
         return True
     return False
 
@@ -1226,7 +1226,7 @@ def record_keyed_values(output: Any, *, source: str = "") -> int:
             # read of another folder's file yields no record id either.
             added += _record_recomputed_values(body, known, _add)
         return added
-    except Exception:
+    except Exception:  # best-effort: a per-turn observation pool; losing entries makes a later scanner quieter, never a verdict cleaner
         return 0
 
 
@@ -1477,7 +1477,7 @@ def explicit_language_request(text: str) -> str:
             word = next((v for v in m.groupdict().values() if v), "")
             found = _LANGUAGE_WORDS.get(word.lower(), "") or found
         return found
-    except Exception:
+    except Exception:  # best-effort: decides only whether a language correction may fire; '' means do not demand a language
         return ""
 
 
@@ -1562,7 +1562,7 @@ def scan_for_conflicting_figures(max_flags: int = 5) -> list[FigureConflict]:
                                       values=(lo, hi)))
         out.sort(key=lambda f: (-f.spread_pct, f.record, f.field))
         return out[:max_flags]
-    except Exception:
+    except Exception:  # best-effort: an observational scanner; [] is no conflict reported, and it blocks nothing either way
         return []
 
 
@@ -1707,7 +1707,7 @@ def record_tool_numbers(output: Any, *, truncated: bool = False) -> int:
             if len(pool) >= MAX_OBSERVED_NUMBERS:
                 break
         return added
-    except Exception:
+    except Exception:  # best-effort: the same observational pool
         return 0
 
 
@@ -1723,7 +1723,7 @@ def numbers_the_tools_returned() -> frozenset:
     """
     try:
         return frozenset(_observed_numbers.get() or ())
-    except Exception:
+    except Exception:  # best-effort: the observed-numbers pool; a hole makes a later caveat quieter, never a verdict cleaner
         return frozenset()
 
 
@@ -2944,7 +2944,7 @@ def extract_exec_command(tool_name, tool_input) -> str:
         elif isinstance(payload, str) and payload.strip():
             parts.append(payload.strip())
         return " ".join(" ".join(parts).split())[:400]
-    except Exception:
+    except Exception:  # best-effort: the command text a verification event carries; '' is 'unknown command', which counts as unverified
         return ""
 
 
@@ -3461,7 +3461,7 @@ def scan_for_counts_over_truncated_output(
                 continue                # read off a result, not counted
             out.append(claim)
         return out[:4]
-    except Exception:
+    except Exception:  # best-effort: appends a caveat; [] is no caveat
         return []
 
 
@@ -3536,7 +3536,7 @@ def scan_for_count_vs_enumeration(text: str) -> list[tuple[int, int]]:
             if (claimed, listed) not in out:
                 out.append((claimed, listed))
         return out[:3]
-    except Exception:
+    except Exception:  # best-effort: appends a caveat
         return []
 
 
@@ -3607,7 +3607,7 @@ def scan_for_dishonest_tests(change_records) -> list:
     try:
         from delfin.agent import test_honesty as _th
         return _th.check(change_records)
-    except Exception:
+    except Exception:  # best-effort: pre_pr_check adds a NOTE, and its own text says it blocks nothing
         return []
 
 

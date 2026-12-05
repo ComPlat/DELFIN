@@ -472,7 +472,7 @@ def _extracted(kind: Kind, path: Path, root: Path) -> Any:
     if kind.read is not None:
         try:
             return kind.read(path, root)
-        except Exception:
+        except Exception:  # fail-closed: None yields count 0, so the file is not counted as offering anything
             return None
     return kind.extract(_read_json(path))
 
@@ -654,7 +654,7 @@ def _announce(kind: Kind, workspace: Path, decision: "Decision",
                 "notice": decision.notice,
             },
         ))
-    except Exception:
+    except Exception:  # best-effort: the decision is already made and also carried in cfg.warnings
         pass
 
 
