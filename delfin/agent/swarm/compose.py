@@ -229,7 +229,9 @@ a guard let tool arguments, a redaction and a security-posture check through \
 unread.""",
     "J": """A TEST PROVES THE CHANGE OR IT IS NOT A TEST. Every new test is \
 RED on the base for the reason it states (run it there and say so in \
-scratch/PR.md); it drives the real component when the claim is about that \
+scratch/PR.md -- a copy of the base is `mkdir -p /tmp/<you>-base && git \
+archive <base> | tar -x -C /tmp/<you>-base`; a second `git worktree add` is \
+refused in your cage); it drives the real component when the claim is about that \
 component (a fake that behaves unlike the adapter proves the fake); and it \
 passes on any machine: no live repository state, no host cage, network or \
 service, no skip that hides the claim. Seven pull requests in one day shipped \

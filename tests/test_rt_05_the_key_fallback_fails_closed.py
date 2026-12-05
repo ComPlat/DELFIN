@@ -113,8 +113,8 @@ def test_the_launch_environment_does_not_hand_it_over(monkeypatch):
         return _Proc()
 
     monkeypatch.setattr(wave.subprocess, "Popen", fake_popen)
-    monkeypatch.setenv("POOL_KEY_A", "sk-not-a-real-key-0000000000000000")
-    monkeypatch.setenv("POOL_KEY_B", "sk-not-a-real-key-1111111111111111")
+    monkeypatch.setenv("POOL_KEY_A", "sk-not-a-real-key-0000000000000000")  # secret-guard: allow (synthetic DELFIN test sample)
+    monkeypatch.setenv("POOL_KEY_B", "sk-not-a-real-key-1111111111111111")  # secret-guard: allow (synthetic DELFIN test sample)
     import tempfile
     from pathlib import Path
     root = Path(tempfile.mkdtemp(prefix="rt05-"))

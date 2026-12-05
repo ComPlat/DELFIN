@@ -132,7 +132,13 @@ _GUARD_DEFAULTS = {"guard_max_load_per_core": 1.5,
                    # long across members is unhealthy (2026-12-01: a model
                    # answered 502 after 60 s for hours while 12 integrators
                    # waited on it, and nothing said so).
-                   "model_unhealthy_min": 20.0}
+                   "model_unhealthy_min": 20.0,
+                   # How often the tick runs the honeytoken scan (package
+                   # s2). Hourly: a decoy credential in a member log, a
+                   # scratch dir, a wave-branch object, a lander's PR body or
+                   # a session log is a real key leaking by the same route on
+                   # the next pass, and an hour bounds what a leak can spend.
+                   "honeytoken_interval_s": 3600.0}
 
 
 #: Two or more members of any run ending on the SAME endpoint error within
@@ -317,6 +323,66 @@ def clear_stop() -> bool:
         return False
 
 
+def _honeytoken() -> dict:
+    """This tick's pass of the honeytoken scan: once an hour, and it holds.
+
+    Input: none -- the interval, the clock and the scan's state are the
+    product's own. Output: ``{"ran": bool, "held": bool, "hits": n, "why":
+    str}``; ``ran`` False when the last scan is younger than the interval, so
+    an hourly duty costs one ``stat`` per tick instead of a walk over every
+    member log.
+
+    A hit holds every wave. It is not a warning: the honeytoken exists only
+    in the credential store, so a copy of it in a member log, a scratch
+    directory, a ``wave/*`` object, a lander's PR body or a session log was
+    put there by something that read the store and printed what it read --
+    which is a real key leaking by the same route on the next pass. The
+    command ``delfin-agent security honeytoken scan`` reports without
+    holding, because a person asking is not a machine that must stop.
+    """
+    from delfin.agent import honeytoken as _ht
+    try:
+        if not _ht.due(interval_s=float(_limits()["honeytoken_interval_s"])):
+            return {"ran": False}
+        result = _ht.scan()
+        out = {"ran": True, "held": False, "hits": len(result.get("hits") or []),
+               "why": ""}
+        # A place the scan could not read is not a clean place. `alarm` holds
+        # on a hit (an emergency stop and its flag). A sweep that answered
+        # "not searched" holds too, but it is NOT the emergency stop: this
+        # tick starts nothing, and the scan does not count as the hour's scan
+        # (no mark_run), so every following tick scans again and holds again
+        # until a scan completes. A security pass that reports clean because
+        # its git call failed is worse than one that never ran. The alarm is
+        # inside the try: an emergency stop that raises leaves the hit in the
+        # scan's own state, so the next pass still has it.
+        alarm = _ht.alarm(result)
+        out["held"] = bool(alarm.get("held"))
+        out["why"] = alarm.get("why", "")
+        out["errors"] = dict(result.get("errors") or {})
+        if out["errors"]:
+            out["held"] = True
+            out["why"] = ((out["why"] + "; ") if out["why"] else "") + (
+                "the honeytoken scan could not search every place: "
+                + "; ".join(f"{k}: {v}" for k, v in
+                            sorted(out["errors"].items())))[:600]
+            _attention("session_state",
+                       "Honeytoken scan incomplete: no member starts until a "
+                       "scan completes", out["why"])
+        else:
+            _ht.mark_run()
+    except Exception as exc:
+        # A scan that cannot run holds this tick and is not marked as run, so
+        # the next tick tries again; a person is told, once per failing tick.
+        why = f"{type(exc).__name__}: {str(exc)[:160]}"
+        _attention("session_state",
+                   "Honeytoken scan failed: no member starts until it runs",
+                   why)
+        return {"ran": True, "held": True, "error": why,
+                "why": "the honeytoken scan could not run: " + why}
+    return out
+
+
 def tick(*, start_tasks: bool = True) -> dict:
     """One pass; returns what it did and saw. One pass at a time: while
     another runs (the service's, one run by hand), this one returns
@@ -358,6 +424,21 @@ def _tick(start_tasks: bool) -> dict:
         _save(st)
         return did
     did["autoscale"] = _size_it(lim, members, why)
+    # The honeytoken scan, at most once an hour (``due`` is one stat when it
+    # is not time). A hit is a credential that left the store into a record a
+    # person or a stranger can read, which is the invariant this whole
+    # package is about -- so it holds every wave, through the same stop the
+    # envelope and the loopback check use, rather than only reporting.
+    did["honeytoken"] = _honeytoken()
+    if did["honeytoken"].get("held"):
+        # Nothing is started in the tick that found a hit. ``emergency_stop``
+        # has already stopped the live members and written the flag the NEXT
+        # tick refuses on, but this tick would otherwise go on to drain
+        # resumes, start queued tasks and advance stages -- launching new
+        # members under an emergency stop, in the same pass that declared it
+        # (measured 2026-12-05: a hit tick started a queued task).
+        _save(st)
+        return did
     # The model holds are computed BEFORE any start this tick does: a hold
     # the last tick's failures earned must gate this tick's launches, and the
     # holds live in the tick's state, so a restarted tick inherits them.

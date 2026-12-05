@@ -162,10 +162,19 @@ def test_the_specialist_can_actually_call_the_tools_it_lists(home):
 # ---------------------------------------------------------------------------
 
 def test_the_ops_server_registers_the_five_tools():
+    """The five reading/writing ELN tools, plus ``eln_upload_run``.
+
+    The upload is the run's route to the same approved-write ledger: it is
+    registered the same way and is NOT part of ``eln_tools.TOOL_NAMES`` (it
+    hands to ``delfin.lab.tools``), so it is asserted here by name rather
+    than folded into ``EXPECTED`` -- a name in ``EXPECTED`` with no branch in
+    ``eln_tools.execute`` is exactly the "Unknown tool" defect this file
+    opens with.
+    """
     server = (REPO / "delfin" / "ops_server" / "server.py").read_text(
         encoding="utf-8")
     registered = set(re.findall(r'mcp\.tool\(name="(eln_[a-z_]+)"\)', server))
-    assert registered == EXPECTED, registered
+    assert registered == EXPECTED | {"eln_upload_run"}, registered
 
 
 def test_the_draft_tool_is_not_host_gated_like_a_calculation():
@@ -426,12 +435,11 @@ def test_control_the_lab_tools_still_block_in_plan_mode():
     shared dispatcher.
 
     The name set is the full documented one, ``lab_run`` included: the
-    workflow runner is the lab's sixth tool, added by the workflow package
-    that lands alongside this one. Asserting the five-name set from before
-    it is red on the bundle and green on the base -- a control that fails
-    for a reason on neither branch is measuring the merge, not the ELN.
-    Equality is kept rather than a subset check, so a tool that disappears
-    or a stray name that appears is still caught.
+    workflow runner is the lab's sixth tool. The run UPLOAD is deliberately
+    not here -- it belongs to the ELN family (it writes to the ELN, not to a
+    device, and needs no lab manifest) and is registered as ``eln_upload_run``
+    beside ``eln_draft``. Equality is kept rather than a subset check, so a
+    name that disappears or a stray one that appears is still caught.
     """
     from delfin.lab import safety  # noqa: F401  (the module the kernel lives in)
     from delfin.lab.tools import TOOL_NAMES as LAB_NAMES

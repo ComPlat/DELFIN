@@ -167,6 +167,7 @@ class FakeELN:
         self.upload_chunks: dict = {}
         self.uploaded: list = []
         self.attached: list = []
+        self.research_plans: list = []
         self.deleted: list = []
 
     # -- fixtures ---------------------------------------------------------
@@ -242,6 +243,24 @@ class FakeELN:
 
         if path.startswith("/api/v1/reactions/") and method == "GET":
             return self._one("reactions", self.reactions, path)
+
+        if path == "/api/v1/research_plans" and method == "POST":
+            # research_plan_api.rb: creates under ``collection_id`` and
+            # answers ``{research_plan: {...}}`` (research_plan_entity.rb).
+            # Added for the run upload, which is the first caller to send
+            # this create; without it the run's plan could only be asserted
+            # on the request, never on a server that held it.
+            collection = payload.get("collection_id")
+            if collection is not None and not self._writable(collection):
+                return self._json(403, {"error": "403 Forbidden"})
+            self.next_id += 1
+            row = {"id": self.next_id, "type": "research_plan",
+                   "name": payload.get("name"),
+                   "short_label": f"RP{self.next_id}",
+                   "body": payload.get("body"),
+                   "collection_id": collection}
+            self.research_plans.append(row)
+            return self._json(200, {"research_plan": row})
 
         if path == "/api/v1/reactions" and method == "POST":
             collection = payload.get("collection_id")
