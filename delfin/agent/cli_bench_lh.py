@@ -31,6 +31,7 @@ task description the run never saw.
 from __future__ import annotations
 
 import json
+import tempfile
 from pathlib import Path
 
 __all__ = ["cli", "cmd_export", "cmd_grade"]
@@ -106,10 +107,29 @@ def cmd_export(args) -> int:
 
 
 def cmd_grade(args) -> int:
-    """``bench lh grade`` — replay a transcript and grade it in a workspace."""
+    """``bench lh grade`` — replay a transcript and grade it in a workspace.
+
+    The replay writes through the three REAL record writers
+    (``turn_metrics``, ``tool_trace``, ``compaction_log``), which append to
+    whatever store this process resolves. Graded in the operator's own home,
+    a grade therefore appended a second copy of the session's records to the
+    store that was already there, and the next grade of the same transcript
+    read BOTH copies: measured on this branch before the redirect -- a second
+    grade of a 120-call transcript reported ``tool_calls`` 240 and
+    ``redone_work`` 118, and was rejected for work the run never redid.
+
+    So the whole replay runs under a private state directory of its own
+    (``RedirectedUserState``), which also means a grade reads none of the
+    operator's records. Nothing is copied in or out: the grade's INPUT is the
+    transcript and its OUTPUT is the workspace, so the redirect costs the
+    verdict nothing -- asserted by the test that grades one transcript twice
+    and demands the same numbers both times.
+    """
+    from . import state_paths
     from .longhorizon import runner
 
     task_id = str(getattr(args, "task_id", "") or "").strip()
+
     transcript_path = Path(getattr(args, "transcript", "") or "").expanduser()
     workspace = Path(getattr(args, "workspace", "") or "").expanduser()
     if not task_id:
@@ -141,11 +161,28 @@ def cmd_grade(args) -> int:
         except (OSError, ValueError) as exc:
             print(f"ERROR: unreadable seed file {seed_file}: {exc}", file=_err())
             return 2
+
+    # The replay runs in a private state directory of its own: see the
+    # docstring. ``mkdtemp`` so two grades in one process cannot share it,
+    # and removed afterwards whatever the outcome -- it holds nothing the
+    # grade has not already reduced into ``payload``.
+    scratch_home = Path(tempfile.mkdtemp(prefix="delfin-lh-grade-"))
+    # A session id of this grade alone. ``run_task`` defaults to the shared
+    # name "replay", so two grades in one state directory would read each
+    # other's records; the private directory already separates processes,
+    # and this separates the grades inside one.
+    grade_session = f"grade-{scratch_home.name}"
     try:
-        payload = runner.run_task(task_id, transcript, seeded=seeded)
-    except KeyError as exc:
-        print(f"ERROR: {exc}", file=_err())
-        return 2
+        with state_paths.RedirectedUserState(scratch_home):
+            try:
+                payload = runner.run_task(task_id, transcript, seeded=seeded,
+                                          session=grade_session)
+            except KeyError as exc:
+                print(f"ERROR: {exc}", file=_err())
+                return 2
+    finally:
+        import shutil
+        shutil.rmtree(scratch_home, ignore_errors=True)
 
     try:
         workspace.mkdir(parents=True, exist_ok=True)
