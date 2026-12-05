@@ -176,7 +176,12 @@ def test_a_checked_scheme_files_the_approval_with_its_provenance(home):
     out = _draft_call(fake, scheme=VALID_SCHEME)
     assert out.get("code") == "needs_approval", out
     body = out["draft"]["body"]
-    check = body["scheme_check"]
+    # The verdict does NOT ride in the body the create endpoint receives
+    # (f991 item 4): the endpoints understand name/collection_id/
+    # materials/body only, and a verdict travelling in caller-supplied
+    # fields is a forgeable one. It travels with the ANSWER instead...
+    assert "scheme_check" not in body
+    check = out["scheme_check"]
     assert check["ok"] is True
     assert check["source"] == "page 3, scheme 2"
     # the verdict names every structure with a canonical SMILES and a
@@ -184,7 +189,8 @@ def test_a_checked_scheme_files_the_approval_with_its_provenance(home):
     prod = check["species"]["products"][0]
     assert prod["canonical_smiles"] and prod["formula"] == "C8H10"
     assert prod["charge"] == 0
-    # the ledger record the person runs `eln show` on carries the source
+    # ...and into the LEDGER record the person runs `eln show` on, which
+    # carries the source and the checked flag through the non-body channel.
     rows = eln_write.pending()
     assert len(rows) == 1
     assert rows[0].get("scheme_source") == "page 3, scheme 2"
@@ -196,7 +202,7 @@ def test_the_note_says_atom_counts_are_not_expected_to_balance(home):
     of the verdict, so nobody 'fixes' a pass by adding phantom products."""
     fake = FakeELN()
     out = _draft_call(fake, scheme=VALID_SCHEME)
-    assert "atom counts" in out["draft"]["body"]["scheme_check"]["note"]
+    assert "atom counts" in out["scheme_check"]["note"]
     out2 = _draft_call(fake, scheme={"reactants": ["CCO"],
                                      "products": ["C1CC"]})
     assert "atom counts" in json.dumps(out2["scheme_check"])

@@ -197,6 +197,9 @@ def test_the_kept_one_account_defaults_give_only_allow_listed_keys(tmp_path):
         "paths": {"calculations_dir": "/home/other/calc"},
         "ui": {"first_start": {"at": "x"}, "tabs": {"order": ["agent"]}},
     }))
+    # The script ignores a group- or world-writable defaults file; the mode
+    # must not depend on this machine's umask (002 on some hosts).
+    base.chmod(0o644)
     out = tmp_path / "settings-defaults.json"
     r = subprocess.run(["python3", "-I", "-", str(agent_conf), str(tabs_conf), str(dashboard), str(out), str(base)],
                        input=py, capture_output=True, text=True, timeout=30, env=child_env(tmp_path))

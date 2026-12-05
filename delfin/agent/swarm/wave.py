@@ -77,6 +77,11 @@ _DEFAULTS = {
     # members use, so a provider's rate limit is shared over its keys. The
     # values stay in the credential store; the state records the name only.
     "key_pool": {},
+    # Operator grants for real runs (``realrun.resolve_grants``): a name ->
+    # {"waves": [...], "credentials": [NAMES], "hosts": [...], "env": {...}}.
+    # A member asks for one by name; only what is written HERE is honoured,
+    # for the runs listed, with credential names from a fixed list in code.
+    "realrun_grants": {},
     # Files no member may ever see (matched case-insensitively against each
     # tracked path and its file name). A repository that TRACKS one is not
     # handed to members at all: a worktree carries it, and even a file left
@@ -466,9 +471,15 @@ def policy_cap(provider: str, cfg: dict | None = None) -> tuple[bool, str]:
     n = sum(1 for m in live if m["provider"] == provider)
     if n >= cap:
         return False, f"provider {provider} at its cap ({n}/{cap} live)"
-    max_live = int(cfg.get("max_live") or 0)
+    # ``live_cap`` is the person's ``max_live``, or the allowance autoscale
+    # decided from what the members measured, whichever is smaller -- the
+    # same number ``start`` honours. Reading the raw ``max_live`` here let a
+    # resume launch past the decided size (review 2026-12-03: max_live 0
+    # meant "no limit" to this line while the tick had decided on 2).
+    from . import autoscale
+    max_live = autoscale.live_cap(cfg)
     if max_live and len(live) >= max_live:
-        return False, f"max_live {max_live} reached ({len(live)} live)"
+        return False, f"size cap {max_live} reached ({len(live)} live)"
     return True, ""
 
 
@@ -1014,6 +1025,17 @@ def _refuse_on_a_login_node() -> None:
 
 # -- the verbs ---------------------------------------------------------------------
 
+def _sweep_real_runs() -> list:
+    """The real runs' leftover temporary trees removed
+    (``realrun.sweep_stale_run_dirs``); never raises. Called at each wave start and
+    on each tick (``guard``)."""
+    try:
+        from . import realrun
+        return realrun.sweep_stale_run_dirs()
+    except Exception:
+        return []
+
+
 def start(run: str, tasks: list[dict], repo: str | Path, *, parallel: int | None = None,
           wait: bool = True, poll_s: float = 30.0) -> dict:
     """Start the run's tasks as they become ready, at most ``parallel`` at a
@@ -1021,6 +1043,7 @@ def start(run: str, tasks: list[dict], repo: str | Path, *, parallel: int | None
     started. A task already in the state is not started twice, so a start
     after an interruption continues. Returns ``{"started": [...], "waiting": [...]}``."""
     _refuse_on_a_login_node()
+    _sweep_real_runs()
     tasks = validate_tasks(tasks)
     repo = Path(repo).resolve()
     _git(repo, "rev-parse", "--git-dir")
@@ -1076,6 +1099,11 @@ def start(run: str, tasks: list[dict], repo: str | Path, *, parallel: int | None
         running = [a for a in st["agents"].values() if alive(a["pid"])]
         launched = False
         everyone = live_members()
+        # Re-read the decided size on every turn of the wait loop: the tick
+        # may raise or lower the allowance while this call waits, and a size
+        # read once before the loop would hold this start to the old number
+        # until it gave up (review 2026-12-03).
+        max_live = autoscale.live_cap(cfg)
         # A queued resume holds a claim on the next free place OF ITS
         # PROVIDER: a fresh start of a queued task on that provider does not
         # take the last place from a member whose work is being continued

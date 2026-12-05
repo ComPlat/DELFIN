@@ -630,7 +630,10 @@ def _real_run_then_resume(run: str, tid: str, busy: set) -> None:
                 note = _READ_YOUR_RUNS
                 rc = "0"
             except Exception as exc:          # a refused request is the member's to fix
-                note = (f"Your scratch/realrun.json could not be run: {exc}. Fix it and end "
+                # Redacted of every key the harness holds: a refusal is the
+                # member's to read, and its text was made outside the run.
+                note = (f"Your scratch/realrun.json could not be run: "
+                        f"{realrun.redact_note(exc)}. Fix it and end "
                         "your turn; the runs are made for you.")
                 rc = "1"
                 res = None

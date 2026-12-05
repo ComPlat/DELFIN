@@ -2017,7 +2017,18 @@ def tool_eln_draft(element: str = "", name: str = "",
     if collection_id:
         args["collection_id"] = collection_id
     if materials:
-        args["materials"] = materials
+        # Parsed, like `scheme` below, because this signature declares it a
+        # JSON object and a string reached _draft as a value the mismatch
+        # check cannot read (it returned [] for a non-dict) and draft_body
+        # cannot use (it drops one). The draft was then filed with NO
+        # materials and NO refusal, and the approval text showed no counts
+        # -- quieter than a wrong draft. A malformed string is answered, not
+        # dropped.
+        try:
+            args["materials"] = json.loads(materials)
+        except ValueError as exc:
+            return _dumps({"error": f"materials must be a JSON object: {exc}",
+                           "code": "bad_materials"})
     if scheme:
         try:
             args["scheme"] = json.loads(scheme)

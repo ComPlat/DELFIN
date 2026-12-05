@@ -233,7 +233,11 @@ def _urlopen_send(method: str, url: str, body: Optional[bytes],
     opener = (urllib.request.build_opener(urllib.request.ProxyHandler({}))
               if is_loopback(url) else None)
     try:
-        with (opener or urllib.request).open(req, timeout=timeout) as resp:
+        # build_opener() returns an OpenerDirector (.open); the module's own
+        # entry point is urlopen -- the module has no .open, so a remote ELN
+        # was never reached before this distinction (measured 2026-12-04).
+        send = opener.open if opener is not None else urllib.request.urlopen
+        with send(req, timeout=timeout) as resp:
             return int(resp.status), _kept(resp.headers), resp.read()
     except urllib.error.HTTPError as exc:
         # The server answered; its status and body are the answer.
