@@ -1,0 +1,60 @@
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -115,7 +115,7 @@
+         # numpy 2 and nothing would notice a break of the 1.x line.
+         run: |
+           python -m pip install -c .github/ci/constraints-ci.txt --upgrade pip
+-          pip install -e ".[agent,docs,dev]" "numpy<2"
++          pip install -e ".[full,dev]" "numpy<2"
+ 
+       # A real xtb for the tests that read its results (conftest.real_xtb;
+       # without one they skip). The conda-forge build, pinned to version and
+@@ -410,7 +410,7 @@
+         # installs the same command without the extra.
+         run: |
+           python -m pip install -c .github/ci/constraints-ci.txt --upgrade pip
+-          pip install -e ".[agent,docs,dev,pymol]" -c env/reference-environment.lock
++          pip install -e ".[full,dev,pymol]" -c env/reference-environment.lock
+           python -c "import numpy, rdkit, scipy, openbabel, pymol; print('numpy', numpy.__version__, '| rdkit', rdkit.__version__, '| scipy', scipy.__version__)"
+ 
+       - name: MANTA parity, formula and isomer tests (slow cases included)
+@@ -531,7 +531,7 @@
+         run: |
+           python -m pip install -c .github/ci/constraints-ci.txt --upgrade pip
+           pip install -c .github/ci/constraints-ci.txt coverage
+-          pip install -e ".[agent,docs,dev]" "numpy<2"
++          pip install -e ".[full,dev]" "numpy<2"
+ 
+       - name: Measure coverage over this shard of the fast suite
+         env:
+--- a/.github/workflows/audit.yml
++++ b/.github/workflows/audit.yml
+@@ -13,7 +13,7 @@
+ # on main's commit status, and it turns green by upgrading or by recording a
+ # decision in .github/ci/audit-ignore.txt.
+ #
+-# What is audited: the closure pip resolves for `.[agent,docs]` into an
++# What is audited: the closure pip resolves for `.[full]` into an
+ # empty environment (.github/ci/audit_closure.py), i.e. what a user installs.
+ # Not the runner's interpreter: on 2026-10-15 the old job's only finding
+ # was the hosted Python's own setuptools 79.0.1 (PYSEC-2026-3447), which no
+@@ -67,7 +67,7 @@
+         # expected names refuse an empty or truncated closure, which
+         # pip-audit would report as "No known vulnerabilities found".
+         run: |
+-          pip install --dry-run --ignore-installed --quiet --report "$RUNNER_TEMP/resolved.json" ".[agent,docs]"
++          pip install --dry-run --ignore-installed --quiet --report "$RUNNER_TEMP/resolved.json" ".[full]"
+           python .github/ci/audit_closure.py "$RUNNER_TEMP/resolved.json" \
+             --minimum 50 --expect numpy --expect rdkit > "$RUNNER_TEMP/closure.txt"
+           echo "closure: $(wc -l < "$RUNNER_TEMP/closure.txt") distributions"
+--- a/.github/workflows/slow-tests.yml
++++ b/.github/workflows/slow-tests.yml
+@@ -93,7 +93,7 @@
+         # pyproject ranges (numpy<2 / reference-environment.lock).
+         run: |
+           python -m pip install -c .github/ci/constraints-ci.txt --upgrade pip
+-          pip install -c .github/ci/constraints-ci.txt -e ".[agent,docs,dev]"
++          pip install -c .github/ci/constraints-ci.txt -e ".[full,dev]"
+ 
+       # Make the runner's Rust toolchain usable, so the three cargo tasks in
+       # test_generalist_tasks_score_the_end_state.py really run here instead
