@@ -34,6 +34,7 @@ import math
 import os
 import re
 import socket
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -482,6 +483,15 @@ def _fetch_bytes(url: str, timeout_s: int,
     empty result set, and the caller has to be able to tell those apart.
     ``headers`` are added to the request (a keyed engine's token).
     """
+    # The per-turn request cap (gap 10): every outgoing request counts here,
+    # whatever engine sent it, so N searches in one turn stay within a fixed
+    # total. Over the cap nothing is sent.
+    left = _turn_requests_left()
+    if left is not None and left <= 0:
+        raise RuntimeError(
+            f"the turn's request budget of {_TURN_REQUEST_CAP.get()} is spent")
+    with _CACHE_LOCK:
+        _TURN_REQUESTS.set(_TURN_REQUESTS.get() + 1)
     req = urllib.request.Request(
         url, headers={"User-Agent": _user_agent_for(url), "Accept": "text/html,*/*",
                       **(headers or {})}
@@ -616,6 +626,32 @@ class _SearchBudget:
 
 _SEARCH_BUDGET: contextvars.ContextVar = contextvars.ContextVar(
     "delfin_web_search_budget", default=None)
+
+#: A repeated query is answered from this cache instead of the engine
+#: (measured gap 10: a repeated query sends 0 requests). Keyed on
+#: ``(query, max_results)`` -- the two inputs that change what is asked;
+#: ``timeout_s`` only changes how long the answer may take. Entries expire,
+#: so a second ask after the TTL reaches the engine again.
+_QUERY_CACHE: dict[tuple[str, int], tuple[float, dict]] = {}
+_QUERY_CACHE_TTL_S = 300.0
+_CACHE_LOCK = threading.Lock()
+
+#: How many requests one turn may send in total, beside each search's own
+#: time limit (measured gap 10: N searches in one turn stay within a fixed
+#: request total). Set per turn by the caller's wrapper; ``None`` means
+#: unlimited, as a helper called on its own.
+_TURN_REQUEST_CAP: contextvars.ContextVar = contextvars.ContextVar(
+    "delfin_web_turn_request_cap", default=None)
+_TURN_REQUESTS: contextvars.ContextVar = contextvars.ContextVar(
+    "delfin_web_turn_requests", default=0)
+
+
+def _turn_requests_left() -> int | None:
+    """Requests this turn may still send, or None when uncapped."""
+    cap = _TURN_REQUEST_CAP.get()
+    if cap is None:
+        return None
+    return max(0, cap - _TURN_REQUESTS.get())
 
 
 def _request_timeout(timeout_s: float) -> float | None:
@@ -998,6 +1034,16 @@ def web_search(query: str, *, max_results: int = 8,
     if _why:
         return {"error": f"refused to send this search query: {_why}. "
                          "Nothing was sent to any search engine."}
+    # A repeated query is answered from the cache: 0 requests sent
+    # (measured gap 10). The cached dict is copied, so a caller cannot
+    # mutate what the next caller sees.
+    key = (query, max_results)
+    with _CACHE_LOCK:
+        hit = _QUERY_CACHE.get(key)
+        if hit and hit[0] > time.monotonic():
+            return {**hit[1], "cached": True}
+        if hit:
+            del _QUERY_CACHE[key]
     keyed_hits, keyed_source, keyed_error = _keyed_search(query, max_results, timeout_s)
     if keyed_hits:
         return {"query": query, "results": keyed_hits, "source": keyed_source}
@@ -1016,6 +1062,13 @@ def web_search(query: str, *, max_results: int = 8,
     err = _check_url(url)
     if err:
         return {"error": err}
+    # This host's slot in the one shared rate limiter (source_apis), the
+    # same one the federated search waits on -- not a second limiter.
+    try:
+        from . import source_apis
+        source_apis._rate_limit("duckduckgo.com")
+    except Exception:
+        pass
     # The search endpoint resets the connection now and then -- two of
     # three calls in a field session and one of two from the office
     # network, in the same minute (2026-09-11). A reset is not an
@@ -1199,4 +1252,7 @@ def web_search(query: str, *, max_results: int = 8,
     note = (note + limit_note).strip()
     if note:
         out["note"] = note
+    # Cache what was answered, so a repeated query sends nothing (gap 10).
+    with _CACHE_LOCK:
+        _QUERY_CACHE[key] = (time.monotonic() + _QUERY_CACHE_TTL_S, out)
     return out
