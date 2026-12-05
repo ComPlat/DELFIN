@@ -339,7 +339,14 @@ def _member_paths(root: Path) -> tuple[list[Path], list[Path]]:
                 for sub in ("scratch", "scratch/realrun"):
                     cand = entry / sub
                     if cand.is_dir():
-                        scratch.append(cand)
+                        # The scan reads FILES: appending the scratch
+                                # directory itself makes _scan_file raise on open,
+                        # swallowed there as an OSError, so a leak planted in
+                                # a member's scratch was never found (measured
+                        # in integration 2026-12-04: scratch hit 0 with the
+                        # token planted in <run>/<tid>/scratch/).
+                                scratch.extend(p for p in sorted(cand.rglob("*"))
+                                               if p.is_file())
     return logs, scratch
 
 
@@ -355,8 +362,12 @@ def _git_hits(repo: Any, token: str) -> list[dict]:
     repo = Path(str(repo or ".")).expanduser()
     if not repo.is_dir():
         return []
-    refs = safe_git.run(["for-each-ref", "--format=%(refname)", "refs/heads/wave/*"],
-                        str(repo), timeout=60)
+    # "refs/heads/wave/*" matches nothing: for-each-ref takes a glob and a
+    # bare "*" past the slash matches no ref (measured in integration
+    # 2026-12-04: the ref list came back empty for every wave branch). The
+    # prefix form "refs/heads/wave/" returns every ref under it.
+    refs = safe_git.run(["for-each-ref", "--format=%(refname)",
+                         "refs/heads/wave/"], str(repo), timeout=60)
     names = [r for r in (refs.stdout or "").splitlines() if r.strip()]
     if refs.returncode != 0 or not names:
         return []
