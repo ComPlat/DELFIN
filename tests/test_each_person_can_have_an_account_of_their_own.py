@@ -161,7 +161,13 @@ def _box(tmp_path: pathlib.Path):
     env = dict(os.environ, FAKE=str(fake), PATH=f"{bin_dir}:/usr/bin:/bin", STUB_BIN=str(bin_dir),
                DELFIN_ACCOUNTS_CONF=str(conf), SUDO_USER=me,
                DELFIN_ACCOUNTS_LAUNCHER_ZIP=str(lib / "delfin-windows-launcher.zip"),
-               DELFIN_HOST_KEYS=str(host_keys / "ssh_host_*_key.pub"))
+               DELFIN_HOST_KEYS=str(host_keys / "ssh_host_*_key.pub"),
+               # Never this host's phone messenger: its units, gateway, /run.
+               MESSENGER_UNIT_DIR=str(tmp_path / "no-messenger-units"),
+               MESSENGER_GATEWAY_PYTHON=str(tmp_path / "no-messenger-gateway"),
+               MESSENGER_STATE_DIR=str(tmp_path / "no-messenger-state"),
+               MESSENGER_BRIDGE_RUN=str(tmp_path / "no-messenger-run"),
+               MESSENGER_ACCOUNT_STARTS=str(tmp_path / "no-messenger-starts"))
     return fake, script, env, sshd_conf, shared
 
 

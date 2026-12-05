@@ -38,13 +38,22 @@ the secret list and the hide list are ``sandbox``'s):
   for the command. The namespace is not shared: a real run reaches its
   model endpoint through the forwarder, and a service on the host's
   loopback (a local model server, a message broker, a dashboard) is as
-  unreachable as from the land gate. The provider key still travels in
-  the command's environment: the branch's client pins its endpoint URL
-  and the tunnel is TLS end to end, so the harness cannot put the key in
-  on the way; with egress limited to the endpoint the key can only be
-  spent at the provider, which a real run does anyway. ``network=True``
-  shares the host's network for a caller that must have it and says so;
-  no caller in the harness does.
+  unreachable as from the land gate. ``network=True`` shares the host's
+  network for a caller that must have it and says so; no caller in the
+  harness does.
+* credentials -- never in the cage. A target named in ``inject``
+  (:class:`Injection`: the model endpoint, a host an operator granted) is
+  served by the forwarder itself instead of tunnelled: a ``CONNECT`` to it
+  is answered with TLS the forwarder terminates (a certificate for that
+  name from a CA made for this one cage, whose key stays in the harness;
+  the command trusts that CA alone, ``SSL_CERT_FILE``), a plain-http
+  request to it is read as it is. Either way the forwarder reads one
+  request, refuses a method or path outside the injection's list, drops
+  every credential header the command sent, adds the real one, and sends
+  the request on over TLS of its own that verifies the upstream
+  certificate normally. The command holds a placeholder where the key
+  would be; the real value exists in this process only. A response that
+  carries the value back is not relayed (:class:`Injection`).
 * environment -- an allow-list (locale, PATH, the Python variables); a
   variable the caller adds is dropped when its name looks like a secret,
   unless it is handed in on purpose through ``grant``. Values never appear
@@ -63,6 +72,7 @@ from __future__ import annotations
 
 import os
 import pwd
+import re
 import shutil
 import socket
 import subprocess
@@ -176,7 +186,571 @@ class _Buffered:
         return getattr(self._sock, name)
 
 
-def _endpoint_proxy(url: str, connector: Optional[Callable] = None):
+#: Request headers the forwarder never passes on from a caged command to an
+#: injected target: every way a credential is sent (the injection adds its
+#: own), the hop-by-hop headers whose framing is the forwarder's, and the
+#: ones that change what the upstream thinks the request is: a Rails
+#: upstream (``Rack::MethodOverride``) takes the METHOD from the override
+#: headers, so a POST on an allowed route would be a DELETE there; the
+#: forwarding and rewrite headers name another host, client or path.
+_DROP_REQUEST = frozenset({
+    "authorization", "x-api-key", "api-key", "proxy-authorization", "cookie",
+    "proxy-connection", "connection", "keep-alive", "te", "trailer",
+    "transfer-encoding", "upgrade", "host", "content-length", "accept-encoding",
+    "expect", "x-http-method-override", "x-http-method", "x-method-override",
+    "forwarded", "x-real-ip", "x-original-url", "x-rewrite-url"})
+#: Request header name prefixes dropped the same way (``X-Forwarded-Host``,
+#: ``-For``, ``-Proto``, ``-Prefix`` and the rest).
+_DROP_REQUEST_PREFIXES = ("x-forwarded-",)
+#: A header name as HTTP defines it (a token). Any other byte in a name
+#: (``Authorization\x00``) makes it a name the strip does not compare, and
+#: one an upstream that cleans names could read as a credential.
+_HEADER_NAME = re.compile(r"^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
+#: Response headers whose framing is the forwarder's own.
+_DROP_RESPONSE = frozenset({
+    "connection", "keep-alive", "proxy-authenticate", "proxy-connection", "te",
+    "trailer", "transfer-encoding", "upgrade", "content-length"})
+#: The largest request body and the largest buffered (scanned) response.
+_MAX_BODY = 32 << 20
+#: Seconds the upstream may take to answer: a queued model endpoint holds a
+#: request for minutes before its first byte (bounded by the run's timeout).
+_UPSTREAM_SECONDS = 1800.0
+#: A path segment a route may name; no ``%`` (an encoded ``/`` or ``..``
+#: would mean one thing here and another upstream), no dot segments, and no
+#: ``;``: a path parameter, where a Java or Rails-era router cuts the path
+#: (``/allowed;/../admin`` is ``/allowed`` here and something else there).
+_PATH = re.compile(r"^(?:/[A-Za-z0-9._~:@!$&'()*+,=-]+)+/?$")
+
+
+def _json_body(types: Sequence[str]) -> bool:
+    """Whether a request's ``Content-Type`` headers declare one JSON body.
+    The ELN and model clients send nothing else (``eln_api._transfer``,
+    the provider SDKs); a form body -- or one without a type, which Rack
+    parses as a form -- may carry ``_method`` and change the method."""
+    if len(types) != 1:
+        return False
+    media = types[0].split(";", 1)[0].strip().lower()
+    return media == "application/json" or (
+        media.startswith("application/") and media.endswith("+json"))
+
+
+def _compressed_start(data: bytes) -> bool:
+    """Whether ``data`` begins the way a gzip or a zlib stream does: such a
+    body is compressed whatever its ``Content-Encoding`` says, and no scan
+    reads through it."""
+    return data[:2] == b"\x1f\x8b" or (
+        data[:1] == b"\x78" and data[1:2] in (b"\x01", b"\x5e", b"\x9c", b"\xda"))
+
+
+class _RawInflate:
+    """A body read as a raw deflate stream as it arrives -- the compression
+    with no header and no first bytes to know it by -- so that what it
+    inflates to is scanned like the body. Text that is not deflate fails
+    within its first bytes (measured: 4 to 17 on JSON and event-stream
+    text) and is read no further; ``over`` once the inflated size passes
+    ``limit``."""
+
+    _PIECE = 64
+
+    def __init__(self, limit: int) -> None:
+        import zlib
+        self._d = zlib.decompressobj(-15)
+        self.live = True
+        self.over = False
+        self.size = 0
+        self.limit = limit
+
+    def feed(self, data: bytes) -> bytes:
+        import zlib
+        out = []
+        while self.live and data:
+            # In pieces: zlib raises at the first bad byte and drops what
+            # that one call inflated, so one piece is all an error can hide.
+            piece, data = data[:self._PIECE], data[self._PIECE:]
+            try:
+                got = self._d.decompress(piece)
+            except zlib.error:
+                self.live = False
+                break
+            self.size += len(got)
+            out.append(got)
+            if self.size > self.limit:
+                self.over, self.live = True, False
+                break
+            if self._d.eof:
+                # A second stream may follow the first.
+                data = self._d.unused_data + data
+                self._d = zlib.decompressobj(-15)
+        return b"".join(out)
+
+
+class _Spread:
+    """The spellings of a value, sought in the whole stream relayed so far
+    with every separator ``realrun.secret_in`` tolerates taken out
+    (whitespace, ``-_.,/:``, NUL, ``\\n \\r \\t``), case ignored. A value
+    spread with separator runs wider than the held-back window is in no
+    window; here it is found before its last character goes out. Keeps
+    only a tail of the stripped stream: the longest spelling and a margin."""
+
+    _DROPPED = frozenset("-_.,/:\x00")
+
+    def __init__(self, spellings: Sequence[str]) -> None:
+        import codecs
+        self._decoder = codecs.getincrementaldecoder("utf-8")
+        self.targets = [t for t in {self._strip(s.lower(), False)[0] for s in spellings} if t]
+        self._width = max((len(t) for t in self.targets), default=0) + 64
+        self._tail = ""
+        self._rest = b""
+        self._escape = False
+
+    @classmethod
+    def _strip(cls, text: str, escape: bool) -> tuple[str, bool]:
+        """``(text without separators, whether it ends in a lone \\)``;
+        ``escape``: the text before it ended in one."""
+        out = []
+        i = 0
+        if escape and text:
+            if text[0] in "nrt":
+                i = 1
+            else:
+                out.append("\\")
+        escape = False
+        while i < len(text):
+            c = text[i]
+            if c == "\\":
+                if i + 1 == len(text):
+                    escape = True
+                elif text[i + 1] in "nrt":
+                    i += 1
+                else:
+                    out.append(c)
+            elif not (c.isspace() or c in cls._DROPPED):
+                out.append(c)
+            i += 1
+        return "".join(out), escape
+
+    def _text(self, data: bytes, final: bool) -> tuple[str, bytes]:
+        dec = self._decoder("replace")
+        text = dec.decode(self._rest + data, final)
+        return text, (b"" if final else dec.getstate()[0])
+
+    def seen(self, pending: bytes) -> bool:
+        """Whether a spelling is whole in what was relayed plus ``pending``."""
+        if not self.targets:
+            return False
+        stripped = self._strip(self._text(pending, True)[0], self._escape)[0]
+        hay = (self._tail + stripped).lower()
+        return any(t in hay for t in self.targets)
+
+    def relayed(self, sent: bytes) -> None:
+        """``sent`` went out: it joins the stripped tail."""
+        if not self.targets:
+            return
+        text, self._rest = self._text(sent, False)
+        stripped, self._escape = self._strip(text, self._escape)
+        self._tail = (self._tail + stripped.lower())[-self._width:]
+
+
+class Injection:
+    """One target the forwarder answers itself and sends on with a
+    credential the caged command never holds.
+
+    ``host``/``port`` the target as the command names it (and as it is
+    reached upstream); ``tls`` whether the upstream leg is https (verified,
+    :func:`_upstream_context`); ``header``/``value`` the credential header
+    added to every request; ``routes`` the ``(METHOD, path regex)`` pairs
+    that are sent on at all (the path without its query, matched whole);
+    ``secret`` the raw credential, so that a response carrying it back is
+    stopped; ``scan`` an optional ``text -> form`` that finds it in other
+    spellings too. A response is BUFFERED (read whole, scanned, then
+    relayed or refused) unless ``stream``: a model's answer arrives over
+    minutes, so it is relayed as it comes, with the last
+    ``8 * len(secret) + 64`` bytes held back until the next read and the
+    stream cut where the value appears in any form that fits that window,
+    or where one of ``spellings`` (the value itself when none are given)
+    is whole in everything relayed so far with its separators taken out
+    (:class:`_Spread`). On both paths a compressed answer is refused: a
+    ``Content-Encoding`` other than identity, a body that starts as gzip
+    or zlib does, and a body whose raw-deflate reading holds the value
+    (:class:`_RawInflate`). Values never appear in a ``repr``."""
+
+    __slots__ = ("host", "port", "tls", "header", "value", "routes", "secret", "scan",
+                 "stream", "spellings")
+
+    def __init__(self, host: str, port: int, *, header: str, value: str,
+                 routes: Sequence, secret: str, tls: bool = True,
+                 scan: Optional[Callable[[str], str]] = None,
+                 stream: bool = False, spellings: Sequence[str] = ()) -> None:
+        self.host = str(host).lower()
+        self.port = int(port)
+        if not 0 < self.port < 65536:
+            raise ValueError(f"port {port} is not a port")
+        self.tls = bool(tls)
+        self.header = str(header)
+        self.value = str(value)
+        if not secret or str(secret) not in self.value:
+            raise ValueError("an injection's header value carries its secret")
+        self.secret = str(secret)
+        self.routes = tuple((str(m).upper(), re.compile(str(p))) for m, p in routes)
+        if not self.routes:
+            raise ValueError("an injection names the routes it serves")
+        self.scan = scan
+        self.stream = bool(stream)
+        self.spellings = tuple(str(x) for x in spellings) or (self.secret,)
+
+    def __repr__(self) -> str:
+        return (f"Injection({self.host}:{self.port}, header={self.header}, "
+                f"routes={len(self.routes)}, value=<withheld>)")
+
+    def allows(self, method: str, path: str) -> bool:
+        return bool(_PATH.match(path)) and not any(
+            seg in (".", "..") for seg in path.split("/")) and any(
+            m == method and rx.fullmatch(path) for m, rx in self.routes)
+
+    def leaked(self, data: bytes) -> str:
+        """The form in which the secret is in ``data``, or ""."""
+        raw = self.secret.encode("utf-8", "surrogateescape")
+        if raw in data:
+            return "plain"
+        if self.scan is not None:
+            try:
+                return self.scan(data.decode("utf-8", "replace")) or ""
+            except Exception:
+                return "unchecked"
+        return ""
+
+
+def _upstream_context():
+    """The TLS context of the forwarder's upstream leg: the system's trust
+    store, hostname checked -- an injected credential goes only to a
+    server that proves the name. A test's stand-in replaces this."""
+    import ssl
+    ctx = ssl.create_default_context()
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    return ctx
+
+
+def _mint_tls(names: Sequence[str], dest: str):
+    """``(server SSLContext, CA certificate path)`` for the names the
+    forwarder answers itself: a CA made for this cage alone, and one leaf
+    certificate for every name, signed by it, valid for a day. Made with
+    the ``openssl`` program in a private directory that is removed before
+    this returns: no private key outlives the call on disk, and none is
+    ever where the cage can read it. The CA certificate (public) is
+    written to ``dest``, the directory the cage reads the forwarder's
+    socket from. Raises ``CageUnavailable`` when it cannot be done."""
+    import ipaddress
+    import ssl
+    exe = shutil.which("openssl")
+    if not exe:
+        raise CageUnavailable("the openssl program is missing, so the forwarder cannot "
+                              "hold the run's credentials for it; the code was not run")
+    sans = []
+    for n in names:
+        try:
+            sans.append(f"IP:{ipaddress.ip_address(n)}")
+        except ValueError:
+            sans.append(f"DNS:{n}")
+    work = tempfile.mkdtemp(prefix="delfin-realrun-tls-")
+    try:
+        os.chmod(work, 0o700)
+        cfg = os.path.join(work, "x.cnf")
+        Path(cfg).write_text(
+            "[req]\ndistinguished_name = dn\nprompt = no\n[dn]\nCN = x\n"
+            "[ca]\nbasicConstraints = critical, CA:TRUE, pathlen:0\n"
+            "keyUsage = critical, keyCertSign, cRLSign\n"
+            "subjectKeyIdentifier = hash\n"
+            "[leaf]\nbasicConstraints = critical, CA:FALSE\n"
+            "keyUsage = critical, digitalSignature\n"
+            "extendedKeyUsage = serverAuth\n"
+            "subjectKeyIdentifier = hash\nauthorityKeyIdentifier = keyid:always\n"
+            f"subjectAltName = {', '.join(sans)}\n")
+        p = {k: os.path.join(work, k) for k in ("ca.key", "ca.pem", "leaf.key",
+                                                  "leaf.csr", "leaf.pem")}
+        ec = ["-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes"]
+        steps = [
+            [exe, "req", "-x509", *ec, "-keyout", p["ca.key"], "-out", p["ca.pem"],
+             "-days", "1", "-subj", "/CN=DELFIN real-run forwarder", "-config", cfg,
+             "-extensions", "ca"],
+            [exe, "req", "-new", *ec, "-keyout", p["leaf.key"], "-out", p["leaf.csr"],
+             "-subj", f"/CN={names[0]}", "-config", cfg],
+            [exe, "x509", "-req", "-in", p["leaf.csr"], "-CA", p["ca.pem"], "-CAkey",
+             p["ca.key"], "-set_serial", str(int.from_bytes(os.urandom(8), "big")),
+             "-days", "1", "-extfile", cfg, "-extensions", "leaf", "-out", p["leaf.pem"]],
+        ]
+        for argv_ in steps:
+            r = subprocess.run(argv_, capture_output=True, text=True, timeout=60,
+                               stdin=subprocess.DEVNULL, env={"PATH": "/usr/bin:/bin"})
+            if r.returncode != 0:
+                raise CageUnavailable("the forwarder's certificate could not be made ("
+                                      + ((r.stderr or "").strip().splitlines() or [""])[-1][:160]
+                                      + "); the code was not run")
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+        ctx.load_cert_chain(p["leaf.pem"], p["leaf.key"])
+        ca = os.path.join(dest, "ca.pem")
+        shutil.copyfile(p["ca.pem"], ca)
+        # Public, but nobody outside the run needs it; the cage runs as
+        # the same user, so the owner alone may read it.
+        os.chmod(ca, 0o600)
+        return ctx, ca
+    except (OSError, subprocess.SubprocessError, ssl.SSLError) as exc:
+        raise CageUnavailable(f"the forwarder's certificate could not be made "
+                              f"({type(exc).__name__}); the code was not run")
+    finally:
+        remove_tree(work)
+
+
+def _read_head(sock, data: bytes, deadline: float) -> tuple[bytes, bytes]:
+    """``(head, rest)`` of one HTTP message: ``data`` plus what ``sock``
+    sends until the blank line, within ``deadline`` and ``_MAX_HEADER``.
+    Raises ``ValueError`` with the reason."""
+    while b"\r\n\r\n" not in data:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise ValueError("request header not finished in time")
+        sock.settimeout(min(left, 2.0))
+        try:
+            chunk = sock.recv(16384)
+        except socket.timeout:
+            continue
+        if not chunk:
+            raise ValueError("connection closed in the request header")
+        data += chunk
+        if len(data) > _MAX_HEADER:
+            raise ValueError("request header too large")
+    head, _, rest = data.partition(b"\r\n\r\n")
+    return head, rest
+
+
+def _answer(sock, code: int, reason: str) -> None:
+    from http import HTTPStatus
+    try:
+        phrase = HTTPStatus(code).phrase
+    except ValueError:
+        phrase = "Error"
+    body = (reason + "\n").encode("utf-8", "replace")
+    try:
+        sock.sendall((f"HTTP/1.1 {code} {phrase}\r\nContent-Type: text/plain; charset=utf-8"
+                      f"\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n").encode()
+                     + body)
+    except OSError:
+        pass
+
+
+def _serve_injected(sock, inj: Injection, data: bytes, connector: Callable,
+                    note: Callable[[str], None], *, absolute: bool) -> None:
+    """One request of a caged command to an injected target: read it from
+    ``sock`` (``data`` holds what was read already: the whole request head
+    for a plain-http request, ``absolute`` then; nothing after a CONNECT,
+    whose TLS ``sock`` is), refuse what ``inj`` does not route, send it on
+    with ``inj``'s credential in place of any the command sent, and relay
+    the answer -- buffered and scanned, or streamed and cut, see
+    :class:`Injection`. One request per connection. ``note`` hears each
+    refusal, by reason only."""
+    import http.client
+    import ssl
+    try:
+        head, rest = _read_head(sock, data, time.monotonic() + _HEADER_SECONDS)
+        lines = head.decode("latin-1").split("\r\n")
+        parts = lines[0].split(" ")
+        if len(parts) != 3 or parts[2] not in ("HTTP/1.1", "HTTP/1.0"):
+            raise ValueError("malformed request line")
+        method, target = parts[0].upper(), parts[1]
+        if absolute:
+            u = urlsplit(target)
+            target = (u.path or "/") + (f"?{u.query}" if u.query else "")
+        if not target.startswith("/") or "#" in target:
+            raise ValueError("the request target is not a path")
+        headers: list[tuple[str, str]] = []
+        types: list[str] = []
+        length = None
+        for line in lines[1:]:
+            if not line or line[0] in " \t" or ":" not in line:
+                raise ValueError("malformed header line")
+            name, _, value = line.partition(":")
+            name, value = name.strip(), value.strip()
+            if not _HEADER_NAME.match(name):
+                raise ValueError("a header name that is not a token")
+            low = name.lower()
+            if low == "content-type":
+                types.append(value)
+            if low == "content-length":
+                if length is not None or not value.isdigit():
+                    raise ValueError("Content-Length missing a number or given twice")
+                length = int(value)
+            elif low == "transfer-encoding":
+                _answer(sock, 411, "a request body to this target needs a Content-Length")
+                return
+            if (low not in _DROP_REQUEST and not low.startswith(_DROP_REQUEST_PREFIXES)
+                    and low != inj.header.lower()):
+                headers.append((name, value))
+    except ValueError as exc:
+        _answer(sock, 400, str(exc))
+        return
+    except OSError:
+        return
+    path = target.split("?", 1)[0]
+    if not inj.allows(method, path):
+        why = (f"blocked: {method} {path[:120]} is not a request this run may send to "
+               f"{inj.host}:{inj.port}")
+        note(why)
+        _answer(sock, 403, why)
+        return
+    length = length or 0
+    if length > _MAX_BODY:
+        _answer(sock, 413, "request body too large")
+        return
+    body = rest
+    try:
+        sock.settimeout(60.0)
+        while len(body) < length:
+            chunk = sock.recv(min(1 << 20, length - len(body)))
+            if not chunk:
+                return
+            body += chunk
+    except OSError:
+        return
+    body = body[:length]
+    # Refused once read whole: a refusal sent before the body would meet a
+    # client still sending it.
+    if body and not _json_body(types):
+        why = (f"blocked: a {method} body to {inj.host}:{inj.port} that is not one "
+               "JSON body (a form body may carry _method)")
+        note(why)
+        _answer(sock, 415, why)
+        return
+    hc = None
+    try:
+        try:
+            raw = connector(inj.host, inj.port, 30.0)
+        except OSError as exc:
+            why = str(exc)
+            if why.startswith("refused:"):
+                note(why)
+                _answer(sock, 403, f"blocked by DELFIN's sandbox: {why[8:].strip()}")
+            else:
+                _answer(sock, 502, f"could not reach {inj.host}:{inj.port}: {type(exc).__name__}")
+            return
+        try:
+            up = (_upstream_context().wrap_socket(raw, server_hostname=inj.host)
+                  if inj.tls else raw)
+        except (ssl.SSLError, OSError) as exc:
+            raw.close()
+            note(f"upstream TLS to {inj.host}:{inj.port} failed")
+            _answer(sock, 502, f"{inj.host}:{inj.port} did not prove its name over TLS "
+                               f"({type(exc).__name__}); nothing was sent")
+            return
+        up.settimeout(_UPSTREAM_SECONDS)
+        hc = http.client.HTTPConnection(inj.host, inj.port)
+        hc.sock = up
+        default = 443 if inj.tls else 80
+        hc.putrequest(method, target, skip_host=True, skip_accept_encoding=True)
+        hc.putheader("Host", inj.host if inj.port == default else f"{inj.host}:{inj.port}")
+        for name, value in headers:
+            hc.putheader(name, value)
+        hc.putheader("Accept-Encoding", "identity")
+        hc.putheader("Connection", "close")
+        if body or method in ("POST", "PUT", "PATCH"):
+            hc.putheader("Content-Length", str(len(body)))
+        hc.putheader(inj.header, inj.value)
+        hc.endheaders(body or None)
+        resp = hc.getresponse()
+        kept = [(k, v) for k, v in resp.getheaders() if k.lower() not in _DROP_RESPONSE]
+        status = f"HTTP/1.1 {resp.status} {resp.reason}\r\n"
+        no_body = resp.status in (204, 304) or 100 <= resp.status < 200
+        # Encoded, the body is read by no scan: refused on both paths.
+        enc = (resp.getheader("Content-Encoding") or "identity").strip().lower()
+        if not inj.stream:
+            got = resp.read(_MAX_BODY + 1)
+            if len(got) > _MAX_BODY:
+                _answer(sock, 502, "the response was too large to be checked; not relayed")
+                return
+            top = (status + "".join(f"{k}: {v}\r\n" for k, v in kept)).encode(
+                "latin-1", "replace")
+            raw = _RawInflate(_MAX_BODY)
+            inflated = raw.feed(got)
+            if enc != "identity":
+                form = "an encoded body"
+            elif _compressed_start(got):
+                form = "a compressed body"
+            elif raw.over:
+                form = "a deflated body too large to be checked"
+            else:
+                form = inj.leaked(top + b"\r\n" + got) or (
+                    inj.leaked(inflated) and "a deflated body")
+            if form:
+                why = (f"the response from {inj.host}:{inj.port} carried the run's "
+                       f"credential ({form}); it was not relayed")
+                note(why)
+                _answer(sock, 502, why)
+                return
+            sock.sendall(top + (b"" if no_body else f"Content-Length: {len(got)}\r\n".encode())
+                         + b"Connection: close\r\n\r\n" + got)
+            return
+        if enc != "identity":
+            why = (f"the response from {inj.host}:{inj.port} was encoded ({enc[:40]}); "
+                   "it was not relayed")
+            note(why)
+            _answer(sock, 502, why)
+            return
+        out = (status + "".join(f"{k}: {v}\r\n" for k, v in kept)).encode("latin-1", "replace")
+        if inj.leaked(out):
+            note(f"the response head from {inj.host}:{inj.port} carried the run's credential")
+            _answer(sock, 502, "the response carried the run's credential; not relayed")
+            return
+        sock.sendall(out + (b"" if no_body else b"Transfer-Encoding: chunked\r\n")
+                     + b"Connection: close\r\n\r\n")
+        if no_body:
+            return
+        # The tail is held back until the next read: a value (or an
+        # encoding of it) split over two reads is seen whole before any of
+        # it goes out.
+        keep = 8 * len(inj.secret.encode("utf-8", "surrogateescape")) + 64
+        held = start = inflated = b""
+        raw = _RawInflate(_MAX_BODY)
+        spread = _Spread(inj.spellings)
+        while True:
+            chunk = resp.read1(65536)
+            if chunk:
+                held += chunk
+                start = (start + chunk)[:2]
+                # The raw-deflate reading, scanned in a window of its own.
+                inflated = inflated[-keep:] + raw.feed(chunk)
+            if len(start) == 2 and _compressed_start(start):
+                form = "a compressed body"
+            elif raw.over:
+                form = "a deflated body too large to be checked"
+            elif inj.leaked(held) or spread.seen(held):
+                form = "the value"
+            else:
+                form = "a deflated body" if raw.size and inj.leaked(inflated) else ""
+            if form:
+                # Cut, not finished: the command sees a broken answer
+                # rather than one with the value taken out.
+                note(f"the response from {inj.host}:{inj.port} carried the run's "
+                     f"credential ({form}); the stream was cut")
+                return
+            send, held = ((held[:-keep], held[-keep:]) if chunk and keep else (held, b""))
+            if send:
+                spread.relayed(send)
+                sock.sendall(b"%x\r\n" % len(send) + send + b"\r\n")
+            if not chunk:
+                break
+        sock.sendall(b"0\r\n\r\n")
+    except (OSError, http.client.HTTPException, ValueError) as exc:
+        _answer(sock, 502, f"the request to {inj.host}:{inj.port} failed "
+                           f"({type(exc).__name__})")
+    finally:
+        if hc is not None:
+            try:
+                hc.close()
+            except Exception:
+                pass
+
+
+def _endpoint_proxy(url: str, connector: Optional[Callable] = None,
+                    inject: Iterable = ()):
     """A proxy that lets a caged command reach ``url``'s host and port and
     refuses every other target, built on ``egress_proxy.EgressProxy`` (the
     socket, the token, the serving and the relay are its). Replaced: the
@@ -186,8 +760,27 @@ def _endpoint_proxy(url: str, connector: Optional[Callable] = None):
     ``_HEADER_SECONDS`` and ``_MAX_HEADER`` bytes, a malformed request
     answered 400 rather than left to a thread). Raises ``CageUnavailable``
     when it cannot be started, so the caller refuses instead of running
-    without it."""
+    without it.
+
+    ``inject`` are :class:`Injection` targets -- the endpoint itself, hosts
+    an operator granted the run -- that the forwarder answers itself and
+    sends on with their credential (:func:`_serve_injected`); a
+    ``CONNECT`` to one meets TLS the forwarder terminates, with a
+    certificate from a CA made for this proxy (``ca_file``, the one file
+    the command is told to trust). No target is both tunnelled and
+    injected: an injected endpoint is never tunnelled, so nothing the
+    command sends reaches it without passing the route list. ``notes``
+    collects each refusal's reason (no value is in one)."""
     host, port = _endpoint_address(url)
+    injections: dict = {}
+    for inj in inject:
+        if not isinstance(inj, Injection):
+            raise TypeError("inject= takes Injection objects")
+        key = (inj.host, inj.port)
+        if key in injections:
+            raise ValueError(f"{inj.host}:{inj.port} is injected twice")
+        injections[key] = inj
+    extra = set(injections) - {(host.lower(), int(port))}
     try:
         from delfin.agent import egress_proxy as _ep
     except Exception as exc:
@@ -202,10 +795,24 @@ def _endpoint_proxy(url: str, connector: Optional[Callable] = None):
 
         def __init__(self) -> None:
             self._slots = threading.BoundedSemaphore(_MAX_CONNECTIONS)
-            super().__init__(allowed_domains=[host], allowed_ports=[port],
-                             upload_ask_bytes=0, upload_domains=[host],
+            # Set before the base class starts accepting.
+            self.injected = dict(injections)
+            self.notes: list[str] = []
+            self.ca_file = ""
+            self._tls = None
+            names = [host, *sorted({h for h, _ in extra})]
+            super().__init__(allowed_domains=names,
+                             allowed_ports=sorted({int(port), *(p for _, p in extra)}),
+                             upload_ask_bytes=0, upload_domains=names,
                              connector=connector or _public_connect)
             self.endpoint = (host.lower(), int(port))
+            if self.injected:
+                try:
+                    self._tls, self.ca_file = _mint_tls(
+                        sorted({h for h, _ in self.injected}), os.path.dirname(self.socket_path))
+                except BaseException:
+                    super().close()
+                    raise
 
         # -- accepting: bounded ------------------------------------------------
         def _accept_loop(self, server) -> None:
@@ -266,19 +873,68 @@ def _endpoint_proxy(url: str, connector: Optional[Callable] = None):
                 return
             if parts[0].upper() != "CONNECT":
                 try:
-                    urlsplit(parts[1]).port
+                    u = urlsplit(parts[1])
+                    target = ((u.hostname or "").lower(), u.port or 80)
                 except ValueError:
                     self._refuse(conn, 400, "invalid port in the request URL")
                     return
-            super()._serve(_Buffered(conn, data))
+            else:
+                h, _, p = parts[1].rpartition(":")
+                target = (h.strip("[]").lower(), int(p) if p.isdigit() else -1)
+            inj = self.injected.get(target)
+            if inj is None:
+                super()._serve(_Buffered(conn, data))
+                return
+            head = data.split(b"\r\n\r\n", 1)[0].decode("latin-1").split("\r\n")
+            fields = {}
+            for line in head[1:]:
+                name, _, value = line.partition(":")
+                fields[name.strip().lower()] = value.strip()
+            if not self._authorised(fields)[0]:
+                self._refuse(conn, 407, "proxy token missing or wrong")
+                return
+            if parts[0].upper() != "CONNECT":
+                _serve_injected(conn, inj, data, self._connector, self._note,
+                                absolute=True)
+                return
+            if data.split(b"\r\n\r\n", 1)[1]:
+                self._refuse(conn, 400, "bytes sent before the tunnel was established")
+                return
+            # The tunnel ends here: TLS with the command, under this
+            # proxy's certificate, and a request of its own upstream.
+            try:
+                conn.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
+                conn.settimeout(_HEADER_SECONDS)
+                tls = self._tls.wrap_socket(conn, server_side=True)
+            except OSError:
+                return
+            try:
+                _serve_injected(tls, inj, b"", self._connector, self._note,
+                                absolute=False)
+            finally:
+                try:
+                    tls.close()
+                except OSError:
+                    pass
+
+        def _note(self, why: str) -> None:
+            # Bounded: a run that provokes refusals in a loop must not grow
+            # the harness's memory with them.
+            if len(self.notes) < 200:
+                self.notes.append(why)
 
         # -- the decision: one host and port -------------------------------------
         def decide(self, h, p, *, method="CONNECT", body_bytes=0, perms=None,
                    peer_pid=0):
-            if (str(h or "").lower(), int(p)) == self.endpoint:
+            # An injected target never gets here (``_serve`` answers it
+            # itself); a tunnel is the endpoint's alone, and only when it
+            # is not injected.
+            target = (str(h or "").lower(), int(p))
+            if target == self.endpoint and target not in self.injected:
                 return "allow", "", False
-            return "deny", (f"blocked: this real run reaches {host}:{port} and "
-                            f"nothing else; {h}:{p} is not it"), False
+            return "deny", (f"blocked: this real run reaches {host}:{port}"
+                            + (" and the hosts its grant names" if extra else "")
+                            + f" and nothing else; {h}:{p} is not one of them"), False
 
         def settle(self, h, p, *, method="CONNECT", body_bytes=0, perms=None,
                    peer_pid=0):
@@ -287,7 +943,8 @@ def _endpoint_proxy(url: str, connector: Optional[Callable] = None):
             return None if verdict == "allow" else why
 
         def known(self, h, perms=None):
-            return str(h or "").lower() == self.endpoint[0]
+            name = str(h or "").lower()
+            return name == self.endpoint[0] or any(name == g for g, _ in self.injected)
 
         def upload_allowed(self, h):
             return self.known(h)
@@ -315,11 +972,13 @@ def _endpoint_proxy(url: str, connector: Optional[Callable] = None):
                 pass
 
         def close(self) -> None:
-            # The helper copy staged beside the socket goes with the directory.
-            try:
-                os.unlink(os.path.join(os.path.dirname(self.socket_path), "landlock_exec.py"))
-            except OSError:
-                pass
+            # The helper copy and the CA certificate staged beside the socket
+            # go with the directory.
+            for name in ("landlock_exec.py", "ca.pem"):
+                try:
+                    os.unlink(os.path.join(os.path.dirname(self.socket_path), name))
+                except OSError:
+                    pass
             super().close()
 
     try:
@@ -600,8 +1259,10 @@ def scrub_env(extra: Optional[Mapping[str, str]] = None,
     Input: ``base`` (default: the harness's own environment) filtered to the
     allow-list; ``extra`` added, minus every name that looks like a secret
     (``api_client``'s markers and names, ``GH_*``, ``GITHUB_*``, ``GIT_*``,
-    ``SSH_*``); ``grant`` added unfiltered -- the one way a key reaches the
-    command, so that doing it is visible at the call. Output: a new dict."""
+    ``SSH_*``); ``grant`` added unfiltered -- the one way a variable with
+    such a name reaches the command, so that doing it is visible at the
+    call (a real run passes placeholders this way; the values themselves
+    stay with the forwarder, :class:`Injection`). Output: a new dict."""
     try:
         from delfin.agent.api_client import _SECRET_ENV_MARKERS, _SECRET_ENV_NAMES
     except Exception:  # the cage must not depend on the client importing
@@ -774,6 +1435,7 @@ def run(cmd: Sequence[str], *, worktree, write: Iterable = (), read: Iterable = 
         grant: Optional[Mapping[str, str]] = None,
         base_env: Optional[Mapping[str, str]] = None,
         home=None, network: bool = False, endpoint: str = "", cwd=None,
+        inject: Iterable = (),
         timeout: Optional[float] = None,
         wrap: Optional[Callable[[list], list]] = None,
         outer_env: Optional[Mapping[str, str]] = None) -> subprocess.CompletedProcess:
@@ -786,7 +1448,10 @@ def run(cmd: Sequence[str], *, worktree, write: Iterable = (), read: Iterable = 
     ``home`` a directory to use as HOME (default: a fresh one, removed
     afterwards); ``endpoint`` an http(s) URL whose host and port are the
     one place the command may reach, through the forwarder (see the
-    module); ``network`` to share the host's network instead (never
+    module); ``inject`` :class:`Injection` targets the same forwarder
+    answers itself and sends on with a credential the command never holds
+    (only together with ``endpoint``; the command is then told to trust the
+    forwarder's CA, ``SSL_CERT_FILE``, and nothing else); ``network`` to share the host's network instead (never
     together with ``endpoint``); ``wrap`` a function that puts an outer
     wrapper around the finished argv (a ``systemd-run --scope``), whose
     own variables ``outer_env`` reach only it. Output: the
@@ -813,6 +1478,9 @@ def run(cmd: Sequence[str], *, worktree, write: Iterable = (), read: Iterable = 
     a command turned a run into "not started")."""
     if network and endpoint:
         raise ValueError("network=True and endpoint= contradict each other")
+    inject = list(inject)
+    if inject and not endpoint:
+        raise ValueError("inject= is served by the endpoint's forwarder and needs endpoint=")
     if policy() == "refuse":
         raise CageUnavailable("agent.swarm.branch_code is \"refuse\": no code "
                               "from a member's branch is run on this host")
@@ -833,7 +1501,8 @@ def run(cmd: Sequence[str], *, worktree, write: Iterable = (), read: Iterable = 
             (Path(home) / ".gitconfig").write_text(_GITCONFIG)
         announce = status_w
         if endpoint:
-            proxy = _endpoint_proxy(endpoint)
+            proxy = (_endpoint_proxy(endpoint, inject=inject) if inject
+                     else _endpoint_proxy(endpoint))
             cmd = _forwarded(cmd, proxy, status_w)
             read = [*read, os.path.dirname(proxy.socket_path)]
             announce = -1           # the helper reports, not the shell
@@ -843,6 +1512,19 @@ def run(cmd: Sequence[str], *, worktree, write: Iterable = (), read: Iterable = 
                          "XDG_CACHE_HOME": os.path.join(home, ".cache"),
                          "XDG_DATA_HOME": os.path.join(home, ".local", "share"),
                          "XDG_STATE_HOME": os.path.join(home, ".local", "state")})
+        if proxy is not None and proxy.ca_file:
+            # The forwarder's CA and no other: every https target the
+            # command can reach is one the forwarder answers itself.
+            for name in ("SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE"):
+                full_env[name] = proxy.ca_file
+        for inj in inject:
+            # The invariant the injection exists for, checked where the
+            # command is assembled: a value the forwarder adds is in no
+            # variable and no argument of the command.
+            if any(inj.secret in str(v) for v in full_env.values()) or any(
+                    inj.secret in str(a) for a in cmd):
+                raise CageUnavailable("the command would hold a credential the forwarder "
+                                      "adds for it; the code was not run")
         cage = argv(cmd, worktree=worktree, home=home, write=write, read=read,
                     network=network, cwd=cwd, env=full_env, status_fd=announce)
         full = list(wrap(cage)) if wrap is not None else cage

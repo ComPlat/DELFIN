@@ -13,7 +13,12 @@ For each member of a run whose session has ended and that is not final:
      pointing at ``scratch/realrun/summary.md``;
   4. a member that ended without asking is resumed once with a note asking
      for them (``<tid>.asked``); ending a second time without asking makes
-     it final, and says so.
+     it final, and says so;
+  5. a member whose session ended ``empty`` or ``max_tokens`` -- a stop
+     reason that submitted nothing -- while its role's deliverable file is
+     missing is resumed ONCE with a note naming it (``<tid>.deliverable_asked``);
+     a second such ending holds it as ``no-deliverable``
+     (``<tid>.no_deliverable``), visible in ``wave status``, never counted done.
 
 Each step leaves a marker next to the member's log, so a stage that was
 restarted continues where it stopped and never repeats a step. A later
@@ -109,6 +114,45 @@ def _quota_reset_wait_s(error: str, log_age_s: float) -> float | None:
     if wait > _QUOTA_RESET_WAIT_MAX_S:
         return None
     return max(0.0, wait)
+
+
+#: What a member owes as its deliverable, decided by its role mechanically
+#: from its task id (hf1, w100 field case: a reviewer ran 3.8 h, 102 tool
+#: calls, ended ``[empty turn]`` with no report, and was marked final).
+#: A reviewer (compose's ``zz-rev-*``, which commits nothing by design) has
+#: its report ``scratch/REVIEW.md``; the lander, fixer, integrators, arms
+#: and any plain member all end with ``scratch/PR.md`` -- the same file the
+#: endpoint-error path already checks for every member. The check is
+#: mechanical: the file exists as a regular file in the member's worktree.
+_REVIEWER_ID = re.compile(r"^zz-rev(-|$)")
+
+
+def _deliverable(tid: str) -> str:
+    """The report path the member's role owes it (relative to its worktree)."""
+    return "scratch/REVIEW.md" if _REVIEWER_ID.match(tid) else "scratch/PR.md"
+
+
+#: The stop reasons that submitted nothing: PR #977 folds the engine's
+#: ``empty_turn`` to ``"empty"`` and a backend cut-off to ``"max_tokens"``
+#: (turn_outcome._ENGINE_STOP). A member ending with one of these wrote its
+#: answer nowhere; whether the work itself is on disk is what the deliverable
+#: check asks.
+_UNANSWERED_STOPS = ("empty", "max_tokens")
+
+
+def _no_deliverable(run: str, tid: str, deliv: str) -> dict:
+    """Hold a member that ended unanswered a second time without its report.
+
+    Writes ``<tid>.no_deliverable`` carrying the missing path, records one
+    ``member_no_deliverable`` event, and returns the stage action. Nothing
+    here marks the member final: ``wave.status`` shows the state
+    ``no-deliverable`` so a person sees the held member, and only a resume
+    (which clears the marker, the way it clears ``endpoint_failed``) goes on
+    from it."""
+    _mark(run, tid, "no_deliverable", f"ended without {deliv}\n")
+    wave.record(run, "member_no_deliverable", tid, deliverable=deliv)
+    return {"id": tid, "did": "held as no-deliverable",
+            "why": f"ended empty/max_tokens twice without {deliv}"}
 
 
 def _endpoint_failed(run: str, tid: str, why: str) -> dict:
@@ -333,6 +377,16 @@ def advance(run: str, busy: set | None = None, *, start_real_run=None) -> list[d
                 row["why"] += "; a resume is queued for room"
             done.append(row)
             continue
+        # A member held as no-deliverable (ended empty/max_tokens twice
+        # without its report, see below) is likewise not a stage matter
+        # until a person resumes it -- and its event was recorded once.
+        if (d / f"{tid}.no_deliverable").exists():
+            row = {"id": tid, "did": "held as no-deliverable",
+                   "why": "ended without its report twice; resume it to go on"}
+            if wave.resume_queued(run, tid):
+                row["why"] += "; a resume is queued for room"
+            done.append(row)
+            continue
         # A person stopped this member: hold it, and say so. Every step below
         # is a restart or a mark that a later stage's `after` reads as an
         # ending, and a stop is neither.
@@ -449,6 +503,53 @@ def advance(run: str, busy: set | None = None, *, start_real_run=None) -> list[d
         if empty:
             done.append(empty)
             continue
+        # A session that ended ``empty``/``max_tokens`` answered nothing.
+        # If the member's deliverable (the report its role owes, mechanical
+        # per _deliverable) is not on disk, nothing it did survives: the
+        # w100 reviewer ran 3.8 h / 102 tool calls, ended ``[empty turn]``,
+        # committed nothing and was marked final. First such ending: resume
+        # ONCE with a note naming the missing file. Second: hold it as
+        # no-deliverable (wave status shows it), never final. An ending
+        # WITH the deliverable, or any other stop reason, is untouched.
+        # It sits after _integrator_empty on purpose: an integrator whose
+        # arms have commits has its own, better-informed note (w85).
+        if res.get("stop_reason") in _UNANSWERED_STOPS:
+            deliv = _deliverable(tid)
+            if not wave._member_file(wt, deliv):
+                if not (d / f"{tid}.deliverable_asked").exists():
+                    _mark(run, tid, "deliverable_asked", deliv + "\n")
+                    wave.record(run, "deliverable_resume", tid,
+                                deliverable=deliv,
+                                stop_reason=res.get("stop_reason"))
+                    try:
+                        got = wave.resume(
+                            run, tid,
+                            f"Your session ended ({res.get('stop_reason')}) without a "
+                            f"final answer, and your report ({deliv}) is not in your "
+                            "worktree: as things stand, nothing of your work survives. "
+                            "Commit your work after each step, then write "
+                            f"{deliv} and end your turn.",
+                            wait_max_s=_stage_wait_s())
+                    except wave.WaitTimeout:
+                        # Without the resume the ask never happened; undo the
+                        # mark so the next pass asks again instead of holding
+                        # the member on the strength of an ask nobody made
+                        # (the .asked path's rule, carried over).
+                        (d / f"{tid}.deliverable_asked").unlink(missing_ok=True)
+                        raise
+                    if isinstance(got, dict) and not got.get("resumed"):
+                        # Queued for room: the drain launches it and the launch
+                        # clears the marker; do not hold on an ask that has
+                        # only been requested (S5's rule for every resume).
+                        (d / f"{tid}.deliverable_asked").unlink(missing_ok=True)
+                        done.append({"id": tid, "did": "deliverable resume queued",
+                                     "why": str(got.get("why") or "")})
+                        continue
+                    done.append({"id": tid, "did": "resumed: deliverable missing",
+                                 "why": f"ended {res.get('stop_reason')} without {deliv}"})
+                    continue
+                done.append(_no_deliverable(run, tid, deliv))
+                continue
         if task.get("no_realrun"):
             _mark(run, tid, "final", "ended; no real run asked of it\n")
             done.append({"id": tid, "did": "final", "why": "no real run asked of it"})
@@ -529,7 +630,10 @@ def _real_run_then_resume(run: str, tid: str, busy: set) -> None:
                 note = _READ_YOUR_RUNS
                 rc = "0"
             except Exception as exc:          # a refused request is the member's to fix
-                note = (f"Your scratch/realrun.json could not be run: {exc}. Fix it and end "
+                # Redacted of every key the harness holds: a refusal is the
+                # member's to read, and its text was made outside the run.
+                note = (f"Your scratch/realrun.json could not be run: "
+                        f"{realrun.redact_note(exc)}. Fix it and end "
                         "your turn; the runs are made for you.")
                 rc = "1"
                 res = None

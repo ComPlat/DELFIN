@@ -214,6 +214,12 @@ build_and_finish() {
     chmod 750 "$ROOT"
     check_boundary
     as_agent bash "$ROOT/src/scripts/pi/pi_install.sh" account
+    # The phone messenger's per-person bridges run the shared installation:
+    # each active person's is restarted on the new code, a locked person's
+    # stays stopped (root's copy of delfin-accounts, just installed).
+    if [[ -f /etc/systemd/system/delfin-messenger-bridge@.service ]]; then
+        /usr/local/sbin/delfin-accounts bridges || echo "warning: per-person messenger bridges: see above" >&2
+    fi
     if [[ "$run_tests" == "--test" ]]; then
         echo "==> pytest (not slow), as $AGENT"
         as_agent bash -c "source '$ROOT/.venv/bin/activate' && cd '$ROOT/src' && python -m pytest -q -m 'not slow' -p no:cacheprovider"
