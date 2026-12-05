@@ -2350,16 +2350,53 @@ def _strip_exec_wrappers(segment: str) -> str:
     return out
 
 
-#: The shell's own words in front of a command, and the grouping marks:
-#: `then git stash pop` runs `git stash pop`.
-_SHELL_LEAD_WORD_RE = re.compile(
-    r"^\s*(?:if|then|else|elif|do|while|until|!|\{|\()(?:\s+|$)?")
+#: What stands in front of a command without being it: the shell's own
+#: words and grouping, a case label, a function head, a redirection, and
+#: the wrappers whose options take a value (`timeout -s KILL 10`,
+#: `env -u FOO`, `xargs -n 1`), which ``_strip_exec_wrappers`` stops at.
+#: Every option reads one way only (a value never starts with `-`), so
+#: no alternative backtracks over the next.
+_SHELL_LEAD_RE = re.compile(
+    r"^\s*(?:\(\s*|(?:"
+    r"if|then|else|elif|do|while|until|exec|coproc|eval|!|\{"
+    r"|case\s+\S+\s+in"
+    r"|\(?[^\s()|;&<>]+\)"
+    r"|function\s+[\w.:-]+(?:\s*\(\))?"
+    r"|[\w.:-]+\s*\(\)"
+    r"|\d*[<>]{1,2}&?\s*[^\s<>]+"
+    r"|xargs(?:\s+-[IdEsLnPa]\s*(?!-)\S+|\s+--?\w[\w-]*(?:=\S+)?)*"
+    r"|timeout(?:\s+(?:-s|--signal|-k|--kill-after)\s+(?!-)\S+"
+    r"|\s+--?\w[\w-]*(?:=\S+)?)*\s+\d\S*"
+    r"|env(?:\s+(?:-u|--unset|-C|--chdir)\s+(?!-)\S+|\s+--?\w[\w-]*(?:=\S+)?"
+    r"|\s+[A-Za-z_]\w*=\S*)*"
+    r")(?:\s+|$))")
 
-#: A shell that reads its commands from a here-document.
-_SHELL_FED_HEREDOC_RE = re.compile(r"^(?:sh|bash|zsh|dash|ksh)\b[^\n]*<<")
+#: A shell named on a here-document's opening line: `bash <<EOF`,
+#: `/bin/bash -s <<EOF`, `cat <<EOF | sh`. Its body runs line by line.
+_SHELL_PROGRAM_RE = re.compile(
+    r"(?:^|[\s|;&(/])(?:sh|bash|zsh|dash|ksh)(?=$|[\s|;&)])")
 
 
-def _deny_views(cmd: str, _depth: int = 0):
+def _shell_read_heredoc_bodies(text: str) -> list[str]:
+    """The bodies of the here-documents in *text* that a shell reads."""
+    out: list[str] = []
+    i = text.find("<<")
+    while i != -1:
+        got = None if text.startswith("<<<", i) else _consume_heredoc(text, i)
+        if got is None:
+            i = text.find("<<", i + 3)
+            continue
+        whole, end = got
+        start = text.rfind("\n", 0, i) + 1
+        nl = text.find("\n", i)
+        opening = text[start:nl if nl != -1 else len(text)]
+        if "\n" in whole and _SHELL_PROGRAM_RE.search(opening):
+            out.append(whole.split("\n", 1)[1])
+        i = text.find("<<", max(end, i + 2))
+    return out
+
+
+def _deny_views(cmd: str, _depth: int = 0, *, raw: "str | None" = None):
     """The texts a deny pattern is asked about: the whole line, then each
     command in it from its first real word.
 
@@ -2368,29 +2405,49 @@ def _deny_views(cmd: str, _depth: int = 0):
     A command after a newline, after ``then``/``do``/``{``/``!``, or behind
     ``env``/``nohup``/``time`` stood at no such start and ran unattended,
     the stash and the keyring read among them. Each command, its lead words
-    peeled, is a start of its own. The split is ``_split_shell_segments``'s:
-    quotes are respected, and a here-document body stays DATA inside its
-    command -- a commit message fed by ``-F - <<EOF`` is not read as
-    commands -- except where a shell reads it, which runs every line.
+    peeled, is a start of its own. The split is ``_split_shell_segments``'s
+    over the line with its here-document bodies blanked: a body is DATA --
+    a commit message fed by ``-F -`` or ``"$(cat <<'EOF' ...)"``, a file
+    written by ``cat >`` -- except where a shell reads it, and then every
+    line of it is a command.
+
+    *cmd* is what the whole-line view reads (the gate's prose-blanked
+    command); *raw*, when given, is the command before blanking, and the
+    per-command views are built from it: bodies first, then the message
+    prose. Blanking first lost the body's ``<<'EOF'`` when the body held an
+    uneven quote (``The 3" figure``), and its lines became commands.
     """
     cmd = cmd or ""
     yield cmd
-    if _depth > 2:
+    if _depth > 3:
         return
-    text = _with_shell_bodies(cmd.replace("\r", "\n"))
-    for seg in _split_shell_segments(text):
+    text = (cmd if raw is None else raw).replace("\r", "\n").replace("\\\n", " ")
+    flat = _strip_heredoc_bodies(text)
+    if raw is not None:
+        flat = _prose_blanked(flat)
+    flat = _with_shell_bodies(flat)
+    for seg in _split_shell_segments(flat):
         prev = None
         while seg != prev:
             prev = seg
-            seg = _strip_exec_wrappers(_SHELL_LEAD_WORD_RE.sub("", seg, count=1))
+            seg = _strip_exec_wrappers(_SHELL_LEAD_RE.sub("", seg, count=1))
         seg = seg.strip()
-        if not seg:
-            continue
-        if seg != cmd:
+        if seg and seg != cmd:
             yield seg
-        if _SHELL_FED_HEREDOC_RE.match(seg):
-            body = seg.split("\n", 1)[1] if "\n" in seg else ""
-            yield from _deny_views(body, _depth + 1)
+    for body in _shell_read_heredoc_bodies(text):
+        yield from _deny_views(_prose_blanked(body), _depth + 1, raw=body)
+
+
+def _reads_as_shell(path: "Path | None", text: str) -> bool:
+    """Whether a script's text is shell: a shell suffix, or a shebang that
+    names a shell. Python and other sources are read as one text, the way
+    the deny patterns were written for -- cut at line starts, a docstring
+    saying "Shutdown the pool" read as the command."""
+    if path is not None and path.suffix.lower() in (
+            ".sh", ".bash", ".zsh", ".ksh", ".dash"):
+        return True
+    first = text.split("\n", 1)[0] if text.startswith("#!") else ""
+    return bool(re.search(r"[/\s](?:sh|bash|zsh|dash|ksh)\b", first))
 
 
 _REQUIRED_BY_TOOL: dict[str, tuple[str, ...]] | None = None
@@ -3560,8 +3617,11 @@ _DEFAULT_BASH_DENY_PATTERNS: tuple[str, ...] = (
     # cost a session its commit (driven 2026-09-17). So the word must stand
     # where a command stands: line start or after a separator, optionally
     # quoted (python -c "os.system('reboot')") or path-qualified.
+    # `halt=0` is an assignment, not the command; systemd's and SysV's
+    # own spellings end the machine the same way.
     r"""(?:^|[;|&`(])[\s'\"]*(?:sudo\s+)?(?:/\S*/)?"""
-    r"(?:shutdown|reboot|halt|poweroff|init\s+[06])\b",
+    r"(?:shutdown|reboot|halt|poweroff|init\s+[06]|telinit\s+[06]|"
+    r"systemctl\s+(?:-\S+\s+)*(?:reboot|poweroff|halt|kexec))\b(?!=)",
     r"\bsudo\b",
     r"(?:^|\s)su\s+-",
     r"git\s+push\s+(?:[^|;&]*\s)?(?:--force(?!-with-lease)|-f\b)",
@@ -3585,10 +3645,15 @@ _DEFAULT_BASH_DENY_PATTERNS: tuple[str, ...] = (
     # which is how the shutdown pattern once cost a session its commit.
     # `list` and `show` are reads and stay available. Any of git's own
     # options may stand before the subcommand: `--git-dir=X stash` and
-    # `--work-tree X stash` passed while only four were listed.
-    r"""(?:^|[;|&`(])[\s'\"]*(?:sudo\s+)?git\s+"""
-    r"(?:(?:(?:-C|-c|--git-dir|--work-tree|--namespace|--exec-path|"
-    r"--config-env|--super-prefix)\s+\S+|--?[\w-]+(?:=\S+)?)\s+)*"
+    # `--work-tree X stash` passed while only four were listed. Each option
+    # reads ONE way -- a value never starts with `-`, a flag starts with a
+    # word character after its dashes -- or the group backtracks
+    # exponentially: `git --a --a ... x` took seconds per added token.
+    # The program may be path-qualified, quoted or escaped (`/usr/bin/git`,
+    # `"git"`, `\git`); the shell runs git all the same.
+    r"""(?:^|[;|&`(])[\s'\"]*(?:sudo\s+)?(?:/\S*/)?\\?git['\"]?\s+"""
+    r"(?:(?:(?:-[Cc]|--git-dir|--work-tree|--namespace|--exec-path|"
+    r"--config-env|--super-prefix)\s+(?!-)\S+|--?\w[\w-]*(?:=\S+)?)\s+)*"
     r"stash\b(?!\s+(?:list|show)\b)",
     # `-fd` was the only spelling this caught. `git clean -f -d` and
     # `git clean -xdf` — the forms people actually type, and the more
@@ -11965,8 +12030,15 @@ class KitToolPermissions:
         return any(fnmatch.fnmatch(rp, g) or fnmatch.fnmatchcase(low, g.lower())
                    for g in self.path_protected_globs)
 
-    def matches_bash_deny(self, cmd: str) -> Optional[str]:
-        for text in _deny_views(cmd):
+    def matches_bash_deny(self, cmd: str, *, per_command: bool = True,
+                          raw: Optional[str] = None) -> Optional[str]:
+        """The deny pattern *cmd* matches, or None. ``per_command=False``
+        asks about the text as a whole only: for a source that is not
+        shell (a Python script, an inline payload), whose line starts are
+        not command starts. *raw* is the command before ``_prose_blanked``
+        when *cmd* is the blanked one (see ``_deny_views``)."""
+        views = _deny_views(cmd, raw=raw) if per_command else (cmd or "",)
+        for text in views:
             for pat in self.bash_deny_patterns:
                 if re.search(pat, text, re.IGNORECASE):
                     return pat
@@ -22175,7 +22247,8 @@ class _DocToolExecutor:
             pass
 
         for ref, text, path in sources:
-            hit = perms.matches_bash_deny(text)
+            hit = perms.matches_bash_deny(
+                text, per_command=_reads_as_shell(path, text))
             if hit:
                 return _PayloadHit(f"{ref} contains deny-pattern {hit!r}", path)
             for tok in set(re.findall(
@@ -23949,7 +24022,7 @@ class _DocToolExecutor:
             # Read as a command, not as prose: a deny-pattern that
             # matched the words of a commit message refused work that
             # never ran anything.
-            denied = perms.matches_bash_deny(_prose_blanked(cmd))
+            denied = perms.matches_bash_deny(_prose_blanked(cmd), raw=cmd)
             if denied in _RM_RF_PATTERNS:
                 # A recursive delete of scratch this session made is its
                 # own cleanup; the rest of the line is judged as before.
@@ -23960,7 +24033,7 @@ class _DocToolExecutor:
                 if _rest is not None:
                     _record_security_event(
                         "own_scratch_delete", "bash", cmd[:80], blocked=False)
-                    denied = (perms.matches_bash_deny(_prose_blanked(_rest))
+                    denied = (perms.matches_bash_deny(_prose_blanked(_rest), raw=_rest)
                               if _rest.strip() else None)
             if denied:
                 _record_security_event("deny_pattern", "bash",
@@ -23976,7 +24049,7 @@ class _DocToolExecutor:
                     except Exception:
                         _note = ""
                     if _note and not any(
-                            perms.matches_bash_deny(_prose_blanked(c))
+                            perms.matches_bash_deny(_prose_blanked(c), raw=c)
                             for c in re.findall(r"`([^`]+)`", _note)):
                         _hint = " " + _note
                 return (f"command rejected by deny-pattern {denied!r}: "

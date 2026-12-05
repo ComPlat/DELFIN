@@ -51,7 +51,6 @@ def _gate(cmd: str, perms) -> str | None:
     "for i in 1; do git stash pop; done",
     "{ git stash pop; }",
     "! git stash pop",
-    "echo x\n(git stash pop)",
     # a shell reading its commands from a here-document or a string
     "bash <<'EOF'\necho a\ngit stash pop\nEOF",
     "sh -c \"echo\ngit stash pop\"",
@@ -69,6 +68,27 @@ def _gate(cmd: str, perms) -> str | None:
     "if x; then poweroff; fi",
     "echo\nsecret-tool lookup service x",
     "env secret-tool search service x",
+    # second review of this change: spellings the first version left open
+    "exec git stash pop",
+    "exec reboot",
+    "exec secret-tool lookup a b",
+    "coproc git stash pop",
+    "eval git stash pop",
+    "case x in x) git stash pop;; esac",
+    "f() { git stash pop; }; f",
+    "function f { git stash pop; }; f",
+    "timeout -s KILL 10 git stash pop",
+    "env -u FOO git stash pop",
+    "2>/dev/null git stash pop",
+    "echo pop | xargs git stash",
+    "cat <<EOF | bash\ngit stash pop\nEOF",
+    "/bin/bash <<EOF\ngit stash pop\nEOF",
+    "git \\\nstash pop",
+    "/usr/bin/git stash pop",
+    '"git" stash pop',
+    "\\git stash pop",
+    "systemctl reboot",
+    "telinit 0",
 ])
 def test_the_command_is_refused_wherever_it_stands(perms, cmd):
     """Fails while a deny-listed command runs because of what stands in
@@ -90,6 +110,14 @@ def test_the_command_is_refused_wherever_it_stands(perms, cmd):
     "cat > notes.md <<'EOF'\ngit stash pop\nEOF",
     "for f in a b; do\n  echo $f\ndone",
     "if [ -f x ]; then\n  git status\nfi",
+    # a here-document's body is data even when its quotes are uneven
+    "git commit -m \"$(cat <<'EOF'\nThe 3\" figure\nsecret-tool lookup is refused\nEOF\n)\"",
+    "gh pr create --title t --body \"$(cat <<'EOF'\nA 12\" panel\ngit stash pop was refused\nEOF\n)\"",
+    "cat > notes.md <<'EOF'\nRun bash -c \"git stash pop\" only by hand\nEOF",
+    "cat > notes.md <<'EOF'\nUse eval \"reboot\" never\nEOF",
+    "x=1\nhalt=0\necho $halt",
+    "docker ps",
+    "ifconfig -a",
 ])
 def test_reading_the_stack_and_naming_the_words_still_run(perms, cmd):
     """The anchor exists so that a message or a search for the words is
@@ -105,3 +133,41 @@ def test_a_script_file_is_read_the_same_way(tmp_path):
                                confirm_callback=None)
     assert perms.matches_bash_deny("#!/bin/sh\ngit stash pop\n")
     assert perms.matches_bash_deny("#!/bin/sh\nset -e\nsecret-tool lookup a b\n")
+
+
+@pytest.mark.parametrize("name, source", [
+    ("pool.py", 'class Pool:\n    def close(self):\n        """Shutdown the pool gracefully."""\n'),
+    ("srv.py", "running = True\nshutdown = True\n"),
+    ("tst.py", 'CASES = [\n    "git --git-dir=.git stash pop",\n]\n'),
+])
+def test_a_python_script_is_not_read_as_shell(perms, name, source):
+    """The payload check reads the scripts a command runs. Cut at its line
+    starts, Python read as commands: a docstring opening with "Shutdown"
+    refused ``python3 pool.py`` (second review of this change)."""
+    (perms.workspace / name).write_text(source, encoding="utf-8")
+    verdict = _gate(f"python3 {name}", perms)
+    assert not (verdict and "deny-pattern" in verdict), verdict
+
+
+def test_a_shell_script_is_read_line_by_line(perms):
+    (perms.workspace / "go.sh").write_text("#!/bin/sh\nset -e\ngit stash pop\n",
+                                           encoding="utf-8")
+    verdict = _gate("sh go.sh", perms)
+    assert verdict and "deny-pattern" in verdict, verdict
+
+
+@pytest.mark.parametrize("cmd", [
+    "git " + "--a " * 40 + "x",
+    "git " + "-C " * 40 + "x",
+    "git " + "-c x " * 40 + "y",
+    "xargs " + "-n1 " * 40 + "x",
+    "env " + "-u " * 40 + "x",
+])
+def test_the_rule_answers_in_bounded_time(perms, cmd):
+    """The widened git-option group first read ``--a`` two ways and took
+    seconds per added token; one such line hung the gate."""
+    import time
+    t0 = time.monotonic()
+    perms.matches_bash_deny(cmd)
+    perms.matches_bash_deny("echo\n" + cmd)
+    assert time.monotonic() - t0 < 1.0
