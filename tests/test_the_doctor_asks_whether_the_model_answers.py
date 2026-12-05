@@ -165,13 +165,16 @@ def test_doctor_live_runs_the_network_path(monkeypatch):
 
     seen = {}
 
-    def _run(workspace=None, *, settings=None, fast=True):
+    def _run(workspace=None, *, settings=None, fast=True, probes="all"):
         seen["fast"] = fast
+        seen["probes"] = probes
         return []
 
     monkeypatch.setattr(agent_doctor, "run_doctor", _run)
     agent_cli.main(["doctor", "--live"])
     assert seen.get("fast") is False
+    # The bare flag still asks every integration: its meaning is unchanged.
+    assert seen.get("probes") == "all"
 
 
 def test_without_live_the_doctor_stays_off_the_network(monkeypatch):
@@ -180,13 +183,16 @@ def test_without_live_the_doctor_stays_off_the_network(monkeypatch):
 
     seen = {}
 
-    def _run(workspace=None, *, settings=None, fast=True):
+    def _run(workspace=None, *, settings=None, fast=True, probes="all"):
         seen["fast"] = fast
+        seen["probes"] = probes
         return []
 
     monkeypatch.setattr(agent_doctor, "run_doctor", _run)
     agent_cli.main(["doctor"])
     assert seen.get("fast", True) is True
+    # No --live value reaches run_doctor as a selection, only as fast=True.
+    assert seen.get("probes") == "all"
 
 
 def test_the_fast_report_names_the_live_check():

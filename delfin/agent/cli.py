@@ -5396,13 +5396,20 @@ def cmd_audit(args: argparse.Namespace) -> int:
 def cmd_doctor(args: argparse.Namespace) -> int:
     """One-surface prerequisite report: docs index, credentials,
     binaries, Python deps, MCP servers, scheduler, attention inbox,
-    benchmark ground truth, memory store, disk space.
+    benchmark ground truth, memory store, disk space, and -- with
+    `--live` -- every external integration, asked once for real.
 
     Exit code 1 when any check FAILs (warnings alone exit 0), so the
     command is scriptable as a pre-flight gate. With `--repair`, prompts
     in a terminal about each fixable step and applies those approved; the
     exit code is the repair's own (0 = nothing to repair or all steps
     applied/skipped, 1 = refusal or a failed step).
+
+    `--live` takes an OPTIONAL value: bare `--live` means `all` and keeps
+    the meaning it has always had, so every existing caller is unaffected;
+    `--live NAME` asks one integration (`--live eln`). An unconfigured
+    integration is reported as such and does not fail the run -- see
+    ``doctor._check_integration_live``.
     """
     from . import doctor as _doc
 
@@ -5412,11 +5419,12 @@ def cmd_doctor(args: argparse.Namespace) -> int:
 
         print(format_inventory(inventory()))
         return 0
+    live = getattr(args, "live", "") or ""
     # fast=False is the doctor's network path. No caller reached it before
     # --live: MCP reachability and the live key checks existed and nothing
     # in the product could run them.
     results = _doc.run_doctor(
-        workspace, fast=not getattr(args, "live", False))
+        workspace, fast=not bool(live), probes=live or "all")
     if not getattr(args, "repair", False):
         print(_doc.format_doctor(results))
         return 1 if any(r.get("status") == "FAIL" for r in results) else 0
@@ -7544,11 +7552,19 @@ def build_parser() -> argparse.ArgumentParser:
     )
     doctor.add_argument("--workspace", default="",
                         help="Workspace directory (default: current dir)")
-    doctor.add_argument("--live", action="store_true",
-                        help="Also ask the network: probe the MCP servers, "
-                             "check each stored provider key with its "
-                             "endpoint, and send the configured model one "
-                             "short prompt to see that it answers")
+    doctor.add_argument("--live", nargs="?", const="all", default="",
+                        metavar="NAME|all",
+                        help="Also ask each external integration for real, "
+                             "through the transport it actually uses: the "
+                             "MCP servers, each stored provider key with its "
+                             "endpoint, the configured model (one short "
+                             "prompt), the ELN's /api/v1/collections, gh auth "
+                             "status, git ls-remote, an xtb single point on "
+                             "H2, ORCA's presence, the agent service's socket "
+                             "and the sandbox self-test. `--live` alone asks "
+                             "every one; `--live NAME` asks one (eln, xtb, "
+                             "model-kit, ...). Unconfigured integrations say "
+                             "so and do not fail the run")
     doctor.add_argument("--repair", action="store_true",
                         help="Ask about, and apply with approval, every "
                              "step that fixes a WARN/FAIL; refuses when stdin "
