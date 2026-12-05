@@ -1,0 +1,208 @@
+{
+  "dispatches": [
+    {
+      "name": "describe_native_tool",
+      "refused": false
+    }
+  ],
+  "error": "",
+  "events": [
+    {
+      "stop_reason": null,
+      "tool": "",
+      "type": "message_start"
+    },
+    {
+      "stop_reason": null,
+      "tool": "",
+      "type": "round_usage"
+    },
+    {
+      "stop_reason": null,
+      "tool": "describe_native_tool",
+      "type": "tool_use"
+    },
+    {
+      "stop_reason": null,
+      "tool": "describe_native_tool",
+      "type": "tool_result"
+    },
+    {
+      "stop_reason": null,
+      "tool": "",
+      "type": "text_delta"
+    },
+    {
+      "stop_reason": null,
+      "tool": "",
+      "type": "message_start"
+    },
+    {
+      "stop_reason": null,
+      "tool": "",
+      "type": "round_usage"
+    },
+    {
+      "stop_reason": "end_turn",
+      "tool": "",
+      "type": "message_delta"
+    }
+  ],
+  "requests": [
+    {
+      "kwargs": [
+        "max_tokens",
+        "messages",
+        "model",
+        "stream",
+        "stream_options",
+        "tools"
+      ],
+      "roles": [
+        "system",
+        "user"
+      ],
+      "rows": [
+        {
+          "role": "system",
+          "text": "sys",
+          "text_len": 3
+        },
+        {
+          "role": "user",
+          "text": "remind me",
+          "text_len": 9
+        }
+      ],
+      "tools": [
+        "ask_user_question",
+        "bash",
+        "bash_background",
+        "bash_output",
+        "bash_status",
+        "describe_native_tool",
+        "edit_file",
+        "enter_worktree",
+        "exit_plan_mode",
+        "exit_worktree",
+        "grep_file",
+        "list_files",
+        "multi_edit",
+        "orca_explain",
+        "read_file",
+        "remember",
+        "report_verdict",
+        "run_tests",
+        "skill",
+        "subagent",
+        "subagent_result",
+        "task_create",
+        "task_list",
+        "task_update",
+        "undo_changes",
+        "web_fetch",
+        "web_search",
+        "write_file"
+      ]
+    },
+    {
+      "kwargs": [
+        "max_tokens",
+        "messages",
+        "model",
+        "stream",
+        "stream_options",
+        "tools"
+      ],
+      "roles": [
+        "system",
+        "user",
+        "assistant",
+        "tool"
+      ],
+      "rows": [
+        {
+          "role": "system",
+          "text": "sys",
+          "text_len": 3
+        },
+        {
+          "role": "user",
+          "text": "remind me",
+          "text_len": 9
+        },
+        {
+          "role": "assistant",
+          "text": "",
+          "text_len": 0,
+          "tool_calls": [
+            "describe_native_tool"
+          ]
+        },
+        {
+          "role": "tool",
+          "text": "{\"name\": \"schedule_wakeup\", \"description\": \"Schedule ONE future agent invocation; the prompt fires back at the chosen time and survives restarts.\", \"parameters\"",
+          "text_len": 379,
+          "tool_call_id": "call-1"
+        }
+      ],
+      "tools": [
+        "ask_user_question",
+        "bash",
+        "bash_background",
+        "bash_output",
+        "bash_status",
+        "describe_native_tool",
+        "edit_file",
+        "enter_worktree",
+        "exit_plan_mode",
+        "exit_worktree",
+        "grep_file",
+        "list_files",
+        "multi_edit",
+        "orca_explain",
+        "read_file",
+        "remember",
+        "report_verdict",
+        "run_tests",
+        "schedule_wakeup",
+        "skill",
+        "subagent",
+        "subagent_result",
+        "task_create",
+        "task_list",
+        "task_update",
+        "undo_changes",
+        "web_fetch",
+        "web_search",
+        "write_file"
+      ]
+    }
+  ],
+  "rows": [
+    {
+      "role": "system",
+      "text": "sys",
+      "text_len": 3
+    },
+    {
+      "role": "user",
+      "text": "remind me",
+      "text_len": 9
+    },
+    {
+      "role": "assistant",
+      "text": "",
+      "text_len": 0,
+      "tool_calls": [
+        "describe_native_tool"
+      ]
+    },
+    {
+      "role": "tool",
+      "text": "{\"name\": \"schedule_wakeup\", \"description\": \"Schedule ONE future agent invocation; the prompt fires back at the chosen time and survives restarts.\", \"parameters\"",
+      "text_len": 379,
+      "tool_call_id": "call-1"
+    }
+  ]
+}
