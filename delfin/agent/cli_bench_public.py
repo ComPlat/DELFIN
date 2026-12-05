@@ -80,6 +80,11 @@ from .bench_public.issue_patch_suite import (
     select_subset,
     to_tasks,
 )
+#: Names the settings file the attempt's setup script wrote, so the readers of
+#: ``agent.bash_isolation`` / ``agent.container`` open THAT file and not the
+#: operator's. Declared in the module that reads it; imported here so the two
+#: spellings cannot drift into a variable nothing exports and nothing reads.
+from .container_exec import ATTEMPT_SETTINGS_ENV
 
 #: The provider key variables a child attempt may keep -- and only the one of
 #: the provider under test. Same rule and same reason as
@@ -134,12 +139,23 @@ def export_attempt_env(environ: dict, *, task_id: str, home: Path,
     this line existed -- every attempt came back unmeasured with "no local
     mirror ... DELFIN_PUBLIC_BENCH_CACHE is not set", while the run loop held
     the path the whole time.
+
+    ``ATTEMPT_SETTINGS_ENV`` is the same argument one step further: the setup
+    script writes ``<home>/.delfin_settings.json``, and the ENGINE that runs
+    the attempt reads a settings file through ``container_exec`` and the bash
+    gate. Neither had any way to know which file belonged to this work, so both
+    read the operator's ``~/.delfin_settings.json`` and the instance's image
+    never reached a command. Measured on the base of 2026-12-04 (probe1): mode
+    "auto", argv ``bwrap --ro-bind / / ...``, no image in it. Exported here
+    rather than set in the attempt's process because the two readers resolve
+    the variable lazily, per call.
     """
     out = dict(environ)
     out[INSTANCE_ENV] = str(task_id)
     out[ATTEMPT_HOME_ENV] = str(home)
     out[PREDICTIONS_ENV] = str(predictions)
     out["DELFIN_PUBLIC_BENCH_MODEL"] = str(model)
+    out[ATTEMPT_SETTINGS_ENV] = str(Path(home) / ".delfin_settings.json")
     if cache_dir:
         out[CACHE_ENV] = str(cache_dir)
     return out
@@ -153,25 +169,63 @@ class _AttemptContext:
     the duration of the suite is what reaches them. ``benchmark_runner`` already
     does the same thing for its pinned behaviour variables (``_pinned_behaviour``)
     and restores exactly what it replaced, which this copies.
+
+    It also sets the shell-isolation MODE for the attempt, through the
+    product's own session-scoped setter (``api_client.set_bash_isolation_override``,
+    the API behind ``delfin-agent --isolate``). Why the mode needs this when
+    ``agent.container`` does not: the bash gate reads ``agent.bash_isolation``
+    through ``load_settings()``, which resolves ``~/.delfin_settings.json`` and
+    takes no file argument, so a file the setup script writes in the attempt's
+    own home cannot reach it. The container/image half is read by
+    ``container_exec._settings``, which DOES read the attempt's file
+    (``ATTEMPT_SETTINGS_ENV``). With the mode left at the operator's "auto",
+    ``_bash_isolation_argv`` never entered its ``container`` branch, so the
+    image the setup script named was never consulted (probe1, 2026-12-04).
+
+    The mode is the constant ``ATTEMPT_BASH_ISOLATION`` rather than a value
+    read back from the settings file, and that is not a shortcut: the engine
+    that will run the attempt is built by the factory BEFORE ``run_setup``
+    executes (``benchmark_runner`` line ~1009 vs ~1050), so at this moment the
+    file does not exist yet. Both spellings of the value therefore point at one
+    place: ``ATTEMPT_BASH_ISOLATION`` is what the CLI sets here and what the
+    setup script writes into that file, and
+    ``tests/test_the_attempts_shell_runs_in_the_instance_image.py`` holds the
+    two equal by reading the script's own output.
     """
 
     def __init__(self, mapping: dict) -> None:
         self._mapping = dict(mapping)
         self._saved: dict[str, str | None] = {}
+        self._isolation_was: str = ""
 
     def __enter__(self) -> "_AttemptContext":
         for key, value in self._mapping.items():
             self._saved[key] = os.environ.get(key)
             os.environ[key] = str(value)
+        from . import api_client as _ac
+        self._isolation_was = str(_ac._BASH_ISOLATION_OVERRIDE or "")
+        _ac.set_bash_isolation_override(ATTEMPT_BASH_ISOLATION)
         return self
 
     def __exit__(self, *exc) -> None:
+        # Restored exactly, like the variables: a later attempt, and the
+        # operator's own session in this process, get the mode they had.
+        from . import api_client as _ac
+        _ac.set_bash_isolation_override(self._isolation_was)
         for key, value in self._saved.items():
             if value is None:
                 os.environ.pop(key, None)
             else:
                 os.environ[key] = value
         self._saved = {}
+
+
+#: The shell-isolation mode a public-issue attempt runs its commands under, and
+#: the value the setup script writes into the attempt's settings file
+#: (``pack/benchmark/setup/public_issue_patch.py``, ``_write_settings``). Named
+#: once here and asserted equal to the script's own output by the test, so the
+#: two cannot drift into a mode set in one place and stated in the other.
+ATTEMPT_BASH_ISOLATION = "container"
 
 
 def single_instance_map(workspace: Path | str, instance: suite.Instance,
