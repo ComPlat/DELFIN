@@ -1090,6 +1090,33 @@ def _throttled_source_note() -> str:
             "one). It is asked again once the backoff has passed.")
 
 
+def _declared_fetch(url: str, timeout_s: float, sources=None):
+    """A search source's one way out: the declared-host check, then the fetch.
+
+    The host list existed but nothing consulted it, so a CREST question was
+    answered by fetching ``crest-lab.github.io`` -- a host on no list -- while
+    ``raw.githubusercontent.com`` sat on the list unreached (measured
+    2026-12-05). This is the layer that runs: ``_gather_and_rank`` and
+    ``_manual_hits`` hand this function to every source they start, so a new
+    source reaches nothing until its host is in ``search_hosts()``.
+
+    A refused URL raises, and the caller's per-source ``except`` turns that
+    into "this source found nothing" -- the same shape as any other failed
+    fetch, with the reason carried in the exception for a caller that looks.
+    ``_check_url``, the redirect checks and the DELFIN User-Agent stay inside
+    ``_fetch_bytes``/``_fetch_index``; this refuses an address BEFORE them, so
+    an undeclared host costs no socket and no DNS lookup.
+    """
+    if sources is None:
+        from . import search_sources as sources
+    why = sources.undeclared_host_reason(url)
+    if why:
+        raise urllib.error.URLError(f"refused an undeclared search host: {why}")
+    if url.endswith(("searchindex.js", "search-data.json")):
+        return _fetch_index(url, timeout_s)
+    return _fetch_bytes(url, timeout_s)
+
+
 def _gather_and_rank(query: str, max_results: int, timeout_s: int):
     """Every keyless source for the whole *query* at once: the ones of
     ``search_sources`` and the two indexes. Returns (ranked hits, the kinds
@@ -1104,9 +1131,7 @@ def _gather_and_rank(query: str, max_results: int, timeout_s: int):
     from . import search_sources as _ss
 
     def fetch(url, t):
-        if url.endswith("searchindex.js") or url.endswith("search-data.json"):
-            return _fetch_index(url, t)
-        return _fetch_bytes(url, t)
+        return _declared_fetch(url, t, _ss)
 
     always: list[dict] = []
     if set(_ss.terms(query)) & _ss.DELFIN_KEYS:
@@ -1150,9 +1175,7 @@ def _manual_hits(query: str, timeout_s: int) -> list[dict]:
     from . import search_sources as _ss
 
     def fetch(url, t):
-        if url.endswith(("searchindex.js", "search-data.json")):
-            return _fetch_index(url, t)
-        return _fetch_bytes(url, t)
+        return _declared_fetch(url, t, _ss)
 
     qterms = set(_ss.terms(query))
     hits: list[dict] = []
