@@ -120,9 +120,19 @@ def create_tab(ctx=None):
             made.append(button)
         approve_box.children = tuple(made)
 
-    def _draw() -> None:
+    def _draw(read_now: bool = True) -> None:
+        """Render the table. ``read_now=False`` re-renders WITHOUT reading.
+
+        A handler that has just stopped the lab must not wait on the drivers:
+        the redraw used to run ``operator.view``, which read every device on
+        the thread the click is handled on (0.3 s each, and a Shelly read can
+        block for 5 s). After a stop the readings are the least informative
+        thing on the screen anyway -- every device is in its safe state by
+        construction -- so the stop lands, the note says what happened, and
+        the next Refresh is what re-reads.
+        """
         try:
-            state["doc"] = lab_operator.view()
+            state["doc"] = lab_operator.view(read_now=read_now)
         except Exception as exc:                       # a broken read must
             out.value = ("<p style='color:#b91c1c'>Lab unavailable: "
                          + _html.escape(str(exc)) + "</p>")   # not kill the tab
@@ -132,25 +142,58 @@ def create_tab(ctx=None):
         _build_module_buttons(_modules_of(doc))
         _build_approve_buttons(doc.get("approvals") or [])
 
-    def _stop_all(_button=None) -> dict:
-        result = lab_operator.global_stop()
-        _say(result.get("message", ""),
-             "#b91c1c" if result.get("not_confirmed") else "#15803d")
-        _draw()
-        return result
+    def _stop_failed(what: str, exc: BaseException) -> dict:
+        """A stop that RAISED is the worst case, so it must be the loudest.
 
-    def _stop_module(module: str) -> dict:
-        result = lab_operator.module_stop(module)
+        Every failure path below used to return with no note at all: the
+        handler propagated the exception and the person saw a button that
+        appeared to do nothing, while the devices were still running. The
+        message names the hardware stop first, then the command that reaches
+        the same path without this screen.
+        """
+        reason = f"{type(exc).__name__}: {exc}"
+        text = (f"E-STOP FAILED: {what} could not be sent ({reason}). The "
+                "devices may still be running — use the HARDWARE STOP now, "
+                "then `delfin-agent lab estop` in a terminal.")
+        _say(text, "#b91c1c")
+        return {"ok": False, "code": "estop_failed", "error": reason,
+                "stopped": [], "message": text}
+
+    def _stop_all(_button=None) -> dict:
+        try:
+            result = lab_operator.global_stop()
+        except BaseException as exc:                    # a stop is never silent
+            return _stop_failed("the global e-stop", exc)
         _say(result.get("message", ""),
              "#b91c1c" if not result.get("ok") or result.get("not_confirmed")
              else "#15803d")
-        _draw()
+        _draw(read_now=False)      # a click never waits on a driver
+        return result
+
+    def _stop_module(module: str) -> dict:
+        try:
+            result = lab_operator.module_stop(module)
+        except BaseException as exc:                    # a stop is never silent
+            return _stop_failed(f"the e-stop of {module!r}", exc)
+        _say(result.get("message", ""),
+             "#b91c1c" if not result.get("ok") or result.get("not_confirmed")
+             else "#15803d")
+        _draw(read_now=False)
         return result
 
     def _reset(_button=None) -> dict:
-        result = lab_operator.reset()
-        _say(result.get("message", ""))
-        _draw()
+        try:
+            result = lab_operator.reset()
+        except BaseException as exc:               # a reset is a claim, too
+            text = (f"RESET FAILED: the e-stop was NOT lifted "
+                    f"({type(exc).__name__}: {exc}). Writes stay refused; "
+                    "`delfin-agent lab estop --clear` does the same thing "
+                    "without this screen.")
+            _say(text, "#b91c1c")
+            return {"ok": False, "code": "reset_failed", "message": text}
+        _say(result.get("message", ""),
+             "#15803d" if result.get("ok") else "#b91c1c")
+        _draw(read_now=False)
         return result
 
     def _approve(request_id: str) -> dict:
