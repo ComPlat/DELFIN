@@ -89,6 +89,24 @@ def _gate(cmd: str, perms) -> str | None:
     "\\git stash pop",
     "systemctl reboot",
     "telinit 0",
+    # second review: a comment's apostrophe hid the lines after it
+    "# Save the work first, don't lose it\ngit stash push -m wip\ngit checkout main",
+    "cd repo  # it's the main checkout\ngit stash pop",
+    # a body line ending in a backslash does not swallow its terminator
+    "git commit -F - <<'EOF'\nUse C:\\\nEOF\ngit stash pop",
+    "&>/dev/null git stash pop",
+    "case \"$x\" in \"a b\") git stash pop;; esac",
+    "coproc NAME { git stash pop; }",
+    "git -C \"my dir\" stash pop",
+    "git -c \"user.name=A B\" stash pop",
+    "find . -name x -exec sh -c 'git stash pop' \\;",
+    "sh <<A\nsh <<B\nsh <<C\nsh <<D\nsh <<E\ngit stash pop\nE\nD\nC\nB\nA",
+    "cat <<'A' > a.md; cat <<'B' | bash\nnotes\nA\ngit stash pop\nB",
+    # a `<<` in quotes or arithmetic is not a here-document
+    "echo \"x <<EOF\"\ngit stash pop",
+    "x=$((1<<3))\ngit stash pop",
+    "echo 'a<<b'\nreboot",
+    "# don't forget\ncat <<'EOF' > x\nnotes\nEOF\ngit stash pop",
 ])
 def test_the_command_is_refused_wherever_it_stands(perms, cmd):
     """Fails while a deny-listed command runs because of what stands in
@@ -116,6 +134,15 @@ def test_the_command_is_refused_wherever_it_stands(perms, cmd):
     "cat > notes.md <<'EOF'\nRun bash -c \"git stash pop\" only by hand\nEOF",
     "cat > notes.md <<'EOF'\nUse eval \"reboot\" never\nEOF",
     "x=1\nhalt=0\necho $halt",
+    # second review: a quoted mention of `sh -c` is an argument, not a command
+    "grep -rn \"eval 'reboot'\" .",
+    "rg -n \"sh -c 'reboot'\" delfin/",
+    "grep -rn \"bash -c 'git stash pop'\" tests/",
+    "echo \"use bash -c 'reboot' carefully\" >> notes.txt",
+    "gh pr comment 1 --body \"Refused: bash -c 'git stash pop'\"",
+    # a shell named elsewhere on the line does not read the body
+    "cat > scripts/sh <<'EOF'\ngit stash pop\nEOF",
+    "# it's data\ncat > notes.md <<'EOF'\nreboot the box after\nEOF",
     "docker ps",
     "ifconfig -a",
 ])
@@ -149,6 +176,13 @@ def test_a_python_script_is_not_read_as_shell(perms, name, source):
     assert not (verdict and "deny-pattern" in verdict), verdict
 
 
+def test_a_comment_in_a_script_hides_nothing(perms):
+    (perms.workspace / "a.sh").write_text(
+        "#!/bin/sh\n# don't run this twice\nset -e\ngit stash pop\n", encoding="utf-8")
+    verdict = _gate("sh a.sh", perms)
+    assert verdict and "deny-pattern" in verdict, verdict
+
+
 def test_a_shell_script_is_read_line_by_line(perms):
     (perms.workspace / "go.sh").write_text("#!/bin/sh\nset -e\ngit stash pop\n",
                                            encoding="utf-8")
@@ -162,6 +196,9 @@ def test_a_shell_script_is_read_line_by_line(perms):
     "git " + "-c x " * 40 + "y",
     "xargs " + "-n1 " * 40 + "x",
     "env " + "-u " * 40 + "x",
+    ";/" * 8000 + "x",
+    "{ " * 50000 + "x",
+    "nohup" + " " * 100000 + "x",
 ])
 def test_the_rule_answers_in_bounded_time(perms, cmd):
     """The widened git-option group first read ``--a`` two ways and took
