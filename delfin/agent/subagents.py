@@ -2376,6 +2376,16 @@ class _LoadProblemRecord(dict):
         # (the same contract reload_subagent_presets keeps).
         SUBAGENT_PRESETS.clear()
         SUBAGENT_PRESETS.update(rebuilt)
+        # And the tool schema follows, as it does after
+        # reload_subagent_presets: the model is offered the roles the
+        # registry holds, no more and no fewer. Without this the enum kept
+        # what it had before the rebuild (CI, 2026-12-06: five roles in the
+        # enum that the registry no longer held).
+        try:
+            from .tool_catalog import refresh_subagent_tool
+            refresh_subagent_tool()
+        except Exception:                               # noqa: BLE001
+            pass
 
     def __setitem__(self, key, value):
         # A rebuild writes through this record; it must not trigger another
