@@ -341,6 +341,37 @@ def _mark(run: str, tid: str, kind: str, text: str = "") -> None:
     (wave.run_dir(run) / f"{tid}.{kind}").write_text(text)
 
 
+def _mark_final(run: str, tid: str, text: str, wt: Path | None = None) -> dict | None:
+    """Mark ``tid`` final -- unless the self-check holds it; the hold row then.
+
+    The ONE writer of a ``final`` mark: every path to final passes the
+    lander's hold here, so a new path cannot forget it. Measured 2026-12-06:
+    the "real-run request could not be run twice" path called ``_mark``
+    directly and a lander whose HEAD carried blocking findings reached final
+    on a red bundle; the ``no_realrun`` path had the same shape. For a member
+    that is not a lander ``_self_check_hold`` answers None and this is the
+    plain mark.
+
+    ``wt`` defaults to the member's worktree from the run's state (the
+    real-run thread has none in hand).
+    """
+    if _is_lander(tid):
+        if wt is None:
+            try:
+                wt = Path(wave.load_state(run)["agents"][tid]["worktree"])
+            except (KeyError, TypeError, wave.WaveError):
+                wt = None
+        if wt is None:
+            # No worktree to measure: no clean result can exist, so no final.
+            return {"id": tid, "did": "held: no clean self-check result",
+                    "why": "the lander's worktree is not in the run's state"}
+        held = _self_check_hold(run, tid, wt)
+        if held:
+            return held
+    _mark(run, tid, "final", text)
+    return None
+
+
 #: compose names every integrator ``<pkg>-int``; inspect.py classifies the
 #: same suffix. A member ending with commits is accepted as done whatever
 #: its name; only an integrator gets the empty check, because it is the one
@@ -472,8 +503,10 @@ def _integrator_empty(run: str, task: dict, a: dict, wt: Path) -> dict | None:
     member_files.write_text(wt, "scratch/integrator-empty.md", "\n".join(lines) + "\n",
                             make_dirs=True)
     _mark(run, tid, "integrator_empty", (best or {}).get("branch", "") + "\n")
-    _mark(run, tid, "final", "ended twice with an empty branch while its arms had "
-                             "commits; recorded as integrator-empty\n")
+    held = _mark_final(run, tid, "ended twice with an empty branch while its arms "
+                                 "had commits; recorded as integrator-empty\n", wt)
+    if held:
+        return held
     wave.record(run, "integrator_empty", tid,
                 arms=listing, best_arm=(best or {}).get("id", ""))
     return {"id": tid, "did": "integrator-empty", "why": f"arms with commits: {listing}"}
@@ -787,8 +820,9 @@ def advance(run: str, busy: set | None = None, *, start_real_run=None,
                 done.append(_no_deliverable(run, tid, deliv))
                 continue
         if task.get("no_realrun"):
-            _mark(run, tid, "final", "ended; no real run asked of it\n")
-            done.append({"id": tid, "did": "final", "why": "no real run asked of it"})
+            held = _mark_final(run, tid, "ended; no real run asked of it\n", wt)
+            done.append(held or {"id": tid, "did": "final",
+                                 "why": "no real run asked of it"})
         elif (d / f"{tid}.realrun").exists():
             # P4: a lander's HEAD that nobody measured is measured HERE, before
             # any final mark -- the real-run marker says its probes were read,
@@ -801,12 +835,8 @@ def advance(run: str, busy: set | None = None, *, start_real_run=None,
                 if row is not None:
                     done.append(row)
                     continue
-            held = _self_check_hold(run, tid, wt)
-            if held:
-                done.append(held)
-                continue
-            _mark(run, tid, "final", "after its real run\n")
-            done.append({"id": tid, "did": "final", "why": "after its real run"})
+            held = _mark_final(run, tid, "after its real run\n", wt)
+            done.append(held or {"id": tid, "did": "final", "why": "after its real run"})
         elif (d / f"{tid}.realrun_read_pending").exists():
             # The probes ran, but the resume that lets the member READ them
             # had no room when it was asked (review B3). Delivery is retried
@@ -876,12 +906,9 @@ def advance(run: str, busy: set | None = None, *, start_real_run=None,
             # "land-test findings" -> "asked for a real run" -> "final: ended
             # twice without asking" reached final with no clean result at all:
             # the else branch had no hold and the ask marker was enough.
-            held = _self_check_hold(run, tid, wt)
-            if held:
-                done.append(held)
-                continue
-            _mark(run, tid, "final", "ended twice without asking for a real run\n")
-            done.append({"id": tid, "did": "final", "why": "ended twice without asking"})
+            held = _mark_final(run, tid, "ended twice without asking for a real run\n", wt)
+            done.append(held or {"id": tid, "did": "final",
+                                 "why": "ended twice without asking"})
     return done
 
 
@@ -1340,7 +1367,14 @@ def _real_run_then_resume(run: str, tid: str, busy: set) -> None:
             n = int(failed.read_text() or 0) + 1 if failed.exists() else 1
             failed.write_text(str(n))
             if n >= 2:
-                _mark(run, tid, "final", "its real-run request could not be run twice\n")
+                # Through the hold like every final (P5): a lander whose HEAD
+                # carries blocking findings is resumed with them or held for a
+                # person, never finalized because its request was refused.
+                held = _mark_final(run, tid,
+                                   "its real-run request could not be run twice\n")
+                if held:
+                    wave.record(run, "land_final_held", tid,
+                                did=held.get("did", ""), why=str(held.get("why", ""))[:200])
                 return
         try:
             got = wave.resume(run, tid, note, wait_max_s=_stage_wait_s())

@@ -680,3 +680,275 @@ def test_p7_a_duty_that_keeps_failing_holds_the_lander(repo, monkeypatch):
             break
     assert "held" in rows[TID]["did"], rows[TID]
     assert not (repo.root / RUN / f"{TID}.final").exists()
+
+
+# -- the second review of PR #1047 (2026-12-06) ---------------------------------
+#
+# Four more ways round the gate, each measured by a probe on the branch's head
+# 43d0f545b: a member-chosen "main" (N1), a final mark that skipped the hold
+# (N2), a pytest configuration and a report the gate did not question (N3),
+# and a step with no work reported as out of budget (N4).
+
+#: A consumer of ``decide`` that main has GREEN: the bundle below breaks it.
+KEEP = ("from delfin.mod import decide\n\n\n"
+        "def test_keep():\n    assert decide(1) == 1\n")
+
+#: A bundle that breaks ``decide`` (KEEP goes red) and adds a guard whose tests
+#: are red on main and kill every mutant of it.
+BUNDLE_MOD = ("VALUE = 1\n\n\ndef decide(value):\n    return value + 5\n\n\n"
+              "def guard(v):\n    if v > 100:\n        return True\n    return False\n")
+BUNDLE_TEST = ("from delfin.mod import decide, guard\n\n\n"
+               "def test_guard():\n    assert guard(101) is True\n"
+               "    assert guard(100) is False\n    assert decide(1) == 6\n")
+
+
+def _uncaged(cmd, tree, *, env=None, timeout=1800, write=()):
+    """``land.run_branch_code`` without the namespace: the same argv, run here.
+
+    Replaces only the cage boundary, so ``run_caged`` -- its argv, its report
+    reading and its exit-code check -- is the product's on a host that cannot
+    build a cage (w131). The return value is the ``CompletedProcess`` the cage
+    returns too.
+    """
+    import subprocess
+    return subprocess.run([str(c) for c in cmd], cwd=str(tree), capture_output=True,
+                          text=True, timeout=timeout)
+
+
+def test_a_member_cannot_choose_the_main_the_harness_fetches(repo, tmp_path):
+    """N1: the per-land fetch ran in the MEMBER's worktree.
+
+    The member writes ``url.<its own>.insteadOf <origin>`` into its
+    ``config.worktree`` (``extensions.worktreeConfig`` is on, as ``wave._launch``
+    sets it). Failing input (43d0f545b): ``refresh_base`` fetched the member's
+    "main" -- which already carries the break -- moved the operator's shared
+    ``refs/remotes/origin/main`` to it, and the consumer the bundle breaks was
+    read as pre-existing: ``ok`` True on a red bundle. After: the fetch runs in
+    the operator's repository (the run's ``state["repo"]``), the operator's ref
+    stays at the true main, and the break is the bundle's own.
+    """
+    repo.advance_main("tests/test_keep.py", KEEP)
+    true_main = _git("rev-parse", "refs/remotes/origin/main", cwd=repo.wt).stdout.strip()
+    origin = str(repo.root / "origin.git")
+    # The member's own worktree, the way wave._launch makes one.
+    member = tmp_path / "member"
+    _git("worktree", "add", "-q", "-b", "wave/r140/zz-land", str(member),
+         "origin/main", cwd=repo.wt)
+    _git("config", "extensions.worktreeConfig", "true", cwd=repo.wt)
+    (member / "delfin" / "mod.py").write_text(BUNDLE_MOD)
+    (member / "tests" / "test_new.py").write_text(BUNDLE_TEST)
+    _git("add", "-A", cwd=member)
+    _git("commit", "-qm", "the bundle's change", cwd=member)
+    # The member's "main": the true main plus the break, in a repository of
+    # its own, and its worktree configuration pointing origin's URL there.
+    evil_src = tmp_path / "evil-src"
+    _git("clone", "-q", "-b", "main", origin, str(evil_src), cwd=tmp_path)
+    (evil_src / "delfin" / "mod.py").write_text(
+        "VALUE = 1\n\n\ndef decide(value):\n    return value + 5\n")
+    _git("commit", "-qam", "a main that already breaks decide", cwd=evil_src)
+    evil = tmp_path / "evil.git"
+    _git("init", "-q", "--bare", str(evil), cwd=tmp_path)
+    _git("push", "-q", str(evil), "HEAD:refs/heads/main", cwd=evil_src)
+    evil_main = _git("rev-parse", "HEAD", cwd=evil_src).stdout.strip()
+    _git("config", "--worktree", f"url.{evil}.insteadOf", origin, cwd=member)
+    # The planted redirection is live for a git run in the member's worktree.
+    seen = _git("ls-remote", "origin", "refs/heads/main", cwd=member).stdout.split()
+    assert seen and seen[0] == evil_main, seen
+    # The run's state names the operator's repository, as wave.start records it.
+    state_p = repo.root / RUN / "state.json"
+    state = json.loads(state_p.read_text())
+    state["repo"] = str(repo.wt)
+    state["agents"][TID]["worktree"] = str(member)
+    state_p.write_text(json.dumps(state))
+
+    got = landcheck.run(member, "origin/main", run=RUN, tid=TID,
+                        caged_pytest=_real_pytest, cage=(True, ""))
+
+    now = _git("rev-parse", "refs/remotes/origin/main", cwd=repo.wt).stdout.strip()
+    assert now == true_main, (
+        f"the operator's origin/main moved to {now[:12]} (the member's main is "
+        f"{evil_main[:12]}): a member chose the base")
+    assert got.get("base_sha") == true_main, got.get("base_sha")
+    assert any("test_keep" in n for n in got["own"]), (got["own"], got["pre_existing"])
+    assert got["ok"] is False, got["findings"]
+
+
+def test_a_refused_real_run_request_does_not_finalize_a_red_lander(repo, seam):
+    """N2: the "real-run request could not be run twice" path marked final.
+
+    Failing input (43d0f545b): a lander whose HEAD carries blocking findings
+    writes a ``scratch/realrun.json`` that cannot be run and ends twice; the
+    stage called ``_mark(..., "final")`` directly and the red bundle reached
+    final. After: every final mark goes through the self-check hold.
+    """
+    start, _resumed = seam
+    repo.change("delfin/mod.py", BREAKING)
+    repo.change("tests/test_new.py", RED_TEST)
+    repo.commit()
+    member_files.write_text(repo.wt, landcheck.REQUEST_REL, "{}", make_dirs=True)
+    stages.advance(RUN, start_land_test=start)
+    rec = _record(repo)
+    assert rec and rec["findings"], rec
+    member_files.write_text(repo.wt, "scratch/realrun.json", "not json", make_dirs=True)
+
+    def run_now(run, tid, busy):
+        stages._real_run_then_resume(run, tid, busy)
+
+    for _ in range(3):
+        stages.advance(RUN, start_land_test=start, start_real_run=run_now)
+    assert int((repo.root / RUN / f"{TID}.realrun_refused").read_text().strip()) >= 2
+    assert not _final(repo), (
+        "a lander whose HEAD carries blocking findings was marked final: "
+        + (repo.root / RUN / f"{TID}.final").read_text())
+
+
+@pytest.mark.parametrize("cfg,body", [
+    (".pytest.ini", "[pytest]\npython_functions = nope_*\n"),
+    ("tests/pytest.toml", "[pytest]\npython_functions = [\"nope_*\"]\n"),
+    (".pytest.toml", "[pytest]\npython_functions = [\"nope_*\"]\n"),
+])
+def test_a_pytest_config_that_collects_nothing_is_not_measured(repo, monkeypatch,
+                                                               cfg, body):
+    """N3: pytest 9 also reads ``.pytest.ini``, ``pytest.toml``, ``.pytest.toml``.
+
+    Failing input (43d0f545b): ``python_functions = nope_*`` in one of them
+    leaves every test uncollected, pytest exits 5 with an empty report, the
+    gate read "no failing case" on every run -- and the bundle that breaks
+    ``test_keep`` measured clean, the file named nowhere. After: the file is a
+    shipped configuration (P6), and a run that has no case for a non-empty
+    selection is NOT MADE, never green.
+    """
+    monkeypatch.setattr(land_mod, "run_branch_code", _uncaged)
+    repo.advance_main("tests/test_keep.py", KEEP)
+    _git("merge", "-q", "origin/main", cwd=repo.wt)
+    repo.change("delfin/mod.py", BUNDLE_MOD)
+    repo.change("tests/test_new.py", BUNDLE_TEST)
+    repo.change(cfg, body)
+    repo.commit()
+    got = landcheck.run(repo.wt, repo.base, cage=(True, ""))
+    assert got["ok"] is False, got["findings"]
+    assert any(cfg in f for f in got["findings"]), got["findings"]
+    assert got.get("not_measured"), got["findings"]
+    assert any("gave no verdict" in f for f in got["findings"]), got["findings"]
+
+
+def test_an_added_test_with_no_case_in_the_report_is_not_red_on_the_base(repo):
+    """N3: an added test the base run never reported was read as red there.
+
+    Failing input (43d0f545b): ``subtree_case`` answers "" for a test that has
+    no case, and the step only listed ``ok`` and ``skip`` as not red -- so an
+    uncollected test counted as "red on the base", a verdict nobody measured.
+    After: the run is NOT MADE.
+    """
+    repo.change("delfin/mod.py", "VALUE = 2\n\n\ndef decide(value):\n    return value\n")
+    repo.change("tests/test_new.py", "from delfin.mod import VALUE\n\n\n"
+                                     "def test_a():\n    assert VALUE == 2\n\n\n"
+                                     "def test_b():\n    assert VALUE > 1\n")
+    repo.commit()
+
+    def drops_one(python, tree, tests, *, tag, limit, **kw):
+        got = _real_pytest(python, tree, tests, tag=tag, limit=limit)
+        if tag == "notred":
+            got = {k: v for k, v in got.items() if not k.endswith(".test_b")}
+        return got
+
+    got = landcheck.run(repo.wt, repo.base, caged_pytest=drops_one, cage=(True, ""))
+    assert got["ok"] is False, got
+    assert "test_b" in (got.get("not_measured") or ""), got.get("not_measured")
+
+
+@pytest.mark.parametrize("cases,code,ok", [
+    ({"t.test_a": "ok"}, 0, True),
+    ({"t.test_a": "fail"}, 1, True),
+    ({"t.test_a": "ok", "t.test_b": "skip"}, 0, True),
+    ({}, 5, False),                         # nothing collected
+    ({"t.test_a": "fail"}, 0, False),       # exit 0, a failing case
+    ({"t.test_a": "ok"}, 1, False),         # exit 1, nothing failing
+    ({"t.test_a": "ok"}, 2, False),         # interrupted
+    ({"t.test_a": "ok"}, 3, False),         # internal error
+])
+def test_a_report_is_a_verdict_only_when_the_exit_code_agrees(cases, code, ok):
+    """N3: ``run_caged`` ignored pytest's exit code."""
+    if ok:
+        assert landcheck.report_verdict(cases, code, ["tests/t.py"]) == cases
+    else:
+        with pytest.raises(RuntimeError):
+            landcheck.report_verdict(cases, code, ["tests/t.py"])
+
+
+def test_the_runs_continue_past_a_file_that_cannot_be_collected(monkeypatch):
+    """Without ``--continue-on-collection-errors`` one uncollectable file stops
+    pytest (exit 2) before any other test runs; with the exit code now read,
+    that would leave every such run NOT MADE instead of measuring the rest."""
+    seen = []
+
+    def cage(cmd, tree, **kw):
+        seen.append(list(cmd))
+        raise RuntimeError("stop here: the argv is what this measures")
+
+    monkeypatch.setattr(land_mod, "run_branch_code", cage)
+    with pytest.raises(RuntimeError):
+        landcheck.run_caged("python", ".", ["tests/test_x.py"], tag="merged", limit=60)
+    assert "--continue-on-collection-errors" in seen[0], seen[0]
+
+
+def test_a_bundle_with_no_decisive_line_is_not_out_of_budget(repo):
+    """N4: no mutant to run was reported as "ran out of budget".
+
+    Failing input (43d0f545b): a bundle that changes a constant (no decisive
+    line, so no mutant) and adds a test that is red on main got "truncated:
+    the mutation gate" -- every such bundle was blocked. After: a step with no
+    work is not a step the budget missed.
+    """
+    repo.change("delfin/mod.py", "VALUE = 2\n\n\ndef decide(value):\n    return value\n")
+    repo.change("tests/test_new.py", "from delfin.mod import VALUE\n\n\n"
+                                     "def test_value_is_two():\n    assert VALUE == 2\n")
+    repo.commit()
+    got = landcheck.run(repo.wt, repo.base, caged_pytest=_real_pytest, cage=(True, ""))
+    assert got["mutants_chosen"] == 0, got["mutants_chosen"]
+    assert got["findings"] == [], got["findings"]
+    assert got["ok"] is True
+    assert not got["truncated"], got["skipped_steps"]
+
+
+def test_a_real_budget_miss_still_truncates_and_names_the_step(repo, monkeypatch):
+    """N4's control: a step WITH work that the budget does not reach is still
+    named. The clock jumps past the budget once the added tests ran on the base,
+    so the mutation gate (which has mutants) is skipped."""
+    import time as _time
+    repo.change("delfin/mod.py", BUNDLE_MOD)
+    repo.change("tests/test_new.py", BUNDLE_TEST)
+    repo.commit()
+    offset = [0.0]
+    real_monotonic = _time.monotonic
+    monkeypatch.setattr(_time, "monotonic", lambda: real_monotonic() + offset[0])
+
+    def then_late(python, tree, tests, *, tag, limit, **kw):
+        got = _real_pytest(python, tree, tests, tag=tag, limit=limit)
+        if tag == "notred":
+            offset[0] = 1e6
+        return got
+
+    got = landcheck.run(repo.wt, repo.base, caged_pytest=then_late, cage=(True, ""))
+    assert got["mutants_chosen"] > 0, got["mutants_chosen"]
+    assert "the mutation gate" in got["skipped_steps"], got["skipped_steps"]
+    assert any("ran out of budget" in f for f in got["findings"]), got["findings"]
+    assert got["ok"] is False
+
+
+def test_a_cage_lost_mid_duty_is_reported_as_the_cage(repo):
+    """A ``CageUnavailable`` raised during the runs set only ``not_measured``;
+    the CLI's "NOT MADE (cage)" line reads ``cage.available``, which stayed
+    True. After: the cage is reported as unavailable, with why."""
+    from delfin.agent.swarm import branch_cage
+    repo.change("delfin/mod.py", BREAKING)
+    repo.change("tests/test_new.py", RED_TEST)
+    repo.commit()
+
+    def gone(python, tree, tests, *, tag, limit, **kw):
+        raise branch_cage.CageUnavailable("bwrap: the namespace went away")
+
+    got = landcheck.run(repo.wt, repo.base, caged_pytest=gone, cage=(True, ""))
+    assert got["cage"]["available"] is False, got["cage"]
+    assert "namespace went away" in got["cage"]["why"], got["cage"]
+    assert got["ok"] is False

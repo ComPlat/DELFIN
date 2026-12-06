@@ -33,10 +33,15 @@ file a member writes to ask for them:
 4. :func:`drift_files` -- the files one blank line is inserted into, to find a
    test that pins line numbers.
 
-Nothing here runs anything: the runs go through ``land.run_branch_code`` (the
-cage), in :func:`delfin.agent.swarm.land.test_duty`. A host that cannot build
-the cage therefore reports that it could not measure these, and never measures
-them uncaged -- which is why w131 stopped instead of weakening the cage.
+The selections run nothing themselves: every test run goes through
+:func:`run_caged`, which calls ``land.run_branch_code`` (the cage). A host that
+cannot build the cage therefore reports that it could not measure these, and
+never measures them uncaged -- which is why w131 stopped instead of weakening
+the cage.
+
+The base is fetched in the OPERATOR's repository (:func:`refresh_base`), never
+through the member's worktree, and resolved to one commit before anything else
+runs: every later git call of the duty is handed that commit, not the ref name.
 """
 from __future__ import annotations
 
@@ -64,9 +69,11 @@ RESULT_REL = "scratch/landtest/result.json"
 #: member's ``RESULT_REL`` copy is for reading, never for the gate.
 RECORD_REL_TMPL = "{tid}.landtest_result.json"
 
-#: Where the member writes the request. Ignored as a BASE by the harness (its
-#: base is the run's task base): a member that could choose the base could
-#: choose one its own commit is a descendant of, and measure nothing.
+#: The characters a base ref may hold before it reaches a git argv
+#: (:func:`check_base`). The base is always the HARNESS's (the run's task
+#: base); a member's request cannot name one, because a member that could
+#: choose the base could choose one its own commit is a descendant of, and
+#: measure nothing.
 BASE_REF = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/@{}-]*$")
 
 #: Files that let a tree rewrite the RESULT of a test run: a test hook
@@ -75,13 +82,19 @@ BASE_REF = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/@{}-]*$")
 #: decides how its own failures are read, so it is a finding for a person --
 #: never a measured pass (P6, measured: a conftest rewriting 'failed' to
 #: 'passed' for the merged and drift trees turned a red bundle clean).
-CONFIG_NAMES = frozenset({"conftest.py", "pytest.ini", "tox.ini",
+#: pytest 9 also reads ``.pytest.ini``, ``pytest.toml`` and ``.pytest.toml``
+#: (measured 2026-12-06: ``python_functions = nope_*`` in any of the three made
+#: the bundle's red tests uncollected and the bundle measured clean).
+CONFIG_NAMES = frozenset({"conftest.py", "pytest.ini", ".pytest.ini",
+                          "pytest.toml", ".pytest.toml", "tox.ini",
                           "setup.cfg", "pyproject.toml"})
 CONFIG_SUFFIXES = (".pth",)
 CONFIG_DIRS = frozenset({"sitecustomize"})
 #: Every run also gets these, so the tree's own ``addopts`` cannot narrow the
-#: selection and no cache is written into the tree it is measuring.
-OVERRIDE_ARGS = ("-o", "addopts=")
+#: selection. ``--continue-on-collection-errors``: without it one file that
+#: cannot be collected stops pytest before any other test runs (exit 2), and
+#: the rest of the selection had no case at all in the report.
+OVERRIDE_ARGS = ("-o", "addopts=", "--continue-on-collection-errors")
 
 
 #: At most this many mutants per bundle, chosen by (file, line, column) so two
@@ -183,7 +196,8 @@ def added_or_changed_tests(wt, base: str, rev: str = "HEAD") -> list[str]:
 def config_paths(wt, base: str, rev: str = "HEAD") -> list[str]:
     """The run-configuration files the bundle adds or changes, sorted (P6).
 
-    A ``conftest.py`` at any depth, ``pytest.ini``/``tox.ini``/``setup.cfg``/
+    A ``conftest.py`` at any depth, ``pytest.ini``/``.pytest.ini``/
+    ``pytest.toml``/``.pytest.toml``/``tox.ini``/``setup.cfg``/
     ``pyproject.toml`` (``addopts`` lives there), a ``.pth`` file and a
     ``sitecustomize`` module can change what a test run REPORTS -- a hook that
     rewrites 'failed' to 'passed' turned a red bundle into a measured pass.
@@ -264,7 +278,7 @@ def read_record(run: str, tid: str) -> dict | None:
     return got if isinstance(got, dict) else None
 
 
-_HUNK = None
+_HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 
 
 def added_lines(wt, base: str, rev: str = "HEAD") -> dict[str, set[int]]:
@@ -274,10 +288,6 @@ def added_lines(wt, base: str, rev: str = "HEAD") -> dict[str, set[int]]:
     ``git diff -U0``, so the numbers are the branch's own. A file the diff
     shows as new carries every line it has (``-U0`` plus the whole file).
     """
-    import re
-    global _HUNK
-    if _HUNK is None:
-        _HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
     out: dict[str, set[int]] = {}
     cur = ""
     nxt = 0
@@ -338,11 +348,57 @@ def _new_paths(wt, base: str, rev: str = "HEAD") -> frozenset[str]:
     return frozenset((got.stdout or "").split())
 
 
-def refresh_base(wt, base: str = "origin/main", *, timeout: int = 120) -> dict:
+def operator_repo(run: str, wt) -> Path:
+    """The repository the HARNESS owns for ``run``: ``state["repo"]``.
+
+    Never derived from the member's worktree: its ``.git`` file and its
+    ``config.worktree`` are the member's to write (``wave._launch`` turns on
+    ``extensions.worktreeConfig``, and the member's gitdir is writable in its
+    cage). A caller that names no run (a person's own checkout, a test) gets
+    ``wt`` itself, which is then that person's repository.
+    """
+    if run:
+        try:
+            from . import wave
+            repo = (wave.load_state(run) or {}).get("repo")
+        except Exception:
+            repo = None
+        if repo:
+            return Path(str(repo)).expanduser()
+    return Path(wt)
+
+
+def _operator_git(args, repo, *, timeout: int = 120):
+    """git on the operator's repository, with no worktree's configuration.
+
+    ``GIT_DIR`` is the repository's COMMON directory, so git reads the
+    repository's own ``config`` (and the main worktree's ``config.worktree``)
+    and never a linked worktree's ``worktrees/<id>/config.worktree``. Measured
+    2026-12-06: a member that wrote ``url.<its own>.insteadOf <origin's url>``
+    into its ``config.worktree`` had the per-land fetch, run in its worktree,
+    fetch ITS "main" and fast-forward the shared ``refs/remotes/origin/main``
+    to the bundle's commit; the bundle then measured clean against itself.
+    """
+    from delfin.agent import safe_git
+    got = safe_git.run(["rev-parse", "--path-format=absolute", "--git-common-dir"],
+                       str(repo), timeout=timeout)
+    common = (got.stdout or "").strip() if got.returncode == 0 else ""
+    if not common:
+        said = " ".join((got.stderr or "").split())[:200]
+        return subprocess.CompletedProcess(
+            list(args), got.returncode or 1, "",
+            f"{repo} is not a git repository the harness can read ({said})")
+    return safe_git.run(list(args), common, timeout=timeout, env={"GIT_DIR": common})
+
+
+def refresh_base(repo, base: str = "origin/main", *, timeout: int = 120) -> dict:
     """Bring ``base`` up to date with its remote, and say whether it worked.
 
-    Input: the bundle's worktree and the ref to merge in (``origin/main``).
-    Output: ``{"ok", "ref", "remote", "before", "after", "why"}``.
+    Input: the OPERATOR's repository (:func:`operator_repo`, never a member's
+    worktree) and the ref to merge in (``origin/main``). Output: ``{"ok",
+    "ref", "remote", "before", "after", "sha", "why"}`` -- ``sha`` the commit
+    the base resolves to after the fetch (or as it stood, when the fetch
+    failed), which is what every later git call of the duty is handed.
 
     ``origin/main`` is a remote-tracking ref: it names main as of the last
     ``git fetch``, not as it is now. The wave fetches once when it starts
@@ -356,39 +412,51 @@ def refresh_base(wt, base: str = "origin/main", *, timeout: int = 120) -> dict:
     Only the remote's own refspec is fetched -- no ``--tags``, no refspec the
     caller names -- and a failure to reach the remote is a RESULT, not an
     exception: the merge still runs, on the ref as it stands, and
-    ``refreshed["ok"] is False`` says so.
+    ``refreshed["ok"] is False`` says so. The fetch runs in the operator's
+    repository through :func:`_operator_git`, so no member's configuration
+    chooses where "main" comes from.
     """
     out = {"ok": False, "ref": base, "remote": "", "before": "", "after": "",
-           "why": ""}
-    out["before"] = (_git(["rev-parse", "--verify", "-q", base], wt).stdout or "").strip()
+           "sha": "", "why": ""}
+
+    def resolve() -> str:
+        got = _operator_git(["rev-parse", "--verify", "-q", f"{base}^{{commit}}"], repo)
+        return (got.stdout or "").strip() if got.returncode == 0 else ""
+
+    out["before"] = resolve()
     remote, _, branch = base.partition("/")
     if not branch:
         out["why"] = f"{base} names no remote-tracking branch to refresh"
+        out["sha"] = out["before"]
         return out
     out["remote"] = remote
-    r = _git(["fetch", "--quiet", "--no-tags", remote, f"refs/heads/{branch}:refs/remotes/{base}"],
-             wt, timeout=timeout)
+    r = _operator_git(["fetch", "--quiet", "--no-tags", remote,
+                       f"refs/heads/{branch}:refs/remotes/{base}"], repo, timeout=timeout)
     if r.returncode != 0:
         said = " ".join(((r.stderr or "") or (r.stdout or "")).split())[:200]
         out["why"] = (f"the base could not be refreshed from {remote}"
                       + (f" ({said})" if said else "")
                       + "; it is the ref as of the last fetch")
-        out["after"] = out["before"]
+        out["after"] = out["sha"] = out["before"]
         return out
-    out["after"] = (_git(["rev-parse", "--verify", "-q", base], wt).stdout or "").strip()
+    out["after"] = out["sha"] = resolve()
     out["ok"] = bool(out["after"])
     if not out["ok"]:
         out["why"] = f"{remote} answered but {base} still does not resolve"
     return out
 
 
-def merged_tree(wt, base: str = "origin/main", rev: str = "HEAD") -> dict:
+def merged_tree(wt, base: str = "origin/main", rev: str = "HEAD", *,
+                repo=None, refreshed: dict | None = None) -> dict:
     """Current ``base`` merged into the bundle's HEAD, as a tree object.
 
-    Input: the worktree and the ref to merge in (``origin/main``).
-    Output: ``{"ok", "tree", "conflicts", "why"}`` -- ``tree`` the oid of the
-    merged tree, ``conflicts`` the files git could not merge, ``why`` a
-    sentence when there is no usable tree.
+    Input: the worktree, the ref to merge in (``origin/main``), and either the
+    :func:`refresh_base` result the caller already has or the operator's
+    repository to refresh it in (``repo``; ``wt`` when neither is given -- a
+    caller that names no run). Output: ``{"ok", "tree", "conflicts", "why",
+    "refreshed", "base_sha"}`` -- ``tree`` the oid of the merged tree,
+    ``conflicts`` the files git could not merge, ``why`` a sentence when there
+    is no usable tree, ``base_sha`` the commit that was merged.
 
     ``git merge-tree --write-tree`` merges two commits in the object database:
     it writes blobs and a tree and touches neither the index nor the worktree,
@@ -402,13 +470,21 @@ def merged_tree(wt, base: str = "origin/main", rev: str = "HEAD") -> dict:
     exactly the stale base w62 was refused for. A ref that cannot be refreshed
     (no remote, no network) is reported in ``refreshed`` so the sentence
     "merged with current main" is never claimed for a ref nobody refreshed.
+    The merge is handed the refreshed COMMIT, never the ref name again.
     """
-    refreshed = refresh_base(wt, base)
+    if refreshed is None:
+        refreshed = refresh_base(repo if repo is not None else wt, base)
+    sha = str(refreshed.get("sha") or "")
+    if not sha:
+        return {"ok": False, "tree": "", "conflicts": [], "refreshed": refreshed,
+                "base_sha": "",
+                "why": (f"{base} does not resolve to a commit in the operator's "
+                        f"repository; nothing was merged")}
     head = (_git(["rev-parse", rev], wt).stdout or "").strip()
     if not head:
         return {"ok": False, "tree": "", "conflicts": [], "refreshed": refreshed,
-                "why": "the branch has no HEAD to merge"}
-    r = _git(["merge-tree", "--write-tree", "--name-only", base, rev], wt)
+                "base_sha": sha, "why": "the branch has no HEAD to merge"}
+    r = _git(["merge-tree", "--write-tree", "--name-only", sha, rev], wt)
     lines = (r.stdout or "").splitlines()
     tree = lines[0].strip() if lines else ""
     conflicts: list[str] = []
@@ -420,16 +496,17 @@ def merged_tree(wt, base: str = "origin/main", rev: str = "HEAD") -> dict:
                                                      "warning:", "error:")):
                 conflicts.append(line.strip())
         return {"ok": False, "tree": tree, "conflicts": sorted(set(conflicts)),
-                "refreshed": refreshed,
+                "refreshed": refreshed, "base_sha": sha,
                 "why": (f"{base} no longer merges into this bundle "
                         f"({len(set(conflicts))} file(s))")}
     if not tree:
         said = " ".join((r.stderr or "").split())[:200]
         return {"ok": False, "tree": "", "conflicts": [], "refreshed": refreshed,
+                "base_sha": sha,
                 "why": ("git merge-tree wrote no tree"
                         + (f": {said}" if said else ""))}
     return {"ok": True, "tree": tree, "conflicts": [], "why": "",
-            "refreshed": refreshed}
+            "refreshed": refreshed, "base_sha": sha}
 
 
 def worktree_of_ref(repo, ref: str, dest) -> None:
@@ -903,7 +980,7 @@ def blocking_findings(result: dict) -> list[str]:
 
 def run(wt, base: str = "origin/main", *, run: str = "", tid: str = "",
         timeout: int = 7200, budget_s: float | None = None,
-        caged_pytest=None, cage=None) -> dict:
+        caged_pytest=None, cage=None, repo=None) -> dict:
     """The lander's self-check on the bundle at ``wt``, against current ``base``.
 
     Input: the member's worktree, the ref to compare with (``origin/main``),
@@ -943,19 +1020,31 @@ def run(wt, base: str = "origin/main", *, run: str = "", tid: str = "",
     the result carries the ``head`` it measured: a result without that key is not
     a result for any HEAD, which is what lets the stage refuse "some result
     exists" as "this HEAD passed" (P2/P4).
+
+    The base is fetched in the OPERATOR's repository (``repo``, default
+    :func:`operator_repo`: the run's ``state["repo"]``) and resolved to one
+    commit, ``base_sha`` in the result, before anything else: every later git
+    call is handed that commit, so nothing a member's worktree configures or a
+    sibling moves between two calls changes what "the base" is mid-duty.
     """
     import time
     base = check_base(base)
     started = time.monotonic()
     cap = BUDGET_S if budget_s is None else float(budget_s)
-    result: dict = {"ok": True, "base": base, "merged": {}, "tests": [],
+    refreshed = refresh_base(operator_repo(run, wt) if repo is None else Path(repo), base)
+    # The commit every later call is handed. An unresolvable base leaves the
+    # name in place only for the sentences; the merge below then refuses.
+    base_sha = str(refreshed.get("sha") or "")
+    at = base_sha or base
+    result: dict = {"ok": True, "base": base, "base_sha": base_sha,
+                    "merged": {}, "tests": [],
                     "own": [], "pre_existing": [], "not_red": [],
                     "pins_lines": [], "survived": [], "killed": [],
                     "mutants_applied": 0, "mutants_chosen": 0,
                     "cage": {"available": True, "why": ""}, "seconds": 0.0,
                     "truncated": False, "skipped_steps": [], "findings": [],
-                    "head": _head(wt), "config_files": config_paths(wt, base),
-                    "removed_invariants": removed_invariants(wt, base),
+                    "head": _head(wt), "config_files": config_paths(wt, at),
+                    "removed_invariants": removed_invariants(wt, at),
                     "duty_failures": 0}
     if cage is None:
         from . import branch_cage
@@ -973,7 +1062,7 @@ def run(wt, base: str = "origin/main", *, run: str = "", tid: str = "",
         _record(run, tid, result)
         write_record(run, tid, result)
         return result
-    result["merged"] = merged_tree(wt, base)
+    result["merged"] = merged_tree(wt, base, refreshed=refreshed)
     if not result["merged"].get("ok"):
         result["ok"] = False
         result["findings"] = blocking_findings(result)
@@ -982,7 +1071,7 @@ def run(wt, base: str = "origin/main", *, run: str = "", tid: str = "",
         write_record(run, tid, result)
         return result
     try:
-        _measure(wt, base, result, timeout=timeout, cap=cap, started=started,
+        _measure(wt, base_sha, result, timeout=timeout, cap=cap, started=started,
                  caged_pytest=caged_pytest)
     except RuntimeError as exc:
         # A run that left no verdict (no JUnit report, a report that is not
@@ -992,6 +1081,11 @@ def run(wt, base: str = "origin/main", *, run: str = "", tid: str = "",
         # section header stops pytest before it writes a report (measured
         # 2026-12-06), and raising here dropped the P6 finding with it.
         result["not_measured"] = f"{type(exc).__name__}: {str(exc)[:300]}"
+        from .branch_cage import CageUnavailable
+        if isinstance(exc, CageUnavailable):
+            # The cage went away mid-duty: say it where the CLI's "NOT MADE
+            # (cage)" line and the event log read it, not only as text.
+            result["cage"] = {"available": False, "why": str(exc)[:300]}
     finally:
         # ``_dirs`` holds each mkdtemp PARENT (item 13): the worktree inside it
         # is unregistered first, then the parent itself goes -- a parent left
@@ -1028,12 +1122,17 @@ def cases(report) -> dict[str, str]:
     The REPORT is opened the way :func:`delfin.agent.swarm.land._junit_counts`
     opens one -- ``O_NOFOLLOW``, a regular file, a size bound -- because the
     tree that writes it is the bundle's: a report replaced by a link to a file
-    of the harness's, or by a report whose counts do not match its cases, is
-    not a verdict and raises here instead of being read as one (item 13).
+    of the harness's, or by a report whose ``tests`` count does not match the
+    cases it lists, is not a verdict and raises here instead of being read as
+    one (item 13). The count check IS ``land._junit_counts``, called first.
     """
     import errno
     import stat
     import xml.etree.ElementTree as ET
+    from . import land
+    counts, why = land._junit_counts(Path(report))
+    if counts is None:
+        raise RuntimeError(why)
     try:
         fd = os.open(str(report), os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
     except FileNotFoundError:
@@ -1138,31 +1237,82 @@ def subtree_case(got: dict[str, str], node: str) -> str:
 
 def run_caged(python: str, tree, tests, *, tag: str, limit: float,
               **_) -> dict[str, str]:
-    """Run ``tests`` in ``tree`` through the cage; ``{case: ok|fail}``.
+    """Run ``tests`` in ``tree`` through the cage; ``{case: ok|fail|skip}``.
 
     The only execution path in the product: ``land.run_branch_code`` is the
     cage, and its ``CageUnavailable`` propagates to :func:`run`, which reports
     the measurement as NOT MADE. There is no uncaged fallback here either --
     that is the property w131 stopped for.
+
+    The report is a verdict only when it agrees with the run that wrote it
+    (:func:`report_verdict`): pytest's exit code and the report's cases must
+    tell the same story, and a non-empty selection must leave at least one
+    case. Anything else raises ``RuntimeError`` -- NOT MADE, never "red on the
+    base" and never "survived".
     """
     from . import land
     report_dir = tempfile.mkdtemp(prefix=f"delfin-lsc-{tag}-")
     try:
         report = Path(report_dir) / "report.xml"
-        land.run_branch_code(
-            # ``-o addopts=`` first: the tree's own configuration may narrow the
-            # selection, and this run is the harness's question, not the tree's
-            # (P6). ``-p no:cacheprovider`` so nothing is written into it.
-            [python, "-m", "pytest", "-q", *OVERRIDE_ARGS,
-             "-p", "no:cacheprovider", "-p", "no:randomly",
-             f"--junitxml={report}",
-             *[str(t) for t in tests]],
-            tree, timeout=max(30, int(min(limit, 7200))), write=[report_dir])
+        try:
+            done = land.run_branch_code(
+                # ``-o addopts=`` first: the tree's own configuration may narrow
+                # the selection, and this run is the harness's question, not the
+                # tree's (P6). ``-p no:cacheprovider`` so nothing is written into it.
+                [python, "-m", "pytest", "-q", *OVERRIDE_ARGS,
+                 "-p", "no:cacheprovider", "-p", "no:randomly",
+                 f"--junitxml={report}",
+                 *[str(t) for t in tests]],
+                tree, timeout=max(30, int(min(limit, 7200))), write=[report_dir])
+        except subprocess.TimeoutExpired:
+            raise RuntimeError(f"{tag}: the run did not finish within its "
+                               f"{max(30, int(min(limit, 7200)))} s")
         if not report.is_file():
             raise RuntimeError(f"{tag}: the run wrote no JUnit report")
-        return cases(report)
+        return report_verdict(cases(report), getattr(done, "returncode", None),
+                              tests, tag=tag)
     finally:
         _remove_tree(report_dir)
+
+
+#: pytest's exit codes that come with a complete report: 0 all passed, 1 some
+#: test failed or errored. 2 (interrupted), 3 (internal error), 4 (usage) and 5
+#: (nothing collected) leave the selection unmeasured.
+_PYTEST_COMPLETE = frozenset({0, 1})
+
+
+def report_verdict(got: dict[str, str], returncode, tests, *,
+                   tag: str = "run") -> dict[str, str]:
+    """``got`` when the report and pytest's exit code agree, else RuntimeError.
+
+    Three disagreements, each measured or shown possible on 2026-12-06:
+
+    * a NON-EMPTY selection with no case at all (``python_functions =
+      nope_*`` in a ``.pytest.ini``: pytest exits 5 and the report is empty,
+      and an empty report read as "nothing failed");
+    * an exit code other than 0 or 1 (interrupted, internal error, usage);
+    * an exit code that contradicts the cases: 0 with a failing case, or 1
+      with none -- one of the two is not what happened.
+
+    A test module that rewrites the report from inside the same process
+    (pytest's own junitxml hooks) and keeps the exit code consistent is NOT
+    caught here; that needs a report written outside the run's process.
+    """
+    if tests and not got:
+        raise RuntimeError(f"{tag}: the report has no test case for a selection "
+                           f"of {len(list(tests))} (exit {returncode}); nothing "
+                           f"was measured")
+    if returncode is None:
+        return got
+    if returncode not in _PYTEST_COMPLETE:
+        raise RuntimeError(f"{tag}: pytest exited {returncode}, which is not a "
+                           f"finished run; its report is not a verdict")
+    failing = any(state == "fail" for state in got.values())
+    if failing != (returncode == 1):
+        raise RuntimeError(f"{tag}: pytest exited {returncode} but its report "
+                           f"lists {'a' if failing else 'no'} failing case; the two "
+                           f"disagree, so neither is a verdict")
+    return got
 
 
 def _record(run: str, tid: str, result: dict) -> None:
@@ -1186,7 +1336,10 @@ def _record(run: str, tid: str, result: dict) -> None:
 
 def _measure(wt, base: str, result: dict, *, timeout: int, cap: float,
              started: float, caged_pytest=None) -> None:
-    """Fill ``result`` in place; the temporary trees are removed by the caller."""
+    """Fill ``result`` in place; the temporary trees are removed by the caller.
+
+    ``base`` is the base COMMIT :func:`run` resolved once, never a ref name.
+    """
     import time
     from . import land
     if caged_pytest is None:
@@ -1204,22 +1357,19 @@ def _measure(wt, base: str, result: dict, *, timeout: int, cap: float,
     dirs.append(str(base_home))
     worktree_of_ref(Path(wt), base, base_dir)
 
-    def cases(report: Path) -> dict[str, str]:
-        import xml.etree.ElementTree as ET
-        got: dict[str, str] = {}
-        root = ET.parse(report).getroot()
-        for tc in root.iter("testcase"):
-            got[f"{tc.get('classname', '')}.{tc.get('name', '')}"] = (
-                "fail" if (tc.find("failure") is not None
-                           or tc.find("error") is not None) else "ok")
-        return got
-
-    def pytest_dir(tree: Path, tests, tag: str, *, limit: float) -> dict[str, str]:
+    def pytest_dir(tree: Path, tests, tag: str, *, limit: float,
+                   expect=()) -> dict[str, str]:
         """Run ``tests`` in ``tree`` caged; return {case: ok|fail}.
 
         An EMPTY selection answers ``{}`` without running: pytest with no path
         collects the whole tree, which is neither the question asked nor
         affordable.
+
+        ``expect`` are node ids that must each have a case in the report. One
+        that has none was never run, and reading its absence as "red on the
+        base" or "killed nothing" is a verdict nobody measured, so the run is
+        NOT MADE instead (measured 2026-12-06: a ``python_functions`` pattern
+        left the added tests uncollected and the step read them as red).
 
         ``caged_pytest`` is the injectable seam: production always reaches
         ``land.run_branch_code`` (the cage), and ``CageUnavailable`` propagates
@@ -1230,98 +1380,107 @@ def _measure(wt, base: str, result: dict, *, timeout: int, cap: float,
         """
         if not tests:
             return {}
-        return caged_pytest(land.PYCI, Path(tree), list(tests), tag=tag,
-                            limit=limit)
+        got = caged_pytest(land.PYCI, Path(tree), list(tests), tag=tag,
+                           limit=limit)
+        missing = [n for n in expect if not subtree_case(got, n)]
+        if missing:
+            raise RuntimeError(
+                f"{tag}: {len(missing)} test(s) of the selection have no case in "
+                f"the report, so they did not run: {', '.join(missing[:5])}")
+        return got
 
-    try:
-        tests, why = land.consuming_tests(Path(wt), base)
-        if why:
-            result["ok"] = False
-            result["tests"] = []
-            raise RuntimeError(why)
-        result["tests"] = list(tests)
+    tests, why = land.consuming_tests(Path(wt), base)
+    if why:
+        result["ok"] = False
+        result["tests"] = []
+        raise RuntimeError(why)
+    result["tests"] = list(tests)
 
-        # (2) the merged tree against current main, and the base as control.
-        merged_home = Path(tempfile.mkdtemp(prefix="delfin-lsc-merged-"))
-        merged_dir = merged_home / "wt"
-        dirs.append(str(merged_home))
-        worktree_of_tree(Path(wt), result["merged"]["tree"], merged_dir)
-        if left() <= 0:
-            _skip(result, "the merged tree against current main")
-            raise RuntimeError("no budget for the merged run")
-        on_merged = pytest_dir(Path(merged_dir), tests, "merged", limit=left() * 0.4)
-        # The CONTROL runs the same selection on the base -- but only the files
-        # the base actually has. Passing a test file the bundle ADDS makes
-        # pytest exit on "file not found" before running anything, and the empty
-        # report then turned every merged-side failure into "yours" (measured on
-        # the first w67 replay: a network-only failure of an existing suite was
-        # reported as the bundle's). The added tests are measured on the base by
-        # (3) below, against the base's PRODUCT code, which is a different and
-        # stronger question.
-        present = [t for t in tests if (Path(base_dir) / t).is_file()]
-        on_base = pytest_dir(Path(base_dir), present, "base", limit=left() * 0.4)
-        result["control_tests"] = present
-        result["control_missing"] = sorted(set(tests) - set(present))
-        # A test is "yours" when it fails only on the merged tree AND the base
-        # could have measured it. Two ways the base cannot:
-        #  * main cannot COLLECT the file (a module-level error, an import main
-        #    lacks): there is no case at all, and reading that absence as "did
-        #    not fail on the base" turned main's own breakage into a blocking
-        #    finding against a bundle that touched nothing in it -- the
-        #    false-blame direction this gate must never get wrong;
-        #  * the case was SKIPPED there, so no verdict exists either.
-        # A test file the bundle ADDS is different: the base does not have the
-        # file, and a failure in it is the bundle's -- that is w62, the case this
-        # whole check exists for.
-        added_files = (set(added_or_changed_tests(wt, base))
-                       - set(result["control_tests"]))
-        result["unmeasured_on_base"] = sorted(
-            n for n, s in on_merged.items()
-            if s == "fail" and on_base.get(n) not in ("ok", "fail")
-            and _file_of(n) not in added_files)
-        result["own"] = sorted(
-            n for n, s in on_merged.items()
-            if s == "fail" and (on_base.get(n) == "ok"
-                                or _file_of(n) in added_files))
-        result["pre_existing"] = sorted(n for n, s in on_merged.items()
-                                        if s == "fail" and on_base.get(n) == "fail")
+    # (2) the merged tree against current main, and the base as control.
+    merged_home = Path(tempfile.mkdtemp(prefix="delfin-lsc-merged-"))
+    merged_dir = merged_home / "wt"
+    dirs.append(str(merged_home))
+    worktree_of_tree(Path(wt), result["merged"]["tree"], merged_dir)
+    if left() <= 0:
+        _skip(result, "the merged tree against current main")
+        raise RuntimeError("no budget for the merged run")
+    on_merged = pytest_dir(Path(merged_dir), tests, "merged", limit=left() * 0.4)
+    # The CONTROL runs the same selection on the base -- but only the files
+    # the base actually has. Passing a test file the bundle ADDS makes
+    # pytest exit on "file not found" before running anything, and the empty
+    # report then turned every merged-side failure into "yours" (measured on
+    # the first w67 replay: a network-only failure of an existing suite was
+    # reported as the bundle's). The added tests are measured on the base by
+    # (3) below, against the base's PRODUCT code, which is a different and
+    # stronger question.
+    present = [t for t in tests if (Path(base_dir) / t).is_file()]
+    on_base = pytest_dir(Path(base_dir), present, "base", limit=left() * 0.4)
+    result["control_tests"] = present
+    result["control_missing"] = sorted(set(tests) - set(present))
+    # A test is "yours" when it fails only on the merged tree AND the base
+    # could have measured it. Two ways the base cannot:
+    #  * main cannot COLLECT the file (a module-level error, an import main
+    #    lacks): there is no case at all, and reading that absence as "did
+    #    not fail on the base" turned main's own breakage into a blocking
+    #    finding against a bundle that touched nothing in it -- the
+    #    false-blame direction this gate must never get wrong;
+    #  * the case was SKIPPED there, so no verdict exists either.
+    # A test file the bundle ADDS is different: the base does not have the
+    # file, and a failure in it is the bundle's -- that is w62, the case this
+    # whole check exists for.
+    added_files = (set(added_or_changed_tests(wt, base))
+                   - set(result["control_tests"]))
+    result["unmeasured_on_base"] = sorted(
+        n for n, s in on_merged.items()
+        if s == "fail" and on_base.get(n) not in ("ok", "fail")
+        and _file_of(n) not in added_files)
+    result["own"] = sorted(
+        n for n, s in on_merged.items()
+        if s == "fail" and (on_base.get(n) == "ok"
+                            or _file_of(n) in added_files))
+    result["pre_existing"] = sorted(n for n, s in on_merged.items()
+                                    if s == "fail" and on_base.get(n) == "fail")
 
-        # (3) the added tests on the base, with the base's product code and the
-        # bundle's own test files: a new test that is GREEN there measured
-        # nothing. An ERROR at import (a name main does not have) is red.
-        added = added_tests(Path(wt), base)
-        result["added_tests"] = added
-        if added and left() > 0:
-            mixture = _base_with_branch_tests(wt, base, dirs)
-            got = pytest_dir(Path(mixture), added, "notred", limit=left() * 0.3)
-            for node in added:
-                state = subtree_case(got, node)
-                if state == "skip":
-                    result["not_red"].append({
-                        "test": node, "reason": "", "state": "skip"})
-                elif state in ("ok", "pass"):
-                    result["not_red"].append({"test": node, "reason": "",
-                                              "state": "pass"})
-        else:
-            # P7: no budget answers nothing. Saying so is what keeps a skipped
-            # step from reading like a clean one.
-            _skip(result, "the added tests on the base")
+    # (3) the added tests on the base, with the base's product code and the
+    # bundle's own test files: a new test that is GREEN there measured
+    # nothing. An ERROR at import (a name main does not have) is red.
+    added = added_tests(Path(wt), base)
+    result["added_tests"] = added
+    if added and left() > 0:
+        mixture = _base_with_branch_tests(wt, base, dirs)
+        got = pytest_dir(Path(mixture), added, "notred", limit=left() * 0.3,
+                         expect=added)
+        for node in added:
+            state = subtree_case(got, node)
+            if state == "skip":
+                result["not_red"].append({
+                    "test": node, "reason": "", "state": "skip"})
+            elif state in ("ok", "pass"):
+                result["not_red"].append({"test": node, "reason": "",
+                                          "state": "pass"})
+    elif added:
+        # P7: no budget answers nothing. Saying so is what keeps a skipped
+        # step from reading like a clean one. Only a step that HAD work is
+        # skipped: a bundle that adds no test function has nothing for this
+        # step, and calling that "out of budget" blocked every such bundle
+        # (measured 2026-12-06, the same shape as the mutation gate below).
+        _skip(result, "the added tests on the base")
 
-        # (4a) the mutation gate, on the tests the bundle adds.
-        chosen = mutants(Path(wt), base)
-        result["mutants_chosen"] = len(chosen)
-        if chosen and left() > 0:
-            _mutate(wt, base, result, chosen, pytest_dir, dirs, left)
-        else:
-            _skip(result, "the mutation gate")
+    # (4a) the mutation gate, on the tests the bundle adds. No decisive changed
+    # line (a constant, a docstring) is no mutant to run, not a budget miss.
+    chosen = mutants(Path(wt), base)
+    result["mutants_chosen"] = len(chosen)
+    if chosen and left() > 0:
+        _mutate(wt, base, result, chosen, pytest_dir, dirs, left)
+    elif chosen:
+        _skip(result, "the mutation gate")
 
-        # (4b) the drift check: one blank line at the top of each file.
-        if left() > 0:
-            _drift(wt, base, result, pytest_dir, dirs, left)
-        else:
-            _skip(result, "the drift check")
-    finally:
-        pass
+    # (4b) the drift check: one blank line at the top of each file, judged by
+    # the added tests -- no added test, nothing to judge.
+    if added and left() > 0:
+        _drift(wt, base, result, pytest_dir, dirs, left)
+    elif added:
+        _skip(result, "the drift check")
     return None
 
 
@@ -1414,7 +1573,8 @@ def _mutate(wt, base: str, result: dict, chosen: list[dict],
         try:
             target.write_bytes(mutated)
             result["mutants_applied"] = result.get("mutants_applied", 0) + 1
-            got = pytest_dir(tree, tests, "mutant", limit=min(left(), 300))
+            got = pytest_dir(tree, tests, "mutant", limit=min(left(), 300),
+                             expect=tests)
         finally:
             target.write_bytes(data)
         entry = {k: mutation[k] for k in ("file", "line", "kind", "blocking")}
@@ -1447,7 +1607,8 @@ def _drift(wt, base: str, result: dict, pytest_dir, dirs: list[str], left) -> No
             continue
         try:
             target.write_bytes(drift(data))
-            got = pytest_dir(tree, tests, "drift", limit=min(left(), 300))
+            got = pytest_dir(tree, tests, "drift", limit=min(left(), 300),
+                             expect=tests)
         finally:
             target.write_bytes(data)
         for name, state in sorted(got.items()):
@@ -1525,6 +1686,3 @@ class _nullctx:
     def __exit__(self, *exc):
         return False
 
-
-def tempdir(prefix: str) -> str:
-    return tempfile.mkdtemp(prefix=prefix)
