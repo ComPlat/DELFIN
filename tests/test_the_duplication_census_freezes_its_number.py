@@ -392,3 +392,93 @@ def test_the_provider_names_are_one_list_not_retyped():
     assert len(set(census_mod.PROVIDER_NAMES)) == len(census_mod.PROVIDER_NAMES)
     for name in census_mod.PROVIDER_NAMES:
         assert isinstance(name, str) and name == name.lower()
+
+
+# ---------------------------------------------------------------------------
+# Item 1: a candidate generation that does not drop high-frequency anchors
+# ---------------------------------------------------------------------------
+
+#: Many copies of ONE helper, so its normalised block is common in the tree --
+#: the shape the old rare-anchor prefilter (RARE_BLOCK_DF = 8) stopped
+#: considering once the block's document frequency passed its cap, and the
+#: pairs it missed were exactly these. The unrelated helper below is a second,
+#: independent pair that shares no block with the popular one.
+_COMMON = '''
+def {name}(items, limit):
+    """Walk the items and keep the ones the limit allows."""
+    kept = []
+    total = 0
+    for item in items:
+        if item is None:
+            continue
+        size = len(item)
+        if size > {limit}:
+            continue
+        total += size
+        if total > {budget}:
+            break
+        kept.append(item)
+    last = kept[-1] if kept else None
+    labels = []
+    for entry in kept:
+        labels.append(str(entry))
+    joined = ",".join(labels)
+    return kept, last, joined, total
+'''
+
+#: A different body, so this pair hangs on no block the popular helper holds.
+_UNRELATED_A = '''
+def {name}(rows, keep):
+    """Pick the rows whose score clears keep."""
+    chosen = []
+    seen = set()
+    for row in rows:
+        score = row.get("score", 0)
+        if score >= keep and row.get("id") not in seen:
+            seen.add(row.get("id"))
+            chosen.append(row)
+    chosen.sort(key=lambda r: -r.get("score", 0))
+    return chosen
+'''
+
+_UNRELATED_B = '''
+def {name}(rows, keep):
+    """Pick the rows whose score clears keep."""
+    chosen = []
+    seen = set()
+    for row in rows:
+        score = row.get("score", 0)
+        if score >= keep and row.get("id") not in seen:
+            seen.add(row.get("id"))
+            chosen.append(row)
+    chosen.sort(key=lambda r: -r.get("score", 0))
+    return chosen
+'''
+
+
+def _popular_tree(tmp_path: Path, copies: int) -> Path:
+    """A tree with *copies* copies of one helper plus one unrelated pair."""
+    files: dict[str, str] = {}
+    for i in range(copies):
+        files[f"delfin/mod{i}.py"] = _COMMON.format(
+            name=f"walk_items{i}", limit=10 + i, budget=100 + i)
+    files["delfin/solo.py"] = _UNRELATED_A.format(name="pick_rows")
+    files["delfin/other.py"] = _UNRELATED_B.format(name="choose_rows")
+    return _tree(tmp_path, files)
+
+
+@pytest.mark.parametrize("copies", [16])
+def test_a_common_block_is_not_dropped_by_its_frequency(copies, tmp_path):
+    """Copies of one helper push its block's document frequency over any
+    small cap. The census must still find the unrelated pair -- and the
+    popular pairs -- when the anchor is common, because a candidate
+    generation that stops at a df cap misses real clusters on any tree
+    where the same code is legitimately copied more than the cap allows."""
+    root = _popular_tree(tmp_path, copies)
+    found = census(root)
+    members = [m for cluster in found.clusters.values()
+               for m in cluster.members]
+    assert any("pick_rows" in m for m in members), (
+        "the unrelated pair is missing: a frequency cap dropped its anchor")
+    assert any("walk_items" in m for m in members), (
+        "the popular copies are missing: the common block was dropped")
