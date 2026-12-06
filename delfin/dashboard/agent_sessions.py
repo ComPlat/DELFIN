@@ -3679,13 +3679,7 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
         try:
             from delfin.agent.session_store import session_lock_holder
             from delfin.dashboard import window_state
-            holder = session_lock_holder(sid)
-            if not holder or holder.get("elsewhere"):
-                return ""
-            kid = str(holder.get("kernel") or "")
-            if not kid:
-                return ""
-            return "closed" if window_state.is_windowless(kid) else "open"
+            return window_state.holder_window(session_lock_holder(sid))
         except Exception:
             return ""
 
