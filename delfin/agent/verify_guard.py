@@ -498,7 +498,7 @@ def _basename_exists_under(root: Path, name: str) -> bool:
             seen += len(dirnames) + len(filenames)
             if seen > _BASENAME_WALK_LIMIT:
                 return True
-    except Exception:  # fail-closed: True is 'cannot say', so no fabrication verdict is raised
+    except Exception:  # best-effort: permissive by design -- True is 'cannot say' and only withholds a 'nonexistent' note on this citation; it allows no action
         return True
     return False
 

@@ -3,7 +3,7 @@
  "scanned": "auto_guard._GUARD_MODULES (43: sandbox, approval_guard, approval_code, approval_answers, cli_gate, permission_rules, managed_policy, principles_guard, landlock_exec, seatbelt, socket_guard, process_guard, egress_proxy, mcp_isolation, isolation_posture, security_posture, workspace_trust, launch_guard, verify_guard, edit_signals, experiment, experiment_hints, paired_compare, comparison_claims, auto_guard, auto_mode, loops, change_requests, boundaries, untrusted, output_guard, contained_run, terminal_confirm, file_confirm, kit_confirm, security_events, audit_log, gate_coverage, verification_claims, turn_verification, verify_commands, caged_test_runners, bench_gate) + api_client, safe_git, web_tools, egress_proxy, output_guard, credentials, workspace_trust + swarm/{branch_cage,realrun,land}",
  "measured_on": "2026-12-05, the w177 bundle (the packages' fixes applied); the 15 rows below it were lowered by those fixes",
  "may_only": "go down: lower a row when its handlers are fixed or marked; never raise one",
- "total": 501,
+ "total": 500,
  "modules": {
   "delfin/agent/api_client.py": 329,
   "delfin/agent/approval_answers.py": 0,
@@ -52,7 +52,7 @@
   "delfin/agent/untrusted.py": 0,
   "delfin/agent/verification_claims.py": 0,
   "delfin/agent/verify_commands.py": 0,
-  "delfin/agent/verify_guard.py": 1,
+  "delfin/agent/verify_guard.py": 0,
   "delfin/agent/web_tools.py": 1,
   "delfin/agent/workspace_trust.py": 1
  }

@@ -407,7 +407,7 @@ def record(kind: str, tool: str, detail: str, *, blocked: bool = True) -> None:
             try:
                 from . import turn_outcome
                 turn_outcome.denied(tool, kind, str(detail))
-            except Exception as exc:  # best-effort: the panel ring append: a gate must not become an exception because its own bookkeeping failed, and the refusal already returned to the caller
+            except Exception as exc:  # best-effort: the second channel (turn_outcome); the refusal is in the ring above, and _report_channel_failure names the miss
                 _report_channel_failure(kind, type(exc).__name__)
     except Exception:  # best-effort: the panel ring append: a gate must not become an exception because its own bookkeeping failed
         # The ring append itself: no decision reads it, and a gate must

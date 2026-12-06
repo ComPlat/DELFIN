@@ -219,7 +219,6 @@ def outbound_secret_reason(text: str) -> Optional[str]:
     except Exception:
         # Not a decision: a URL whose query cannot be parsed carries no
         # over-long query, and every other pass above still ran.
-
         query = ""
     if len(query) > _MAX_QUERY_CHARS:
         return f"its query string is {len(query)} characters, too long to be a lookup"
