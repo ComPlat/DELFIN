@@ -26,12 +26,12 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import os
 import re
-import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+
+from delfin.agent.state_file import write_json_atomic
 
 logger = logging.getLogger(__name__)
 
@@ -462,32 +462,20 @@ class ChainState:
         return self.work_dir / "chain_state.json"
 
     def save(self) -> None:
-        """Write the state atomically: temp file in the same dir, then
-        ``os.replace``.  A crash before the rename leaves the old state
-        intact and readable; the temp file is cleaned up either way."""
+        """Write the state atomically through ``state_file.write_json_atomic``.
+
+        A crash before the rename leaves the old state intact and
+        readable.  ``default=str`` (L7) converts any non-JSON value
+        anywhere in the payload centrally, and ``indent=2`` is what this
+        file has always been written with.
+        """
         self.work_dir.mkdir(parents=True, exist_ok=True)
         data = {
             "name": self.name,
             "work_dir": str(self.work_dir),
             "steps": [s.to_dict() for s in self.steps],
         }
-        fd, tmp_name = tempfile.mkstemp(
-            prefix=".chain_state.", suffix=".tmp", dir=str(self.work_dir)
-        )
-        tmp_path = Path(tmp_name)
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                # L7: convert centrally — any non-JSON value anywhere in
-                # the payload (a stray Path in evidence/params/attempts)
-                # is str()'d here, so a call site can never crash the
-                # save.  JSON-safe values pass through untouched.
-                json.dump(data, fh, indent=2, default=str)
-                fh.flush()
-                os.fsync(fh.fileno())
-            os.replace(tmp_path, self.state_path)
-        except BaseException:
-            tmp_path.unlink(missing_ok=True)
-            raise
+        write_json_atomic(self.state_path, data, indent=2, default=str)
 
 
 # ---------------------------------------------------------------------------

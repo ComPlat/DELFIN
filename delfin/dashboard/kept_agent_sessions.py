@@ -55,6 +55,8 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from delfin.agent.state_file import write_json_atomic
+
 #: Overrides the record directory (tests, a second installation).
 DIR_ENV = "DELFIN_KEPT_AGENT_SESSIONS_DIR"
 
@@ -99,11 +101,7 @@ def _write(path: Path, payload: dict) -> None:
         os.chmod(directory, 0o700)
     except OSError:
         pass
-    tmp = directory / f".{path.name}.{os.getpid()}.tmp"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as handle:
-        json.dump(payload, handle, indent=1)
-    os.replace(tmp, path)
+    write_json_atomic(path, payload, indent=1)
 
 
 def arm(session_id: str, workspace: str, settings: Optional[dict] = None, *,

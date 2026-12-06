@@ -27,6 +27,8 @@ import os
 import re
 from pathlib import Path
 
+from .state_file import write_json_atomic
+
 # Refusals are small; a handful covers a session. Bounded so a long
 # session cannot grow this without limit (and the block it feeds stays
 # small after compaction).
@@ -297,10 +299,13 @@ class RefusalMemory:
         if self.store is None:
             return
         try:
-            self.store.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self.store.with_suffix(".tmp")
-            tmp.write_text(json.dumps(self.to_dict()), encoding="utf-8")
-            os.replace(tmp, self.store)
+            # ``default=str`` and no indent are what this store wrote
+            # before: it holds timestamps and tool arguments, and the file
+            # is small. A store that cannot be written must never fail the
+            # refusal it records, so the swallow stays here, at the caller
+            # that decided it -- the helper raises for its other callers.
+            write_json_atomic(self.store, self.to_dict(), indent=None,
+                              default=str)
         except Exception:
             # Memory is a convenience: a store that cannot be written
             # must never fail the refusal it records.

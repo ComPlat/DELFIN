@@ -42,13 +42,14 @@ from __future__ import annotations
 import datetime as _dt
 import json
 import os
-import tempfile
 import threading
 import time
 import uuid
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Callable, Optional
+
+from delfin.agent.state_file import write_json_atomic
 
 
 _DEFAULT_PATH = Path.home() / ".delfin" / "cron.json"
@@ -401,20 +402,7 @@ class Scheduler:
     @staticmethod
     def _write_json(path: Path, payload: dict) -> None:
         """Atomic JSON write: a reader never sees a half-written file."""
-        path.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp_name = tempfile.mkstemp(
-            prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
-        tmp = Path(tmp_name)
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                json.dump(payload, fh, indent=2)
-            os.replace(tmp, path)
-        finally:
-            if tmp.exists():
-                try:
-                    tmp.unlink()
-                except OSError:
-                    pass
+        write_json_atomic(path, payload, indent=2)
 
     # --- which session a wake-up belongs to ------------------------------
     # Kept beside cron.json, not in it: a build from before this field
