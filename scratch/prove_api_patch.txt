@@ -1,0 +1,17 @@
+loaded: /home/qmchem_max/delfin-swarm/w192/apr-a1/scratch/_patched_api/delfin/agent/api_client.py
+  OK   counts by shape                              -> {'timeout': 2, 'latched': 1, '429': 1, 'empty': 1}
+  OK   fresh session counts nothing                 -> {}
+  OK   unknown shape still counted                  -> 1
+  OK   429 shape                                    -> '429'
+  OK   429 still retried                            -> True
+  OK   timeout shape                                -> 'timeout'
+  OK   latched shape                                -> 'latched'
+  OK   kind is labelled                             -> True
+  OK   event recorded                               -> True
+  status line: on · kit.deepseek-v4-flash · scope unattended · OUTAGE 429 1 empty 1 latched 1 timeout 2 · no failure (held for a classifier outage, not a refusal)
+  OK   status line names the counts                 -> True
+  OK   status line names the shapes                 -> True
+  OK   no outage -> no OUTAGE                       -> False
+  OK   sessions do not share counts                 -> {}
+
+failures: 0

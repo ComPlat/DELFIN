@@ -1,0 +1,136 @@
+diff --git a/delfin/agent/api_client.py b/delfin/agent/api_client.py
+--- a/delfin/agent/api_client.py
++++ b/delfin/agent/api_client.py
+@@ -16050,6 +16050,77 @@
+     return health
+ 
+ 
++#: The shapes a watcher outage takes. Counted separately because they mean
++#: different things to the person reading the session: a stalled model, a
++#: model never asked (latched), a server refusing the watcher's requests, and
++#: a reply that carried no decision. Held for any of them is still held, but
++#: "held for a classifier outage" must be distinguishable from "held because
++#: the action was judged and doubted" (S8) -- otherwise an outage reads as a
++#: refusal and the operator cannot tell a proxy hiccup from a real one.
++_WATCHER_OUTAGE_SHAPES = ("timeout", "latched", "429", "empty")
++
++
++def watcher_outage_counts(perms) -> dict:
++    """The session's outage counts by shape, newest session state, or {}.
++
++    Never raises: an unreadable record answers {} rather than inventing
++    counts. A fresh session has no counts, so the caller can tell "no outage
++    yet" from "outage of a shape I did not expect".
++    """
++    try:
++        health = getattr(perms, "classifier_health", None)
++        counts = health.get("outages") if isinstance(health, dict) else None
++        return dict(counts) if isinstance(counts, dict) else {}
++    except Exception:
++        return {}
++
++
++def _watcher_outage(perms, shape: str, detail: str = "") -> None:
++    """Count one outage of *shape* on the session, and record the event.
++
++    Per session, on the permissions object (the same place ``_watcher_health``
++    keeps its record), so two sessions in one process never share a count.
++    Any shape is counted, including one this module does not know yet: a new
++    failure kind must not be invisible in the one place an outage is read.
++    Never raises -- counting must not change whether an action runs.
++    """
++    try:
++        health = _watcher_health(perms)
++        counts = health.get("outages")
++        if not isinstance(counts, dict):
++            counts = {}
++            health["outages"] = counts
++        key = str(shape or "unknown")
++        counts[key] = int(counts.get(key, 0) or 0) + 1
++        health["last_outage"] = key
++        health["last_outage_wall"] = time.strftime("%H:%M:%S")
++    except Exception:
++        return
++    try:
++        _record_security_event(
++            "classifier_outage", "classifier",
++            f"{shape}{': ' + str(detail)[:120] if detail else ''}",
++            blocked=False)
++    except Exception:
++        pass
++
++
++def _watcher_failure_shape(exc: BaseException) -> str:
++    """Which outage shape *exc* is: ``"429"``, ``"latched"`` or ``"timeout"``.
++
++    The same two tests ``_classifier_retry_delay`` uses to decide how long to
++    wait -- a stated rate limit or a 429 status -- so the counter and the
++    retry rule can never drift into disagreeing about what a rate limit is.
++    """
++    status = getattr(exc, "status_code", None)
++    if status == 429 or "ratelimit" in type(exc).__name__.lower():
++        return "429"
++    text = str(exc or "").lower()
++    if "latched" in text:
++        return "latched"
++    return "timeout"
++
++
+ def _watcher_record(perms, ok: bool, reason: str = "") -> None:
+     """Count one model call's outcome; open or close the breaker.
+ 
+@@ -16130,6 +16201,16 @@
+                  if health.get("down") else "on")
+         tail = (f"last failure{(' ' + when) if when else ''}: {last}"
+                 if last else "no failure")
++        counts = watcher_outage_counts(perms)
++        if counts:
++            # Loud in the one line an operator actually reads: an action held
++            # for an outage reads as a refusal otherwise (S8).
++            shown = " ".join(f"{k} {v}" for k, v in sorted(counts.items()))
++            line = (f"{state} · {cfg.get('model')} · scope {scope} · "
++                    f"OUTAGE {shown} · {tail}")
++            if not health.get("down"):
++                line += " (held for a classifier outage, not a refusal)"
++            return line
+         return f"{state} · {cfg.get('model')} · scope {scope} · {tail}"
+     except Exception as exc:                              # noqa: BLE001
+         return f"unknown ({type(exc).__name__})"
+@@ -23841,6 +23922,8 @@
+                     "stalled_models", set())) and recent:
+                 _reasons.append("down" if health.get("down") else "stalled")
+                 failed.extend(_reasons)
++                _watcher_outage(perms, "latched",
++                                "down" if health.get("down") else "stalled")
+                 raise TimeoutError("model latched this turn")
+             for attempt in (1, 2):
+                 health["last_attempt_at"] = _classifier_clock()
+@@ -23866,6 +23949,7 @@
+                 if worker.is_alive():
+                     state.setdefault("stalled_models", set()).add(model)
+                     _reasons.append("timeout")
++                    _watcher_outage(perms, "timeout", model)
+                     break  # this model timed out; no verdict
+                 if "exc" in box:
+                     if attempt == 1:
+@@ -23880,6 +23964,8 @@
+                             continue
+                     _reasons.append(type(box["exc"]).__name__)
+                     failed.extend(_reasons)
++                    _watcher_outage(perms, _watcher_failure_shape(box["exc"]),
++                                    f"{model}: {box['exc']}")
+                     # The model's own error, so the watcher's status names
+                     # the real cause (ConnectionError, not "no verdict").
+                     raise box["exc"]
+@@ -23955,6 +24041,11 @@
+             failed.append(type(exc).__name__)
+             decision, reason = on_error, f"classifier error: {exc}"
+         watcher_failed = bool(failed) or reason.startswith(_ac.ERROR_PREFIX)
++        if watcher_failed and str(reason).startswith(_ac.ERROR_PREFIX) \
++                and "empty" in str(reason).lower():
++            # A reply arrived and carried no decision (a budget cut, a stalled
++            # endpoint): its own shape, not a timeout on our side.
++            _watcher_outage(perms, "empty", str(reason)[:120])
+         if called:
+             # Only a real model call is evidence about the watcher; a call
+             # skipped while it is down or stalled is not counted again.
