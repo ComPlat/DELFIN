@@ -1092,8 +1092,8 @@ def _spelled_in(stripped: str, secret: str) -> bool:
     spelling of it, and the folded text no longer has them: comparing the
     raw spelling against it answered False for the reversed, rot13, Kelvin-
     sign and zero-width spellings of such a value while ``secret_in``
-    reported each one (measured on the w179 head with
-    ``sk-proj-Zq7Xk2Lm9Pw4_Rt8Vb3``; six spellings kept by the scrub).
+    reported each one (measured on the w179 head with a synthetic
+    ``sk-proj-`` value holding ``_``; six spellings kept by the scrub).
 
     ``secret_in``'s decoded half (:func:`_decoded_form`) is what finds the
     spellings this cannot see, because they are encodings rather than
