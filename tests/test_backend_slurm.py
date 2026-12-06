@@ -429,7 +429,7 @@ def test_submit_delfin_recalc_extracts_pal_keyword_shortcut(tmp_path):
                     if c.args and c.args[0] and c.args[0][0] == 'sbatch']
     args = sbatch_calls[-1]
     assert "--cpus-per-task=8" in args
-    assert "--mem=24000M" in args
+    assert "--mem=32000M" in args  # 8 x 3000 and a third: a small job
 
 
 # ---------------------------------------------------------------------------
