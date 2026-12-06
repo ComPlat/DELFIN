@@ -53,6 +53,15 @@ HOST_CLASS_PLACEHOLDER = "host_class_redacted"
 MISSING = "provenance_missing"
 UNKNOWN_ORIGIN = "unknown"
 
+#: Which point in its life a record describes. ``running`` is written while the
+#: pipeline is still going; ``complete`` is the record a finished run writes.
+#: A reader that compares two records must see this: a ``running`` record's
+#: ``step_id`` is computed from the inputs known SO FAR, so it is provisional
+#: and says so rather than being read as the finished run's identity.
+PHASE_RUNNING = "running"
+PHASE_COMPLETE = "complete"
+PHASES = (PHASE_RUNNING, PHASE_COMPLETE)
+
 #: ORCA banner version pattern, the one delfin/orca_read uses to read it.
 _VERSION_RE = re.compile(r"Program\s+Version\s+(\d+)\.(\d+)(?:\.(\d+))?")
 #: A line that identifies the output as an ORCA run.
@@ -293,6 +302,7 @@ def build_record(
     *,
     parents: list[dict] | None = None,
     result_type: str = "calculation",
+    phase: str = PHASE_COMPLETE,
 ) -> dict:
     """Build a complete provenance record dict for ``result_dir`` (a run folder)."""
     run_root = Path(result_dir).resolve()
@@ -316,6 +326,7 @@ def build_record(
         "result": {
             "type": result_type,
             "created": _iso_now(),
+            "phase": phase,
         },
         "input_files": _input_files(run_root),
         "program": prog["program"],
@@ -339,6 +350,153 @@ def build_record(
     step_id = compute_step_id(record)
     record["step_id"] = step_id
     record["chain"] = _chain_ids(step_id, parents)
+    return record
+
+
+def begin_record(result_dir: str | Path, *,
+                 result_type: str = "calculation") -> Path:
+    """Write the ``running`` record for a run BEFORE its pipeline starts.
+
+    THE DEFECT THIS EXISTS FOR. ``build_record``/``write_record`` were called
+    in exactly one place in the product -- ``cli.py``, at the END of the
+    pipeline. A run that crashed, was killed, or hit a wall-time limit mid-way
+    therefore left NO ``PROVENANCE.json`` at all: the record of what it was
+    computing from was gone precisely in the case a person needs it, because a
+    crashed run is the one whose origin someone has to reconstruct. The
+    numbers in the folder survive a crash; the record of how they were made did
+    not.
+
+    What is written here is the part that is knowable at the start and does not
+    change: the control/input files and their sha256, the program version, the
+    DELFIN commit and package versions, and the structure origin. That is
+    enough to answer "what was this run made from" without the pipeline
+    finishing. The record is marked ``phase = running`` so it is never mistaken
+    for a finished run's record.
+
+    A crash between this write and the final one leaves the ``running`` record
+    on disk, which is the whole point: partial provenance is better than none,
+    and a resumed run continues it (``_continue_chain``).
+
+    A record already on disk that is COMPLETE belongs to an earlier, finished
+    run -- a recalc starts in the same folder. It is kept aside rather than
+    overwritten: replacing a finished run's record with a provisional one, and
+    then crashing, would lose the only record of what the finished numbers came
+    from.
+    """
+    run_root = Path(result_dir).resolve()
+    previous = _complete_record_at(run_root)
+    record = build_record(run_root, result_type=result_type, phase=PHASE_RUNNING)
+    if previous is not None:
+        _keep_complete_aside(run_root)
+        record = _continue_chain(record, previous)
+    return write_record(record, run_root)
+
+
+def finish_record(result_dir: str | Path, *,
+                  result_type: str = "calculation") -> Path:
+    """Replace the ``running`` record with the ``complete`` one, in one place.
+
+    This is what a run calls when its pipeline has finished. It lives beside
+    ``begin_record`` so the phase, the continuity and the "keep a finished
+    run's record aside" rule are stated once: the two writers differ only in
+    the phase they stamp.
+
+    A ``running`` record left by THIS run contributes the continuity -- a
+    resumed run's ``step_id`` and ``resumed_from`` survive into the finished
+    record, so the pseudo-id a crash left behind and the finished id are the
+    same id. Rebuilding the record instead (the shape before this function)
+    silently dropped that and minted a new identity for a run that had already
+    been halfway recorded.
+    """
+    run_root = Path(result_dir).resolve()
+    previous = _complete_record_at(run_root)
+    running = _running_record_at(run_root)
+    record = build_record(run_root, result_type=result_type, phase=PHASE_COMPLETE)
+    if previous is not None:
+        # An EARLIER, finished run's record; this run supersedes it.
+        _keep_complete_aside(run_root)
+        record = _continue_chain(record, previous)
+    elif running is not None:
+        # THIS run's own provisional record: carry its identity forward.
+        record = _continue_chain(record, running)
+    return write_record(record, run_root)
+
+
+def _running_record_at(run_root: Path) -> dict | None:
+    """The existing record at ``run_root`` when it is a ``running`` one, else None."""
+    path = run_root / PROVENANCE_FILE
+    if not path.is_file():
+        return None
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, UnicodeDecodeError):
+        return None
+    if not isinstance(record, dict):
+        return None
+    phase = (record.get("result") or {}).get("phase", PHASE_COMPLETE)
+    return record if phase == PHASE_RUNNING else None
+
+
+def _keep_complete_aside(run_root: Path) -> Path | None:
+    """Move a finished run's PROVENANCE.json out of the new run's way.
+
+    Named for what it is, with the stamp of when it was set aside, so the
+    earlier run's record is still readable and still attributable. Nothing is
+    deleted: this file is not reconstructable.
+    """
+    path = run_root / PROVENANCE_FILE
+    if not path.is_file():
+        return None
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    aside = path.with_name(f"PROVENANCE.complete-{stamp}.json")
+    try:
+        path.replace(aside)
+    except OSError as exc:
+        logging.getLogger(__name__).warning(
+            "Could not set the completed %s aside (%s); the new run's record "
+            "is written over it", PROVENANCE_FILE, exc)
+        return None
+    return aside
+
+
+def _complete_record_at(run_root: Path) -> dict | None:
+    """The existing record at ``run_root`` when it is a COMPLETE one, else None.
+
+    A ``running`` record from this run (or a crashed predecessor) is not
+    returned: it is what this run is about to replace.
+    """
+    path = run_root / PROVENANCE_FILE
+    if not path.is_file():
+        return None
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, UnicodeDecodeError):
+        return None
+    if not isinstance(record, dict):
+        return None
+    phase = (record.get("result") or {}).get("phase", PHASE_COMPLETE)
+    return record if phase == PHASE_COMPLETE else None
+
+
+def _continue_chain(record: dict, previous: dict) -> dict:
+    """Make ``record`` the CONTINUATION of ``previous`` rather than a new step.
+
+    A resumed run (a recalc, a re-submission after a wall-time kill) is the
+    same result continuing, not a second result. Its ``step_id`` is kept from
+    the previous record so anything already linked to it still resolves, and
+    the continuity is recorded in ``resumed_from``. The rest of the record is
+    rebuilt: a resume can be made from different inputs (an edited CONTROL),
+    and reporting the previous digests as current would be the defect, not the
+    fix.
+    """
+    prior_id = str(previous.get("step_id") or "")
+    if prior_id and prior_id != record.get("step_id"):
+        record["step_id"] = prior_id
+    record["resumed_from"] = {
+        "step_id": prior_id or MISSING,
+        "created": (previous.get("result") or {}).get("created", MISSING),
+        "chain": list(previous.get("chain") or []),
+    }
     return record
 
 
