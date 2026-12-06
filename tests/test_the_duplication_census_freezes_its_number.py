@@ -48,7 +48,9 @@ import pytest
 
 import delfin.agent.dup_census as census_mod
 from delfin.agent.dup_census import (
+    Census,
     CensusError,
+    Family,
     census,
     clone_clusters,
     compare,
@@ -214,6 +216,81 @@ def test_the_working_tree_matches_the_recorded_census(measured, recorded):
         "A new duplicate is a defect to remove, not a row to add. If the "
         "change is a legitimate merge, re-record with `delfin-dev dup "
         "--write` and say in the pull request which clusters went away.")
+
+
+def _measured(families: dict, paths: set[str]) -> Census:
+    """A census with known families and a known file set.
+
+    Set as an attribute rather than passed to the constructor so this test
+    states its claim on the comparison's ANSWER, not on a signature: on a tree
+    without the fix the attribute is simply never consulted, which is the
+    defect -- not a TypeError.
+    """
+    out = Census()
+    out.families = families
+    out.paths = frozenset(paths)
+    return out
+
+
+def test_a_row_whose_file_is_not_in_this_tree_is_not_a_stale_row():
+    """A smaller tree is not a stale fixture.
+
+    A landing branch is measured against a fixture recorded on a tree that has
+    more modules than it. Those rows name files this tree does not hold at all,
+    so nothing about the duplication there was measured and the row cannot be
+    stale. Measured before this fix on ``origin/land/w183``: the ratchet
+    reported two such rows as ``GONE family member, remove its fixture row``,
+    and deleting them turns the same rows into ``NEW same-purpose duplicate``
+    on the tree they came from -- two contradictory instructions from one file
+    set.
+
+    Failing input: ``delfin/beta.py`` is not in ``measured``'s file set, so the
+    recorded row for it is not measurable here. The assertion is on the text
+    the failure prints, which is what a reviewer acts on.
+    """
+    recorded = parse(
+        "family\tshape\tdelfin/alpha.py::walk_a\n"
+        "family\tshape\tdelfin/beta.py::walk_b\n"
+    )
+    measured = _measured(
+        {"shape": Family("shape", ("delfin/alpha.py::walk_a",))},
+        {"delfin/alpha.py"},
+    )
+    diff = compare(measured, recorded)
+    text = diff.describe()
+    assert "remove its fixture row: shape::delfin/beta.py::walk_b" not in text, (
+        "a row whose file this tree does not hold was reported as a stale row "
+        f"to delete:\n{text}")
+    assert "delfin/beta.py" in text, (
+        "the unmeasured row was not reported at all, so the silence is "
+        f"invisible:\n{text}")
+    assert not diff, (
+        "a row for a file this tree does not have was counted as a finding:\n"
+        f"{text}")
+
+
+def test_a_row_whose_file_is_here_but_lost_its_copy_is_still_stale():
+    """The other direction, so the fix cannot silence a real stale row.
+
+    ``delfin/beta.py`` IS in this tree and simply no longer holds a member of
+    the family, so its recorded row is genuinely obsolete and must still be
+    reported for deletion. An implementation that treated every vanished row
+    as absent would pass the test above and fail this one.
+    """
+    recorded = parse(
+        "family\tshape\tdelfin/alpha.py::walk_a\n"
+        "family\tshape\tdelfin/beta.py::walk_b\n"
+    )
+    measured = _measured(
+        {"shape": Family("shape", ("delfin/alpha.py::walk_a",))},
+        {"delfin/alpha.py", "delfin/beta.py"},
+    )
+    diff = compare(measured, recorded)
+    text = diff.describe()
+    assert "remove its fixture row: shape::delfin/beta.py::walk_b" in text, (
+        "a genuinely stale row was not reported for removal, so the ratchet "
+        f"would slowly record a number that is a lie:\n{text}")
+    assert diff, "a stale row must still make the comparison a finding"
 
 
 def test_a_seeded_copy_reddens_the_ratchet(tmp_path, recorded):

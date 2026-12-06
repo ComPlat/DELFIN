@@ -294,6 +294,14 @@ class Census:
     forks: dict[str, int] = field(default_factory=dict)
     units: int = 0
     files: int = 0
+    #: The census cannot tell "this duplicate went away" from "this file is not
+    #: in this tree" by counting files, and the two answers are opposite: the
+    #: first wants the fixture row deleted, the second wants it left alone. A
+    #: tree measured as ``land/w183`` alone does not hold ``delfin/agent/
+    #: forge_watch.py`` at all, so its rows are not stale -- the tree is a
+    #: different, smaller tree. Recorded here so :func:`compare` can say which.
+    #: Empty for a census read back from a fixture, which has no tree to ask.
+    paths: frozenset[str] = frozenset()
 
     # -- what the ratchet compares -------------------------------------------
     def cluster_keys(self) -> set[str]:
@@ -314,6 +322,14 @@ class Census:
     def fork_counts(self) -> dict[str, int]:
         return dict(self.forks)
 
+    def has_file(self, path: str) -> bool:
+        """Whether this tree holds *path*, at all.
+
+        A census parsed from a fixture answers True: it has no tree to ask, and
+        inventing an absence there would suppress a stale row nobody could see.
+        """
+        return not self.paths or path in self.paths
+
 
 @dataclass
 class Difference:
@@ -328,6 +344,11 @@ class Difference:
     clusters_vanished: list[str] = field(default_factory=list)
     families_appeared: list[str] = field(default_factory=list)
     families_vanished: list[str] = field(default_factory=list)
+    #: Recorded rows whose FILE this tree does not hold. Not a finding: the row
+    #: is right about the tree it was recorded on, and this tree is a smaller
+    #: one (a landing branch, before a merge brings the file in). Reported so
+    #: the silence is visible -- an unmeasured row, never a stale one.
+    families_absent: list[str] = field(default_factory=list)
     forks_increased: list[tuple[str, int, int]] = field(default_factory=list)
     forks_decreased: list[tuple[str, int, int]] = field(default_factory=list)
     #: Accepted clusters the reviewer allowed, as ``(key, reason)``. Printed
@@ -363,6 +384,9 @@ class Difference:
             lines.append(f"NEW same-purpose duplicate: {member}")
         for member in self.families_vanished:
             lines.append(f"GONE family member, remove its fixture row: {member}")
+        for member in self.families_absent:
+            lines.append(f"family member not measured here, file is not in "
+                         f"this tree: {member}")
         for path, was, now in self.forks_increased:
             lines.append(f"NEW provider fork in {path}: {was} -> {now}")
         for path, was, now in self.forks_decreased:
@@ -380,6 +404,18 @@ class Difference:
 def _members(key: str) -> frozenset[str]:
     """The member names of a rendered cluster key."""
     return frozenset(m for m in key.split("|") if m)
+
+
+def _member_path(member: str) -> str:
+    """The ``delfin/...`` file a family member row names.
+
+    A family member is ``family::path::qualname``; a clone member is
+    ``path::qualname``. The path is the field that ends in ``.py``.
+    """
+    for part in member.split("::"):
+        if part.endswith(".py"):
+            return part
+    return ""
 
 
 def _nearly_the_same(key: str, others: Iterable[str]) -> str | None:
@@ -963,12 +999,21 @@ def census(root: Path | str) -> Census:
     clusters = clone_clusters(units)
     families = family_members(units)
     forks = collect_forks(files, root, trees)
+    base = Path(root)
+    top = (base if (base / "delfin").is_dir() else base.parent)
+    paths: set[str] = set()
+    for path in files:
+        try:
+            paths.add(path.relative_to(top).as_posix())
+        except ValueError:
+            paths.add(path.as_posix())
     return Census(
         clusters={c.key: c for c in clusters},
         families=families,
         forks=forks,
         units=len(units),
         files=len(files),
+        paths=frozenset(paths),
     )
 
 
@@ -1056,7 +1101,16 @@ def compare(now: Census, recorded: Census,
     now_members = now.family_keys()
     was_members = recorded.family_keys()
     diff.families_appeared = sorted(now_members - was_members)
-    diff.families_vanished = sorted(was_members - now_members)
+    # A recorded member whose FILE this tree does not hold is not a stale row:
+    # it is a row about a file that is not here. A landing branch before its
+    # merge is exactly that tree -- it lacks modules current main has -- and
+    # deleting the rows there would make the merged tree report them NEW.
+    for member in sorted(was_members - now_members):
+        path = _member_path(member)
+        if path and not now.has_file(path):
+            diff.families_absent.append(member)
+        else:
+            diff.families_vanished.append(member)
 
     for path, count in now.forks.items():
         was = recorded.forks.get(path, 0)
