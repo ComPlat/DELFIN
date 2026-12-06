@@ -187,7 +187,7 @@ def test_a_raising_outbound_check_refuses_the_call(held_key, registry, perms,
                                                    monkeypatch):
     """INPUT THAT FAILS IT: ``outbound_secret_reason`` raising.
 
-    ``_mcp_args_secret_refusal`` answers ``unchecked`` then; replacing that
+    ``_mcp_args_outbound_refusal`` answers ``unchecked`` then; replacing that
     answer with ``None`` left every other test here green (measured by the
     w179 review's mutation run), so the arguments would reach the server
     unread with the suite still passing. The value in the arguments is an
@@ -205,7 +205,7 @@ def test_a_raising_held_value_search_refuses_the_call(held_key, registry, perms,
     """INPUT THAT FAILS IT: the encoded-form half raising -- the spelling
     search itself, or the lookup of the values it searches for.
 
-    The second ``return unchecked`` of ``_mcp_args_secret_refusal``; gutted
+    The second ``return unchecked`` of ``_mcp_args_outbound_refusal``; gutted
     to ``return None`` it too survived the whole suite."""
     from delfin.agent.swarm import realrun
     monkeypatch.setattr(W, "outbound_secret_reason", lambda _payload: "")

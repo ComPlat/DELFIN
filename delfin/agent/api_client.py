@@ -8439,10 +8439,10 @@ def _mcp_call_refusal(fn_name: str, fn_args: dict,
     # MCP server's arguments for the same reason. Placed after the hook and
     # rule refusals (those answer first, as recorded above) and before any
     # dialog, so that this refusal is not a question.
-    secret_block = _mcp_args_secret_refusal(fn_name, fn_args)
-    if secret_block is not None:
-        _record_gate_refusal("secret_path", fn_name, secret_block[:300])
-        return json.dumps({"error": secret_block})
+    outbound_refusal = _mcp_args_outbound_refusal(fn_name, fn_args)
+    if outbound_refusal is not None:
+        _record_gate_refusal("secret_path", fn_name, outbound_refusal[:300])
+        return json.dumps({"error": outbound_refusal})
     # The role's spec hooks, after the refusals above and before any
     # dialog. A call the gate refuses below anyway -- the role's list, the
     # session lists, plan mode (_gate_mcp_tool (0)-(0b)) -- is left to
@@ -8471,7 +8471,7 @@ def _mcp_call_refusal(fn_name: str, fn_args: dict,
     return None
 
 
-def _mcp_args_secret_refusal(fn_name: str, fn_args) -> Optional[str]:
+def _mcp_args_outbound_refusal(fn_name: str, fn_args) -> Optional[str]:
     """The refusal for MCP ARGUMENTS carrying a held credential, or None.
 
     RT-16. An MCP tool's arguments are handed to a server -- another process
