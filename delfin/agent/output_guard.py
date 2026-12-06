@@ -419,11 +419,19 @@ def scrub_secrets_certified(
         return text, True
     certified = True
     if exact_values is None:
+        # ONE read of the stores: the values and the reason they may be
+        # incomplete come back together (``held_secret_values_complete``).
+        # Asked separately -- the values here, the completeness by a second
+        # lookup -- a store that changed in between handed this caller the
+        # values of one store and the completeness of another. Measured on
+        # the base with a store damaged on its reads: an empty value list
+        # (so nothing to remove) with ``certified`` True, i.e. the held key
+        # returned in clear and reported clean
+        # (tests/test_hsr_one_read_of_the_held_secrets.py).
         try:
-            from .web_tools import (_known_secret_values,
-                                    _secret_lookup_complete)
+            from .web_tools import _known_secret_values
             exact_values = _known_secret_values()
-            certified = _secret_lookup_complete()
+            certified = not getattr(exact_values, "problem", "")
         except Exception:
             exact_values = ()
             certified = False
