@@ -415,6 +415,25 @@ def test_p6_counts_a_conftest_at_any_depth_and_the_pytest_config(repo, path):
     assert path in got.get("config_files") or [], path
 
 
+@pytest.mark.parametrize("path", ["pytest.ini", "tox.ini", "setup.cfg"])
+def test_a_config_that_stops_pytest_is_a_finding_not_a_crash(repo, path):
+    """A planted configuration pytest cannot even parse leaves no report.
+
+    Failing input: ``x = 1`` with no section header in ``pytest.ini`` stops
+    pytest before it writes the JUnit file; ``landcheck.run`` raised "the run
+    wrote no JUnit report" and the lander got no result -- neither the P6
+    finding nor a sentence saying nothing was measured. After: the result is
+    not ok, names the shipped file, and says the run gave no verdict.
+    """
+    repo.change(path, "x = 1\n")
+    repo.change("tests/test_new.py", "def test_new():\n    assert True\n")
+    repo.commit()
+    got = landcheck.run(repo.wt, repo.base)
+    assert got["ok"] is False
+    assert any("gave no verdict" in f for f in got["findings"]), got["findings"]
+    assert any(path in f for f in got["findings"]), got["findings"]
+
+
 def test_p6_the_runs_cannot_be_narrowed_by_the_tree(monkeypatch):
     """The argv the CAGE is handed, not a constant: ``-o addopts=`` first.
 

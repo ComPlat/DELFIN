@@ -823,7 +823,7 @@ def blocking_findings(result: dict) -> list[str]:
     leaves the merged run unmeasured, so nothing about main is known), a run
     that did not finish (``truncated``: the window it did not reach is not a
     window with no survivor), a tree that ships its own pytest configuration
-    (P6), a base that could not be refreshed (a STALE base is not current main),
+    (P6), a test run that gave no verdict, a base that could not be refreshed (a STALE base is not current main),
     and an invariant suite the bundle deletes. Every one of them is a person's to
     settle; none of them can be a measured pass.
     """
@@ -882,6 +882,9 @@ def blocking_findings(result: dict) -> list[str]:
         line = f"the duty skipped a step (no budget left): {step} -- NOT measured"
         if line not in out:
             out.append(line)
+    if result.get("not_measured"):
+        out.append(f"the duty's test run gave no verdict: {result['not_measured']} "
+                   f"-- NOT measured, not green")
     # Item 10: a base nobody could refresh is not "current main". The merge ran
     # on the ref as it stood, so the comparison is against a base of unknown age
     # and the sentence must not claim otherwise.
@@ -981,6 +984,14 @@ def run(wt, base: str = "origin/main", *, run: str = "", tid: str = "",
     try:
         _measure(wt, base, result, timeout=timeout, cap=cap, started=started,
                  caged_pytest=caged_pytest)
+    except RuntimeError as exc:
+        # A run that left no verdict (no JUnit report, a report that is not
+        # one, the cage gone mid-duty) is a measurement NOT MADE, and the
+        # findings already known -- the shipped configuration above all --
+        # still reach the lander. A bundle whose ``pytest.ini`` has no
+        # section header stops pytest before it writes a report (measured
+        # 2026-12-06), and raising here dropped the P6 finding with it.
+        result["not_measured"] = f"{type(exc).__name__}: {str(exc)[:300]}"
     finally:
         # ``_dirs`` holds each mkdtemp PARENT (item 13): the worktree inside it
         # is unregistered first, then the parent itself goes -- a parent left
