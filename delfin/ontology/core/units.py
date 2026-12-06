@@ -128,9 +128,16 @@ _OWN: dict[str, UnitDef] = {u.code: u for u in (
     # is meant. Converting a rate to a frequency would be the mistake, so no
     # code here invites it.
     UnitDef("s-1", "frequency", 1.0, derivation="base"),
-    # ---- fraction (base: %, matching the lab table) -----------------------
-    UnitDef("1", "fraction", 100.0,
-            derivation="unity = 100 %; the lab table's fraction base is %"),
+    # ---- dimensionless (base: 1, UCUM's own code for unity) ---------------
+    # A pKa, a count of imaginary modes and a Boltzmann weight are all UCUM
+    # "1". One dimension is the UCUM answer, and the KNOWN LIMIT is stated
+    # rather than papered over with a made-up code: a count and a fraction are
+    # then comparable, so a rule that must not confuse them ("exactly one
+    # imaginary mode" against "0.5 of the tests passed") compares property
+    # KINDS, not dimensions. ``%`` stays the lab table's, factor 1.0 on the
+    # percent base, so 0.5 "%" is half a percent and 50.0 "%" is half.
+    UnitDef("1", "dimensionless", 1.0,
+            derivation="unity; UCUM's code for a dimensionless quantity"),
     # ---- electric dipole moment (base: C m) -------------------------------
     # 1 D = 1e-18 statC cm. One statC = 1/(2.99792458e9) C = 3.335640952e-10 C,
     # so 1 D = 1e-18 * 3.335640952e-10 C * 1e-2 m = 3.335640952e-30 C m --
