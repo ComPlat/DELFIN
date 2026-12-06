@@ -92,6 +92,27 @@ def test_an_unreadable_rule_verdict_refuses_rather_than_asks(monkeypatch):
     assert verdict == "deny", (verdict, why)
     assert "could not be read" in why
     assert "RuntimeError" in why
+    # Its own sentence, not the text of a rule that was read: the read
+    # error used to be spliced in as the rule, giving "the permission
+    # rule the rules could not be read (OSError) denies example.test".
+    assert "the permission rule the rules" not in why, why
+    assert ("the permission rules could not be read (RuntimeError)"
+            in why), why
+    assert "example.test" in why
+
+
+def test_a_readable_deny_rule_is_still_quoted(monkeypatch):
+    """Control: a rule that was read is named as before."""
+    monkeypatch.setattr(managed_policy, "domain_within_max",
+                        lambda *_a, **_k: True)
+    from delfin.agent import permission_rules
+    monkeypatch.setattr(permission_rules, "load", lambda *_a, **_k: [])
+    monkeypatch.setattr(permission_rules, "friction",
+                        lambda *_a, **_k: ("deny", "web_fetch(domain:x)"))
+    verdict, why, _upload = _proxy().decide("example.test", 443)
+    assert verdict == "deny", (verdict, why)
+    assert "the permission rule web_fetch(domain:x) denies example.test" \
+        in why, why
 
 
 def test_a_readable_rule_set_still_answers_normally(monkeypatch):
