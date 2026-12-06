@@ -34,6 +34,12 @@ def main(argv: list[str] | None = None) -> int:
         "generated tables of docs/ARCHITECTURE_CORE.md "
         "(see delfin-dev map --help)",
     )
+    sub.add_parser(
+        "imports", add_help=False,  # `--help` is import_map_cli's own
+        help="import-time module graph of delfin/, its cycles and the "
+        "cycle ratchet they are pinned against "
+        "(see delfin-dev imports --help)",
+    )
     args, rest = parser.parse_known_args(argv)
     if args.group == "fixtures":
         from delfin.fixtures_store import main as fixtures_main
@@ -47,6 +53,10 @@ def main(argv: list[str] | None = None) -> int:
         from delfin.agent.dev_map import main as map_main
 
         return map_main(rest)
+    if args.group == "imports":
+        from delfin.agent.import_map_cli import main as imports_main
+
+        return imports_main(rest)
     parser.error(f"unknown group {args.group!r}")
     return 2
 
