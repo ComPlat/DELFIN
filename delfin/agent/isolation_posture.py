@@ -101,11 +101,15 @@ def isolation_status(perms=None) -> IsolationStatus:
                         "--isolate) and neither bubblewrap, Landlock nor "
                         "Seatbelt works on this host"))
     except Exception as exc:                       # noqa: BLE001
-        # Fail closed: whether this session promised confinement could not
-        # be decided, so neither "it holds" nor "a command may run" is
-        # reported. The caller refuses the command on ``refuses``.
+        # Whether this session promised confinement could not be decided,
+        # so "it holds" is not reported, whatever the layer says. Not
+        # ``refuses``: the shell gate decides refusal itself
+        # (``api_client._isolation_refusal_reason``), and ``apply_at_start``
+        # reads ``refuses`` as "leave the mode alone" -- a refusing status
+        # here kept a bypass start in bypass (review 2026-12-06). Not
+        # isolated, so a bypass start is lowered to default.
         return IsolationStatus(
-            False, refuses=True,
+            False,
             reason=("whether confinement is promised could not be checked "
                     f"({type(exc).__name__})"))
     if mode == "off":

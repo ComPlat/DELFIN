@@ -112,23 +112,61 @@ class _Perms:
     supervised = False
 
 
-def test_an_unreadable_promise_refuses_instead_of_reporting_isolated(
+def test_an_unreadable_promise_reports_unisolated_not_isolated(
         monkeypatch):
     """Whether confinement was promised could not be decided.
 
     Unfixed, ``isolation_status`` caught this and ``pass``ed, then reported
     the layer as holding or missing on the strength of a decision it never
     made -- so a session that had promised the cage could be told it was
-    fine."""
+    fine. The answer is "not isolated", with the reason named; it is not
+    ``refuses``: nothing downstream refuses a command on that flag
+    (``api_client._isolation_refusal_reason`` decides that itself), and
+    ``apply_at_start`` reads ``refuses`` as "leave the mode alone" -- so a
+    refusing status kept a bypass session in bypass (review 2026-12-06)."""
     from delfin.agent import api_client as A
     monkeypatch.setattr(A, "_bash_isolation_setting",
                         lambda: ("auto", ""))
     monkeypatch.setattr(A, "_isolation_refusal_reason", _raise_rules)
+    monkeypatch.setattr(isolation_posture, "_layer", lambda: "bubblewrap")
     status = isolation_posture.isolation_status(_Perms())
-    assert status.refuses is True
-    assert status.isolated is False
-    assert "could not be checked" in status.reason
-    assert "RuntimeError" in status.reason
+    assert status.isolated is False      # a working layer does not decide it
+    assert status.refuses is False
+    assert "could not be checked (RuntimeError)" in status.reason
+
+
+class _BypassPerms:
+    mode = "bypassPermissions"
+    workspace = None
+    supervised = False
+    scope_locked = False
+    unisolated_fallback = False
+
+
+class _Engine:
+    def __init__(self) -> None:
+        self.kit_permissions = _BypassPerms()
+
+
+def test_an_unreadable_promise_lowers_a_bypass_start(monkeypatch):
+    """The consumer of the status: a bypass start is lowered to default.
+
+    ``apply_at_start`` returned ``[]`` for a refusing status, so a
+    ``bypassPermissions`` session whose promise could not be checked kept
+    running unasked on a host without a layer; main lowered it. Here: no
+    layer, the promise check raising, bypass asked for -> default, the
+    fallback mark set, and the notice names why."""
+    from delfin.agent import api_client as A
+    monkeypatch.setattr(A, "_bash_isolation_setting", lambda: ("auto", ""))
+    monkeypatch.setattr(A, "_isolation_refusal_reason", _raise_rules)
+    monkeypatch.setattr(isolation_posture, "_layer", lambda: "")
+    monkeypatch.setattr(isolation_posture, "_record",
+                        lambda *_a, **_k: None)
+    eng = _Engine()
+    notes = isolation_posture.apply_at_start(eng, can_ask=False)
+    assert eng.kit_permissions.mode == "default"
+    assert eng.kit_permissions.unisolated_fallback is True
+    assert notes and "could not be checked (RuntimeError)" in notes[0]
 
 
 def test_a_readable_promise_is_judged_as_before(monkeypatch):
