@@ -71,6 +71,24 @@ _DEFAULTS = {
     # decided allowance; the guard's envelope is the ceiling's ceiling and its
     # stop stays authoritative.
     "autoscale": None,
+    # How many members each MODEL may run at once: {"<model id>": n}. The
+    # endpoint limits per key AND per model (measured 2026-12-04: one model
+    # refused 20-24 % of its calls and 27 members gave up after seven retries
+    # while two other models on the same key sat at 0 %), so a provider cap
+    # alone cannot say how much of one model there is. Enforced where members
+    # are started, as ``provider_caps`` is: a model at its cap queues its
+    # starts, and a sibling deployment named in ``model_siblings`` takes them.
+    "model_caps": {},
+    # The other deployments that serve the same thing, e.g. two ids of one
+    # model behind different deployments: {"<model id>": ["<sibling id>"]}.
+    # A start queued for a model at its cap goes to a sibling with room; the
+    # relation is a person's statement, never inferred from a name.
+    "model_siblings": {},
+    # Per-model caps decided from what the members measured
+    # (``swarm/capacity.py``): {"min": 1, "max": 100, "interval_s": 300}.
+    # Unset (None) is OFF and the shipped state -- ``model_caps`` and
+    # ``provider_caps`` then decide exactly as before.
+    "capacity": None,
     "provider_caps": {},
     # Credential NAMES per provider, e.g. {"blablador": ["BLABLADOR_API_KEY",
     # "BLABLADOR_API_KEY_2"]}: each member is started on the one fewest live
@@ -108,6 +126,15 @@ _DEFAULTS = {
     # The start gate's memory share: nothing new starts while less than this
     # share of the total is free (the old operator script's 150 of 1511 GB).
     "min_available_frac": 0.10,
+    # The operator's roster for a rework wave (``swarm/rework.py``): the
+    # models a review's findings are worked by. ``{provider, model}`` per
+    # role, plus optionally ``arms`` (a list; default two drawn from the
+    # roles). None -- the shipped state -- refuses a rework wave with the key
+    # named rather than composing one on a model id chosen in code: which
+    # provider serves a package is the operator's measured decision, and one
+    # provider's daily quota is shared with people.
+    "rework_roster": None,
+    "rework_repo": "",
     "seconds": 5400,
     "turns": 60,
     # The ceiling on every wait inside the swarm: a room-gate, a queue that
@@ -400,6 +427,101 @@ def _ended_at(ref: str) -> float:
         return time.time()
 
 
+def branch_moved_by_another(run: str, tid: str) -> str:
+    """"" when member ``run/tid``'s branch points at a commit its OWN HEAD
+    held; otherwise the sentence that says it does not.
+
+    The member cage (``api_client._member_git_binds``) makes the directory of
+    a member's branch ref writable, because git writes a ref through a lock
+    file beside it -- and that directory, ``refs/heads/wave/<run>/``, holds
+    every member of the run. A member can therefore move or delete a
+    sibling's branch (measured 2026-12-05: ``git update-ref`` on a sibling's
+    ref from inside the cage). No mount can narrow that to one file, so it is
+    DETECTED instead: a member's ``logs/HEAD`` lives in its own worktree
+    directory, which no other member can write, and git appends to it every
+    time the branch HEAD is on moves -- by a commit, an amend, a reset, or an
+    update-ref of that branch. So while HEAD is on the member's branch, the
+    branch's tip IS the last commit in that log; a tip that is not was put
+    there by someone else (a rollback to the member's own base included). A
+    HEAD that left the branch proves nothing and is answered as such. Unreadable or missing evidence answers with a sentence too:
+    this check fails closed.
+
+    A worktree that is gone (cleaned up after landing) has nothing to compare
+    and answers "".
+    """
+    try:
+        a = load_state(run)["agents"].get(tid) or {}
+    except (WaveError, OSError, ValueError):
+        return ""
+    wt, branch = a.get("worktree"), a.get("branch")
+    if not wt or not branch or not Path(wt).is_dir():
+        return ""
+    try:
+        git_dir = Path(_git(Path(wt), "rev-parse", "--absolute-git-dir", cwd=Path(wt)))
+    except (subprocess.CalledProcessError, OSError):
+        return f"{run}/{tid}: its worktree's git directory cannot be read"
+    try:
+        tip = _git(Path(wt), "rev-parse", "--verify", "--quiet",
+                   f"refs/heads/{branch}^{{commit}}", cwd=Path(wt))
+    except (subprocess.CalledProcessError, OSError):
+        tip = ""
+    if not tip:
+        return f"{run}/{tid}: its branch {branch} is gone (another member deleted it)"
+    try:
+        lines = (git_dir / "logs" / "HEAD").read_text(errors="replace").splitlines()
+    except OSError:
+        return (f"{run}/{tid}: its own HEAD log is missing, so its branch "
+                f"{branch} cannot be shown to be its own work")
+    try:
+        on = _git(Path(wt), "symbolic-ref", "--quiet", "HEAD", cwd=Path(wt))
+    except (subprocess.CalledProcessError, OSError):
+        on = ""
+    if on != f"refs/heads/{branch}":
+        return (f"{run}/{tid}: its HEAD is not on its branch {branch}, so the "
+                "branch cannot be shown to be its own work")
+    last = next((ln.split()[1] for ln in reversed(lines) if len(ln.split()) >= 2), "")
+    if tip == last:
+        return ""
+    return (f"{run}/{tid}: its branch {branch} points at {tip[:9]}, not at the "
+            f"commit its own HEAD last held ({last[:9] or 'none'}): another "
+            "member moved it")
+
+
+def _hold_moved(run: str, tid: str, why: str) -> None:
+    """Record a moved branch ONCE, as an event a person sees."""
+    mark = run_dir(run) / f".{tid}.branch_moved"
+    if mark.exists():
+        return
+    try:
+        mark.write_text(why + "\n")
+        record(run, "branch_moved", tid, why=why)
+    except OSError:
+        pass
+
+
+def moved_dependencies(task: dict) -> list[str]:
+    """The sentences for every member in ``after`` whose branch was moved by
+    someone other than the member itself, each recorded once as a
+    ``branch_moved`` event.
+
+    OBSERVED, NOT ENFORCED. Measured 2026-12-05 over 2,658 recorded members:
+    47 would be flagged, and the ones read were legitimate stage work -- a
+    run's fixer or lander rewriting a sibling's branch (trailers), members
+    working on a helper branch of their own. Holding a stage on them would
+    stall waves. The events show what moves branches in practice; the hold,
+    or a ref layout that needs none, comes when that is known.""" 
+    out = []
+    for ref in task.get("after") or []:
+        run, _, tid = ref.partition("/")
+        if not tid or tid.endswith(".final"):
+            continue
+        why = branch_moved_by_another(run, tid)
+        if why:
+            _hold_moved(run, tid, why)
+            out.append(why)
+    return out
+
+
 def waiting_on_a_stop(task: dict) -> list[str]:
     """The refs in ``after`` that a person stopped, so the gate can say why
     it is holding instead of leaving the stage looking forgotten."""
@@ -420,6 +542,8 @@ def ready(task: dict, now: float | None = None) -> bool:
     if not refs:
         return True
     done = [r for r in refs if ended(r)]
+    if done:
+        moved_dependencies({"after": done})
     if len(done) == len(refs):
         return True
     need = int(task.get("after_min") or 0)
@@ -454,16 +578,25 @@ def _room(cfg: dict) -> tuple[bool, str]:
     return True, ""
 
 
-def policy_cap(provider: str, cfg: dict | None = None) -> tuple[bool, str]:
+def policy_cap(provider: str, cfg: dict | None = None,
+               model: str = "") -> tuple[bool, str]:
     """Whether one more member of ``provider`` fits under the CONFIGURED
     caps alone: the provider's own ``provider_caps`` entry (an uncapped
-    provider is unbounded) and ``max_live`` across every run.
+    provider is unbounded), the MODEL's cap (``agent.swarm.model_caps`` and
+    the decided one, whichever is smaller), and ``max_live`` across every
+    run.
 
-    These two are policy: they say how much may run at once, they do not
-    lift on their own, and a resume that has to wait for them belongs in
-    the queue where it is ordered and sent to a person's attention rather
-    than in a sleep loop. The host's own room is a different question --
-    see ``caps_room``.
+    These are policy: they say how much may run at once, they do not lift on
+    their own, and a resume that has to wait for them belongs in the queue
+    where it is ordered and sent to a person's attention rather than in a
+    sleep loop. The host's own room is a different question -- see
+    ``caps_room``.
+
+    ``model`` is the model the member would be started with; empty means the
+    caller does not know one, and then only the provider's and the swarm's
+    caps apply. The endpoint limits per key AND per model, so the model's own
+    cap is the one that says how much of THAT model there is (2026-12-04: one
+    model refused 20-24 % of its calls while its siblings sat at 0 %).
     """
     cfg = cfg or settings()
     live = live_members()
@@ -471,6 +604,14 @@ def policy_cap(provider: str, cfg: dict | None = None) -> tuple[bool, str]:
     n = sum(1 for m in live if m["provider"] == provider)
     if n >= cap:
         return False, f"provider {provider} at its cap ({n}/{cap} live)"
+    if model:
+        from . import capacity
+        mcap = capacity.cap_of(model, cfg, provider)
+        if mcap is not None:
+            have = sum(1 for m in live if m.get("model") == model
+                       and m.get("provider") == provider)
+            if have >= mcap:
+                return False, f"model {model} at its cap ({have}/{mcap} live)"
     # ``live_cap`` is the person's ``max_live``, or the allowance autoscale
     # decided from what the members measured, whichever is smaller -- the
     # same number ``start`` honours. Reading the raw ``max_live`` here let a
@@ -483,16 +624,17 @@ def policy_cap(provider: str, cfg: dict | None = None) -> tuple[bool, str]:
     return True, ""
 
 
-def caps_room(provider: str, cfg: dict | None = None) -> tuple[bool, str]:
+def caps_room(provider: str, cfg: dict | None = None,
+              model: str = "") -> tuple[bool, str]:
     """Whether one more member of ``provider`` fits under the same caps the
     tick's ``start`` honours: the provider's own ``provider_caps`` entry
-    (an uncapped provider is unbounded), ``max_live`` across every run, and
-    then the host's own room. The resume path asks the same question before
-    it launches a member again, so a burst of endings cannot relaunch
-    everyone at once on one key (2026-12-01: three Blablador members ran on
-    a cap of two because only ``start`` looked)."""
+    (an uncapped provider is unbounded), the ``model``'s cap, ``max_live``
+    across every run, and then the host's own room. The resume path asks the
+    same question before it launches a member again, so a burst of endings
+    cannot relaunch everyone at once on one key (2026-12-01: three Blablador
+    members ran on a cap of two because only ``start`` looked)."""
     cfg = cfg or settings()
-    ok, why = policy_cap(provider, cfg)
+    ok, why = policy_cap(provider, cfg, model)
     if not ok:
         return ok, why
     return _room(cfg)
@@ -584,7 +726,8 @@ def drain_resumes() -> list[dict]:
             _queue_drop(entry, "stopped by a person")
             continue
         provider = str((a.get("task") or {}).get("provider") or "")
-        ok, why = caps_room(provider)
+        model = str((a.get("task") or {}).get("model") or "")
+        ok, why = caps_room(provider, None, model)
         if not ok:
             # A provider at ITS OWN cap is a per-provider fact: skip the
             # entry, the later entry of a provider with room still launches
@@ -597,6 +740,18 @@ def drain_resumes() -> list[dict]:
             if sum(1 for m in live_members()
                    if m["provider"] == provider) >= cap:
                 continue        # only this provider is full
+            # A MODEL at its cap is the same kind of fact one level down: the
+            # next entry, on another model, has its own cap (2026-12-04: one
+            # model's deployment refused every other call while its siblings
+            # answered, and its queue held every other model's resumes).
+            if model:
+                from . import capacity
+                mcap = capacity.cap_of(model, cfg_now, provider)
+                if (mcap is not None
+                        and sum(1 for m in live_members()
+                                if m.get("model") == model
+                                and m.get("provider") == provider) >= mcap):
+                    continue
             break               # max_live or the host: a global place
         try:
             from ..daily_quota import can_start as _qs
@@ -742,8 +897,14 @@ def live_members(run_names: Iterable[str] | None = None) -> list[dict]:
     for run in (run_names if run_names is not None else runs()):
         for tid, a in load_state(run)["agents"].items():
             if alive(a["pid"]):
+                task = a.get("task") or {}
                 out.append({"run": run, "id": tid, "pid": a["pid"],
-                            "provider": str((a.get("task") or {}).get("provider") or ""),
+                            "provider": str(task.get("provider") or ""),
+                            # The model a member was STARTED with, so a per-model
+                            # cap can count live members (``capacity.pick_model``).
+                            # A member rerouted to a sibling carries the sibling's
+                            # id here, which is what it is really running.
+                            "model": str(task.get("model") or ""),
                             "key": str(a.get("key") or "")})
     return out
 
@@ -1067,6 +1228,61 @@ def _refuse_on_a_login_node() -> None:
 
 # -- the verbs ---------------------------------------------------------------------
 
+def _pick_with_room(pick: dict, queue: list, everyone: list, cfg: dict,
+                    reroute: dict, live: dict, caps: dict, ready,
+                    quota_room) -> dict | None:
+    """``pick``, moved to a sibling with room, or the next task that fits.
+
+    Two defects met here (2026-12-05 review, P1). The fallback pick -- the one
+    tried when the first task's model and every sibling of it are full --
+    filtered on ``capacity.room(...)``, which answers with a SIBLING's name
+    when the task's own model is full. So the filter PASSED for a task whose
+    model had no room, the task was not rerouted, and it launched on the model
+    that was full. And the reroute applied to the first pick only, so the
+    fallback never moved a task at all.
+
+    Every task this returns has been through the same two steps: the model to
+    start on is ``room(...)``'s answer, and if that is not the model the task
+    asked for, the task is rewritten to the sibling and the move is recorded in
+    ``reroute`` so the run's log names it. A task with no room on its model or
+    any sibling is skipped, never returned unchanged.
+    """
+    from . import capacity
+
+    def fits(t: dict) -> dict | None:
+        """``t`` with the model it should start on, or None when it cannot."""
+        want = str(t.get("model") or "")
+        got = capacity.room(want, everyone, cfg,
+                            str(t.get("provider") or "")) if want else ""
+        if want and not got:
+            return None
+        if want and got != want:
+            reroute[t["id"]] = (want, got)
+            return dict(t, model=got)
+        return t
+
+    got = fits(pick)
+    if got is not None:
+        return got
+    # No room on this task's model and none on a sibling of it: try the next
+    # ready task, whose model may have room, rather than waiting behind this
+    # one (the provider case, one level down).
+    for t in queue:
+        if t is pick or not ready(t):
+            continue
+        if live.get(str(t.get("provider") or ""), 0) >= caps.get(
+                str(t.get("provider") or ""), 10 ** 6):
+            continue
+        if held_by_mass_failure(str(t.get("model") or "")):
+            continue
+        if not quota_room(str(t.get("provider") or "")):
+            continue
+        moved = fits(t)
+        if moved is not None:
+            return moved
+    return None
+
+
 def _sweep_real_runs() -> list:
     """The real runs' leftover temporary trees removed
     (``realrun.sweep_stale_run_dirs``); never raises. Called at each wave start and
@@ -1186,6 +1402,17 @@ def start(run: str, tasks: list[dict], repo: str | Path, *, parallel: int | None
                          < caps.get(str(t.get("provider") or ""), 10 ** 6)
                          and not held_by_mass_failure(str(t.get("model") or ""))
                          and _quota_room(str(t.get("provider") or ""))), None)
+            # The MODEL's cap, one level below the provider's. A task whose
+            # model is at its cap is not simply passed over: a sibling
+            # deployment of the same model, named in
+            # ``agent.swarm.model_siblings``, takes the start if it has room
+            # (2026-12-04: one model refused 20-24 % of its calls and 27
+            # members gave up while two other models on the same key sat at
+            # 0 %, and every task queued for the saturated one waited).
+            reroute: dict = {}
+            if pick is not None:
+                pick = _pick_with_room(pick, queue, everyone, cfg, reroute,
+                                       live, caps, ready, _quota_room)
             ready_now = [t for t in queue if ready(t)]
             if pick is None and wait and ready_now and all(
                     held_by_mass_failure(str(t.get("model") or ""))
@@ -1202,6 +1429,14 @@ def start(run: str, tasks: list[dict], repo: str | Path, *, parallel: int | None
                         st["agents"][pick["id"]] = _launch(run, pick, repo)
                         _save_state(run, st)
                         started.append(pick["id"])
+                        move = reroute.get(pick["id"])
+                        if move:
+                            # Named in the run's log: a start that went to a
+                            # sibling is not the task's own model, and a
+                            # person reading the run has to be able to see
+                            # that the work moved (2026-12-04).
+                            record(run, "rerouted", pick["id"],
+                                   asked=move[0], started_on=move[1])
                         record(run, "started", pick["id"])
                         launched = True
         if not wait:
@@ -1413,9 +1648,15 @@ def resume(run: str, tid: str, note: str = "", *, fresh: bool = False,
         except FileNotFoundError:
             pass
     cfg = settings()
+    task = a.get("task") if isinstance(a.get("task"), dict) else {}
     if not ignore_caps:
-        provider = str((a.get("task") or {}).get("provider") or "")
-        ok, why = policy_cap(provider, cfg)
+        provider = str(task.get("provider") or "")
+        # The MODEL's cap too, not the provider's alone. This is the path
+        # ``stages.advance`` takes after endpoint errors -- i.e. exactly the
+        # saturated case a per-model cap exists for -- and asking only about
+        # the provider launched a second member onto a model already at its cap
+        # (2026-12-05 review, P8: cap 1, one live, the resume launched).
+        ok, why = policy_cap(provider, cfg, str(task.get("model") or ""))
         if not ok:
             # A resume with no room under a CONFIGURED cap is queued, whatever
             # the caller is: a stage inside the tick must not sit in a sleep
@@ -1557,6 +1798,9 @@ def status(run: str) -> dict:
             waited = waiting_on_a_stop(t)
             row = {"id": tid, "state": "waiting" if not ready(t) else "queued",
                    "marks": marks}
+            moved = moved_dependencies(t)
+            if moved:
+                row["branch_moved"] = moved
             if waited:
                 row["waiting_on"] = waited
                 row["why"] = (f"waiting on a stop: {', '.join(waited)} was stopped by a "
@@ -1616,10 +1860,27 @@ def status(run: str) -> dict:
         rows.append(row)
     return {"run": run, "root": str(run_dir(run)), "priority": priority(run),
             "packages": packages(run), "members": rows,
+            "rework_close_recommended": _rework_close_rows(),
             "model_holds": _model_holds_for_status(),
             "daily_quota_holds": _daily_quota_holds_for_status(),
             "resume_queue": [e for e in resume_queue() if e.get("run") == run],
             "autoscale": _size_view()}
+
+
+def _rework_close_rows() -> list[dict]:
+    """The PRs whose second REWORK verdict asks a person to close them.
+
+    A rework module that closes nothing (``swarm/rework.py``) needs its
+    recommendation to be where a person looks, so it is a row of ``status``:
+    the PR, its verdicts, and the command. Imported here, at CALL time --
+    ``rework`` imports this module, so a module-level import would be a cycle.
+    An unreadable reviews directory is an empty list: no line is not an error.
+    """
+    try:
+        from . import rework
+        return rework.close_recommendations()
+    except (WaveError, OSError):
+        return []
 
 
 def packages(run: str) -> list[dict]:
