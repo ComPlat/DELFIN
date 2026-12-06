@@ -177,6 +177,7 @@ clone-size	74	delfin/tools/co2_coordinator_opi.py::_parse_scf_lines|delfin/tools
 clone-size	73	delfin/agent/quality.py::merge_base|delfin/agent/quality.py::resolve_commit
 clone-size	72	delfin/agent/longhorizon/runner.py::_decisions_to_metric|delfin/agent/longhorizon/runner.py::_facts_to_metric|delfin/agent/longhorizon/runner.py::_refusals_to_metric
 clone-size	72	delfin/agent/service/transcript.py::ProtocolTranscript._reasoning_delta|delfin/agent/service/transcript.py::ProtocolTranscript._text_delta
+clone-size	72	delfin/agent/swarm/autoscale.py::_member_index|delfin/agent/swarm/capacity.py::_index
 clone-size	72	delfin/dashboard/tab_calculations_browser.py::create_tab._calc_generate_proper_axis_rotations|delfin/dashboard/tab_orca_builder.py::create_tab._orca_generate_proper_axis_rotations
 clone-size	72	delfin/manta/_energy_terms.py::_pyykko_order_radius|delfin/manta/uff_constraints.py::_pyykko_order_radius
 clone-size	71	delfin/dashboard/tab_calculations_browser.py::create_tab._calc_parse_complex_mol|delfin/dashboard/tab_chemdarwin.py::_parse_complex_mol
@@ -227,9 +228,14 @@ family	heredoc_scan	delfin/agent/api_client.py::KitToolPermissions.matches_bash_
 family	heredoc_scan	delfin/agent/api_client.py::_ShellDirWalk.enter
 family	heredoc_scan	delfin/agent/api_client.py::_bash_outside_reads._segment_reads
 family	heredoc_scan	delfin/agent/api_client.py::_bash_write_targets
+family	heredoc_scan	delfin/agent/api_client.py::_deny_views
+family	heredoc_scan	delfin/agent/api_client.py::_heredoc_end
 family	heredoc_scan	delfin/agent/api_client.py::_inline_payload_is_readable
+family	heredoc_scan	delfin/agent/api_client.py::_names_a_shell
 family	heredoc_scan	delfin/agent/api_client.py::_quoted_text_spans
 family	heredoc_scan	delfin/agent/api_client.py::_rewrite_segments_for_trailer
+family	heredoc_scan	delfin/agent/api_client.py::_shell_data_blanked
+family	heredoc_scan	delfin/agent/api_client.py::_shell_read_heredoc_bodies
 family	heredoc_scan	delfin/agent/calc_policy.py::_without_redirections
 family	heredoc_scan	delfin/agent/inline_payload.py::extract_stdin_payloads
 family	heredoc_scan	delfin/agent/irreversible.py::_segments
@@ -268,6 +274,7 @@ family	quote_state_scanner	delfin/agent/api_client.py::_lang_line_segments
 family	quote_state_scanner	delfin/agent/api_client.py::_lang_scan_text
 family	quote_state_scanner	delfin/agent/api_client.py::_quoted_text_spans
 family	quote_state_scanner	delfin/agent/api_client.py::_rewrite_segments_for_trailer
+family	quote_state_scanner	delfin/agent/api_client.py::_shell_data_blanked
 family	quote_state_scanner	delfin/agent/api_client.py::_word_spans
 family	quote_state_scanner	delfin/agent/readonly_pipeline.py::_split_segments
 family	quote_state_scanner	delfin/agent/readonly_pipeline.py::_strip_quotes
