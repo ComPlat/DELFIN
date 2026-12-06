@@ -118,6 +118,33 @@ def describe_pending_reason(reason: str) -> str:
     return code
 
 
+#: Where the system's own programs are: an ``mpirun`` found here is the
+#: system's, whatever it links to.
+_SYSTEM_BIN_DIRS = frozenset({'/bin', '/sbin', '/usr/bin', '/usr/sbin'})
+
+
+def _own_openmpi_home(mpirun: str) -> str:
+    """The OpenMPI installation ``mpirun`` belongs to, when it is one of its
+    own (the job copies it to node-local disk and runs ORCA with it), or "".
+
+    A system OpenMPI is not: the job script then takes DELFIN's own
+    (``openmpi-4.1.8`` beside it) or the node's. Seen after the 2026-12
+    maintenance of bwUniCluster: ``/usr/bin/mpirun`` became a link, through
+    ``alternatives``, to ``/usr/mpi/gcc/openmpi-5.0.10rc2...``; resolved, it
+    stood on its own, was named the job's OpenMPI and displaced DELFIN's
+    4.1.8 -- ORCA 6.1 is built against OpenMPI 4.1.
+    """
+    path = Path(mpirun)
+    if str(path.parent) in _SYSTEM_BIN_DIRS:
+        return ''
+    home = path.resolve().parent.parent
+    if home == Path('/') or home == Path('/usr') or Path('/usr') in home.parents:
+        return ''
+    if not (home / 'bin' / 'ompi_info').is_file():
+        return ''
+    return str(home)
+
+
 class SlurmJobBackend(JobBackend):
     """SLURM cluster backend (sbatch/squeue/scancel)."""
 
@@ -394,12 +421,9 @@ class SlurmJobBackend(JobBackend):
         if (repo / 'pyproject.toml').is_file() and _sg.is_checkout(repo):
             env['DELFIN_REPO'] = str(repo)
         mpirun = shutil.which('mpirun')
-        if mpirun:
-            ompi_home = Path(mpirun).resolve().parent.parent
-            # Only an OpenMPI that stands on its own: the job copies this
-            # directory to node-local disk, and /usr is not something to copy.
-            if (ompi_home / 'bin' / 'ompi_info').is_file() and str(ompi_home) not in ('/', '/usr', '/usr/local'):
-                env['DELFIN_OMPI_HOME'] = str(ompi_home)
+        ompi_home = _own_openmpi_home(mpirun) if mpirun else ''
+        if ompi_home:
+            env['DELFIN_OMPI_HOME'] = ompi_home
         return {key: value for key, value in env.items() if key not in os.environ}
 
     def _append_runtime_location_env(self, env_vars: str) -> str:
