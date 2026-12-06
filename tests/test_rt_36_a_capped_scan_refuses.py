@@ -67,7 +67,10 @@ def _payloads(key: str = KEY) -> list[tuple[str, str]]:
     """``(form, text)`` for the two spellings with no fixed pattern."""
     return [
         ("offset-base64", base64.b64encode(b"x" + key.encode()).decode()),
-        ("gzip+base64", base64.b64encode(gzip.compress(key.encode())).decode()),
+        # mtime=0: gzip writes the clock into its header, and a payload that
+        # differs per process made the test id differ per CI shard (the
+        # shards' collected suites must be identical; bundle N, 2026-12-06).
+        ("gzip+base64", base64.b64encode(gzip.compress(key.encode(), mtime=0)).decode()),
     ]
 
 
@@ -75,7 +78,7 @@ def _payloads(key: str = KEY) -> list[tuple[str, str]]:
 # 1. The cap refuses instead of passing the text through.
 # ---------------------------------------------------------------------------
 
-@pytest.mark.parametrize("form,payload", _payloads())
+@pytest.mark.parametrize("form,payload", _payloads(), ids=["offset-base64", "gzip+base64"])
 def test_the_short_text_loses_the_spelling_so_the_case_below_is_about_the_cap(
         form, payload):
     """CONTROL, green on the base too: a short text is scrubbed correctly.
@@ -90,7 +93,7 @@ def test_the_short_text_loses_the_spelling_so_the_case_below_is_about_the_cap(
         f"the search does not name the encoding it found: {found!r} for {form}")
 
 
-@pytest.mark.parametrize("form,payload", _payloads())
+@pytest.mark.parametrize("form,payload", _payloads(), ids=["offset-base64", "gzip+base64"])
 def test_a_text_past_the_token_cap_is_withheld_not_returned_unscrubbed(
         form, payload):
     """INPUT THAT FAILS IT: the held key at byte 250 kB, in an encoding.
