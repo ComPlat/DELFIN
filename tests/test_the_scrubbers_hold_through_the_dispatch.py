@@ -33,6 +33,15 @@ _SECRET_VARS = {
 }
 
 
+def _PRINT_NAMED(*names: str) -> str:
+    """A command that prints the values of exactly the named variables.
+
+    Not a bare ``printenv``: on a CI runner the full environment is long
+    enough that the tool keeps the output out of the result, and the test
+    then saw an empty body (2026-12-06, GitHub Actions)."""
+    return "printenv " + " ".join(names) + "; true"
+
+
 def _tool_bodies(messages) -> str:
     return "\n".join(str(m.get("content") or "") for m in messages
                      if m.get("role") == "tool")
@@ -44,7 +53,8 @@ def test_a_shell_command_sees_no_secret_named_variable(tmp_path, monkeypatch):
     monkeypatch.setenv("DELFIN_SCRUB_PROBE_PLAIN", "plain-value-survives")
 
     messages = _messages_after_a_tool_call(
-        tmp_path, "bash", {"command": "printenv"})
+        tmp_path, "bash", {"command": _PRINT_NAMED(
+            "DELFIN_SCRUB_PROBE_PLAIN", *_SECRET_VARS)})
 
     body = _tool_bodies(messages)
     assert "plain-value-survives" in body, (
@@ -91,7 +101,8 @@ def test_a_secret_name_patched_on_scrub_reaches_the_shell(tmp_path,
                         scrub._SECRET_ENV_NAMES | {"DELFIN_SCRUB_PROBE_PLAIN"})
 
     messages = _messages_after_a_tool_call(
-        tmp_path, "bash", {"command": "printenv"})
+        tmp_path, "bash", {"command": _PRINT_NAMED(
+            "DELFIN_SCRUB_PROBE_PLAIN", "DELFIN_SCRUB_PROBE_OTHER")})
 
     body = _tool_bodies(messages)
     assert "other-value-survives" in body, (
