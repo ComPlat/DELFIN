@@ -195,19 +195,6 @@ _FORM_NAMES = ("plain", "base64", "base64-nopad", "hex", "hex-upper",
                "reversed", "separated", "xor")
 
 
-def _xor_needles(token: str) -> list[bytes]:
-    """Every single-byte XOR of *token*, one per key, as bytes.
-
-    NO LONGER SEARCHED ONE BY ONE. Kept because it is the definition of the
-    form -- the 255 needles a scan is answerable for -- and the test that
-    every key is still found plants its cases from here. Searching them was
-    255 full comparisons per chunk; :func:`_xor_hit` finds all of them in one
-    pass, because ``(t[i]^k) ^ (t[i+1]^k)`` is ``t[i]^t[i+1]`` for every k.
-    """
-    raw = token.encode()
-    return [bytes(b ^ k for b in raw) for k in range(1, 256)]
-
-
 def xor_search(token: str) -> tuple[bytes, bytes] | None:
     """``(token_bytes, pairwise_signature)`` for the single XOR search.
 
@@ -359,9 +346,12 @@ def _xor_hit(data: bytes, token: bytes, signature: bytes) -> int:
         if at + width <= len(data):
             key = data[at] ^ token[0]
             # Key 0 is the PLAIN token, not the XOR form. The form is defined
-            # as the 255 single-byte keys in ``range(1, 256)`` -- which is what
-            # ``_xor_needles`` builds and what the scan has always reported --
-            # so a plain token must not also be reported as an XOR hit.
+            # as the 255 single-byte keys in ``range(1, 256)`` -- one needle
+            # per key, the token XOR that key -- and the scan has always
+            # reported it that way, so a plain token must not also be reported
+            # as an XOR hit. Searching those 255 needles one by one was 255
+            # full comparisons per chunk; this reads every key off one pass,
+            # because ``(t[i]^k) ^ (t[i+1]^k)`` is ``t[i]^t[i+1]`` for every k.
             if key and data[at:at + width] == bytes(b ^ key for b in token):
                 return at
         at = pw.find(signature, at + 1)
