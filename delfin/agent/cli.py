@@ -3158,6 +3158,123 @@ def _run_oracle_subcommand(args: argparse.Namespace) -> int:
     return 1 if report.of(reference_oracle.DIFFERS) else 0
 
 
+
+
+def _measure_with_wall_limit(oracle, workspace, geometry, *, timeout_s: int):
+    """``oracle.measure`` under a wall-time ceiling.
+
+    The policy is told about ``timeout <XTB_WALL_LIMIT_S> xtb ...``, so the
+    handler must honour that bound rather than only claim it. A signal alarm
+    is not used: this is called from library code where an alarm would land in
+    somebody else's frame. The measurement runs in a worker thread and is
+    abandoned at the ceiling, which is the same bound the policy was promised.
+
+    A measurement that outlives the ceiling answers FAILED with its reason --
+    not SKIPPED, because there IS something to measure with and it did not
+    finish, and not a number, because none was produced.
+    """
+    from .chemdarwin.oracle import OracleResult, StepStatus
+
+    box: dict = {}
+
+    def run() -> None:
+        try:
+            box["result"] = oracle.measure(workspace, geometry=geometry)
+        except BaseException as exc:  # the seam should not raise; if it does
+            box["error"] = f"{type(exc).__name__}: {exc}"
+
+    worker = threading.Thread(target=run, name="chemdarwin-xTB", daemon=True)
+    worker.start()
+    worker.join(timeout_s)
+    if worker.is_alive():
+        return OracleResult(
+            StepStatus.FAILED,
+            error=(f"xTB did not answer within {timeout_s} s; the run was "
+                   f"abandoned at the ceiling the calculation policy was "
+                   f"told about"),
+            property_name=getattr(oracle, "property_name", ""),
+        )
+    if "error" in box:
+        return OracleResult(StepStatus.FAILED, error=box["error"],
+                            property_name=getattr(oracle, "property_name", ""))
+    return box["result"]
+
+
+def _run_chemdarwin_subcommand(args: argparse.Namespace) -> int:
+    """The `chemdarwin` subcommand: the seams another team's swarm extends.
+
+    One measured candidate per invocation (package cf2's minimal working
+    path end to end): cli.main reaches the oracle seam, the seam answers
+    one of its three outcomes, and the exit code says which -- 0 measured,
+    1 failed with its reason, 3 skipped because there was nothing to
+    measure with. A skip is its own exit code so a scripting caller can
+    tell "the candidate is bad" from "this node has no chemistry stack"
+    without parsing the line.
+
+    This launches real xTB, so it goes through the calculation policy first.
+    Measured before this: the handler ran ``measure`` directly, and
+    ``calc_policy._parse_run`` matches a bare ``xtb`` and a closed set of
+    ``delfin <subcommand>`` forms -- not this one -- so a model-driven bash
+    turn started a calculation that the setup, charge/spin and resource
+    checks never saw.
+    """
+    import shlex
+
+    from . import calc_policy
+    from .chemdarwin.oracle import XTB_WALL_LIMIT_S, XtbOracle
+
+    workspace = Path(args.workspace or ".")
+    geometry = Path(args.geometry)
+
+    # The segment judged is the xTB command this handler would run, not the
+    # `delfin-agent chemdarwin` line, because that is the segment the policy
+    # can check (input present, cores, wall time). "A calculation that never
+    # reached a check" is the defect; asking the checker about its own form
+    # would put the hole back.
+    #
+    # Only when there is something to launch: with no input file no
+    # calculation starts, and the seam's own "geometry not found" (FAILED,
+    # exit 1) is the answer a caller needs -- a policy refusal there replaced
+    # that reason with a resource message, which is a worse answer to the
+    # same question.
+    if geometry.is_file():
+        # The geometry goes in by its absolute path, and the judged cwd is its
+        # own directory. Measured: with the file name relative to `workspace`,
+        # a geometry outside the workspace was refused as "input does not
+        # exist" -- the policy's check replaced the seam's answer, the same
+        # defect this item exists to remove, wearing a new reason.
+        run_dir = geometry.resolve().parent
+        # A wall-time bound: a local run on a login node has to carry one, and
+        # this is the bound the handler honours for the measurement below.
+        segment = (f"timeout {XTB_WALL_LIMIT_S} xtb "
+                   f"{shlex.quote(str(geometry.resolve()))} "
+                   f"--gfn 2 --chrg 0 --uhf 0 --namespace "
+                   f"{shlex.quote(str(run_dir))}")
+        verdict = calc_policy.judge_command(
+            [segment], run_dir,
+            lambda _seg: True,  # this handler runs no other command
+        )
+        # Fail closed: admitted only when recognised AS a calculation and
+        # admitted. ``calculation and not admit`` let an unrecognised form
+        # through, which is the shape this check exists to close.
+        if not (verdict.calculation and verdict.admit):
+            reason = verdict.reason or "not admitted by the calculation policy"
+            print(f"REFUSED: {reason}", file=sys.stderr)
+            return 2
+
+    oracle = XtbOracle(property_name=args.property, timeout_s=XTB_WALL_LIMIT_S)
+    result = _measure_with_wall_limit(oracle, workspace, geometry,
+                                      timeout_s=XTB_WALL_LIMIT_S)
+    if result.ok:
+        print(f"{result.property_name}: {result.value!r}")
+        return 0
+    if result.skipped:
+        print(f"SKIPPED: {result.error}", file=sys.stderr)
+        return 3
+    print(f"FAILED: {result.error}", file=sys.stderr)
+    return 1
+
+
 def _run_replay_subcommand(args: argparse.Namespace) -> int:
     """The `replay` subcommand body: check one run manifest.
 
@@ -6605,7 +6722,13 @@ def build_parser() -> argparse.ArgumentParser:
         prog="delfin-agent",
         description="The .delfin agent, in a terminal",
     )
-    from delfin import __version__ as _delfin_version
+    # Package metadata is not load-bearing: the parser must build even when
+    # the resolved `delfin` package carries no `__version__` (a bare namespace
+    # install resolves without it), so a missing attribute means "unknown".
+    try:
+        from delfin import __version__ as _delfin_version
+    except ImportError:
+        _delfin_version = "unknown"
     p.add_argument("--version", action="version",
                    version=f"%(prog)s {_delfin_version}",
                    help="Print the DELFIN version and exit")
@@ -8653,6 +8776,89 @@ def build_parser() -> argparse.ArgumentParser:
                      help="render: minutes before the walltime end for the "
                           "checkpoint signal (0..60)")
     dur.set_defaults(func=_cmd_durable)
+
+    def _cmd_chemdarwin(args):
+        from delfin.agent.chemdarwin import benchmark as _bench
+        action = getattr(args, "chemdarwin_action", "") or ""
+        if action != "bench":
+            print("usage: delfin-agent chemdarwin bench [options]",
+                  file=sys.stderr)
+            return 2
+        # `--seed` is repeatable and defaults to None, so an absent flag means
+        # the declared default list rather than an empty sweep that would
+        # print a header and no rows.
+        seeds = tuple(args.seed) if args.seed else (1, 2, 3, 4, 5, 6,
+                                                    7, 8, 9, 10, 11, 12)
+        report = _bench.run_benchmark(
+            budget=args.budget,
+            seeds=seeds,
+            problem=_bench.Onemax(length=args.length),
+        )
+        if args.json:
+            import json as _json
+            print(_json.dumps({
+                "problem": report.problem,
+                "budget": report.budget,
+                "seeds": list(report.seeds),
+                "records": [r.as_dict() for r in report.records],
+            }, indent=2))
+        else:
+            print(_bench.format_report(report))
+        return 0
+
+    # chemdarwin — the seams another team's swarm extends (package cf2).
+    # One subcommand, two actions: `oracle` measures one candidate with xTB
+    # (the minimal working path end to end -- cli.main reaches XtbOracle,
+    # which answers one of its three outcomes), `bench` runs the GA-vs-random
+    # comparison at equal budget. SEPARATE from the top-level `bench`, which
+    # runs the canned-task LLM suite: a person reading --help must not
+    # confuse a search-strategy benchmark with it. Wired AFTER
+    # _cmd_chemdarwin's definition: the registration reads the name, so an
+    # earlier block would hit UnboundLocalError at parser build.
+    chem_p = sub.add_parser(
+        "chemdarwin",
+        help="ChemDarwin foundation seams (measure a candidate, run the "
+             "built-in benchmark)")
+    chem_sub = chem_p.add_subparsers(dest="chemdarwin_action", required=True)
+    # The property whitelist is the seam's own, so the parser cannot offer a
+    # value the seam refuses. Imported here, where the parser is built, and not
+    # at module scope: `delfin-agent` pays 21 ms for this module (measured),
+    # and a verb a person did not type should not.
+    from delfin.agent.chemdarwin.oracle import KNOWN_PROPERTIES
+    chem_oracle = chem_sub.add_parser(
+        "oracle",
+        help="Measure one candidate through the xTB oracle seam")
+    chem_oracle.add_argument(
+        "geometry",
+        help="Path to the candidate's geometry file (.xyz)")
+    chem_oracle.add_argument(
+        "--workspace", default="",
+        help="Run directory for the measurement (default: the current "
+             "directory)")
+    chem_oracle.add_argument(
+        "--property", default="homo_lumo_gap_eV",
+        choices=KNOWN_PROPERTIES,
+        help="Which declared property to answer (homo_lumo_gap_eV, "
+             "energy_Eh)")
+    chem_oracle.set_defaults(func=_run_chemdarwin_subcommand)
+    chem_bench = chem_sub.add_parser(
+        "bench",
+        help="Run the built-in GA-vs-random comparison at fixed seeds and "
+             "equal budget; prints one row per (strategy, seed)")
+    chem_bench.add_argument(
+        "--budget", type=int, default=200,
+        help="Evaluations per arm per seed, identical for every arm "
+             "(default 200)")
+    chem_bench.add_argument(
+        "--seed", type=int, action="append", default=None,
+        help="A seed to run; repeatable. Default: 1..12")
+    chem_bench.add_argument(
+        "--length", type=int, default=20,
+        help="onemax bit length (default 20)")
+    chem_bench.add_argument(
+        "--json", action="store_true",
+        help="Print the records as JSON")
+    chem_bench.set_defaults(func=_cmd_chemdarwin)
 
     return p
 
