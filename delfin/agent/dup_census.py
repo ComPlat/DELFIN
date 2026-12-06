@@ -238,6 +238,11 @@ class Unit:
     path: str          #: ``delfin/x.py``
     leaf: str          #: the bare function name
     tokens: tuple[str, ...]
+    #: Per-statement fingerprints. Retained with a default because ``Unit`` is
+    #: constructed by callers outside this module (the suite builds units from
+    #: hand-written source); nothing in the scan reads it any more now that the
+    #: rare-statement anchor is gone, so a caller may omit it.
+    blocks: frozenset[str] = frozenset()
     #: The ``def`` node itself, so the family predicates read the body they
     #: were built from. Held here rather than re-resolved from the tree by
     #: qualified name: that lookup walked the whole file once per unit and
@@ -470,13 +475,17 @@ def units_of(path: Path, tree: ast.Module, root: Path | str) -> Iterator[Unit]:
                 body = _body(child)
                 if sum(1 for _ in ast.walk(child)) >= SIZE_FLOOR:
                     tokens = tuple(_normalise(body))
+                    # ``node=`` by keyword: the dataclass gained ``blocks``
+                    # before ``node``, and a positional call put the AST into
+                    # the wrong field, which left the family census with no
+                    # body to read and made every family disappear.
                     yield Unit(f"{rel}::{_qualify(prefix, child.name)}", rel,
-                               child.name, tokens, child)
+                               child.name, tokens, node=child)
                 else:
                     # Below the floor: not a cluster candidate, but the family
                     # census still asks what it does, so the node is kept.
                     yield Unit(f"{rel}::{_qualify(prefix, child.name)}", rel,
-                               child.name, (), child)
+                               child.name, (), node=child)
                 yield from visit(child, _qualify(prefix, child.name) + ".")
             elif isinstance(child, ast.ClassDef):
                 yield from visit(child, _qualify(prefix, child.name) + ".")
