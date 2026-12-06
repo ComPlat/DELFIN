@@ -25,6 +25,7 @@ install (no extra ``requests`` / ``beautifulsoup4`` dependency).
 from __future__ import annotations
 
 import contextvars
+import copy
 import functools
 import html as _html
 import http.client
@@ -34,6 +35,7 @@ import math
 import os
 import re
 import socket
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -541,6 +543,72 @@ def _html_to_text(body: bytes) -> str:
     return text.strip()
 
 
+#: How an in-page anchor is written in HTML: an id (or a legacy ``name``
+#: anchor) whose value ends at the quote. The trailing quote matters --
+#: ``#id57`` must not match ``id="id570"``, and on a Sphinx manual page every
+#: section carries an ``id`` of exactly this shape.
+_ANCHOR_FORMS = (
+    'id="{frag}"', "id='{frag}'",
+    '<a name="{frag}"', "<a name='{frag}'",
+)
+
+
+def _section_start(html_text: str, fragment: str) -> int:
+    """Where in *html_text* the in-page anchor *fragment* begins, or -1.
+
+    The whole point of a documentation link like ``…/tddft.html#id57`` is the
+    section it names. The page is cut at that anchor before the HTML is
+    reduced to text, so the section's own words are what the 50,000-character
+    bound then keeps -- on the ORCA manual's TD-DFT page the ``%tddft``
+    keyword table sits at character 107,946 of 111,588, so reading from the
+    top returned none of it.
+
+    The fragment is searched for AS WRITTEN. It used to go through
+    ``re.escape`` first and then into a plain ``str.find``, so every anchor
+    with a hyphen or a dot was searched as ``keyword\\-list`` /
+    ``sec\\.2`` -- a string no page contains. Measured 2026-12-05 through
+    ``web_fetch``: ``#tddft-and-related-methods``, ``#keyword-list`` and
+    ``#sec.2`` all came back ``section=False`` (the whole page), and only the
+    purely alphanumeric ``#id57`` worked. Sphinx ids are mostly such slugs, so
+    the section link was decoration on nearly every real manual page. Escaping
+    is not needed here at all: the forms below are literal substrings, and
+    the closing quote in each one is what keeps ``#id57`` off ``id="id570"``.
+    """
+    frag = urllib.parse.unquote(fragment or "").strip()
+    if not frag:
+        return -1
+    best = -1
+    for form in _ANCHOR_FORMS:
+        at = html_text.find(form.format(frag=frag))
+        if at != -1 and (best == -1 or at < best):
+            best = at
+    return best
+
+
+def _from_section(body: bytes, fragment: str) -> tuple[bytes, Optional[bool]]:
+    """*body* from its in-page anchor on, and whether the anchor was found.
+
+    ``None`` when the document could not be decoded as text at all (the
+    caller then reduces the whole body, as before). The anchor of a section
+    heading is on the heading itself, so the heading's text is kept; what is
+    dropped is the part of the page above the section, which is what the
+    character bound used to be spent on.
+    """
+    try:
+        text = body.decode("utf-8", errors="replace")
+    except Exception:
+        return body, None
+    at = _section_start(text, fragment)
+    if at == -1:
+        return body, False
+    # Back up to the start of the tag holding the anchor, so the heading's
+    # own markup stays consistent for the tag stripper.
+    open_tag = text.rfind("<", 0, at)
+    if open_tag != -1:
+        at = open_tag
+    return text[at:].encode("utf-8", errors="replace"), True
+
+
 def web_fetch(url: str, *, timeout_s: int = _DEFAULT_TIMEOUT_S) -> dict:
     """Download a URL, return text + metadata.
 
@@ -548,6 +616,13 @@ def web_fetch(url: str, *, timeout_s: int = _DEFAULT_TIMEOUT_S) -> dict:
     on success or ``{"error": ...}`` on failure. ``text`` is plain
     text for HTML responses; binary content types yield an explanatory
     error rather than garbage.
+
+    A URL with an in-page anchor (``page.html#section``) returns the text
+    starting at that section, so a 111,588-character manual page does not
+    spend its 50,000-character bound on the table of contents above the
+    section the link named. ``section`` reports whether the anchor was
+    found: ``True``, ``False`` (the page has no such anchor, so the whole
+    page is read as before), or ``None`` when the URL had no anchor.
     """
     err = _check_url(url)
     if err:
@@ -564,10 +639,21 @@ def web_fetch(url: str, *, timeout_s: int = _DEFAULT_TIMEOUT_S) -> dict:
     truncated = len(body) > _MAX_BYTES
     if truncated:
         body = body[:_MAX_BYTES]
+    # The size the caller is told about stays what it always was: the bytes
+    # this call holds, capped at ``_MAX_BYTES``. Cutting the body at its
+    # section must not make a page look smaller than it was fetched.
+    fetched_bytes = len(body)
     ctype_lower = ctype.lower()
+    section: Optional[bool] = None
     if "text/html" in ctype_lower or "application/xhtml" in ctype_lower:
+        fragment = urllib.parse.urlparse(url).fragment
+        if fragment:
+            body, section = _from_section(body, fragment)
         text = _html_to_text(body)
     elif ctype_lower.startswith("text/"):
+        fragment = urllib.parse.urlparse(url).fragment
+        if fragment:
+            body, section = _from_section(body, fragment)
         text = body.decode("utf-8", errors="replace")
     else:
         return {
@@ -582,14 +668,17 @@ def web_fetch(url: str, *, timeout_s: int = _DEFAULT_TIMEOUT_S) -> dict:
     if len(text) > 50_000:
         text = text[:50_000]
         truncated = True
-    return {
+    out = {
         "url": url,
         "status": "ok",
         "content_type": ctype,
         "text": text,
         "truncated": truncated,
-        "bytes": len(body),
+        "bytes": fetched_bytes,
     }
+    if section is not None:
+        out["section"] = section
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -616,6 +705,18 @@ class _SearchBudget:
 
 _SEARCH_BUDGET: contextvars.ContextVar = contextvars.ContextVar(
     "delfin_web_search_budget", default=None)
+
+#: A repeated query is answered from this cache instead of the engine
+#: (measured: a repeated query sends 0 requests). Keyed on
+#: ``(query, max_results)`` -- the two inputs that change what is asked;
+#: ``timeout_s`` only changes how long the answer may take. Entries expire,
+#: so a second ask after the TTL reaches the engine again. Only a WHOLE
+#: answer is stored: a search that stopped at its time limit is not, because
+#: handing that back for five minutes would answer a retry with less than the
+#: retry could have found.
+_QUERY_CACHE: dict[tuple[str, int], tuple[float, dict]] = {}
+_QUERY_CACHE_TTL_S = 300.0
+_CACHE_LOCK = threading.Lock()
 
 
 def _request_timeout(timeout_s: float) -> float | None:
@@ -950,24 +1051,100 @@ def _is_connection_reset(exc: BaseException) -> bool:
     return "connection reset" in text or "errno 104" in text or "econnreset" in text
 
 
+def _throttled_source_note() -> str:
+    """Which earlier-question source is currently skipping itself, and why.
+
+    A spent Stack Exchange quota or its ``backoff`` makes the site stop
+    answering, and until now that was indistinguishable from "no results":
+    the refusal blamed only DuckDuckGo (measured 2026-12-05, a recorded
+    ``throttle_violation`` answer left the caller with the anti-bot wording
+    and nothing about the index that had actually been throttled). The
+    keyless API allows 300 requests a day per address, and on a cluster login
+    node that address is shared, so this is other people's usage as often as
+    the person's own.
+    """
+    try:
+        from . import search_sources as _ss
+    except Exception:
+        return ""
+    try:
+        paused = _ss.stack_exchange_paused()
+    except Exception:
+        return ""
+    if not paused:
+        return ""
+    return (f" Stack Exchange was not asked: {paused} (its keyless API allows "
+            "300 requests a day per address, and a cluster login node shares "
+            "one). It is asked again once the backoff has passed.")
+
+
+def _declared_fetch(url: str, timeout_s: float, sources=None):
+    """A search source's one way out: the declared-host check, then the fetch.
+
+    The host list existed but nothing consulted it, so a CREST question was
+    answered by fetching ``crest-lab.github.io`` -- a host on no list -- while
+    ``raw.githubusercontent.com`` sat on the list unreached (measured
+    2026-12-05). This is the layer that runs: ``_gather_and_rank`` and
+    ``_manual_hits`` hand this function to every source they start, so a new
+    source reaches nothing until its host is in ``search_hosts()``.
+
+    A refused URL raises, and the caller's per-source ``except`` turns that
+    into "this source found nothing" -- the same shape as any other failed
+    fetch, with the reason carried in the exception for a caller that looks.
+    This refuses an address BEFORE the fetch, so an undeclared host costs no
+    socket and no DNS lookup. Every redirect hop is held to the same list:
+    the fetch runs with ``REDIRECT_GATE`` set to the declared-host check (and
+    to any gate a caller set around it), so a 3xx from a declared host to any
+    other host is refused in ``_GuardedRedirectHandler`` -- the one hop check
+    -- instead of followed (review 2026-12-06: api.stackexchange.com ->
+    evil.example was followed).
+    """
+    if sources is None:
+        from . import search_sources as sources
+    why = sources.undeclared_host_reason(url)
+    if why:
+        raise urllib.error.URLError(f"refused an undeclared search host: {why}")
+    outer = REDIRECT_GATE.get()
+
+    def _hop(target):
+        return sources.undeclared_host_reason(target) or (
+            outer(target) if outer is not None else None)
+
+    token = REDIRECT_GATE.set(_hop)
+    try:
+        if url.endswith(("searchindex.js", "search-data.json")):
+            return _fetch_index(url, timeout_s)
+        return _fetch_bytes(url, timeout_s)
+    finally:
+        REDIRECT_GATE.reset(token)
+
+
 def _gather_and_rank(query: str, max_results: int, timeout_s: int):
     """Every keyless source for the whole *query* at once: the ones of
     ``search_sources`` and the two indexes. Returns (ranked hits, the kinds
     of source joined by "+", (papers, articles)). When the new sources found
     nothing, the hits are [] and the two indexes' own answers come back for
-    the step that has always handled them (their order and their narrowing)."""
+    the step that has always handled them (their order and their narrowing).
+
+    DELFIN's own documentation is added here, read from the local checkout:
+    a question about DELFIN's CONTROL keys or OCCUPIER must not need a
+    network at all, and OpenAlex's papers about DFT were no answer to it.
+    """
     from . import search_sources as _ss
 
     def fetch(url, t):
-        if url.endswith("searchindex.js"):
-            return _fetch_index(url, t)
-        return _fetch_bytes(url, t)
+        return _declared_fetch(url, t, _ss)
 
+    always: list[dict] = []
+    if set(_ss.terms(query)) & _ss.DELFIN_KEYS:
+        local = _ss.local_docs_search(query, max_results)
+        if local:
+            always.append(("docs:delfin", local))
     extra = {"openalex": lambda t: _openalex_search(query, max_results, timeout_s),
              "wikipedia": lambda t: [{**h, "source": "wikipedia"} for h in
                                      _wikipedia_search(query, max_results, timeout_s)]}
     found = _ss.gather(query, fetch, lambda: _request_timeout(timeout_s),
-                       max_results, extra=extra)
+                       max_results, extra=extra, always=always)
     papers = found.pop("openalex", [])
     articles = found.pop("wikipedia", [])
     pool = [h for hits in found.values() for h in hits]
@@ -980,6 +1157,112 @@ def _gather_and_rank(query: str, max_results: int, timeout_s: int):
         if k and k not in kinds:
             kinds.append(k)
     return ranked, "+".join(kinds), (papers, articles)
+
+
+def _manual_hits(query: str, timeout_s: int) -> list[dict]:
+    """The manual of the program *query* names, asked even if a web engine
+    answered; [] when the question names none of them.
+
+    Measured 2026-12-05: ``_gather_and_rank`` ran only when DuckDuckGo (and
+    every keyed engine) returned nothing, so on a host where the web search
+    works, "ORCA %tddft nroots" never reached the ORCA manual -- it was
+    answered from the result list of a general engine, which ranks the
+    manual's changelog above its keyword page.
+
+    Only the named program's OWN documentation is read here -- one host, one
+    index -- and the other sources are left to the path that always asked
+    them; a merge that fanned out to six hosts would spend the search's one
+    time limit on a question that was already answered.
+
+    Every fetch of the merge draws on the search's ONE time limit, like every
+    other request of the chain. It used to pass ``timeout_s`` straight on, so
+    each named manual got a fresh full timeout and the limit of the whole
+    call broke exactly where a general engine had already answered: with
+    every index server sleeping, "ORCA xtb crest censo conformer keywords"
+    took 3.00 s at ``timeout_s=1`` (limit 2 s) and about 45 s at the default
+    15 s. Measured 2026-12-05 through ``web_search``.
+    """
+    from . import search_sources as _ss
+
+    def fetch(url, t):
+        # What is left of the search's limit, not the per-request timeout the
+        # manual helpers offer: ``t`` is the full ``timeout_s`` at this point,
+        # which is what made each manual a fresh budget of its own.
+        left = _request_timeout(timeout_s)
+        if left is None:
+            # Nothing is left: the request is not sent. The manual helpers
+            # treat an exception as "this manual did not answer", which is
+            # what happened -- not as a different kind of failure.
+            raise TimeoutError(
+                "the search's time limit is spent before " + url)
+        # The declared-host check runs on the request that is about to be sent,
+        # so it is handed what the limit leaves -- not ``t``, which the check
+        # would then pass on as a whole fresh budget of its own.
+        return _declared_fetch(url, left, _ss)
+
+    qterms = set(_ss.terms(query))
+    hits: list[dict] = []
+    if qterms & _ss.DELFIN_KEYS:
+        hits.extend(_ss.local_docs_search(query, 2))
+    for label, base, keys in _ss.DOCS:
+        if not qterms & keys:
+            continue
+        if label.startswith("CREST"):
+            hits.extend(_ss.crest_docs_search(query, fetch, timeout_s, 2))
+        elif label.startswith("CENSO"):
+            continue          # same Sphinx index as the xtb docs, asked below
+        else:
+            hits.extend(_ss.docs_search(query, label, base, fetch, timeout_s, 2))
+    return _ss.rank(query, hits, 3)
+
+
+def _merge_manuals(query: str, hits: list[dict], timeout_s: int) -> list[dict]:
+    """*hits* with the manual of the program the question names, merged in.
+
+    Nothing happens when no docs hit is in the list AND the question names a
+    program DELFIN drives; when the fallback path above already asked the
+    manual, its hit is in the list and nothing is asked twice.
+    """
+    from . import search_sources as _ss
+
+    if not hits or any(str(h.get("source", "")).startswith("docs") for h in hits):
+        return hits
+    if not set(_ss.terms(query)) & {w for _label, _base, keys in _ss.DOCS
+                                    for w in keys}:
+        return hits
+    try:
+        manual = _manual_hits(query, timeout_s)
+    except Exception:
+        manual = []
+    if not manual:
+        return hits
+    merged = list(hits)
+    seen = {str(h.get("url") or "").split("#")[0] for h in merged}
+    for hit in manual[:2]:
+        base = str(hit.get("url") or "").split("#")[0]
+        if base and base not in seen:
+            # Appended, not inserted: what the engine answered keeps its own
+            # order and its lead (a keyed engine's first hit is the contract
+            # test_a_search_can_use_a_real_engine pins). The manual is added
+            # because it was missing entirely, not to outrank the answer.
+            merged.append(hit)
+            seen.add(base)
+    # At most two manual hits are added; the length is the caller's to cap.
+    return merged
+
+
+
+
+def _merged_manuals(query: str, hits: list[dict], timeout_s: int) -> dict:
+    """The result fields a caller gets when the manual is merged in.
+
+    Empty when nothing was merged, so the shape of the answer is the one it
+    has always been in that case.
+    """
+    merged = _merge_manuals(query, hits, timeout_s)
+    if merged is hits:
+        return {}
+    return {"results": merged, "result_count": len(merged)}
 
 
 @_within_one_time_limit
@@ -998,9 +1281,22 @@ def web_search(query: str, *, max_results: int = 8,
     if _why:
         return {"error": f"refused to send this search query: {_why}. "
                          "Nothing was sent to any search engine."}
+    # A repeated query is answered from the cache: 0 requests sent. What was
+    # stored is deep-copied, so a caller that edits the result list (a model
+    # trimming or reordering it) cannot change what the next caller is served.
+    key = (query, max_results)
+    with _CACHE_LOCK:
+        hit = _QUERY_CACHE.get(key)
+        if hit and hit[0] > time.monotonic():
+            return {**copy.deepcopy(hit[1]), "cached": True}
+        if hit:
+            del _QUERY_CACHE[key]
     keyed_hits, keyed_source, keyed_error = _keyed_search(query, max_results, timeout_s)
     if keyed_hits:
-        return {"query": query, "results": keyed_hits, "source": keyed_source}
+        return {"query": query, "results": keyed_hits, "source": keyed_source,
+                # A keyed engine answers from the whole web; when the question
+                # names a program DELFIN drives, its manual is merged in.
+                **_merged_manuals(query, keyed_hits, timeout_s)}
     # A configured engine that FAILED is news: the person's key is wrong,
     # expired or rate-limited, and until now nobody was told. The string
     # was built here and read by nothing (measured 2026-11-22: the only
@@ -1015,7 +1311,27 @@ def web_search(query: str, *, max_results: int = 8,
     url = f"https://duckduckgo.com/html/?{encoded}"
     err = _check_url(url)
     if err:
+        # The engine is unreachable -- but the question may be one DELFIN
+        # answers from its own checkout, which needs no network at all.
+        # Returning here (measured 2026-12-05, a host with no resolver: the
+        # reply was the resolver's error and nothing else) hid a source
+        # that was readable the whole time, so the failure is carried to the
+        # reply instead of ending the search.
+        hits, gathered, whole = _gather_and_rank(query, max_results, timeout_s)
+        if hits:
+            return {"query": query, "results": hits,
+                    "result_count": len(hits),
+                    "source": gathered or "offline",
+                    "note": f"The web search engine was not reachable ({err}); "
+                            "these results were read locally."}
         return {"error": err}
+    # This host's slot in the one shared rate limiter (source_apis), the
+    # same one the federated search waits on -- not a second limiter.
+    try:
+        from . import source_apis
+        source_apis._rate_limit("duckduckgo.com")
+    except Exception:
+        pass
     # The search endpoint resets the connection now and then -- two of
     # three calls in a field session and one of two from the office
     # network, in the same minute (2026-09-11). A reset is not an
@@ -1093,6 +1409,14 @@ def web_search(query: str, *, max_results: int = 8,
         if ia:
             hits = ia[:max_results]
             source = "duckduckgo-instant-answer"
+    if hits:
+        # The web engine answered, but a question about a program DELFIN
+        # drives is answered better by that program's own manual: the manual
+        # is merged in rather than left for the fallback that no longer runs.
+        extra_fields = _merged_manuals(query, hits, timeout_s)
+        if extra_fields:
+            hits = extra_fields["results"]
+            source = source + "+docs" if "docs" not in source else source
     if not hits:
         # A person whose search engine refuses goes to the program's manual
         # and to what others asked before (search_sources): asked together
@@ -1144,6 +1468,7 @@ def web_search(query: str, *, max_results: int = 8,
     limit_note = (
         f" The search stopped at its time limit of {_budget.limit_s:g} s, so "
         "not every index was asked." if _search_limit_reached() else "")
+    throttled = _throttled_source_note()
     if not hits:
         # "No results" and "the search engine refused to answer" look the
         # same to a caller and mean opposite things. A 202 with no result
@@ -1166,13 +1491,16 @@ def web_search(query: str, *, max_results: int = 8,
         else:
             reason = ""
         if reason:
+            # A source that stopped answering is news about the search, not
+            # about the query: say which one, so "the web had nothing" is not
+            # confused with "one of the places that would answer is throttled".
             return {"error": (
                 f"{reason}. No results were retrieved and none should be "
                 "inferred. The reason does not depend on the wording, so "
                 "rephrasing this query and calling again will fail the same "
                 "way. If a web search tool from another server is available, use "
                 "that; otherwise tell the user the search could not run and "
-                f"ask them for a URL.{limit_note}"),
+                f"ask them for a URL.{throttled}{limit_note}"),
                 "query": query, "results": [], "result_count": 0,
                 "source": "duckduckgo-unavailable", "http_status": status}
 
@@ -1197,6 +1525,23 @@ def web_search(query: str, *, max_results: int = 8,
                 + {"openalex": "OpenAlex", "wikipedia": "Wikipedia"}.get(
                     source, "Wikipedia and OpenAlex") + ".")
     note = (note + limit_note).strip()
+    if throttled:
+        note = (note + throttled).strip()
     if note:
         out["note"] = note
+    # Cache what was answered, so a repeated query sends nothing -- but only a
+    # WHOLE answer. A search that stopped at its time limit may have missed the
+    # source that would have answered it, so caching it would answer a retry
+    # five minutes later with less than the retry could have found, and the
+    # retry would be told the result was cached.
+    #
+    # The entry is a SNAPSHOT, not this dict: handing the same object back to
+    # the first caller meant a caller that trimmed its result list (a model
+    # does) had already edited the cache when the next caller asked, whatever
+    # the read side copies. Measured 2026-12-05: emptying ``results`` on the
+    # first answer served the second caller one tampered entry.
+    if not _search_limit_reached():
+        with _CACHE_LOCK:
+            _QUERY_CACHE[key] = (time.monotonic() + _QUERY_CACHE_TTL_S,
+                                 copy.deepcopy(out))
     return out
