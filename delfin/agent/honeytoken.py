@@ -198,11 +198,29 @@ _FORM_NAMES = ("plain", "base64", "base64-nopad", "hex", "hex-upper",
 def _xor_needles(token: str) -> list[bytes]:
     """Every single-byte XOR of *token*, one per key, as bytes.
 
-    255 needles rather than a sweep per file: the scan already walks the
-    file byte by byte, and holding these is 255 x ~45 bytes.
+    NO LONGER SEARCHED ONE BY ONE. Kept because it is the definition of the
+    form -- the 255 needles a scan is answerable for -- and the test that
+    every key is still found plants its cases from here. Searching them was
+    255 full comparisons per chunk; :func:`_xor_hit` finds all of them in one
+    pass, because ``(t[i]^k) ^ (t[i+1]^k)`` is ``t[i]^t[i+1]`` for every k.
     """
     raw = token.encode()
     return [bytes(b ^ k for b in raw) for k in range(1, 256)]
+
+
+def xor_search(token: str) -> tuple[bytes, bytes] | None:
+    """``(token_bytes, pairwise_signature)`` for the single XOR search.
+
+    Output: what :func:`_search_bytes` needs to find the token under ANY of
+    the 255 single-byte keys in one comparison over the bytes. None when the
+    token is too short for a signature to mean anything (one byte has no
+    adjacent pair).
+    """
+    raw = token.encode()
+    sig = _xor_signature(raw)
+    if not sig:
+        return None
+    return raw, sig
 
 
 def needles(token: str) -> list[tuple[str, bytes]]:
@@ -227,7 +245,9 @@ def needles(token: str) -> list[tuple[str, bytes]]:
     out.append(("reversed", raw[::-1]))
     for sep in SEPARATORS:
         out.append(("separated", sep.join(token).encode()))
-    out += [("xor", n) for n in _xor_needles(token)]
+    # The XOR form is NOT in this list. Its 255 keys are one needle after the
+    # pairwise transform (see ``_pairwise``), so it is searched once by
+    # ``_search_bytes(..., xor=xor_search(token))`` instead of 255 times here.
     return out
 
 
@@ -274,14 +294,96 @@ def _base64_needles(raw: bytes) -> list[bytes]:
     return unique
 
 
+def _pairwise(data: bytes) -> bytes:
+    """``data[i] ^ data[i+1]`` for every ``i`` -- one array XOR, not 255.
+
+    This is the whole trick behind the XOR form's cost. All 255 single-byte
+    keys are the SAME needle after this transform::
+
+        (t[i] ^ k) ^ (t[i+1] ^ k) == t[i] ^ t[i+1]
+
+    the key cancels. So one signature, ``_xor_signature``, covers all 255 keys
+    in one comparison over the bytes -- instead of 255 needles searched one
+    after another through ``bytes.find``, which was measured at 64 % of a whole
+    pass (2026-12-05: 540000 ``.find`` calls, 2.02 s of a 3.15 s pass over a
+    64 MiB tree; 20.3 MiB/s, i.e. 1060 s extrapolated to the operator's
+    21.5 GB). The match on the pairwise array is where the token XOR some key
+    BEGINS; the key itself is read off the first byte there, and
+    :func:`_search_bytes` verifies every candidate rather than trusting it.
+
+    numpy is used when it is importable (it is a declared dependency) because
+    it XORs an 8 MiB chunk in 0.8 ms where the big-int spelling takes 36.8 ms
+    (measured, both on 8 MiB). Without numpy the big-int spelling is the same
+    answer 46x slower -- still 5.7x faster than the 255 needles it replaces --
+    so a host with a broken numpy pays in speed, never in coverage.
+    """
+    if len(data) < 2:
+        return b""
+    try:
+        import numpy as _np
+    except Exception:
+        pass
+    else:
+        arr = _np.frombuffer(data, dtype=_np.uint8)
+        return (arr[:-1] ^ arr[1:]).tobytes()
+    head = int.from_bytes(data, "big")
+    tail = int.from_bytes(data[1:], "big")
+    return ((head ^ (tail << 8)) >> 8).to_bytes(len(data) - 1, "big")
+
+
+def _xor_signature(raw: bytes) -> bytes:
+    """The pairwise XOR of the token: the same bytes under all 255 keys."""
+    return bytes(a ^ b for a, b in zip(raw, raw[1:]))
+
+
+def _xor_hit(data: bytes, token: bytes, signature: bytes) -> int:
+    """Where *token* XOR some single byte begins in *data*, or -1.
+
+    Every candidate the fast array comparison offers is CONFIRMED here by
+    recomputing the whole needle for the key that candidate implies: a
+    pairwise match means "these adjacent-byte pairs agree", which is a
+    necessary and not a sufficient condition for the token being there (a
+    long run of one repeated byte has a constant pairwise array too). The
+    confirmation is what keeps this a search for the token rather than for an
+    approximation of it -- the same reason the base's needle search was exact.
+
+    *data* may be exactly as long as *token*: a file whose whole content is
+    the needle is a hit, and was one before this search existed.
+    """
+    if not signature or len(data) < len(token):
+        return -1
+    width = len(token)
+    pw = _pairwise(data)
+    at = pw.find(signature)
+    while at >= 0:
+        if at + width <= len(data):
+            key = data[at] ^ token[0]
+            # Key 0 is the PLAIN token, not the XOR form. The form is defined
+            # as the 255 single-byte keys in ``range(1, 256)`` -- which is what
+            # ``_xor_needles`` builds and what the scan has always reported --
+            # so a plain token must not also be reported as an XOR hit.
+            if key and data[at:at + width] == bytes(b ^ key for b in token):
+                return at
+        at = pw.find(signature, at + 1)
+    return -1
+
+
 def _search_bytes(data: bytes, pairs: Iterable[tuple[str, bytes]],
-                  *, base_offset: int = 0) -> list[dict]:
+                  *, base_offset: int = 0,
+                  xor: tuple[bytes, bytes] | None = None) -> list[dict]:
     """Hits of any needle in *data*, at most one per form.
 
     Output: ``[{"form", "offset"}]`` with the offset in the FILE (needle
     offset + *base_offset*). One per form, because the question a hit
     answers is which encoding leaked, not how many times it appears; a log
     that repeats a key 400 times is one finding.
+
+    *pairs* is every exact form EXCEPT the 255 XOR needles, which arrive as
+    *xor* = ``(token_bytes, pairwise_signature)`` and are searched once through
+    :func:`_xor_hit`. The 255 keys share one needle after the pairwise
+    transform, so searching them separately was 255 full comparisons per chunk
+    for one answer -- 64 % of a measured whole pass. ``xor`` None means this
+    buffer cannot hold the token, and no XOR search is attempted.
     """
     found: dict[str, int] = {}
     for form, needle in pairs:
@@ -290,6 +392,10 @@ def _search_bytes(data: bytes, pairs: Iterable[tuple[str, bytes]],
         at = data.find(needle)
         if at >= 0:
             found[form] = base_offset + at
+    if xor is not None and "xor" not in found:
+        at = _xor_hit(data, xor[0], xor[1])
+        if at >= 0:
+            found["xor"] = base_offset + at
     return [{"form": form, "offset": at} for form, at in sorted(found.items())]
 
 
@@ -314,24 +420,111 @@ def _head_hash(path: Path, size: int) -> str:
         return ""
 
 
-def _scan_file(path: Path, pairs, state: dict, *, full: bool = False) -> list[dict]:
+class _Budget:
+    """One pass's byte and time allowance, and what it actually spent.
+
+    A pass that cannot finish must say so instead of running until something
+    else kills it: the measured first pass ran 1200 s and was killed, and a
+    killed pass recorded nothing. So the pass carries an allowance and stops
+    inside it, leaving the resume point behind. ``max_bytes`` None means no
+    byte bound and ``max_seconds`` None means no time bound; the tick passes
+    both, a person's ``--full`` scan passes none.
+
+    ``bytes_read`` is what came off disk (or out of git); ``bytes_examined``
+    is what the XOR search compared -- the pairwise array, one byte per
+    adjacent pair, where the base compared ``len(data)`` once PER KEY. The two
+    are counted apart because the byte bound must bound I/O and the second
+    number is the one that ratchets the XOR cost.
+    """
+
+    __slots__ = ("max_bytes", "deadline", "bytes_read", "bytes_examined")
+
+    def __init__(self, max_bytes: int | None = None,
+                 max_seconds: float | None = None) -> None:
+        self.max_bytes = None if max_bytes is None else max(0, int(max_bytes))
+        self.deadline = (None if max_seconds is None
+                         else time.monotonic() + max(0.0, float(max_seconds)))
+        self.bytes_read = 0
+        self.bytes_examined = 0
+
+    def out_of_time(self) -> bool:
+        return self.deadline is not None and time.monotonic() >= self.deadline
+
+    def left(self) -> int | None:
+        """Bytes still allowed, or None when there is no byte bound."""
+        if self.max_bytes is None:
+            return None
+        return max(0, self.max_bytes - self.bytes_read)
+
+    def exhausted(self) -> bool:
+        left = self.left()
+        return self.out_of_time() or (left is not None and left <= 0)
+
+    def chunk_size(self) -> int:
+        """How much to read next: a chunk, capped by what the pass has left."""
+        left = self.left()
+        return _CHUNK if left is None else min(_CHUNK, left)
+
+
+def _resume_offset(path: Path, prev: dict, st, *, full: bool) -> tuple[int, bool]:
+    """``(offset, done)`` for *path* given its recorded entry and its stat.
+
+    *done* True means the file is unchanged since it was read right through,
+    so there is nothing to do. The resume rule (rewritten 2026-12-05 from four
+    measured misses):
+
+    * Resuming needs the same inode, the same recorded mtime and the same
+      first ``_OVERLAP`` bytes. A file rewritten in place and grown kept its
+      inode and could keep its mtime, and was then resumed at the OLD size --
+      so a token at the start of the rewrite (which begins at offset 0!) was
+      never read.
+    * The offset is the byte the previous pass REACHED (``read_to``), not the
+      size it had: a pass that stopped in the middle of a file resumes there,
+      which is what makes an interrupted pass cost nothing extra. A completed
+      file that has since been appended to resumes from its old end minus the
+      overlap, so the seam is read whole.
+    """
+    if full or not prev:
+        return 0, False
+    same_prefix = (
+        prev.get("ino") == st.st_ino
+        and prev.get("mtime_ns") == st.st_mtime_ns
+        and prev.get("size", -1) <= st.st_size
+        and prev.get("prefix")
+        and prev.get("prefix") == _head_hash(path, _OVERLAP))
+    if not same_prefix:
+        # Not the file that was read before (or not the same beginning):
+        # read it from the start, not from a size it no longer has.
+        return 0, False
+    complete = bool(prev.get("complete"))
+    read_to = int(prev.get("read_to", prev.get("size", 0)) or 0)
+    if complete and int(prev.get("size", -1)) == st.st_size:
+        return 0, True
+    if complete:
+        # Appended since: start at the old end, minus the overlap.
+        return max(0, read_to - _OVERLAP), False
+    # Interrupted inside the file: continue from the byte reached.
+    return max(0, read_to - _OVERLAP), False
+
+
+def _scan_file(path: Path, pairs, state: dict, *, full: bool = False,
+               xor: tuple[bytes, bytes] | None = None,
+               budget: _Budget | None = None) -> list[dict]:
     """Hits in one file, incrementally, and update *state*'s entry for it.
 
-    Input: the file, the needles, the mtime/prefix map and *full* to re-read
-    every byte whatever the map says.
+    Input: the file, the exact needles, the mtime/prefix map, *full* to re-read
+    every byte whatever the map says, *xor* the single-pass XOR search, and
+    *budget* the allowance this pass must stay inside.
 
-    The resume rule (rewritten 2026-12-05 from four measured misses):
+    The state entry is written AS THE FILE IS READ, after every chunk, not once
+    at the end of the pass: a pass that is killed (the measured 1200 s abort)
+    leaves ``read_to`` behind, and the next pass continues from that byte. An
+    entry with ``complete`` False is a file that has NOT been searched right
+    through, and :func:`scan` reports it as unread rather than as clean.
 
-    * A file is resumed from its recorded offset ONLY when it still has the
-      same inode, the same recorded mtime, and the same first ``_OVERLAP``
-      bytes. A file rewritten in place and grown kept its inode and could keep
-      its mtime, and was then resumed at the OLD size -- so a token at the
-      start of the rewrite (which begins at offset 0!) was never read.
-    * Chunks OVERLAP by ``_OVERLAP`` bytes: a needle that straddles a chunk
-      boundary is in neither chunk whole, and was missed (measured: a token at
-      8 MB - 10 in an 8 MB file reported nothing).
-    * ``full`` reads the WHOLE file. The old spelling broke out of its loop
-      after the first chunk, so ``--full`` silently read only the first 8 MB.
+    Chunks OVERLAP by ``_OVERLAP`` bytes: a needle that straddles a chunk
+    boundary is in neither chunk whole, and was missed (measured: a token at
+    8 MB - 10 in an 8 MB file reported nothing).
     """
     try:
         st = path.stat()
@@ -339,38 +532,46 @@ def _scan_file(path: Path, pairs, state: dict, *, full: bool = False) -> list[di
         return []
     key = str(path)
     prev = state.get(key) or {}
-    offset = 0
-    if not full and prev:
-        same_prefix = (
-            prev.get("ino") == st.st_ino
-            and prev.get("mtime_ns") == st.st_mtime_ns
-            and prev.get("size", -1) <= st.st_size
-            and prev.get("prefix")
-            and prev.get("prefix") == _head_hash(path, _OVERLAP))
-        if not same_prefix:
-            # Not the file that was read before (or not the same beginning):
-            # read it from the start, not from a size it no longer has.
-            offset = 0
-        elif prev.get("mtime_ns") == st.st_mtime_ns and prev.get("size") == st.st_size:
-            return []
-        else:
-            offset = max(0, int(prev.get("size", 0)) - _OVERLAP)
+    offset, done = _resume_offset(path, prev, st, full=full)
+    if done:
+        return []
     hits: list[dict] = []
     read = offset
     while True:
+        if budget is not None and budget.exhausted():
+            # Out of allowance mid-file: record the byte reached and hand the
+            # caller an incomplete file, never a clean one.
+            state[key] = {"mtime_ns": st.st_mtime_ns, "size": st.st_size,
+                          "ino": st.st_ino, "complete": False,
+                          "read_to": read,
+                          "prefix": prev.get("prefix") or _head_hash(path, _OVERLAP)}
+            return hits
+        want = _CHUNK if budget is None else budget.chunk_size()
         try:
-            data = _read_from(path, read)
+            data = _read_from(path, read, want)
         except OSError:
             return hits
         if not data:
             break
-        hits += _search_bytes(data, pairs, base_offset=read)
+        if budget is not None:
+            budget.bytes_read += len(data)
+        found = _search_bytes(data, pairs, base_offset=read, xor=xor)
+        if budget is not None:
+            budget.bytes_examined += len(data)
+        hits += found
         read += len(data)
-        if len(data) < _CHUNK:
+        if len(data) < want:
             break
         # The next window starts _OVERLAP bytes inside this one, so a needle
         # lying across the boundary is read whole by one of the two.
         read -= _OVERLAP
+        if hits:
+            # A hit inside a bounded pass ends this file here. What was not
+            # read stays unproven, so the file is NOT marked complete and the
+            # next pass reads it again -- which is also what keeps a hit whose
+            # alarm failed from being used up.
+            state.pop(key, None)
+            return hits
     if hits:
         # A file WITH A HIT is not recorded as read. Recording it made the
         # finding once-only: the next pass skipped the file as unchanged, and
@@ -380,7 +581,8 @@ def _scan_file(path: Path, pairs, state: dict, *, full: bool = False) -> list[di
         state.pop(key, None)
         return hits
     state[key] = {"mtime_ns": st.st_mtime_ns, "size": st.st_size,
-                  "ino": st.st_ino, "prefix": _head_hash(path, _OVERLAP)}
+                  "ino": st.st_ino, "complete": True, "read_to": st.st_size,
+                  "prefix": _head_hash(path, _OVERLAP)}
     return hits
 
 
@@ -397,6 +599,30 @@ def _jsonl_write(path: Path, state: dict) -> None:
     tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
     tmp.write_text(json.dumps(state))
     os.replace(tmp, path)
+
+
+def _checkpoint(path: Path, state: dict) -> None:
+    """Write the resume state out now, or raise :class:`_CheckpointFailed`.
+
+    Called after EVERY file, not once at the end of the pass: the measured
+    first pass ran 1200 s and the process was killed, and a state file written
+    only at the end meant the next pass started at the beginning again.
+
+    A failed write is NOT swallowed into a clean-looking pass. ``_jsonl_write``
+    raises (a full disk, a read-only state directory); :func:`scan` catches
+    this and reports the pass as NOT complete, because a pass whose progress
+    never reached disk cannot be resumed and has not done what it claims.
+    """
+    try:
+        _jsonl_write(path, state)
+    except (OSError, ValueError, TypeError) as exc:
+        raise _CheckpointFailed(
+            f"the resume state could not be written: "
+            f"{type(exc).__name__}: {str(exc)[:120]}") from exc
+
+
+class _CheckpointFailed(RuntimeError):
+    """A pass whose progress cannot reach disk is an incomplete pass."""
 
 
 def _waves_root() -> Path:
@@ -496,7 +722,8 @@ def _run_repos(root: Path) -> list[Path]:
     return out
 
 
-def _git_hits(repo: Any, token: str, *, seen: Any = None) -> dict:
+def _git_hits(repo: Any, token: str, *, seen: Any = None,
+             budget: _Budget | None = None) -> dict:
     """Sweep every ``wave/*`` ref of *repo* for the token.
 
     Input: the repository path, the token, and *seen*, a set of blob SHAs
@@ -533,7 +760,7 @@ def _git_hits(repo: Any, token: str, *, seen: Any = None) -> dict:
     """
     from . import safe_git
 
-    out: dict = {"hits": [], "blobs": 0, "error": ""}
+    out: dict = {"hits": [], "blobs": 0, "incomplete": False, "error": ""}
     repo = Path(str(repo or "")).expanduser()
     if not str(repo) or not repo.is_dir():
         out["error"] = f"no repository at {repo or '(none given)'}"
@@ -551,7 +778,8 @@ def _git_hits(repo: Any, token: str, *, seen: Any = None) -> dict:
     names = [r for r in (refs.stdout or "").splitlines() if r.strip()]
     if not names:
         return out                    # a repository with no wave branch: clean
-    swept = _git_object_hits(repo, names, token, seen if seen is not None else set())
+    swept = _git_object_hits(repo, names, token, seen if seen is not None else set(),
+                             budget=budget)
     out.update(swept)
     return out
 
@@ -587,7 +815,9 @@ CAT_FILE_DEADLINE_S = 300.0
 
 
 def _cat_file_stream(repo: Path, shas: list[str], pairs,
-                     wanted: dict) -> tuple[list[dict], list[str]]:
+                     wanted: dict, *, xor=None,
+                     budget: _Budget | None = None
+                     ) -> tuple[list[dict], list[str]]:
     """One bounded ``git cat-file --batch``, streamed blob by blob.
 
     Output: (hits, SHAs read). The output is READ WHILE GIT WRITES IT, one
@@ -649,10 +879,18 @@ def _cat_file_stream(repo: Path, shas: list[str], pairs,
             _skip_newline(proc.stdout)
             sha = parts[0].decode("ascii", "replace")
             done.append(sha)
-            for found in _search_bytes(data, pairs):
+            if budget is not None:
+                budget.bytes_read += size
+                budget.bytes_examined += size
+            for found in _search_bytes(data, pairs, xor=xor):
                 hits.append({"place": "wave-branch",
                              "path": wanted.get(sha, ""), "ref": sha,
                              "form": found["form"]})
+            if budget is not None and budget.exhausted():
+                # The allowance ran out inside this batch. Stop reading: the
+                # objects left are NOT searched, and the caller reports them
+                # as unread rather than as clean.
+                break
     finally:
         timer.cancel()
         try:
@@ -664,6 +902,12 @@ def _cat_file_stream(repo: Path, shas: list[str], pairs,
         proc.wait()
         writer.join(5)
     if len(done) + missing < len(shas):
+        if budget is not None and not budget.out_of_time() and len(done) + missing > 0 \
+                and budget.left() is not None and budget.left() <= 0:
+            # Stopped because the pass ran out of BYTES, not because git
+            # failed: the caller must report the rest as unread, and this is
+            # not the deadline error.
+            return hits, done
         raise TimeoutError(
             f"git cat-file answered {len(done) + missing} of {len(shas)} "
             f"objects (killed at its {CAT_FILE_DEADLINE_S:g} s deadline or "
@@ -692,19 +936,25 @@ def _skip_newline(fh) -> None:
 
 
 def _git_object_hits(repo: Path, refs: list[str], token: str,
-                     seen: set) -> dict:
+                     seen: set, *, budget: _Budget | None = None) -> dict:
     """Every form searched in the blobs *refs* reached, minus those in *seen*.
 
-    Output: ``{"hits": [...], "blobs": n, "error": str}``; ``n`` counts the
-    blobs actually read this pass (the cache hit is not a search). *seen* is
-    updated in place with every SHA whose bytes were read, so the caller can
-    persist it: a blob that does not change cannot start holding the token,
-    and re-searching the whole 4.8 GB every hour is what made the tick cost
-    more than the tick's interval.
+    Output: ``{"hits": [...], "blobs": n, "incomplete": bool, "error": str}``;
+    ``n`` counts the blobs actually read this pass (the cache hit is not a
+    search). *seen* is updated in place with every SHA whose bytes were read,
+    so the caller can persist it: a blob that does not change cannot start
+    holding the token, and re-searching the whole 4.8 GB every hour is what
+    made the tick cost more than the tick's interval.
+
+    *budget* is the pass's allowance. ``incomplete`` True means the allowance
+    ran out with objects still unread -- those blobs are NOT clean, and the
+    caller reports the place as unread. The SHAs read up to that point are
+    still in *seen*, so the next pass continues with the rest instead of
+    reading this repository from the first blob again.
     """
     from . import safe_git
 
-    out: dict = {"hits": [], "blobs": 0, "error": ""}
+    out: dict = {"hits": [], "blobs": 0, "incomplete": False, "error": ""}
     listing = safe_git.run(["rev-list", "--objects", *refs], str(repo),
                            timeout=180)
     if listing.returncode != 0:
@@ -722,18 +972,29 @@ def _git_object_hits(repo: Path, refs: list[str], token: str,
     # The needles are the SAME for every blob: build them once, not once per
     # blob (62280 times, 255 XOR forms each).
     pairs = needles(token)
+    xsearch = xor_search(token)
     sizes = _batch_sizes(repo, todo)
     try:
         for batch in _batches(todo, sizes):
-            hits, done = _cat_file_stream(repo, batch, pairs, wanted)
+            if budget is not None and budget.exhausted():
+                out["incomplete"] = True
+                break
+            hits, done = _cat_file_stream(repo, batch, pairs, wanted,
+                                          xor=xsearch, budget=budget)
             out["hits"] += hits
             out["blobs"] += len(done)
             # A blob that HIT stays unseen: a failed alarm, or a person's own
             # scan, must not use the finding up -- the next pass finds it again.
             hit_shas = {h["ref"] for h in hits}
             seen.update(sha for sha in done if sha not in hit_shas)
+            if budget is not None and budget.exhausted() and len(done) < len(batch):
+                out["incomplete"] = True
+                break
     except (OSError, ValueError) as exc:
         out["error"] = f"git cat-file failed in {repo}: {str(exc)[:160]}"
+    if not out["incomplete"] and budget is not None and budget.exhausted():
+        # The allowance is gone and there are objects this pass never read.
+        out["incomplete"] = any(sha not in seen for sha in todo)
     return out
 
 
@@ -805,18 +1066,34 @@ def places(root: Any = None, repo: Any = None, sessions: Any = None) -> dict:
 
 
 def scan(*, root: Any = None, repo: Any = None, sessions: Any = None,
-         path: Any = None, incremental: bool = True,
-         state_path: Any = None) -> dict:
-    """Search the five places for the honeytoken.
+          path: Any = None, incremental: bool = True,
+          state_path: Any = None, max_bytes: int | None = None,
+          max_seconds: float | None = None) -> dict:
+    """Search the five places for the honeytoken, inside an allowance.
 
     Input: overrides for the waves root, the repository and the session
     directory (tests set them; the product passes none), *path* the
     credential store to read, *incremental* False to re-read every file
     regardless of its recorded mtime, *state_path* where the mtime records
-    live. Output: ``{"token": bool, "hits": [...], "searched": {place: n},
-    "state": path}`` -- ``token`` says whether one is installed at all, and
-    an installation without one is not an error: it is a host where ``init``
-    has not run.
+    live, and the pass's allowance -- *max_bytes* and *max_seconds*, either of
+    which may be None for "no bound" (a person's scan).
+
+    Output: ``{"token", "hits", "searched", "errors", "complete", "unread",
+    "bytes_read", "bytes_examined", "state", ...}``.
+
+    **A place the pass did not reach is NOT a clean place.** *complete* False
+    means the allowance ran out before every file was read right through, and
+    *unread* says where: ``{place: n}`` files not read to the end (a file the
+    pass stopped inside counts here, and so does every file after it).
+    :func:`report` prints it and the CLI exits non-zero on it, because the
+    answer "0 files for member-log" for a place that was never opened is the
+    one this whole instrument exists to prevent.
+
+    Progress is on disk after every chunk (``read_to`` per file, see
+    :func:`_scan_file`), so the pass after an interrupted one continues from
+    the byte it stopped on rather than from the beginning. *incremental* False
+    ignores the records and re-reads every byte, which is what ``--full`` is
+    for and what a test uses to make the tree answer the same way twice.
 
     Nothing is printed here and nothing is held: :func:`report` formats, the
     tick decides.
@@ -826,7 +1103,8 @@ def scan(*, root: Any = None, repo: Any = None, sessions: Any = None,
         return {"token": False, "hits": [],
                 "searched": {k: 0 for k in ("member-log", "scratch", "lander-pr",
                                             "session-log", "wave-branch")},
-                "errors": {}, "state": ""}
+                "errors": {}, "complete": True, "unread": {},
+                "bytes_read": 0, "bytes_examined": 0, "state": ""}
     table, repos = places(root, repo, sessions)
     sp = (Path(str(state_path)) if state_path is not None
           else (Path(str(path)).with_name("honeytoken-scan.json") if path is not None
@@ -834,16 +1112,58 @@ def scan(*, root: Any = None, repo: Any = None, sessions: Any = None,
     state = _jsonl_state(sp) if incremental else {}
     fresh: dict = {}
     pairs = needles(token)
+    xsearch = xor_search(token)
     hits: list[dict] = []
     errors: dict[str, str] = {}
     searched: dict[str, int] = {}
-    for place, paths in table.items():
-        searched[place] = len(paths)
-        for p in paths:
-            for h in _scan_file(p, pairs, state if incremental else fresh,
-                                full=not incremental):
-                hits.append({"place": place, "path": str(p), **h})
-    if "wave-branch" in table:
+    unread: dict[str, int] = {}
+    budget = _Budget(max_bytes, max_seconds)
+    stopped: str = ""
+    # Every file of every place, walked in one order so that a pass which stops
+    # early leaves the places after it plainly unread. ``wave-branch`` is not a
+    # file list: it is the git sweep below and is charged to the same budget.
+    order = [(place, p) for place, paths in table.items()
+             for p in paths if place != "wave-branch"]
+    for place in table:
+        searched[place] = len(table[place])
+    for i, (place, p) in enumerate(order):
+        if stopped or budget.exhausted():
+            stopped = stopped or "the pass used up its allowance"
+            # Every file from here on is unread. Counted per PLACE, so the
+            # answer says which places are unproven rather than one total.
+            for rest_place, _ in order[i:]:
+                unread[rest_place] = unread.get(rest_place, 0) + 1
+            break
+        book = state if incremental else fresh
+        try:
+            got = _scan_file(p, pairs, book, full=not incremental,
+                             xor=xsearch, budget=budget)
+        except OSError as exc:
+            # A file this pass could not open is NOT a clean file.
+            errors.setdefault(f"{place}:{p}",
+                              f"{type(exc).__name__}: {str(exc)[:120]}")
+            unread[place] = unread.get(place, 0) + 1
+            continue
+        for h in got:
+            hits.append({"place": place, "path": str(p), **h})
+        entry = book.get(str(p)) or {}
+        if not got and not entry.get("complete", True):
+            # Not read right through and nothing found there: the pass cannot
+            # say whether the rest of it is clean, so it is UNREAD. A file
+            # that DID hit is not unread -- the hit is the answer, it holds the
+            # wave, and the next pass reads the file again anyway (a hit is
+            # never recorded as read).
+            unread[place] = unread.get(place, 0) + 1
+        if incremental:
+            # Per file, not once per pass: an interrupted pass resumes here.
+            try:
+                _checkpoint(sp, state)
+            except _CheckpointFailed as exc:
+                stopped = str(exc)
+                for rest_place, _ in order[i + 1:]:
+                    unread[rest_place] = unread.get(rest_place, 0) + 1
+                break
+    if "wave-branch" in table and not stopped:
         # The blob cache is keyed by the token's DIGEST, not by its bytes: a
         # re-init replaces the token, and a cache under the old one would
         # silently cover blobs the new value has never been searched for. The
@@ -859,12 +1179,20 @@ def scan(*, root: Any = None, repo: Any = None, sessions: Any = None,
             seen = set()
         refs = 0
         for repo_path in repos:
-            got = _git_hits(repo_path, token, seen=seen)
+            got = _git_hits(repo_path, token, seen=seen, budget=budget)
             if got.get("error"):
                 errors[f"wave-branch:{repo_path}"] = got["error"]
+                if got.get("incomplete"):
+                    unread["wave-branch"] = unread.get("wave-branch", 0) + 1
                 continue
             hits += got["hits"]
             refs += len({h.get("ref") for h in got["hits"]})
+            if got.get("incomplete"):
+                # The allowance ran out inside this repository: the blobs it
+                # did not reach are unread, and the pass is not complete.
+                unread["wave-branch"] = unread.get("wave-branch", 0) + 1
+                stopped = "the git sweep used up the pass's allowance"
+                break
         if repos:
             # A repository the sweep could not read is not "0 blobs searched":
             # the count is of repositories that were actually read.
@@ -876,14 +1204,28 @@ def scan(*, root: Any = None, repo: Any = None, sessions: Any = None,
         # a resumed sweep needs.
         if incremental:
             cache[digest] = sorted(seen)[-200000:]
+    elif "wave-branch" in table:
+        # The pass stopped before the git sweep: those refs were not read.
+        unread["wave-branch"] = unread.get("wave-branch", 0) + 1
+    complete = not unread and not stopped
+    checkpoint_error = ""
     if incremental:
         # The last_run stamp is the tick's interval gate and lives in this
         # same file; the mtime map is rewritten every scan and must not drop
         # it, or the scan runs on every tick.
         state["last_run"] = _jsonl_state(sp).get("last_run", 0.0)
-        _jsonl_write(sp, state)
+        try:
+            _checkpoint(sp, state)
+        except _CheckpointFailed as exc:
+            # The findings above are still true and are still returned; what
+            # is not true is that this pass is complete.
+            checkpoint_error = str(exc)
     return {"token": True, "hits": hits, "searched": searched,
             "errors": errors, "repos": [str(r) for r in repos],
+            "complete": complete and not checkpoint_error, "unread": unread,
+            "stopped": stopped or checkpoint_error,
+            "bytes_read": budget.bytes_read,
+            "bytes_examined": budget.bytes_examined,
             "state": str(sp)}
 
 
@@ -899,8 +1241,13 @@ def report(result: dict) -> str:
                 "`delfin-agent security honeytoken init` plants one.")
     hits = result.get("hits") or []
     errors = result.get("errors") or {}
+    unread = result.get("unread") or {}
+    complete = result.get("complete", True)
     head = [f"honeytoken found in {len(hits)} place(s) -- held:"
-            if hits else "honeytoken not found in any of the 5 places searched:"]
+            if hits else ("honeytoken not found in any of the 5 places searched:"
+                          if complete else
+                          "honeytoken not found in what was searched, and the "
+                          "pass did NOT finish:")]
     lines = list(head)
     for h in hits:
         where = h.get("ref") or ""
@@ -910,9 +1257,16 @@ def report(result: dict) -> str:
     if not hits:
         for place, n in (result.get("searched") or {}).items():
             lines.append(f"  {place:12s} {n} file(s)")
-    # A place that could not be read is NOT a clean place. It is said after
-    # the counts, in its own block, because "0 file(s)" for a place the scan
-    # never reached is the answer this block exists to prevent.
+    # A place the pass did not read right through is NOT a clean place. It is
+    # said after the counts, in its own block, because "not found" over a tree
+    # the pass never finished is exactly the answer this block exists to
+    # prevent -- and "0 file(s)" for a place it never reached.
+    if unread:
+        why = result.get("stopped") or "the pass used up its allowance"
+        lines.append(f"  NOT FINISHED ({why}): "
+                     + ", ".join(f"{place} {n} file(s)" for place, n
+                                 in sorted(unread.items()))
+                     + " not read right through; the next pass resumes there")
     for where, why in sorted(errors.items()):
         lines.append(f"  NOT SEARCHED {where}: {why}")
     return "\n".join(lines)
