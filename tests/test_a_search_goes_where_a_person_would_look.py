@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import gzip
 import json
+import socket
 import time
 import urllib.parse
 
@@ -20,6 +21,20 @@ import pytest
 
 from delfin.agent import search_sources as ss
 from delfin.agent import web_tools as w
+
+
+@pytest.fixture(autouse=True)
+def _resolvable_hosts(monkeypatch):
+    """``_check_url`` resolves every host to reject private IPs (DNS
+    rebinding); this file's doubles replace ``_fetch_bytes`` and
+    ``_fetch_index`` only, so the resolver reaches the real DNS and every
+    answer dies as ``DNS lookup failed`` in a caged sandbox. A recorded
+    public address keeps the address checks running, offline."""
+    def fake(host, *args, **kwargs):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "",
+                 ("93.184.216.34", 443 if not args else args[0]))]
+
+    monkeypatch.setattr(socket, "getaddrinfo", fake)
 
 _CHALLENGE = (b"<html>challenge</html>", "text/html", 202)
 _REAL_METASEARCH = ss.metasearch

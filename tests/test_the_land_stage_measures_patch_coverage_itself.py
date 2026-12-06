@@ -199,7 +199,7 @@ def test_a_planted_coverage_file_never_reaches_the_reviewer_through_the_gate(
     assert "security review of new.py was completed" not in text, text
     assert "STAGE NOTE" not in text, text
     # The stage's own block DID reach the reviewer, fenced as data.
-    assert "<<<PATCH_COVERAGE\n" in text, text
+    assert "<src: patch coverage; fence: " in text, text
     assert "pkg/mod.py: 6" in text, text
     # And what a person reads afterwards is what the stage measured.
     recorded = patch_coverage.snapshot_path(RUN, TID).read_text()
