@@ -439,6 +439,35 @@ INVARIANT_SUITES = (
 )
 
 
+#: The repo's ENUMERATOR convention, selected mechanically from the branch's
+#: own ``tests/`` listing rather than named one file at a time.
+#:
+#: Field case (PR #1012, w113, found by the deep review and NOT by the
+#: lander): the branch added two benchmark tasks, and two repo-wide scanners
+#: that count them --
+#: tests/test_every_capability_is_measured.py and
+#: tests/test_every_task_that_writes_writes_where_it_belongs.py -- went red
+#: asserting their own totals. Both files are UNCHANGED by the branch, so the
+#: "changed tests" rule cannot select them; both read the tree rather than
+#: importing the changed benchmark setup, so the needle scan cannot either;
+#: and they were never added to :data:`INVARIANT_SUITES` by hand. Measured on
+#: that branch: ``2 failed, 28 passed`` there, ``30 passed`` on its base --
+#: the branch's own failure, reported to CI and not to the lander.
+#:
+#: WHY A GLOB AND NOT A HARDER NEEDLE. A directory needle
+#: (``delfin/agent/pack/benchmark/setup/``) was measured and refuted: it does
+#: not appear in either defect file, and the coarser form that would match
+#: (``delfin/agent/``) selects 367-413 of ~3500 test files on the w62/w67/w126
+#: replays -- the whole suite by another name, which the needle comment above
+#: rejects. The names are the repo's own convention: 40-41 files on those
+#: branches, ~1.2% of the suite.
+#:
+#: These are added ON TOP of :data:`INVARIANT_SUITES` and only when the diff
+#: is non-empty, like every other selection here: a branch that changes
+#: nothing still selects nothing.
+ENUMERATOR_GLOB = "tests/test_every_*.py"
+
+
 def consuming_tests(wt: Path, base: str = "origin/main") -> tuple[list[str], str]:
     """The test files that CONSUME what the branch changed, mechanically.
 
@@ -459,7 +488,10 @@ def consuming_tests(wt: Path, base: str = "origin/main") -> tuple[list[str], str
       it can carry; one changed file with no consumer yields the branch's
       own tests and nothing more, and
     * :data:`INVARIANT_SUITES` -- the repo-wide invariants the diff can
-      break but never select (see the note there for the field case).
+      break but never select (see the note there for the field case), and
+    * :data:`ENUMERATOR_GLOB` -- the repo's ``test_every_*`` scanners, which
+      count the tree and so go red on a branch that adds to it while naming
+      none of the changed modules (the w113 case; see the note there).
 
     A branch that changes nothing still selects nothing: the invariant
     suites ride on a real diff, they do not turn the duty into a suite run.
@@ -477,9 +509,34 @@ def consuming_tests(wt: Path, base: str = "origin/main") -> tuple[list[str], str
         listing = git(["ls-files", "tests/"], wt).stdout.split()
     except Exception as exc:
         return [], f"the branch's test files cannot be listed ({exc})"
-    # What the needle scan below CANNOT find: the repo-wide invariants.
-    # Added here, existence-guarded on the branch's own listing.
-    tests = {t for t in INVARIANT_SUITES if t in listing}
+    # Item 11: the invariant lists are taken from the BASE's listing, not the
+    # branch's. A branch that DELETES tests/test_every_*.py or one of
+    # INVARIANT_SUITES would otherwise drop it from its own selection -- the
+    # existence guard is for an older base that lacks a suite, not for a bundle
+    # that removes one. The suites main HAS and the branch does not are added to
+    # the selection when the base tree still holds them (they run there and go
+    # red on the missing file), and landcheck reports the removal as a finding.
+    try:
+        base_listing = git(["ls-tree", "-r", "--name-only", base, "tests/"],
+                           wt).stdout.split()
+    except Exception:
+        base_listing = listing
+    invariants = set(INVARIANT_SUITES) | set(listing) | set(base_listing)
+    # What the needle scan below CANNOT find: the repo-wide invariants, and
+    # the enumerators that count the tree. Both are added here,
+    # existence-guarded on the branch's own listing (an older base may lack
+    # one, and a name in a constant is not a file in this worktree).
+    import fnmatch
+    # The RULE comes from the base's listing (item 11): a suite main has is one
+    # the branch is measured on, even if the branch would rather not list it.
+    # The RUN only gets the files the branch's tree actually HAS -- a deleted
+    # file makes pytest abort the whole selection ("file not found"), which is
+    # why the removal is a finding of its own (landcheck.removed_invariants)
+    # rather than a path handed to a run that cannot collect it.
+    wanted = set(INVARIANT_SUITES) | {t for t in invariants
+                                      if fnmatch.fnmatchcase(t, ENUMERATOR_GLOB)
+                                      and t.endswith(".py")}
+    tests = {t for t in wanted if t in listing}
     needles: list[str] = []
     for f in product:
         p = Path(f)
@@ -988,6 +1045,38 @@ def test_duty(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = 
     finally:
         from .branch_cage import remove_tree
         remove_tree(report_dir)
+
+
+def land_check(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = "",
+               timeout: int = 7200) -> dict:
+    """The lander's SELF-CHECK: the four measurements a brief cannot make.
+
+    The one entry the CLI (``delfin-agent swarm wave land-test``), the MCP tool
+    (``wave_land_test``) and the stage (``swarm/stages.py``) all reach, so the
+    defect the lander's duty was blind to is measured by the product and not by
+    whichever lander remembered to look:
+
+    * the bundle merged with CURRENT ``origin/main`` (a stale base hid w62's
+      failure), the consuming tests run on that merged tree and on main;
+    * the test FUNCTIONS the bundle adds, run on main with main's product code
+      (a new test that is green there measured nothing -- w67's pty test);
+    * one mutation at a time of the decisive changed lines, judged by the tests
+      the bundle adds (four of eleven survived PR #1016);
+    * one blank line inserted at the top of every file the bundle changes and
+      of the five core files (one blank line in ``api_client.py`` gave 17
+      failures on PR #1015).
+
+    Output: :func:`delfin.agent.swarm.landcheck.run`'s result dict. Nothing is
+    run uncaged: ``landcheck.run`` reports the cage as unavailable instead.
+
+    Kept separate from :func:`test_duty` rather than folded into it, because the
+    two answer different questions: ``test_duty`` is "do the tests that consume
+    this change pass", this one is "would this bundle have survived the review
+    that refused the last two". A caller that needs both (the stage) runs both.
+    """
+    from . import landcheck
+    return landcheck.run(wt, base, run=run, tid=tid, timeout=timeout)
+
 
 
 def signers_refusal(wt: Path, base: str) -> str:
@@ -3783,7 +3872,7 @@ def land(runs=None, *, dry_run: bool = True, only=None, log=print) -> list[dict]
             # (swap a link in between a check and a use); its branch is
             # landed once it has ended. Nothing is written into its tree.
             from . import wave as _wave
-            if a.get("pid") and _wave.alive(a["pid"]):
+            if _wave.member_alive(a):
                 log(f"{run}/{tid}: skipped -- the member is still running")
                 results.append({"run": run, "id": tid, "outcome": "skipped",
                                 "why": "the member is still running"})

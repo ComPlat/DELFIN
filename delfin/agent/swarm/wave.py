@@ -365,6 +365,52 @@ def alive(pid: int) -> bool:
         return True                              # no /proc (macOS): kill(0) answered
 
 
+#: How far a process may have begun after the moment written down beside its
+#: pid and still be the one written down: the launcher's ``Popen`` precedes
+#: its ``time.time()``, so the true gap is negative; ``btime`` is a whole
+#: second and the start a clock tick, so the slack covers the rounding.
+_BEGAN_SLACK_S = 5.0
+
+
+def began_by(pid: int, at: float) -> bool:
+    """Whether the process holding ``pid`` now began no later than ``at``
+    (seconds since the epoch, within :data:`_BEGAN_SLACK_S`).
+
+    A process that began after the moment a record was written cannot be
+    the process the record names: the number was handed out again. True
+    where the start cannot be read (no /proc), so a host that cannot answer
+    keeps the plain pid check."""
+    from .. import proc_identity
+    began = proc_identity.start_epoch(pid)
+    return began is None or began <= float(at) + _BEGAN_SLACK_S
+
+
+def member_alive(a: dict) -> bool:
+    """Whether the process a member record names is still that member.
+
+    ``alive(pid)`` answers whether SOME process holds the number. Measured
+    2026-12-06: the host guard's emergency stop signalled the recorded pids
+    of five members that had ended days before (w89, w83, wave1, w113,
+    w148) -- the numbers had been handed to unrelated processes of the same
+    account, and ``alive`` said yes for each. The launch records the
+    process's fingerprint (``proc_start``, the product's one identity pair:
+    ``proc_identity.process_start`` / ``proc_identity.alive``), which is
+    exact; a record written before that carries only its wall-clock
+    ``started``, and a process that began after it is not the member. A
+    record with neither keeps the plain pid check."""
+    pid = a.get("pid")
+    if not pid or not alive(pid):
+        return False
+    fingerprint = a.get("proc_start")
+    if isinstance(fingerprint, str) and fingerprint:
+        from .. import proc_identity
+        return proc_identity.alive(pid, fingerprint) is not False
+    started = a.get("started")
+    if isinstance(started, (int, float)) and not isinstance(started, bool):
+        return began_by(pid, started)
+    return True
+
+
 def ended(ref: str) -> bool:
     """Whether ``run/tid`` ended on its own; ``run/tid.final`` whether its
     stage marked it final.
@@ -379,7 +425,7 @@ def ended(ref: str) -> bool:
     if stopped_by_a_person(run, tid):
         return False
     a = load_state(run)["agents"].get(tid)
-    return a is not None and not alive(a["pid"])
+    return a is not None and not member_alive(a)
 
 
 def _worktree_pids(a: dict) -> list[int]:
@@ -719,7 +765,7 @@ def drain_resumes() -> list[dict]:
         if a is None:
             _queue_drop(entry, "the member is gone")
             continue
-        if alive(a["pid"]):
+        if member_alive(a):
             _queue_drop(entry, "started meanwhile")
             continue
         if stopped_by_a_person(run, tid) and not entry.get("after_stop"):
@@ -821,7 +867,7 @@ def _launch_resume(run: str, tid: str, *, note: str = "", fresh: bool = False,
         a = load_state(run)["agents"].get(tid)
     if a is None:
         raise WaveError(f"{run}/{tid} was never started")
-    if alive(a["pid"]):
+    if member_alive(a):
         return {"run": run, "id": tid, "resumed": False, "why": "still running"}
     if stopped_by_a_person(run, tid) and not after_stop:
         return {"run": run, "id": tid, "resumed": False, "why": "stopped by a person"}
@@ -851,7 +897,7 @@ def _launch_resume(run: str, tid: str, *, note: str = "", fresh: bool = False,
         st = load_state(run)
         repo = Path(st.get("repo") or ".")
         cur = st["agents"][tid]
-        if alive(cur["pid"]):
+        if member_alive(cur):
             return {"run": run, "id": tid, "resumed": False, "why": "started meanwhile"}
         info = _launch(run, task, repo, session=sid)
         info["resumes"] = int(cur.get("resumes", 0)) + 1
@@ -896,7 +942,7 @@ def live_members(run_names: Iterable[str] | None = None) -> list[dict]:
     out = []
     for run in (run_names if run_names is not None else runs()):
         for tid, a in load_state(run)["agents"].items():
-            if alive(a["pid"]):
+            if member_alive(a):
                 task = a.get("task") or {}
                 out.append({"run": run, "id": tid, "pid": a["pid"],
                             "provider": str(task.get("provider") or ""),
@@ -1230,8 +1276,12 @@ def _launch(run: str, task: dict, repo: Path, session: str = "") -> dict:
         proc = subprocess.Popen(_scoped(member_argv(run, task, session=session, cfg=cfg), cfg),
                                 cwd=str(root()), env=env, stdin=subprocess.DEVNULL,
                                 stdout=fh, stderr=subprocess.STDOUT, start_new_session=True)
+    from .. import proc_identity
+    # The process fingerprint is the member's identity (``member_alive``):
+    # its pid alone is handed out again once it ends.
     return {"pid": proc.pid, "branch": branch, "worktree": str(wt), "log": str(log), "key": key,
-            "started": time.time(), "task": task}
+            "started": time.time(), "proc_start": proc_identity.process_start(proc.pid),
+            "task": task}
 
 
 def refresh_harness(cfg: dict | None = None) -> dict:
@@ -1413,7 +1463,7 @@ def start(run: str, tasks: list[dict], repo: str | Path, *, parallel: int | None
         queue = [t for t in tasks if t["id"] not in st["agents"]]
         if not queue:
             break
-        running = [a for a in st["agents"].values() if alive(a["pid"])]
+        running = [a for a in st["agents"].values() if member_alive(a)]
         launched = False
         everyone = live_members()
         # Re-read the decided size on every turn of the wait loop: the tick
@@ -1661,7 +1711,7 @@ def _daily_quota_holds_for_status() -> dict:
 def resume(run: str, tid: str, note: str = "", *, fresh: bool = False,
            wait_for_room: bool = True, poll_s: float = 60.0,
             after_stop: bool = False, ignore_caps: bool = False,
-            wait_max_s: float | None = None) -> dict:
+            wait_max_s: float | None = None, via_queue: bool = False) -> dict:
     """Continue member ``tid``'s session in its worktree, with ``note`` (the
     orchestrator's review, or what the stage found) ahead of its task. A
     member still running is not resumed. ``fresh`` starts a new session
@@ -1680,12 +1730,18 @@ def resume(run: str, tid: str, note: str = "", *, fresh: bool = False,
     queued in a stable order -- run priority, then age -- and the tick
     launches it when a place frees up. ``ignore_caps`` is the person's
     explicit override on the verb: it launches right away even over the
-    caps. No automatic path passes it."""
+    caps. No automatic path passes it.
+
+    ``via_queue`` puts the resume on the queue whatever the room is now, and
+    the tick's drain launches it under every cap and the host's room. It is
+    for a caller that resumes many members at once and must neither wait
+    for room nor launch them all past the start gate together: clearing a
+    host emergency stop (``guard.clear_stop``)."""
     with _state_lock(run):
         a = load_state(run)["agents"].get(tid)
     if a is None:
         raise WaveError(f"{run}/{tid} was never started")
-    if alive(a["pid"]):
+    if member_alive(a):
         return {"run": run, "id": tid, "resumed": False, "why": "still running"}
     if stopped_by_a_person(run, tid) and not after_stop:
         return {"run": run, "id": tid, "resumed": False, "why": "stopped by a person"}
@@ -1706,6 +1762,9 @@ def resume(run: str, tid: str, note: str = "", *, fresh: bool = False,
             (run_dir(run) / f"{tid}.{_hold}").unlink()
         except FileNotFoundError:
             pass
+    if via_queue:
+        return _queue_resume(run, tid, note=note, fresh=fresh,
+                             after_stop=after_stop, why="queued by its caller")
     cfg = settings()
     task = a.get("task") if isinstance(a.get("task"), dict) else {}
     if not ignore_caps:
@@ -1758,7 +1817,16 @@ def resume(run: str, tid: str, note: str = "", *, fresh: bool = False,
     return _launch_resume(run, tid, note=note, fresh=fresh, after_stop=after_stop)
 
 
-def stop(run: str, tid: str = "") -> dict:
+#: Who a stop mark names. A person's stop is lifted by a person; the host
+#: guard's (an emergency stop because the host left its envelope) is lifted
+#: by the person who clears the emergency stop, and the members it ended are
+#: then resumed (``guard.clear_stop``).
+STOPPED_BY_A_PERSON = "a person"
+STOPPED_BY_THE_HOST_GUARD = "the host guard"
+
+
+def stop(run: str, tid: str = "", *, by: str = STOPPED_BY_A_PERSON,
+         only_running: bool = False) -> dict:
     """End the members of a run (or one member): their scopes' process
     groups get SIGTERM, then SIGKILL. Worktrees, commits and logs stay.
 
@@ -1770,7 +1838,14 @@ def stop(run: str, tid: str = "") -> dict:
     ``stopped: []`` for it left the tick to resume the member it had just
     been told to end (2026-11-26). A member named by worktree is found
     too, because the state's pid is the launcher's while a scope may put
-    the member under another one (2026-11-27)."""
+    the member under another one (2026-11-27).
+
+    ``by`` names who stopped it, and ``only_running`` leaves a member with
+    no process of its own unmarked and unlisted: the host guard's emergency
+    stop ends the sessions it finds running, and a member that had already
+    ended is not its to hold. It marked every member of every run before
+    (2026-12-06), so after the stop was cleared each stage waited on a stop
+    nobody would lift."""
     import signal
     st = load_state(run)
     targets = [t for t in st["agents"] if not tid or t == tid]
@@ -1781,16 +1856,29 @@ def stop(run: str, tid: str = "") -> dict:
         # The state's pid first (it is the launcher and its group is the
         # member's), then whatever process holds the worktree. A stale pid is
         # not signalled on its own: only a pid that is running AND either
-        # recorded or holding the worktree is ours to end.
+        # recorded or holding the worktree is ours to end. "Running" is the
+        # member's own process, not any holder of its number: a recycled pid
+        # killed five unrelated processes on 2026-12-06 (``member_alive``).
         holders = _worktree_pids(a)
-        ours = ([pid] if alive(pid) else []) + [p for p in holders if p != pid]
-        with _state_lock(run):
-            st = load_state(run)
-            if t in st["agents"]:
-                st["agents"][t]["stopped"] = {
-                    "at": time.time(), "pid": pid, "by": "a person",
-                    "was_running": bool(ours), "pids": ours}
-                _save_state(run, st)
+        running = member_alive(a)
+        ours = ([pid] if running else []) + [p for p in holders if p != pid]
+        # ``only_running`` asks about the MEMBER's own process. A holder of
+        # its worktree (a stage's git, a person's shell, a leftover job) is
+        # still ended below, but it does not make the member "running": it
+        # turned a person's stop mark into the host guard's, and clearing
+        # the emergency stop then resumed a member a person had stopped
+        # (review 2026-12-06, real processes).
+        mark = running or not only_running
+        if not mark and not ours:
+            continue
+        if mark:
+            with _state_lock(run):
+                st = load_state(run)
+                if t in st["agents"]:
+                    st["agents"][t]["stopped"] = {
+                        "at": time.time(), "pid": pid, "by": by,
+                        "was_running": bool(ours), "pids": ours}
+                    _save_state(run, st)
         if ours:
             for sig in (signal.SIGTERM, signal.SIGKILL):
                 for p in ours:
@@ -1807,8 +1895,9 @@ def stop(run: str, tid: str = "") -> dict:
                     time.sleep(0.1)
                 if not any(alive(p) for p in ours):
                     break
-        stopped.append(t)
-        record(run, "stopped", t)
+        if mark:
+            stopped.append(t)
+            record(run, "stopped", t, by=by)
     return {"run": run, "stopped": stopped}
 
 
@@ -1817,7 +1906,12 @@ def stopped_by_a_person(run: str, tid: str) -> bool:
 
     The mark ``_launch`` leaves behind (a newer ``started`` time than the
     stop's) is what lifts it: the record is the decision, and starting the
-    member anew is the next decision."""
+    member anew is the next decision.
+
+    The host guard's mark (``by`` = :data:`STOPPED_BY_THE_HOST_GUARD`) holds
+    the same way: a member it ended has not ended on its own, and no
+    automatic path resumes it until a person clears the emergency stop,
+    which then queues its resume (``guard.clear_stop``)."""
     a = load_state(run)["agents"].get(tid) or {}
     stop = a.get("stopped") or {}
     if not stop:
@@ -1903,7 +1997,7 @@ def status(run: str) -> dict:
                  "start-failed" if sf else
                  "no-deliverable" if nd else
                  "dirty" if dy else
-                 "running" if alive(a["pid"]) else "ended")
+                 "running" if member_alive(a) else "ended")
         row = {"id": tid, "state": state,
                "start_failed": ((d / f"{tid}.start_failed").read_text().strip()[:200]
                                 if sf else ""),
@@ -2057,7 +2151,7 @@ def _observe(run: str, silent_min: float) -> list[dict]:
     st = load_state(run)
     for tid, a in st["agents"].items():
         log = Path(a["log"])
-        if not alive(a["pid"]):
+        if not member_alive(a):
             key = f"ended:{tid}:{a['pid']}"
             if key not in seen:
                 res = _last_result(log)
