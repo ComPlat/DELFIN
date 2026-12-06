@@ -24,7 +24,9 @@ before. So this module asks, in parallel and under the search's one time limit:
 * Stack Exchange (Stack Overflow, Unix & Linux, Matter Modeling), whose public
   API needs no key;
 * GitHub's repository search, for a question that names a language or a
-  tool, never for a compound name; and -- where the question carries a real
+  tool or carries error words (``code_question`` / ``names_code``) -- the
+  whole question is sent then, so a compound name in such a question
+  reaches it too; and -- where the question carries a real
   error text (a quoted message, or at least two specific error words) -- its
   ISSUE search, asked with the narrowed error text and never with the whole
   question, because a program's own tracker is where its errors are
@@ -116,7 +118,11 @@ def terms(text: str) -> list[str]:
 
 #: A quoted phrase or a code span, which a question about an error message or
 #: a keyword is usually written in.
-_QUOTED = re.compile(r"[\"'`]([^\"'`]{3,200})[\"'`]")
+# A quote mark only where a quotation can start and end: not inside a word.
+# "ORCA's optimisation ... isn't converging" read the two apostrophes as
+# quotes and sent "s optimisation of my unpublished Ru complex isn" to the
+# public issue search (review 2026-12-06).
+_QUOTED = re.compile(r"(?<!\w)[\"'`]([^\"'`]{3,200})[\"'`](?!\w)")
 #: What an error message or a program's own output looks like: a line that
 #: names an error, an abort, or a missing file, in the words programs use.
 _ERROR_WORDS = frozenset({
@@ -145,7 +151,10 @@ def error_text(text: str) -> str:
     is the quoted message, or a short run of its distinctive words.
     """
     m = _QUOTED.search(text or "")
-    if m:
+    # Only a quotation that reads as an error message narrows the query: a
+    # quoted compound or project name is the user's own text, and it is not
+    # sent to a public search on its own.
+    if m and error_words(m.group(1)):
         return " ".join(m.group(1).split())[:200]
     return ""
 
@@ -411,7 +420,10 @@ _INDEX_LOCK = threading.Lock()
 
 
 def search_hosts() -> tuple[str, ...]:
-    """Every host ``web_search`` itself may contact, and the only ones.
+    """Every host the keyless ``web_search`` sources may contact.
+
+    Keyed engines (Google, Brave) and the general engine add their own
+    endpoints when the operator configured them; those are not on this list.
 
     The manual bases come from ``DOCS`` -- so a source's declaration IS its
     permission, and the CREST base (``crest-lab.github.io``) is on the list
@@ -442,16 +454,18 @@ def undeclared_host_reason(url: str) -> Optional[str]:
     sources, so the list is what the running request is held to rather than
     what the module happens to contain.
 
-    ``file://`` URLs pass: DELFIN's own documentation is read from the local
-    checkout and never leaves the machine. A URL without a host is refused
+    Only ``https`` passes. DELFIN's own documentation is read from the local
+    checkout by ``local_docs_search`` and never goes through a fetch wrapper,
+    so ``file://`` has no reason to pass here, and passing it let the wrapper
+    return a local file (review 2026-12-06). A URL without a host is refused
     here rather than guessed at.
     """
     try:
         parsed = urllib.parse.urlparse(str(url or ""))
     except Exception as exc:
         return f"this URL could not be parsed ({exc})"
-    if parsed.scheme == "file":
-        return None
+    if parsed.scheme != "https":
+        return f"only https is fetched by a search, not {parsed.scheme or 'no scheme'!r}"
     host = (parsed.hostname or "").strip().lower()
     if not host:
         return f"this URL names no host ({str(url)[:80]!r})"

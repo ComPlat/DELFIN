@@ -1091,18 +1091,32 @@ def _declared_fetch(url: str, timeout_s: float, sources=None):
     A refused URL raises, and the caller's per-source ``except`` turns that
     into "this source found nothing" -- the same shape as any other failed
     fetch, with the reason carried in the exception for a caller that looks.
-    ``_check_url``, the redirect checks and the DELFIN User-Agent stay inside
-    ``_fetch_bytes``/``_fetch_index``; this refuses an address BEFORE them, so
-    an undeclared host costs no socket and no DNS lookup.
+    This refuses an address BEFORE the fetch, so an undeclared host costs no
+    socket and no DNS lookup. Every redirect hop is held to the same list:
+    the fetch runs with ``REDIRECT_GATE`` set to the declared-host check (and
+    to any gate a caller set around it), so a 3xx from a declared host to any
+    other host is refused in ``_GuardedRedirectHandler`` -- the one hop check
+    -- instead of followed (review 2026-12-06: api.stackexchange.com ->
+    evil.example was followed).
     """
     if sources is None:
         from . import search_sources as sources
     why = sources.undeclared_host_reason(url)
     if why:
         raise urllib.error.URLError(f"refused an undeclared search host: {why}")
-    if url.endswith(("searchindex.js", "search-data.json")):
-        return _fetch_index(url, timeout_s)
-    return _fetch_bytes(url, timeout_s)
+    outer = REDIRECT_GATE.get()
+
+    def _hop(target):
+        return sources.undeclared_host_reason(target) or (
+            outer(target) if outer is not None else None)
+
+    token = REDIRECT_GATE.set(_hop)
+    try:
+        if url.endswith(("searchindex.js", "search-data.json")):
+            return _fetch_index(url, timeout_s)
+        return _fetch_bytes(url, timeout_s)
+    finally:
+        REDIRECT_GATE.reset(token)
 
 
 def _gather_and_rank(query: str, max_results: int, timeout_s: int):
@@ -1233,7 +1247,8 @@ def _merge_manuals(query: str, hits: list[dict], timeout_s: int) -> list[dict]:
             # because it was missing entirely, not to outrank the answer.
             merged.append(hit)
             seen.add(base)
-    return merged[:max(len(merged), 3)]
+    # At most two manual hits are added; the length is the caller's to cap.
+    return merged
 
 
 

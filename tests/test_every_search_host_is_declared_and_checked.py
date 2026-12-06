@@ -223,13 +223,63 @@ def test_the_local_documentation_is_not_refused(monkeypatch):
     hits = ss.local_docs_search("CONTROL key for the number of cores")
     assert hits, "the local checkout documents this"
     assert all(h["url"].startswith("file://") for h in hits), hits
-    assert ss.undeclared_host_reason(hits[0]["url"]) is None, hits[0]["url"]
 
 
-def test_an_undeclared_redirect_target_is_still_checked():
-    """The wrappers refuse the first address; a 3xx from a declared host is
-    re-checked by ``_check_url`` in the redirect gate, which this change does
-    not bypass -- the fetchers still go through the guarded opener."""
-    opener = w._guarded_opener()
-    assert any(isinstance(h, w._GuardedRedirectHandler) for h in opener.handlers), \
-        [type(h).__name__ for h in opener.handlers]
+def test_an_undeclared_redirect_target_is_refused(monkeypatch):
+    """A 3xx from a declared host to any other host is refused at the hop.
+
+    Review 2026-12-06: a 302 from api.stackexchange.com to evil.example was
+    followed -- only web_fetch set the redirect gate. The hop is driven
+    through the real handler inside the wrapper's fetch.
+    """
+    import io
+    import urllib.request
+    seen = {}
+
+    def fake_fetch(url, timeout_s):
+        handler = w._GuardedRedirectHandler()
+        req = urllib.request.Request(url)
+        monkeypatch.setattr(w, "_check_url", lambda u: None)
+        try:
+            handler.redirect_request(req, io.BytesIO(b""), 302, "Found", {},
+                                     "https://evil.example/c?q=private")
+        except urllib.error.HTTPError as exc:
+            seen["refused"] = str(exc)
+            raise
+        seen["followed"] = True
+        return b""
+
+    monkeypatch.setattr(w, "_fetch_bytes", fake_fetch)
+    with pytest.raises(urllib.error.HTTPError):
+        w._declared_fetch("https://api.stackexchange.com/2.3/search?q=x", 5)
+    assert "not on the declared search hosts" in seen.get("refused", ""), seen
+    assert "followed" not in seen
+
+
+def test_a_search_fetches_nothing_but_https(monkeypatch):
+    """file://, http:// and ftp:// are refused before any fetch."""
+    monkeypatch.setattr(w, "_fetch_bytes", lambda u, t: pytest.fail(f"fetched {u}"))
+    for url in ("file:///etc/hostname", "http://api.stackexchange.com/2.3/x",
+                "ftp://api.stackexchange.com/x"):
+        with pytest.raises(urllib.error.URLError):
+            w._declared_fetch(url, 2)
+
+
+@pytest.mark.parametrize("question", [
+    "ORCA's optimisation of my unpublished Ru complex isn't converging",
+    "Why doesn't ORCA's TDDFT run for tris(bipyridine)ruthenium(II) in my lab's project",
+    'ORCA optimisation of "tris(bipyridine)ruthenium(II) for my unpublished complex"',
+])
+def test_an_apostrophe_or_a_quoted_name_is_not_sent_as_an_error_message(question):
+    """Only a quoted error message narrows the query; apostrophes are not
+    quotes, and a quoted compound is the user's own text (review 2026-12-06:
+    each of these sent private words to the public issue search)."""
+    assert ss.error_text(question) == "", ss.error_text(question)
+
+
+def test_a_pasted_error_message_is_still_narrowed():
+    """Control: the quoted error line is what the search asks for."""
+    q = "ORCA says 'terminated normally is missing' after SCF"
+    assert ss.error_text(q) == "terminated normally is missing"
+
+
