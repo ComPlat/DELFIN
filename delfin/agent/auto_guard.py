@@ -157,41 +157,36 @@ def _entry_within(entry: str, ceiling: Iterable[str]) -> bool:
     return ssh_host_allowed(e, ceiling)
 
 
-#: Why the last ``allowed_ssh_hosts`` call allowed no host, when the reason
-#: was an error rather than an absent list. Read by ``_shell_verdict`` so the
-#: refusal says "could not be read" instead of "not in agent.auto_ssh_hosts".
-_SSH_HOSTS_ERROR = ""
-
-
-def allowed_ssh_hosts(settings: Optional[dict] = None) -> list[str]:
-    """The user's ``agent.auto_ssh_hosts`` (a list of strings; anything else
-    is no list), narrowed by every ``auto_ssh_hosts_max`` ceiling of the
-    managed policy. Never raises; an error allows no host, and the reason is
-    left in :data:`_SSH_HOSTS_ERROR` for the refusal text.
+def read_ssh_hosts(settings: Optional[dict] = None) -> "tuple[list[str], str]":
+    """``(hosts, error)``: the user's ``agent.auto_ssh_hosts`` (a list of
+    strings; anything else is no list), narrowed by every
+    ``auto_ssh_hosts_max`` ceiling of the managed policy, and "" -- or,
+    when they could not be read, no host and why. Never raises.
 
     An empty list is the safe answer either way: ``_shell_verdict`` refuses
     every host it does not find here, so a reader that failed refuses all of
     them. The one thing it must not do is return a host it could not check
-    against the administrator's ceiling."""
-    global _SSH_HOSTS_ERROR
-    _SSH_HOSTS_ERROR = ""
+    against the administrator's ceiling. The error travels with the list it
+    belongs to (``classify_call(ssh_hosts_error=...)``): a module global set
+    by the last read was cleared by any later successful read before the
+    veto that used the failed list worded its refusal (review 2026-12-06).
+    """
     try:
         if settings is None:
             from delfin.user_settings import load_settings
             settings = load_settings() or {}
         raw = ((settings or {}).get("agent") or {}).get("auto_ssh_hosts")
         if not isinstance(raw, list):
-            return []
+            return [], ""
         entries = [str(x).strip() for x in raw
                    if isinstance(x, str) and x.strip()]
         from . import managed_policy
         for ceiling in managed_policy.load().auto_ssh_hosts_max:
             entries = [e for e in entries if _entry_within(e, ceiling)]
-        return entries
+        return entries, ""
     except Exception as exc:                       # noqa: BLE001
-        _SSH_HOSTS_ERROR = (f"the allowed ssh hosts could not be read "
-                            f"({type(exc).__name__})")
-        return []
+        return [], (f"the allowed ssh hosts could not be read "
+                    f"({type(exc).__name__})")
 
 
 def _host_of(spec: str) -> str:
@@ -412,7 +407,8 @@ def _command(args: dict) -> str:
 
 def _shell_verdict(cmd: str, workspace: str, measure: Iterable[str],
                    default_branches: Iterable[str],
-                   ssh_hosts: Iterable[str] = ()) -> Optional[Verdict]:
+                   ssh_hosts: Iterable[str] = (),
+                   ssh_hosts_error: str = "") -> Optional[Verdict]:
     text = _unwrapped(cmd)
     for rx, why in _RULES:
         if rx.search(text):
@@ -429,7 +425,7 @@ def _shell_verdict(cmd: str, workspace: str, measure: Iterable[str],
             # which, so the refusal is not read as "the user left it out".
             return Verdict("outward", "the command reaches "
                            + (", ".join(sorted(set(refused))) or "a host")
-                           + (f", and {_SSH_HOSTS_ERROR}" if _SSH_HOSTS_ERROR
+                           + (f", and {ssh_hosts_error}" if ssh_hosts_error
                               else ", which is not in agent.auto_ssh_hosts"),
                            True)
     defaults = set(default_branches) | _DEFAULT_NAMES
@@ -466,26 +462,29 @@ def _shell_verdict(cmd: str, workspace: str, measure: Iterable[str],
 def classify_call(name: str, args: Optional[dict], *, workspace: str = "",
                   measure: Iterable[str] = (), touch: Iterable[str] = (),
                   default_branches: Iterable[str] = (),
-                  ssh_hosts: Iterable[str] = ()) -> Optional[Verdict]:
+                  ssh_hosts: Iterable[str] = (),
+                  ssh_hosts_error: str = "") -> Optional[Verdict]:
     """See the module docstring. ``ssh_hosts``: the hosts ssh, scp, sftp and
-    rsync may reach (allowed_ssh_hosts); none by default. Never raises (an
-    error refuses)."""
+    rsync may reach, and ``ssh_hosts_error`` why they could not be read
+    (both from read_ssh_hosts); none by default. Never raises (an error
+    refuses)."""
     try:
         return _classify(name, dict(args or {}), str(workspace or ""),
                          list(measure or ()), list(touch or ()),
                          list(default_branches or ()),
-                         list(ssh_hosts or ()))
+                         list(ssh_hosts or ()), str(ssh_hosts_error or ""))
     except Exception as exc:
         return Verdict("outward", f"the call could not be classified ({exc})",
                        True)
 
 
-def _classify(name, args, workspace, measure, touch, defaults, ssh_hosts=()):
+def _classify(name, args, workspace, measure, touch, defaults, ssh_hosts=(),
+              ssh_hosts_error=""):
     full = str(name or "")
     bare = _bare(full)
     if bare in _SHELL_TOOLS or (full.startswith("mcp__") and _command(args)):
         return _shell_verdict(_command(args), workspace, measure, defaults,
-                              ssh_hosts)
+                              ssh_hosts, ssh_hosts_error)
     if bare in _OUTWARD_TOOLS:
         return Verdict("outward", _OUTWARD_TOOLS[bare], True)
     if bare in _WIDEN_TOOLS:

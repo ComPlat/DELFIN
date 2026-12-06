@@ -74,44 +74,130 @@ def test_a_pass_that_cannot_run_refuses_the_query(monkeypatch):
 # The held-value lookup raising
 # ---------------------------------------------------------------------------
 
-def test_a_raising_value_lookup_makes_the_egress_answer_incomplete(
-        monkeypatch, tmp_path):
-    """The defect: the empty list from a failed lookup read as "clean".
-
-    ``held_secret_values`` is what ``_known_secret_values`` calls; a raise
-    there leaves the exact pass with nothing to compare against, and the
-    completeness check must say so rather than trust a second, independent
-    import to notice.
-    """
+def _raising_lookup(monkeypatch):
     from delfin.agent import credentials as C
-
-    monkeypatch.setenv("HOME", str(tmp_path))
 
     def boom(*a, **k):
         raise RuntimeError("store exploded")
 
-    monkeypatch.setattr(C, "held_secret_values", boom)
-    monkeypatch.setattr(W, "_LOOKUP_ERROR", "")
-    assert W._known_secret_values() == []
-    assert W._secret_lookup_complete() is False, (
-        "a lookup that raised reported a complete answer")
+    monkeypatch.setattr(C, "held_secret_values_complete", boom)
+
+
+def test_a_raising_value_lookup_refuses_and_names_the_error(
+        monkeypatch, tmp_path):
+    """The defect: the empty list from a failed lookup read as "clean".
+
+    And the refusal said "a credential store exists and could not be read"
+    for any failure of the lookup -- here no store exists at all (an empty
+    HOME) and the lookup itself raised. The reason names the error type and
+    mentions the store only when the store is what could not be read."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    _raising_lookup(monkeypatch)
+    assert list(W._known_secret_values()) == []
     reason = W.outbound_secret_reason("https://example.org/?q=plot")
     assert reason, "a URL went out while the held values were unknown"
+    assert "RuntimeError" in reason, reason
+    assert "credential store exists" not in reason, reason
+    assert "credentials.json" not in reason, reason
+    assert "store exploded" not in reason, "never the error's own text"
 
 
-def test_a_successful_lookup_clears_the_remembered_failure(monkeypatch):
-    """The control: the flag does not outlive the failure."""
-    import delfin.agent.credentials as C
+def test_an_unreadable_store_is_named_as_the_store(monkeypatch, tmp_path):
+    """Control for the wording: a real store that exists and is not JSON."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    from delfin.agent import credentials as C
+    store = tmp_path / ".delfin" / "credentials.json"
+    store.parent.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(C, "_DEFAULT_PATH", store)
+    store.write_text("{not json")
+    store.chmod(0o600)
+    reason = W.outbound_secret_reason("https://example.org/?q=plot")
+    assert reason and "credential store exists and could not be read" \
+        in reason, reason
+    assert "credentials.json" in reason
 
-    real = C.held_secret_values
-    monkeypatch.setattr(C, "held_secret_values",
-                        lambda *a, **k: (_ for _ in ()).throw(RuntimeError("x")))
-    monkeypatch.setattr(W, "_LOOKUP_ERROR", "")
-    W._known_secret_values()
-    assert W._LOOKUP_ERROR == "RuntimeError"
-    monkeypatch.setattr(C, "held_secret_values", real)
-    W._known_secret_values()
-    assert W._LOOKUP_ERROR == ""
+
+def test_one_egress_check_reads_the_store_once(monkeypatch, tmp_path):
+    """Values and completeness are one answer from one read.
+
+    The values came from one call and completeness from a second, joined
+    by a process-global (``_LOOKUP_ERROR``) that any other caller of the
+    lookup could set or clear in between; ``held_secret_values_complete``
+    already returns both."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    from delfin.agent import credentials as C
+    real = C.held_secret_values_complete
+    calls = []
+
+    def counting(*a, **k):
+        calls.append(1)
+        return real(*a, **k)
+
+    monkeypatch.setattr(C, "held_secret_values_complete", counting)
+    assert W.outbound_secret_reason("https://example.org/?q=plot") is None
+    assert len(calls) == 1, f"{len(calls)} store reads for one check"
+    assert not hasattr(W, "_LOOKUP_ERROR")
+
+
+def test_a_failed_lookup_does_not_outlive_itself(monkeypatch, tmp_path):
+    """The control: a lookup that raised once leaves nothing behind."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    from delfin.agent import credentials as C
+    real = C.held_secret_values_complete
+    _raising_lookup(monkeypatch)
+    assert W.outbound_secret_reason("https://example.org/?q=plot")
+    monkeypatch.setattr(C, "held_secret_values_complete", real)
+    assert W.outbound_secret_reason("https://example.org/?q=plot") is None
+
+
+# ---------------------------------------------------------------------------
+# The allowed ssh hosts of auto mode
+# ---------------------------------------------------------------------------
+
+def test_an_unreadable_host_list_is_named_in_the_veto(monkeypatch, tmp_path):
+    """The error travels with the list it belongs to.
+
+    The reason was a module global set by the LAST read of the host list:
+    the controller reads the list once per iteration, and any later read
+    elsewhere (a loop's check, ``loops`` validating a spec) cleared it, so
+    the veto for a list that could not be read said the host "is not in
+    agent.auto_ssh_hosts" -- as if the user had left it out."""
+    from types import SimpleNamespace
+    from delfin.agent import auto_mode
+
+    def unreadable():
+        raise RuntimeError("settings exploded")
+
+    monkeypatch.setattr("delfin.user_settings.load_settings", unreadable)
+    ctl = auto_mode.AutoController(tmp_path, notify=lambda *a: None,
+                                   settings={"idle_seconds": 0})
+    eng = SimpleNamespace(kit_permissions=SimpleNamespace(mode="default",
+                                                          auto_veto=None),
+                          token_usage={}, messages=[], session_id="s",
+                          pending_turn_continuation="",
+                          request_stop=lambda: None)
+    ctl.enable(eng)
+    ctl.next_prompt(eng, work=[auto_mode.WorkItem(1, "task", "x", True)])
+    # Another reader, which succeeds, between the iteration's read and the
+    # veto: the controller's own check runner reads the list again.
+    monkeypatch.setattr("delfin.user_settings.load_settings", lambda: {})
+    code, said = ctl._check(eng, "ssh login1 true")
+    assert code == 126 and "not in agent.auto_ssh_hosts" in said, said
+    why = ctl.veto("bash", {"command": "ssh login1 squeue"})
+    assert why and "queued" in why
+    assert "could not be read (RuntimeError)" in why, why
+    assert "settings exploded" not in why
+
+
+def test_a_readable_empty_host_list_says_the_host_is_not_listed():
+    """Control: no error, no list -> the user's setting is named."""
+    from delfin.agent import auto_guard as ag
+    hosts, error = ag.read_ssh_hosts({"agent": {}})
+    assert (hosts, error) == ([], "")
+    v = ag.classify_call("bash", {"command": "ssh login1 ls"},
+                         ssh_hosts=hosts, ssh_hosts_error=error)
+    assert v is not None and v.queue
+    assert "not in agent.auto_ssh_hosts" in v.reason
 
 
 # ---------------------------------------------------------------------------

@@ -103,11 +103,22 @@ _CGNAT_NET = ipaddress.ip_network("100.64.0.0/10")
 _MAX_QUERY_CHARS = 2000
 
 
-#: The error type of the last failed held-credential lookup in this process,
-#: or "" when none failed. The egress decision reads it: a lookup that raised
-#: answered "no held value is in this text" without having looked, and this
-#: text is leaving the machine.
-_LOOKUP_ERROR = ""
+class _HeldValues(list):
+    """The held credential values, and ``problem``: why the list may be
+    incomplete -- "" when every store was read, ``"store"`` when a store
+    exists and could not be read, else the type of the error the lookup
+    raised.
+
+    A list, because the value consumers (``scrub_secrets``, the OTLP
+    export, the bug report, the lander) and every test that injects a
+    credential through :func:`_known_secret_values` use it as one; with the
+    reason attached, because a bare empty list was both "nothing is held"
+    and "could not look". The reason was a process-global set by whichever
+    lookup ran last, and the completeness a second store read (review
+    2026-12-06); ``held_secret_values_complete`` returns both at once.
+    """
+
+    problem = ""
 
 
 def _known_secret_values() -> list[str]:
@@ -116,17 +127,17 @@ def _known_secret_values() -> list[str]:
     on every tool result. Never raises; short values ignored.
 
     The single seam for the VALUES: a test that injects a credential
-    replaces this one function. Whether every store could be read is a
-    separate question, :func:`_secret_lookup_complete` -- and a lookup that
-    raised is remembered for it (:data:`_LOOKUP_ERROR`), because an empty
-    list is otherwise indistinguishable from "nothing is held".
+    replaces this one function (a plain list then reads as complete). The
+    list carries why it may be incomplete (``_HeldValues.problem``), from
+    the same single read of the stores.
     """
-    global _LOOKUP_ERROR
-    out: list[str] = []
+    out = _HeldValues()
     try:
-        _LOOKUP_ERROR = ""
-        from .credentials import _WELL_KNOWN_KEYS, held_secret_values
-        for val in held_secret_values():
+        from .credentials import _WELL_KNOWN_KEYS, held_secret_values_complete
+        held, complete = held_secret_values_complete()
+        if not complete:
+            out.problem = "store"
+        for val in held:
             if isinstance(val, str) and len(val) >= 12:
                 out.append(val)
         for name in _WELL_KNOWN_KEYS:
@@ -135,34 +146,34 @@ def _known_secret_values() -> list[str]:
                 out.append(val)
     except Exception as exc:
         # Not best-effort: the caller's verdict is what leaves the machine.
-        _LOOKUP_ERROR = type(exc).__name__
+        out.problem = type(exc).__name__
     return out
 
 
 def _secret_lookup_complete() -> bool:
     """Whether every credential store could be READ on this machine.
 
-    A separate question from :func:`_known_secret_values`, and
-    deliberately a separate function: an empty value list means "nothing
-    to remove" for a store that is absent and "I could not look" for one
-    that exists and cannot be read, and a caller whose verdict is a
-    security decision has to tell those apart. Keeping it apart also
-    leaves the value lookup as the single seam a test replaces -- one
-    fact, one function.
-
-    Never raises; an exception anywhere in the lookup is itself an
-    incomplete answer. So is a lookup that already raised in THIS process
-    (:data:`_LOOKUP_ERROR`): the values it would have returned are missing
-    from the list the exact pass compares against, whichever function
-    caught the error.
+    For callers that take the values from :func:`_known_secret_values` and
+    ask this separately (``output_guard.scrub_secrets_certified``, the
+    lander); those still read the stores twice. ``outbound_secret_reason``
+    reads ``problem`` off the values instead. Never raises; an exception
+    anywhere in the lookup is itself an incomplete answer.
     """
-    if _LOOKUP_ERROR:
-        return False
     try:
         from .credentials import held_secret_values_complete
         return held_secret_values_complete()[1]
     except Exception:  # fail-closed: False is 'the held secrets could not be read', which makes outbound_secret_reason refuse the request
         return False
+
+
+def _unchecked_reason(problem: str) -> str:
+    """The refusal for a held-value lookup that did not complete."""
+    if problem == "store":
+        return ("a credential store exists and could not be read, so this "
+                "cannot be checked against the credentials DELFIN holds "
+                "(repair or remove ~/.delfin/credentials.json)")
+    return (f"the lookup of the credentials DELFIN holds failed ({problem}), "
+            "so this cannot be checked against them")
 
 
 def outbound_secret_reason(text: str) -> Optional[str]:
@@ -190,13 +201,13 @@ def outbound_secret_reason(text: str) -> Optional[str]:
         decoded = urllib.parse.unquote_plus(raw)
     except Exception:
         decoded = raw
-    for secret in _known_secret_values():
+    held = _known_secret_values()
+    for secret in held:
         if secret in raw or secret in decoded:
             return "it contains a credential DELFIN holds"
-    if not _secret_lookup_complete():
-        return ("a credential store exists and could not be read, so this "
-                "cannot be checked against the credentials DELFIN holds "
-                "(repair or remove ~/.delfin/credentials.json)")
+    problem = getattr(held, "problem", "")
+    if problem:
+        return _unchecked_reason(problem)
     try:
         from .output_guard import _redact_secrets
         findings: list = []
