@@ -363,6 +363,24 @@ def configure_parser(
                    help="Wall-clock cap for the caged coverage run, seconds "
                         "(default: 3600); over it the hint reads 'coverage not "
                         "measured' and the landing is not blocked")
+    w = wsub.add_parser("review-recall",
+                        help="Measure the swarm reviewers' recall on the real "
+                             "defects a deep review found (delfin/agent/swarm/"
+                             "review_recall.py)")
+    w.add_argument("--mode", choices=("fake", "live"), default="fake",
+                   help="fake: the deterministic scripted reviewer, no endpoint "
+                        "(what CI proves the scoring with). live: ask real "
+                        "models, opt-in, costs tokens (default: fake)")
+    w.add_argument("--model", action="append", dest="models", default=[],
+                   help="A model id to measure in --mode live (repeatable)")
+    w.add_argument("--repeats", type=int, default=1,
+                   help="How many times to ask each model (default 1; a live "
+                        "run uses 3 so one flaky answer cannot set a rate)")
+    w.add_argument("--role", default="",
+                   help="Report this reviewer role's recall (behaviour, tests, "
+                        "safety, claims); empty reports every role")
+    w.add_argument("--json", default="",
+                   help="Write the run's full record here")
     wsub.add_parser("mcp", help="Serve the wave verbs over MCP on stdio")
 
     parser.set_defaults(func=run_args, swarm_help=parser.format_help)
@@ -472,6 +490,8 @@ def _cmd_wave(args: argparse.Namespace) -> int:
         return 0
     if verb == "land-pcov":
         return _cmd_land_pcov(args)
+    if verb == "review-recall":
+        return _cmd_review_recall(args)
     if verb == "start":
         try:
             tasks = json.loads(Path(args.tasks).read_text())
@@ -980,6 +1000,44 @@ def _cmd_land_test(args: argparse.Namespace, land) -> int:
         print(f"  FINDING: {line}")
     return code if got.get("ok") else 1
 
+
+
+def _cmd_review_recall(args: argparse.Namespace) -> int:
+    """`delfin-agent swarm wave review-recall [--mode fake|live] ...`.
+
+    Runs the reviewers' recall measurement (``review_recall.run``) over the
+    real-defect corpus and prints one line per role with its recall, the
+    false-alarm rate and the decision rule's verdict. Exit 0 when every role
+    the run covers meets its threshold, 1 when one does not, and 2 when the
+    measurement could not be made at all (the reason is printed: a run that
+    measured nothing must not read as a passing one).
+    """
+    from .swarm import review_recall
+
+    try:
+        record = review_recall.run(
+            args.models, mode=args.mode, repeats=args.repeats)
+    except review_recall.RecallError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    summary = record["models"][next(iter(record["models"]))]["repeat1"]["summary"]
+    roles = [args.role] if args.role else list(review_recall.ROLES)
+    failed = []
+    for role in roles:
+        try:
+            got = review_recall.decision(summary, role)
+        except review_recall.RecallError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 2
+        print(f"{role:10s} recall {review_recall._pct(got['recall'])} "
+              f"(threshold {review_recall._pct(got['threshold'])}) -- "
+              f"{'MEETS' if got['passes'] else 'BELOW'}: {got['why']}")
+        if not got["passes"]:
+            failed.append(role)
+    if args.json:
+        written = review_recall.write_record(record, args.json)
+        print(f"record: {written}")
+    return 1 if failed else 0
 
 
 def _cmd_land_pcov(args: argparse.Namespace) -> int:
