@@ -393,18 +393,18 @@ def member_alive(a: dict) -> bool:
     of five members that had ended days before (w89, w83, wave1, w113,
     w148) -- the numbers had been handed to unrelated processes of the same
     account, and ``alive`` said yes for each. The launch records the
-    process's start in clock ticks (``start_ticks``), which is exact; a
-    record written before that carries only its wall-clock ``started``, and
-    a process that began after it is not the member. A record with neither
-    keeps the plain pid check."""
+    process's fingerprint (``proc_start``, the product's one identity pair:
+    ``proc_identity.process_start`` / ``proc_identity.alive``), which is
+    exact; a record written before that carries only its wall-clock
+    ``started``, and a process that began after it is not the member. A
+    record with neither keeps the plain pid check."""
     pid = a.get("pid")
     if not pid or not alive(pid):
         return False
-    ticks = a.get("start_ticks")
-    if isinstance(ticks, int) and not isinstance(ticks, bool):
+    fingerprint = a.get("proc_start")
+    if isinstance(fingerprint, str) and fingerprint:
         from .. import proc_identity
-        now = proc_identity.start_ticks(pid)
-        return now is None or now == ticks
+        return proc_identity.alive(pid, fingerprint) is not False
     started = a.get("started")
     if isinstance(started, (int, float)) and not isinstance(started, bool):
         return began_by(pid, started)
@@ -1218,10 +1218,10 @@ def _launch(run: str, task: dict, repo: Path, session: str = "") -> dict:
                                 cwd=str(root()), env=env, stdin=subprocess.DEVNULL,
                                 stdout=fh, stderr=subprocess.STDOUT, start_new_session=True)
     from .. import proc_identity
-    # The start in clock ticks is the member's identity (``member_alive``):
+    # The process fingerprint is the member's identity (``member_alive``):
     # its pid alone is handed out again once it ends.
     return {"pid": proc.pid, "branch": branch, "worktree": str(wt), "log": str(log), "key": key,
-            "started": time.time(), "start_ticks": proc_identity.start_ticks(proc.pid),
+            "started": time.time(), "proc_start": proc_identity.process_start(proc.pid),
             "task": task}
 
 
@@ -1801,16 +1801,25 @@ def stop(run: str, tid: str = "", *, by: str = STOPPED_BY_A_PERSON,
         # member's own process, not any holder of its number: a recycled pid
         # killed five unrelated processes on 2026-12-06 (``member_alive``).
         holders = _worktree_pids(a)
-        ours = ([pid] if member_alive(a) else []) + [p for p in holders if p != pid]
-        if only_running and not ours:
+        running = member_alive(a)
+        ours = ([pid] if running else []) + [p for p in holders if p != pid]
+        # ``only_running`` asks about the MEMBER's own process. A holder of
+        # its worktree (a stage's git, a person's shell, a leftover job) is
+        # still ended below, but it does not make the member "running": it
+        # turned a person's stop mark into the host guard's, and clearing
+        # the emergency stop then resumed a member a person had stopped
+        # (review 2026-12-06, real processes).
+        mark = running or not only_running
+        if not mark and not ours:
             continue
-        with _state_lock(run):
-            st = load_state(run)
-            if t in st["agents"]:
-                st["agents"][t]["stopped"] = {
-                    "at": time.time(), "pid": pid, "by": by,
-                    "was_running": bool(ours), "pids": ours}
-                _save_state(run, st)
+        if mark:
+            with _state_lock(run):
+                st = load_state(run)
+                if t in st["agents"]:
+                    st["agents"][t]["stopped"] = {
+                        "at": time.time(), "pid": pid, "by": by,
+                        "was_running": bool(ours), "pids": ours}
+                    _save_state(run, st)
         if ours:
             for sig in (signal.SIGTERM, signal.SIGKILL):
                 for p in ours:
@@ -1827,8 +1836,9 @@ def stop(run: str, tid: str = "", *, by: str = STOPPED_BY_A_PERSON,
                     time.sleep(0.1)
                 if not any(alive(p) for p in ours):
                     break
-        stopped.append(t)
-        record(run, "stopped", t, by=by)
+        if mark:
+            stopped.append(t)
+            record(run, "stopped", t, by=by)
     return {"run": run, "stopped": stopped}
 
 

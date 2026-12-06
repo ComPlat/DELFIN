@@ -92,7 +92,7 @@ def swarm(tmp_path, monkeypatch):
 
 
 def _member(run: str, tid: str, pid: int, *, started: float,
-            ticks: int | None = None) -> None:
+            fingerprint: str | None = None) -> None:
     """One member record in ``run``'s state, as ``wave._launch`` writes it."""
     wave.run_dir(run).mkdir(parents=True, exist_ok=True)
     st = wave.load_state(run)
@@ -100,8 +100,8 @@ def _member(run: str, tid: str, pid: int, *, started: float,
              "worktree": str(wave.run_dir(run) / tid),
              "log": str(wave.run_dir(run) / f"{tid}.log"), "started": started,
              "task": {"id": tid, "brief": "work", "base": "main"}}
-    if ticks is not None:
-        entry["start_ticks"] = ticks
+    if fingerprint is not None:
+        entry["proc_start"] = fingerprint
     st.setdefault("agents", {})[tid] = entry
     wave._save_state(run, st)
 
@@ -131,22 +131,22 @@ def test_a_pid_handed_to_another_process_is_not_the_member(swarm):
 
 def test_the_same_pid_with_its_own_start_is_the_member(swarm):
     """Control: the record written when the process began -- by wall clock, or
-    by its start in clock ticks -- is the member, and the stop ends it."""
+    by its process fingerprint -- is the member, and the stop ends it."""
     child = swarm["spawn"]()
     _member("w90", "a", child.pid, started=time.time())
     assert wave.member_alive(wave.load_state("w90")["agents"]["a"])
     assert wave.ended("w90/a") is False
-    ticks = proc_identity.start_ticks(child.pid)
-    assert wave.member_alive({"pid": child.pid, "started": 0.0, "start_ticks": ticks})
+    fp = proc_identity.process_start(child.pid)
+    assert wave.member_alive({"pid": child.pid, "started": 0.0, "proc_start": fp})
     assert not wave.member_alive({"pid": child.pid, "started": time.time(),
-                                  "start_ticks": ticks + 1})
+                                  "proc_start": str(int(fp) + 1)})
     wave.stop("w90")
     child.wait(timeout=10)
     assert child.returncode is not None
 
 
 def test_a_launch_records_the_start_it_is_judged_by(swarm, monkeypatch):
-    """``_launch`` writes the start in clock ticks beside the pid, so a record
+    """``_launch`` writes the process fingerprint beside the pid, so a record
     from now on is judged by the exact start and not by the wall clock."""
     repo = swarm["root"].parent / "repo"
     repo.mkdir()
@@ -161,7 +161,7 @@ def test_a_launch_records_the_start_it_is_judged_by(swarm, monkeypatch):
                         python=None: ["sleep", "30"])
     info = wave._launch("w91", {"id": "a", "brief": "x", "base": "main"}, repo)
     try:
-        assert info["start_ticks"] == proc_identity.start_ticks(info["pid"])
+        assert info["proc_start"] == proc_identity.process_start(info["pid"])
         assert wave.member_alive(info)
     finally:
         os.kill(info["pid"], 9)
@@ -172,7 +172,7 @@ def test_a_launch_records_the_start_it_is_judged_by(swarm, monkeypatch):
 def _running(swarm, run="r1", tid="a"):
     child = swarm["spawn"]()
     _member(run, tid, child.pid, started=time.time(),
-            ticks=proc_identity.start_ticks(child.pid))
+            fingerprint=proc_identity.process_start(child.pid))
     return child
 
 
@@ -288,3 +288,77 @@ def test_the_cli_prints_what_clearing_did(swarm):
     (swarm["root"] / "EMERGENCY_STOPPED").write_text("x\n")
     out = json.loads(M.h_clear_stop())
     assert out == {"cleared": True, "resumed": []}
+
+
+# -- review 2026-12-06 of this change ------------------------------------------------
+
+def _in_worktree(swarm, run, tid):
+    wt = wave.run_dir(run) / tid
+    wt.mkdir(parents=True, exist_ok=True)
+    return subprocess.Popen(["sleep", "120"], cwd=str(wt), start_new_session=True)
+
+
+def test_a_holder_of_the_worktree_does_not_make_a_stopped_member_the_guards(swarm):
+    """A person stopped an ended member; a process sits in its worktree (a
+    stage's git, a shell). The emergency stop ends that process but leaves
+    the person's mark, and clearing the stop resumes nothing."""
+    _member("r7", "a", _ended_pid(), started=time.time() - 60)
+    wave.stop("r7", "a")                                   # a person's stop
+    holder = _in_worktree(swarm, "r7", "a")
+    try:
+        guard.emergency_stop("test", by=wave.STOPPED_BY_THE_HOST_GUARD)
+        holder.wait(timeout=10)                            # still ended
+        mark = wave.load_state("r7")["agents"]["a"]["stopped"]
+        assert mark["by"] == wave.STOPPED_BY_A_PERSON, mark
+        assert guard.clear_stop()["resumed"] == []
+    finally:
+        if holder.poll() is None:
+            holder.kill()
+
+
+def test_clearing_the_stop_does_not_resume_a_finished_member(swarm, monkeypatch):
+    """A member whose stage marked it final is not given a new session."""
+    child = _running(swarm, "r8", "b")
+    guard.emergency_stop("test", by=wave.STOPPED_BY_THE_HOST_GUARD)
+    child.wait(timeout=10)
+    (wave.run_dir("r8") / "b.final").write_text("")
+    calls = []
+    monkeypatch.setattr(wave, "resume", lambda *a, **k: calls.append(a) or {})
+    assert guard.clear_stop()["resumed"] == [] and calls == []
+
+
+def test_a_live_member_whose_time_cannot_be_read_is_not_a_share_of_zero(monkeypatch):
+    """hidepid: the member is alive but /proc/<pid>/stat is unreadable. The
+    share is unmeasured (None), which stops like the load alone; never 0."""
+    monkeypatch.setattr(guard, "_slice_cpu_ticks", lambda: None)
+    real_read = Path.read_text
+
+    def read(self, *a, **k):
+        if self.name == "stat" and self.parent.name == str(os.getpid()):
+            raise PermissionError("hidepid")
+        return real_read(self, *a, **k)
+    monkeypatch.setattr(Path, "read_text", read)
+    key = f"r9/a:{os.getpid()}"
+    busy, own = guard.cpu_readings({key: {os.getpid()}})
+    assert busy is not None and own is None
+    st = {"cpu": {"busy": 1, "own": {key: 0}}}
+    assert guard.own_cpu_share(st, {key: {os.getpid()}}) is None
+
+
+def test_the_share_is_the_slices_where_there_is_one(monkeypatch):
+    """With a slice cgroup the share is the slice's time -- members, their
+    reparented children and the tick's real runs -- not the member trees."""
+    ticks = {"slice": 1000, "busy": 50_000}
+    monkeypatch.setattr(guard, "_slice_cpu_ticks", lambda: ticks["slice"])
+    real_read = Path.read_text
+
+    def read(self, *a, **k):
+        if str(self) == "/proc/stat":
+            return f"cpu  {ticks['busy']} 0 0 7000 0 0 0 0 0 0\n"
+        return real_read(self, *a, **k)
+    monkeypatch.setattr(Path, "read_text", read)
+    st: dict = {}
+    assert guard.own_cpu_share(st, {"r/a:1": {1}}) is None      # first sample
+    ticks["slice"] += 600
+    ticks["busy"] += 1000
+    assert guard.own_cpu_share(st, {}) == pytest.approx(0.6)

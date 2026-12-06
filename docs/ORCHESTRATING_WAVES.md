@@ -253,7 +253,11 @@ records that it was closed.
 - The envelope is memory and load. Memory under the floor always stops.
   A load over the line stops only when the swarm's own processes used at
   least `agent.swarm.guard_min_own_cpu_share` (default 0.5) of the host's
-  busy CPU since the last tick; below that the load is other people's work,
+  busy CPU since the last tick (measured on the swarm slice's cgroup, which
+  holds the members, their children and the tick's real runs; on a host
+  without one, on the members' process trees; a time that cannot be read
+  counts as unmeasured and stops like the load alone); below that the load
+  is other people's work,
   the tick raises one "host busy with other work" item, and the start gate
   holds new members while the running ones go on.
 - A stop marks only the members it found running, identified by their

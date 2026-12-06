@@ -297,6 +297,15 @@ def cpu_readings(trees: dict) -> tuple:
     waited for moves its time into its parent's ``cutime``, so the sum does
     not lose a member's short-lived processes between two ticks.
 
+    Where the swarm's slice has a cgroup (a user service manager), ``own``
+    is that slice's whole CPU time under the one key ``slice`` instead: the
+    members AND the real runs the tick starts run in it whatever their
+    parent, while a tree misses both a real run (the tick's child, not a
+    member's) and a process that left its member's tree (review 2026-12-06:
+    a double-forked busy loop burned 323 ticks in 3 s and its tree counted
+    0). ``own`` is None when a member is alive but its time cannot be read
+    (``hidepid``): that is an unmeasured share, never a share of 0.
+
     The second seam beside :func:`host_readings`, for the same reason: a
     test decides what the host and the members used without /proc."""
     try:
@@ -307,17 +316,45 @@ def cpu_readings(trees: dict) -> tuple:
         busy = sum(v) - v[3] - v[4]
     except (OSError, IndexError, ValueError):
         return None, {}
-    own = {}
+    in_slice = _slice_cpu_ticks()
+    if in_slice is not None:
+        return busy, {"slice": in_slice}
+    own: dict | None = {}
     for key, pids in trees.items():
         total = 0
+        root = int(str(key).rsplit(":", 1)[-1]) if ":" in str(key) else None
         for pid in pids:
             try:
                 stat = Path(f"/proc/{pid}/stat").read_text()
                 total += sum(int(x) for x in stat[stat.rindex(")") + 1:].split()[11:15])
             except (OSError, IndexError, ValueError):
+                if pid == root and wave.alive(pid):
+                    return busy, None          # alive, unreadable: not measured
                 continue                       # ended between the walk and the read
         own[key] = total
     return busy, own
+
+
+def _slice_cpu_ticks() -> int | None:
+    """The swarm slice's CPU time in clock ticks, or None off a cgroup host.
+
+    ``systemctl --user show <slice> -p ControlGroup`` names the cgroup, and
+    its ``cpu.stat`` ``usage_usec`` is every process the slice ever held --
+    members, their reparented children, the tick's real runs."""
+    try:
+        name = str(wave.settings().get("slice") or "")
+        if not name:
+            return None
+        cg = _systemctl("show", name, "-p", "ControlGroup", "--value").stdout.strip()
+        if not cg:
+            return None
+        text = (Path("/sys/fs/cgroup") / cg.lstrip("/") / "cpu.stat").read_text()
+        for line in text.splitlines():
+            if line.startswith("usage_usec "):
+                return int(int(line.split()[1]) * os.sysconf("SC_CLK_TCK") / 1_000_000)
+    except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+        return None
+    return None
 
 
 def own_cpu_share(st: dict, trees: dict) -> float | None:
@@ -330,13 +367,15 @@ def own_cpu_share(st: dict, trees: dict) -> float | None:
     interval with it, which errs towards a smaller share."""
     busy, own = cpu_readings(trees)
     prev = st.get("cpu") or {}
-    st["cpu"] = {"busy": busy, "own": own} if busy is not None else {}
-    if busy is None or not isinstance(prev.get("busy"), int):
+    st["cpu"] = {"busy": busy, "own": own} if busy is not None and own is not None else {}
+    if busy is None or own is None or not isinstance(prev.get("busy"), int):
         return None
     d_busy = busy - prev["busy"]
     if d_busy <= 0:
         return None
     before = prev.get("own") or {}
+    if ("slice" in own) != ("slice" in before):
+        return None        # the two samples measured different things
     d_own = sum(max(0, int(v) - int(before.get(k, 0))) for k, v in own.items())
     return min(1.0, d_own / d_busy)
 
@@ -456,6 +495,8 @@ def clear_stop() -> dict:
             if (mark.get("by") != wave.STOPPED_BY_THE_HOST_GUARD
                     or not wave.stopped_by_a_person(run, tid)):
                 continue
+            if (wave.run_dir(run) / f"{tid}.final").exists():
+                continue          # its stage is done with it: nothing to go on with
             try:
                 resumed.append(wave.resume(run, tid, _AFTER_A_HOST_STOP,
                                            after_stop=True, via_queue=True))
