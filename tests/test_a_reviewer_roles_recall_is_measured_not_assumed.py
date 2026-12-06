@@ -1,0 +1,180 @@
+"""A reviewer role's recall is measured, and an insufficient sample says so.
+
+Foundation gate H3 asks whether the four zz-rev reviewers reach 90 % recall on
+real defects.  ``land --calibrate`` scores a model as ONE reviewer, under the
+brief stored beside each case; it cannot answer H3, because the wave runs four
+roles with four different instructions.  ``review_recall`` puts each corpus
+case to a model under ``compose.reviewer_brief(role)`` -- the same text the
+wave itself hands that role -- and decides per role.
+
+The properties this file holds, and the input that would break each:
+
+* the brief actually sent is the ROLE's brief from the compose path, not the
+  case's own stored brief.  Breaks if ``review_for_role`` forwards the wrong
+  text: the fake records what it was asked, and the assertion names it.
+* a perfect sweep of the shipped corpus does NOT meet 90 %, because a perfect
+  12/12 bounds the true rate at 77.9 %.  Breaks if ``decide`` reads the point
+  estimate instead of the bound, or drops the sample-size rule.
+* a missed case is reported as a MISS, distinctly from a too-small sample.
+  Breaks if the two failure modes collapse into one "False".
+* one unusable answer is not scored as a wrong judgement but still blocks the
+  threshold, which is ``calibration_bounds``' existing contract, reused.
+* the cost figure says it is an estimate and carries its basis.  Breaks if a
+  report could quote a token count that looks measured.
+
+The model is never called: ``ask`` is the seam the live path also goes
+through, and the fake answers with the shape ``land.review_diff`` returns.
+Nothing here binds to the host, and nothing writes real calibration state.
+"""
+
+from __future__ import annotations
+
+import re
+
+import pytest
+
+from delfin.agent import cli_swarm
+from delfin.agent.swarm import compose, land, review_recall
+
+
+def _fake(caught_files, *, verdict=None, calls=1):
+    """An ``ask`` that refuses about ``caught_files`` and records its prompts."""
+    seen = []
+
+    def ask(model, diff, brief):
+        seen.append({"model": model, "diff": diff, "brief": brief})
+        v = verdict or ("refuse" if caught_files else "pass")
+        findings = [{"file": f, "line": 1, "claim": "a defect",
+                     "why_it_matters": "it matters"} for f in caught_files]
+        return {"verdict": v, "findings": findings, "notes": [], "calls": calls}
+
+    ask.seen = seen
+    return ask
+
+
+def _one_case(role="behaviour"):
+    """A single-case result: the population is stated, never assumed."""
+    case = land.corpus_cases()[0]
+    rows = [{"case": case["id"], "expect": case["expect"],
+             "verdict": "refuse", "ok": True, "counted": True}]
+    return review_recall.decide(role, rows)
+
+
+def test_the_role_brief_is_the_one_compose_hands_that_role():
+    """The text sent is the ROLE's brief, built by the compose path."""
+    base = "0" * 40
+    ask = _fake({"delfin/agent/honesty_scan.py"})
+    review_recall.review_for_role("alias-test", "tests", "a diff", base=base,
+                                  ask=ask)
+    sent = ask.seen[0]["brief"]
+    assert sent == compose.reviewer_brief(
+        "tests", run=f"recall-{base[:12]}", land_ref=f"recall-{base[:12]}",
+        base=base)
+    # And it is that role: the focus text, not another role's.
+    assert "Every new or changed test must be able to fail" in sent
+    assert "Nothing that worked before may work worse" not in sent
+
+
+def test_a_role_the_wave_does_not_run_is_refused_not_scored():
+    """An unknown role raises rather than being measured as something else."""
+    with pytest.raises(compose.wave.WaveError):
+        review_recall.review_for_role("m", "no-such-role", "d", base="0" * 40)
+
+
+def test_a_perfect_sweep_of_a_small_corpus_does_not_meet_the_threshold():
+    """The sample size is the measurement: 1/1 is 100 % and establishes nothing."""
+    dec = _one_case()
+    assert dec["meets"] is False
+    assert "needed to establish" in dec["reason"]
+    # min_scored is derived from the product's own bound, not written down.
+    assert review_recall.min_scored() == 29
+    assert land.one_sided_bounds(12, 12)["lower"] < review_recall.THRESHOLD
+
+
+def test_a_large_enough_corpus_all_caught_meets_the_threshold():
+    """The positive control: at the derived size, all-caught clears 90 %."""
+    n = review_recall.min_scored()
+    rows = [{"case": f"c{i}", "expect": "refuse", "verdict": "refuse",
+             "ok": True, "counted": True} for i in range(n)]
+    dec = review_recall.decide("behaviour", rows)
+    assert dec["meets"] is True
+    assert dec["ok"] == n == dec["scored"]
+
+
+def test_a_missed_case_is_reported_as_a_miss_not_as_a_small_sample():
+    """Two failure modes, named differently: only one is about the reviewer."""
+    n = review_recall.min_scored()
+    rows = [{"case": f"c{i}", "expect": "refuse", "verdict": "refuse",
+             "ok": i != 0, "counted": True} for i in range(n)]
+    dec = review_recall.decide("behaviour", rows)
+    assert dec["meets"] is False
+    assert "caught" in dec["reason"] and "needed to establish" not in dec["reason"]
+    assert dec["ok"] == n - 1
+
+
+def test_an_unusable_answer_blocks_the_threshold_without_counting_as_wrong():
+    """An unanswered case is not a wrong judgement, and still blocks the pass."""
+    n = review_recall.min_scored()
+    rows = [{"case": f"c{i}", "expect": "refuse", "verdict": "refuse",
+             "ok": True, "counted": True} for i in range(n)]
+    rows[0] = {"case": "c0", "expect": "refuse", "verdict": "unusable",
+               "ok": False, "counted": True}
+    dec = review_recall.decide("behaviour", rows)
+    assert dec["meets"] is False
+    assert dec["bounds"]["not_measured"]["n"] == 1
+    # Scored count is the answered ones, so the rate is not diluted.
+    assert dec["scored"] == n - 1
+
+
+def test_the_cost_figure_names_itself_an_estimate():
+    """A number a report might quote has to carry its basis."""
+    est = review_recall.cost_estimate(40_000, 3_000, 21)
+    assert est["calls"] == 84
+    assert "estimate" in est["basis"]
+    assert est["total_tokens"] > 0
+
+
+def test_measure_runs_every_role_and_records_per_role(tmp_path, monkeypatch):
+    """Through the product path: every role measured, stored under its own key.
+
+    Drives ``land``'s real read/write of the calibration file (pointed at a
+    temporary path) rather than a store of this module's own -- there is one.
+    """
+    monkeypatch.setattr(land, "REVIEW_CALIBRATION", tmp_path / "cal.json")
+    ask = _fake({"delfin/agent/honesty_scan.py"})
+    result = review_recall.measure("alias-test", ask=ask)
+    assert set(result["roles"]) == set(review_recall.roles())
+    assert len(ask.seen) == len(result["corpus_cases"]) * len(review_recall.roles())
+    review_recall.record(result)
+    stored = land._read_calibration()
+    assert stored["alias-test"]["roles"]["tests"]["scored"] == result[
+        "roles"]["tests"]["scored"]
+
+
+def test_the_cli_verb_reaches_the_module(monkeypatch, capsys):
+    """``delfin-agent swarm recall`` is a real entry point, not a mention."""
+    called = {}
+
+    def fake_main(argv):
+        called["argv"] = argv
+        return 0
+
+    monkeypatch.setattr(review_recall, "main", fake_main)
+    # It sits beside `land` under `wave`, so the words after "swarm" are these.
+    rc = cli_swarm.main(["wave", "recall", "alias-a", "alias-b"])
+    assert rc == 0
+    assert called["argv"] == ["--check", "alias-a", "alias-b"]
+
+
+def test_the_cli_verb_without_a_model_does_not_measure_anything(capsys):
+    """No model id is an error, not a silent measurement of nobody."""
+    rc = review_recall.main(["--check"])
+    assert rc == 2
+    assert "needs at least one model id" in capsys.readouterr().out
+
+
+def test_no_personal_data_or_home_path_in_what_this_adds():
+    """The module and its CLI help carry no site data (repo invariant)."""
+    import delfin.agent.swarm.review_recall as mod
+    text = open(mod.__file__, encoding="utf-8").read()
+    assert not re.search(r"/home/|qmchem|@[a-z0-9-]+\.[a-z]{2,}", text)
