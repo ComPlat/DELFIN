@@ -373,6 +373,10 @@ def test_a_fail_verdict_resumes_the_member_that_failed(tmp_path, monkeypatch,
 
     monkeypatch.setattr(wave, "_launch", fake_launch)
     monkeypatch.setattr(wave, "alive", lambda pid: False)
+    # The host's room is the test's to decide: on a host whose load is over
+    # the start gate the resume was queued instead of launched, and this
+    # test failed by the machine's load (2026-12-06, 384 cores at 340+).
+    monkeypatch.setattr(wave, "_room", lambda cfg: (True, ""))
     _seed_run(tmp_path, monkeypatch,
               {"a": _member(tmp_path, "a"), "b": _member(tmp_path, "b")})
 
