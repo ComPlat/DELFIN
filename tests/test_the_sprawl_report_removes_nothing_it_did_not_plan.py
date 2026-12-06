@@ -428,5 +428,47 @@ def test_the_plan_file_is_json_and_names_every_row(planted, tmp_path):
     assert ("branch", "feat-left") not in named
 
 
+def test_apply_honours_the_stale_days_the_plan_was_written_with(planted, tmp_path):
+    """A plan written with `--stale-days 0` must apply with 0, not 14.
+
+    FALSIFIED by an apply that substitutes the default: `0.0` is falsy, so
+    `plan.get("stale_days") or DEFAULT_STALE_DAYS` silently reads 0 as "the
+    plan did not say". The fixture's commits are all 40 days old, so the
+    substituted 14 would still remove them and this test would pass on the
+    bug. The row that separates the two is a worktree whose commit is
+    seconds old: offered by a 0-day threshold, refused by 14.
+    """
+    # A merged worktree with a commit dated NOW -- only "older than 0 days"
+    # offers this one, and the default 14 refuses it.
+    fresh_wt = tmp_path / "wt-fresh"
+    _git(planted["repo"], "worktree", "add", "-q", str(fresh_wt), "-b", "feat-fresh")
+    (fresh_wt / "now.txt").write_text("now\n")
+    now_env = {**_ENV, "GIT_AUTHOR_DATE": "", "GIT_COMMITTER_DATE": ""}
+    subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t",
+                    "add", "now.txt"], cwd=str(fresh_wt), check=True,
+                   capture_output=True, text=True, env=now_env)
+    subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t",
+                    "commit", "-q", "-m", "now"], cwd=str(fresh_wt), check=True,
+                   capture_output=True, text=True, env=now_env)
+    _git(planted["repo"], "merge", "-q", "--no-ff", "-m", "merge feat-fresh",
+         "feat-fresh")
+    _advance_origin(planted["repo"])
+
+    plan_path = tmp_path / "plan.json"
+    _sprawl("--repo", str(planted["repo"]), "--stale-days", "0",
+            "--plan", str(plan_path), cwd=str(tmp_path))
+    plan = json.loads(plan_path.read_text())
+    assert plan["stale_days"] == 0.0, "the report did not record the 0 it was given"
+    offered = {r.get("path") for r in plan["removable"] if r["kind"] == "worktree"}
+    assert str(fresh_wt) in offered, (
+        "a 0-day report did not offer a freshly committed merged worktree")
+
+    rc = _sprawl("--apply", str(plan_path), cwd=str(tmp_path))
+    assert rc == 0, "apply refused a row its own plan offered"
+    assert not fresh_wt.exists(), (
+        "apply at 0 days kept a row the report offered -- it used the "
+        "default 14 instead of the plan's 0")
+
+
 if __name__ == "__main__":  # pragma: no cover
     raise SystemExit(pytest.main([__file__, "-q"]))

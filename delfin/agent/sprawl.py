@@ -384,7 +384,12 @@ def apply_plan(plan: dict[str, Any], *,
     now = _now() if now is None else float(now)
     repo = plan["repo"]
     base = plan["base"]
-    stale_days = float(plan.get("stale_days") or DEFAULT_STALE_DAYS)
+    # `or DEFAULT` would turn the plan's 0 back into the default: 0.0 is
+    # falsy, and "older than 0 days" is a stale_days a person can ask for.
+    # Apply must use the number the plan was written with, or it refuses rows
+    # the report offered.
+    stale_days = plan.get("stale_days")
+    stale_days = DEFAULT_STALE_DAYS if stale_days is None else float(stale_days)
     result: dict[str, list] = {"removed": [], "refused": []}
     current = BL.current_branch(repo)
     top = BL._out(repo, "rev-parse", "--show-toplevel") or str(repo)
