@@ -430,19 +430,38 @@ def append(
         _note_write_failure(path, exc)
     # The administrator's destination (managed_policy ``audit_log``), in
     # addition to the user's own log; never rotated here.
+    # Under a managed policy this destination IS the control: an
+    # administrator asked for these records where they can read them, and
+    # a silent skip left the action unrecorded at the one place that was
+    # configured to record it. Named, not raised -- the tool path is not
+    # blocked by a log -- never the record itself, and once per
+    # (destination, error type): a broken destination fails on every
+    # append.
     try:
         from .managed_policy import append_audit_line
-        append_audit_line(line)
+        failed = append_audit_line(line) or []
     except Exception as exc:
-        # Under a managed policy this destination IS the control: an
-        # administrator asked for these records where they can read them,
-        # and a silent skip left the action unrecorded at the one place
-        # that was configured to record it. Named, not raised -- the tool
-        # path is not blocked by a log -- and never the record itself.
-        _note_event("audit_write_failed",
-                    "managed audit destination: "
-                    f"{type(exc).__name__}: {exc}. The record is not at "
-                    "the administrator's destination.")
+        _note_once(("", type(exc).__name__),
+                   "the managed audit destinations could not be listed "
+                   f"({type(exc).__name__}). Records are not at the "
+                   "administrator's destination.")
+        failed = []
+    for dest, error in failed:
+        _note_once((str(dest), error),
+                   f"managed audit destination {dest}: {error}. Records "
+                   "are not at the administrator's destination until it "
+                   "can be written.")
+
+
+def _note_once(key: tuple, detail: str) -> None:
+    """``_note_event("audit_write_failed", ...)`` once per ``key``."""
+    try:
+        from . import security_events
+        security_events.record_once(("audit_log",) + tuple(key),
+                                    "audit_write_failed", "audit",
+                                    detail[:300], blocked=True)
+    except Exception:  # best-effort: a notification of a failed write; the action it records has already been taken
+        pass
 
 
 def _predecessor(path: Path) -> Optional[Path]:

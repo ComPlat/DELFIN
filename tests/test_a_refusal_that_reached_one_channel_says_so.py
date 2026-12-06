@@ -107,3 +107,102 @@ def test_a_working_managed_destination_records_no_failure(tmp_path, monkeypatch)
     audit_log.append({"tool": "bash", "decision": "allowed"}, log_path=path)
     assert written, "the managed destination received the record"
     assert not [e for e in SE.recent(20) if e.kind == "audit_write_failed"]
+
+
+# The cases above replace ``append_audit_line`` with a raising fake. The
+# real one caught every destination's failure itself ("Never raises";
+# ``except Exception: continue``), so the warning in ``audit_log.append``
+# fired for none of them -- measured 2026-12-06 with a destination under a
+# missing directory: no event. These use real files.
+
+def _no_write_dir(tmp_path):
+    import os
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    os.chmod(locked, 0o500)
+    return locked
+
+
+_ROOT = pytest.mark.skipif(
+    hasattr(__import__("os"), "geteuid") and __import__("os").geteuid() == 0,
+    reason="root writes into a read-only directory")
+
+
+@_ROOT
+def test_an_unwritable_managed_destination_is_named_once(tmp_path,
+                                                         monkeypatch):
+    import os
+    import delfin.agent.managed_policy as mp
+
+    locked = _no_write_dir(tmp_path)
+    dest = locked / "admin-audit.log"
+    monkeypatch.setattr(mp, "audit_destinations", lambda: [dest])
+    path = tmp_path / "audit.log"
+    try:
+        for i in range(5):
+            audit_log.append({"tool": "bash", "decision": "allowed",
+                              "command": f"ls {i}"}, log_path=path)
+    finally:
+        os.chmod(locked, 0o700)
+    assert not dest.exists()
+    assert len(path.read_text().splitlines()) == 5, "own log still written"
+    notes = [e for e in SE.recent(50) if e.kind == "audit_write_failed"]
+    assert len(notes) == 1, [e.detail for e in notes]
+    assert "PermissionError" in notes[0].detail
+    assert "admin-audit.log" in notes[0].detail
+
+
+@_ROOT
+def test_each_failing_destination_is_named(tmp_path, monkeypatch):
+    """One note per (destination, error type), so a second broken
+    destination is not hidden behind the first."""
+    import os
+    import delfin.agent.managed_policy as mp
+
+    locked = _no_write_dir(tmp_path)
+    good = tmp_path / "good.log"
+    bad = [locked / "a.log", locked / "b.log"]
+    monkeypatch.setattr(mp, "audit_destinations", lambda: [bad[0], good,
+                                                           bad[1]])
+    try:
+        for _ in range(3):
+            audit_log.append({"tool": "bash", "decision": "allowed"},
+                             log_path=tmp_path / "audit.log")
+    finally:
+        os.chmod(locked, 0o700)
+    assert len(good.read_text().splitlines()) == 3
+    notes = [e.detail for e in SE.recent(50) if e.kind == "audit_write_failed"]
+    assert len(notes) == 2, notes
+    assert any("a.log" in n for n in notes)
+    assert any("b.log" in n for n in notes)
+
+
+def test_an_unreadable_destination_list_is_named_once(tmp_path, monkeypatch):
+    """The policy itself raising: five appends, one note."""
+    import delfin.agent.managed_policy as mp
+
+    def boom():
+        raise RuntimeError("the policy could not be parsed")
+
+    monkeypatch.setattr(mp, "audit_destinations", boom)
+    for _ in range(5):
+        audit_log.append({"tool": "bash", "decision": "allowed"},
+                         log_path=tmp_path / "audit.log")
+    notes = [e for e in SE.recent(50) if e.kind == "audit_write_failed"]
+    assert len(notes) == 1, [e.detail for e in notes]
+    assert "RuntimeError" in notes[0].detail
+
+
+def test_a_writable_managed_destination_receives_every_line(tmp_path,
+                                                            monkeypatch):
+    """The control, with a real file."""
+    import delfin.agent.managed_policy as mp
+
+    dest = tmp_path / "admin" / "audit.log"
+    dest.parent.mkdir()
+    monkeypatch.setattr(mp, "audit_destinations", lambda: [dest])
+    for _ in range(3):
+        audit_log.append({"tool": "bash", "decision": "allowed"},
+                         log_path=tmp_path / "audit.log")
+    assert len(dest.read_text().splitlines()) == 3
+    assert not [e for e in SE.recent(20) if e.kind == "audit_write_failed"]

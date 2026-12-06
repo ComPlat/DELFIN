@@ -332,28 +332,50 @@ def _raise_alert(ev: SecurityEvent) -> None:
         pass
 
 
+#: Keys already reported once in this process (``_first_time``): a broken
+#: channel or a broken audit destination fails on every call, and naming
+#: it each time would flood the panel it reports into.
 _CHANNEL_FAILURES: set = set()
+
+
+def _first_time(key: tuple) -> bool:
+    """True the first time ``key`` is seen in this process."""
+    with _LOCK:
+        if key in _CHANNEL_FAILURES:
+            return False
+        _CHANNEL_FAILURES.add(key)
+    return True
+
+
+def record_once(key: tuple, kind: str, tool: str, detail: str, *,
+                blocked: bool = True) -> None:
+    """``record``, but only the first time ``key`` is seen in this process.
+    For a failure that repeats on every call (an unwritable destination);
+    ``key`` names what failed and how, e.g. (destination, error type).
+    Never raises."""
+    try:
+        if _first_time(("record_once",) + tuple(key)):
+            record(kind, tool, detail, blocked=blocked)
+    except Exception:  # best-effort: it reports a failed write; the action it reports on has already been taken
+        pass
 
 
 def _report_channel_failure(kind: str, error: str) -> None:
     """Note, once per (kind, error), that one refusal reached no second
     channel. Append-only: it cannot itself lose the ring entry the
-    caller already made."""
+    caller already made. Straight into the ring, not through ``record``:
+    ``record`` would report it to the same failing channel again."""
     global _SEQ
-    key = (str(kind), str(error))
     try:
+        if not _first_time((str(kind), str(error))):
+            return
         with _LOCK:
-            if key in _CHANNEL_FAILURES:
-                return
-            _CHANNEL_FAILURES.add(key)
             _SEQ += 1
             _EVENTS.append(SecurityEvent(
                 _SEQ, "audit_write_failed", "security_events",
                 f"{kind}: the denial report failed ({error}); the "
                 "refusal is in this panel only", True))
-    except Exception:  # best-effort: it reports a failed report; the refusal is already in the ring above
-
-        # is already in the ring above.
+    except Exception:  # best-effort: it reports a failed report; the refusal is already in the ring
         pass
 
 
@@ -432,6 +454,7 @@ def clear() -> None:
     with _LOCK:
         _EVENTS.clear()
         _ALERTED.clear()
+        _CHANNEL_FAILURES.clear()
         _DROPPED = 0
 
 
@@ -477,6 +500,6 @@ def format_panel_html(limit: int = 12) -> str:
 
 
 __all__ = [
-    "SecurityEvent", "record", "recent", "counts", "clear",
+    "SecurityEvent", "record", "record_once", "recent", "counts", "clear",
     "known_kinds", "set_listener", "format_panel_html",
 ]
