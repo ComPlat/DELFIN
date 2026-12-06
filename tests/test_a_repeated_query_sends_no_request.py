@@ -1,11 +1,16 @@
-"""A repeated query is answered from the cache and a turn's requests stay
-within a fixed budget (package wsresult, item 10).
+"""A repeated query is answered from the cache and costs no second request.
 
-The acceptance for item 10: a repeated query sends **0** requests, and N
-searches in one turn stay within a fixed request total. The limiter and
-cache to reuse live in ``source_apis`` (``_rate_limit``, ``_FETCH_LOCK``);
-this file holds the acceptance only, offline, with the resolver recorded
-like the other search suites do.
+The acceptance for item 10: a repeated query sends **0** requests. This file
+holds the acceptance only, offline, with the resolver recorded like the other
+search suites do.
+
+What it does NOT claim, and used to: that "N searches in one turn stay within
+a fixed request total". No such total existed -- ``_TURN_REQUEST_CAP`` was
+never set by the product, and the counter it read lived in a ContextVar that
+the gather workers only ever held a copy of (review 2026-12-05). The old
+assertion (``len(sent) <= 4 * 2``) passed with no cap at all, so it could not
+fail; the cap is removed and the false claim with it. The per-search deadline
+is the limit that does exist, and it has its own suite.
 """
 from __future__ import annotations
 
@@ -70,8 +75,22 @@ def test_the_cache_reports_what_it_answered(monkeypatch):
 
 
 def test_different_queries_still_reach_the_engine(monkeypatch):
+    """A second, DIFFERENT query is not answered from the cache.
+
+    The assertion is that the engine was asked again -- "more than 0" has the
+    input that fails it (a cache keyed on something a different query shares).
+    The old upper bound here (``<= 8``) could not fail with any cap set, so it
+    is replaced by the claim it was meant to be: the new query reached the
+    engine, and it answered.
+    """
     sent = _recorded_html(monkeypatch, [0])
     w.web_search("first question")
-    w.web_search("second question")
-    assert len(sent) > 0, "a different query must not be answered from the cache"
-    assert len(sent) <= 4 * 2, "two searches stayed within a fixed request total"
+    first_calls = len(sent)
+    assert first_calls > 0, sent
+
+    out = w.web_search("second question")
+
+    assert len(sent) > first_calls, (
+        "the different query was answered from the cache of the first: "
+        f"{len(sent)} requests)")
+    assert out.get("cached") is not True, out

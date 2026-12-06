@@ -25,6 +25,7 @@ install (no extra ``requests`` / ``beautifulsoup4`` dependency).
 from __future__ import annotations
 
 import contextvars
+import copy
 import functools
 import html as _html
 import http.client
@@ -483,15 +484,6 @@ def _fetch_bytes(url: str, timeout_s: int,
     empty result set, and the caller has to be able to tell those apart.
     ``headers`` are added to the request (a keyed engine's token).
     """
-    # The per-turn request cap (gap 10): every outgoing request counts here,
-    # whatever engine sent it, so N searches in one turn stay within a fixed
-    # total. Over the cap nothing is sent.
-    left = _turn_requests_left()
-    if left is not None and left <= 0:
-        raise RuntimeError(
-            f"the turn's request budget of {_TURN_REQUEST_CAP.get()} is spent")
-    with _CACHE_LOCK:
-        _TURN_REQUESTS.set(_TURN_REQUESTS.get() + 1)
     req = urllib.request.Request(
         url, headers={"User-Agent": _user_agent_for(url), "Accept": "text/html,*/*",
                       **(headers or {})}
@@ -570,14 +562,24 @@ def _section_start(html_text: str, fragment: str) -> int:
     bound then keeps -- on the ORCA manual's TD-DFT page the ``%tddft``
     keyword table sits at character 107,946 of 111,588, so reading from the
     top returned none of it.
+
+    The fragment is searched for AS WRITTEN. It used to go through
+    ``re.escape`` first and then into a plain ``str.find``, so every anchor
+    with a hyphen or a dot was searched as ``keyword\\-list`` /
+    ``sec\\.2`` -- a string no page contains. Measured 2026-12-05 through
+    ``web_fetch``: ``#tddft-and-related-methods``, ``#keyword-list`` and
+    ``#sec.2`` all came back ``section=False`` (the whole page), and only the
+    purely alphanumeric ``#id57`` worked. Sphinx ids are mostly such slugs, so
+    the section link was decoration on nearly every real manual page. Escaping
+    is not needed here at all: the forms below are literal substrings, and
+    the closing quote in each one is what keeps ``#id57`` off ``id="id570"``.
     """
     frag = urllib.parse.unquote(fragment or "").strip()
     if not frag:
         return -1
-    escaped = re.escape(frag)
     best = -1
     for form in _ANCHOR_FORMS:
-        at = html_text.find(form.format(frag=escaped))
+        at = html_text.find(form.format(frag=frag))
         if at != -1 and (best == -1 or at < best):
             best = at
     return best
@@ -705,30 +707,16 @@ _SEARCH_BUDGET: contextvars.ContextVar = contextvars.ContextVar(
     "delfin_web_search_budget", default=None)
 
 #: A repeated query is answered from this cache instead of the engine
-#: (measured gap 10: a repeated query sends 0 requests). Keyed on
+#: (measured: a repeated query sends 0 requests). Keyed on
 #: ``(query, max_results)`` -- the two inputs that change what is asked;
 #: ``timeout_s`` only changes how long the answer may take. Entries expire,
-#: so a second ask after the TTL reaches the engine again.
+#: so a second ask after the TTL reaches the engine again. Only a WHOLE
+#: answer is stored: a search that stopped at its time limit is not, because
+#: handing that back for five minutes would answer a retry with less than the
+#: retry could have found.
 _QUERY_CACHE: dict[tuple[str, int], tuple[float, dict]] = {}
 _QUERY_CACHE_TTL_S = 300.0
 _CACHE_LOCK = threading.Lock()
-
-#: How many requests one turn may send in total, beside each search's own
-#: time limit (measured gap 10: N searches in one turn stay within a fixed
-#: request total). Set per turn by the caller's wrapper; ``None`` means
-#: unlimited, as a helper called on its own.
-_TURN_REQUEST_CAP: contextvars.ContextVar = contextvars.ContextVar(
-    "delfin_web_turn_request_cap", default=None)
-_TURN_REQUESTS: contextvars.ContextVar = contextvars.ContextVar(
-    "delfin_web_turn_requests", default=0)
-
-
-def _turn_requests_left() -> int | None:
-    """Requests this turn may still send, or None when uncapped."""
-    cap = _TURN_REQUEST_CAP.get()
-    if cap is None:
-        return None
-    return max(0, cap - _TURN_REQUESTS.get())
 
 
 def _request_timeout(timeout_s: float) -> float | None:
@@ -1146,13 +1134,31 @@ def _manual_hits(query: str, timeout_s: int) -> list[dict]:
     index -- and the other sources are left to the path that always asked
     them; a merge that fanned out to six hosts would spend the search's one
     time limit on a question that was already answered.
+
+    Every fetch of the merge draws on the search's ONE time limit, like every
+    other request of the chain. It used to pass ``timeout_s`` straight on, so
+    each named manual got a fresh full timeout and the limit of the whole
+    call broke exactly where a general engine had already answered: with
+    every index server sleeping, "ORCA xtb crest censo conformer keywords"
+    took 3.00 s at ``timeout_s=1`` (limit 2 s) and about 45 s at the default
+    15 s. Measured 2026-12-05 through ``web_search``.
     """
     from . import search_sources as _ss
 
     def fetch(url, t):
+        # What is left of the search's limit, not the per-request timeout the
+        # manual helpers offer: ``t`` is the full ``timeout_s`` at this point,
+        # which is what made each manual a fresh budget of its own.
+        left = _request_timeout(timeout_s)
+        if left is None:
+            # Nothing is left: the request is not sent. The manual helpers
+            # treat an exception as "this manual did not answer", which is
+            # what happened -- not as a different kind of failure.
+            raise TimeoutError(
+                "the search's time limit is spent before " + url)
         if url.endswith(("searchindex.js", "search-data.json")):
-            return _fetch_index(url, t)
-        return _fetch_bytes(url, t)
+            return _fetch_index(url, left)
+        return _fetch_bytes(url, left)
 
     qterms = set(_ss.terms(query))
     hits: list[dict] = []
@@ -1234,14 +1240,14 @@ def web_search(query: str, *, max_results: int = 8,
     if _why:
         return {"error": f"refused to send this search query: {_why}. "
                          "Nothing was sent to any search engine."}
-    # A repeated query is answered from the cache: 0 requests sent
-    # (measured gap 10). The cached dict is copied, so a caller cannot
-    # mutate what the next caller sees.
+    # A repeated query is answered from the cache: 0 requests sent. What was
+    # stored is deep-copied, so a caller that edits the result list (a model
+    # trimming or reordering it) cannot change what the next caller is served.
     key = (query, max_results)
     with _CACHE_LOCK:
         hit = _QUERY_CACHE.get(key)
         if hit and hit[0] > time.monotonic():
-            return {**hit[1], "cached": True}
+            return {**copy.deepcopy(hit[1]), "cached": True}
         if hit:
             del _QUERY_CACHE[key]
     keyed_hits, keyed_source, keyed_error = _keyed_search(query, max_results, timeout_s)
@@ -1482,7 +1488,19 @@ def web_search(query: str, *, max_results: int = 8,
         note = (note + throttled).strip()
     if note:
         out["note"] = note
-    # Cache what was answered, so a repeated query sends nothing (gap 10).
-    with _CACHE_LOCK:
-        _QUERY_CACHE[key] = (time.monotonic() + _QUERY_CACHE_TTL_S, out)
+    # Cache what was answered, so a repeated query sends nothing -- but only a
+    # WHOLE answer. A search that stopped at its time limit may have missed the
+    # source that would have answered it, so caching it would answer a retry
+    # five minutes later with less than the retry could have found, and the
+    # retry would be told the result was cached.
+    #
+    # The entry is a SNAPSHOT, not this dict: handing the same object back to
+    # the first caller meant a caller that trimmed its result list (a model
+    # does) had already edited the cache when the next caller asked, whatever
+    # the read side copies. Measured 2026-12-05: emptying ``results`` on the
+    # first answer served the second caller one tampered entry.
+    if not _search_limit_reached():
+        with _CACHE_LOCK:
+            _QUERY_CACHE[key] = (time.monotonic() + _QUERY_CACHE_TTL_S,
+                                 copy.deepcopy(out))
     return out
