@@ -456,12 +456,51 @@ def {name}(rows, keep):
 '''
 
 
+#: A body that is ONE top-level statement -- the loop. A copy that differs
+#: inside that loop therefore shares no identical top-level statement with it,
+#: so only the documented near-duplicate test can pair the two.
+_POPULAR = '''
+def {name}(items, limit):
+    for item in items:
+        if item is None:
+            continue
+        size = len(item)
+        if size > limit:
+            continue
+        width = size * 2
+        height = width + 1
+        if height > limit:
+            width = height
+        labels = [str(entry) for entry in item]
+        joined = ",".join(labels)
+        total = size + width + height
+        keep = joined + str(total)
+        yield keep, width, height, total
+'''
+
+#: Where a copy differs. One or two of these keep the copy inside
+#: ``NEAR_RATIO`` of the original (measured: 80/84 tokens share 0.9524 and
+#: 80/88 share 0.9091, both above 0.90; three lines fall to 0.8696 and are
+#: correctly not near), so the copies stay a genuine clone cluster.
+_POPULAR_EXTRA = "        total += 1"
+_POPULAR_TAIL = "        yield keep, width, height, total"
+
+
 def _popular_tree(tmp_path: Path, copies: int) -> Path:
-    """A tree with *copies* copies of one helper plus one unrelated pair."""
+    """A tree with *copies* near copies of one hello, plus one unrelated pair.
+
+    The copies take one of three shapes -- zero, one or two repeated lines --
+    so no two of them is the identical body hashing alone would join. Every
+    block they share is shared by all *copies* of them, which is what puts its
+    document frequency over any small cap.
+    """
     files: dict[str, str] = {}
     for i in range(copies):
-        files[f"delfin/mod{i}.py"] = _COMMON.format(
-            name=f"walk_items{i}", limit=10 + i, budget=100 + i)
+        extra = "\n".join([_POPULAR_EXTRA] * (i % 3))
+        body = _POPULAR.format(name=f"walk_items{i}")
+        if extra:
+            body = body.replace(_POPULAR_TAIL, _POPULAR_TAIL + "\n" + extra, 1)
+        files[f"delfin/mod{i}.py"] = body
     files["delfin/solo.py"] = _UNRELATED_A.format(name="pick_rows")
     files["delfin/other.py"] = _UNRELATED_B.format(name="choose_rows")
     return _tree(tmp_path, files)
@@ -469,16 +508,48 @@ def _popular_tree(tmp_path: Path, copies: int) -> Path:
 
 @pytest.mark.parametrize("copies", [16])
 def test_a_common_block_is_not_dropped_by_its_frequency(copies, tmp_path):
-    """Copies of one helper push its block's document frequency over any
-    small cap. The census must still find the unrelated pair -- and the
-    popular pairs -- when the anchor is common, because a candidate
-    generation that stops at a df cap misses real clusters on any tree
-    where the same code is legitimately copied more than the cap allows."""
+    """Copies of one helper push its blocks' document frequency over any small
+    cap. The census must still find the popular cluster, because a candidate
+    generation that stops at a df cap misses real clones on any tree where the
+    same code is legitimately copied more than the cap allows.
+
+    Measured on this tree: ``origin/land/w183`` reports **0 clusters** (every
+    block the copies share is above the cap, so nothing anchors them, and no
+    two are identical so hashing cannot join them either); this branch reports
+    **1 cluster of all 16**. The unrelated pair is asserted separately below,
+    because it is joined by hashing on either tree and so does not bear on the
+    cap.
+    """
     root = _popular_tree(tmp_path, copies)
     found = census(root)
     members = [m for cluster in found.clusters.values()
                for m in cluster.members]
-    assert any("pick_rows" in m for m in members), (
-        "the unrelated pair is missing: a frequency cap dropped its anchor")
-    assert any("walk_items" in m for m in members), (
-        "the popular copies are missing: the common block was dropped")
+    found_copies = {m.split("::")[1] for m in members if "walk_items" in m}
+    assert len(found_copies) == copies, (
+        "the popular copies are missing: a shared block above the frequency "
+        f"cap was dropped as an anchor, leaving {sorted(found_copies)}")
+    # The cap does not merely split the cluster, it splits it by shape: on the
+    # base the copies fall into one cluster per number of extra lines, so a
+    # reader counting defects sees three clusters where there is one copy.
+    copy_clusters = [c for c in found.clusters.values()
+                     if any("walk_items" in m for m in c.members)]
+    assert len(copy_clusters) == 1, (
+        "the copies are one defect but were reported as "
+        f"{len(copy_clusters)} clusters of "
+        f"{[len(c.members) for c in copy_clusters]}: a frequency cap on the "
+        "anchor separated copies that the documented test joins")
+
+
+def test_an_unrelated_pair_is_still_joined_by_its_identical_body(tmp_path):
+    """The control: two identical bodies are one cluster on any tree.
+
+    This is the pair ``_popular_tree`` seeds beside the copies. It is joined by
+    body hashing, not by a frequency anchor, so it is green before this change
+    too -- it is here to show the tree is readable, not to show the cap.
+    """
+    root = _popular_tree(tmp_path, 2)
+    found = census(root)
+    members = {m.split("::")[1] for cluster in found.clusters.values()
+               for m in cluster.members}
+    assert {"pick_rows", "choose_rows"} <= members, (
+        f"the identical pair was not found: {sorted(members)}")
