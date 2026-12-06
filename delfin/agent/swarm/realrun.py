@@ -350,7 +350,7 @@ def provider_endpoint(provider: str) -> str:
             return str(_mc._KIT_BASE_URL)
         if p == "blablador":
             return str(_mc._BLABLADOR_BASE_URL)
-    except Exception:
+    except Exception:  # fail-closed: '' is 'endpoint unknown': the cage then has nowhere to forward to and the run is not started
         return ""
     return _FIXED_ENDPOINTS.get(p, "")
 
@@ -1023,6 +1023,6 @@ def sweep_stale_run_dirs(*, max_age_s: float = STALE_SECONDS, tmp=None, now=None
             remove_tree(p)
             if not os.path.lexists(p):
                 removed.append(p)
-    except Exception:
+    except Exception:  # best-effort: housekeeping of leftover temp trees; a failure removes nothing
         pass
     return removed

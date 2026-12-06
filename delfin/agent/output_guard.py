@@ -239,7 +239,7 @@ def scrub_secrets(text: str, *, exact_only: bool = False,
         for secret in sorted(set(exact_values), key=len, reverse=True):
             if secret in text:
                 text = text.replace(secret, "[redacted:credential]")
-    except Exception:
+    except Exception:  # fail-closed: the decision caller uses scrub_secrets_certified, which withholds on failure; this function only promises never to raise
         pass
     if exact_only:
         return text
@@ -365,7 +365,7 @@ def _load_config() -> dict:
         cfg = agent_cfg.get("output_guard", {}) or {}
         if isinstance(cfg, dict):
             return cfg
-    except Exception:
+    except Exception:  # best-effort: falls back to the defaults, and the defaults are the guarded ones
         pass
     return {}
 
@@ -391,15 +391,42 @@ def run_output_guards(text: str, *, config: dict | None = None) -> GuardResult:
     guarded = text
 
     if config.get("redact_secrets", True):
+        failed: list = []
         try:
-            guarded = _redact_secrets(guarded, findings)
-        except Exception:
-            guarded = text  # never return a half-broken mutation
+            guarded = _redact_secrets(guarded, findings, failed=failed)
+        except Exception as exc:  # fail-closed: the fallback is WITHHELD plus a finding, i.e. the answer is not released
+            # The redactor did not run at all. Returning ``text`` here
+            # put the FINAL ANSWER into the transcript unredacted -- the
+            # one outcome a guard on the way out cannot have. Withheld
+            # text is what a caller can act on; ``changed`` is then True,
+            # so the engine stores the marker instead of the raw answer.
+            return GuardResult(
+                text=WITHHELD, findings=findings + [{
+                    "check": "secret_redaction_failed",
+                    "detail": f"{type(exc).__name__}: the shape scan did "
+                              "not run, so the answer is withheld"}],
+                changed=True)
+        if failed:
+            # Passes that raised examined nothing, so a whole class of
+            # secret was never looked for. Returning the partly scrubbed
+            # text would report "clean" about a class nobody scanned; the
+            # answer is withheld instead, as scrub_secrets_certified does
+            # for a decision caller. The kinds are named, never the text.
+            return GuardResult(
+                text=WITHHELD, findings=findings + [{
+                    "check": "secret_redaction_failed",
+                    "detail": "pass(es) did not run: "
+                              + ", ".join(sorted(set(failed)))}],
+                changed=True)
 
     try:
         _scan_absolutes(guarded, findings)
-    except Exception:
-        pass
+    except Exception as exc:
+        # Report-only scanner, but a silent skip made "no absolute claim"
+        # and "the scan did not run" the same answer.
+        findings.append({
+            "check": "absolute_certainty_unscanned",
+            "detail": f"{type(exc).__name__}: the scan did not run"})
 
     return GuardResult(text=guarded, findings=findings,
                        changed=guarded != text)

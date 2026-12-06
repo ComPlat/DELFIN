@@ -103,49 +103,77 @@ _CGNAT_NET = ipaddress.ip_network("100.64.0.0/10")
 _MAX_QUERY_CHARS = 2000
 
 
+class _HeldValues(list):
+    """The held credential values, and ``problem``: why the list may be
+    incomplete -- "" when every store was read, ``"store"`` when a store
+    exists and could not be read, else the type of the error the lookup
+    raised.
+
+    A list, because the value consumers (``scrub_secrets``, the OTLP
+    export, the bug report, the lander) and every test that injects a
+    credential through :func:`_known_secret_values` use it as one; with the
+    reason attached, because a bare empty list was both "nothing is held"
+    and "could not look". The reason was a process-global set by whichever
+    lookup ran last, and the completeness a second store read (review
+    2026-12-06); ``held_secret_values_complete`` returns both at once.
+    """
+
+    problem = ""
+
+
 def _known_secret_values() -> list[str]:
     """The values of every credential DELFIN holds (file, keyring and
     well-known env), for an exact-match egress check and for scrub_secrets
     on every tool result. Never raises; short values ignored.
 
     The single seam for the VALUES: a test that injects a credential
-    replaces this one function. Whether every store could be read is a
-    separate question, :func:`_secret_lookup_complete`.
+    replaces this one function (a plain list then reads as complete). The
+    list carries why it may be incomplete (``_HeldValues.problem``), from
+    the same single read of the stores.
     """
-    out: list[str] = []
+    out = _HeldValues()
     try:
-        from .credentials import _WELL_KNOWN_KEYS, held_secret_values
-        for val in held_secret_values():
+        from .credentials import _WELL_KNOWN_KEYS, held_secret_values_complete
+        held, complete = held_secret_values_complete()
+        if not complete:
+            out.problem = "store"
+        for val in held:
             if isinstance(val, str) and len(val) >= 12:
                 out.append(val)
         for name in _WELL_KNOWN_KEYS:
             val = os.environ.get(name, "")
             if len(val) >= 12:
                 out.append(val)
-    except Exception:
-        pass
+    except Exception as exc:
+        # Not best-effort: the caller's verdict is what leaves the machine.
+        out.problem = type(exc).__name__
     return out
 
 
 def _secret_lookup_complete() -> bool:
     """Whether every credential store could be READ on this machine.
 
-    A separate question from :func:`_known_secret_values`, and
-    deliberately a separate function: an empty value list means "nothing
-    to remove" for a store that is absent and "I could not look" for one
-    that exists and cannot be read, and a caller whose verdict is a
-    security decision has to tell those apart. Keeping it apart also
-    leaves the value lookup as the single seam a test replaces -- one
-    fact, one function.
-
-    Never raises; an exception anywhere in the lookup is itself an
-    incomplete answer.
+    For callers that take the values from :func:`_known_secret_values` and
+    ask this separately (``output_guard.scrub_secrets_certified``, the
+    lander); those still read the stores twice. ``outbound_secret_reason``
+    reads ``problem`` off the values instead. Never raises; an exception
+    anywhere in the lookup is itself an incomplete answer.
     """
     try:
         from .credentials import held_secret_values_complete
         return held_secret_values_complete()[1]
-    except Exception:
+    except Exception:  # fail-closed: False is 'the held secrets could not be read', which makes outbound_secret_reason refuse the request
         return False
+
+
+def _unchecked_reason(problem: str) -> str:
+    """The refusal for a held-value lookup that did not complete."""
+    if problem == "store":
+        return ("a credential store exists and could not be read, so this "
+                "cannot be checked against the credentials DELFIN holds "
+                "(repair or remove ~/.delfin/credentials.json)")
+    return (f"the lookup of the credentials DELFIN holds failed ({problem}), "
+            "so this cannot be checked against them")
 
 
 def outbound_secret_reason(text: str) -> Optional[str]:
@@ -173,24 +201,35 @@ def outbound_secret_reason(text: str) -> Optional[str]:
         decoded = urllib.parse.unquote_plus(raw)
     except Exception:
         decoded = raw
-    for secret in _known_secret_values():
+    held = _known_secret_values()
+    for secret in held:
         if secret in raw or secret in decoded:
             return "it contains a credential DELFIN holds"
-    if not _secret_lookup_complete():
-        return ("a credential store exists and could not be read, so this "
-                "cannot be checked against the credentials DELFIN holds "
-                "(repair or remove ~/.delfin/credentials.json)")
+    problem = getattr(held, "problem", "")
+    if problem:
+        return _unchecked_reason(problem)
     try:
         from .output_guard import _redact_secrets
         findings: list = []
-        _redact_secrets(decoded, findings)
+        failed: list = []
+        _redact_secrets(decoded, findings, failed=failed)
         if findings:
             return "it contains something shaped like a secret (key, token or password)"
-    except Exception:
-        pass
+        if failed:
+            # A pass that raised examined nothing. Reporting "clean" would
+            # send an unexamined class of secret off the machine.
+            return ("its secret-shape scan did not finish ("
+                    f"{', '.join(sorted(set(failed)))}), so this cannot be "
+                    "checked against key, token and credential shapes")
+    except Exception as exc:
+        return (f"its secret-shape scan could not run "
+                f"({type(exc).__name__}), so this cannot be checked against "
+                "key, token and credential shapes")
     try:
         query = urllib.parse.urlparse(raw).query
     except Exception:
+        # Not a decision: a URL whose query cannot be parsed carries no
+        # over-long query, and every other pass above still ran.
         query = ""
     if len(query) > _MAX_QUERY_CHARS:
         return f"its query string is {len(query)} characters, too long to be a lookup"
@@ -517,7 +556,7 @@ def _html_to_text(body: bytes) -> str:
     """Minimal HTML → plain text. Drops <script>/<style> and tags."""
     try:
         text = body.decode("utf-8", errors="replace")
-    except Exception:
+    except Exception:  # best-effort: the body of a fetch that already succeeded; an empty page cannot pass a gate
         return ""
     # Strip script + style first (their contents are not user-readable).
     #
@@ -679,7 +718,7 @@ def _openalex_search(query: str, max_results: int, timeout_s: int) -> list[dict]
             return []
         body = _fetch_bytes(url, t)[0]
         data = json.loads(body.decode("utf-8", errors="replace"))
-    except Exception:
+    except Exception:  # best-effort: one index in a chain whose caller reports its sources
         return []
     hits: list[dict] = []
     for w in (data.get("results") or []):
@@ -718,7 +757,7 @@ def _wikipedia_fulltext(query: str, lang: str, max_results: int,
             return []
         body = _fetch_bytes(url, t)[0]
         found = json.loads(body.decode("utf-8", errors="replace"))["query"]["search"]
-    except Exception:
+    except Exception:  # best-effort: one source of the same chain
         return []
     hits: list[dict] = []
     for item in found if isinstance(found, list) else []:
@@ -781,7 +820,7 @@ def _wikipedia_titles(query: str, max_results: int, timeout_s: int) -> list[dict
         body = _fetch_bytes(url, t)[0]
         data = json.loads(body.decode("utf-8", errors="replace"))
         titles, descs, links = data[1], data[2], data[3]
-    except Exception:
+    except Exception:  # best-effort: one source of the same chain
         return []
     hits: list[dict] = []
     for title, desc, link in zip(titles, descs, links):
@@ -811,7 +850,7 @@ def _ddg_instant_answer(query: str, timeout_s: int) -> list[dict]:
     try:
         body, _ctype = _fetch_bytes(url, t)
         data = json.loads(body.decode("utf-8", errors="replace"))
-    except Exception:
+    except Exception:  # best-effort: the docstring promises an empty answer
         return []
     out: list[dict] = []
     abstract = (data.get("AbstractText") or "").strip()
@@ -855,7 +894,7 @@ def _credential(name: str) -> str:
     try:
         from .credentials import load_credential
         return str(load_credential(name) or "").strip()
-    except Exception:
+    except Exception:  # best-effort: decides which keyed engine runs, not whether a request may leave: the egress gate runs regardless
         return ""
 
 
