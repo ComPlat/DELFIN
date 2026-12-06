@@ -260,6 +260,11 @@ class SlurmJobBackend(JobBackend):
         cores. A DELFIN job (no inp_file) reads CONTROL.txt, so there it comes
         first. Whatever is still missing falls back to the other source, then
         to the caller's values.
+
+        Returns ``(pal, memory_mb, maxcore)``: the memory SLURM is asked for
+        (``job_memory_mb``, room above PAL x maxcore) and the maxcore the job
+        runs with. The two differ on purpose; dividing the memory back by
+        PAL handed ORCA the room as maxcore and used it up again.
         """
         pal_used = None
         maxcore_used = None
@@ -309,7 +314,7 @@ class SlurmJobBackend(JobBackend):
             maxcore_used = int(maxcore)
 
         mem_used = job_memory_mb(pal_used, maxcore_used)
-        return pal_used, mem_used
+        return pal_used, mem_used, int(maxcore_used)
 
     def _append_tool_exports(self, env_vars: str) -> str:
         # Compute all tool env vars: DELFIN_*_BINARY + XTB4STDAHOME, STD2HOME, TURBODIR
@@ -741,8 +746,8 @@ class SlurmJobBackend(JobBackend):
         if co2_species_delta is not None:
             env_vars += f',DELFIN_CO2_SPECIES_DELTA={co2_species_delta}'
 
-        pal_used, mem_used = self._resolve_resources(job_dir, pal=pal, maxcore=maxcore)
-        maxcore_used = max(1, int(mem_used) // max(1, int(pal_used)))
+        pal_used, mem_used, maxcore_used = self._resolve_resources(
+            job_dir, pal=pal, maxcore=maxcore)
         env_vars += f',DELFIN_PAL={pal_used},DELFIN_MAXCORE={maxcore_used}'
         env_vars = self._append_extra_env(env_vars, extra_env)
         env_vars = self._append_tool_exports(env_vars)
@@ -865,7 +870,7 @@ class SlurmJobBackend(JobBackend):
         if inp_file:
             env_vars += f',DELFIN_INP_FILE={inp_file}'
 
-        pal_used, mem_used = self._resolve_resources(
+        pal_used, mem_used, _maxcore = self._resolve_resources(
             job_dir, inp_file=inp_file, pal=pal, maxcore=maxcore,
         )
         env_vars = self._append_tool_exports(env_vars)

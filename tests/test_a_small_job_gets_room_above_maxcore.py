@@ -63,10 +63,10 @@ def test_the_dashboard_asks_the_rule_for_an_orca_input(tmp_path):
     backend = SlurmJobBackend(submit_templates_dir=tmp_path)
     (tmp_path / "one.inp").write_text(
         "! PBE0 OPT def2-SVP\n%pal\n  nprocs 1\nend\n%maxcore 6000\n* xyz 0 1\nH 0 0 0\n*\n")
-    assert backend._resolve_resources(str(tmp_path), inp_file="one.inp") == (1, 8000)
+    assert backend._resolve_resources(str(tmp_path), inp_file="one.inp") == (1, 8000, 6000)
     (tmp_path / "one.inp").write_text(
         "! PBE0 OPT def2-SVP\n%pal\n  nprocs 40\nend\n%maxcore 6000\n* xyz 0 1\nH 0 0 0\n*\n")
-    assert backend._resolve_resources(str(tmp_path), inp_file="one.inp") == (40, 240000)
+    assert backend._resolve_resources(str(tmp_path), inp_file="one.inp") == (40, 240000, 6000)
 
 
 def test_delfin_step_asks_what_the_dashboard_asks(fake_sbatch, tmp_path):
@@ -88,3 +88,33 @@ def test_the_tools_runtime_asks_what_the_dashboard_asks(fake_sbatch, tmp_path):
                                work_dir=tmp_path / "wd", slurm_time="1h")
     script = (tmp_path / "wd" / "submit.sh").read_text()
     assert "#SBATCH --mem=8000M" in script
+
+
+@pytest.mark.parametrize("mode,pal,maxcore", [("fukui", 4, 3000), ("guppy", 1, 6000),
+                                              ("delfin", 12, 3000)])
+def test_the_room_is_asked_for_and_not_handed_to_orca(tmp_path, mode, pal, maxcore):
+    """SLURM gets the room above PAL x maxcore; the job keeps its maxcore.
+
+    Review 2026-12-06: ``submit_delfin`` divided the enlarged memory back by
+    PAL, so DELFIN_MAXCORE became 4000 for maxcore 3000 at PAL 4 (and 8000
+    for 6000 at PAL 1) and ORCA filled the room it was meant to leave.
+    """
+    from unittest.mock import patch
+    from types import SimpleNamespace
+    from delfin.dashboard.backend_slurm import SlurmJobBackend
+    from delfin.slurm_submit import job_memory_mb
+    calls = []
+
+    def fake_run(cmd, *args, **kwargs):
+        calls.append((cmd, kwargs.get("env") or {}))
+        out = "Submitted batch job 9\n" if cmd[0] == "sbatch" else "JobId=9 JobState=RUNNING"
+        return SimpleNamespace(returncode=0, stdout=out, stderr="")
+
+    backend = SlurmJobBackend(str(tmp_path), slurm_profile="custom-cluster")
+    with patch("delfin.dashboard.backend_slurm.subprocess.run", side_effect=fake_run), \
+         patch("delfin.dashboard.backend_slurm.time.sleep"):
+        backend.submit_delfin(job_dir=str(tmp_path), job_name="x", mode=mode,
+                              time_limit="01:00:00", pal=pal, maxcore=maxcore)
+    cmd, env = next(c for c in calls if c[0][0] == "sbatch")
+    assert env.get("DELFIN_MAXCORE") == str(maxcore), env.get("DELFIN_MAXCORE")
+    assert f"--mem={job_memory_mb(pal, maxcore)}M" in cmd, cmd
