@@ -76,6 +76,31 @@ also permits 3.10, but nothing verifies it — do not rely on it.
 - **Outputs get large.** Hundreds of MB is normal. Read a bounded tail, never
   the whole file.
 
+## ChemDarwin's foundation
+
+ChemDarwin is a molecule GA with two packages that a colleague's swarm
+extends. The rules for both are in
+[docs/design/chemdarwin.md](docs/design/chemdarwin.md); in short:
+
+- **The search** (`delfin/chemdarwin/`) is seams plus one working path:
+  `delfin chemdarwin run`. The measurement seams (`delfin/agent/chemdarwin/`)
+  are `delfin-agent chemdarwin oracle` and `... bench`. One entry point per
+  verb — do not add a verb to both.
+- **A contribution is one class, one decorator, and the conformance suite.**
+  Register it with `register_operator` / `register_oracle` /
+  `register_selector` and pass
+  `pytest tests/test_chemdarwin_conformance.py`, which is parametrised over
+  the registries. Do not edit `run.py` to accommodate a new piece.
+- **The budget, the cache and the failure rule are not yours to reimplement.**
+  An oracle writes `score` and nothing else; `BudgetedOracle` enforces the
+  rest, once, for every oracle alike.
+- **A new test binds to DELFIN, not to the machine.** Pass a fake runner
+  unless the test is about the real adapter, and assert the documented
+  outcome rather than skipping when xTB happens to be absent.
+- **An oracle that runs a binary says where it writes.** It takes the
+  destination as an argument and refuses without one; the alternative, a cwd
+  default, has already scattered a real xTB run into a checkout.
+
 ## Style
 
 `ruff` and `black` are configured in `pyproject.toml`. The lint job in CI is

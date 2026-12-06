@@ -269,6 +269,15 @@ def configure_parser(
     wsub.add_parser("clear-stop", help="Lift an emergency stop (a person's decision)")
     w = wsub.add_parser("friction", help="What the members ran into, counted")
     w.add_argument("runs", nargs="*")
+    wsub.add_parser(
+        "capacity",
+        help="Per model: live, cap, refused share, give-ups, last decision",
+        description=("One row per model: how many members it is running, the "
+                     "cap that binds it (agent.swarm.model_caps and the cap "
+                     "decided from what its members measured), the share of its "
+                     "calls the endpoint refused, the members that gave up after "
+                     "their last retry, and why its cap is what it is "
+                     "(delfin/agent/swarm/capacity.py)."))
     w = wsub.add_parser("guard", help="Install or remove the tick (scheduler or systemd)")
     w.add_argument("action", choices=("install", "remove"))
     w.add_argument("--every", type=int, default=1, help="Minutes between ticks")
@@ -291,6 +300,46 @@ def configure_parser(
     w.add_argument("member", help="The member whose worktree is tested")
     w.add_argument("--base", default="origin/main",
                    help="The ref the control side runs on (default: origin/main)")
+    w = wsub.add_parser("rework",
+                        help="Compose and start the rework wave a review verdict "
+                             "asks for (the operator's recipe, as code)",
+                        description="delfin/agent/swarm/rework.py: at most 4 findings "
+                                    "per package grouped by file, base = origin/<the "
+                                    "PR's branch>, the roster from "
+                                    "agent.swarm.rework_roster, priority from the "
+                                    "record (12, or 14 for a blocking containment "
+                                    "finding). A second REWORK verdict is CLOSED only "
+                                    "with --close: a person's command.")
+    w.add_argument("pr", help="The PR number the review record belongs to")
+    w.add_argument("--record", default="", help="Path to the review-findings record "
+                                            "(default: <waves_root>/reviews/<pr>.json)")
+    w.add_argument("--repo", default=".", help="The git repository (default: here)")
+    w.add_argument("--dry-run", action="store_true",
+                   help="Compose the wave and print it; start nothing, close nothing")
+    w.add_argument("--close", action="store_true",
+                   help="Close the PR: a person's decision, for a record that "
+                        "collected its second REWORK verdict. Without it the tick "
+                        "only recommends closing")
+    w = wsub.add_parser("review-record",
+                        help="Write the review-findings record a rework wave is "
+                             "composed from (the reviewer's own pen)",
+                        description="delfin/agent/swarm/rework.py: writes "
+                                    "<waves_root>/reviews/<pr>.json, 0600 and atomically, "
+                                    "validated by the recipe that reads it. The verdict "
+                                    "is appended to the record already there, so a "
+                                    "second REWORK is the second line of the file.")
+    w.add_argument("pr", help="The PR number the review is about")
+    w.add_argument("--verdict", required=True,
+                   choices=("MERGE", "MERGE AFTER SMALL FIXES", "REWORK"),
+                   help="This review's overall decision")
+    w.add_argument("--findings", required=True,
+                   help="A JSON file with the findings (a list, or an object with "
+                        "findings, probes, branch and priority)")
+    w.add_argument("--branch", default="",
+                   help="The PR's branch, which is the wave's base (default: the "
+                        "record's own, or the file's)")
+    w.add_argument("--path", default="",
+                   help="Write the record here instead of <waves_root>/reviews/")
     w = wsub.add_parser("land-pcov",
                         help="Run the lander's patch-coverage hint: the lines the "
                              "branch adds that no consuming test runs (a hint for "
@@ -362,6 +411,50 @@ def _cmd_wave(args: argparse.Namespace) -> int:
     if verb == "land-test":
         from .swarm import land
         return _cmd_land_test(args, land)
+    if verb == "rework":
+        from .swarm import rework
+        from .swarm import wave as _wave
+        try:
+            rec = rework.load_record(args.pr, path=args.record or None)
+            run = rework._rework_run(args.pr)
+            if args.close:
+                if rework.rework_verdicts(rec) < 2:
+                    print(json.dumps({"error": (
+                        f"PR {args.pr} has not failed its second review "
+                        f"({rework.rework_verdicts(rec)} REWORK verdict(s)); closing "
+                        "it is not what the recipe asks for")}, indent=1))
+                    return 1
+                closed = _close_or_answer(rework, rec, run, args)
+                return 0 if closed else 1
+            if args.dry_run:
+                out = rework.compose_from_record(run, rec, repo=args.repo)
+            else:
+                out = rework.start_from_record(run, rec, repo=args.repo)
+        except (rework.RecordError, _wave.WaveError) as exc:
+            # A wave this recipe will not compose is answered, never a
+            # traceback: the refusal names the setting or the record a person
+            # has to change, and that text is the whole point of it.
+            print(json.dumps({"error": str(exc)}, indent=1))
+            return 1
+        print(json.dumps(out, indent=1, default=str))
+        return 0
+    if verb == "review-record":
+        from .swarm import rework
+        try:
+            findings = json.loads(Path(args.findings).read_text())
+        except (OSError, ValueError) as exc:
+            print(f"cannot read the findings: {exc}")
+            return 2
+        try:
+            written = rework.write_record(args.pr, args.verdict, findings,
+                                          branch=args.branch,
+                                          path=args.path or None)
+        except rework.RecordError as exc:
+            print(json.dumps({"error": str(exc)}, indent=1))
+            return 1
+        print(json.dumps({"written": str(written), "pr": args.pr,
+                          "verdict": args.verdict}, indent=1))
+        return 0
     if verb == "land-pcov":
         return _cmd_land_pcov(args)
     if verb == "start":
@@ -422,6 +515,8 @@ def _cmd_wave(args: argparse.Namespace) -> int:
         out = M.h_clear_stop()
     elif verb == "friction":
         out = M.h_friction(args.runs or None)
+    elif verb == "capacity":
+        out = M.h_capacity()
     elif verb == "guard":
         out = (M.h_guard_install(args.every, args.systemd) if args.action == "install"
                else M.h_guard_remove())
@@ -768,6 +863,27 @@ def _cmd_merge(args: argparse.Namespace) -> int:
     print(f"  {plan['checkout_command']}")
     print(f"  {plan['merge_command']}")
     return 0
+
+
+def _close_or_answer(rework, rec: dict, run: str, args: argparse.Namespace) -> bool:
+    """Close the PR, and when the forge CLI cannot be run at all, say so.
+
+    ``close_pr`` shells out to ``gh``; on a host without it ``subprocess.run``
+    raises ``FileNotFoundError`` and the command answers with a traceback
+    instead of its own JSON. The failure is reported the way every other one
+    in this body is -- one ``error`` key and a non-zero exit -- because an
+    operator on a machine without the forge still needs to read what happened.
+    """
+    try:
+        closed = rework.close_pr(rec, repo=args.repo)
+    except FileNotFoundError as exc:
+        missing = getattr(exc, "filename", None) or "the forge CLI"
+        print(json.dumps({"error": (
+            f"cannot close PR {args.pr}: {missing} is not installed or not on "
+            "PATH; the record is unchanged and the branch is kept")}, indent=1))
+        return False
+    print(json.dumps(rework.record_close(run, rec, closed), indent=1))
+    return closed
 
 
 def _cmd_land_test(args: argparse.Namespace, land) -> int:
