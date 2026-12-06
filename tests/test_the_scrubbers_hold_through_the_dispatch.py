@@ -152,3 +152,17 @@ def test_the_old_names_are_the_moved_ones():
     assert api_client._redact_tool_result is scrub._redact_tool_result
     assert api_client._SECRET_ENV_NAMES is scrub._SECRET_ENV_NAMES
     assert api_client._SECRET_ENV_MARKERS is scrub._SECRET_ENV_MARKERS
+
+
+def test_no_call_site_in_api_client_bypasses_the_scrub_module():
+    """Every redaction call in api_client goes through ``scrub``, so a patch
+    there reaches all of them. The dispatch test above reaches one call site;
+    a bare ``_redact_tool_result(...)`` at any of the others would keep a
+    patched redactor from applying there (review of step 1, 2026-12-06)."""
+    import ast
+    from pathlib import Path
+    src = Path(__file__).resolve().parents[1] / "delfin" / "agent" / "api_client.py"
+    bare = [n.lineno for n in ast.walk(ast.parse(src.read_text()))
+            if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+            and n.func.id == "_redact_tool_result"]
+    assert bare == [], f"bare _redact_tool_result calls at api_client.py lines {bare}"
