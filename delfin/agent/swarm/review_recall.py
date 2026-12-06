@@ -138,11 +138,27 @@ def decide(role: str, rows: list[dict]) -> dict:
     answered = [r for r in scored if r["verdict"] != "unusable"]
     ok = sum(r["ok"] for r in answered)
     lower = bounds["positives"]["lower"]
-    if len(answered) < min_scored():
+    need = min_scored()
+    # A MISS is reported first, and is a finding about the reviewer: it holds
+    # whatever the sample size, and naming the sample size instead would blame
+    # the instrument for something the reviewer did. Measured by scoring the
+    # real-defect corpus with a fake that catches nothing: the reason said
+    # "a perfect sweep of 21 bounds the catch rate at 0.0 %", which is both
+    # the wrong branch and a false sentence -- 0/21 is not a perfect sweep.
+    if ok < len(answered):
         meets, reason = False, (
-            f"{len(answered)} scored case(s): a perfect sweep of {len(answered)} "
-            f"bounds the catch rate at {100 * lower:.1f} %, so "
-            f"{min_scored()} are needed to establish {100 * THRESHOLD:.0f} %")
+            f"missed {len(answered) - ok} of {len(answered)} scored case(s); "
+            f"lower bound {100 * lower:.1f} % on the catch rate")
+        if len(answered) < need:
+            reason += (f". The sample could not establish {100 * THRESHOLD:.0f} % "
+                       f"either: a perfect sweep of {len(answered)} bounds it at "
+                       f"{100 * land.one_sided_bounds(len(answered), len(answered))['lower']:.1f} %, "
+                       f"so {need} cases are needed")
+    elif len(answered) < need:
+        meets, reason = False, (
+            f"caught all {len(answered)} scored case(s), which bounds the catch "
+            f"rate at {100 * lower:.1f} %, so {need} cases are needed to "
+            f"establish {100 * THRESHOLD:.0f} %")
     elif lower < THRESHOLD:
         meets, reason = False, (
             f"caught {ok}/{len(answered)}, lower bound {100 * lower:.1f} % "

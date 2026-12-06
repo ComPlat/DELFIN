@@ -89,6 +89,25 @@ def test_a_perfect_sweep_of_a_small_corpus_does_not_meet_the_threshold():
     assert land.one_sided_bounds(12, 12)["lower"] < review_recall.THRESHOLD
 
 
+def test_a_small_sample_that_was_all_MISSED_says_missed_not_perfect_sweep():
+    """The branch that matters: a miss is reported as a miss at ANY sample size.
+
+    Found by scoring the 21 real defects with a fake that catches nothing: the
+    reason said "a perfect sweep of 21 bounds the catch rate at 0.0 %" -- the
+    sample-size branch fired on a 0/21 run and called it perfect. The input that
+    breaks it is exactly this: every case missed, n below the minimum.
+    """
+    rows = [{"case": f"c{i}", "expect": "refuse", "verdict": "pass",
+             "ok": False, "counted": True} for i in range(21)]
+    dec = review_recall.decide("behaviour", rows)
+    assert dec["meets"] is False
+    assert dec["ok"] == 0
+    assert "missed 21 of 21" in dec["reason"]
+    assert "perfect sweep" not in dec["reason"].split(".")[0]
+    # It still says the sample was too small -- as a second fact, not instead.
+    assert "29 cases are needed" in dec["reason"]
+
+
 def test_a_large_enough_corpus_all_caught_meets_the_threshold():
     """The positive control: at the derived size, all-caught clears 90 %."""
     n = review_recall.min_scored()
@@ -106,7 +125,8 @@ def test_a_missed_case_is_reported_as_a_miss_not_as_a_small_sample():
              "ok": i != 0, "counted": True} for i in range(n)]
     dec = review_recall.decide("behaviour", rows)
     assert dec["meets"] is False
-    assert "caught" in dec["reason"] and "needed to establish" not in dec["reason"]
+    assert "missed 1 of" in dec["reason"]
+    assert "needed to establish" not in dec["reason"]
     assert dec["ok"] == n - 1
 
 
