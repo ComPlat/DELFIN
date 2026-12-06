@@ -137,15 +137,30 @@ _GATE_SELF_PATHS = (
     "tests/conftest.py",
     "tests/test_rt",                      # every RT / RTX regression suite
     "tests/test_a_wave_branch_lands_through_the_review_gate.py",
+    # Pins the sibling-branch record (wave.py, a library module whose other
+    # tests are not pins); named here because the import rule does not reach it.
+    "tests/test_a_branch_another_member_moved_is_recorded.py",
     ".github/workflows/",
 )
 
 
+#: The modules whose tests pin the gate's DECISION: the land stage itself
+#: and the checks it runs. A test importing one of them is the proof the gate
+#: is judged by. Library modules the gate also uses (wave, output_guard,
+#: web_tools, safe_git, untrusted) stay self paths -- a branch cannot change
+#: them -- but their tests are every-day work: counting those as pins made
+#: about 200 test files unchangeable by any member branch (2026-12-06).
+_PIN_PREFIXES = ("delfin/agent/swarm/land", "delfin/agent/swarm/stages",
+                 "delfin/agent/swarm/branch_cage", "delfin/agent/swarm/member_files",
+                 "delfin/agent/swarm/realrun", "delfin/agent/swarm/patch_coverage",
+                 "delfin/agent/reversibility")
+
+
 def _gate_modules(self_paths) -> tuple[str, ...]:
-    """The dotted module names of the ``delfin/`` Python files among
+    """The dotted module names of the gate's decision files among
     *self_paths*: what a test imports when it pins the gate."""
     return tuple(p[:-3].replace("/", ".") for p in self_paths
-                 if p.startswith("delfin/") and p.endswith(".py"))
+                 if p.startswith(_PIN_PREFIXES) and p.endswith(".py"))
 
 
 def _pins_the_gate(wt: Path, rev: str, path: str, modules) -> bool:
