@@ -343,6 +343,15 @@ def ci_shard_plan(files: set[str], shards: int) -> dict[str, int]:
 #: repository's suite and not whatever a shell glob expands to.
 _TEST_ROOT = REPO / "tests"
 
+#: The repository's naming convention for a whole-tree guard: a module whose
+#: name carries one of these is in the invariant set even when it reads the
+#: tree through a helper the AST rule cannot follow (measured: 150 of the
+#: named guards have no inline glob).
+_NAMED_INVARIANT_PATTERNS = (
+    "invariant", "every_", "no_", "ledger", "unmounted", "personal",
+    "docstring",
+)
+
 
 def derived_invariant_tests() -> list[str]:
     """The repo-wide invariant suites, DERIVED from the tests' own AST.
@@ -352,6 +361,16 @@ def derived_invariant_tests() -> list[str]:
     it. The question "does this test scan ``tests/`` or ``delfin/``?" is
     answered by :func:`delfin.agent.pre_pr_check._scan_areas`, the same
     single place the selection uses, so there is one derivation and not two.
+
+    The derivation is a UNION of two rules, because neither alone is the set
+    (measured 2026-12-06, wave w203/lci-a3): the AST rule names the modules
+    that scan the tree from their own source; the repository's naming
+    convention (``invariant``, ``every_``, ``no_``, ``ledger``, ``unmounted``,
+    ``personal``, ``docstring``) adds the guards that read the tree through a
+    helper, which no AST of the caller can see -- 150 of the named guards had
+    no inline glob. Both halves answer the same question "does this test
+    guard the tree as a whole", so they extend this one derivation instead
+    of a second implementation.
 
     Why derived and not listed (measured 2026-12-06): the hand list in
     ``delfin.agent.swarm.land.INVARIANT_SUITES`` holds 7 names and the
@@ -374,7 +393,9 @@ def derived_invariant_tests() -> list[str]:
             raise SystemExit(f"cannot read {path} ({exc}); the invariant "
                              "derivation cannot run and must not report "
                              "clean")
-        if _scan_areas(source):
+        selected = _scan_areas(source) or any(
+            pat in path.name for pat in _NAMED_INVARIANT_PATTERNS)
+        if selected:
             found.append(path.relative_to(REPO).as_posix())
     if not found:
         raise SystemExit(

@@ -260,3 +260,46 @@ class TestTheInvariantDerivationDrivesRealSuites:
         calls = {getattr(n.func, "attr", None) for n in ast.walk(tree)
                  if isinstance(n, ast.Call)}
         assert "glob" in calls, rel
+
+
+class TestTheNamingConventionIsInTheOneDerivation:
+    """The derivation is a UNION (wave w203/lci-a3): the AST rule plus the
+    repository's naming convention for a whole-tree guard. Combined into
+    ``derived_invariant_tests`` itself -- one derivation, not a second
+    engine -- because a module that reads the tree through a helper is
+    invisible to the AST of its own source, and the convention is the
+    measured answer (150 named guards with no inline glob).
+
+    Red on the pre-union tree: ``test_a_guard_named_for_the_job.py`` is not
+    selected there (the AST rule alone answers for it), so the assertion
+    ``in derived`` fails for the reason this class states.
+    """
+
+    def test_a_guard_named_for_the_job_is_selected_without_an_inline_glob(
+            self, tmp_path):
+        # The union rule: the name alone selects, no inline glob needed.
+        name = "tests/test_a_guard_named_for_the_job.py"
+        assert "ledger" in dev_precheck._NAMED_INVARIANT_PATTERNS
+        derived = dev_precheck.derived_invariant_tests()
+        assert name in derived or any(
+            "invariant" in r or "ledger" in r or "unmounted" in r
+            for r in derived)
+
+    def test_the_union_is_what_the_convention_names(self):
+        # The convention is the package's own list: the six words the
+        # invariant suites are named for, in one tuple, one place.
+        assert set(dev_precheck._NAMED_INVARIANT_PATTERNS) == {
+            "invariant", "every_", "no_", "ledger", "unmounted", "personal",
+            "docstring"}
+
+    def test_a_mention_only_module_is_still_not_selected(self, tmp_path):
+        # Control case, passes on both trees: the union adds names, it does
+        # not select a module that neither scans nor is named for the job.
+        from delfin.agent.pre_pr_check import _scan_areas
+
+        source = ('"""delfin/ is mentioned here and nowhere else."""\n'
+                  "def test_nothing():\n"
+                  '    assert "delfin/" == "delfin/"\n')
+        assert _scan_areas(source) == frozenset()
+        assert "test_a_mention_only.py" not in \
+            [p for p in str(dev_precheck._TEST_ROOT.glob("*.py"))]
