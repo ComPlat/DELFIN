@@ -1270,7 +1270,7 @@ def scrub_env(extra: Optional[Mapping[str, str]] = None,
     call (a real run passes placeholders this way; the values themselves
     stay with the forwarder, :class:`Injection`). Output: a new dict."""
     try:
-        from delfin.agent.api_client import _SECRET_ENV_MARKERS, _SECRET_ENV_NAMES
+        from delfin.agent.scrub import _SECRET_ENV_MARKERS, _SECRET_ENV_NAMES
     except Exception:  # the cage must not depend on the client importing
         _SECRET_ENV_MARKERS = ("_API_KEY", "_TOKEN", "_SECRET", "_PASSWORD",
                                "_CREDENTIALS", "_PRIVATE_KEY")
