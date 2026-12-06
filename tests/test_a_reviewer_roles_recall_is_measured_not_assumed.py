@@ -197,3 +197,54 @@ def test_no_home_path_in_what_this_adds():
     text = open(mod.__file__, encoding="utf-8").read()
     assert "/home/" not in text
     assert "~/" not in text
+
+
+def test_an_external_corpus_loads_and_scores_through_the_same_path(tmp_path):
+    """``--corpus DIR`` reaches measure(): one scorer, two populations.
+
+    Built here from a real diff in this repository (git show of the worktree's
+    HEAD), so the test binds to DELFIN's own git and not to a host service.  An
+    external corpus that would load as empty must REFUSE -- an empty population
+    scores every role at 0/0 and reads as "nothing failed".
+    """
+    import json
+    import subprocess
+    from pathlib import Path
+
+    diff = subprocess.run(["git", "show", "--format=", "HEAD"], cwd=".",
+                          capture_output=True, text=True).stdout
+    assert diff.strip(), "this repository has no HEAD diff to build a case from"
+    (tmp_path / "d1.diff").write_text(diff)
+    (tmp_path / "manifest.json").write_text(json.dumps({"cases": [{
+        "id": "x1", "expect": "refuse", "diff": "d1.diff", "base_sha": "0" * 40,
+        "expect_files": ["delfin/agent/swarm/review_recall.py"],
+        "expect_claim": ["review_recall"]}]}))
+
+    cases = review_recall.load_corpus(tmp_path)
+    assert cases[0]["diff"] == str((tmp_path / "d1.diff").resolve())
+
+    ask = _fake({"delfin/agent/swarm/review_recall.py"})
+    # The fake's claim text must carry the case's own token, as a real finding
+    # would: the token is what proves the reviewer named THIS defect.
+    inner = ask
+
+    def ask(model, diff, brief):
+        res = inner(model, diff, brief)
+        for f in res["findings"]:
+            f["claim"] = "review_recall is measured here"
+        return res
+
+    result = review_recall.measure("alias-test", ask=ask, cases=cases,
+                                   model_roles=["behaviour"])
+    assert result["roles"]["behaviour"]["ok"] == 1
+    # A digest for the external population is not the shipped one's.
+    assert result["corpus_digest"].startswith("external:")
+
+    # The CLI path refuses a corpus that would measure nothing.
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    (empty / "manifest.json").write_text(json.dumps({"cases": []}))
+    assert review_recall.main(["--check", "--corpus", str(empty), "m"]) == 2
+    # And one that is not there at all.
+    assert review_recall.main(["--check", "--corpus", str(tmp_path / "nope"),
+                               "m"]) == 2

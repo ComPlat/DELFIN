@@ -93,28 +93,81 @@ def review_for_role(model: str, role: str, diff: str, *, base: str,
     return ask(model, diff, role_brief(role, base))
 
 
-def measure(model: str, *, ask=None, model_roles=None) -> dict:
+def _read_diff(name: str) -> str:
+    """One case's diff: from the shipped corpus, or from an external directory.
+
+    Tested by value: an absolute path (what ``load_corpus`` writes) is read from
+    disk; a bare name is read from the corpus ``land`` has open.  One read, so
+    an external corpus and the shipped one cannot drift into two behaviours.
+    """
+    from pathlib import Path
+
+    if Path(name).is_absolute():
+        return Path(name).read_text(errors="surrogateescape")
+    return land._corpus_read(name).decode()
+
+
+def load_corpus(directory) -> list[dict]:
+    """A corpus directory's cases, in the same shape as the shipped ones.
+
+    The directory is what ``scratch/extract_corpus.py --write`` produces: a
+    ``manifest.json`` whose cases name their diff file beside it.  The cases are
+    returned with an absolute ``diff`` path, so ``measure`` can read them
+    without a second loader -- the shipped corpus is read by ``land``, and this
+    reads an external one into the same shape rather than inventing a third.
+
+    Raises rather than returning ``[]``: an empty corpus would score every
+    role at 0/0 and read as "nothing failed", which is the fail-open shape this
+    module exists to avoid.
+    """
+    import json
+    from pathlib import Path
+
+    root = Path(directory).expanduser().resolve()
+    manifest = root / "manifest.json"
+    if not manifest.is_file():
+        raise FileNotFoundError(f"{manifest} does not exist")
+    cases = json.loads(manifest.read_text())['cases']
+    if not cases:
+        raise ValueError(f"{manifest} lists no cases; a corpus with nothing in "
+                         f"it measures nothing")
+    for c in cases:
+        c["diff"] = str((root / c["diff"]).resolve())
+    return cases
+
+
+def measure(model: str, *, ask=None, model_roles=None, cases=None) -> dict:
     """Every role against every corpus case, with bounds and a decision per role.
 
-    Output: ``{"model", "corpus_digest", "corpus_cases", "min_scored",
-    "threshold", "calls", "roles": {role: decision}}``.  A decision is
-    ``{"role", "scored", "ok", "bounds", "meets", "reason"}`` where ``meets`` is
-    True only when the SCORED set is large enough for the bound to clear the
+    ``cases`` is the population.  It defaults to ``land.corpus_cases()`` (the
+    shipped corpus); a caller passes the real-defect corpus, whose manifest is
+    the same shape, so the 21 defects are scored through this same path and
+    not by a second scorer.  The population is a parameter precisely because
+    a number measured on 12 cases must never be read as a number about 21.
+
+    Output: ``{"model", "corpus_cases", "min_scored", "threshold", "calls",
+    "roles": {role: decision}}``.  A decision is
+    ``{"role", "scored", "ok", "bounds", "meets", "reason"}`` where ``meets``
+    is True only when the SCORED set is large enough for the bound to clear the
     threshold and every scored case was caught -- so a perfect run over a
     12-case corpus reports ``meets: False`` and says why.
     """
-    cases = land.corpus_cases()
+    shipped = cases is None
+    cases = land.corpus_cases() if shipped else cases
     wanted = list(model_roles or roles())
-    out = {"model": model, "corpus_digest": land.corpus_digest(),
-           "corpus_cases": [c["id"] for c in cases],
+    out = {"model": model, "corpus_cases": [c["id"] for c in cases],
            "min_scored": min_scored(), "threshold": THRESHOLD,
            "calls": 0, "roles": {}}
+    # Only the shipped corpus has a digest the calibration store keys on; an
+    # external corpus is recorded under its own population and says so.
+    out["corpus_digest"] = land.corpus_digest() if shipped else \
+        f"external:{len(cases)}-cases"
     for role in wanted:
         rows = []
         for case in cases:
             if not land.scores_for(case, model):
                 continue
-            diff = land._corpus_read(case["diff"]).decode()
+            diff = _read_diff(case["diff"])
             res = review_for_role(model, role, diff, base=case["base_sha"],
                                   ask=ask)
             out["calls"] += res["calls"]
@@ -211,7 +264,7 @@ def cost_estimate(diff_chars: int, brief_chars: int, cases: int,
                      "not a measurement"}
 
 
-def corpus_cost(n_roles: int | None = None) -> dict:
+def corpus_cost(cases: list[dict] | None = None, n_roles: int | None = None) -> dict:
     """What one live run over the SHIPPED corpus costs, from the corpus itself.
 
     An estimate, and it says so: ``cost_estimate`` carries the basis, and the
@@ -219,9 +272,9 @@ def corpus_cost(n_roles: int | None = None) -> dict:
     actually send.  ``main`` prints it before the first model call, so the cost
     of a run is known before it is paid.
     """
-    cases = land.corpus_cases()
+    cases = land.corpus_cases() if cases is None else cases
     wanted = roles() if n_roles is None else roles()[:n_roles]
-    diff_chars = sum(len(land._corpus_read(c["diff"]).decode()) for c in cases)
+    diff_chars = sum(len(_read_diff(c["diff"])) for c in cases)
     brief_chars = sum(len(role_brief(r, "0" * 40)) for r in wanted)
     est = cost_estimate(diff_chars // max(len(cases), 1),
                         brief_chars // max(len(wanted), 1),
@@ -240,8 +293,24 @@ def main(argv=None, out=print) -> int:
     """
     argv = list(sys.argv[1:] if argv is None else argv)
     if "--check" not in argv:
-        out("usage: --check [MODEL ...]  measure each reviewer role's recall")
+        out("usage: --check [--corpus DIR] [MODEL ...]  measure each "
+            "reviewer role's recall")
         return 2
+    # --corpus DIR points at an external corpus (scratch/extract_corpus.py
+    # --write); its cases go through the SAME measure() path as the shipped
+    # ones, because two scorers would be two answers to one question.
+    cases = None
+    if "--corpus" in argv:
+        i = argv.index("--corpus")
+        if i + 1 >= len(argv):
+            out("--corpus needs a directory")
+            return 2
+        try:
+            cases = load_corpus(argv[i + 1])
+        except (OSError, ValueError, KeyError) as exc:
+            out(f"--corpus refused: {exc}")
+            return 2
+        argv = argv[:i] + argv[i + 2:]
     models = [a for a in argv[argv.index("--check") + 1:] if not a.startswith("-")]
     if not models:
         out("--check needs at least one model id; a role's recall is a "
@@ -251,11 +320,11 @@ def main(argv=None, out=print) -> int:
     for model in models:
         # Printed BEFORE the first call, from the corpus actually on disk: a
         # live run's cost is a fact about the diffs and the roles, not a guess.
-        est = corpus_cost()
+        est = corpus_cost(cases)
         out(f"{model}: {est['calls']} call(s) over {est['cases']} case(s) x "
             f"{est['roles']} role(s), ~{est['total_tokens']} tokens for one model "
             f"({est['basis']})")
-        result = measure(model)
+        result = measure(model, cases=cases)
         record(result)
         out(f"{model} on {len(result['corpus_cases'])} case(s) "
             f"({result['min_scored']} needed for {100 * result['threshold']:.0f} %):")
