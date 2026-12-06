@@ -4,8 +4,8 @@ The project rule this serves (2026-12-05) is that every mechanism is built
 ONCE in the framework, and that the same or a similar mechanism in several
 places is a defect. A rule like that is only worth having if the number is
 measured and cannot quietly grow, so this module produces three censuses of
-the production tree and :mod:`scripts.dup_census_ratchet` (the suite in
-``tests/``) compares them against a recorded fixture:
+the production tree and ``tests/test_the_duplication_census_freezes_its_number.py``
+compares them against a recorded fixture:
 
 **Clones** -- functions and methods whose normalised syntax tree is identical
 or near-identical. Names, attribute names, parameter names and literals are
@@ -27,8 +27,14 @@ members found from measured evidence rather than from a name guess:
 * ``credential_read`` -- read a credential out of the environment.
 
 Each family's predicate is a structural test on the function's own body (the
-externally visible calls and the character literals it compares), never a
-substring of its name. That distinction was measured, not assumed: name-based
+externally visible calls and the character literals it compares). The one
+place a name is read is ``shell_segments``, where it is a required SECOND
+half: the structural test alone matched 33 functions, most of them consumers.
+No predicate is decided by a name on its own. Docstrings are removed from the
+body before the walk, so prose can neither admit nor exclude a member -- with
+them in, 8 of the 29 ``heredoc_scan`` members were in that family only because
+their docstring mentioned ``<<EOF``. That distinction was measured, not
+assumed: name-based
 predicates on this tree gave ``settings_load`` 205 members (a census of every
 read helper, including ``_gh_pr_view`` and ``_openalex_search``) and
 ``path_normalise`` 97 (every function that ever calls ``os.path.realpath``,
@@ -52,7 +58,7 @@ that from the tree.
 
 Determinism and cost: one ``ast.parse`` per file, no imports of the code it
 measures, no git, no network, no clock. ``CENSUS_SECONDS`` is the measured
-wall time on the tree this was written against (1369 files) and exists so a
+wall time on the tree this was written against (1374 files) and exists so a
 future slowdown shows up as a number rather than as a slow suite.
 """
 from __future__ import annotations
@@ -65,6 +71,12 @@ from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+
+#: Imported, not restated: this module used to carry its own copy of both the
+#: credential-name pattern and the dotted-name walker, and the pattern had
+#: already drifted from credflow's. A census of duplication that duplicates the
+#: thing it measures is the defect it reports.
+from delfin.agent import credflow
 
 #: Smallest function, in normalised nodes, that is worth calling a clone.
 #: Below this a "duplicate" is a two-line accessor and the finding is noise:
@@ -79,39 +91,63 @@ SIZE_FLOOR = 60
 #: 10 copies into one cluster instead of 45 pairwise findings.
 NEAR_RATIO = 0.90
 
-#: A top-level statement fingerprint shared by more than this many functions
-#: is boilerplate (``return None``, ``self.x = x``) and anchors nothing. The
-#: rare-block prefilter is what makes the near-identical half affordable:
-#: without it the census ran 125 s on this tree, with it 11 s, and it found
-#: 251 near pairs against the exhaustive 504 -- the 253 it drops are pairs
-#: that share no statement, which are not near-duplicates of anything.
-RARE_BLOCK_DF = 8
+#: Directories whose copies are templated ON PURPOSE and are not findings.
+#: The benchmark accept modules must not import the product they grade, so the
+#: scaffolding they share with each other cannot be merged away; 13 of the 221
+#: clusters were exactly that. Named as a prefix rather than allowlisted cluster
+#: by cluster, because the next generated script would need a new row.
+EXCLUDED_PREFIXES: tuple[str, ...] = ("delfin/agent/pack/benchmark/",)
 
-#: Chunk size of the prefilter anchor, in normalised nodes.
-_ANCHOR = 8
-
-#: Measured 2026-12-05 on a tree of 1369 files: 11.4 s end to end. The ratchet
-#: asserts nothing about this number; it is here so a regression is visible.
-CENSUS_SECONDS = 11.4
+#: Measured on this tree (1115 files, 22,090 units, benchmark tree excluded):
+#: 112 s end to end on a loaded 384-core host. Parsing and normalising is ~20 s;
+#: the clone scan is ~85 s, because it now decides the documented test itself
+#: (multiset share AND the symmetric sequence ratio) with no prefilter -- a
+#: cheaper prefilter was measured dropping 175 pairs the test accepts. It stays
+#: inside CI's 300 s per-test limit but the margin is not large, and the ratchet
+#: censuses this tree on every run, so this number is worth watching.
+CENSUS_SECONDS = 112
 
 #: Strings that name a provider a client talks to. A branch on one of these is
 #: the fork the project rule forbids: the client should be asked, not named.
+#:
+#: Deliberately minimal. ``local`` was here and made 7 of 16 recorded files a
+#: false positive, because ``kind == "local"`` (a git checkout) and
+#: ``backend == "local"`` (an execution mode) are not providers at all -- the
+#: word is the configuration's, not a client's. A word that is also a mode, a
+#: kind or a colour cannot be told apart here, so it is not listed. The provider
+#: table is being built once elsewhere in the product; when it lands, this tuple
+#: should be read from it instead of restated (see ``tests/`` for the pin).
 PROVIDER_NAMES: tuple[str, ...] = (
-    "kit", "blablador", "openai", "anthropic", "ollama", "vllm", "local",
+    "kit", "blablador", "openai", "anthropic", "claude", "ollama", "vllm",
 )
 
 #: Methods whose string argument names a provider as a prefix, e.g.
 #: ``model.startswith("kit.")``.
 _PREFIX_METHODS = frozenset({"startswith", "endswith"})
 
-_CREDENTIAL = re.compile(r"(?:API_KEY|_TOKEN$|^TOKEN$|SECRET|PASSWORD|CREDENTIAL)")
+#: The credential-name pattern is credflow's, not a second copy of it: the
+#: duplicate that used to live here matched anywhere in the name, so
+#: ``MY_SECRETS_DIR`` was a credential and ``DELFIN_RUN_TOKEN`` was one for the
+#: wrong reason. ``credflow.SECRET_NAME`` anchors the name and is the pattern
+#: the rest of the product scans with.
+_CREDENTIAL = credflow.SECRET_NAME
 
-#: Calls that touch the outside world in a way a mechanism is defined by.
-_ATOMIC_TEMP = ("tempfile.NamedTemporaryFile", "tempfile.mkstemp",
-                "tempfile.mkdtemp", "tempfile.mkstemp1")
-_ATOMIC_REPLACE = frozenset({"os.replace", "os.rename", "Path.replace"})
-_JSON_WRITE = frozenset({"json.dump", "json.dumps"})
+#: The atomic-replace half of a temp-file write. ``Path.replace`` is absent on
+#: purpose: ``_dotted`` renders a method call as ``Attr.attr``, so a
+#: ``path.replace(target)`` call is recorded as ``Attr.replace`` and never as
+#: ``Path.replace`` -- the name that was listed could not match anything.
+_ATOMIC_REPLACE = frozenset({"os.replace", "os.rename", "Attr.replace"})
+_JSON_WRITE = frozenset({"json.dump", "json.dumps", "Attr.write_text",
+                         "Attr.open", "Attr.write"})
 _SPLIT_PRIMITIVE = frozenset({"shlex.split", "shlex.shlex"})
+
+#: Call shapes that mark a temporary file without naming ``tempfile``:
+#: ``Path.with_suffix('.tmp')`` and friends, plus the ``tempfile`` module itself.
+_TEMP_MARK = frozenset({"Attr.with_suffix", "tempfile.NamedTemporaryFile",
+                        "tempfile.mkstemp", "tempfile.mkdtemp"})
+
+#: Calls that only a state machine makes while walking a string.
+_STATE_CALLS = frozenset({"Attr.setdefault", "Attr.append", "Attr.update"})
 
 
 class CensusError(RuntimeError):
@@ -120,26 +156,26 @@ class CensusError(RuntimeError):
 
 def _dotted(node: ast.AST) -> str:
     """``a.b.c`` for a call's function expression, ``""`` when it is not one."""
-    parts: list[str] = []
-    cur = node
-    while isinstance(cur, ast.Attribute):
-        parts.append(cur.attr)
-        cur = cur.value
-    if isinstance(cur, ast.Name):
-        parts.append(cur.id)
-    elif not parts:
-        return ""
-    return ".".join(reversed(parts))
+    return credflow._dotted(node)
 
 
 def _body(fn: ast.AST) -> list[ast.stmt]:
-    """The function's statements with a leading docstring removed."""
-    body = list(getattr(fn, "body", []) or [])
-    if body and isinstance(body[0], ast.Expr) \
-            and isinstance(body[0].value, ast.Constant) \
-            and isinstance(body[0].value.value, str):
-        body = body[1:]
-    return body
+    """The function's statements, with every docstring removed.
+
+    The leading docstring is what a reader means by "the docstring", but a
+    bare string expression anywhere else in the body is prose too, and the
+    family predicates read calls and character literals out of this body.
+    Removing only the first one left an inner docstring free to admit a
+    member: 8 of the 29 ``heredoc_scan`` members were in that family because
+    a docstring inside them said ``<<EOF``.
+    """
+    out: list[ast.stmt] = []
+    for stmt in list(getattr(fn, "body", []) or []):
+        if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant) \
+                and isinstance(stmt.value.value, str):
+            continue
+        out.append(stmt)
+    return out
 
 
 def _normalise(nodes: Iterable[ast.AST]) -> list[str]:
@@ -202,7 +238,6 @@ class Unit:
     path: str          #: ``delfin/x.py``
     leaf: str          #: the bare function name
     tokens: tuple[str, ...]
-    blocks: frozenset[str]
     #: The ``def`` node itself, so the family predicates read the body they
     #: were built from. Held here rather than re-resolved from the tree by
     #: qualified name: that lookup walked the whole file once per unit and
@@ -290,6 +325,9 @@ class Difference:
     families_vanished: list[str] = field(default_factory=list)
     forks_increased: list[tuple[str, int, int]] = field(default_factory=list)
     forks_decreased: list[tuple[str, int, int]] = field(default_factory=list)
+    #: Accepted clusters the reviewer allowed, as ``(key, reason)``. Printed
+    #: so the allowance is visible in the CI log rather than silently swallowed.
+    allowed: list[tuple[str, str]] = field(default_factory=list)
 
     def __bool__(self) -> bool:
         return bool(self.clusters_appeared or self.clusters_vanished
@@ -299,10 +337,22 @@ class Difference:
     def describe(self) -> str:
         """One line per finding, naming names -- what a failure message quotes."""
         lines: list[str] = []
+        # A cluster whose member SET moved is not a new duplicate: it was
+        # renamed, or one of its copies was removed. Saying "NEW" for those
+        # made a merge look like a regression and a regression look like a
+        # merge, which is the distinction a reviewer has to spend attention on.
+        vanished = set(self.clusters_vanished)
         for cluster in self.clusters_appeared:
-            lines.append(f"NEW clone cluster (size {cluster.size}): "
-                         f"{', '.join(sorted(cluster.members))}")
+            moved = _nearly_the_same(cluster.key, vanished)
+            if moved is not None:
+                lines.append(f"CHANGED clone cluster: was {moved}, now "
+                             f"{cluster.key}")
+            else:
+                lines.append(f"NEW clone cluster (size {cluster.size}): "
+                             f"{', '.join(sorted(cluster.members))}")
         for key in self.clusters_vanished:
+            if any(_nearly_the_same(c.key, {key}) for c in self.clusters_appeared):
+                continue                     # already reported as CHANGED
             lines.append(f"GONE clone cluster, remove its fixture row: {key}")
         for member in self.families_appeared:
             lines.append(f"NEW same-purpose duplicate: {member}")
@@ -313,6 +363,8 @@ class Difference:
         for path, was, now in self.forks_decreased:
             lines.append(f"provider fork gone in {path}: {was} -> {now}, "
                          "remove its fixture row")
+        for key, reason in self.allowed:
+            lines.append(f"ALLOWED clone cluster {key}: {reason}")
         return "\n".join(lines)
 
 
@@ -320,18 +372,51 @@ class Difference:
 # The tree
 # ---------------------------------------------------------------------------
 
+def _members(key: str) -> frozenset[str]:
+    """The member names of a rendered cluster key."""
+    return frozenset(m for m in key.split("|") if m)
+
+
+def _nearly_the_same(key: str, others: Iterable[str]) -> str | None:
+    """The cluster in *others* that *key* is a rename/shrink of, if any.
+
+    A reviewer's question about a changed cluster is "is this the same defect
+    or a new one?", and the answer is visible in the member sets: a cluster
+    that lost one member, or gained one, or had one renamed, shares almost all
+    of its members with the old row. A shared member plus a member count within
+    one of the old cluster is the definition used here; anything else is NEW.
+    """
+    mine = _members(key)
+    for other in others:
+        theirs = _members(other)
+        if not mine or not theirs:
+            continue
+        if mine & theirs and abs(len(mine) - len(theirs)) <= 1:
+            return other
+    return None
+
+
 def package_files(root: Path | str) -> list[Path]:
     """Every ``.py`` file of the production tree, sorted.
 
     *root* is the repository root or the package directory itself. A root that
     holds no package raises: an empty walk would report a clean census, which
     is the one answer this must never give by accident.
+
+    Files under :data:`EXCLUDED_PREFIXES` are skipped. They are templated
+    scaffolding that is identical on purpose -- the benchmark accept modules
+    may not import the product they grade, so their shared shape cannot be
+    merged away, and 13 of the recorded clusters were exactly that.
     """
     base = Path(root)
     package = base / "delfin" if (base / "delfin").is_dir() else base
     if not package.is_dir():
         raise CensusError(f"no delfin/ package under {base} -- nothing to census")
-    found = sorted(p for p in package.rglob("*.py") if "__pycache__" not in p.parts)
+    top = package.parent
+    found = sorted(
+        p for p in package.rglob("*.py")
+        if "__pycache__" not in p.parts
+        and not p.relative_to(top).as_posix().startswith(EXCLUDED_PREFIXES))
     if not found:
         raise CensusError(f"{package} holds no .py files -- nothing to census")
     return found
@@ -385,16 +470,13 @@ def units_of(path: Path, tree: ast.Module, root: Path | str) -> Iterator[Unit]:
                 body = _body(child)
                 if sum(1 for _ in ast.walk(child)) >= SIZE_FLOOR:
                     tokens = tuple(_normalise(body))
-                    blocks = frozenset(
-                        hashlib.sha1(",".join(_normalise([s])).encode()).hexdigest()
-                        for s in body)
                     yield Unit(f"{rel}::{_qualify(prefix, child.name)}", rel,
-                               child.name, tokens, blocks, child)
+                               child.name, tokens, child)
                 else:
                     # Below the floor: not a cluster candidate, but the family
                     # census still asks what it does, so the node is kept.
                     yield Unit(f"{rel}::{_qualify(prefix, child.name)}", rel,
-                               child.name, (), frozenset(), child)
+                               child.name, (), child)
                 yield from visit(child, _qualify(prefix, child.name) + ".")
             elif isinstance(child, ast.ClassDef):
                 yield from visit(child, _qualify(prefix, child.name) + ".")
@@ -427,29 +509,88 @@ def _exact_edges(candidates: Sequence[Unit]) -> set[tuple[int, int]]:
     return edges
 
 
-def _candidate_pairs(candidates: Sequence[Unit]) -> set[tuple[int, int]]:
-    """Pairs sharing a rare top-level statement, so worth comparing in full.
+def _near_pairs(candidates: Sequence[Unit], ratio: float = NEAR_RATIO
+                ) -> set[tuple[int, int]]:
+    """Every pair whose token multisets are near-identical, exactly.
 
-    The exhaustive alternative is 370,533 ``difflib`` comparisons (115 s
-    measured); this is 271 (0.4 s) and reaches the same 251 near pairs on this
-    tree. A statement fingerprint stands for a chunk of real work, so two
-    functions that share none of them are not near-duplicates of each other.
+    This scan decides the documented test itself -- multiset share over the
+    union AND the (symmetric) sequence ratio -- so there is no prefilter left
+    to drop a pair. That matters because an earlier attempt kept the cheap
+    multiset check as a prefilter and let only the survivors reach the sequence
+    ratio; measured against a brute-force run of the same documented test, that
+    dropped 175 pairs the test accepts, including five independent
+    ``_atomic_write`` copies, ``process_budget._children ~ subreaper._children``
+    and ``bash_jobs._atomic_write_json ~ scheduler._write_json``. The sequence
+    ratio is not implied by the multiset share: a reordered copy scores low on
+    one measure and high on the other.
+
+    What this replaces: a rare-statement anchor (a top-level statement
+    fingerprint in at most 8 functions) made the near-identical half
+    affordable. Measured against an exhaustive run it found 177 clusters where
+    221 existed, missing 44 real ones and fragmenting the large ones an
+    11-member ``_format_xyz`` read back as 5 + 4 because the pairs that would
+    have joined the fragments were anchored on a block too common to index. It
+    also made the answer depend on the rest of the tree: one unrelated file
+    full of ``def f(): return None`` pushed a recorded pair over the frequency
+    cap and the ratchet then reported that cluster GONE.
+
+    Affordable without any prefilter, by walking sizes instead of pairs::
+
+    * the size window, found by binary search on the sorted sizes rather than
+      by comparing every pair -- a pair further apart than *ratio* in size
+      cannot reach *ratio* over its union, so it is never visited;
+    * the multiset share is computed as the intersection over the union of two
+      ``Counter`` objects, which is 30,000x cheaper per pair than a sequence
+      alignment. On this tree it rejects five of every six in-window pairs, and
+      only the survivors reach ``difflib``.
+
+    Measured on 10,633 candidates and 5,506,000 in-window pairs: 4.6 s for the
+    whole scan, against 79 s for the same scan with the full intersection
+    computed for every pair and 115 s for the naive all-pairs form.
+
+    ``ratio`` is turned into an exact fraction for the SIZE window only. The
+    window is a hard cut and must be safe: ``as_integer_ratio`` on 0.9 gives
+    the exact binary value, a hair above 0.9, so the window as written can
+    exclude a pair whose sizes are exactly 1/ratio apart. That was measured --
+    it dropped an 111-vs-117-token pair that the float test accepts -- so the
+    bound is relaxed by one token, which can only ever look at one extra pair.
+    The decision itself is always the float comparison, exactly as documented.
     """
-    doc_frequency: Counter[str] = Counter()
-    for unit in candidates:
-        for block in unit.blocks:
-            doc_frequency[block] += 1
-    anchor: dict[str, set[int]] = defaultdict(set)
-    for i, unit in enumerate(candidates):
-        for block in unit.blocks:
-            if doc_frequency[block] <= RARE_BLOCK_DF:
-                anchor[block].add(i)
+    sizes = [u.size for u in candidates]
+    counters = [Counter(u.tokens) for u in candidates]
+    order = sorted(range(len(candidates)), key=lambda i: (sizes[i], i))
+
+    # ratio as an exact fraction, so the size window is decided in integers.
+    num, den = ratio.as_integer_ratio()          # not exactly 9/10: see above
+
     pairs: set[tuple[int, int]] = set()
-    for ids in anchor.values():
-        ordered = sorted(ids)
-        for x in range(len(ordered)):
-            for y in range(x + 1, len(ordered)):
-                pairs.add((ordered[x], ordered[y]))
+    for pos, i in enumerate(order):
+        si = sizes[i]
+        if not si:
+            continue
+        # |L| <= |S| / ratio, relaxed by the one token the fraction's rounding
+        # can cost. Safe as a hard cut: with inter <= |S|, a pair whose sizes
+        # are further apart than 1/ratio cannot reach the ratio.
+        upper = (si + 1) * den // num + 1
+        for q in range(pos + 1, len(order)):
+            j = order[q]
+            if sizes[j] > upper:
+                break
+            a, b = counters[i], counters[j]
+            union = sum((a | b).values())
+            if not union or sum((a & b).values()) / union < ratio:
+                continue
+            left, right = candidates[i].tokens, candidates[j].tokens
+            first = difflib.SequenceMatcher(None, left, right,
+                                            autojunk=False).ratio()
+            swapped = difflib.SequenceMatcher(None, right, left,
+                                              autojunk=False).ratio()
+            if min(first, swapped) >= ratio:
+                # Normalised to (smaller index, larger index): the walk visits
+                # units in SIZE order, so an unnormalised pair would name the
+                # same two units differently from one run to the next and a
+                # set comparison against another scan would not line up.
+                pairs.add((i, j) if i < j else (j, i))
     return pairs
 
 
@@ -467,20 +608,34 @@ def clone_clusters(units: Iterable[Unit], *,
     if not candidates:
         return []
 
+    # A function that CONTAINS another one is not a copy of it. The normalised
+    # body of an outer def includes its nested defs, so `_gfn_follow_step` and
+    # the `_work` defined inside it are alike by construction, and the share
+    # can only grow with the child's size. This was the largest "cluster" the
+    # corrected scan reported (size 2549), which is how it was noticed: the
+    # pair is containment, and no merge can remove it.
+    #
+    # Keyed by qualified name, not an all-pairs scan: the pair form was
+    # 10,600 x 10,600 string comparisons and cost 14 s of a 19 s census.
+    def _contained(i: int, j: int) -> bool:
+        a, b = candidates[i].name, candidates[j].name
+        short, long = (a, b) if len(a) <= len(b) else (b, a)
+        return long.startswith(short + ".")
+
     edges = _exact_edges(candidates)
-    cache = [Counter(u.tokens) for u in candidates]
-    for i, j in _candidate_pairs(candidates):
+    for i, j in _near_pairs(candidates, ratio):
+        if _contained(i, j):
+            continue
         left, right = candidates[i], candidates[j]
-        smaller, larger = sorted((left.size, right.size))
-        if larger and smaller / larger < ratio:
-            continue
-        a, b = cache[i], cache[j]
-        union = sum((a | b).values())
-        if not union or sum((a & b).values()) / union < ratio:
-            continue
-        matcher = difflib.SequenceMatcher(None, left.tokens, right.tokens,
-                                          autojunk=False)
-        if matcher.quick_ratio() >= ratio and matcher.ratio() >= ratio:
+        # The sequence half of the test, made symmetric: ratio() is not
+        # symmetric, because its matching blocks are found greedily from the
+        # left while its denominator is order-free. Taking the worse direction
+        # makes the answer independent of which file the walk reached first.
+        first = difflib.SequenceMatcher(None, left.tokens, right.tokens,
+                                        autojunk=False).ratio()
+        swapped = difflib.SequenceMatcher(None, right.tokens, left.tokens,
+                                          autojunk=False).ratio()
+        if min(first, swapped) >= ratio:
             edges.add((i, j))
 
     parent = list(range(len(candidates)))
@@ -548,10 +703,13 @@ class Facts:
     #: The literal first arguments of environment reads that name a credential
     #: (``os.environ.get("KIT_TOOLBOX_API_KEY")``).
     env_credentials: frozenset[str]
-    #: Numbers of top-level loops and of ``try`` blocks, which is what a
-    #: retry-with-sleep shape is made of.
+    #: Numbers of top-level loops, which is what a retry-with-sleep shape and a
+    #: heredoc scan are made of.
     loops: int
-    tries: int
+    #: Assignments written INSIDE a top-level loop. A quote state machine keeps
+    #: its state in a variable it reassigns each character; a stripper that
+    #: merely replaces both quote characters never does.
+    assigns_in_loop: int
 
 
 def facts_of(fn: ast.AST) -> Facts:
@@ -561,10 +719,12 @@ def facts_of(fn: ast.AST) -> Facts:
     chars: set[str] = set()
     loop_chars: set[str] = set()
     env_credentials: set[str] = set()
-    loops = tries = 0
+    loops = 0
+    assigns_in_loop = 0
 
     def walk(node: ast.AST) -> None:
-        nonlocal loops, tries
+        nonlocal loops
+        nonlocal assigns_in_loop
         for child in ast.iter_child_nodes(node):
             if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue                     # its own scope, its own facts
@@ -586,17 +746,18 @@ def facts_of(fn: ast.AST) -> Facts:
             elif isinstance(child, (ast.For, ast.While)):
                 loops += 1
                 for inner in ast.walk(child):
+                    if isinstance(inner, (ast.Assign, ast.AugAssign)):
+                        assigns_in_loop += 1
                     if isinstance(inner, ast.Constant) \
                             and isinstance(inner.value, str) \
                             and len(inner.value) == 1:
                         loop_chars.add(inner.value)
-            elif isinstance(child, ast.Try):
-                tries += 1
             walk(child)
 
     walk(fn)
     return Facts(frozenset(calls), tuple(strings), frozenset(chars),
-                 frozenset(loop_chars), frozenset(env_credentials), loops, tries)
+                 frozenset(loop_chars), frozenset(env_credentials), loops,
+                 assigns_in_loop)
 
 
 def _splits_shell_line(name: str, facts: Facts) -> bool:
@@ -607,20 +768,31 @@ def _splits_shell_line(name: str, facts: Facts) -> bool:
     (``_git_program_config_write``, ``_check_files``) callers that split a line
     on the way to something else. The primitive half is what separates it from
     a function that merely says "segment" in its name.
+
+    ``re.compile`` is NOT evidence on its own. It was, and it matched every
+    function that builds a regex for any reason -- ``_parse_frontmatter``,
+    ``_extract_base_label`` and the other strippers that have nothing to do
+    with shell syntax. A hand-written segmenter compiles a pattern and then
+    splits with it, so the pattern has to be USED to split.
     """
     if not re.search(r"(segments?|split_pipeline|statements?)", name, re.I):
         return False
     if _SPLIT_PRIMITIVE & facts.calls:
         return True
-    # A hand-written state machine instead of shlex: it splits on an operator
-    # or a regex and it is named for segments. Both halves are needed; the name
-    # alone matched 30 helpers that merely mention a segment.
-    return bool({"re.split", "re.findall", "re.compile"} & facts.calls)
+    return bool({"re.split", "re.findall"} & facts.calls)
 
 
 def _is_quote_state_scanner(leaf: str, facts: Facts) -> bool:
-    """A loop that branches on both quote characters: a quote state machine."""
-    return "'" in facts.loop_chars and '"' in facts.loop_chars
+    """A loop that branches on both quote characters AND is a state machine.
+
+    Branching on ``'`` and ``"`` is not enough: a stripper that walks a line
+    removing both quote characters does that, and it has no state. The state
+    is what the family is about, so one of the assignment/flag shapes has to be
+    present too.
+    """
+    if not ("'" in facts.loop_chars and '"' in facts.loop_chars):
+        return False
+    return bool(_STATE_CALLS & facts.calls) or facts.assigns_in_loop > 0
 
 
 def _is_heredoc_scanner(leaf: str, facts: Facts) -> bool:
@@ -629,10 +801,18 @@ def _is_heredoc_scanner(leaf: str, facts: Facts) -> bool:
 
 
 def _is_json_atomic_write(leaf: str, facts: Facts) -> bool:
-    """A JSON write through a temp file and a rename."""
+    """A write through a temp file and a rename -- JSON specifically.
+
+    The old version required ``tempfile.*``, and missed at least forty writers
+    that build the temporary name differently (``path.with_suffix('.tmp')``,
+    a ``.tmp`` sibling, ``NamedTemporaryFile`` assigned to a name first). The
+    shape that actually defines the mechanism is: write somewhere temporary,
+    then move it into place. JSON is then told apart by the serialisation, not
+    by ``tempfile``.
+    """
     if not _ATOMIC_REPLACE & facts.calls:
         return False
-    if not any(c.startswith("tempfile.") for c in facts.calls):
+    if not (_TEMP_MARK & facts.calls or any(".tmp" in s for s in facts.strings)):
         return False
     if _JSON_WRITE & facts.calls:
         return True
@@ -640,8 +820,19 @@ def _is_json_atomic_write(leaf: str, facts: Facts) -> bool:
 
 
 def _is_credential_read(leaf: str, facts: Facts) -> bool:
-    """An environment read whose name literal is a credential name."""
-    return bool(facts.env_credentials)
+    """A read whose name literal is a credential name.
+
+    Both halves of how the product reads a credential are here: out of the
+    environment, and through ``credflow``'s loaders (which is where
+    ``load_credential`` and its one-line wrappers live). The environment read
+    used to accept ANY name matching the credential pattern, which admitted
+    ``DELFIN_RUN_TOKEN`` (a run identifier, not a secret) and
+    ``_ensure_orca_scratch_dir``; the pattern is now credflow's anchored one
+    AND the value has to be read out of the environment.
+    """
+    if facts.env_credentials:
+        return True
+    return bool(credflow.LOADERS & {c.rsplit(".", 1)[-1] for c in facts.calls})
 
 
 #: ``family name -> predicate over ``(leaf name, recorded facts)``. A member is
@@ -677,12 +868,31 @@ def family_members(units: Sequence[Unit]) -> dict[str, Family]:
 # Provider forks
 # ---------------------------------------------------------------------------
 
+def _names_a_provider(node: ast.AST) -> bool:
+    """True when *node* is, or contains, a provider-name literal.
+
+    A comparison against a tuple or set literal (``p in ("kit", "openai")``)
+    is the same branch as ``p == "kit"``, and was NOT counted before: the
+    docstring promised it and the code looked only at ``Constant`` operands,
+    so every such comparison in the tree was invisible.
+    """
+    if isinstance(node, ast.Constant):
+        return isinstance(node.value, str) and node.value in PROVIDER_NAMES
+    if isinstance(node, (ast.Tuple, ast.Set, ast.List)):
+        return any(_names_a_provider(e) for e in node.elts)
+    if isinstance(node, ast.Dict):
+        return any(_names_a_provider(k) for k in node.keys if k is not None)
+    return False
+
+
 def provider_forks(tree: ast.Module) -> int:
     """How often *tree* selects behaviour by naming a provider.
 
     Two shapes, both resolved from the syntax rather than from the text:
 
-    * a comparison against a provider-name literal (``== "kit"``, ``in ("kit",)``);
+    * a comparison against a provider-name literal (``== "kit"``,
+      ``in ("kit", "openai")`` -- the container spelling is counted too, and
+      was not before);
     * a ``startswith`` / ``endswith`` whose argument is one
       (``model.startswith("kit.")``) -- the prefix form that a rename to
       ``kit.provider`` would silently defeat, which is why it is counted.
@@ -690,9 +900,7 @@ def provider_forks(tree: ast.Module) -> int:
     count = 0
     for node in ast.walk(tree):
         if isinstance(node, ast.Compare):
-            operands = [node.left, *node.comparators]
-            if any(isinstance(o, ast.Constant) and isinstance(o.value, str)
-                   and o.value in PROVIDER_NAMES for o in operands):
+            if any(_names_a_provider(o) for o in [node.left, *node.comparators]):
                 count += 1
         elif isinstance(node, ast.Call):
             attr = node.func
@@ -755,15 +963,86 @@ def census(root: Path | str) -> Census:
     )
 
 
-def compare(now: Census, recorded: Census) -> Difference:
-    """What changed against *recorded* (the fixture), in both directions."""
+def load_accepted_clusters(path: Path | str) -> dict[str, str]:
+    """``{cluster key: reason}`` from the reviewed allowlist file.
+
+    Not ``scripts/check_dependency_licences.load_allowlist``: that reads a
+    TOML table of package licences, and this reads one TAB-separated cluster
+    key per row. Same job name, different file format, so the name says which
+    finding it accepts.
+
+    The old way to make the ratchet green was ``--write``, which re-records
+    EVERYTHING: a legitimate merge and a newly pasted duplicate disappeared in
+    the same act, and a reviewer reading the diff saw one regenerated fixture.
+    This file is the narrow door instead -- one row per accepted cluster, with
+    the sentence that says why it is accepted, so the acceptance is reviewed as
+    its own diff. A row without a reason is refused, and a row for a cluster
+    that is not in the census is refused too: an allowlist that outlives its
+    finding is how an exemption turns into a permanent blind spot.
+
+    Format, TAB-separated, ``#`` for comments::
+
+        <a>|<b>   <why this duplication is not a defect>
+
+    An absent file is an empty allowlist, which is the normal state.
+    """
+    p = Path(path)
+    if not p.exists():
+        return {}
+    out: dict[str, str] = {}
+    try:
+        text = p.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise CensusError(f"allowlist {p} cannot be read: {exc}") from exc
+    for number, line in enumerate(text.splitlines(), 1):
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split("\t", 1)
+        if len(parts) != 2 or not parts[1].strip():
+            raise CensusError(
+                f"{p}:{number}: an allowlist row needs a cluster key, a TAB and "
+                f"the reason it is accepted -- got {line!r}")
+        key, reason = parts[0].strip(), parts[1].strip()
+        if key in out:
+            raise CensusError(f"{p}:{number}: {key} is allowed twice")
+        out[key] = reason
+    return out
+
+
+def compare(now: Census, recorded: Census,
+            allow: Mapping[str, str] | None = None) -> Difference:
+    """What changed against *recorded* (the fixture), in both directions.
+
+    *allow* is :func:`load_accepted_clusters`'s answer. A cluster it accepts is
+    reported in :attr:`Difference.allowed` -- printed, so the exemption is in
+    the log -- and is not counted as new. A key in *allow* that matches
+    nothing in either census is an error: an exemption whose finding has gone
+    must be deleted, or it would silently cover a future duplicate.
+    """
+    allow = dict(allow or {})
+    used: set[str] = set()
     diff = Difference()
     for key, cluster in now.clusters.items():
         if key not in recorded.clusters:
-            diff.clusters_appeared.append(cluster)
+            if key in allow:
+                diff.allowed.append((key, allow[key]))
+                used.add(key)
+            else:
+                diff.clusters_appeared.append(cluster)
     for key in recorded.clusters:
         if key not in now.clusters:
-            diff.clusters_vanished.append(key)
+            if key in allow:
+                diff.allowed.append((key, allow[key]))
+                used.add(key)
+            elif key not in allow:
+                diff.clusters_vanished.append(key)
+    stale = sorted(set(allow) - used)
+    if stale:
+        raise CensusError(
+            "allowlist rows that match no cluster in the census (delete them, "
+            "or the exemption would cover a future duplicate): "
+            + "; ".join(stale))
 
     now_members = now.family_keys()
     was_members = recorded.family_keys()
@@ -1012,6 +1291,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                              "tests/fixtures/duplication_census.txt)")
     parser.add_argument("--write", action="store_true",
                         help="re-record the fixture from this tree")
+    parser.add_argument("--accepts", default=None,
+                        help="reviewed allowlist of accepted clusters (default: "
+                             "tests/fixtures/duplication_census_accepted.txt, "
+                             "or none when absent)")
     parser.add_argument("--check", action="store_true",
                         help="compare against the fixture; exit 1 on a "
                              "difference, naming what appeared and what went")
@@ -1023,6 +1306,8 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     fixture = Path(args.fixture) if args.fixture else (
         Path(args.root).resolve() / "tests" / "fixtures" / "duplication_census.txt")
+    accepts = Path(args.accepts) if args.accepts else fixture.with_name(
+        "duplication_census_accepted.txt")
     try:
         now = census(args.root)
     except CensusError as exc:
@@ -1056,14 +1341,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.check:
         try:
             recorded = load(fixture)
+            allowed = load_accepted_clusters(accepts)
         except CensusError as exc:
             print(f"dup: {exc}", file=__import__("sys").stderr)
             return 2
-        diff = compare(now, recorded)
+        diff = compare(now, recorded, allowed)
         if diff:
             print(diff.describe(), file=__import__("sys").stderr)
             return 1
         print(f"matches {fixture}")
+        return 0
     return 0
 
 
@@ -1073,6 +1360,7 @@ __all__ = [
     "CensusError",
     "Cluster",
     "Difference",
+    "EXCLUDED_PREFIXES",
     "FAMILIES",
     "Family",
     "NEAR_RATIO",
@@ -1086,6 +1374,7 @@ __all__ = [
     "compare",
     "family_members",
     "load",
+    "load_accepted_clusters",
     "main",
     "package_files",
     "parse",
