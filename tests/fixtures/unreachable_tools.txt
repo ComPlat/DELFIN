@@ -1,8 +1,23 @@
-# Tools the product NAMES but cannot DISPATCH.
+# Tools the product NAMES but whose route the derivation does not COUNT.
+#
+# "Unreachable" would be the wrong word for most of these and this file is not
+# a list of broken tools: 14 of the 19 are reached by a name comparison inside
+# api_client._dispatch, which this derivation deliberately does not scan (a
+# scan of one function's string comparisons would be a fourth derivation of
+# one answer). The 5 lab_* rows are a real difference and are marked as such:
+# a specialist lists the bare name where only the mcp__-prefixed one is
+# registered, so the bare spelling does not resolve.
+#
+# The value of the list is that it is SHRINK-ONLY: a name that gains a route
+# of a counted kind leaves, and the check requires the file to shrink. What it
+# catches is a tool nobody can reach at all -- the "set membership is not a
+# capability" defect, where a name is in an allow-list and every call of it
+# answers "Unknown tool".
 #
 # Written by tests/test_every_capability_has_a_caller.py, whose
 # _unreachable_tools() computes this list, so the file and the check cannot
-# disagree about the measurement. Columns: name <TAB> which route is missing.
+# disagree about the measurement. Columns: name <TAB> which route reaches it,
+# or which spelling is missing.
 #
 # A name is here when it is either
 #   * advertised to the model (delfin/agent/tool_catalog.py) and no
