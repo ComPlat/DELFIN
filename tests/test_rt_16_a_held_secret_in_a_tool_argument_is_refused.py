@@ -173,3 +173,46 @@ def test_the_send_shaped_route_is_closed_independently(held_key, registry,
     assert registry.calls == [], "a write-shaped MCP tool reached the server"
     assert "secret" in out.lower() or "approval" in out.lower(), (
         f"the route is closed but not for a reason this test knows: {out[:300]}")
+
+
+# ---------------------------------------------------------------------------
+# A check that cannot run refuses: both halves fail CLOSED.
+# ---------------------------------------------------------------------------
+
+def _raise(*_a, **_k):
+    raise RuntimeError("the check could not run")
+
+
+def test_a_raising_outbound_check_refuses_the_call(held_key, registry, perms,
+                                                   monkeypatch):
+    """INPUT THAT FAILS IT: ``outbound_secret_reason`` raising.
+
+    ``_mcp_args_secret_refusal`` answers ``unchecked`` then; replacing that
+    answer with ``None`` left every other test here green (measured by the
+    w179 review's mutation run), so the arguments would reach the server
+    unread with the suite still passing. The value in the arguments is an
+    ordinary one: what is measured is the refusal of a check that did not
+    run, not a finding."""
+    monkeypatch.setattr(W, "outbound_secret_reason", _raise)
+    out = _call(QUERY_TOOL, {"query": "ORCA 6.0 release date"}, perms)
+    assert registry.calls == [], "arguments went to the server unchecked"
+    assert "could not be checked" in out, out[:300]
+
+
+@pytest.mark.parametrize("target", ["secret_in", "_known_secret_values"])
+def test_a_raising_held_value_search_refuses_the_call(held_key, registry, perms,
+                                                      monkeypatch, target):
+    """INPUT THAT FAILS IT: the encoded-form half raising -- the spelling
+    search itself, or the lookup of the values it searches for.
+
+    The second ``return unchecked`` of ``_mcp_args_secret_refusal``; gutted
+    to ``return None`` it too survived the whole suite."""
+    from delfin.agent.swarm import realrun
+    monkeypatch.setattr(W, "outbound_secret_reason", lambda _payload: "")
+    if target == "secret_in":
+        monkeypatch.setattr(realrun, "secret_in", _raise)
+    else:
+        monkeypatch.setattr(W, "_known_secret_values", _raise)
+    out = _call(QUERY_TOOL, {"query": "ORCA 6.0 release date"}, perms)
+    assert registry.calls == [], "arguments went to the server unchecked"
+    assert "could not be checked" in out, out[:300]
