@@ -69,3 +69,86 @@ def test_a_credential_a_shell_command_prints_comes_back_redacted(tmp_path):
         f"{body[:600]!r}")
     assert secret not in json.dumps(messages, default=str), (
         "the credential reached the request the model is sent")
+
+
+# ---------------------------------------------------------------------------
+# After the move: the new module is where a patch bites
+# ---------------------------------------------------------------------------
+# A compatibility re-export keeps callers working but not patches: a
+# function resolves the names it reads in its OWN module. So a replacement
+# made on ``delfin.agent.scrub`` must reach the dispatch, which is what the
+# two tests below drive. The control for the first is
+# test_a_shell_command_sees_no_secret_named_variable above, where the same
+# plain variable arrives.
+
+def test_a_secret_name_patched_on_scrub_reaches_the_shell(tmp_path,
+                                                          monkeypatch):
+    from delfin.agent import scrub
+
+    monkeypatch.setenv("DELFIN_SCRUB_PROBE_PLAIN", "plain-value-survives")
+    monkeypatch.setenv("DELFIN_SCRUB_PROBE_OTHER", "other-value-survives")
+    monkeypatch.setattr(scrub, "_SECRET_ENV_NAMES",
+                        scrub._SECRET_ENV_NAMES | {"DELFIN_SCRUB_PROBE_PLAIN"})
+
+    messages = _messages_after_a_tool_call(
+        tmp_path, "bash", {"command": "printenv"})
+
+    body = _tool_bodies(messages)
+    assert "other-value-survives" in body, (
+        "the command did not run, so the absence below proves nothing: "
+        f"{body[:600]!r}")
+    assert "plain-value-survives" not in body, (
+        "a name added to scrub._SECRET_ENV_NAMES did not reach the shell's "
+        "environment: the dispatch reads another copy")
+
+
+def test_a_redactor_patched_on_scrub_reaches_the_tool_result(tmp_path,
+                                                             monkeypatch):
+    from delfin.agent import scrub
+
+    (tmp_path / "plain.txt").write_text("nothing secret here\n",
+                                        encoding="utf-8")
+    monkeypatch.setattr(scrub, "_redact_tool_result",
+                        lambda text: "[scrub-patch-reached]" if text else text)
+
+    messages = _messages_after_a_tool_call(
+        tmp_path, "bash", {"command": "cat plain.txt"})
+
+    body = _tool_bodies(messages)
+    assert "[scrub-patch-reached]" in body, (
+        "a redactor set on scrub._redact_tool_result did not reach the "
+        f"result the model is sent: {body[:600]!r}")
+    assert "nothing secret here" not in body
+
+
+def test_scrub_imports_nothing_from_api_client():
+    """The re-export runs at api_client's import time; an import of
+    api_client from scrub, deferred or not, would make the leaf depend on
+    the module it was cut out of (docs/ARCHITECTURE_CORE.md, rule 2)."""
+    import ast
+    from pathlib import Path
+
+    from delfin.agent import scrub
+
+    tree = ast.parse(Path(scrub.__file__).read_text(encoding="utf-8"))
+    hits = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            names = [node.module or ""] + [a.name for a in node.names]
+        elif isinstance(node, ast.Import):
+            names = [a.name for a in node.names]
+        else:
+            continue
+        if any("api_client" in n for n in names):
+            hits.append(node.lineno)
+    assert not hits, f"scrub.py imports api_client at line(s) {hits}"
+
+
+def test_the_old_names_are_the_moved_ones():
+    """Callers that import from api_client get the scrub objects, not a
+    second copy that could drift."""
+    from delfin.agent import api_client, scrub
+
+    assert api_client._redact_tool_result is scrub._redact_tool_result
+    assert api_client._SECRET_ENV_NAMES is scrub._SECRET_ENV_NAMES
+    assert api_client._SECRET_ENV_MARKERS is scrub._SECRET_ENV_MARKERS
