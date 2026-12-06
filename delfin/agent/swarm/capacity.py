@@ -30,7 +30,7 @@ disk:
     whether it PAID (``calls + 20 * finals``, the score the operator's own
     script used) rather than by whether it felt healthy.
 
-The three measured rules, each from a defect on 2026-12-04:
+The four measured rules, each from a defect on 2026-12-04:
 
 1. **A saturated model's cap falls, a binding one does not fall again.** A
    refused share above ``rl_bad``, a stall of a third of the live members, or
@@ -51,6 +51,12 @@ The three measured rules, each from a defect on 2026-12-04:
    answered cleanly. ``wave.start`` reads :func:`cap_of` and, at the cap,
    starts the queued task on a sibling named in ``agent.swarm.model_siblings``
    -- never a model id hard-coded here.
+4. **Nothing is judged while the swarm is stopped.** While the
+   ``EMERGENCY_STOPPED`` flag exists, :func:`decide` answers ``stopped`` and
+   writes nothing -- not the clock, not a cap. This is a rule of this module,
+   not of the tick that calls it: a stop ends the members, so an interval
+   measured across one reads as stalls and give-ups that no deployment caused,
+   which is what the operator's script refused to judge.
 
 The person's ``agent.swarm.model_caps`` is the hard bound; a decided cap is
 kept in the root's state file, keyed by the (provider, model) PAIR, and can
@@ -654,11 +660,23 @@ def _ledger_count(since: float, until: float, kind: str,
 
     Returns ``{model: n}``.
     """
+    return _ledger_rows(since, until, kind, code)[0]
+
+
+def _ledger_rows(since: float, until: float, kind: str,
+                 code: str | None = None) -> tuple[dict, dict]:
+    """``({model: n}, {model: {code: n}})`` for the ledger's ``kind`` rows.
+
+    The second table is the breakdown by the row's ``code`` -- the exception
+    the retry named, so a reader can tell a refused request from one the
+    endpoint cut before it started. Both windows, both rules: one reader, so
+    the total and its breakdown cannot drift apart.
+    """
     try:
         from . import friction
         rows = friction.read_ledger()
     except Exception:
-        return {}
+        return {}, {}
 
     def want(r: dict) -> bool:
         if str(r.get("kind") or "") != kind:
@@ -668,6 +686,7 @@ def _ledger_count(since: float, until: float, kind: str,
         return True
 
     out: dict = {}
+    by_code: dict = {}
     for r in rows:
         if not want(r):
             continue
@@ -676,9 +695,13 @@ def _ledger_count(since: float, until: float, kind: str,
         except (TypeError, ValueError):
             continue
         model = str(r.get("model") or "")
-        if model and since < t <= until:
-            out[model] = out.get(model, 0) + 1
-    return out
+        if not model or not (since < t <= until):
+            continue
+        out[model] = out.get(model, 0) + 1
+        bucket = by_code.setdefault(model, {})
+        name = str(r.get("code") or "")
+        bucket[name] = bucket.get(name, 0) + 1
+    return out, by_code
 
 
 
@@ -738,6 +761,7 @@ def measure(since: float, until: float, live: list[dict] | None = None,
     def row(model: str) -> dict:
         return rows.setdefault(model, {"live": 0, "calls": 0, "requests": 0,
                                        "retries": 0, "stalls": 0, "slow": 0,
+                                       "zero_byte": 0,
                                        "rate_limits": 0, "giveups": 0,
                                        "finals": 0})
 
@@ -784,6 +808,18 @@ def measure(since: float, until: float, live: list[dict] | None = None,
         row(model)["rate_limits"] += n
     for model, n in _ledger_count(since, until, "giveup").items():
         row(model)["giveups"] += n
+    # A zero-byte stall is the endpoint cutting the request before the model
+    # started. It is NOT a turn-record stall: the client retried and the turn
+    # survived, so ``kind_of`` -- which reads turn records -- sees a normal
+    # turn with a first token in it. ``friction`` files the line as
+    # ``no_first_byte`` and until now nothing consumed it, which left the
+    # operator's own stall rule reading 0 on the very shape it was written
+    # for. Counted as stalls AND named separately, so a reader can see which
+    # signal moved the cap.
+    zero_by_model, _ = _ledger_rows(since, until, "no_first_byte")
+    for model, n in zero_by_model.items():
+        row(model)["zero_byte"] += n
+        row(model)["stalls"] += n
     for model, n in _finals(since, until, index).items():
         row(model)["finals"] += n
     for model, r in rows.items():
@@ -831,6 +867,42 @@ def _is_request(entry: dict) -> bool:
 
 def _step(n: int) -> int:
     return _BIG_STEP if n >= _BIG_FROM else _SMALL_STEP
+
+
+def held() -> str:
+    """Why no model may be judged right now, or "" when one may be.
+
+    ``<root>/EMERGENCY_STOPPED`` is the swarm's brake, and the numbers a
+    stopped swarm produced are exactly the numbers a decision must not size
+    anything from: the stop itself ended the members, so every model would be
+    read as emptied or stalled by the stop rather than by its endpoint.
+
+    This lives here, beside the decision, and not only at the guard's call
+    site. The guard's early return is what kept a stopped swarm from being
+    judged, and it keeps every OTHER caller from the same protection -- a
+    repair, a person's command, the next consumer of :func:`decide`. One
+    reader, so a caller cannot skip the rule by not knowing about it.
+
+    FAIL CLOSED: a flag that cannot be LOOKED FOR is not the same statement
+    as a flag that is not there. If the check raises, the answer refuses and
+    says so, rather than letting a decision run on a swarm that may be
+    stopped.
+    """
+    from . import guard
+    try:
+        flag = guard._flag()
+        if flag.exists():
+            try:
+                said = flag.read_text(errors="replace").strip()
+            except OSError:
+                said = ""
+            return (f"{flag.name} exists{': ' + said if said else ''}"
+                    " -- no model is judged from a stopped swarm's numbers")
+    except Exception as exc:      # noqa: BLE001 -- a check that cannot run refuses
+        return (f"the stop flag could not be read ({type(exc).__name__}: "
+                f"{str(exc)[:120]}) -- refusing rather than judging a swarm "
+                "that may be stopped")
+    return ""
 
 
 def _asked(r: dict) -> int:
@@ -929,6 +1001,12 @@ def decide(*, live: list[dict] | None = None, now: float | None = None,
     auto = config(cfg)
     if auto is None:
         return {"decision": "off"}
+    stopped = held()
+    if stopped:
+        # Said even when nothing is judged on purpose: the same rule ``decide``
+        # refuses on is the one the guard's tick holds, so the tick's answer and
+        # the decision's cannot disagree about whether this swarm is stopped.
+        return {"decision": "held", "why": stopped}
     now = _now() if now is None else float(now)
     every = float(auto["interval_s"])
     st = _load()
@@ -1160,7 +1238,8 @@ def _decided_row(model: str, action: str, slot: dict, cap: int, live_n: int,
            "cap_before": cap, "live": live_n,
            "rl_share": r["rl_share"], "calls": r["calls"],
            "requests": r.get("requests", 0), "retries": r.get("retries", 0),
-           "stalls": r["stalls"], "giveups": r["giveups"],
+           "stalls": r["stalls"], "zero_byte": r.get("zero_byte", 0),
+           "giveups": r["giveups"],
            "finals": r["finals"], "what": why}
     if trial_note:
         out["trial"] = trial_note
@@ -1227,13 +1306,20 @@ def view(cfg: dict | None = None) -> dict:
             decisions += 1
             last = got
     # The last decision's per-model numbers are what a reader actually wants:
-    # the cap on its own says nothing about why it is that number.
+    # the cap on its own says nothing about why it is that number. ``stalls``
+    # is one of them: it is the first of the three bad conditions the decision
+    # tests, so a report that dropped it showed every column except the one
+    # that moved the cap, and a reader could not check the reason against the
+    # numbers that produced it.
     for r in rows:
         for d in last.get("models") or []:
             if isinstance(d, dict) and d.get("model") == r["model"]:
                 r["rl_share"] = d.get("rl_share")
+                r["stalls"] = d.get("stalls")
                 r["giveups"] = d.get("giveups")
                 r["calls"] = d.get("calls")
+                r["stalls"] = d.get("stalls")
+                r["zero_byte"] = d.get("zero_byte")
                 r["last"] = d.get("what") or r["last"]
     return {"enabled": auto is not None, "min": (auto or {}).get("min"),
             "max": (auto or {}).get("max"),
