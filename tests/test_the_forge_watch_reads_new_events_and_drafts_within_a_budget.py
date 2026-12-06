@@ -560,3 +560,11 @@ def test_an_allowlist_of_the_wrong_type_refuses(forge, capsys, value):
     capsys.readouterr()
     assert code == 2
     assert _requests(forge["record"]) == []
+
+
+def test_an_empty_dot_git_is_not_a_clone(tmp_path):
+    """A clone root entry whose .git git cannot use is not a clone."""
+    from delfin.agent import forge_watch
+    (tmp_path / "x" / "y" / ".git").mkdir(parents=True)
+    settings = {"agent": {"forge_bot": {"clone_root": str(tmp_path)}}}
+    assert forge_watch.clone_for("x/y", settings) is None

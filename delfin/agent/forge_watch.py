@@ -67,7 +67,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Sequence
 
 from . import contained_run, credentials, output_guard, state_paths
-from . import untrusted, worktree
+from . import safe_git, untrusted, worktree
 
 #: The credential name the operator stores the bot's token under
 #: (``delfin-agent cred set forge_bot_token``). Not ``GH_TOKEN``: that is the
@@ -135,7 +135,9 @@ def clone_for(repo: str, settings: dict | None = None) -> Path | None:
     if not owner or not name:
         return None
     candidate = clone_root(settings) / owner / name
-    return candidate if (candidate / ".git").exists() else None
+    # A ``.git`` entry that git cannot use (an empty directory) is not a
+    # clone: a worktree made from it fails later, inside the turn.
+    return candidate if safe_git.is_checkout(candidate) else None
 
 
 def _setting(settings: dict | None, key: str) -> Any:
