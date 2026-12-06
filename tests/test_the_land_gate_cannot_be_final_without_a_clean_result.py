@@ -614,6 +614,35 @@ def test_p8_the_real_starter_is_a_detached_tracked_process(repo, monkeypatch):
     assert marker.read_text().strip() == "4242", marker.read_text()
 
 
+def test_the_duty_argv_is_one_the_verb_parses(repo, monkeypatch):
+    """The detached duty's argv, parsed by the real ``swarm`` parser.
+
+    Measured 2026-12-06 on main: the stage started ``land-check --run RUN``
+    while the verb takes the run as a positional, so every duty process ended
+    at argparse ("unrecognized arguments: --run") without writing a result,
+    and each lander was held after 72 attempts. The test above only looked
+    for words in the argv; this one asks the parser the CLI uses.
+    """
+    import argparse
+    import subprocess
+
+    from delfin.agent import cli_swarm
+    seen = []
+
+    class Fake:
+        pid = 4243
+
+    monkeypatch.setattr(subprocess, "Popen",
+                        lambda argv, **kw: seen.append(list(argv)) or Fake())
+    stages._start_land_test(RUN, TID, repo.wt, "origin/main")
+    argv = seen[0]
+    tail = argv[argv.index("swarm") + 1:]
+    args = cli_swarm.configure_parser(
+        argparse.ArgumentParser(prog="delfin-agent swarm")).parse_args(tail)
+    assert (args.run, args.tid, args.worktree, args.base) == (
+        RUN, TID, str(repo.wt), "origin/main"), vars(args)
+
+
 # -- item 12: the copy for the member's run never follows a link --------------
 
 
