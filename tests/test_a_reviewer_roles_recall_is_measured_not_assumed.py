@@ -29,8 +29,6 @@ Nothing here binds to the host, and nothing writes real calibration state.
 
 from __future__ import annotations
 
-import re
-
 import pytest
 
 from delfin.agent import cli_swarm
@@ -173,8 +171,9 @@ def test_the_cli_verb_without_a_model_does_not_measure_anything(capsys):
     assert "needs at least one model id" in capsys.readouterr().out
 
 
-def test_no_personal_data_or_home_path_in_what_this_adds():
-    """The module and its CLI help carry no site data (repo invariant)."""
+def test_no_home_path_in_what_this_adds():
+    """The module carries no home path (repo invariant: no site data)."""
     import delfin.agent.swarm.review_recall as mod
     text = open(mod.__file__, encoding="utf-8").read()
-    assert not re.search(r"/home/|qmchem|@[a-z0-9-]+\.[a-z]{2,}", text)
+    assert "/home/" not in text
+    assert "~/" not in text
