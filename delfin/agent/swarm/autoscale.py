@@ -192,7 +192,7 @@ def _member_index() -> dict:
     return out
 
 
-def _records(since: float, until: float) -> list[dict]:
+def member_records(since: float, until: float) -> list[dict]:
     """Every turn/request record a swarm member wrote in ``(since, until]``.
 
     A member's row names the run and the member it served, and only rows
@@ -247,11 +247,20 @@ def _records(since: float, until: float) -> list[dict]:
             # interval's boundary was that interval's and must not be
             # counted again in this one.
             if since < ts <= until:
+                # WHICH FILE the row came from is the only reliable statement
+                # of what kind it is: a request row and a turn row both carry
+                # ``tool_calls``, and a request recorder that omits
+                # ``finish_reason`` was indistinguishable from a turn row --
+                # so a consumer that needs to tell them apart counted every
+                # tool call twice (2026-12-05 review, P3). Named here, where
+                # the file is known, instead of guessed from the fields.
+                if p.name.endswith(".requests.jsonl"):
+                    e = dict(e, _record="request")
                 out.append(e)
     return out
 
 
-def _kind(entry: dict, slow_ms: float) -> str:
+def kind_of(entry: dict, slow_ms: float) -> str:
     """``"stall"``, ``"slow"``, ``"rate_limit"`` or "" for one member record.
 
     A crash is neither: a turn that raised says nothing about how much of the
@@ -296,7 +305,7 @@ def _tally(entries: list[dict], index: dict, slow_ms: float) -> tuple[dict, dict
     by_provider: dict = {}
     by_key: dict = {}
     for e in entries:
-        kind = _kind(e, slow_ms)
+        kind = kind_of(e, slow_ms)
         if not kind:
             continue
         counts[kind] += 1
@@ -386,7 +395,7 @@ def step(lim: dict, *, outside: str = "", live: list[dict] | None = None,
     lo, top = int(auto["min"]), int(auto["max"])
     top = min(top, ceiling(cfg, live))
     since = last if last else now - every
-    entries = _records(since, now)
+    entries = member_records(since, now)
     slow_ms = float(auto["slow_s"]) * 1000.0
     counts, by_provider, by_key = _tally(entries, _member_index(), slow_ms)
     bad = counts["stall"] + counts["slow"] + counts["rate_limit"]
@@ -479,4 +488,5 @@ def view(cfg: dict | None = None) -> dict:
             "last": st.get("last") or (rows[-1] if rows else {})}
 
 
-__all__ = ["audit_path", "ceiling", "config", "live_cap", "step", "target", "view"]
+__all__ = ["audit_path", "ceiling", "config", "kind_of", "live_cap",
+           "member_records", "step", "target", "view"]

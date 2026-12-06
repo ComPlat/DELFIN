@@ -669,7 +669,7 @@ def test_every_wave_verb_is_on_the_command_line():
     for argv in (["wave", "runs"], ["wave", "status", "r"], ["wave", "watch", "r", "--timeout", "1"],
                  ["wave", "review", "r", "a"], ["wave", "resume", "r", "a", "--note", "n"],
                  ["wave", "stop", "r"], ["wave", "tick"], ["wave", "emergency-stop", "why"],
-                 ["wave", "clear-stop"], ["wave", "friction"], ["wave", "guard", "install"],
+                 ["wave", "clear-stop"], ["wave", "friction"], ["wave", "capacity"], ["wave", "guard", "install"],
                  ["wave", "tick", "--every", "60"], ["wave", "guard", "install", "--systemd"],
                  ["wave", "mcp"], ["wave", "start", "r", "tasks.json"], ["wave", "add", "r", "more.json"],
                  ["wave", "land", "r1", "--push"], ["wave", "land", "--calibrate-pair", "a", "b"],
@@ -683,7 +683,7 @@ def test_the_mcp_tools_name_every_handler():
     tools = set(re.findall(r"@mcp\.tool\(\)\n    def (\w+)", src))
     assert tools == {"wave_compose", "wave_runs", "wave_status", "wave_start", "wave_add_tasks", "wave_watch", "wave_review",
                      "wave_log", "wave_resume", "wave_stop", "wave_tick", "wave_emergency_stop",
-                     "wave_clear_stop", "wave_friction", "wave_guard_install", "wave_guard_remove",
+                     "wave_clear_stop", "wave_friction", "wave_capacity", "wave_guard_install", "wave_guard_remove",
                        "wave_land", "wave_land_test", "wave_priority"}
     assert os.path.basename(M.__file__) == "mcp_server.py"
 
