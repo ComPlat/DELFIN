@@ -40,6 +40,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from conftest import child_env
 
 from delfin.agent.swarm import land as pr_bot
 from delfin.agent.swarm import landcheck, wave
@@ -286,7 +287,8 @@ def test_the_harness_config_beats_a_branch_config_pytest_9_reads(tmp_path):
         return subprocess.run(
             [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
              *extra, "tests/test_a.py"],
-            cwd=str(tree), capture_output=True, text=True)
+            cwd=str(tree), capture_output=True, text=True,
+            env=child_env(tmp_path))
 
     bare = run()
     pinned = run(f"-c={ini}")

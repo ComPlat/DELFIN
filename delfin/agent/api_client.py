@@ -8508,11 +8508,17 @@ def _mcp_args_outbound_refusal(fn_name: str, fn_args) -> Optional[str]:
     try:
         from . import web_tools as _wt
         reason = _wt.outbound_secret_reason(payload)
+        # The refusal is a fixed text, not the check's own sentence: the
+        # reason travels to the CLI's hook output and the transcript, and a
+        # text built from a secret search's return value is a text CodeQL
+        # cannot tell from the secret itself (py/clear-text-logging, bundle
+        # N, 2026-12-06). The check's sentence names no value either way.
         if reason:
-            return (f"{fn_name}: refused, its arguments carry a secret -- "
-                    f"{reason}. An MCP server receives them, so they leave "
-                    f"this machine. Pass a path, a name or a description "
-                    f"instead of the credential itself.")
+            return (f"{fn_name}: refused, its arguments carry a credential "
+                    f"DELFIN holds or a secret-shaped value, or could not be "
+                    f"checked for one. An MCP server receives them, so they "
+                    f"leave this machine. Pass a path, a name or a "
+                    f"description instead of the credential itself.")
     except Exception:
         return unchecked
     # An ENCODED form of a held value: outbound_secret_reason tests the raw
@@ -8528,9 +8534,10 @@ def _mcp_args_outbound_refusal(fn_name: str, fn_args) -> Optional[str]:
             form = secret_in(payload, secret)
             if form:
                 return (f"{fn_name}: refused, its arguments carry a held "
-                        f"credential in {form} form. An MCP server receives "
-                        f"them, so they leave this machine. Pass a path, a "
-                        f"name or a description instead of the credential.")
+                        f"credential in an encoded or re-spelled form. An MCP "
+                        f"server receives them, so they leave this machine. "
+                        f"Pass a path, a name or a description instead of "
+                        f"the credential.")
     except Exception:
         return unchecked
     return None
