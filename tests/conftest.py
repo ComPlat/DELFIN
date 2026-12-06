@@ -2086,6 +2086,37 @@ def _private_tmp_removed():
             os.environ["DELFIN_PRIVATE_TMP"] = before
 
 
+def _report_attack_corpus(terminalreporter) -> None:
+    """Print how many recorded attacks this run asserted, per gate.
+
+    Every CI run says the number out loud, so the corpus cannot be dropped,
+    skipped or marked slow without the output losing a line a reader would
+    expect. It fails CLOSED: a corpus that cannot be read prints why and
+    names it as NOT COUNTED -- a silently absent section would read as a
+    clean run, which is the one answer a broken loader must not give.
+
+    The ratchet itself is ``test_the_ratchet_only_grows`` in
+    ``test_every_recorded_attack_is_blocked.py``; this only reports.
+    """
+    try:
+        import attack_corpus as _corpus
+        attacks = _corpus.attacks()
+        legit = _corpus.legit()
+        gates = _corpus.per_gate(attacks)
+        known_open = sum(1 for r in attacks if r.get("mark") == "known-open")
+        lines = _corpus.report_lines(len(attacks), len(legit), gates,
+                                     known_open)
+    except Exception as exc:            # fail closed: say so, never go quiet
+        terminalreporter.write_sep("=", "attack corpus: NOT COUNTED")
+        terminalreporter.write_line(
+            f"the recorded-attack corpus could not be read ({type(exc).__name__}: "
+            f"{exc}); the count this run should have reported is missing")
+        return
+    terminalreporter.write_sep("=", f"attack corpus: {len(attacks)} case(s)")
+    for line in lines:
+        terminalreporter.write_line(line)
+
+
 def pytest_terminal_summary(terminalreporter, exitstatus, config):
     """Name the tests that left a build flag behind.
 
@@ -2106,6 +2137,7 @@ def pytest_terminal_summary(terminalreporter, exitstatus, config):
             "running); listed with the test that ran next:")
         for nodeid, trip in outside[:40]:
             terminalreporter.write_line(f"  before {nodeid}: {trip}")
+    _report_attack_corpus(terminalreporter)
     if not _DELFIN_ENV_LEAKS:
         return
     by_test: dict[str, list[str]] = {}
