@@ -72,10 +72,17 @@ def test_a_near_pair_without_a_shared_statement_is_still_found(tmp_path):
         "the second member of the near pair was not compared")
 
 
-def test_an_unrelated_pair_is_not_reported(tmp_path):
-    """The control: code that is not near-identical stays unreported."""
+def test_a_near_pair_is_found_and_unrelated_code_is_not(tmp_path):
+    """Both directions in one run: the near pair in, unrelated code out.
+
+    The second half is the control, and it is kept in the same test on purpose:
+    measured on its own it passes on any tree, so as a test id of its own it
+    would report green on the base and measure nothing. Its assertion only has
+    meaning beside the positive one, on the same census result.
+    """
     files = {
         "delfin/alpha.py": _BODY.format(name="walk_a"),
+        "delfin/beta.py": _BODY_COPY.format(name="walk_b"),
         "delfin/gamma.py": '''
 def tally(records):
     """Sum the weights of the records that are still open."""
@@ -90,5 +97,9 @@ def tally(records):
     found = census(_tree(tmp_path, files))
     members = [member for cluster in found.clusters.values()
                for member in cluster.members]
+    assert any("walk_a" in member for member in members), (
+        "the near pair is missing, so the control below proves nothing")
+    assert any("walk_b" in member for member in members), (
+        "the second member of the near pair was not compared")
     assert not any("tally" in member for member in members), (
         "unrelated code was reported as a clone")

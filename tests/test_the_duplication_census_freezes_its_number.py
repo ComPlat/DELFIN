@@ -276,10 +276,17 @@ def test_a_row_whose_file_is_here_but_lost_its_copy_is_still_stale():
     the family, so its recorded row is genuinely obsolete and must still be
     reported for deletion. An implementation that treated every vanished row
     as absent would pass the test above and fail this one.
+
+    The absent case is asserted in the same run, because on its own this test
+    is green on any tree -- the fix only ever *adds* a reason not to report, so
+    a suite with just this assertion would measure nothing on the base. The two
+    assertions together are the pair: one row that must still be demanded, one
+    that must not be.
     """
     recorded = parse(
         "family\tshape\tdelfin/alpha.py::walk_a\n"
         "family\tshape\tdelfin/beta.py::walk_b\n"
+        "family\tshape\tdelfin/gamma.py::walk_c\n"
     )
     measured = _measured(
         {"shape": Family("shape", ("delfin/alpha.py::walk_a",))},
@@ -290,6 +297,12 @@ def test_a_row_whose_file_is_here_but_lost_its_copy_is_still_stale():
     assert "remove its fixture row: shape::delfin/beta.py::walk_b" in text, (
         "a genuinely stale row was not reported for removal, so the ratchet "
         f"would slowly record a number that is a lie:\n{text}")
+    assert "remove its fixture row: shape::delfin/gamma.py::walk_c" not in text, (
+        "a row whose file this tree does not hold was reported as a stale row "
+        f"to delete:\n{text}")
+    assert "delfin/gamma.py" in text, (
+        "the unmeasured row was not reported at all, so the silence is "
+        f"invisible:\n{text}")
     assert diff, "a stale row must still make the comparison a finding"
 
 
@@ -615,18 +628,11 @@ def test_a_common_block_is_not_dropped_by_its_frequency(copies, tmp_path):
         f"{len(copy_clusters)} clusters of "
         f"{[len(c.members) for c in copy_clusters]}: a frequency cap on the "
         "anchor separated copies that the documented test joins")
-
-
-def test_an_unrelated_pair_is_still_joined_by_its_identical_body(tmp_path):
-    """The control: two identical bodies are one cluster on any tree.
-
-    This is the pair ``_popular_tree`` seeds beside the copies. It is joined by
-    body hashing, not by a frequency anchor, so it is green before this change
-    too -- it is here to show the tree is readable, not to show the cap.
-    """
-    root = _popular_tree(tmp_path, 2)
-    found = census(root)
-    members = {m.split("::")[1] for cluster in found.clusters.values()
-               for m in cluster.members}
-    assert {"pick_rows", "choose_rows"} <= members, (
-        f"the identical pair was not found: {sorted(members)}")
+    # The control, in the same run: the pair _popular_tree seeds beside the
+    # copies is joined by body hashing on either tree, so it does not bear on
+    # the cap -- but it shows this tree is readable and the census is not
+    # simply returning nothing. As a test id of its own it would be green on
+    # the base and measure nothing, so it lives here beside the positive one.
+    assert {"pick_rows", "choose_rows"} <= {m.split("::")[1] for m in members}, (
+        "the identical pair beside the copies was not found, so this tree is "
+        f"not being read: {sorted(m.split('::')[1] for m in members)}")
