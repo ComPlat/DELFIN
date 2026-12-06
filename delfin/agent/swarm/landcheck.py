@@ -153,8 +153,25 @@ MAX_MUTANTS = 25
 
 #: The wall-clock cap of one duty, mutations and drift included. Reaching it
 #: truncates the report and says so; it never reports "no survivor" over a
-#: window it did not finish.
-BUDGET_S = 900.0
+#: window it did not finish. Measured 2026-12-06 on the operator host: with
+#: 900 s the merged run got about 350 s and a 93-file selection did not
+#: finish in the cage under load, so every lander got "no verdict" and could
+#: not reach final; the same selections take 15-50 minutes in the operator's
+#: own runs. ``agent.swarm.land_check_budget_s`` overrides it per host.
+BUDGET_S = 5400.0
+
+
+def configured_budget() -> float:
+    """``agent.swarm.land_check_budget_s``, or :data:`BUDGET_S`.
+
+    A value that is not a positive number is the default, never 0 (which
+    would make every duty report "not measured")."""
+    from . import land
+    try:
+        value = float(land._swarm_settings().get("land_check_budget_s"))
+    except (TypeError, ValueError):
+        return BUDGET_S
+    return value if value > 0 else BUDGET_S
 
 #: How often the stage resumes a lander over the same blocking result before it
 #: holds the member for a person instead (as the stage's other resumes do).
@@ -1072,7 +1089,7 @@ def run(wt, base: str = "origin/main", *, run: str = "", tid: str = "",
     import time
     base = check_base(base)
     started = time.monotonic()
-    cap = BUDGET_S if budget_s is None else float(budget_s)
+    cap = configured_budget() if budget_s is None else float(budget_s)
     refreshed = refresh_base(operator_repo(run, wt) if repo is None else Path(repo), base)
     # The commit every later call is handed. An unresolvable base leaves the
     # name in place only for the sentences; the merge below then refuses.
