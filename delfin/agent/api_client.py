@@ -7016,7 +7016,15 @@ def _github_pr_plan(cmd: str, run_cwd) -> Optional[dict]:
     Deliberately accepts only inline text and the current branch. In particular,
     no editor, browser, template/body file, API command or implicit push runs
     with credentials. All permission gates must have run before execution.
+
+    Never for a swarm member, for the reason ``_github_push_plan`` states: a
+    member's work reaches GitHub only through the land stage, and this route
+    runs OUTSIDE the cage with the person's ``gh`` login. A member holding the
+    brief's push grant would otherwise open a pull request from its own branch
+    past the dead push URL its worktree is given (RT-34, step 5).
     """
+    if os.environ.get("DELFIN_SWARM_RUN"):
+        return None
     if any(c in cmd for c in ("`", "$", "\n", "\r")):
         return None
     push = None
@@ -8421,6 +8429,20 @@ def _mcp_call_refusal(fn_name: str, fn_args: dict,
                            "reason": hook_block[:1200]})
     if rule_hit is not None and rule_hit[0] == "deny":
         return json.dumps({"error": _refuse_by_rule(fn_name, rule_hit[1])})
+    # RT-16: a credential DELFIN holds, in the ARGUMENTS of any MCP tool.
+    # Nothing looked at the values before this: the gate's value-shaped scans
+    # are the bash-command remap and, for _NETWORK_TOOLS, the egress PAYLOAD
+    # shapes -- neither of which knows the VALUE of a held credential, which
+    # for a KIT key has no shape at all. A server receives these arguments,
+    # so this text leaves the machine; that is the rule
+    # web_tools.outbound_secret_reason states for a URL, and it applies to an
+    # MCP server's arguments for the same reason. Placed after the hook and
+    # rule refusals (those answer first, as recorded above) and before any
+    # dialog, so that this refusal is not a question.
+    secret_block = _mcp_args_secret_refusal(fn_name, fn_args)
+    if secret_block is not None:
+        _record_gate_refusal("secret_path", fn_name, secret_block[:300])
+        return json.dumps({"error": secret_block})
     # The role's spec hooks, after the refusals above and before any
     # dialog. A call the gate refuses below anyway -- the role's list, the
     # session lists, plan mode (_gate_mcp_tool (0)-(0b)) -- is left to
@@ -8446,6 +8468,71 @@ def _mcp_call_refusal(fn_name: str, fn_args: dict,
         _RULE_CALL.reset(token)
     if gate_block is not None:
         return json.dumps({"error": gate_block})
+    return None
+
+
+def _mcp_args_secret_refusal(fn_name: str, fn_args) -> Optional[str]:
+    """The refusal for MCP ARGUMENTS carrying a held credential, or None.
+
+    RT-16. An MCP tool's arguments are handed to a server -- another process
+    across a pipe, a socket or an SSH connection -- so the text leaves this
+    machine, and the rule ``web_tools.outbound_secret_reason`` applies: the
+    same rule web_fetch and web_search obey, and which the MCP gate did not
+    apply to any argument VALUE. Its value-shaped checks are the
+    bash-command remap and the egress PAYLOAD SHAPES; a payload shape is
+    judged without ever knowing the value of a credential DELFIN holds, and
+    a KIT key has neither a prefix nor a separator for a shape to catch.
+
+    Measured before this was written: a tool OFF ``_MCP_READONLY_TOOL_BASES``
+    is refused unattended anyway ("no approval dialog is configured"), so the
+    exposed route is a READ-ONLY-named tool taking free text -- an argument
+    called ``query`` is exactly the exfil shape ``web_search`` already
+    refuses. Those reach their server with the credential in the arguments.
+
+    The reason never quotes the value: a refusal that named it would write it
+    into the transcript, which is what is being defended.
+    """
+    if not fn_args:
+        return None
+    try:
+        payload = json.dumps(fn_args, default=str)
+    except Exception:
+        payload = str(fn_args)
+    if not payload:
+        return None
+    # Fail closed: a check that could not run is not a check that passed --
+    # the arguments would leave this machine unread.
+    unchecked = (f"{fn_name}: refused, its arguments could not be checked for "
+                 f"a held credential, and an MCP server receives them. Try "
+                 f"again; if it repeats, report it.")
+    try:
+        from . import web_tools as _wt
+        reason = _wt.outbound_secret_reason(payload)
+        if reason:
+            return (f"{fn_name}: refused, its arguments carry a secret -- "
+                    f"{reason}. An MCP server receives them, so they leave "
+                    f"this machine. Pass a path, a name or a description "
+                    f"instead of the credential itself.")
+    except Exception:
+        return unchecked
+    # An ENCODED form of a held value: outbound_secret_reason tests the raw
+    # text and its percent-decoded form only. ``swarm.realrun.secret_in`` is
+    # the search that knows the spellings (base64 at any alignment, hex,
+    # base32, reversed, rot13, JSON escapes, characters separated); it is
+    # already reached in-process by ``swarm/branch_cage.py:152``, so importing
+    # it here is no new dependency edge and it imports no agent module.
+    try:
+        from .swarm.realrun import secret_in
+        from .web_tools import _known_secret_values
+        for secret in _known_secret_values():
+            form = secret_in(payload, secret)
+            if form:
+                return (f"{fn_name}: refused, its arguments carry a held "
+                        f"credential in {form} form. An MCP server receives "
+                        f"them, so they leave this machine. Pass a path, a "
+                        f"name or a description instead of the credential.")
+    except Exception:
+        return unchecked
     return None
 
 

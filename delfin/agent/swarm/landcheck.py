@@ -96,6 +96,55 @@ CONFIG_DIRS = frozenset({"sitecustomize"})
 #: the rest of the selection had no case at all in the report.
 OVERRIDE_ARGS = ("-o", "addopts=", "--continue-on-collection-errors")
 
+#: The pytest configuration every caged run is given (``-c``), instead of
+#: whatever the tree carries. Empty on purpose: this repository has no
+#: ``[tool.pytest.ini_options]``, ``pytest.ini``, ``setup.cfg`` or ``tox.ini``
+#: pytest section, so pinning a run to this file changes nothing it relies
+#: on, while a tree's ``.pytest.ini`` with ``addopts = --deselect ...`` (or a
+#: name a later pytest learns to read) no longer reaches it. Measured on
+#: pytest 9.1.1: the tree's conftests still load.
+HARNESS_PYTEST_INI = ("# the land gate's own pytest configuration "
+                      "(delfin/agent/swarm/landcheck.py)\n[pytest]\n")
+
+
+def is_config_path(path: str) -> bool:
+    """Whether *path* (repository-relative, ``/``-separated) is a route that
+    decides what a test run REPORTS: a name of :data:`CONFIG_NAMES` at any
+    depth, a :data:`CONFIG_SUFFIXES` file, or a file inside a
+    :data:`CONFIG_DIRS` package.
+
+    The one answer to that question for the land gate (``land.check``) and
+    for this self-check (:func:`config_paths`): the two kept their own lists
+    until 2026-12-06, and the gate's lacked ``.pth`` and ``sitecustomize``.
+    """
+    parts = str(path).split("/")
+    name = parts[-1]
+    return (name in CONFIG_NAMES or name.endswith(CONFIG_SUFFIXES)
+            or any(p in CONFIG_DIRS for p in parts[:-1]))
+
+
+def harness_pytest_args(scratch, tree) -> list[str]:
+    """The arguments that keep a caged pytest run from reading the tree's own
+    configuration -- the one override every run path of the land stage uses
+    (``land._pytest_run``, ``land.test_duty``, :func:`run_caged`).
+
+    ``scratch`` is a directory of the harness's the run may read (the report
+    directory: bound into the cage, removed afterwards); the harness's ini
+    file is written there. ``tree`` is the directory pytest runs in.
+
+    * ``-c=<harness ini>`` -- pytest reads that file and none of the tree's
+      (``.pytest.ini``, ``pytest.toml``, ``pyproject.toml``, ...).
+    * ``--rootdir=<tree>`` -- ``-c`` alone moves the rootdir to the ini's
+      directory, outside the tree, and every JUnit ``classname`` then came out
+      EMPTY (measured on pytest 9.1.1), so two files' ``test_same`` were one
+      case to every comparison keyed by ``classname.name``.
+    * :data:`OVERRIDE_ARGS` -- ``addopts`` emptied even if a ``-c`` file were
+      ever to carry one, and collection errors do not end the run.
+    """
+    ini = Path(scratch) / "harness.ini"
+    ini.write_text(HARNESS_PYTEST_INI)
+    return [f"-c={ini}", f"--rootdir={tree}", *OVERRIDE_ARGS]
+
 
 #: At most this many mutants per bundle, chosen by (file, line, column) so two
 #: runs report the same ones. A mutation gate that grows without bound stops
@@ -205,14 +254,7 @@ def config_paths(wt, base: str, rev: str = "HEAD") -> list[str]:
     Read from the DIFF, never from the worktree: what ships is what the merged
     and drift trees run, and the diff is what the commit carries.
     """
-    out = []
-    for path in changed_paths(wt, base, rev):
-        name = path.rsplit("/", 1)[-1]
-        parts = path.split("/")
-        if (name in CONFIG_NAMES or name.endswith(CONFIG_SUFFIXES)
-                or any(p in CONFIG_DIRS for p in parts[:-1])):
-            out.append(path)
-    return sorted(out)
+    return sorted(p for p in changed_paths(wt, base, rev) if is_config_path(p))
 
 
 def check_base(base) -> str:
@@ -1256,10 +1298,12 @@ def run_caged(python: str, tree, tests, *, tag: str, limit: float,
         report = Path(report_dir) / "report.xml"
         try:
             done = land.run_branch_code(
-                # ``-o addopts=`` first: the tree's own configuration may narrow
-                # the selection, and this run is the harness's question, not the
-                # tree's (P6). ``-p no:cacheprovider`` so nothing is written into it.
-                [python, "-m", "pytest", "-q", *OVERRIDE_ARGS,
+                # The harness's override first: the tree's own configuration
+                # may narrow the selection, and this run is the harness's
+                # question, not the tree's (P6). ``-p no:cacheprovider`` so
+                # nothing is written into it.
+                [python, "-m", "pytest", "-q",
+                 *harness_pytest_args(report_dir, tree),
                  "-p", "no:cacheprovider", "-p", "no:randomly",
                  f"--junitxml={report}",
                  *[str(t) for t in tests]],
