@@ -231,7 +231,9 @@ def _assert_the_fake_reaches_every_list() -> None:
     assert provider_table.live_checks()["fakevendor"] == \
         ("https://fake.invalid/v1", "FAKE_API_KEY")
     assert provider_table.provider_tiers()["fakevendor"]["strong"] == "fake-big"
-    assert provider_table.endpoints()["fakevendor"] == "https://fake.invalid/v1"
+    assert provider_table.endpoints()["fakevendor"] == \
+        "https://fake.invalid/v1"
+    assert provider_table.base_url("fake-alias") == "https://fake.invalid/v1"
     assert provider_table.provider_labels()["fakevendor"] == "FakeVendor"
     assert provider_table.provider_aliases()["fake-alias"] == "fakevendor"
     assert provider_table.canonical("fake-alias") == "fakevendor"

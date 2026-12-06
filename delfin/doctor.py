@@ -61,7 +61,7 @@ BROKEN = "broken"
 _PROBE_TIMEOUT_S = 15
 
 # The KIT Toolbox model list endpoint, from the one constant that owns the URL.
-_KIT_MODELS_URL = _provider_table.endpoints()["kit"] + "/models"
+_KIT_MODELS_URL = _provider_table.base_url("kit") + "/models"
 
 #: The providers whose endpoint and key these live checks know, by the name
 #: a session uses (``--provider``): (base URL, credential name). One table
