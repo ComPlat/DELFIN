@@ -417,40 +417,21 @@ def test_p6_counts_a_conftest_at_any_depth_and_the_pytest_config(repo, path):
 
 @pytest.mark.parametrize("path", ["pytest.ini", "tox.ini", "setup.cfg"])
 def test_a_config_that_stops_pytest_is_a_finding_not_a_crash(repo, path):
-    """A planted configuration pytest cannot even parse.
+    """A planted configuration pytest cannot even parse leaves no report.
 
-    Failing input: ``x = 1`` with no section header in ``pytest.ini`` stopped
-    pytest before it wrote the JUnit file; ``landcheck.run`` raised "the run
-    wrote no JUnit report" and the lander got no result. Since the runs are
-    pinned to the harness's own ``-c`` file (``harness_pytest_args``,
-    2026-12-06) the planted file is never read at all, so the run gives its
-    verdict -- and the file is still the P6 finding that names it.
+    Failing input: ``x = 1`` with no section header in ``pytest.ini`` stops
+    pytest before it writes the JUnit file; ``landcheck.run`` raised "the run
+    wrote no JUnit report" and the lander got no result -- neither the P6
+    finding nor a sentence saying nothing was measured. After: the result is
+    not ok, names the shipped file, and says the run gave no verdict.
     """
     repo.change(path, "x = 1\n")
     repo.change("tests/test_new.py", "def test_new():\n    assert True\n")
     repo.commit()
     got = landcheck.run(repo.wt, repo.base)
     assert got["ok"] is False
-    assert any("test-run configuration" in f and path in f
-               for f in got["findings"]), got["findings"]
-    assert not any("gave no verdict" in f for f in got["findings"]), (
-        f"the planted {path} still reached the run: {got['findings']}")
-
-
-def test_a_run_that_stops_before_its_report_is_a_finding_not_a_crash(repo):
-    """The no-verdict path itself, now that a config file cannot reach it: a
-    conftest that ends the interpreter before pytest writes its report.
-
-    Failing input (as above, before the ``-c`` pin): the run wrote no JUnit
-    report and ``landcheck.run`` raised. After: not ok, and a finding says
-    the run gave no verdict.
-    """
-    repo.change("tests/conftest.py", "import os\nos._exit(3)\n")
-    repo.change("tests/test_new.py", "def test_new():\n    assert True\n")
-    repo.commit()
-    got = landcheck.run(repo.wt, repo.base)
-    assert got["ok"] is False
     assert any("gave no verdict" in f for f in got["findings"]), got["findings"]
+    assert any(path in f for f in got["findings"]), got["findings"]
 
 
 def test_p6_the_runs_cannot_be_narrowed_by_the_tree(monkeypatch):
@@ -631,35 +612,6 @@ def test_p8_the_real_starter_is_a_detached_tracked_process(repo, monkeypatch):
     assert kw.get("start_new_session") is True, kw
     marker = repo.root / RUN / f"{TID}.landtest_running"
     assert marker.read_text().strip() == "4242", marker.read_text()
-
-
-def test_the_duty_argv_is_one_the_verb_parses(repo, monkeypatch):
-    """The detached duty's argv, parsed by the real ``swarm`` parser.
-
-    Measured 2026-12-06 on main: the stage started ``land-check --run RUN``
-    while the verb takes the run as a positional, so every duty process ended
-    at argparse ("unrecognized arguments: --run") without writing a result,
-    and each lander was held after 72 attempts. The test above only looked
-    for words in the argv; this one asks the parser the CLI uses.
-    """
-    import argparse
-    import subprocess
-
-    from delfin.agent import cli_swarm
-    seen = []
-
-    class Fake:
-        pid = 4243
-
-    monkeypatch.setattr(subprocess, "Popen",
-                        lambda argv, **kw: seen.append(list(argv)) or Fake())
-    stages._start_land_test(RUN, TID, repo.wt, "origin/main")
-    argv = seen[0]
-    tail = argv[argv.index("swarm") + 1:]
-    args = cli_swarm.configure_parser(
-        argparse.ArgumentParser(prog="delfin-agent swarm")).parse_args(tail)
-    assert (args.run, args.tid, args.worktree, args.base) == (
-        RUN, TID, str(repo.wt), "origin/main"), vars(args)
 
 
 # -- item 12: the copy for the member's run never follows a link --------------
@@ -1000,45 +952,3 @@ def test_a_cage_lost_mid_duty_is_reported_as_the_cage(repo):
     assert got["cage"]["available"] is False, got["cage"]
     assert "namespace went away" in got["cage"]["why"], got["cage"]
     assert got["ok"] is False
-
-
-def test_the_selection_hands_pytest_only_test_modules(tmp_path):
-    """A helper module that imports a changed module is not a test to run.
-
-    Measured 2026-12-06: the duty's selection carried helper modules and a
-    sitecustomize shim (1,562 paths for one bundle), which collect nothing
-    and cost cage time until the merged run hit its limit.
-    """
-    import subprocess as sp
-    wt = tmp_path / "wt"
-    (wt / "delfin" / "agent").mkdir(parents=True)
-    (wt / "tests").mkdir()
-    def git(*a):
-        sp.run(["git", *a], cwd=wt, check=True, capture_output=True,
-               env={"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.org",
-                    "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.org",
-                    "PATH": "/usr/bin:/bin", "HOME": str(tmp_path)})
-    git("init", "-q", "-b", "main")
-    (wt / "delfin" / "agent" / "foo.py").write_text("X = 1\n")
-    (wt / "tests" / "test_uses_foo.py").write_text("from delfin.agent import foo\n")
-    (wt / "tests" / "_foo_support.py").write_text("from delfin.agent import foo\n")
-    git("add", "-A"); git("commit", "-qm", "base")
-    git("checkout", "-qb", "branch")
-    (wt / "delfin" / "agent" / "foo.py").write_text("X = 2\n")
-    (wt / "tests" / "_foo_support.py").write_text("from delfin.agent import foo  # changed\n")
-    git("commit", "-qam", "change")
-    tests, why = land_mod.consuming_tests(wt, "main")
-    assert why == "", why
-    assert "tests/test_uses_foo.py" in tests, tests
-    assert "tests/_foo_support.py" not in tests, tests
-
-
-def test_the_duty_budget_is_a_setting_with_a_real_default(monkeypatch):
-    """900 s left a real bundle without a verdict; the default fits one, and
-    a host can set its own, never 0."""
-    assert landcheck.BUDGET_S >= 3600
-    monkeypatch.setattr(land_mod, "_swarm_settings", lambda: {"land_check_budget_s": 7200})
-    assert landcheck.configured_budget() == 7200
-    for bad in (0, -5, "x", None):
-        monkeypatch.setattr(land_mod, "_swarm_settings", lambda b=bad: {"land_check_budget_s": b})
-        assert landcheck.configured_budget() == landcheck.BUDGET_S

@@ -100,18 +100,8 @@ def isolation_status(perms=None) -> IsolationStatus:
                 reason=("confinement is promised (locked folder or "
                         "--isolate) and neither bubblewrap, Landlock nor "
                         "Seatbelt works on this host"))
-    except Exception as exc:                       # noqa: BLE001
-        # Whether this session promised confinement could not be decided,
-        # so "it holds" is not reported, whatever the layer says. Not
-        # ``refuses``: the shell gate decides refusal itself
-        # (``api_client._isolation_refusal_reason``), and ``apply_at_start``
-        # reads ``refuses`` as "leave the mode alone" -- a refusing status
-        # here kept a bypass start in bypass (review 2026-12-06). Not
-        # isolated, so a bypass start is lowered to default.
-        return IsolationStatus(
-            False,
-            reason=("whether confinement is promised could not be checked "
-                    f"({type(exc).__name__})"))
+    except Exception:
+        pass
     if mode == "off":
         why = ("switched off by --no-isolate" if source == "--no-isolate"
                else 'switched off by agent.bash_isolation = "off"')

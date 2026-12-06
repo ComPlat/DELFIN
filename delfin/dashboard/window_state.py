@@ -89,25 +89,6 @@ def is_windowless(kid: str, *, root: str = "") -> bool:
             and str(record.get("host") or "") == _hostname())
 
 
-def holder_window(holder: dict | None) -> str:
-    """Whether the dashboard kernel holding a conversation still has a window.
-
-    Input: ``session_store.session_lock_holder``'s answer. Output:
-    ``"closed"`` when the holder is a dashboard kernel on this host that named
-    its kernel id in the lock and the server recorded that kernel as
-    windowless, ``"open"`` when it named its kernel and no such record
-    exists, ``""`` when it cannot be known (no holder, another host, no
-    kernel id). The one place this is decided: ``may_take_over`` and the
-    transit line over a hosted session both read it.
-    """
-    if not holder or holder.get("elsewhere"):
-        return ""
-    kid = str(holder.get("kernel") or "")
-    if not kid:
-        return ""
-    return "closed" if is_windowless(kid) else "open"
-
-
 def may_take_over(holder: dict | None) -> bool:
     """Whether a new page may take a conversation from its lock ``holder``.
 
@@ -117,9 +98,11 @@ def may_take_over(holder: dict | None) -> bool:
     turn is running in it. Everything else -- a CLI, another login node, a
     kernel with a window, a kernel mid-turn -- keeps the conversation.
     """
-    if holder_window(holder) != "closed":
+    if not holder or holder.get("elsewhere"):
         return False
     kid = str(holder.get("kernel") or "")
+    if not kid or not is_windowless(kid):
+        return False
     try:
         from delfin.dashboard import turn_record
         if kid in turn_record.running_kernel_ids():

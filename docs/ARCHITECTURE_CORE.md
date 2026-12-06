@@ -114,6 +114,8 @@ Test files that patch ANY private attribute on each module, which is the populat
 
 | module | symbol | import (P/T/S) | attribute (P/T/S) | patched by (test files) |
 |---|---|---|---|---|
+| `delfin/agent/api_client.py` | `_scrubbed_bash_env` | 2 / 1 / 0 | 0 / 12 / 0 | 0 |
+| `delfin/agent/api_client.py` | `_redact_tool_result` | 0 / 1 / 0 | 0 / 4 / 0 | 0 |
 | `delfin/agent/api_client.py` | `_bash_isolation_argv` | 0 / 1 / 0 | 2 / 37 / 0 | 13 |
 | `delfin/agent/api_client.py` | `_bash_outside_reads` | 0 / 1 / 0 | 0 / 5 / 0 | 0 |
 | `delfin/agent/api_client.py` | `_bash_write_targets` | 0 / 13 / 0 | 2 / 8 / 0 | 0 |
@@ -182,12 +184,6 @@ Rules every step obeys:
    Pin: existing secret tests + a dispatch-level test that a tool result
    containing a key pattern comes out redacted. Must NOT move:
    `KitToolPermissions` (different responsibility).
-   *Landed 2026-12-06:* `delfin/agent/scrub.py` holds the environment
-   filter `scrubbed_child_env`, `_redact_tool_result`, `_SECRET_ENV_NAMES`
-   and `_SECRET_ENV_MARKERS`. `_scrubbed_bash_env` stays in `api_client`
-   as one call that hands in `_session_scratch_dir` (cage state, used by
-   the cage builders), so `scrub` imports nothing from `api_client`. Pin:
-   `tests/test_the_scrubbers_hold_through_the_dispatch.py`.
 2. **`delfin/agent/shell_sandbox.py` — bash analysis.** `_bash_outside_reads`,
    `_bash_write_targets`, `_bash_isolation_argv`, `_ShellDirWalk`, `_SedBody`.
    Pure functions over argv/text. Measured fan-in is smaller than a grep

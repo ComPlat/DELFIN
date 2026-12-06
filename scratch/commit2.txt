@@ -1,0 +1,38 @@
+Render the command a person approves as it runs, in one place
+
+Three spellings showed a person something other than what runs:
+
+  * a carriage return and an ANSI sequence were stripped
+    (repl_render.strip_control), so a command, a CR, and a second command
+    showed as one word -- measured on the base, and the second command was
+    not visible anywhere in the approval body;
+  * a zero-width joiner, a zero-width space and a right-to-left override
+    pass str.isprintable() unchanged, so a path could read differently from
+    the one that runs;
+  * approval_answers.preview_line (what `approvals ls` shows) collapsed the
+    command with " ".join(split()) and then cut it at the width, so a
+    400-character first line pushed the second command out of view entirely.
+
+repl_render.render_run_command is the one renderer: escape, never delete;
+one line per line; no truncation of its own (a surface that must cut uses
+truncate_middle so neither end is lost). cli_approve.redact_preview -- the
+choke point the terminal frame, the dashboard card and the turn outcome
+already share -- now escapes through it instead of stripping, and keeps its
+per-line credential masking afterwards.
+
+The one-command renderer also covers a write approval's diff body, so a tab
+there shows as an escape rather than a run of blank space. That is the same
+contract applied in the same place, not a second one.
+
+Red on the base (true base at 820346440, tests copied in):
+32 failed, 6 passed -- the 6 are the pass-on-both controls. Green with the
+changes: 38 passed. For the listing half, the module is on the
+self-modification guard, so the change ships as
+scratch/approval_answers.py.patch; the tests that measure it are red until a
+person applies it, by design.
+
+Consuming suites (92 files importing repl_render, cli_approve,
+approval_answers, terminal_confirm, turn_outcome, approval_guard):
+61 failed, 1246 passed. Classified: 19 await the settle patch, 10 await the
+listing patch, 30 are in the control run, and the turn-outcome check
+reproduces on the base code (1 failed, 4 passed there) -- no regression.

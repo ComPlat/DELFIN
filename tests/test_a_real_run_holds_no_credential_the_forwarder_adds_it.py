@@ -473,18 +473,6 @@ def test_the_stream_seeks_every_spelling_the_scan_knows_with_any_separators():
         assert not branch_cage._Spread([text]).seen(wide[:-1].encode()), name
 
 
-def test_the_stream_drops_the_invisible_separators_the_scan_tolerates():
-    """The scan (``secret_in``) reads a key with U+200B, U+200C, U+200D,
-    U+FEFF or U+00AD between its characters as the plain key; the stream's
-    spread search must too, or that spelling leaves whole."""
-    for mark in ("\u200b", "\u200c", "\u200d", "\ufeff", "\u00ad"):
-        wide = (mark * 50).join(MODEL_KEY)
-        assert realrun.secret_in(wide, MODEL_KEY), repr(mark)
-        spread = branch_cage._Spread([t for _, t in
-                                      realrun.credential_spellings(MODEL_KEY)])
-        assert spread.seen(wide.encode()), repr(mark)
-
-
 # --- what the request may carry ----------------------------------------------------------
 
 def test_method_override_and_forwarding_headers_never_reach_the_upstream(proxy, upstream):

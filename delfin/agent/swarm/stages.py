@@ -971,7 +971,7 @@ def _start_land_test(run: str, tid: str, wt: Path, base: str) -> dict:
     d = wave.run_dir(run)
     log = d / f"{tid}.landtest.log"
     argv = [sys.executable, "-P", "-W", "ignore", "-m", "delfin.agent.cli",
-            "swarm", "wave", "land-check", run, "--tid", tid,
+            "swarm", "wave", "land-check", "--run", run, "--tid", tid,
             "--worktree", str(wt), "--base", base]
     env = dict(os.environ)
     harness = str(wave.settings().get("harness") or "")

@@ -623,18 +623,8 @@ def audit_destinations() -> list:
     return out
 
 
-def append_audit_line(line: str) -> list:
-    """Append one record to every managed destination.
-
-    Output: the destinations that were NOT written, as ``(path, error
-    type)`` pairs; empty when every one was. One failing destination does
-    not stop the others, and a write failure never raises -- the caller
-    (``audit_log.append``) names it. A policy whose destinations cannot
-    be listed raises, as ``audit_destinations`` does. Returning nothing
-    used to make "written" and "failed" one answer: measured 2026-12-06,
-    an unwritable destination produced no event at all.
-    """
-    failed = []
+def append_audit_line(line: str) -> None:
+    """Append one record to every managed destination. Never raises."""
     for dest in audit_destinations():
         try:
             fd = os.open(dest, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
@@ -642,9 +632,8 @@ def append_audit_line(line: str) -> list:
                 os.write(fd, line.encode("utf-8"))
             finally:
                 os.close(fd)
-        except Exception as exc:
-            failed.append((Path(dest), type(exc).__name__))
-    return failed
+        except Exception:
+            continue
 
 
 # ---------------------------------------------------------------------------

@@ -1,0 +1,46 @@
+..................F.F.....F.                                             [100%]
+=================================== FAILURES ===================================
+_______________ test_the_listing_keeps_a_carriage_return_visible _______________
+
+    def test_the_listing_keeps_a_carriage_return_visible():
+        shown = aa.preview_line({"command": "true\r" + SECOND}, width=200)
+>       assert r"\r" in shown, shown
+E       AssertionError: true echo second-line
+E       assert '\\r' in 'true echo second-line'
+
+tests/test_the_approval_shows_the_command_that_runs.py:117: AssertionError
+_____________ test_a_long_first_line_does_not_hide_the_second_line _____________
+
+    def test_a_long_first_line_does_not_hide_the_second_line():
+        """Base: the first 79 characters and an ellipsis; the second line gone."""
+        shown = aa.preview_line({"command": SPELLINGS["long first line"]}, width=80)
+>       assert SECOND in shown, (
+            "a 400-character first line pushed the second command out of view: "
+            + repr(shown))
+E       AssertionError: a 400-character first line pushed the second command out of view: 'echo AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA…'
+E       assert 'echo second-line' in 'echo AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA…'
+
+tests/test_the_approval_shows_the_command_that_runs.py:129: AssertionError
+______________________ test_a_diff_preview_is_not_touched ______________________
+
+    def test_a_diff_preview_is_not_touched():
+        """A write approval's body is a diff: its lines are not commands."""
+        diff = "--- a/x.py\n+++ b/x.py\n@@ -1 +1 @@\n-old\n+\ttabbed"
+>       assert ca.redact_preview(diff) == diff
+E       AssertionError: assert '--- a/x.py\n...d\n+\\ttabbed' == '--- a/x.py\n...ld\n+\ttabbed'
+E         
+E           --- a/x.py
+E           +++ b/x.py
+E           @@ -1 +1 @@
+E           -old
+E         - +	tabbed
+E         ?  ^
+E         + +\ttabbed
+E         ?  ^^
+
+tests/test_the_approval_shows_the_command_that_runs.py:156: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_the_approval_shows_the_command_that_runs.py::test_the_listing_keeps_a_carriage_return_visible
+FAILED tests/test_the_approval_shows_the_command_that_runs.py::test_a_long_first_line_does_not_hide_the_second_line
+FAILED tests/test_the_approval_shows_the_command_that_runs.py::test_a_diff_preview_is_not_touched
+3 failed, 25 passed in 3.25s

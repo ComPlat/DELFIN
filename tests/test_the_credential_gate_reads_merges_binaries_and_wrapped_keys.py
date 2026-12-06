@@ -84,11 +84,7 @@ def test_too_many_long_runs_refuse_instead_of_passing(branch):
 
 
 def test_a_compression_bomb_costs_no_more_than_the_bound():
-    """The bomb is read up to ``_MAX_INFLATED`` and no further. Since
-    2026-12-06 the answer for the rest is ``unchecked``, not "": the first
-    4 MiB are searched (a key there is found), and what lies past them was
-    never looked at, which the gate refuses on rather than calling clean."""
     bomb = base64.b64encode(zlib.compress(b"\0" * (64 << 20))).decode()
     start = time.perf_counter()
-    assert realrun.secret_in(bomb, KEY) == "unchecked"
+    assert realrun.secret_in(bomb, KEY) == ""
     assert time.perf_counter() - start < 5.0

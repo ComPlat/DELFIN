@@ -106,8 +106,16 @@ def redact_args(args: dict) -> str:
 
 
 def redact_preview(preview: str) -> str:
-    """Strip control characters, then mask credential-looking lines."""
-    text = rr.strip_control(str(preview or ""))
+    """The approval body as the person must see it, then credential lines masked.
+
+    The characters are ESCAPED, not stripped (``repl_render.render_run_command``):
+    a preview shows what a command does, and deleting a carriage return or an
+    ANSI sequence from it is what made ``true`` + CR + a second command read
+    as the single word ``truegit stash pop``. Escaping keeps every line and
+    every invisible character that runs visible to the person deciding.
+    Masking runs afterwards, per line, so a credential is still masked.
+    """
+    text = rr.render_run_command(str(preview or ""))
     out = []
     for line in text.splitlines():
         out.append(redact(line))

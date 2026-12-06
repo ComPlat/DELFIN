@@ -211,7 +211,7 @@ def test_the_guard_detects_the_real_known_followups():
     spec.loader.exec_module(guard)
 
     hits = set(guard.fail_open_redactors())
-    found = [("scrub.py", "_redact_tool_result") in hits,
+    found = [("api_client.py", "_redact_tool_result") in hits,
              ("working_state.py", "_scrub") in hits]
     assert found == [True, True], (
         f"the guard does not find the excluded defects: {found}")

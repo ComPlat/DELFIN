@@ -61,7 +61,7 @@ interpreter, a symlink or an encoding can make differ from its *act*.
   credentials, is outside every boundary described here.
 - *The model provider.* Everything the model is shown is sent to the
   provider you configured; DELFIN redacts credentials from tool results
-  (`output_guard.scrub_secrets` via `scrub._redact_tool_result`) but does
+  (`output_guard.scrub_secrets` via `api_client._redact_tool_result`) but does
   not hide workspace content from the provider.
 
 ## The layers

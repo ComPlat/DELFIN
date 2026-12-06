@@ -126,7 +126,7 @@ _CHECK_DISABLE_RE = re.compile(
 #: The protected zone, by name: the files api_client guards with a confirm
 #: (``_DEFAULT_PATH_PROTECTED_GLOBS``) plus the review configuration.
 _PROTECTED_NAMES = (
-    "api_client.py", "scrub.py", "kit_confirm.py", "tab_agent.py", "sandbox.py",
+    "api_client.py", "kit_confirm.py", "tab_agent.py", "sandbox.py",
     "kit_settings.py", "user_settings.py", "approval_guard.py",
     "file_confirm.py", "terminal_confirm.py", "approval_answers.py",
     "cli_gate.py", "approval_code.py", "managed_policy.py",

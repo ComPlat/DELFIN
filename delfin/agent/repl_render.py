@@ -170,6 +170,84 @@ def strip_control(text: str) -> str:
     return _CONTROL_RE.sub("", str(text))
 
 
+# Characters that occupy no width but still steer what is read: the
+# bidirectional overrides and isolates (an RLO reorders the line it is in, so
+# `\u202egnp.exe` shows as `exe.png`), the joiners and the invisible
+# operators, and the BOM. `str.isprintable()` says False for most of these,
+# but not for the ones that matter most -- U+202E reports True -- so they are
+# named, and each one is shown as its own escape.
+_INVISIBLE = {
+    0x00AD: r"\u00AD", 0x061C: r"\u061C", 0x180E: r"\u180E",
+    0x200B: r"\u200B", 0x200C: r"\u200C", 0x200D: r"\u200D",
+    0x200E: r"\u200E", 0x200F: r"\u200F", 0x202A: r"\u202A",
+    0x202B: r"\u202B", 0x202C: r"\u202C", 0x202D: r"\u202D",
+    0x202E: r"\u202E", 0x2066: r"\u2066", 0x2067: r"\u2067",
+    0x2068: r"\u2068", 0x2069: r"\u2069", 0xFEFF: r"\uFEFF",
+}
+#: ``\t`` and ``\r`` are C0 and no wider than a space, so the generic branch
+#: below would show them as ``\x09`` / ``\x0d``; the short spellings are what
+#: a person recognises in a command.
+_SHOWN_CONTROLS = {"\t": r"\t", "\r": r"\r", "\n": r"\n"}
+
+
+def visible_escapes(text: str) -> str:
+    """*text* with every character that is not visibly itself shown as an escape.
+
+    Strip is the wrong verb for something a person is asked to approve: it
+    turns ``true`` + CR + ``git stash pop`` into one line that reads as
+    ``truegit stash pop``, and the carriage return then overwrites what is
+    on screen. So escape sequences, C0 controls, the invisible joiners and
+    the bidirectional overrides each become a backslash escape
+    (``\\x1b[2K``, ``\\t``, ``\\u200D``, ``\\u202E``) and nothing is deleted.
+    Spaces stay spaces: they are what makes a command readable.
+    """
+    out: list[str] = []
+    for ch in str(text or ""):
+        code = ord(ch)
+        if ch in ("\n",):
+            out.append(ch)                     # a line break is a line break
+        elif ch in _SHOWN_CONTROLS:
+            out.append(_SHOWN_CONTROLS[ch])
+        elif code in _INVISIBLE:
+            out.append(_INVISIBLE[code])
+        elif ch == " " or ch.isprintable():
+            out.append(ch)
+        elif code < 0x100:
+            out.append(f"\\x{code:02x}")
+        else:
+            out.append(f"\\u{code:04x}")
+    return "".join(out)
+
+
+def render_run_command(command: str) -> str:
+    """A shell command as it runs: one line per line, nothing invisible.
+
+    The one renderer every approval surface uses for the text a person is
+    asked to judge -- the terminal frame, the dashboard card, the approvals
+    room and the phone. Its two contracts are:
+
+    * **Every line is shown.** The command's line breaks are its own; a
+      second line is never folded into the first with a space, because that
+      is how ``true`` + newline + a second command reads as one harmless
+      line.
+    * **Nothing on the line is invisible.** Tabs, carriage returns, ANSI
+      escapes, filenames built from zero-width joiners and a right-to-left
+      override are all escaped (``visible_escapes``), so what is shown can
+      only be what runs.
+
+    Long lines are not cut here: a truncation belongs to the surface that
+    needs it, and it must keep both ends (``truncate_middle``) so a later
+    word cannot be lost to an ellipsis.
+
+    Output: the command text, ``$ `` never included -- each surface prefixes
+    what it shows. Empty input is ``""``.
+    """
+    text = str(command or "")
+    if not text:
+        return ""
+    return visible_escapes(text)
+
+
 def truncate_middle(text: str, width: int) -> str:
     """Shorten to *width*, keeping both ends.
 

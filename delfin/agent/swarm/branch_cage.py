@@ -84,8 +84,6 @@ from pathlib import Path
 from typing import Callable, Iterable, Mapping, Optional, Sequence
 from urllib.parse import urlsplit
 
-from delfin.agent.output_guard import SEPARATOR_CHARS
-
 #: Connections the endpoint forwarder serves at once; one above it is
 #: answered 503 and closed. A branch can open the proxy's socket directly
 #: (it is bound into the cage), so the number of harness threads it can
@@ -289,16 +287,12 @@ class _RawInflate:
 class _Spread:
     """The spellings of a value, sought in the whole stream relayed so far
     with every separator ``realrun.secret_in`` tolerates taken out
-    (whitespace, ``-_.,/:``, NUL, ``\\n \\r \\t`` and the invisible
-    U+200B-U+200D, U+FEFF, U+00AD), case ignored. A value
+    (whitespace, ``-_.,/:``, NUL, ``\\n \\r \\t``), case ignored. A value
     spread with separator runs wider than the held-back window is in no
     window; here it is found before its last character goes out. Keeps
     only a tail of the stripped stream: the longest spelling and a margin."""
 
-    # The scrub's own set (``output_guard.SEPARATOR_CHARS``), not a copy of
-    # it: the stream strip and the scrub's fold must drop the same
-    # characters, or a spelling one of them finds is invisible to the other.
-    _DROPPED = SEPARATOR_CHARS
+    _DROPPED = frozenset("-_.,/:\x00")
 
     def __init__(self, spellings: Sequence[str]) -> None:
         import codecs
@@ -1270,7 +1264,7 @@ def scrub_env(extra: Optional[Mapping[str, str]] = None,
     call (a real run passes placeholders this way; the values themselves
     stay with the forwarder, :class:`Injection`). Output: a new dict."""
     try:
-        from delfin.agent.scrub import _SECRET_ENV_MARKERS, _SECRET_ENV_NAMES
+        from delfin.agent.api_client import _SECRET_ENV_MARKERS, _SECRET_ENV_NAMES
     except Exception:  # the cage must not depend on the client importing
         _SECRET_ENV_MARKERS = ("_API_KEY", "_TOKEN", "_SECRET", "_PASSWORD",
                                "_CREDENTIALS", "_PRIVATE_KEY")
