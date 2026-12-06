@@ -1,10 +1,19 @@
 """Developer CLI (``delfin-dev``): maintenance helpers for DELFIN itself.
 
-Currently one subcommand group:
+Every subcommand is delegated to its own module, so this file is the
+parser and the dispatch and nothing else:
 
 - ``fixtures`` -- the private fixture store for real ORCA output,
   delegated to :mod:`delfin.fixtures_store` (LICENSE_GUARD.md, rule
-  family 3).
+  family 3);
+- ``precheck`` -- the project-wide pins a pull request would trip in CI,
+  delegated to :mod:`delfin.dev_precheck`;
+- ``map`` -- the read-only structural map of the agent core, delegated to
+  :mod:`delfin.agent.dev_map`;
+- ``sprawl`` -- the worktrees and branches one checkout leaves behind, and
+  a plan of what is safe to remove, delegated to
+  :mod:`delfin.agent.sprawl`. Report only unless a person passes
+  ``--apply`` with a plan.
 """
 from __future__ import annotations
 
@@ -34,6 +43,11 @@ def main(argv: list[str] | None = None) -> int:
         "generated tables of docs/ARCHITECTURE_CORE.md "
         "(see delfin-dev map --help)",
     )
+    sub.add_parser(
+        "sprawl", add_help=False,     # `delfin-dev sprawl --help` is sprawl's own
+        help="read-only report of this repository's worktrees and branches, "
+        "and a plan of what is safe to remove (see delfin-dev sprawl --help)",
+    )
     args, rest = parser.parse_known_args(argv)
     if args.group == "fixtures":
         from delfin.fixtures_store import main as fixtures_main
@@ -47,6 +61,10 @@ def main(argv: list[str] | None = None) -> int:
         from delfin.agent.dev_map import main as map_main
 
         return map_main(rest)
+    if args.group == "sprawl":
+        from delfin.agent import sprawl
+
+        return sprawl.main(rest)
     parser.error(f"unknown group {args.group!r}")
     return 2
 
