@@ -177,15 +177,69 @@ def _flag() -> Path:
     return wave.root() / "EMERGENCY_STOPPED"
 
 
+#: What a state file that does not parse is read as. ``corrupt`` is a mark, not
+#: a value every reader has to know: :func:`_tick` treats a marked state as
+#: "count the envelope from this pass" instead of "the host has been inside for
+#: zero passes", and the holds are re-earned from the members' logs regardless
+#: (see :func:`_load`).
+CORRUPT_STATE = {"corrupt": True, "model_holds": {}, "stalls": {}}
+
+#: The hold kind :func:`held` answers from an unreadable state. Named apart
+#: from ``mass-failure``/``unhealthy`` because it is not a verdict about the
+#: model: it says the tick could not read what the last pass decided.
+CORRUPT_HOLD_KIND = "state-unknown"
+
+
 def _state_file() -> Path:
     return wave.root() / ".guard.json"
 
 
 def _load() -> dict:
+    """The tick's state, and a TORN state is not "no state".
+
+    Missing and corrupt are two different statements, and reading them as one
+    is what this tick was doing: ``{}`` says "no holds, and the host has been
+    inside its envelope for zero consecutive ticks", so a truncated file
+    RELEASED every held model (``wave.start`` reads ``model_holds`` through
+    :func:`held`) and reset the envelope counter that must reach two before a
+    stop. Measured 2026-12-06 with a state file rewritten corrupt each pass:
+    ``outside`` stayed 1 for four consecutive ticks while
+    :func:`outside_envelope` returned a real reason every time, and
+    ``held('modelY')`` answered None for a model the previous tick had held.
+
+    So a file that exists and does not parse is read the other way, the way
+    ``capacity._load`` reads a torn cap file (package P4, same defect shape):
+
+    * its bytes are kept beside it (``<name>.corrupt``), so whoever reads the
+      report can see what was there;
+    * the state is marked ``CORRUPT_STATE`` and the next :func:`_save` writes a
+      fresh state, so the repair happens once and is on disk;
+    * every reader treats the mark as "unknown", not as "nothing": the holds
+      are re-earned from the members' own logs on this same pass (``_holds``
+      reads them from disk, never from this state), and the envelope counter
+      counts from this pass rather than claiming two inside ones.
+
+    Returns ``{}`` only when there is genuinely no state file yet.
+    """
+    p = _state_file()
     try:
-        return json.loads(_state_file().read_text())
-    except (OSError, ValueError):
+        text = p.read_text()
+    except FileNotFoundError:
         return {}
+    except OSError:
+        return dict(CORRUPT_STATE)
+    try:
+        got = json.loads(text)
+    except ValueError:
+        got = None
+    if isinstance(got, dict) and not got.get("corrupt"):
+        return got
+    # Torn or unparseable: keep the bytes, say so, and start from the mark.
+    try:
+        os.replace(p, p.with_name(p.name + ".corrupt"))
+    except OSError:
+        pass
+    return dict(CORRUPT_STATE)
 
 
 def _save(st: dict) -> None:
@@ -584,6 +638,24 @@ def _tick(start_tasks: bool) -> dict:
         did["swept"] = swept
     st = _load()
     lim = _limits()
+    # An unreadable state says nothing about how long the host has been
+    # outside its envelope. That is not "zero ticks" -- counting from zero lets
+    # a state rewritten corrupt every pass hold a stop off forever (measured
+    # 2026-12-06: four consecutive ticks outside, never stopped). The envelope
+    # stop is an immediate safety action and does not depend on the history:
+    # the "two ticks in a row" rule exists so a momentary spike is not a stop,
+    # and a host that is outside NOW has already had its second chance. The
+    # share sparing below still applies, so a host that is busy with other
+    # work is spared rather than stopped.
+    torn = bool(st.get("corrupt"))
+    if torn:
+        did["state"] = "corrupt"
+        _attention("session_state",
+                   "Swarm guard state was unreadable: holds re-earned from the "
+                   "members' logs, envelope decided on this pass",
+                   "the tick's own state file did not parse; its bytes are kept "
+                   "beside it as a .corrupt file")
+        st.pop("corrupt", None)
     flag = _flag()
     if flag.exists():
         for run in wave.runs():
@@ -597,6 +669,10 @@ def _tick(start_tasks: bool) -> dict:
     # swarm and the host used over the interval just before it.
     share = own_cpu_share(st, trees)
     st["outside"] = (st.get("outside", 0) + 1) if why else 0
+    if torn and why:
+        # The history is unknown, so it cannot be counted as "one tick outside
+        # so far": the stop's floor is met by this pass's own reading.
+        st["outside"] = max(st["outside"], 2)
     if not why:
         st.pop("host_busy", None)
     if st["outside"] >= 2:
@@ -678,6 +754,17 @@ def _tick(start_tasks: bool) -> dict:
                 rd["stage"] = stages.advance(run)
             except wave.WaveError as exc:
                 rd["stage_error"] = str(exc)[:300]
+            except Exception as exc:                      # noqa: BLE001
+                # One run's stage that cannot complete is that run's, never the
+                # pass's: before this only ``wave.WaveError`` was caught, and a
+                # ``CalledProcessError`` from a git refusal (a member worktree
+                # whose branch already existed) escaped ``tick``, so every run
+                # after it in ``runs_oldest_first`` was skipped for that pass
+                # with no stage and no word (measured 2026-12-06). The run is
+                # named here and its members are still held or reported by the
+                # stall pass below; nothing is started or finalized on its behalf.
+                rd["stage_error"] = f"{type(exc).__name__}: {str(exc)[:280]}"
+                wave.record(run, "stage_failed", why=rd["stage_error"][:280])
         ev = wave.observe(run)
         rd["events"] = ev
         for e in ev:
@@ -1155,20 +1242,34 @@ def _holds(state: dict, now: float, lim: dict | None = None) -> dict:
 def model_holds() -> dict:
     """The holds the tick currently keeps, straight from its state on disk
     ({} when there are none). The starter reads this: a member never starts
-    on a held model, and ``wave status`` shows the holds beside the runs."""
-    try:
-        return json.loads(_state_file().read_text()).get("model_holds") or {}
-    except (OSError, ValueError):
-        return {}
+    on a held model, and ``wave status`` shows the holds beside the runs.
+
+    A state that does not parse is read through :func:`_load`, so it answers
+    the same question the tick's own pass does -- never a quiet ``{}`` that
+    would let a held model start again (see :func:`_load`).
+    """
+    return dict(_load().get("model_holds") or {})
 
 
 def held(model: str, holds: dict | None = None) -> str | None:
     """Why ``model`` is held (its kind), or None. A model with no name in the
-    task is never held: an empty model cannot be told apart across tasks."""
+    task is never held: an empty model cannot be told apart across tasks.
+
+    A state file that does not parse holds EVERY named model, with the kind
+    ``state-unknown``: the tick cannot say which models the last pass held, and
+    answering None there is the fail-open the corrupt file caused -- a held
+    model started again on the very pass that lost the hold. The next tick
+    re-earns the true holds from the members' own logs (``_holds`` reads them
+    from disk) and writes a fresh state, which clears this.
+    """
     if not model:
         return None
-    h = holds if holds is not None else model_holds()
-    row = h.get(model)
+    if holds is None:
+        state = _load()
+        if state.get("corrupt"):
+            return CORRUPT_HOLD_KIND
+        holds = state.get("model_holds") or {}
+    row = holds.get(model)
     return row.get("kind") if row else None
 
 
