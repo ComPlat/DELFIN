@@ -2369,10 +2369,11 @@ _SHELL_LEAD_RE = re.compile(
     r"|function\s+[\w.:-]+(?:\s*\(\))?"
     r"|[\w.:-]+\s*\(\)"
     r"|(?:\d*|&)[<>]{1,2}&?\s*[^\s<>]+"
-    r"|xargs(?:\s+-[IdEsLnPa]\s*(?!-)\S+|\s+--?\w[\w-]*(?:=\S+)?)*"
-    r"|timeout(?:\s+(?:-s|--signal|-k|--kill-after)\s+(?!-)\S+"
+    r"|xargs(?:\s+-[IdEsLnPa](?:\s+[^\s-]\S*|[^\s-]\S*)"
+    r"|\s+(?:--\w[\w-]*|-(?![IdEsLnPa])\w[\w-]*)(?:=\S+)?)*"
+    r"|timeout(?:\s+(?:-s|--signal|-k|--kill-after)\s+[^\s-]\S*"
     r"|\s+--?\w[\w-]*(?:=\S+)?)*\s+\d\S*"
-    r"|env(?:\s+(?:-u|--unset|-C|--chdir)\s+(?!-)\S+|\s+--?\w[\w-]*(?:=\S+)?"
+    r"|env(?:\s+(?:-u|--unset|-C|--chdir)\s+[^\s-]\S*|\s+--?\w[\w-]*(?:=\S+)?"
     r"|\s+[A-Za-z_]\w*=\S*)*"
     r")(?:\s+|$))")
 
@@ -2384,7 +2385,7 @@ _EXEC_WRAPPER_AT_RE = re.compile(_EXEC_WRAPPER_WORD_RE.pattern.lstrip("^"))
 #: option value never starts with `-`, so each option reads one way.
 _SHELL_C_RE = re.compile(
     r"(?:[^\s'\"]*/)?(?:sh|bash|zsh|dash|ksh)\s+"
-    r"(?:(?:-o\s+(?!-)\S+|--?\w[\w-]*)\s+)*?-[A-Za-z]*c\s+")
+    r"(?:(?:-o\s+[^\s-]\S*|--?\w[\w-]*)\s+)*?-[A-Za-z]*c\s+")
 
 #: A command head that is a shell reading its standard input.
 _SHELL_HEAD_RE = re.compile(r"(?:\S*/)?(?:sh|bash|zsh|dash|ksh)(?=$|\s)")
@@ -3985,7 +3986,8 @@ _DEFAULT_BASH_DENY_PATTERNS: tuple[str, ...] = (
     # `"git"`, `\git`); the shell runs git all the same.
     r"""(?:^|[;|&`(])[\s'\"]*(?:sudo\s+)?(?:/[^\s;|&`(]*/)?\\?git['\"]?\s+"""
     r"(?:(?:(?:-[Cc]|--git-dir|--work-tree|--namespace|--exec-path|"
-    r"--config-env|--super-prefix)\s+(?!-)(?:\"[^\"]*\"|'[^']*'|[^\s\"'])+"
+    r"--config-env|--super-prefix)\s+(?:\"[^\"]*\"|'[^']*'|[^\s\"'-])"
+    r"(?:\"[^\"]*\"|'[^']*'|[^\s\"'])*"
     r"|--?\w[\w-]*(?:=\S+)?)\s+)*"
     r"stash\b(?!\s+(?:list|show)\b)",
     # `-fd` was the only spelling this caught. `git clean -f -d` and
