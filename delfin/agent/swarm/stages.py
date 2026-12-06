@@ -329,10 +329,13 @@ you, and you are resumed to read them.
 def _in_flight(run: str, tid: str) -> bool:
     """A real run another process started and that still runs: a tick from
     a timer is a process of its own, and its in-memory ``busy`` is gone by
-    the next one."""
+    the next one. The marker holds the starter's pid, and only a process
+    that began before the marker was written can be that starter: a pid
+    handed out again later is not a run in flight."""
     p = wave.run_dir(run) / f"{tid}.realrun_running"
     try:
-        return wave.alive(int(p.read_text().strip()))
+        who = int(p.read_text().strip())
+        return wave.alive(who) and wave.began_by(who, p.stat().st_mtime)
     except (OSError, ValueError):
         return False
 
@@ -531,7 +534,7 @@ def advance(run: str, busy: set | None = None, *, start_real_run=None,
         if (d / f"{tid}.final").exists():
             continue
         a = st["agents"].get(tid)
-        if a is None or wave.alive(a["pid"]) or tid in busy or _in_flight(run, tid):
+        if a is None or wave.member_alive(a) or tid in busy or _in_flight(run, tid):
             continue
         # A member held as endpoint-failed is not a stage matter any more:
         # its ending is said (see _endpoint_failed) and only a person's

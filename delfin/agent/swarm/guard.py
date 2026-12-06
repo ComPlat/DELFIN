@@ -11,10 +11,19 @@ Each tick, for every run under the waves root:
 
 and for the host:
 
-  * leaves the envelope two ticks in a row (load above
-    ``guard_max_load_per_core`` x cores, or less than
-    ``min_available_gb()`` -- the larger of a floor and a share of the
-    host's total): every member is stopped;
+  * leaves the envelope two ticks in a row: less than
+    ``min_available_gb()`` (the larger of a floor and a share of the host's
+    total) stops every running member; a load above
+    ``guard_max_load_per_core`` x cores stops them only when the swarm's
+    own processes used at least ``guard_min_own_cpu_share`` of the host's
+    busy CPU since the last tick. Below that share the load is other
+    people's work: the tick says so once (``host_busy``) and the start gate
+    (``wave._room``) holds new starts, since stopping the swarm would throw
+    its work away and lower the load by almost nothing. Measured 2026-12-06
+    01:44 UTC: "load 438 on 384 cores" stopped the swarm while the CPUs
+    were 24-46 % idle, iowait 0 and 1 TB free; another account's job
+    forking hundreds of short processes swung the run queue 114..884, and
+    the swarm used about ten cores of it;
   * a process a member started listens beyond the loopback: every member is
     stopped. The socket guard binds every member's socket to the loopback,
     so this should never happen; it is the check that the guard held
@@ -31,8 +40,13 @@ and for the host:
 
 A stop writes ``<root>/EMERGENCY_STOPPED``; while it exists a tick only
 records, and starts or resumes nothing, until a person clears it
-(``clear_stop``). Alerts go to the attention inbox: a stop as a security
-alert, a stalled member as a session state.
+(``clear_stop``). A stop marks only the members it found running -- by
+their own process, not by a pid number that may have been handed out
+again (``wave.member_alive``) -- and the envelope's stop marks them as the
+host guard's: clearing it queues their resumes, because their sessions
+were cut off by the host and not ended by a review. Alerts go to the
+attention inbox: a stop as a security alert, a stalled member or a host
+busy with other work as a session state.
 
 The tick runs in one of three ways, whichever the host has:
 
@@ -94,7 +108,19 @@ PROMPT_MARKER = "[swarm-guard]"
 # past them does the envelope STOP everything, because a stop throws away
 # every member's work and a shared host is often busy with other people's
 # jobs (2026-11-26 04:55: load 507 from jobs outside the swarm).
+#
+# The load line alone still stopped the swarm for other people's jobs: on
+# 2026-12-06 01:44 UTC load 438 on 384 cores stopped it while the CPUs were
+# 24-46 % idle and the swarm used about ten cores; the load was another
+# account's job forking hundreds of short processes. So the load stop needs
+# a second condition, ``guard_min_own_cpu_share``: the swarm's own processes
+# used at least that share of the host's busy CPU since the last tick. Below
+# it the swarm is not what loads the host, a stop would not relieve it, and
+# the start gate already holds new starts. 0 restores the load-only stop.
+# Memory is not weighed by whose it is: a host running out of memory is in
+# danger whoever uses it, and that stop stays unconditional.
 _GUARD_DEFAULTS = {"guard_max_load_per_core": 1.5,
+                   "guard_min_own_cpu_share": 0.5,
                    "guard_min_memory_frac": 0.0,
                    "guard_min_memory_floor_gb": 4.0,
                    # A member that ended 15+ minutes ago whose stage did
@@ -247,14 +273,128 @@ def min_available_gb(lim: dict | None = None, total_gb: float | None = None) -> 
 
 
 def outside_envelope() -> str:
-    """Why the host is outside the envelope now, or ""."""
+    """Why the host is outside the envelope now, or "".
+
+    Memory is asked first: a host short of memory AND loaded is stopped for
+    the memory, which no share of the load excuses (:func:`_spared_by_share`
+    reads a reason that starts with ``load`` as the load alone)."""
     lim = _limits()
     load1, cores, avail_gb, total_gb = host_readings()
-    if load1 > cores * float(lim["guard_max_load_per_core"]):
-        return f"load {load1:.0f} on {cores} cores"
     if avail_gb is not None and avail_gb < min_available_gb(lim, total_gb):
         return f"{avail_gb:.1f} GB available"
+    if load1 > cores * float(lim["guard_max_load_per_core"]):
+        return f"load {load1:.0f} on {cores} cores"
     return ""
+
+
+def cpu_readings(trees: dict) -> tuple:
+    """``(host_busy, {key: own})``: CPU time in clock ticks since boot.
+
+    ``host_busy`` is every CPU's time outside idle and iowait (the first
+    line of ``/proc/stat``), None when the host cannot say. ``trees`` maps
+    a member key to the pids of its process tree, and ``own`` sums each
+    tree's ``utime + stime + cutime + cstime``: a child that ended and was
+    waited for moves its time into its parent's ``cutime``, so the sum does
+    not lose a member's short-lived processes between two ticks.
+
+    Where the swarm's slice has a cgroup (a user service manager), ``own``
+    is that slice's whole CPU time under the one key ``slice`` instead: the
+    members AND the real runs the tick starts run in it whatever their
+    parent, while a tree misses both a real run (the tick's child, not a
+    member's) and a process that left its member's tree (review 2026-12-06:
+    a double-forked busy loop burned 323 ticks in 3 s and its tree counted
+    0). ``own`` is None when a member is alive but its time cannot be read
+    (``hidepid``): that is an unmeasured share, never a share of 0.
+
+    The second seam beside :func:`host_readings`, for the same reason: a
+    test decides what the host and the members used without /proc."""
+    try:
+        first = Path("/proc/stat").read_text().splitlines()[0].split()
+        # user nice system idle iowait irq softirq steal; guest time is
+        # counted inside user already.
+        v = [int(x) for x in first[1:9]]
+        busy = sum(v) - v[3] - v[4]
+    except (OSError, IndexError, ValueError):
+        return None, {}
+    in_slice = _slice_cpu_ticks()
+    if in_slice is not None:
+        return busy, {"slice": in_slice}
+    own: dict | None = {}
+    for key, pids in trees.items():
+        total = 0
+        root = int(str(key).rsplit(":", 1)[-1]) if ":" in str(key) else None
+        for pid in pids:
+            try:
+                stat = Path(f"/proc/{pid}/stat").read_text()
+                total += sum(int(x) for x in stat[stat.rindex(")") + 1:].split()[11:15])
+            except (OSError, IndexError, ValueError):
+                if pid == root and wave.alive(pid):
+                    return busy, None          # alive, unreadable: not measured
+                continue                       # ended between the walk and the read
+        own[key] = total
+    return busy, own
+
+
+def _slice_cpu_ticks() -> int | None:
+    """The swarm slice's CPU time in clock ticks, or None off a cgroup host.
+
+    ``systemctl --user show <slice> -p ControlGroup`` names the cgroup, and
+    its ``cpu.stat`` ``usage_usec`` is every process the slice ever held --
+    members, their reparented children, the tick's real runs."""
+    try:
+        name = str(wave.settings().get("slice") or "")
+        if not name:
+            return None
+        cg = _systemctl("show", name, "-p", "ControlGroup", "--value").stdout.strip()
+        if not cg:
+            return None
+        text = (Path("/sys/fs/cgroup") / cg.lstrip("/") / "cpu.stat").read_text()
+        for line in text.splitlines():
+            if line.startswith("usage_usec "):
+                return int(int(line.split()[1]) * os.sysconf("SC_CLK_TCK") / 1_000_000)
+    except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+        return None
+    return None
+
+
+def own_cpu_share(st: dict, trees: dict) -> float | None:
+    """The swarm's share of the host's busy CPU since the previous tick, or
+    None when there is no previous sample or the host cannot say.
+
+    The sample is kept in the guard's state (``cpu``) and replaced by this
+    one. A member key the previous sample did not have started since, so its
+    whole time counts; a member that ended in between takes its last
+    interval with it, which errs towards a smaller share."""
+    busy, own = cpu_readings(trees)
+    prev = st.get("cpu") or {}
+    st["cpu"] = {"busy": busy, "own": own} if busy is not None and own is not None else {}
+    if busy is None or own is None or not isinstance(prev.get("busy"), int):
+        return None
+    d_busy = busy - prev["busy"]
+    if d_busy <= 0:
+        return None
+    before = prev.get("own") or {}
+    if ("slice" in own) != ("slice" in before):
+        return None        # the two samples measured different things
+    d_own = sum(max(0, int(v) - int(before.get(k, 0))) for k, v in own.items())
+    return min(1.0, d_own / d_busy)
+
+
+def _spared_by_share(why: str, share: float | None, lim: dict) -> str:
+    """Why an envelope breach does NOT stop the swarm, or "" when it does.
+
+    Only the load is weighed: memory stops whatever the share. A share that
+    cannot be measured (no /proc, no previous sample) stops as the load
+    alone always did -- the guard does not fail open on a host that cannot
+    answer."""
+    if not why.startswith("load ") or share is None:
+        return ""
+    need = float(lim["guard_min_own_cpu_share"])
+    if share >= need:
+        return ""
+    return (f"{why}, but the swarm used {share:.0%} of the busy CPU since the "
+            f"last tick (a stop needs {need:.0%}): the host is busy with other "
+            "work, and the start gate holds new members")
 
 
 def _children(pid: int) -> set:
@@ -294,11 +434,19 @@ def listeners_beyond_loopback(pids: set) -> list[str]:
     return out
 
 
-def emergency_stop(why: str) -> dict:
-    """Stop every member of every run, write the flag, alert."""
+def emergency_stop(why: str, *, by: str = "an emergency stop") -> dict:
+    """Stop every running member of every run, write the flag, alert.
+
+    Only a member found running is stopped and marked, with ``by`` as who
+    stopped it: :data:`wave.STOPPED_BY_THE_HOST_GUARD` for the envelope,
+    whose members :func:`clear_stop` resumes; any other name (a person's or
+    the orchestrator's brake, a security check) holds its members until a
+    person resumes them one by one. A member that had already ended is left
+    as it was: marking it made every stage wait on a stop that clearing the
+    flag never lifted (2026-12-06)."""
     stopped = {}
     for run in wave.runs():
-        got = wave.stop(run)["stopped"]
+        got = wave.stop(run, by=by, only_running=True)["stopped"]
         if got:
             stopped[run] = got
         wave.record(run, "emergency_stop", why=why)
@@ -314,13 +462,48 @@ def emergency_stop(why: str) -> dict:
     return {"stopped": stopped, "why": why}
 
 
-def clear_stop() -> bool:
-    """Remove the flag a stop wrote (a person's decision). True when one was there."""
+_AFTER_A_HOST_STOP = (
+    "Your session was ended by the host guard's emergency stop (the host "
+    "left its load or memory envelope), not by a review of your work. Go on "
+    "where you stopped.")
+
+
+def clear_stop() -> dict:
+    """Remove the flag a stop wrote (a person's decision), and queue the
+    resume of every member the host guard stopped.
+
+    ``{"cleared": bool, "resumed": [...]}``: ``cleared`` True when a flag
+    was there, ``resumed`` one answer of ``wave.resume`` per member whose
+    stop mark is the host guard's and still holds. The resume goes through
+    the queue (``via_queue``), so the tick's drain launches the members under
+    the caps and the host's room in the queue's order, instead of all of
+    them now. A member someone else stopped -- a person, a security check --
+    keeps its stop."""
     try:
         _flag().unlink()
-        return True
+        cleared = True
     except FileNotFoundError:
-        return False
+        cleared = False
+    resumed = []
+    for run in wave.runs():
+        try:
+            agents = wave.load_state(run)["agents"]
+        except wave.WaveError:
+            continue
+        for tid, a in agents.items():
+            mark = a.get("stopped") or {}
+            if (mark.get("by") != wave.STOPPED_BY_THE_HOST_GUARD
+                    or not wave.stopped_by_a_person(run, tid)):
+                continue
+            if (wave.run_dir(run) / f"{tid}.final").exists():
+                continue          # its stage is done with it: nothing to go on with
+            try:
+                resumed.append(wave.resume(run, tid, _AFTER_A_HOST_STOP,
+                                           after_stop=True, via_queue=True))
+            except (wave.WaveError, OSError) as exc:
+                resumed.append({"run": run, "id": tid, "resumed": False,
+                                "error": f"{type(exc).__name__}: {str(exc)[:160]}"})
+    return {"cleared": cleared, "resumed": resumed}
 
 
 def _honeytoken() -> dict:
@@ -408,19 +591,37 @@ def _tick(start_tasks: bool) -> dict:
         did["held"] = flag.read_text().strip()
         return did
     why = outside_envelope()
-    st["outside"] = (st.get("outside", 0) + 1) if why else 0
-    if st["outside"] >= 2:
-        did["stopped"] = emergency_stop(f"the host left the envelope on two ticks: {why}")
-        _save(st)
-        return did
     members = wave.live_members()
+    trees = {f"{m['run']}/{m['id']}:{m['pid']}": _children(int(m["pid"])) for m in members}
+    # Sampled on every tick, so the tick that decides a stop has the CPU the
+    # swarm and the host used over the interval just before it.
+    share = own_cpu_share(st, trees)
+    st["outside"] = (st.get("outside", 0) + 1) if why else 0
+    if not why:
+        st.pop("host_busy", None)
+    if st["outside"] >= 2:
+        spared = _spared_by_share(why, share, lim)
+        if not spared:
+            st.pop("host_busy", None)
+            did["stopped"] = emergency_stop(f"the host left the envelope on two ticks: {why}",
+                                            by=wave.STOPPED_BY_THE_HOST_GUARD)
+            _save(st)
+            return did
+        # Said once per episode, not every tick: the item stays until the
+        # host is back inside the envelope.
+        if not st.get("host_busy"):
+            _attention("session_state", "Swarm host busy with other work: not stopped",
+                       spared)
+            st["host_busy"] = {"since": _now(), "why": spared}
+        did["host_busy"] = spared
     mine: set = set()
-    for m in members:
-        mine |= _children(int(m["pid"]))
+    for pids in trees.values():
+        mine |= pids
     loud = listeners_beyond_loopback(mine) if mine else []
     if loud:
         did["stopped"] = emergency_stop("a member's process listens beyond the loopback: "
-                                        + "; ".join(loud[:3]))
+                                        + "; ".join(loud[:3]),
+                                        by="the loopback check")
         _save(st)
         return did
     did["autoscale"] = _size_it(lim, members, why)
@@ -649,12 +850,15 @@ def find_stalls(lim: dict | None = None, now: float | None = None) -> list[dict]
             if marker.exists():
                 try:
                     who = int(marker.read_text().strip())
-                    age = (now - marker.stat().st_mtime) / 60
+                    written = marker.stat().st_mtime
+                    age = (now - written) / 60
                 except (OSError, ValueError):
                     out.append({**at, "kind": "realrun", "min": 0,
                                 "why": "its real run's marker cannot be read"})
                     continue
-                if not wave.alive(who):
+                # A process that began after the marker was written did not
+                # write it: the starter's pid was handed out again.
+                if not (wave.alive(who) and wave.began_by(who, written)):
                     out.append({**at, "kind": "realrun", "min": round(age),
                                 "why": "its real run's marker is held by a process "
                                        "that is gone"})
@@ -662,7 +866,7 @@ def find_stalls(lim: dict | None = None, now: float | None = None) -> list[dict]
                     out.append({**at, "kind": "realrun", "min": round(age),
                                 "why": "a real run older than its ceiling"})
                 continue
-            if not wave.alive(a["pid"]):
+            if not wave.member_alive(a):
                 # "Ended with nothing done by its stage" presupposes that a
                 # stage of OURS owns the member. Every other action this tick
                 # takes is guarded the same way (see the start block below):
@@ -780,7 +984,7 @@ def _member_scan(now: float) -> list[dict]:
                 mtime = None
             rows.append({"run": run, "id": tid,
                          "model": str((a.get("task") or {}).get("model") or ""),
-                         "alive": wave.alive(a["pid"]),
+                         "alive": wave.member_alive(a),
                          "final": (d / f"{tid}.final").exists(),
                          "mtime": mtime,
                          "res": wave._last_result(log)})

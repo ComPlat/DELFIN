@@ -247,11 +247,27 @@ records that it was closed.
   only through the egress proxy, and every socket they bind on the
   loopback.
 - The tick checks this every minute. If a member's process listens beyond
-  the loopback, or the host leaves its load and memory envelope on two
-  ticks, every member is stopped. The swarm then holds until a person runs
+  the loopback, or the host leaves its envelope on two ticks, every running
+  member is stopped. The swarm then holds until a person runs
   `wave_clear_stop`.
-- `wave_emergency_stop(why)` does the same by hand. Use it on any doubt;
-  worktrees, commits and logs stay.
+- The envelope is memory and load. Memory under the floor always stops.
+  A load over the line stops only when the swarm's own processes used at
+  least `agent.swarm.guard_min_own_cpu_share` (default 0.5) of the host's
+  busy CPU since the last tick (measured on the swarm slice's cgroup, which
+  holds the members, their children and the tick's real runs; on a host
+  without one, on the members' process trees; a time that cannot be read
+  counts as unmeasured and stops like the load alone); below that the load
+  is other people's work,
+  the tick raises one "host busy with other work" item, and the start gate
+  holds new members while the running ones go on.
+- A stop marks only the members it found running, identified by their
+  process's start time and not by the pid number alone (a pid is handed out
+  again once its process ends). `wave_clear_stop` queues the resume of every
+  member the host envelope stopped; the tick launches them under the caps
+  and the host's room. Members stopped for any other reason stay stopped
+  until resumed one by one (`wave_resume` with `after_stop`).
+- `wave_emergency_stop(why)` stops every running member by hand. Use it on
+  any doubt; worktrees, commits and logs stay.
 
 ## Real-run grants
 
