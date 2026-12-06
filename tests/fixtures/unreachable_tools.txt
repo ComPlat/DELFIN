@@ -1,0 +1,65 @@
+# Tools the product NAMES but cannot DISPATCH.
+#
+# Written by tests/test_every_capability_has_a_caller.py, whose
+# _unreachable_tools() computes this list, so the file and the check cannot
+# disagree about the measurement. Columns: name <TAB> which route is missing.
+#
+# A name is here when it is either
+#   * advertised to the model (delfin/agent/tool_catalog.py) and no
+#     dispatchable route exists for it, or
+#   * listed in a preset's `tools:` (delfin/agent/subagents.py registry) and
+#     no dispatchable route exists for it,
+# where "dispatchable" means: registered by one of the two MCP servers DELFIN
+# ships (delfin/ops_server/server.py's tool_*, delfin/tools/mcp_server.py's
+# h_*), frozen in one of api_client's four tool-name sets, or carried by a
+# `_DocToolExecutor._execute_<name>` method.
+#
+# A name LEAVES this list by getting a route or by being deleted, and the
+# test then requires the file to shrink. Adding a row is a deliberate act
+# and belongs in a pull request of its own, with the reason.
+#
+# Measured 2026-12-06 against origin/main. The count only goes down: 19 rows.
+#
+# Every row today is the FIRST shape: a name the catalogue advertises. The
+# five lab_* names are also listed by the lab-specialist preset, so they are
+# unreachable from both directions.
+
+# -- advertised to the model, no executor method, no server handler ---------
+#
+# Each of these is in tool_catalog.py, so the model is told it exists. The
+# dispatch reach them through a string comparison inside api_client._dispatch
+# (cron_* through the scheduler branch, find_definition/find_references
+# through the code-nav branch, watch_job through its own block), which this
+# scan does not read by design -- see _dispatchable_tool_names(). They are
+# recorded rather than routed because the point of the row is that a future
+# reader of this file can check EACH ONE against the dispatch by hand, and a
+# silently disagreeing second scanner would let a real orphan hide among them.
+cron_create	reached by a name comparison in _dispatch; no _execute_ method and no server handler
+cron_delete	reached by a name comparison in _dispatch; no _execute_ method and no server handler
+cron_list	reached by a name comparison in _dispatch; no _execute_ method and no server handler
+find_definition	reached by the code-nav branch of _dispatch; no _execute_ method
+find_references	reached by the code-nav branch of _dispatch; no _execute_ method
+list_changes_made	reached by the undo branch of _dispatch; no _execute_ method
+schedule_wakeup	reached by its own branch in _dispatch; no _execute_ method
+watch_job	reached by its own branch in _dispatch; no _execute_ method
+describe_native_tool	served by the lazy-tool-listing branch of _dispatch; no _execute_ method
+orca_check_input	served by the orca-knowledge branch of _dispatch; no _execute_ method
+orca_explain	served by the orca-knowledge branch of _dispatch; no _execute_ method
+workflow_candidates	served by the orca-knowledge branch of _dispatch; no _execute_ method
+skill_share	served by the skills branch of _dispatch; no _execute_ method
+
+# -- listed by a shipped specialist, no route anywhere ----------------------
+#
+# lab_devices / lab_estop / lab_plan_check / lab_read / lab_run are registered
+# on the ops server as tool_lab_*, so the BARE name is what commits the row:
+# the lab-specialist preset lists the bare form and the executor serves the
+# namespaced one. lab_set is different -- it has a branch in _dispatch and no
+# _execute_ method. Either a bare-name route should exist for the five, or the
+# preset should list `mcp__delfin-ops__lab_run`, and that is a decision for the
+# lab package's owner rather than for this scan.
+lab_devices	listed bare by lab-specialist; only mcp__delfin-ops__lab_devices is registered
+lab_estop	listed bare by lab-specialist; only mcp__delfin-ops__lab_estop is registered
+lab_plan_check	listed bare by lab-specialist; only mcp__delfin-ops__lab_plan_check is registered
+lab_read	listed bare by lab-specialist; only mcp__delfin-ops__lab_read is registered
+lab_set	served by the lab-specialist branch of _dispatch; no _execute_ method
+lab_run	listed bare by lab-specialist; only mcp__delfin-ops__lab_run is registered
