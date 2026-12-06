@@ -1000,3 +1000,45 @@ def test_a_cage_lost_mid_duty_is_reported_as_the_cage(repo):
     assert got["cage"]["available"] is False, got["cage"]
     assert "namespace went away" in got["cage"]["why"], got["cage"]
     assert got["ok"] is False
+
+
+def test_the_selection_hands_pytest_only_test_modules(tmp_path):
+    """A helper module that imports a changed module is not a test to run.
+
+    Measured 2026-12-06: the duty's selection carried helper modules and a
+    sitecustomize shim (1,562 paths for one bundle), which collect nothing
+    and cost cage time until the merged run hit its limit.
+    """
+    import subprocess as sp
+    wt = tmp_path / "wt"
+    (wt / "delfin" / "agent").mkdir(parents=True)
+    (wt / "tests").mkdir()
+    def git(*a):
+        sp.run(["git", *a], cwd=wt, check=True, capture_output=True,
+               env={"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.org",
+                    "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.org",
+                    "PATH": "/usr/bin:/bin", "HOME": str(tmp_path)})
+    git("init", "-q", "-b", "main")
+    (wt / "delfin" / "agent" / "foo.py").write_text("X = 1\n")
+    (wt / "tests" / "test_uses_foo.py").write_text("from delfin.agent import foo\n")
+    (wt / "tests" / "_foo_support.py").write_text("from delfin.agent import foo\n")
+    git("add", "-A"); git("commit", "-qm", "base")
+    git("checkout", "-qb", "branch")
+    (wt / "delfin" / "agent" / "foo.py").write_text("X = 2\n")
+    (wt / "tests" / "_foo_support.py").write_text("from delfin.agent import foo  # changed\n")
+    git("commit", "-qam", "change")
+    tests, why = land_mod.consuming_tests(wt, "main")
+    assert why == "", why
+    assert "tests/test_uses_foo.py" in tests, tests
+    assert "tests/_foo_support.py" not in tests, tests
+
+
+def test_the_duty_budget_is_a_setting_with_a_real_default(monkeypatch):
+    """900 s left a real bundle without a verdict; the default fits one, and
+    a host can set its own, never 0."""
+    assert landcheck.BUDGET_S >= 3600
+    monkeypatch.setattr(land_mod, "_swarm_settings", lambda: {"land_check_budget_s": 7200})
+    assert landcheck.configured_budget() == 7200
+    for bad in (0, -5, "x", None):
+        monkeypatch.setattr(land_mod, "_swarm_settings", lambda b=bad: {"land_check_budget_s": b})
+        assert landcheck.configured_budget() == landcheck.BUDGET_S

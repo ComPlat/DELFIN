@@ -616,7 +616,7 @@ def consuming_tests(wt: Path, base: str = "origin/main") -> tuple[list[str], str
         # A tests-only diff: no product module to look for, but the
         # repo-wide invariants still ride (a planted test can carry a
         # personal path or an unlicensed file just like product code).
-        return sorted(set(changed_tests) | tests), ""
+        return sorted(t for t in set(changed_tests) | tests if _is_test_module(t)), ""
     want = re.compile("|".join(needles))
     for t in listing:
         if not t.endswith(".py") or t in tests:
@@ -630,7 +630,18 @@ def consuming_tests(wt: Path, base: str = "origin/main") -> tuple[list[str], str
             return [], f"{t} cannot be read to see what it consumes ({exc})"
         if want.search(text):
             tests.add(t)
-    return sorted(tests), ""
+    return sorted(t for t in tests if _is_test_module(t)), ""
+
+
+def _is_test_module(path: str) -> bool:
+    """Whether pytest collects *path* as a test module by its name.
+
+    The selection used to hand pytest every changed or consuming ``.py``
+    under ``tests/`` -- helper modules (``_core_parity_support.py``), a
+    ``sitecustomize.py`` shim, fixture sources -- which collect nothing and
+    only cost time in the cage (2026-12-06: 1,562 paths for one bundle)."""
+    name = Path(path).name
+    return name.endswith(".py") and (name.startswith("test_") or name.endswith("_test.py"))
 
 
 def git(args, cwd, timeout=1800, text=True):
