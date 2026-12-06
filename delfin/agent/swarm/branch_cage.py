@@ -84,6 +84,8 @@ from pathlib import Path
 from typing import Callable, Iterable, Mapping, Optional, Sequence
 from urllib.parse import urlsplit
 
+from delfin.agent.output_guard import SEPARATOR_CHARS
+
 #: Connections the endpoint forwarder serves at once; one above it is
 #: answered 503 and closed. A branch can open the proxy's socket directly
 #: (it is bound into the cage), so the number of harness threads it can
@@ -293,7 +295,10 @@ class _Spread:
     window; here it is found before its last character goes out. Keeps
     only a tail of the stripped stream: the longest spelling and a margin."""
 
-    _DROPPED = frozenset("-_.,/:\x00\u200b\u200c\u200d\ufeff\u00ad")
+    # The scrub's own set (``output_guard.SEPARATOR_CHARS``), not a copy of
+    # it: the stream strip and the scrub's fold must drop the same
+    # characters, or a spelling one of them finds is invisible to the other.
+    _DROPPED = SEPARATOR_CHARS
 
     def __init__(self, spellings: Sequence[str]) -> None:
         import codecs

@@ -59,17 +59,49 @@ def _scrubbed(text: str) -> str:
     return og.scrub_secrets(text, exact_values=[KEY])
 
 
+#: A held value WITH separators in it (``-`` and ``_``), the shape of a
+#: provider key. The gate folds the text by removing its separators; a value
+#: that carries some of its own has to be folded the same way before it is
+#: looked for, or the gate answers "absent" for every spelling of it.
+#: Synthetic, assembled so this file is not itself a shape finding.
+SEP_KEY = "sk-" + "proj-Zq7Xk2Lm9Pw4_Rt8Vb3"
+
+
+def _case_spellings(key: str) -> dict[str, str]:
+    raw = key.encode()
+    return {
+        "percent-lower": "".join(f"%{b:02x}" for b in raw),
+        "hex-colon-upper": ":".join(f"{b:02X}" for b in raw),
+        "hex-space-upper": " ".join(f"{b:02X}" for b in raw),
+        "reversed-upper": key[::-1].upper(),
+        "rot13-upper": codecs.encode(key, "rot13").upper(),
+        "base32-lower": base64.b32encode(raw).decode().lower(),
+    }
+
+
 #: The spellings the gate skipped. Each is one of the reviewer's cases and
 #: each is a spelling ``credential_forms`` itself matches, so the gate's answer
 #: is what decided whether the scan ran.
-CASE_SPELLINGS = {
-    "percent-lower": "".join(f"%{b:02x}" for b in RAW),
-    "hex-colon-upper": ":".join(f"{b:02X}" for b in RAW),
-    "hex-space-upper": " ".join(f"{b:02X}" for b in RAW),
-    "reversed-upper": KEY[::-1].upper(),
-    "rot13-upper": codecs.encode(KEY, "rot13").upper(),
-    "base32-lower": base64.b32encode(RAW).decode().lower(),
+CASE_SPELLINGS = _case_spellings(KEY)
+
+#: The six spellings of a SEPARATED value the gate skipped, measured on the
+#: branch head of w179 with ``SEP_KEY``: ``secret_in`` reported every one,
+#: ``scrub_secrets`` returned every one unchanged. ``\u212a`` is the Kelvin
+#: sign, which ``re.IGNORECASE`` and ``str.lower`` both take for ``k``.
+SEP_SPELLINGS = {
+    "reversed": SEP_KEY[::-1],
+    "reversed-upper": SEP_KEY[::-1].upper(),
+    "rot13": codecs.encode(SEP_KEY, "rot13"),
+    "rot13-upper": codecs.encode(SEP_KEY, "rot13").upper(),
+    "reversed-kelvin": SEP_KEY[::-1].replace("k", "\u212a").replace("K", "\u212a"),
+    "reversed-zwsp": "\u200b".join(SEP_KEY[::-1]),
 }
+
+#: Every (key, spelling) the gate invariant below is asked about.
+GATE_CASES = ([("plain-key", n, KEY, sp) for n, sp in sorted(CASE_SPELLINGS.items())]
+              + [("separated-key", n, SEP_KEY, sp)
+                 for n, sp in sorted({**_case_spellings(SEP_KEY),
+                                      **SEP_SPELLINGS}.items())])
 
 
 # ---------------------------------------------------------------------------
@@ -92,24 +124,43 @@ def test_a_spelling_in_another_case_is_withheld(name):
         "it, not give up on the whole text")
 
 
-@pytest.mark.parametrize("name", sorted(CASE_SPELLINGS))
-def test_the_gate_agrees_with_the_patterns_it_guards(name):
+@pytest.mark.parametrize("which,name,key,spelling", GATE_CASES,
+                         ids=[f"{w}-{n}" for w, n, _k, _s in GATE_CASES])
+def test_the_gate_agrees_with_the_patterns_it_guards(which, name, key, spelling):
     """The invariant behind item 1, stated once so a NEW spelling cannot
     reintroduce it: whenever a pattern of ``credential_forms`` matches, the
     gate that decides whether to run it must answer True.
 
-    INPUT THAT FAILS IT: a spelling in a case the pattern ignores. Base: the
-    patterns matched and the gate answered False, which is precisely the
-    combination that turned a redaction into a leak.
+    INPUT THAT FAILS IT: a spelling in a case the pattern ignores (base of
+    w135), and any spelling of a value that carries ``-`` or ``_`` itself
+    (head of w179: the text was folded, the spelling looked for was not, so
+    ``sk-proj-...`` reversed was never in the folded text).
     """
-    spelling = CASE_SPELLINGS[name]
     text = "prefix text " + spelling + " suffix"
-    matched = [form for form, pattern in og.credential_forms(KEY)
+    matched = [form for form, pattern in og.credential_forms(key)
                if pattern.search(text)]
-    gate = og._spelled_in(og._folded_text(text), KEY)
-    assert matched, f"{name}: the patterns no longer match, so the fixture is stale"
-    assert gate, (f"{name}: the patterns {matched} match this text and the gate "
-                  "that guards them says no -- the scan would be skipped")
+    gate = og._spelled_in(og._folded_text(text), key)
+    assert matched, f"{which} {name}: the patterns no longer match, so the fixture is stale"
+    assert gate, (f"{which} {name}: the patterns {matched} match this text and the "
+                  "gate that guards them says no -- the scan would be skipped")
+
+
+@pytest.mark.parametrize("name", sorted(SEP_SPELLINGS))
+def test_a_spelling_of_a_separated_value_is_withheld(name):
+    """INPUT THAT FAILS IT: each spelling in ``SEP_SPELLINGS``.
+
+    Head of w179: ``secret_in`` reported each one and ``scrub_secrets``
+    returned the text with the spelling intact -- the gate compared the
+    unfolded spelling (``3bV8tR_4wP9mL2kX7qZ-jorp-ks``) against the folded
+    text, which no longer holds the ``_`` and ``-``.
+    """
+    spelling = SEP_SPELLINGS[name]
+    text = "prefix text " + spelling + " suffix"
+    assert og.secret_in(text, SEP_KEY), f"{name}: the search does not see it"
+    og.begin_turn()
+    out = og.scrub_secrets(text, exact_values=[SEP_KEY])
+    assert spelling not in out, f"{name} of a held separated value survived scrub_secrets"
+    assert out != og.WITHHELD, f"{name} was withheld rather than redacted"
 
 
 def test_an_unheld_text_still_comes_back_unchanged():
@@ -280,3 +331,83 @@ def test_begin_turn_makes_no_claim_about_a_caller_it_does_not_have():
     assert "ECONOMY" in doc, (
         "the docstring must say what begin_turn is for now that its leak "
         "premise is measured to be unreachable")
+
+
+# ---------------------------------------------------------------------------
+# 6. Octal escapes: the escape form ``_unescape_run`` documented and the run
+#    pattern never matched.
+# ---------------------------------------------------------------------------
+
+#: The key as C, Python and ``printf`` write it with octal escapes
+#: (``\153\151\164...``). Measured on the head of w179: ``secret_in`` answered
+#: "" and ``scrub_secrets`` and ``land.credential_refusal`` passed it, because
+#: ``_ESCAPED`` matched ``\x``, ``\u`` and the one-letter escapes only.
+OCTAL = "".join("\\%03o" % b for b in RAW)
+
+
+def test_an_octal_escaped_key_is_found_and_redacted():
+    """INPUT THAT FAILS IT: the key written as octal escapes."""
+    text = "s = '" + OCTAL + "'"
+    assert og.secret_in(text, KEY) == "backslash escapes"
+    og.begin_turn()
+    out = og.scrub_secrets(text, exact_values=[KEY])
+    assert OCTAL not in out and KEY not in out, (
+        "the octal-escaped spelling of a held value survived scrub_secrets")
+    assert out != og.WITHHELD
+
+
+def test_an_octal_escaped_key_on_a_branch_is_refused(tmp_path):
+    """The land gate's held-value pass over a branch whose file carries the key
+    in octal escapes. INPUT THAT FAILS IT: the same file; head of w179
+    answered "" -- nothing found, branch cleared."""
+    import os
+    import subprocess
+
+    from delfin.agent.swarm import land
+
+    env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@x.invalid",
+           "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@x.invalid",
+           "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+
+    def git(*args):
+        subprocess.run(["git", *args], cwd=tmp_path, env=env, check=True,
+                       capture_output=True, text=True)
+
+    git("init", "-q", "-b", "main")
+    git("commit", "-q", "--allow-empty", "-m", "init")
+    git("branch", "base")
+    (tmp_path / "a.py").write_text("s = '" + OCTAL + "'\n")
+    git("add", "a.py")
+    git("commit", "-qm", "work")
+    why = land.credential_refusal(tmp_path, "base", secrets=[KEY])
+    assert why, "a branch carrying a held key in octal escapes was cleared"
+    assert KEY not in why and OCTAL not in why, "the refusal quoted the value"
+
+
+def test_a_lone_octal_like_backslash_digit_is_still_ordinary_text():
+    """CONTROL: regex back-references and Windows-ish paths are not a key.
+
+    A text with ``\\1\\2`` and ``C:\\100\\200`` in it comes back unchanged."""
+    og.begin_turn()
+    for benign in (r"re.sub(r'(a)(b)', r'\2\1', s)", r"C:\100\200\300 done"):
+        assert og.scrub_secrets(benign, exact_values=[KEY]) == benign
+
+
+# ---------------------------------------------------------------------------
+# 7. One separator set: the scrub's fold and the forwarder's stream strip.
+# ---------------------------------------------------------------------------
+
+def test_the_forwarder_and_the_scrub_drop_the_same_separators():
+    """``branch_cage._Spread`` strips the relayed stream the way
+    ``output_guard._folded_text`` folds a text, and the two must agree or a
+    spelling one of them finds is invisible to the other. They were two
+    hand-kept copies of one set (the w179 change widened both by hand); now
+    one is the other.
+
+    INPUT THAT FAILS IT: the two sets defined separately.
+    """
+    from delfin.agent.swarm import branch_cage
+    assert branch_cage._Spread._DROPPED is og.SEPARATOR_CHARS
+    for c in og.SEPARATOR_CHARS:
+        assert og._strip_separators("a" + c + "b") == "ab", repr(c)
+        assert branch_cage._Spread._strip("a" + c + "b", False)[0] == "ab", repr(c)

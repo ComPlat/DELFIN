@@ -39,7 +39,6 @@ from __future__ import annotations
 import base64
 import gzip
 import hashlib
-import time
 
 import pytest
 
@@ -155,16 +154,8 @@ def test_the_cap_is_about_decode_work_not_about_size():
 
 
 # ---------------------------------------------------------------------------
-# 2. The cost: a 400 kB git log, six held values, under the budget.
+# 2. The cost: a 400 kB git log, six held values, bounded in WORK.
 # ---------------------------------------------------------------------------
-
-pytestmark_budget = pytest.mark.timeout(120)
-
-#: The wall-clock budget the package names. Generous on purpose -- a shared
-#: CI box is slower than this host, and this measures a regression, not a
-#: benchmark -- and still far below the 2.70 s measured on the base.
-BUDGET_S = 0.15
-
 
 def _git_log(bytes_: int) -> str:
     lines = [f"commit {hashlib.sha1(str(i).encode()).hexdigest()}\n"
@@ -172,22 +163,60 @@ def _git_log(bytes_: int) -> str:
     return "".join(lines)[:bytes_]
 
 
-def test_a_400k_git_log_is_scrubbed_within_the_budget():
+def _counting(monkeypatch, names, *, min_len: int = 0):
+    """Wrap each of *names* in ``output_guard`` with a call counter. A call
+    whose first argument is a string shorter than *min_len* is not counted:
+    folding a 30-character spelling is not folding the text."""
+    import collections
+    calls = collections.Counter()
+    for name in names:
+        original = getattr(og, name)
+
+        def counted(*a, _original=original, _name=name, **k):
+            if not (a and isinstance(a[0], str) and len(a[0]) < min_len):
+                calls[_name] += 1
+            return _original(*a, **k)
+        monkeypatch.setattr(og, name, counted)
+    return calls
+
+
+def test_a_400k_git_log_is_scrubbed_within_the_budget(monkeypatch):
     """INPUT THAT FAILS IT: six held values and a 400 kB git log.
 
-    Base: 2.70 s. The six values make the old code run the whole decode loop
-    six times over every SHA-1 token in the log.
+    Base: 2.70 s, because every SHA-1 token was decoded (five alignments x
+    base64/base32/hex/zlib/gzip) once per held value. The bound is stated in
+    WORK, not seconds: a wall-clock budget of 0.15 s failed 2 of 3 runs on a
+    loaded host, which measured the host and not the scrub. What made the base
+    slow is counted directly instead, and the count is the same on every
+    machine:
+
+    * no token is DECODED -- a pure-hex digest cannot hold a 32-byte value
+      in hex, so ``_cannot_hold`` excludes it before any decode;
+    * each token is looked at ONCE for all six values, not once per value;
+    * the text is folded ONCE for all values;
+    * no separator-tolerant pattern scan runs, because the gate in front of
+      them (``_spelled_in``) sees no spelling of any value.
     """
+    import re as _re
     values = [f"{i:016x}" * 2 for i in range(6)]
     text = _git_log(400_000)
     assert len(text) == 400_000
-    started = time.perf_counter()
+    tokens = sum(1 for m in _re.finditer(og._TOKEN, text) if len(m.group(0)) >= 12)
+    assert tokens > 4000, "the fixture no longer has the token density that exposed the cost"
+    calls = _counting(monkeypatch, ("_decodes", "_cannot_hold", "credential_forms"))
+    folds = _counting(monkeypatch, ("_folded_text",), min_len=1000)
+    og.begin_turn()
     out = og.scrub_secrets(text, exact_values=values)
-    elapsed = time.perf_counter() - started
     assert out == text, "the scrub changed a text with no credential in it"
-    assert elapsed < BUDGET_S, (
-        f"a 400 kB git log with 6 held values took {elapsed:.3f} s, budget "
-        f"{BUDGET_S:.2f} s (base measured 2.70 s)")
+    assert calls["_decodes"] == 0, (
+        f"{calls['_decodes']} digest tokens were decoded; none can hold a value")
+    assert calls["_cannot_hold"] <= tokens, (
+        f"{calls['_cannot_hold']} token checks for {tokens} tokens: the tokens "
+        "are being walked once per held value again")
+    assert folds["_folded_text"] <= 1, (
+        f"the text was folded {folds['_folded_text']} times for one scrub")
+    assert calls["credential_forms"] == 0, (
+        "a pattern scan ran although no value is spelled in the text")
 
 
 def test_the_budget_text_does_not_hide_a_key():
@@ -203,3 +232,55 @@ def test_the_budget_text_does_not_hide_a_key():
     text = text[:200_000] + " note " + payload + "\n" + text[200_000:]
     out = og.scrub_secrets(text, exact_values=values + [key])
     assert key not in out, "the budget test's fast path skipped a held value"
+
+
+# ---------------------------------------------------------------------------
+# 3. The inflate cap is answered, not passed over.
+# ---------------------------------------------------------------------------
+
+#: More than ``_MAX_INFLATED`` (4 MiB) of zeros: a gzip blob of it is a few
+#: kB of base64 and inflates past the cap.
+_PAST_CAP = b"\0" * (5 << 20)
+
+
+def test_a_key_inside_a_blob_that_inflates_past_the_cap_is_found():
+    """INPUT THAT FAILS IT: ``base64(gzip(KEY + 5 MiB of zeros))``.
+
+    Head of w179: ``_decodes`` kept an inflated blob only when it fitted under
+    ``_MAX_INFLATED`` and dropped it otherwise, so ``secret_in`` answered ""
+    and ``scrub_secrets`` returned the text unchanged -- with the key in the
+    first bytes of the blob, well inside what the cap allows to be read.
+    """
+    blob = base64.b64encode(gzip.compress(KEY.encode() + _PAST_CAP)).decode()
+    text = "x " + blob + " y"
+    assert og.secret_in(text, KEY), "the key in the first inflated bytes was not found"
+    og.begin_turn()
+    out = og.scrub_secrets(text, exact_values=[KEY], exact_only=True)
+    assert blob not in out, "the blob holding the key survived the scrub"
+
+
+def test_a_key_past_the_inflate_cap_is_unchecked_and_withheld():
+    """INPUT THAT FAILS IT: ``base64(gzip(5 MiB of zeros + KEY))``.
+
+    The key sits past what the cap lets the scan read. Head of w179:
+    ``secret_in`` answered "" -- "the value is not here" -- for a blob it had
+    not read to the end, and the scrub passed it on. Now the search says
+    ``unchecked`` (which the land gate refuses on) and the scrub withholds.
+    """
+    blob = base64.b64encode(gzip.compress(_PAST_CAP + KEY.encode())).decode()
+    text = "x " + blob + " y"
+    assert og.secret_in(text, KEY) == "unchecked"
+    assert og.redact_secret(text, KEY) == og.INCOMPLETE
+    og.begin_turn()
+    assert og.scrub_secrets(text, exact_values=[KEY], exact_only=True) == og.WITHHELD
+
+
+def test_a_blob_inside_the_inflate_cap_is_still_cleared():
+    """CONTROL: a compressed blob that fits under the cap and holds no value
+    comes back unchanged, so the overflow answer is not bought by withholding
+    every compressed run."""
+    blob = base64.b64encode(gzip.compress(b"\0" * (1 << 20))).decode()
+    text = "x " + blob + " y"
+    assert og.secret_in(text, KEY) == ""
+    og.begin_turn()
+    assert og.scrub_secrets(text, exact_values=[KEY], exact_only=True) == text

@@ -628,8 +628,15 @@ def home_paths_in(text: str, *, home: str = "", account: str = "",
 #:   written with one between each character (``"\u200b".join(key)``, which
 #:   renders as the plain-looking key) went through both halves of the
 #:   search. Measured: ``secret_in`` returned ``""`` for it.
-_SEPARATORS = (r"(?:\s|[\-_.,/:]|\x00|\\[nrt]"
-               r"|[\u200b-\u200d\ufeff\u00ad])*")
+#:
+#: The single characters are one set, :data:`SEPARATOR_CHARS`, which the
+#: forwarder's stream strip (``branch_cage._Spread``) uses as it is: the two
+#: were hand-kept copies until 2026-12-06, and the RT-11 widening had to be
+#: made in both by hand.
+SEPARATOR_CHARS = frozenset("-_.,/:\x00\u200b\u200c\u200d\ufeff\u00ad")
+_SEPARATORS = (r"(?:\s|\\[nrt]|["
+               + "".join(re.escape(c) for c in sorted(SEPARATOR_CHARS))
+               + r"])*")
 #: A granted key shorter than this is not searched for in encoded form: the
 #: forms of a short string occur in ordinary text.
 _MIN_SECRET = 8
@@ -797,12 +804,30 @@ def credential_spellings(secret: str) -> list[tuple[str, str]]:
 _TOKEN = re.compile(r"[A-Za-z0-9+/=_\-]{12,}")
 #: A run of backslash escapes (``\u0073\x6b\n``), which JSON and Python both
 #: produce for a string they had to quote.
-_ESCAPED = re.compile(r"(?:\\u[0-9a-fA-F]{4}|\\x[0-9a-fA-F]{2}|\\[nrt\\\"']){3,}")
-#: What a decompressed blob may cost before it is given up on: a key inside a
-#: zip bomb is not worth the harness's memory, and the plain forms above still
-#: run on the token itself.
+#: Octal escapes (``\153``, what C, Python and ``printf`` write) are part of
+#: it since 2026-12-06: ``_unescape_run`` always read them, but no run that
+#: held one was ever matched, so ``secret_in`` answered "" for a key written
+#: that way and ``land.credential_refusal`` cleared it.
+_ESCAPED = re.compile(r"(?:\\u[0-9a-fA-F]{4}|\\x[0-9a-fA-F]{2}|\\[0-7]{1,3}"
+                      r"|\\[nrt\\\"']){3,}")
+#: What a decompressed blob may cost: its first ``_MAX_INFLATED`` bytes are
+#: searched, and a blob that inflates further is marked
+#: (:data:`_OVERFLOW`) so a caller that found nothing in the part it read
+#: answers with its own "not finished" word -- never "clean". A key inside a
+#: zip bomb is not worth the harness's memory; a key in front of one is found.
 _MAX_INFLATED = 4 << 20
 _MAX_TOKENS = 4000
+#: The suffix :func:`_decodes` puts on the form name of an inflated blob that
+#: was cut at ``_MAX_INFLATED``. Until 2026-12-06 such a blob was dropped
+#: whole: ``base64(gzip(KEY + 5 MiB))`` gave ``secret_in`` "" and left the
+#: scrub's text unchanged, with the key in the first bytes of the blob.
+_OVERFLOW = " (cut at the inflate cap)"
+
+
+def _overflowed(form: str) -> bool:
+    """Whether a ``(form, blob)`` of :func:`_decodes` is a blob cut at
+    ``_MAX_INFLATED``: the rest of it was not searched."""
+    return form.endswith(_OVERFLOW)
 
 
 def _decodes(token: str, *, decode_hex: bool = True, skip_b64: bool = False):
@@ -855,7 +880,9 @@ def _decodes(token: str, *, decode_hex: bool = True, skip_b64: bool = False):
                 grown = inflater.decompress(blob, _MAX_INFLATED + 1)
             except Exception:
                 continue
-            if 0 < len(grown) <= _MAX_INFLATED:
+            if len(grown) > _MAX_INFLATED:
+                out.append((name + "+compressed" + _OVERFLOW, grown[:_MAX_INFLATED]))
+            elif grown:
                 out.append((name + "+compressed", grown))
     return out
 
@@ -878,6 +905,7 @@ def _decoded_form(text: str, secret: str) -> str:
     # count used to include every identifier, so an ordinary branch
     # switched this half off without a word (retrospective review of #982).
     n = 0
+    cut = False
     for token in _TOKEN.finditer(text):
         body = token.group(0)
         if len(body) < floor:
@@ -887,7 +915,9 @@ def _decoded_form(text: str, secret: str) -> str:
             return "unchecked"
         for name, blob in _decodes(body):
             if raw in blob:
-                return name
+                return name.replace(_OVERFLOW, "")
+            if _overflowed(name):
+                cut = True
     # The escaped-run half has its OWN budget, spent in the same currency
     # (decode work) and REPORTED the same way. It used to ``break`` here:
     # 4,100 escaped runs in front of the key made this answer "" -- "the
@@ -902,7 +932,9 @@ def _decoded_form(text: str, secret: str) -> str:
         plain = _unescape_run(body, json)
         if plain and raw in plain.encode("utf-8", "surrogateescape"):
             return "backslash escapes"
-    return ""
+    # A blob cut at the inflate cap, with nothing found in the part read, is
+    # a text this search did not finish: the same answer as the token cap.
+    return "unchecked" if cut else ""
 
 
 def _unescape_run(body: str, json_module=None) -> str:
@@ -1054,12 +1086,20 @@ def _spelled_in(stripped: str, secret: str) -> bool:
     -- while ``secret_in`` reported every one of them. The gate may only
     ever be MORE permissive than what it guards.
 
+    **The spelling is folded exactly as the text was** (:func:`_folded_text`
+    on both sides), separators included. A held value that carries
+    separators of its own -- ``sk-proj-...``, ``hf_...`` -- has them in every
+    spelling of it, and the folded text no longer has them: comparing the
+    raw spelling against it answered False for the reversed, rot13, Kelvin-
+    sign and zero-width spellings of such a value while ``secret_in``
+    reported each one (measured on the w179 head with
+    ``sk-proj-Zq7Xk2Lm9Pw4_Rt8Vb3``; six spellings kept by the scrub).
+
     ``secret_in``'s decoded half (:func:`_decoded_form`) is what finds the
     spellings this cannot see, because they are encodings rather than
     separations.
     """
-    from .swarm.realrun import credential_spellings
-    return any(spelling and spelling.lower() in stripped
+    return any(spelling and _folded_text(spelling) in stripped
                for _name, spelling in credential_spellings(secret))
 
 
@@ -1078,13 +1118,17 @@ def _hex_digest_or_long_hex(body: str) -> bool:
     return len(body) >= 16 and _PURE_HEX.match(body) is not None
 
 
-def _value_in_token(body: str, raws) -> bool:
-    """Whether any of *raws* is inside a decoding of *body*."""
-    for _name, blob in _decodes(body,
-                                skip_b64=_hex_digest_or_long_hex(body)):
+def _value_in_token(body: str, raws) -> bool | None:
+    """Whether any of *raws* is inside a decoding of *body*; ``None`` when
+    none was found in what was read and a blob was cut at the inflate cap
+    (the rest of it was never searched)."""
+    cut = False
+    for name, blob in _decodes(body,
+                               skip_b64=_hex_digest_or_long_hex(body)):
         if any(raw in blob for raw in raws):
             return True
-    return False
+        cut = cut or _overflowed(name)
+    return None if cut else False
 
 
 def _cannot_hold(body: str, need: int) -> bool:
@@ -1124,7 +1168,9 @@ def redact_secrets(text: str, secrets) -> str:
     whole sequence of texts (``scrub_secrets``), so they are not resolved
     here.
 
-    Returns :data:`INCOMPLETE` when the decoded pass reached ``_MAX_TOKENS``.
+    Returns :data:`INCOMPLETE` when the decoded pass reached ``_MAX_TOKENS``,
+    or when a token inflated past ``_MAX_INFLATED`` with no value in the part
+    that was read.
     """
     raws = [s.encode("utf-8", "surrogateescape") for s in secrets if s]
     if not text or not raws:
@@ -1147,7 +1193,10 @@ def redact_secrets(text: str, secrets) -> str:
         n += 1
         if n > _MAX_TOKENS:
             return INCOMPLETE
-        if _value_in_token(body, raws):
+        found = _value_in_token(body, raws)
+        if found is None:
+            return INCOMPLETE            # a blob cut at the inflate cap
+        if found:
             out.append(text[last:m.start()] + "[redacted:credential]")
             last = m.end()
     out.append(text[last:])
