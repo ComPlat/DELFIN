@@ -260,3 +260,57 @@ def test_the_trailing_boundary_still_separates_a_key_from_its_suffix(swarm):
     patterns = pr_bot._decoded_shape_patterns([re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}\b")])
     assert patterns[0].pattern.startswith("gh[pousr]_"), patterns[0].pattern
     assert patterns[0].pattern.endswith(r"\b"), patterns[0].pattern
+
+
+# --- 3. the decoded TEXT has a size bound, and reaching it is said ----------
+
+def test_a_decoded_text_past_its_size_bound_refuses(swarm):
+    """INPUT THAT FAILS IT: a gzip blob that inflates to 4,000,000 bytes, then
+    ``base64("x" + TOKEN)`` in ``PR.md``.
+
+    Head of w179: the decoded blobs were joined and cut at 4 MiB with
+    ``[:4 << 20]`` and nothing said so. The bomb filled the 4 MiB, the key's
+    decoding sat behind it, and ``_shape_kind`` answered "" -- ``ready``, with
+    a credential in the published body. Now the cut is ``unscanned``, which
+    the gate refuses on.
+    """
+    import gzip
+    bomb = base64.b64encode(gzip.compress(b"A" * 4_000_000)).decode()
+    encoded = base64.b64encode(b"x" + TOKEN.encode()).decode()
+    assert pr_bot._shape_kind(f"see {encoded}") == "github-token"
+    assert pr_bot._shape_kind(f"{bomb}\n{encoded}") != "", (
+        "a decoded text cut at its size bound was answered as clean")
+    # Two DIFFERENT bombs: 6 MB of distinct decoded text, so the bound is
+    # reached even with duplicate decodings counted once, and the key's
+    # decoding sits behind the cut.
+    second = base64.b64encode(gzip.compress(b"B" * 3_000_000)).decode()
+    first = base64.b64encode(gzip.compress(b"C" * 3_000_000)).decode()
+    assert pr_bot._shape_kind(f"{first}\n{second}\n{encoded}") == "unscanned"
+    _ready_branch(swarm, "\n" + bomb + "\n" + encoded + "\n")
+    _land(swarm)
+    text = _landing(swarm)
+    assert text.startswith("refused:"), text
+
+
+def test_a_shape_inside_a_blob_that_inflates_past_the_cap_is_found():
+    """INPUT THAT FAILS IT: ``base64(gzip(TOKEN + 5 MiB of zeros))``.
+
+    Head of w179: ``_decodes`` dropped an inflated blob that outgrew
+    ``_MAX_INFLATED`` instead of keeping its first ``_MAX_INFLATED`` bytes, so
+    the token at the very start of it was never searched and the answer was
+    "". Now it is found; and a blob past the cap with nothing found in the
+    part read is ``unscanned``, not clean.
+    """
+    import gzip
+    inner = base64.b64encode(gzip.compress(TOKEN.encode() + b"\0" * (5 << 20))).decode()
+    assert pr_bot._shape_kind(f"x {inner}") == "github-token"
+    late = base64.b64encode(gzip.compress(b"\0" * (5 << 20) + TOKEN.encode())).decode()
+    assert pr_bot._shape_kind(f"x {late}") == "unscanned"
+
+
+def test_control_a_small_compressed_blob_without_a_shape_is_clean():
+    """CONTROL: a compressed blob well under the bounds and with no shape in
+    it is still "" -- the overflow answer is not every compressed run."""
+    import gzip
+    blob = base64.b64encode(gzip.compress(b"hello world " * 1000)).decode()
+    assert pr_bot._shape_kind(f"see {blob}") == ""

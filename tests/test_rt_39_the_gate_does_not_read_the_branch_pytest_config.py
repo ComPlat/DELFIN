@@ -4,7 +4,7 @@ and it refuses a module that plants a hook instead of a conftest.
 Three defects measured on the base (the ``rtx`` review of PR #1041, finding 3),
 all in the layer that RUNS -- the pytest invocation, not a rule about text:
 
-1. ``_GATE_OUTCOME_BASENAMES`` missed ``.pytest.ini``, ``pytest.toml`` and
+1. ``_GATE_OUTCOME_BASENAMES`` (now ``landcheck.is_config_path``) missed ``.pytest.ini``, ``pytest.toml`` and
    ``.pytest.toml``, the names pytest 9 reads. Measured on pytest 9.1.1: a root
    ``.pytest.ini`` carrying ``addopts = --deselect <a failing test>``
    deselected it and ``check()`` answered ``ready``. Those names are now
@@ -17,7 +17,7 @@ all in the layer that RUNS -- the pytest invocation, not a rule about text:
 
 3. Even a configuration file the basename list has not learned yet cannot
    reach the run: ``_pytest_run`` and the duty pass a ``-c`` file of the
-   HARNESS's to pytest (``_HARNESS_PYTEST_INI``), so pytest reads that file
+   HARNESS's to pytest (``landcheck.HARNESS_PYTEST_INI``), so pytest reads that file
    and not the tree's.
 
 The tests below drive ``land.main(["--dry-run", run])`` -- the entry point
@@ -42,7 +42,7 @@ from pathlib import Path
 import pytest
 
 from delfin.agent.swarm import land as pr_bot
-from delfin.agent.swarm import wave
+from delfin.agent.swarm import landcheck, wave
 
 RUN, TID = "w7r39", "r39a"
 PERSON = "person@example.org"
@@ -259,7 +259,7 @@ def test_the_caged_run_is_given_the_harness_pytest_config():
             pass
     finally:
         pr_bot.run_branch_code = original
-    assert seen["ini"] == pr_bot._HARNESS_PYTEST_INI, seen["ini"]
+    assert seen["ini"] == landcheck.HARNESS_PYTEST_INI, seen["ini"]
     assert "[pytest]" in seen["ini"], seen["ini"]
 
 
@@ -280,7 +280,7 @@ def test_the_harness_config_beats_a_branch_config_pytest_9_reads(tmp_path):
     (tree / "tests" / "test_a.py").write_text(
         "def test_should_run():\n    assert True\n")
     ini = tmp_path / "harness.ini"
-    ini.write_text(pr_bot._HARNESS_PYTEST_INI)
+    ini.write_text(landcheck.HARNESS_PYTEST_INI)
 
     def run(*extra):
         return subprocess.run(
@@ -310,9 +310,125 @@ def test_the_harness_config_still_lets_the_trees_conftest_load(tmp_path):
         "import os\n\ndef test_sees_conftest():\n"
         "    assert os.environ.get('RT39_CONFTEST') == 'yes'\n")
     ini = tmp_path / "harness.ini"
-    ini.write_text(pr_bot._HARNESS_PYTEST_INI)
+    ini.write_text(landcheck.HARNESS_PYTEST_INI)
     r = subprocess.run(
         [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
          f"-c={ini}", "tests/test_c.py"],
         cwd=str(tree), capture_output=True, text=True)
     assert "1 passed" in r.stdout, (r.stdout, r.stderr)
+
+
+# --- 4. ONE list of configuration routes, ONE override, for both run paths --
+#
+# The land gate (``land.check``/``_pytest_run``/``test_duty``) and the lander's
+# self-check (``landcheck.config_paths``/``run_caged``) answer the same two
+# questions -- which files decide a test's outcome, and how a run is kept from
+# reading them -- and on the head of w179 they answered them with two lists and
+# two overrides: ``land._GATE_OUTCOME_BASENAMES`` without ``.pth`` and
+# ``sitecustomize``, ``landcheck.CONFIG_NAMES`` with them; ``-c=<ini>`` in
+# land, ``-o addopts=`` in landcheck. Each half missed what the other had.
+
+#: Every route ``landcheck`` counts, as a path a branch could add. The
+#: parametrisation is DERIVED from landcheck's list, so a name added there is a
+#: name the land gate is tested on without anyone remembering to add it here.
+_CONFIG_ROUTES = ([f"sub/{n}" for n in sorted(landcheck.CONFIG_NAMES)]
+                  + [f"sub/x{s}" for s in landcheck.CONFIG_SUFFIXES]
+                  + [f"src/{d}/__init__.py" for d in sorted(landcheck.CONFIG_DIRS)])
+
+
+@pytest.mark.parametrize("path", _CONFIG_ROUTES)
+def test_the_land_gate_refuses_every_route_the_self_check_counts(swarm, path):
+    """INPUT THAT FAILS IT: a ``.pth`` file or a ``sitecustomize`` package.
+
+    Both run at interpreter start, before pytest, and can rewrite what any
+    test reports; landcheck counted them, the land gate's own list did not,
+    and the branch was ``ready``."""
+    _ready_branch(swarm)
+    _commit_path(swarm, path, "x = 1\n")
+    _land(swarm)
+    text = _landing(swarm)
+    assert text.startswith("refused:"), text
+    assert path in text, text
+
+
+def _argv_of(monkeypatch, module, call):
+    """The argv *call* hands ``land.run_branch_code``, and the ini it names."""
+    seen = []
+
+    class _Stop(Exception):
+        pass
+
+    def capture(cmd, tree, **kw):
+        cmd = [str(c) for c in cmd]
+        ini = [c[3:] for c in cmd if c.startswith("-c=")]
+        seen.append((cmd, str(tree), Path(ini[0]).read_text() if ini else None))
+        raise _Stop
+
+    monkeypatch.setattr(pr_bot, "run_branch_code", capture)
+    try:
+        call()
+    except _Stop:
+        pass
+    assert seen, f"{module}: the run never reached the cage"
+    return seen[0]
+
+
+def test_every_run_path_gets_the_same_override(monkeypatch, tmp_path):
+    """INPUT THAT FAILS IT: the argv of the three run paths.
+
+    Head of w179: ``_pytest_run`` and ``test_duty`` passed ``-c`` and no
+    ``-o addopts=``/``--continue-on-collection-errors``; ``run_caged`` passed
+    those and no ``-c``. One helper builds the override now, and every path
+    carries all of it.
+    """
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    monkeypatch.setattr(pr_bot, "consuming_tests",
+                        lambda wt, base: (["tests/test_x.py"], ""))
+    paths = {
+        "land._pytest_run": lambda: pr_bot._pytest_run(
+            sys.executable, tree, ["tests/test_x.py"]),
+        "land.test_duty": lambda: pr_bot.test_duty(tree, "origin/main"),
+        "landcheck.run_caged": lambda: landcheck.run_caged(
+            sys.executable, tree, ["tests/test_x.py"], tag="merged", limit=60),
+    }
+    for name, call in paths.items():
+        argv, where, ini = _argv_of(monkeypatch, name, call)
+        assert ini is not None and "[pytest]" in ini, f"{name}: no harness -c file ({argv})"
+        assert "addopts" not in ini, f"{name}: the harness ini sets addopts: {ini!r}"
+        assert f"--rootdir={where}" in argv, f"{name}: no --rootdir ({argv})"
+        at = argv.index("-o")
+        assert argv[at:at + 2] == ["-o", "addopts="], f"{name}: {argv}"
+        assert "--continue-on-collection-errors" in argv, f"{name}: {argv}"
+
+
+def test_a_pinned_run_still_names_each_case_by_its_file(monkeypatch, tmp_path):
+    """INPUT THAT FAILS IT: two files with a test of the same name, run with
+    the argv ``_pytest_run`` builds.
+
+    Head of w179: ``-c`` moves pytest's rootdir to the directory of the ini
+    file -- the report directory, outside the tree -- and every JUnit
+    ``classname`` came out empty (measured on pytest 9.1.1). ``test_duty``
+    keys its branch/base comparison by ``classname.name``, so
+    ``tests/test_a.py::test_same`` and ``tests/test_b.py::test_same`` were ONE
+    case: a failure the branch added in one file read as pre-existing when the
+    base failed the other. ``--rootdir=<tree>`` keeps the names.
+    """
+    tree = tmp_path / "tree"
+    (tree / "tests").mkdir(parents=True)
+    (tree / "tests" / "test_a.py").write_text("def test_same():\n    assert True\n")
+    (tree / "tests" / "test_b.py").write_text("def test_same():\n    assert False\n")
+    names = []
+
+    def real(cmd, tree_, **kw):
+        cmd = [str(c) for c in cmd]
+        done = subprocess.run(cmd, cwd=str(tree_), capture_output=True, text=True)
+        report = [c.split("=", 1)[1] for c in cmd if c.startswith("--junitxml=")][0]
+        import xml.etree.ElementTree as ET
+        names.extend(tc.get("classname", "")
+                     for tc in ET.parse(report).getroot().iter("testcase"))
+        return done
+
+    monkeypatch.setattr(pr_bot, "run_branch_code", real)
+    pr_bot._pytest_run(sys.executable, tree, ["tests/test_a.py", "tests/test_b.py"])
+    assert sorted(names) == ["tests.test_a", "tests.test_b"], names

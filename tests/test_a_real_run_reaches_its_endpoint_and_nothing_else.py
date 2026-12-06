@@ -486,10 +486,10 @@ def branch(tmp_path, monkeypatch):
     # This file drives the VERDICT path -- the JUnit report, its links, its
     # cleanup -- and a conftest.py is how it plants a hook there. The
     # outcome-file refusal is a different layer, checked before any of that
-    # runs (land.py, _GATE_OUTCOME_BASENAMES), so it would answer instead of
+    # runs (land.py, ``_is_outcome_path``), so it would answer instead of
     # the verdict. Disabled here as ``proof_refusal`` above is: this file
     # measures the verdict, and that refusal has its own tests.
-    monkeypatch.setattr(pr_bot, "_GATE_OUTCOME_BASENAMES", ())
+    monkeypatch.setattr(pr_bot, "_is_outcome_path", lambda _path: False)
 
     def add(path: str, text: str) -> None:
         (wt / path).parent.mkdir(parents=True, exist_ok=True)

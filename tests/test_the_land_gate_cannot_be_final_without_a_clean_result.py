@@ -417,21 +417,40 @@ def test_p6_counts_a_conftest_at_any_depth_and_the_pytest_config(repo, path):
 
 @pytest.mark.parametrize("path", ["pytest.ini", "tox.ini", "setup.cfg"])
 def test_a_config_that_stops_pytest_is_a_finding_not_a_crash(repo, path):
-    """A planted configuration pytest cannot even parse leaves no report.
+    """A planted configuration pytest cannot even parse.
 
-    Failing input: ``x = 1`` with no section header in ``pytest.ini`` stops
-    pytest before it writes the JUnit file; ``landcheck.run`` raised "the run
-    wrote no JUnit report" and the lander got no result -- neither the P6
-    finding nor a sentence saying nothing was measured. After: the result is
-    not ok, names the shipped file, and says the run gave no verdict.
+    Failing input: ``x = 1`` with no section header in ``pytest.ini`` stopped
+    pytest before it wrote the JUnit file; ``landcheck.run`` raised "the run
+    wrote no JUnit report" and the lander got no result. Since the runs are
+    pinned to the harness's own ``-c`` file (``harness_pytest_args``,
+    2026-12-06) the planted file is never read at all, so the run gives its
+    verdict -- and the file is still the P6 finding that names it.
     """
     repo.change(path, "x = 1\n")
     repo.change("tests/test_new.py", "def test_new():\n    assert True\n")
     repo.commit()
     got = landcheck.run(repo.wt, repo.base)
     assert got["ok"] is False
+    assert any("test-run configuration" in f and path in f
+               for f in got["findings"]), got["findings"]
+    assert not any("gave no verdict" in f for f in got["findings"]), (
+        f"the planted {path} still reached the run: {got['findings']}")
+
+
+def test_a_run_that_stops_before_its_report_is_a_finding_not_a_crash(repo):
+    """The no-verdict path itself, now that a config file cannot reach it: a
+    conftest that ends the interpreter before pytest writes its report.
+
+    Failing input (as above, before the ``-c`` pin): the run wrote no JUnit
+    report and ``landcheck.run`` raised. After: not ok, and a finding says
+    the run gave no verdict.
+    """
+    repo.change("tests/conftest.py", "import os\nos._exit(3)\n")
+    repo.change("tests/test_new.py", "def test_new():\n    assert True\n")
+    repo.commit()
+    got = landcheck.run(repo.wt, repo.base)
+    assert got["ok"] is False
     assert any("gave no verdict" in f for f in got["findings"]), got["findings"]
-    assert any(path in f for f in got["findings"]), got["findings"]
 
 
 def test_p6_the_runs_cannot_be_narrowed_by_the_tree(monkeypatch):

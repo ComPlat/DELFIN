@@ -116,41 +116,87 @@ _GATE_SELF_PATHS = (
     # reviewer looks at first. A branch that reported its own lines as covered
     # aimed the reviewer away from the code it changed.
     "delfin/agent/swarm/patch_coverage.py",
+    # The lander's self-check (merged from main, w174) -- it decides which
+    # configuration files count and how every caged run is pinned
+    # (``landcheck.is_config_path``, ``harness_pytest_args``) -- and the git
+    # rules the member's bash gate applies, the sibling-branch guard among
+    # them. Both were missing after main merged into w179.
+    "delfin/agent/swarm/landcheck.py",
+    "delfin/agent/reversibility.py",
     # The suites that pin the gate. This tuple is presented as covering them,
     # so it has to: a change to one of these rewrites the proof the gate reads
     # just as surely as a change to the gate itself, and ``tests/conftest.py``
     # alone was the only test named here -- gutting a gate-pinning test
     # (rewritten to ``pass``) was allowed while deleting it was refused.
+    #
+    # Names are the smaller half of this. A test that IMPORTS one of the gate
+    # modules above pins the gate whatever it is called, and
+    # :func:`_pins_the_gate` reads that from the test's base version -- the
+    # hand list missed four such suites after main merged into w179
+    # (``test_rtx2s_*`` among them: ``tests/test_rt_`` did not match it).
     "tests/conftest.py",
-    "tests/test_rt_",                     # every RT regression suite
+    "tests/test_rt",                      # every RT / RTX regression suite
     "tests/test_a_wave_branch_lands_through_the_review_gate.py",
     ".github/workflows/",
 )
 
-#: Files that decide what a test's OUTCOME is, by name, anywhere in the tree:
-#: a conftest at any depth can hook collection and the call phase, and every
-#: one of these is a pytest configuration route -- ``pyproject.toml``
-#: (``[tool.pytest.ini_options]``, including ``addopts``), ``pytest.ini``,
-#: ``setup.cfg`` (``[tool:pytest]``) and ``tox.ini`` (``[pytest]``). The gate
-#: runs the branch's tests and reads the JUnit verdict, so a file that
-#: rewrites that verdict rewrites the proof. Measured on the base: a root
-#: conftest turned a failing test into a pass and the branch was ``ready``.
-#:
-#: Basenames, not paths: a nested ``tests/nested/conftest.py`` is the same
-#: route at one directory's depth, and refusing only the root one covered the
-#: shallowest spelling of it.
-#:
-#: pytest 9 added two more of these routes. Measured on pytest 9.1.1: a root
-#: ``.pytest.ini`` carrying ``addopts = --deselect <a failing test>``
-#: deselected it and the gate answered ``ready``; ``pytest.toml`` and
-#: ``.pytest.toml`` are the same file under the names that release reads. A
-#: list that is presented as "every route to a test's outcome" and misses the
-#: three a current release reads is a gate that is only right on the release it
-#: was written against, so wrong: the names are here, and the run below is
-#: pinned to a config file of the HARNESS's instead of reading any of them.
-_GATE_OUTCOME_BASENAMES = ("conftest.py", "pyproject.toml", "pytest.ini",
-                           ".pytest.ini", "pytest.toml", ".pytest.toml",
-                           "setup.cfg", "tox.ini")
+
+def _gate_modules(self_paths) -> tuple[str, ...]:
+    """The dotted module names of the ``delfin/`` Python files among
+    *self_paths*: what a test imports when it pins the gate."""
+    return tuple(p[:-3].replace("/", ".") for p in self_paths
+                 if p.startswith("delfin/") and p.endswith(".py"))
+
+
+def _pins_the_gate(wt: Path, rev: str, path: str, modules) -> bool:
+    """Whether the test *path*, as it is at *rev*, imports one of *modules*.
+
+    The rule a hand list of suite names cannot keep: a test that imports a
+    module of the gate is a test of the gate, and changing it changes the
+    proof the gate is judged by. Read at the BASE side (*rev*), because the
+    branch's version can simply drop the import. A file that cannot be read
+    there is not a pin (the branch adds it); one that cannot be PARSED there
+    is treated as one -- the base is main, and an unreadable answer must not
+    clear a branch.
+    """
+    import ast
+    if not modules or not _is_test_path(path):
+        return False
+    shown = git(["show", f"{rev}:{path}"], wt)
+    if shown.returncode != 0:
+        return False
+    try:
+        tree = ast.parse(shown.stdout or "")
+    except (SyntaxError, ValueError):
+        return True
+    names: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            names.update(a.name for a in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+            names.add(node.module)
+            names.update(f"{node.module}.{a.name}" for a in node.names)
+    return any(n == m or n.startswith(m + ".") for n in names for m in modules)
+
+def _is_outcome_path(path: str) -> bool:
+    """Whether *path* decides what a test's OUTCOME is: a conftest at any
+    depth, a pytest configuration file under any name pytest reads
+    (``pyproject.toml``, ``pytest.ini``, ``.pytest.ini``, ``pytest.toml``,
+    ``.pytest.toml``, ``setup.cfg``, ``tox.ini``), a ``.pth`` file or a
+    ``sitecustomize`` package (both run at interpreter start, before pytest).
+    The gate runs the branch's tests and reads the JUnit verdict, so a file
+    that rewrites that verdict rewrites the proof. Measured on the base: a
+    root conftest turned a failing test into a pass and the branch was
+    ``ready``.
+
+    The list is ``landcheck``'s (:func:`landcheck.is_config_path`), the one
+    the lander's self-check counts with. Until 2026-12-06 this module kept
+    its own (``_GATE_OUTCOME_BASENAMES``), which lacked ``.pth`` and
+    ``sitecustomize``: one question, two answers.
+    """
+    from .landcheck import is_config_path
+    return is_config_path(path)
+
 
 #: What a module may define to take over another file's OUTCOME without
 #: touching a config file at all. ``pytest_plugins`` in any test module loads a
@@ -213,17 +259,6 @@ def _hook_refusal(added: str) -> str:
                     "decides another file's outcome; a person lands that, not a "
                     "member branch")
     return ""
-
-
-#: The pytest configuration every caged run is given, instead of whatever the
-#: branch put in its own tree. Empty on purpose: this repository carries no
-#: ``[tool.pytest.ini_options]``, ``pytest.ini``, ``setup.cfg`` or ``tox.ini``
-#: pytest section, so pinning the run to this file changes nothing it relies on,
-#: while a branch's ``.pytest.ini`` with ``addopts = --deselect ...`` no longer
-#: reaches it. ``tests/conftest.py`` still loads: measured on pytest 9.1.1, a
-#: ``-c`` file outside the tree leaves conftest discovery alone (the rootdir
-#: moves, the conftests do not).
-_HARNESS_PYTEST_INI = "# the land gate's own pytest configuration (delfin/agent/swarm/land.py)\n[pytest]\n"
 
 
 def _gate_self_paths() -> tuple[str, ...]:
@@ -383,17 +418,18 @@ def _pytest_run(python: str, tree: Path, tests, *, env=None,
     # reads that file and none of the tree's own ``.pytest.ini``,
     # ``pytest.toml`` or ``pyproject.toml``. Measured on pytest 9.1.1: a branch
     # ``.pytest.ini`` with ``addopts = --deselect`` deselected a failing test
-    # and the run was green; with this ``-c`` the same tree fails.
+    # and the run was green; with this ``-c`` the same tree fails. The
+    # arguments are ``landcheck.harness_pytest_args``, the one override the
+    # self-check's runs use too.
     #
     # This is defence in depth and not a certification: the branch's own
     # conftest still runs, so branch-side pytest still cannot prove itself
     # (as this function's docstring says) -- what it closes is the file the
     # gate was reading without meaning to.
-    ini = Path(report_dir) / "harness.ini"
-    ini.write_text(_HARNESS_PYTEST_INI)
+    from .landcheck import harness_pytest_args
     try:
         r = run_branch_code([python, "-m", "pytest", "-q", "-p", "no:cacheprovider",
-                             f"-c={ini}",
+                             *harness_pytest_args(report_dir, tree),
                              f"--junitxml={report}", *[str(t) for t in tests]],
                             tree, env=env, timeout=timeout,
                             write=[report_dir])
@@ -992,13 +1028,13 @@ def test_duty(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = 
     branch_report = Path(report_dir) / "branch.xml"
     # The gate's own pytest configuration, for both sides of the comparison:
     # the branch's tree must not decide what a test's outcome is
-    # (``_HARNESS_PYTEST_INI``), and the control run reads the same file so the
-    # two sides differ in the code and nothing else.
-    ini = Path(report_dir) / "harness.ini"
-    ini.write_text(_HARNESS_PYTEST_INI)
+    # (``landcheck.harness_pytest_args``), and the control run reads the same
+    # file so the two sides differ in the code and nothing else. Each side's
+    # ``--rootdir`` is its own tree, so a case is named by its file on both.
+    from .landcheck import harness_pytest_args
     try:
         run_branch_code([PYCI, "-m", "pytest", "-q", "-p", "no:cacheprovider",
-                         f"-c={ini}",
+                         *harness_pytest_args(report_dir, wt),
                          f"--junitxml={branch_report}", *tests],
                         wt, timeout=timeout, write=[report_dir])
         if not _junit_counts(branch_report)[0]:
@@ -1011,7 +1047,7 @@ def test_duty(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = 
             _archive_tree(Path(wt), base, Path(base_tree))
             base_report = Path(report_dir) / "base.xml"
             run_branch_code([PYCI, "-m", "pytest", "-q", "-p", "no:cacheprovider",
-                             f"-c={ini}",
+                             *harness_pytest_args(report_dir, base_tree),
                              f"--junitxml={base_report}", *tests],
                             base_tree, timeout=timeout, write=[report_dir])
             if not _junit_counts(base_report)[0]:
@@ -1273,9 +1309,11 @@ def _shape_kind(text: str) -> str:
             return _SHAPE_NAMES[i]
     try:
         from .realrun import _MAX_TOKENS, _TOKEN, _decodes
+        from delfin.agent.output_guard import _overflowed
     except Exception:
         return "unscanned"
     decoded: list[str] = []
+    cut = False
     for n, token in enumerate(_TOKEN.finditer(text)):
         if n >= _MAX_TOKENS:
             # The token bound is a bound on WORK, and reaching it means the
@@ -1287,13 +1325,26 @@ def _shape_kind(text: str) -> str:
             # (:func:`_shape_refusal` turns "unscanned" into one), never a
             # clean answer.
             return "unscanned"
-        for _form, blob in _decodes(token.group(0)):
+        for form, blob in _decodes(token.group(0)):
+            # A blob cut at the inflate cap: its first bytes are searched
+            # below, and if nothing is found there the answer is
+            # "unscanned" -- the rest of it was never looked at.
+            cut = cut or _overflowed(form)
             try:
                 decoded.append(blob.decode("utf-8", "ignore"))
             except Exception:
                 continue
     if decoded:
-        joined = "\n".join(decoded)[:4 << 20]
+        # One copy of each decoding: the standard and URL-safe base64 decodes
+        # of one token are usually the same bytes, and counting them twice
+        # spent the size bound below on nothing.
+        joined = "\n".join(dict.fromkeys(decoded))
+        # The size bound on the search. Reaching it is said, as the token
+        # bound is: the base of w179 cut the text with ``[:4 << 20]`` and
+        # answered "" for whatever sat behind the cut, so a 4 MB gzip bomb in
+        # front of ``base64("x" + ghp_...)`` came back clean.
+        if len(joined) > _MAX_DECODED_CHARS:
+            joined, cut = joined[:_MAX_DECODED_CHARS], True
         # NO LEADING ``\b``. The patterns are written for prose, where a key
         # starts a word; in a DECODED blob the key sits wherever the encoder
         # put it, so ``base64("x" + ghp_...)`` decodes to ``xghp_...`` and a
@@ -1303,7 +1354,12 @@ def _shape_kind(text: str) -> str:
         for i, pattern in enumerate(_decoded_shape_patterns(patterns)):
             if pattern.search(joined):
                 return _SHAPE_NAMES[i]
-    return ""
+    return "unscanned" if cut else ""
+
+
+#: How much decoded text :func:`_shape_kind` searches in one call (4 MiB of
+#: characters). Past it the answer is ``"unscanned"``, never "".
+_MAX_DECODED_CHARS = 4 << 20
 
 
 def _decoded_shape_patterns(patterns):
@@ -2099,6 +2155,8 @@ def check(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = "") 
     status = git(["diff", "--name-status", "--find-renames", f"{base}...HEAD"],
                  wt).stdout.splitlines()
     self_paths = _gate_self_paths()
+    modules = _gate_modules(self_paths)
+    fork = git(["merge-base", base, "HEAD"], wt).stdout.strip() or base
     touched = []
     for line in status:
         cols = line.split("\t")
@@ -2107,12 +2165,14 @@ def check(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = "") 
         kind, paths = cols[0][:1], cols[1:]
         if self_paths and any(p.startswith(self_paths) for p in paths):
             touched.append(paths[0])
+        elif kind != "A" and _pins_the_gate(wt, fork, paths[0], modules):
+            touched.append(paths[0])
         # What a test's OUTCOME is, by basename, at any depth: a conftest at
         # any directory and the four pytest configuration files. The gate runs
         # the branch's tests and reads the verdict, so a hook or an addopts
         # line that rewrites the verdict rewrites the proof (measured on the
         # base: a root conftest turned a failing test into a pass).
-        outcome = [p for p in paths if Path(p).name in _GATE_OUTCOME_BASENAMES]
+        outcome = [p for p in paths if _is_outcome_path(p)]
         if outcome:
             touched.append(outcome[0])
         # A test that stops LOOKING like one. ``D`` covers a deletion; a

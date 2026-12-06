@@ -51,6 +51,30 @@ _NEW_TEST = "def test_the_change():\n    assert 1 + 1 == 2\n"
 _PIN_TEST = "tests/test_rt_99_a_gate_pin.py"
 _WAVE_TEST = "tests/test_a_wave_branch_lands_through_the_review_gate.py"
 
+#: Gate-pinning files the hand list missed after main merged into w179, each
+#: with the import line it really has. None of them is named by
+#: ``_GATE_SELF_PATHS`` on the head, and none starts with ``tests/test_rt_``.
+_UNLISTED_PINS = {
+    "tests/test_rtx2s_a_scrub_withholds_every_spelling_and_refuses_at_its_caps.py":
+        "from delfin.agent import output_guard as og\n",
+    "tests/test_the_land_gate_cannot_be_final_without_a_clean_result.py":
+        "from delfin.agent.swarm import land as land_mod\n"
+        "from delfin.agent.swarm import landcheck, member_files, stages, wave\n",
+    "tests/test_the_land_stage_measures_patch_coverage_itself.py":
+        "from delfin.agent.swarm import land as pr_bot\n"
+        "from delfin.agent.swarm import patch_coverage, wave\n",
+    "tests/test_a_branch_another_member_moved_is_recorded.py":
+        "from delfin.agent.swarm import wave\n",
+    # A suite nobody has written yet: the RULE must cover it, not a name.
+    "tests/test_some_future_name.py":
+        "from delfin.agent.swarm.branch_cage import run\n",
+    "tests/test_another_future_name.py":
+        "import delfin.agent.reversibility as R\n",
+}
+
+#: A test that pins nothing of the gate: changing it stays ``ready``.
+_PLAIN_TEST = "tests/test_parser.py"
+
 
 def _git(*args, cwd):
     r = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True)
@@ -75,6 +99,11 @@ def swarm(tmp_path, monkeypatch):
     (wt / "delfin" / "agent" / "safe_git.py").write_text("# git reads\n")
     (wt / "delfin" / "agent" / "web_tools.py").write_text("# held values\n")
     (wt / "delfin" / "agent" / "swarm" / "patch_coverage.py").write_text("# coverage\n")
+    (wt / "delfin" / "agent" / "swarm" / "landcheck.py").write_text("# self-check\n")
+    (wt / "delfin" / "agent" / "reversibility.py").write_text("# git rules\n")
+    for path, imports in _UNLISTED_PINS.items():
+        (wt / path).write_text(imports + "\n\ndef test_pin():\n    assert True\n")
+    (wt / _PLAIN_TEST).write_text("import json\n\ndef test_parse():\n    assert json\n")
     _git("add", "-A", cwd=wt)
     _git("commit", "-qm", "base", cwd=wt)
     _git("update-ref", "refs/remotes/origin/main", "HEAD", cwd=wt)
@@ -198,6 +227,48 @@ def test_a_branch_that_changes_what_the_gate_READS_is_refused(swarm, path):
     text = _landing(swarm)
     assert text.startswith("refused:"), text
     assert path in text, text
+
+
+@pytest.mark.parametrize("path", [
+    "delfin/agent/swarm/landcheck.py",
+    "delfin/agent/reversibility.py",
+])
+def test_a_branch_that_changes_a_gate_module_main_added_is_refused(swarm, path):
+    """INPUT THAT FAILS IT: a change to ``landcheck.py`` (the lander's
+    self-check, merged from main) or ``reversibility.py`` (the git rules this
+    PR's sibling-branch guard lives in). Head of w179: ``ready``."""
+    _ready_branch(swarm)
+    _commit_path(swarm, path, "# changed by the branch\n")
+    _land(swarm)
+    text = _landing(swarm)
+    assert text.startswith("refused:"), text
+    assert path in text, text
+
+
+@pytest.mark.parametrize("path", sorted(_UNLISTED_PINS))
+def test_gutting_a_test_that_imports_the_gate_is_refused(swarm, path):
+    """INPUT THAT FAILS IT: a test that imports a gate module, rewritten to
+    ``pass``.
+
+    Head of w179: each was ``ready`` -- the hand list named some suites and
+    the ``tests/test_rt_`` prefix, and ``test_rtx2s_*`` does not match that
+    prefix. The rule now reads the file's BASE version: a test that imports
+    a module of the gate pins the gate, whatever it is called.
+    """
+    _ready_branch(swarm)
+    _commit_path(swarm, path, "def test_pin():\n    pass\n")
+    _land(swarm)
+    text = _landing(swarm)
+    assert text.startswith("refused:"), text
+    assert path in text, text
+
+
+def test_control_changing_a_test_that_pins_nothing_is_ready(swarm):
+    """CONTROL: the import rule is not a blanket over ``tests/``."""
+    _ready_branch(swarm)
+    _commit_path(swarm, _PLAIN_TEST, "import json\n\ndef test_parse():\n    pass\n")
+    _land(swarm)
+    assert _landing(swarm).startswith("ready:"), _landing(swarm)
 
 
 # --- 2. the digest covers the FRAMING, not only the system prompt ----------
