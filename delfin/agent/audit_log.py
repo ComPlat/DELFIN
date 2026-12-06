@@ -227,19 +227,24 @@ def _write_anchor(path: Path, last: str, size: int) -> bool:
 
 
 def _read_anchor(path: Path) -> "tuple[Optional[dict], str]":
-    """The store's anchor record for ``path``, and the error type when
-    the store could not be asked at all ("", never a raise).
+    """The store's anchor record for ``path``, and why it could not be
+    read ("" when it could, never a raise).
 
     The two are separate answers: ``(None, "")`` is "this log carries no
     anchor" -- a legacy log, or one written before the store had a key --
-    and ``(None, "RuntimeError")`` is "the tamper check could not run".
-    Returning only None made them one answer, and ``verify`` then
-    reported a log as intact because the store that could have shown it
-    was cut could not be read.
+    and ``(None, "<why>")`` is "the tamper check could not run": the
+    record exists but is unreadable, damaged or not private
+    (``read_record(strict=True)``), or the store raised. Returning only
+    None made them one answer, and ``verify`` then reported a log as
+    intact because the store that could have shown it was cut could not
+    be read.
     """
+    from .state_file import StateFileUnreadable
     try:
         from . import trust_store
-        return trust_store.read_record(_anchor_name(path)), ""
+        return trust_store.read_record(_anchor_name(path), strict=True), ""
+    except StateFileUnreadable as exc:
+        return None, str(exc)     # the record path and the reason, no data
     except Exception as exc:
         return None, type(exc).__name__
 
@@ -643,7 +648,7 @@ def _scan(log_path: Optional[Path] = None) -> tuple[list[dict], dict]:
                     f"trust store's anchor says ({a_size} bytes then, "
                     f"{len(data)} now): it was rewritten, cut or extended "
                     "by a process without the account key")
-    elif rep["keyed"] and _is_active_log(path):
+    elif not anchor_error and rep["keyed"] and _is_active_log(path):
         rep["notes"].append("the trust store holds no anchor for this log: "
                             "a cut tail with an earlier head file put back "
                             "is not shown")

@@ -17,6 +17,7 @@ redactor and the store are replaced in-process; nothing real is touched.
 """
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -146,7 +147,7 @@ def test_an_unreadable_anchor_store_is_not_an_intact_log(
 
     path = _written_log(tmp_path)
 
-    def boom(_name):
+    def boom(_name, **_kw):
         raise RuntimeError("trust store unreadable")
 
     monkeypatch.setattr(trust_store, "read_record", boom)
@@ -164,3 +165,80 @@ def test_a_log_with_no_anchor_at_all_is_still_not_a_problem(tmp_path):
     path = _written_log(tmp_path)
     report = audit_log.verify(path)
     assert report["ok"] is True, report["problems"]
+
+
+# ---------------------------------------------------------------------------
+# The same check against a real anchor file the store cannot read
+# ---------------------------------------------------------------------------
+#
+# ``trust_store.read_record`` answers None for an absent record AND for one
+# that exists but cannot be read (mode 000, broken JSON, a group-readable
+# file). Measured 2026-12-06: an anchor at mode 000 and one holding
+# ``{garbage`` both left ``verify`` at ok=True, so the error branch above
+# only ever fired for a faked raise. These cases use a real store in
+# tmp_path with a real key and a real anchor record.
+
+@pytest.fixture
+def store(tmp_path, monkeypatch):
+    from delfin.agent import trust_store
+    root = tmp_path / "store"
+    monkeypatch.setattr(trust_store, "store_dir", lambda: root)
+    monkeypatch.delenv("DELFIN_AGENT_SESSION", raising=False)
+    trust_store.forget_cached_keys()
+    yield root
+    trust_store.forget_cached_keys()
+
+
+def _anchored_log(tmp_path):
+    from delfin.agent import trust_store
+    path = _written_log(tmp_path)
+    record = trust_store._record_path(audit_log._anchor_name(path))
+    assert record is not None and record.exists(), "no anchor was written"
+    assert audit_log.verify(path)["ok"] is True
+    return path, record
+
+
+def _anchor_problem(report) -> str:
+    assert report["ok"] is False, (
+        "an anchor that exists but cannot be read reported the log intact")
+    found = [str(p.get("detail")) for p in report["problems"]
+             if p.get("kind") == "anchor"]
+    assert found, report["problems"]
+    return " ".join(found)
+
+
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0,
+                    reason="root reads a mode-000 file")
+def test_an_anchor_at_mode_000_is_not_an_intact_log(store, tmp_path):
+    path, record = _anchored_log(tmp_path)
+    os.chmod(record, 0)
+    try:
+        detail = _anchor_problem(audit_log.verify(path))
+    finally:
+        os.chmod(record, 0o600)
+    assert "PermissionError" in detail
+    assert "could not be read" in detail
+
+
+def test_an_anchor_holding_broken_json_is_not_an_intact_log(store, tmp_path):
+    path, record = _anchored_log(tmp_path)
+    record.write_text("{garbage")
+    detail = _anchor_problem(audit_log.verify(path))
+    assert "JSON" in detail
+
+
+def test_a_group_readable_anchor_is_not_an_intact_log(store, tmp_path):
+    """read_record never trusts a record others could have written."""
+    path, record = _anchored_log(tmp_path)
+    os.chmod(record, 0o644)
+    detail = _anchor_problem(audit_log.verify(path))
+    assert "private" in detail
+
+
+def test_a_removed_anchor_is_still_only_a_note(store, tmp_path):
+    """The control: absent is not unreadable -- a legacy log, unchanged."""
+    path, record = _anchored_log(tmp_path)
+    record.unlink()
+    report = audit_log.verify(path)
+    assert report["ok"] is True, report["problems"]
+    assert any("holds no anchor" in n for n in report["notes"])
