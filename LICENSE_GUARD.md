@@ -263,7 +263,9 @@ not of the package in general:
   means "all of them, shuffled per call, widened when a range is short".
   `search_sources.METASEARCH_BACKENDS` therefore names the engines DELFIN
   uses, and `search_sources.metasearch` is OFF unless the person switches it
-  on (`agent.web_metasearch`, Settings tab).
+  on by name: the setting `agent.web_metasearch` in the settings file, or
+  `DELFIN_WEB_METASEARCH=on` for a scripted run. There is no dashboard
+  control for it.
 - **who the request says it is.** Its HTTP client is
   `primp.Client(impersonate="random", impersonate_os="random")`, i.e. a
   random browser fingerprint. DELFIN's own fetches name the tool
