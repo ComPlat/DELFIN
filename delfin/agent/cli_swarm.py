@@ -266,7 +266,7 @@ def configure_parser(
                    help="Tick forever at this interval (default: one pass)")
     w = wsub.add_parser("emergency-stop", help="Stop every member of every run and hold")
     w.add_argument("why")
-    wsub.add_parser("clear-stop", help="Lift an emergency stop (a person's decision)")
+    wsub.add_parser("clear-stop", help="Lift an emergency stop (a person's decision); members the host guard stopped are queued to resume")
     w = wsub.add_parser("friction", help="What the members ran into, counted")
     w.add_argument("runs", nargs="*")
     wsub.add_parser(

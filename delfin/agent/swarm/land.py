@@ -3295,7 +3295,7 @@ def land(runs=None, *, dry_run: bool = True, only=None, log=print) -> list[dict]
             # (swap a link in between a check and a use); its branch is
             # landed once it has ended. Nothing is written into its tree.
             from . import wave as _wave
-            if a.get("pid") and _wave.alive(a["pid"]):
+            if _wave.member_alive(a):
                 log(f"{run}/{tid}: skipped -- the member is still running")
                 results.append({"run": run, "id": tid, "outcome": "skipped",
                                 "why": "the member is still running"})
