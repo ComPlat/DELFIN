@@ -18,6 +18,7 @@ subcommand, and the only subprocess it starts writes nothing to the tree.
 
 from __future__ import annotations
 
+import ast
 import re
 import subprocess
 from pathlib import Path
@@ -326,6 +327,140 @@ def _guard_covers(rel: str, path: str, tree: set[str], worktree: str) -> bool:
     return False
 
 
+#: Calls that enumerate an area of the tree.
+_SCAN_VERBS = frozenset({"glob", "rglob", "iterdir", "walk", "listdir",
+                         "scandir"})
+
+#: The parts of the tree the selection reasons about: a change under one of
+#: them is covered by a test that scans it.
+_SCANNED_ROOTS = frozenset({"delfin", "tests"})
+
+
+def _call_name(node: ast.AST) -> str:
+    """``glob``, ``rglob``, ... for a call node, else ``""``."""
+    func = getattr(node, "func", None)
+    return getattr(func, "attr", None) or getattr(func, "id", None) or ""
+
+
+def _mentions_file(root: ast.AST) -> bool:
+    """Does this expression derive from ``__file__`` (a path in the tree)?"""
+    return any(isinstance(n, ast.Name) and n.id == "__file__"
+               for n in ast.walk(root))
+
+
+def _area_of(node: ast.AST, env: dict[str, str]) -> str | None:
+    """The repo-relative path an expression denotes, or None when unknown.
+
+    Only path arithmetic is followed: ``Path(__file__)...parents[N]`` (the
+    checkout root, ``""``), ``/ "lit"``, ``joinpath("lit")``, ``.parent``,
+    ``.resolve()``, and a module-level name bound to one of those. Any other
+    expression is unknown -- and unknown must stay unknown, because guessing
+    is how a comment-only mention became a selection (73e6aaa6).
+    """
+    if isinstance(node, ast.Name):
+        return env.get(node.id)
+    if isinstance(node, ast.Call):
+        name = _call_name(node)
+        if name == "joinpath":
+            receiver = _area_of(node.func.value, env)
+            if receiver is None:
+                return None
+            parts = [receiver] + [
+                arg.value for arg in node.args
+                if isinstance(arg, ast.Constant) and isinstance(arg.value, str)
+            ]
+            return "/".join(part for part in parts if part)
+        if name in ("resolve", "absolute", "expanduser"):
+            return _area_of(node.func.value, env)
+        if name == "Path" and _mentions_file(node):
+            return ""
+        return None
+    if isinstance(node, ast.Attribute):
+        return _area_of(node.value, env) if node.attr in (
+            "parent", "parents") else None
+    if isinstance(node, ast.Subscript):
+        return _area_of(node.value, env)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+        base = _area_of(node.left, env)
+        if base is None:
+            return None
+        if isinstance(node.right, ast.Constant) and isinstance(
+                node.right.value, str):
+            return (base + "/" + node.right.value).strip("/")
+        return None
+    return None
+
+
+def _scan_areas(source: str) -> frozenset[str]:
+    """The tree areas a test's own AST scans, as ``"delfin/"``, ``"tests/"``.
+
+    A test SCANS an area when its code enumerates it: a ``glob``/``rglob``/
+    ``walk`` whose receiver -- or whose walk argument -- is a path built from
+    ``__file__``. A source that only MENTIONS an area in a comment or a
+    literal does not scan it, and a glob whose pattern is a runtime value
+    names no sub-tree; both stay unselected (73e6aaa6: a licence guard's
+    ``REPO.glob(pattern)`` over ``REUSE.toml``'s own patterns used to drag
+    itself into every ``delfin/`` change). A test that enumerates the whole
+    tracked tree (``git ls-files``, ``git ls-tree``) scans everything, and
+    :data:`WHOLE_TREE` is in the set for it.
+
+    Why the AST and not the regex this replaced -- measured on this tree,
+    2026-12-06. The regex knew ``Path("delfin")`` and ``glob("delfin``, so a
+    guard written the usual way,
+    ``_REPO.joinpath("tests").glob("*.py")``, was invisible to it.
+    ``tests/test_a_child_process_writes_into_no_real_home.py`` scans
+    ``tests/`` in exactly that shape and is the repo-wide invariant a bundle
+    went to CI without running. This function is the ONE place the question
+    is answered; ``delfin-dev precheck`` calls it instead of deriving a
+    second answer of its own.
+    """
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return frozenset()
+    env: dict[str, str] = {}
+    # Two passes so ``_ROOT = _REPO / "delfin"`` resolves whatever order the
+    # module assigns its names in.
+    for _ in range(2):
+        for node in tree.body:
+            if not isinstance(node, ast.Assign):
+                continue
+            area = _area_of(node.value, env)
+            if area is None:
+                continue
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    env[target.id] = area
+    areas: set[str] = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        literals = {
+            n.value for n in ast.walk(node)
+            if isinstance(n, ast.Constant) and isinstance(n.value, str)
+        }
+        if literals & {"ls-files", "ls-tree"}:
+            areas.add(WHOLE_TREE)
+            continue
+        if _call_name(node) not in _SCAN_VERBS:
+            continue
+        receiver = (node.func.value
+                    if isinstance(node.func, ast.Attribute) else None)
+        base = _area_of(receiver, env) if receiver is not None else None
+        if base is None:
+            for arg in node.args:      # os.walk("tests") and its kin
+                if isinstance(arg, ast.Constant) and isinstance(
+                        arg.value, str):
+                    base = arg.value
+                    break
+        if not base:
+            continue
+        top = base.strip("/").split("/", 1)[0]
+        if top in _SCANNED_ROOTS:
+            areas.add(top + "/")
+    return frozenset(areas)
+
+
 def _guard_area(source: str, rel: str, guard_path: str = "") -> str:
     """The tree area a guard test scans, read from its own source.
 
@@ -351,15 +486,11 @@ def _guard_area(source: str, rel: str, guard_path: str = "") -> str:
     if re.search(r"[\"']ls-files[\"']", source) and re.search(
             r"subprocess|run\(", source):
         return WHOLE_TREE
-    if re.search(r"Path\([\"']delfin", source) or re.search(
-            r"(glob|rglob|walk|iterdir)\([\"']?delfin", source):
-        return "delfin/"
-    if guard_path:
-        guard_dir = guard_path.rsplit("/", 1)[0] if "/" in guard_path else ""
-        if guard_dir and re.search(
-                r"__file__\)?\s*\.\s*parent", source) and re.search(
-                r"\.(rglob|glob)\(", source):
-            return guard_dir + "/"
+    areas = _scan_areas(source)
+    if WHOLE_TREE in areas:
+        return WHOLE_TREE
+    if len(areas) == 1:
+        return next(iter(areas))
     return ""
 
 
