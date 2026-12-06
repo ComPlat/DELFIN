@@ -318,10 +318,12 @@ def _job(workspace: Path, request: Any, refuse, number: int) -> tuple[Optional[J
     # from CONTROL.txt (or its defaults), ORCA from the input -- so the
     # allocation follows the file; an override that disagrees would be an
     # allocation the run does not use.
+    from delfin.slurm_submit import job_memory_mb
     try:
         needed = pal * maxcore
         cores = int(request["cores"]) if request.get("cores") else pal
-        mem_mb = int(float(request["mem_gb"]) * 1024) if request.get("mem_gb") else needed
+        mem_mb = (int(float(request["mem_gb"]) * 1024) if request.get("mem_gb")
+                  else job_memory_mb(pal, maxcore))
     except (TypeError, ValueError):
         return None, f"job {number}: cores and mem_gb are numbers"
     if cores != pal:

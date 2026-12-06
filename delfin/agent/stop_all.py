@@ -133,33 +133,15 @@ def stop_time() -> float:
         return 0.0
 
 
-def _boot_time() -> Optional[float]:
-    try:
-        for line in Path("/proc/stat").read_text().splitlines():
-            if line.startswith("btime "):
-                return float(line.split()[1])
-    except (OSError, ValueError, IndexError):
-        pass
-    return None
-
-
 def process_started_at(pid: Optional[int] = None) -> Optional[float]:
     """When a process started, in epoch seconds; None without /proc.
 
     Accurate to about a second (the boot time is kept in whole seconds), so
     a process started within a second of a stop may be taken as older.
     """
-    from .lifeline import _start_ticks
+    from .proc_identity import start_epoch
 
-    ticks = _start_ticks(os.getpid() if pid is None else pid)
-    boot = _boot_time()
-    if ticks is None or boot is None:
-        return None
-    try:
-        hz = os.sysconf("SC_CLK_TCK")
-    except (ValueError, OSError):
-        hz = 100
-    return boot + ticks / float(hz or 100)
+    return start_epoch(os.getpid() if pid is None else pid)
 
 
 _STARTED_AT: Optional[float] = None

@@ -95,8 +95,9 @@ def test_an_mlip_goat_job_goes_to_the_gpu_partitions_with_one_gpu(backend, tmp_p
     assert "--gres=gpu:1" in final
     # dev_gpu (MaxTime 30 min) cannot hold 04:00:00; the others both fit.
     assert "--partition=gpu_long,gpu_mid" in final
-    # PAL, maxcore and the time limit as asked.
-    assert "--time=04:00:00" in final and "--cpus-per-task=8" in final and "--mem=16000M" in final
+    # PAL, maxcore and the time limit as asked; 8 x 2000 MB and a third above
+    # it, as every small job (slurm_submit.job_memory_mb).
+    assert "--time=04:00:00" in final and "--cpus-per-task=8" in final and "--mem=21334M" in final
     # One scontrol query for every partition.
     assert asked == [["scontrol", "show", "partition", "-o"]]
     tested = [c for c in calls if "--test-only" in c]

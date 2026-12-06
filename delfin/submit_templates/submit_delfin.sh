@@ -1274,6 +1274,7 @@ cleanup() {
 
 handle_early_warning() {
     set +e
+    _WAIT_INTERRUPTED=1
     echo ""
     echo "[warning] Approaching walltime -- performing preemptive sync..."
     [ -d "$RUN_DIR" ] && sync_results_back "preemptive-walltime" "full"
@@ -1402,8 +1403,18 @@ echo "[wrapper] local_runner PID: $_DELFIN_PID"
 # completion marker. Any non-zero EXIT_CODE is propagated via exit at
 # the very end of the script.
 set +e
-wait "$_DELFIN_PID"
-EXIT_CODE=$?
+# A trapped signal ends `wait` at once with 128+signal, whether or not
+# local_runner still runs: the walltime warning (USR1, handle_early_warning)
+# did, and the wrapper then cleaned up the scratch under a running ORCA -- it
+# failed minutes before its time limit with exit 138. The handler marks the
+# interruption; `wait` is asked again, and returns local_runner's own exit
+# status, also when it ended while the handler ran.
+while true; do
+    _WAIT_INTERRUPTED=0
+    wait "$_DELFIN_PID"
+    EXIT_CODE=$?
+    [ "$_WAIT_INTERRUPTED" = 1 ] || break
+done
 if [ "$EXIT_CODE" -ne 0 ]; then
     echo "[wrapper] local_runner exited with code $EXIT_CODE"
 fi

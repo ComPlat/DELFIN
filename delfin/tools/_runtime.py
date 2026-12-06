@@ -518,7 +518,8 @@ class Runtime:
         # CPU -- so a QM run was killed long before it finished, or ran out of
         # memory at the maxcore it had been given.
         maxcore = (metrics.get("resources") or {}).get("maxcore")
-        memory_line = (f"#SBATCH --mem={int(cores) * int(maxcore)}M\n"
+        from delfin.slurm_submit import job_memory_mb
+        memory_line = (f"#SBATCH --mem={job_memory_mb(cores, maxcore)}M\n"
                        if isinstance(maxcore, (int, float)) and maxcore > 0 else "")
         script = (
             "#!/bin/bash\n"

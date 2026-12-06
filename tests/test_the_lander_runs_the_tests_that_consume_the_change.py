@@ -119,9 +119,17 @@ def wave_tree(tmp_path, monkeypatch):
 
 
 def _land_test(wave_tree, capsys, expect_code=None):
-    """The product entry: `delfin-agent swarm wave land-test RUN MEMBER`."""
+    """The product entry: `delfin-agent swarm wave land-test RUN MEMBER`.
+
+    ``--no-selfcheck``: these tests measure the CONSUMING DUTY alone. The verb
+    also runs the lander's self-check (``land.land_check``), which needs the
+    cage and is measured by tests/test_the_harness_runs_the_landers_self_check.py;
+    here the fake ``run_branch_code`` writes JUnit reports, which is not a
+    measurement the self-check could make.
+    """
     ns = build_parser().parse_args(
-        ["swarm", "wave", "land-test", wave_tree["run"], wave_tree["tid"]])
+        ["swarm", "wave", "land-test", wave_tree["run"], wave_tree["tid"],
+         "--no-selfcheck"])
     code = cli_swarm.run_args(ns)
     out = capsys.readouterr().out
     if expect_code is not None:

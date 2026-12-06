@@ -156,13 +156,14 @@ def test_a_workflow_takes_its_resources_from_control(cluster, monkeypatch):
     batch = _plan(cluster, cluster.connect(monkeypatch), [{"folder": "fe"}])
     assert batch.ok, batch.problems
     (job,) = batch.jobs
-    assert (job.kind, job.cores, job.mem_mb, job.time, job.hours) == ("delfin", 8, 24000,
+    # 8 x maxcore 3000, and a third above it: a small job (slurm_submit.job_memory_mb).
+    assert (job.kind, job.cores, job.mem_mb, job.time, job.hours) == ("delfin", 8, 32000,
                                                                      "06:00:00", 6.0)
     assert (batch.partition, batch.install, batch.core_hours, batch.requested) == (
         "small", "complete", 48.0, 6.0)
     text = batch.preview()
     assert "submit 1 job to kcist (me@login.example)" in text
-    assert "fe: DELFIN workflow in fe/ -- 8 cores, 23.4 GB, 06:00:00" in text
+    assert "fe: DELFIN workflow in fe/ -- 8 cores, 31.2 GB, 06:00:00" in text
     assert "budget: 2.5 of 100 jobh used, 97.5 left" in text
 
 
@@ -172,9 +173,10 @@ def test_an_orca_run_takes_its_resources_from_the_input(cluster, monkeypatch):
                   [{"folder": "h2o", "input": "h2o.inp", "time": "30min"}])
     assert batch.ok, batch.problems
     (job,) = batch.jobs
+    # 4 x maxcore 1000 = 4000, and a third above it (slurm_submit.job_memory_mb).
     assert (job.kind, job.input, job.cores, job.mem_mb, job.time) == ("orca", "h2o.inp", 4,
-                                                                      4000, "00:30:00")
-    assert "h2o: ORCA h2o.inp in h2o/ -- 4 cores, 4000 MB, 00:30:00" in batch.preview()
+                                                                      5334, "00:30:00")
+    assert "h2o: ORCA h2o.inp in h2o/ -- 4 cores, 5334 MB, 00:30:00" in batch.preview()
 
 
 @pytest.mark.parametrize("request_, files, needle", [
@@ -273,7 +275,7 @@ def test_an_approved_batch_runs_the_commits_job_script_in_the_jobs_folder(cluste
     assert call["args"][:2] == ["--parsable", "--export=ALL"]
     assert call["args"][-1] == str(install_dir / "delfin" / "submit_templates" / "submit_delfin.sh")
     for option in ("--job-name=fe-hexaaqua", "--partition=small", "--ntasks=1",
-                   "--cpus-per-task=8", "--mem=24000M", "--time=06:00:00",
+                   "--cpus-per-task=8", "--mem=32000M", "--time=06:00:00",
                    f"--comment=delfin-commit={SHA}"):
         assert option in call["args"], option
     assert call["env"] == {"DELFIN_MODE": "delfin", "DELFIN_JOB_NAME": "fe-hexaaqua",

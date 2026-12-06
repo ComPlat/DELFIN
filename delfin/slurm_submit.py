@@ -198,6 +198,39 @@ def sbatch_command(sbatch: str, submit_script, job_dir=None) -> list:
     return cmd
 
 
+#: A job of at most this many cores gets room above PAL x maxcore
+#: (:func:`job_memory_mb`).
+SMALL_JOB_MAX_CORES = 8
+
+#: The most room a small job gets: eight cores at a large maxcore stay
+#: within the smallest bwUniCluster CPU node (256 GB).
+SMALL_JOB_MAX_ROOM_MB = 16000
+
+
+def job_memory_mb(pal, maxcore_mb) -> int:
+    """The memory, in MB, to request for ``pal`` processes at ``%maxcore``
+    ``maxcore_mb``.
+
+    ORCA's MaxCore bounds only its dominant work arrays: "Do not be
+    surprised if the program takes more than that ... you are well advised
+    to provide a number that is no more than 75-80% of your physical
+    memory" (ORCA 6.1 manual, 2.1.3 Global Memory Use). A request of exactly
+    PAL x maxcore leaves nothing above it, and a one-core optimisation at
+    %maxcore 6000 in 6000 MB was killed for memory on a compute node.
+
+    A small job (at most :data:`SMALL_JOB_MAX_CORES` cores) therefore asks
+    for a third more, so that maxcore is 75 % of what it may use: at least
+    1024 MB more, at most :data:`SMALL_JOB_MAX_ROOM_MB`. A larger job asks
+    for PAL x maxcore as before -- it usually fills a node, and its maxcore
+    is chosen for that node; a third more would not fit there.
+    """
+    pal = max(1, int(pal))
+    base = pal * max(1, int(maxcore_mb))
+    if pal > SMALL_JOB_MAX_CORES:
+        return base
+    return base + min(max(1024, -(-base // 3)), SMALL_JOB_MAX_ROOM_MB)
+
+
 def time_limit_seconds(time_limit) -> int:
     """SLURM's time formats in seconds: D-HH:MM:SS, D-HH:MM, D-HH,
     HH:MM:SS, MM:SS, or bare minutes."""

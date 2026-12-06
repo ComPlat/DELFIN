@@ -53,6 +53,29 @@ def start_ticks(pid) -> Optional[int]:
         return None
 
 
+def start_epoch(pid) -> float | None:
+    """When *pid* began, in seconds since the epoch, or None off Linux.
+
+    :func:`start_ticks` counted from the boot moment ``btime`` that
+    ``/proc/stat`` names. It is comparable with a ``time.time()`` written
+    down by whoever started the process, which :func:`start_ticks` alone is
+    not: a record that holds only the wall-clock moment of its launch can
+    still tell its own process from a later holder of the same pid. The
+    resolution is one clock tick plus the second ``btime`` is rounded to.
+    """
+    ticks = start_ticks(pid)
+    if ticks is None:
+        return None
+    try:
+        hz = os.sysconf("SC_CLK_TCK")
+        for line in Path("/proc/stat").read_text(encoding="utf-8").splitlines():
+            if line.startswith("btime "):
+                return int(line.split()[1]) + ticks / float(hz)
+    except (OSError, ValueError, IndexError):
+        return None
+    return None
+
+
 def _registered_start_ticks(pid: int) -> Optional[int]:
     """The start time a PROTECTED process of ours recorded about itself.
 

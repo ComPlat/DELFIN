@@ -53,6 +53,12 @@ _ROOT = Path(__file__).resolve().parents[1]
 #: lands elsewhere; the count going to 0 is the fix, and this entry then
 #: has to go with it (``test_a_known_bad_flow_is_a_debt_that_gets_paid``).
 DISPOSITION: dict[str, tuple[int, str, str]] = {
+    "delfin/agent/forge_watch.py:api_get:child-env:env": (
+        1, "allowed",
+        "The forge bot's own `gh api` child, a read-only GET: GH_TOKEN and an "
+        "empty GH_CONFIG_DIR in an environment built from scratch "
+        "(forge_env), never the caller's. No branch code and no model turn "
+        "runs in it; the drafting turn gets turn_env, which drops the token."),
     "delfin/agent/swarm/wave.py:_launch:env-store:env": (
         1, "allowed",
         "The member's own DELFIN client needs the key it calls the model "
