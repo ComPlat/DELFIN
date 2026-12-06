@@ -206,6 +206,7 @@ SECURITY_RELEVANT_MODULES: tuple[str, ...] = (
     "delfin/agent/permission_rules.py",     # the permission decisions
     "delfin/agent/approval_guard.py",       # the approval gates
     "delfin/agent/api_client.py",           # the self-modification guard, keys
+    "delfin/agent/scrub.py",                # child env and tool-result redaction
     "delfin/agent/web_tools.py",            # egress, the untrusted text path
     "delfin/agent/swarm/branch_cage.py",    # the cage's arguments and env
     "delfin/agent/swarm/member_files.py",   # the walk that refuses links
