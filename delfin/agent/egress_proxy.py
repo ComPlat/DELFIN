@@ -762,15 +762,15 @@ class EgressProxy:
     @staticmethod
     def _rule_verdict(host: str, perms) -> Optional[tuple]:
         """``(verdict, rule text, error)`` from a ``web_fetch(domain:...)``
-        permission rule, or None; ``error`` is "" for a rule that was read. Uses ``permission_rules`` when present;
-        without the module there are no rules to apply.
+        permission rule, or None; ``error`` is "" for a rule that was read.
+        Uses ``permission_rules`` when present; without the module there
+        are no rules to apply.
 
         A rule that cannot be read is answered ``("deny", "", <error
-        type>)``, not None:
-        returning None here means "no rule named this host", and the caller
-        would then treat a host a user rule may have denied as merely
-        unknown and offer it as a question. None is reserved for the two
-        cases where the absence is the truth."""
+        type>)``, not None: returning None here means "no rule named this
+        host", and the caller would then treat a host a user rule may have
+        denied as merely unknown and offer it as a question. None is
+        reserved for the two cases where the absence is the truth."""
         try:
             from . import permission_rules as pr
         except ImportError:
