@@ -31,7 +31,7 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from delfin.agent.model_capabilities import _BLABLADOR_BASE_URL, _KIT_BASE_URL
+from delfin.agent import provider_table as _provider_table
 
 __all__ = [
     "CheckResult",
@@ -61,17 +61,14 @@ BROKEN = "broken"
 _PROBE_TIMEOUT_S = 15
 
 # The KIT Toolbox model list endpoint, from the one constant that owns the URL.
-_KIT_MODELS_URL = _KIT_BASE_URL + "/models"
+_KIT_MODELS_URL = _provider_table.endpoints()["kit"] + "/models"
 
 #: The providers whose endpoint and key these live checks know, by the name
 #: a session uses (``--provider``): (base URL, credential name). One table
 #: for the key checks and the answer check, from the constants that own
 #: the URLs, so a provider cannot be checked at one address and used at
 #: another.
-_LIVE_PROVIDERS: dict[str, tuple[str, str]] = {
-    "kit": (_KIT_BASE_URL, "KIT_TOOLBOX_API_KEY"),
-    "blablador": (_BLABLADOR_BASE_URL, "BLABLADOR_API_KEY"),
-}
+_LIVE_PROVIDERS: dict[str, tuple[str, str]] = _provider_table.live_checks()
 
 
 @dataclass

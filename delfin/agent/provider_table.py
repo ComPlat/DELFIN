@@ -50,6 +50,9 @@ __all__ = [
     "litellm_providers",
     "non_billing_providers",
     "key_names",
+    "run_key_names",
+    "provider_labels",
+    "provider_key_names",
     "keyed_providers",
     "endpoints",
     "live_checks",
@@ -69,8 +72,14 @@ class ProviderRecord:
     """
 
     id: str
-    #: Human label, as the setup text and the dashboard show it.
+    #: Label the *setup* text shows ("KIT Toolbox", "API"): what a person is
+    #: offered when choosing where to connect.
     label: str = ""
+    #: Label the *credential report* shows ("KIT", "Anthropic"): the name a
+    #: person recognises in a list of keys, which is not the menu word.  Two
+    #: surfaces, two words for one provider -- recorded once here rather than
+    #: relearned by whichever module was edited last.
+    report_label: str = ""
     #: Other spellings callers pass for this same provider.  ``canonical``
     #: resolves them; the derived lists answer for the id, not the alias,
     #: except where a caller passes the alias (see ``non_billing_providers``).
@@ -117,6 +126,7 @@ PROVIDERS: Dict[str, ProviderRecord] = {
     "kit": ProviderRecord(
         id="kit",
         label="KIT Toolbox",
+        report_label="KIT",
         endpoint="https://ki-toolbox.scc.kit.edu/api/v1",
         key_env="KIT_TOOLBOX_API_KEY",
         order=0,
@@ -140,6 +150,7 @@ PROVIDERS: Dict[str, ProviderRecord] = {
     "openai": ProviderRecord(
         id="openai",
         label="OpenAI",
+        report_label="OpenAI",
         aliases=("codex",),
         endpoint="https://api.openai.com/v1",
         key_env="OPENAI_API_KEY",
@@ -153,6 +164,7 @@ PROVIDERS: Dict[str, ProviderRecord] = {
     "claude": ProviderRecord(
         id="claude",
         label="API",
+        report_label="Anthropic",
         # One provider, three spellings in the product's history: the profile
         # store and the CLI default say "claude", the Anthropic client and the
         # distiller say "anthropic", and the agent tab's key map says "api".
@@ -171,6 +183,7 @@ PROVIDERS: Dict[str, ProviderRecord] = {
     "blablador": ProviderRecord(
         id="blablador",
         label="Blablador",
+        report_label="Blablador",
         endpoint="https://api.blablador.fz-juelich.de/v1",
         key_env="BLABLADOR_API_KEY",
         litellm=True,
@@ -292,6 +305,57 @@ def key_names() -> Dict[str, str]:
         for alias in name.aliases:
             names[alias] = name.key_env
     return names
+
+
+#: The spellings a ``--provider`` argument never takes: ``api`` is the agent
+#: tab's menu word for the API backend, not a provider a run is started with
+#: (``tests/test_a_wave_is_run_through_delfin.py`` pins the argv ones).
+ARGV_UNREACHABLE_SPELLINGS = frozenset({"api"})
+
+
+def run_key_names() -> Dict[str, str]:
+    """``{provider: env var}`` for the spellings a run may be started with.
+
+    ``key_names()`` answered for every spelling the product *stores*, and
+    ``bench_ab`` copies the credential of the provider under test into a
+    side's worker: that worker is started from an argv spelling, so the map
+    it consults must be the argv one.
+    """
+    names: Dict[str, str] = {}
+    for key, name in PROVIDERS.items():
+        if name.key_env:
+            names[key] = name.key_env
+    for key, name in PROVIDERS.items():
+        if not name.key_env:
+            continue
+        for alias in name.aliases:
+            if alias not in ARGV_UNREACHABLE_SPELLINGS:
+                names[alias] = name.key_env
+    return names
+
+
+def provider_key_names() -> Tuple[str, ...]:
+    """Every provider's env var, once each, in table order.
+
+    ``process_guard`` asks which provider keys are exported in this shell;
+    the answer is the set of key names the table declares, not a fourth copy
+    of them.
+    """
+    names: list[str] = []
+    for name in PROVIDERS.values():
+        if name.key_env and name.key_env not in names:
+            names.append(name.key_env)
+    return tuple(names)
+
+
+def provider_labels() -> Dict[str, str]:
+    """``{provider id: report label}`` for the providers a key connects.
+
+    The credential report prints a label, never the credential; the label is
+    a provider fact and lives with the rest of them.
+    """
+    return {key: name.report_label for key, name in PROVIDERS.items()
+            if name.key_env and name.report_label}
 
 
 def keyed_providers() -> Tuple[Tuple[str, str, str], ...]:

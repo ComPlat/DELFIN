@@ -31,6 +31,8 @@ import time
 from pathlib import Path
 from typing import Optional
 
+from . import provider_table as _provider_table
+
 _DIR = Path.home() / ".delfin" / "agent_processes"
 _PR_SET_DUMPABLE = 4
 _PR_GET_DUMPABLE = 3
@@ -214,9 +216,10 @@ def uid_of(pid: int) -> Optional[int]:
     return None
 
 
-#: The model providers' keys DELFIN itself runs on.
-PROVIDER_KEYS = ("KIT_TOOLBOX_API_KEY", "OPENAI_API_KEY",
-                 "ANTHROPIC_API_KEY",
+#: The model providers' keys DELFIN itself runs on, from the one provider
+#: table, plus the two version-control tokens (not providers, but the same
+#: hygiene question: a token typed into a shell file).
+PROVIDER_KEYS = _provider_table.provider_key_names() + (
                  # gh stores its own token at 0600, but one typed
                  # into a shell file is a token in a shell file,
                  # and the hygiene check would not have looked.
