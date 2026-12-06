@@ -300,6 +300,17 @@ def configure_parser(
     w.add_argument("member", help="The member whose worktree is tested")
     w.add_argument("--base", default="origin/main",
                    help="The ref the control side runs on (default: origin/main)")
+    w.add_argument("--no-selfcheck", action="store_true", dest="no_selfcheck",
+                   help="Run only the consuming-test duty, not the self-check "
+                        "(merged-with-main, red-on-base, mutants, drift)")
+    lc = wsub.add_parser(
+        "land-check",
+        help="Run the lander's self-check in THIS process (what the detached "
+             "duty runs; writes the harness record for the run)")
+    lc.add_argument("run")
+    lc.add_argument("--tid", required=True)
+    lc.add_argument("--worktree", required=True)
+    lc.add_argument("--base", default="origin/main")
     w = wsub.add_parser("rework",
                         help="Compose and start the rework wave a review verdict "
                              "asks for (the operator's recipe, as code)",
@@ -411,6 +422,10 @@ def _cmd_wave(args: argparse.Namespace) -> int:
     if verb == "land-test":
         from .swarm import land
         return _cmd_land_test(args, land)
+    if verb == "land-check":
+        from .swarm import landcheck
+        return landcheck.main(["--run", args.run, "--tid", args.tid,
+                               "--worktree", args.worktree, "--base", args.base])
     if verb == "rework":
         from .swarm import rework
         from .swarm import wave as _wave
@@ -893,6 +908,12 @@ def _cmd_land_test(args: argparse.Namespace, land) -> int:
     consume the member's change, once on the branch and once on the base,
     compared test by test; the phase's wall-clock seconds go into the run's
     event log (kind ``land_tests``). Nothing is merged or pushed here.
+
+    Then the SELF-CHECK (``land.land_check``): current ``--base`` merged into
+    the bundle, the tests the bundle adds run on the base, one mutation at a
+    time of its decisive lines, and one blank line at the top of each file it
+    changes. Its ``findings`` are what stops a landing; ``--no-selfcheck``
+    runs the old duty alone (for a report of the consuming tests only).
     """
     from .swarm import wave
     try:
@@ -923,7 +944,42 @@ def _cmd_land_test(args: argparse.Namespace, land) -> int:
     if not duty["recorded"]:
         print("  (the wall-clock record did not reach the run's event log)")
         return 1
-    return 0 if duty["ok"] else 1
+    code = 0 if duty["ok"] else 1
+    if getattr(args, "no_selfcheck", False):
+        return code
+    try:
+        got = land.land_check(wt, args.base, run=args.run, tid=args.member)
+    except Exception as exc:
+        print(f"ERROR: the self-check did not run: {exc}", file=sys.stderr)
+        return 1
+    cage = got.get("cage") or {}
+    if not cage.get("available", True):
+        print(f"  self-check: NOT MADE ({cage.get('why')}); the bundle is "
+              f"held, never tested uncaged")
+        return 1
+    merged = got.get("merged") or {}
+    refreshed = merged.get("refreshed") or {}
+    # Item 10: a ref nobody could refresh is not "current". The merge still ran,
+    # on the ref as of the last fetch, and the line says so.
+    stale = bool(merged.get("ok") and refreshed and refreshed.get("ok") is False)
+    if merged.get("ok") and stale:
+        print(f"  merged with STALE {args.base}: {merged['tree'][:12]} -- "
+              f"the base is as of the last fetch "
+              f"({refreshed.get('why') or 'not refreshed'}); not current main")
+    elif merged.get("ok"):
+        print(f"  merged with current {args.base}: {merged['tree'][:12]} -- "
+              f"{len(got.get('tests') or [])} consuming file(s) run on it")
+    else:
+        print(f"  merged with current {args.base}: {merged.get('why')}")
+    print(f"  self-check: {got.get('mutants_chosen', 0)} mutant(s), "
+          f"{len(got.get('survived') or [])} survived; "
+          f"{len(got.get('not_red') or [])} added test(s) not red on the base; "
+          f"{len(got.get('pins_lines') or [])} pinning line numbers; "
+          f"{got.get('seconds')} s")
+    for line in got.get("findings") or []:
+        print(f"  FINDING: {line}")
+    return code if got.get("ok") else 1
+
 
 
 def _cmd_land_pcov(args: argparse.Namespace) -> int:
