@@ -263,7 +263,7 @@ def _scrub_cache_get(text: str, exact_values, exact_only: bool):
         return None                      # the per-call lookup: not this memo's
     try:
         return _SCRUB_CACHE.get(_scrub_cache_key(text, exact_values, exact_only))
-    except Exception:
+    except Exception:  # best-effort: a memo miss; the caller scrubs the text itself
         return None
 
 
@@ -288,7 +288,7 @@ def _scrub_cache_put(text: str, exact_values, exact_only: bool, value: str) -> N
             _SCRUB_CACHE_CHARS = 0
         _SCRUB_CACHE[_scrub_cache_key(text, exact_values, exact_only)] = value
         _SCRUB_CACHE_CHARS += len(value)
-    except Exception:
+    except Exception:  # best-effort: the scrubbed text is returned either way; it is only not memoised
         pass
 
 

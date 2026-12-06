@@ -164,7 +164,7 @@ def _secret_lookup_complete() -> bool:
     try:
         from .credentials import held_secret_values_complete
         return held_secret_values_complete()[1]
-    except Exception:  # fail-closed: False is 'the held secrets could not be read', which makes outbound_secret_reason refuse the request
+    except Exception:  # best-effort: False means the held secrets could not be read, so outbound_secret_reason refuses
         return False
 
 
@@ -1104,11 +1104,11 @@ def _throttled_source_note() -> str:
     """
     try:
         from . import search_sources as _ss
-    except Exception:
+    except Exception:  # best-effort: no Stack Exchange pause line in the refusal text; the search result is unchanged
         return ""
     try:
         paused = _ss.stack_exchange_paused()
-    except Exception:
+    except Exception:  # best-effort: no Stack Exchange pause line in the refusal text; the search result is unchanged
         return ""
     if not paused:
         return ""
@@ -1369,7 +1369,7 @@ def web_search(query: str, *, max_results: int = 8,
     try:
         from . import source_apis
         source_apis._rate_limit("duckduckgo.com")
-    except Exception:
+    except Exception:  # best-effort: the shared rate limiter could not wait; the request goes out unthrottled, never unchecked
         pass
     # The search endpoint resets the connection now and then -- two of
     # three calls in a field session and one of two from the office
