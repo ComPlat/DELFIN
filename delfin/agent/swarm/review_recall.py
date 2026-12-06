@@ -195,6 +195,25 @@ def cost_estimate(diff_chars: int, brief_chars: int, cases: int,
                      "not a measurement"}
 
 
+def corpus_cost(n_roles: int | None = None) -> dict:
+    """What one live run over the SHIPPED corpus costs, from the corpus itself.
+
+    An estimate, and it says so: ``cost_estimate`` carries the basis, and the
+    character counts here are read from the diffs and briefs this module would
+    actually send.  ``main`` prints it before the first model call, so the cost
+    of a run is known before it is paid.
+    """
+    cases = land.corpus_cases()
+    wanted = roles() if n_roles is None else roles()[:n_roles]
+    diff_chars = sum(len(land._corpus_read(c["diff"]).decode()) for c in cases)
+    brief_chars = sum(len(role_brief(r, "0" * 40)) for r in wanted)
+    est = cost_estimate(diff_chars // max(len(cases), 1),
+                        brief_chars // max(len(wanted), 1),
+                        len(cases), n_roles=len(wanted))
+    est.update({"cases": len(cases), "roles": len(wanted)})
+    return est
+
+
 def main(argv=None, out=print) -> int:
     """``--check [MODEL ...]``: measure each role for the named models.
 
@@ -214,6 +233,12 @@ def main(argv=None, out=print) -> int:
         return 2
     rc = 0
     for model in models:
+        # Printed BEFORE the first call, from the corpus actually on disk: a
+        # live run's cost is a fact about the diffs and the roles, not a guess.
+        est = corpus_cost()
+        out(f"{model}: {est['calls']} call(s) over {est['cases']} case(s) x "
+            f"{est['roles']} role(s), ~{est['total_tokens']} tokens for one model "
+            f"({est['basis']})")
         result = measure(model)
         record(result)
         out(f"{model} on {len(result['corpus_cases'])} case(s) "
