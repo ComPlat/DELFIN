@@ -355,6 +355,39 @@ def _pulls_path(repo: str) -> str:
     return f"/repos/{repo}/pulls?state=open&per_page=100&sort=updated&direction=desc"
 
 
+#: One read is 100 items; a pass reads page after page until one comes back
+#: short. A window wider than this many pages is refused rather than cut: the
+#: watermark would then move past items that were never read (measured in
+#: review, 2026-12-06: 150 changed issues between two passes, 100 drafted,
+#: 50 lost for good).
+_PAGE_SIZE = 100
+MAX_PAGES = 20
+
+
+def _read_all(path: str, *, runner: Callable[..., Any], token: str,
+              whole: bool = True) -> list:
+    """Every entry of a paged list read, page by page until a short page.
+
+    ``whole`` False (a repository's first pass, whose items are all marked
+    and none drafted) accepts a read cut at :data:`MAX_PAGES`; otherwise a
+    window that does not end within it is a ``ForgeError``, so no watermark
+    moves past an unread item.
+    """
+    out: list = []
+    for page in range(1, MAX_PAGES + 1):
+        payload = api_get(f"{path}&page={page}", runner=runner, token=token)
+        rows = payload if isinstance(payload, list) else []
+        out.extend(_listed(rows))
+        if len(rows) < _PAGE_SIZE:
+            return out
+    if whole:
+        raise ForgeError(
+            f"more than {MAX_PAGES * _PAGE_SIZE} items changed since the last "
+            f"pass ({path.split('?', 1)[0]}); nothing is drafted rather than "
+            f"skipping what did not fit")
+    return out
+
+
 def _number(raw: Any) -> int | None:
     """The event number, or None when the payload's is not an integer.
 
@@ -373,7 +406,7 @@ def _number(raw: Any) -> int | None:
 
 def poll(repos: Iterable[str], since: str = "", *,
          runner: Callable[..., Any] | None = None,
-         token: str | None = None) -> list[Event]:
+         token: str | None = None, whole: bool = True) -> list[Event]:
     """Every new event on *repos*, oldest first, as :class:`Event` records.
 
     Three reads per repository: the issues endpoint (which also lists pull
@@ -385,7 +418,8 @@ def poll(repos: Iterable[str], since: str = "", *,
     ``since`` filters the issues read (ISO-8601, the forge's own format).
     Pull requests are read whole and bounded by the state file's dedup;
     that is deliberate, since a pull request's activity is what asks for a
-    review.
+    review. Both reads go page by page (:func:`_read_all`); ``whole`` False
+    accepts a cut read, which only a repository's first pass may.
 
     Only OPEN items are read: a closed issue is answered by no one, and
     drafting for it spends a turn on text nobody will act on. An entry whose
@@ -399,8 +433,8 @@ def poll(repos: Iterable[str], since: str = "", *,
     for repo in [str(r).strip() for r in repos if str(r).strip()]:
         if "/" not in repo:
             raise ForgeError(f"a repository is 'owner/name', not {repo!r}")
-        for raw in _listed(api_get(_issues_path(repo, since),
-                                   runner=run, token=token)):
+        for raw in _read_all(_issues_path(repo, since), runner=run,
+                             token=token, whole=whole):
             if raw.get("pull_request"):
                 continue                      # listed again as a pull request
             number = _number(raw)
@@ -413,7 +447,8 @@ def poll(repos: Iterable[str], since: str = "", *,
                 url=str(raw.get("html_url") or ""),
                 updated_at=str(raw.get("updated_at") or ""),
             ))
-        for raw in _listed(api_get(_pulls_path(repo), runner=run, token=token)):
+        for raw in _read_all(_pulls_path(repo), runner=run, token=token,
+                             whole=whole):
             reviewers = [r for r in (raw.get("requested_reviewers") or [])
                          if isinstance(r, dict)]
             number = _number(raw)
@@ -530,7 +565,13 @@ def brief(event: Event) -> str:
     body = event_text(event)
     source = f"github:{event.repo}#{event.kind}:{event.number}"
     fenced = untrusted.wrap(source, body or "(no description was given)")
-    url = f"URL: {event.url}\n" if event.url else ""
+    # The URL stands outside the fence, so only a plain https URL is shown:
+    # a forged fence opener in ``html_url`` became the first opener in the
+    # message (review 2026-12-06; the forge writes that field, but the poll
+    # answer is untrusted until read).
+    url = (f"URL: {event.url}\n"
+           if re.fullmatch(r"https://[A-Za-z0-9._~:/?#@!$&'()*+,;=%-]+", event.url or "")
+           else "")
     role = "the asked reviewer" if event.kind == "review_request" else "the bot"
     return _BRIEF.format(repo=event.repo, kind=event.kind, eid=event.id,
                          url=url, fenced=fenced, role=role)
@@ -587,12 +628,18 @@ def host_cage_kind() -> str:
         return "none"
 
 
+def _confinement_waived(settings: dict) -> bool:
+    """Whether the operator accepted plan mode alone, in writing: the one
+    reading of ``agent.forge_bot.require_confinement`` both gates use."""
+    return str(_setting(settings, "require_confinement") or "").strip().lower() in (
+        "0", "false", "off", "no")
+
+
 def _confinement_refusal(kind: str, settings: dict) -> str:
     """Why the turn must not run here, or ""."""
     if kind in ("bwrap", "landlock", "seatbelt"):
         return ""
-    if str(_setting(settings, "require_confinement") or "").strip().lower() in (
-            "0", "false", "off", "no"):
+    if _confinement_waived(settings):
         return ""                     # the operator accepted it, in writing
     return ("no filesystem confinement is available on this host (bubblewrap, "
             "Landlock, Seatbelt: none), so a turn over untrusted forge text is "
@@ -610,7 +657,12 @@ def allowlist_repos(settings: dict) -> list[str]:
     raw = _setting(settings, "allowlist") or []
     if isinstance(raw, str):
         raw = [r.strip() for r in raw.split(",") if r.strip()]
-    return [str(r).strip() for r in raw if str(r).strip()]
+    elif not isinstance(raw, (list, tuple)):
+        # A number, a bool or a mapping is not a list of repositories: a
+        # mapping iterated as its keys allowed ``{"x/y": false}``, and a
+        # number raised out of the pass (review 2026-12-06).
+        return []
+    return [r.strip() for r in raw if isinstance(r, str) and r.strip()]
 
 
 def posture_row() -> str:
@@ -652,9 +704,7 @@ def posture_refusal() -> str:
     status = isolation_status()
     if status.isolated:
         return ""
-    st = _settings_now(None)
-    if str(_setting(st, "require_confinement") or "").strip().lower() in (
-            "0", "false", "off", "no"):
+    if _confinement_waived(_settings_now(None)):
         return ""
     return ("forge watch refused: the host's isolation is weaker than its "
             f"strongest ({status.line()}). {posture_row()}")
@@ -868,35 +918,44 @@ def _repo_seen(state: dict, repo: str) -> dict:
     return seen if isinstance(seen, dict) else {}
 
 
+#: A failed draft (the turn errored, no clone, no worktree) leaves its event
+#: for the next pass, at most this many times; then it is marked handled with
+#: its last error, so one broken event does not hold the watermark for ever.
+MAX_ATTEMPTS = 3
+
+
 def run_once(repos: Iterable[str], *, dry_run: bool = False,
              settings: dict | None = None,
              runner: Callable[..., Any] | None = None,
              turn_runner: Callable[..., Any] | None = None,
-             since: str = "", now: float | None = None,
-             on_event: Callable[[Event], None] | None = None) -> list[Draft]:
+             since: str = "", now: float | None = None) -> list[Draft]:
     """One pass over *repos*: poll, drop what is handled, draft the rest.
 
-    The pass is bounded three ways, each measured before this was written:
+    The pass is bounded, and loses no event, in these ways:
 
     * **the allowlist fails closed.** An empty ``agent.forge_bot.allowlist``
       refuses the pass (``ForgeError``, so the CLI reports it and exits 2)
       rather than watching whatever ``--repos`` names: the allowlist is the
       boundary, and an empty one that let everything through was not one.
+    * **a host that cannot confine the turn refuses the pass** before any
+      event is read, so no event is consumed by a refusal.
     * **a repository is read from where the last pass stopped.** The state
       file's ``last_seen`` per repository is the ``since`` of the next read,
-      so a pass reads new and changed items, not the oldest page over again.
-      An explicit ``since`` overrides it (a rehearsal, or a backfill).
-    * **the first pass over a repository drafts nothing.** A repository never
-      read has no watermark, so its first read is ``since=""`` — every open
-      item it has ever had. Draining that as turns would mean up to one turn
-      per open issue of a busy repository on the very first run; instead the
-      events are marked handled and the pass records the watermark, and the
-      next pass is the first to draft.
+      page by page until a short page, so a pass reads every new and changed
+      item. An explicit ``since`` overrides it (a rehearsal, or a backfill).
+    * **the first pass over a repository drafts nothing.** A repository with
+      no entry in the state file is read whole once; its events are marked
+      handled and the repository is recorded -- with an empty watermark when
+      it had no open item -- so the next pass is the first to draft, and an
+      issue opened after an empty first pass is new, not backfill.
     * **one pass drafts at most** :func:`max_drafts_per_pass` events. An
-      event over the budget is left unhandled, so the next pass takes it.
+      event over the budget, and one whose draft failed (up to
+      :data:`MAX_ATTEMPTS`), is left unhandled and its repository's
+      watermark does not move, so the next pass takes it.
 
-    ``dry_run`` stops after the listing: the events are reported and the
-    state file is not touched, so a dry run never consumes an event.
+    ``dry_run`` stops after the listing and reports exactly the events a pass
+    would draft now (not the handled ones, none on a first pass, at most the
+    budget); the state file is not touched, so a dry run never consumes one.
     """
     st = _settings_now(settings)
     # P7.4's permission model: a repository outside the allowlist is
@@ -914,6 +973,9 @@ def run_once(repos: Iterable[str], *, dry_run: bool = False,
     repos = [r for r in repos if str(r).strip() in allowed]
     if not repos:
         return []
+    refusal = _confinement_refusal(host_cage_kind(), st)
+    if refusal and not dry_run:
+        raise ForgeError(refusal)
     state = load_state()
     done = handled(state)
     # One stripped, de-duplicated list is the whole pass's view of *repos*:
@@ -921,17 +983,22 @@ def run_once(repos: Iterable[str], *, dry_run: bool = False,
     # allowlist check pass on one spelling and the settings lookup miss on
     # another.
     ordered = list(dict.fromkeys(str(r).strip() for r in repos))
-    first_pass = [r for r in ordered if not _repo_seen(state, r).get("last_seen")]
+    known = state.get("repos") or {}
+    first_pass = [r for r in ordered if r not in known]
     read_from = {r: (since or str(_repo_seen(state, r).get("last_seen") or ""))
                  for r in ordered}
     # The issues read takes one ``since``; the repositories of a pass are
     # read one at a time so each gets its own watermark.
     events: list[Event] = []
     for repo in ordered:
-        events.extend(poll([repo], read_from[repo], runner=runner))
-    if dry_run:
-        return [Draft(event=e.as_dict(), skipped="dry run") for e in events]
+        events.extend(poll([repo], read_from[repo], runner=runner,
+                           whole=repo not in first_pass))
     budget = max_drafts_per_pass(st)
+    if dry_run:
+        due = [e for e in events
+               if e.id not in done and e.repo not in first_pass][:budget]
+        return [Draft(event=e.as_dict(), skipped="dry run") for e in due]
+    attempts = state.setdefault("attempts", {})
     drafted = 0
     out: list[Draft] = []
     #: repo -> number of its events this pass left unhandled. A repository
@@ -955,29 +1022,31 @@ def run_once(repos: Iterable[str], *, dry_run: bool = False,
         if drafted >= budget:
             pending[event.repo] = pending.get(event.repo, 0) + 1
             continue
-        if on_event is not None:
-            on_event(event)
         draft = draft_event(event, settings=st, turn_runner=turn_runner,
                             now=now)
         store_draft(draft)
-        mark_handled(state, event.id, now=now)
         drafted += 1
         out.append(draft)
-    changed = bool(out) or drafted or pending or first_pass
+        if draft.error or draft.skipped:
+            # Not answered: the turn failed, or the host was not ready (no
+            # clone, no worktree). Counted, and left for the next pass until
+            # the cap -- a failure that consumed its event lost it for good
+            # (review 2026-12-06: an endpoint 503 marked an issue handled).
+            n = int(attempts.get(event.id) or 0) + 1
+            if n < MAX_ATTEMPTS:
+                attempts[event.id] = n
+                pending[event.repo] = pending.get(event.repo, 0) + 1
+                continue
+        attempts.pop(event.id, None)
+        mark_handled(state, event.id, now=now)
+    repos_state = state.setdefault("repos", {})
     for repo in ordered:
         if pending.get(repo):
-            changed = True       # the state was written for its handled events
             continue
         seen = [e.updated_at for e in events if e.repo == repo and e.updated_at]
-        if not seen:
-            continue
-        newest = max(seen)
-        if newest != str(_repo_seen(state, repo).get("last_seen") or ""):
-            changed = True
-        state.setdefault("repos", {})[repo] = {"last_seen": newest,
-                                              "last_event": ""}
-    if changed:
-        save_state(state)
+        last = str(_repo_seen(state, repo).get("last_seen") or "")
+        repos_state[repo] = {"last_seen": max(seen) if seen else last}
+    save_state(state)
     return out
 
 

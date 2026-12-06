@@ -193,8 +193,7 @@ def forge_home(tmp_path, monkeypatch):
     state_dir.mkdir(parents=True, exist_ok=True)
     (state_dir / "state.json").write_text(json.dumps({
         "schema": "delfin.forge_watch/1",
-        "repos": {"x/y": {"last_seen": "2026-12-01T00:00:00Z",
-                          "last_event": ""}},
+        "repos": {"x/y": {"last_seen": "2026-12-01T00:00:00Z"}},
         "handled": {}}), encoding="utf-8")
     return {"tmp": tmp_path, "gh": gh, "agent": agent,
             "gh_record": gh_record, "agent_record": agent_record,
@@ -339,15 +338,19 @@ def test_a_write_shaped_gh_call_is_refused_before_it_runs(forge_home):
 
 def test_a_host_that_cannot_confine_runs_no_turn(forge_home, monkeypatch,
                                                  capsys):
-    """Without a layer the turn is refused, not run less safely."""
+    """Without a layer the pass is refused, not run less safely.
+
+    The refusal comes before any event is read, so none is consumed: a
+    refusal per draft marked every event handled, and a host that gained
+    its confinement later had nothing left to answer (review 2026-12-06).
+    """
     monkeypatch.setattr("delfin.agent.forge_watch.host_cage_kind",
                         lambda: "none")
-    assert _run_cli(["forge", "watch", "--once", "--repos", "x/y"]) == 0
+    assert _run_cli(["forge", "watch", "--once", "--repos", "x/y"]) == 2
+    assert "confinement" in capsys.readouterr().err
     assert _records(forge_home["agent_record"]) == []
-    drafts = _drafts(forge_home)
-    assert len(drafts) == 4
-    for d in drafts.values():
-        assert "confinement" in d["skipped"], d["skipped"]
+    assert _records(forge_home["gh_record"]) == []
+    assert _drafts(forge_home) == {}
 
 
 def test_no_credential_means_no_forge_call(forge_home, monkeypatch, capsys):

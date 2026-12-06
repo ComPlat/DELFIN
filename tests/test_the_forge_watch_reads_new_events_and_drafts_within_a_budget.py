@@ -423,3 +423,140 @@ def test_a_space_around_a_comma_does_not_break_the_pass(forge, capsys):
     out = capsys.readouterr()
     assert "nothing new" in out.out, out.out + out.err
     assert "x/y" in _state(forge).get("repos", {}), _state(forge)
+
+
+# ---- 5. no event is lost (second review of #1053, 2026-12-06) --------------
+#
+# Each test below is red on f05ee403b, measured: the empty-repository pass
+# left no watermark, so the first issue opened afterwards was filed as
+# "first pass"; one page of 100 was read and the watermark then moved past
+# the items that did not fit; a failed turn marked its event handled; a
+# ``--once`` took no pid lock beside a running daemon; a dry run listed
+# events a real pass would not draft; a wrong-typed allowlist raised.
+
+def test_the_first_issue_on_an_empty_repository_is_drafted(forge, capsys):
+    """Pass 1 sees no open item; an issue opened afterwards is NEW, not backfill."""
+    _set_gh(forge, None, issues=[])
+    assert _run(["forge", "watch", "--once", "--repos", "x/y"]) == 0
+    _set_gh(forge, None, issues=[ISSUE_A])
+    assert _run(["forge", "watch", "--once", "--repos", "x/y"]) == 0
+    capsys.readouterr()
+    answered = [d for d in _drafts(forge).values() if d.get("answer")]
+    assert [d["event"]["number"] for d in answered] == [11], _drafts(forge)
+
+
+PAGED_GH = r'''#!{python}
+import json, sys, urllib.parse
+items = json.load(open({data!r}))
+path = sys.argv[2]
+q = dict(urllib.parse.parse_qsl(path.split("?", 1)[1])) if "?" in path else {{}}
+if "/issues?" in path:
+    sel = [i for i in items if i["updated_at"] >= q.get("since", "")]
+    sel.sort(key=lambda i: i["updated_at"], reverse=True)
+    per, page = int(q.get("per_page", 30)), int(q.get("page", 1))
+    print(json.dumps(sel[(page - 1) * per:page * per]))
+else:
+    print("[]")
+'''
+
+
+def test_more_than_a_page_between_passes_is_drafted_whole(forge, monkeypatch):
+    """150 issues changed between two passes: every one is drafted, none skipped."""
+    from delfin.agent import forge_watch
+    data = forge["tmp"] / "items.json"
+    data.write_text(json.dumps([ISSUE_A]), encoding="utf-8")
+    forge["gh"].write_text(PAGED_GH.format(python=sys.executable,
+                                           data=str(data)), encoding="utf-8")
+    _write_settings(forge["settings"], allowlist=["x/y"],
+                    clone_root=forge["clones"],
+                    extra={"max_drafts_per_pass": 1000})
+    drafted = []
+    monkeypatch.setattr(forge_watch, "draft_event", lambda ev, **kw: (
+        drafted.append(ev.number),
+        forge_watch.Draft(event=ev.as_dict(), answer="x"))[1])
+    forge_watch.run_once(["x/y"])             # the first pass marks #11
+    new = [{"number": 100 + k, "title": f"n{k}", "body": "b", "html_url": "u",
+            "updated_at": f"2026-12-05T{k // 60:02d}:{k % 60:02d}:00Z"}
+           for k in range(150)]
+    data.write_text(json.dumps([ISSUE_A, *new]), encoding="utf-8")
+    for _ in range(3):
+        forge_watch.run_once(["x/y"])
+    assert sorted(drafted) == [100 + k for k in range(150)], len(drafted)
+
+
+def _failing_agent(forge):
+    _exe(forge["tmp"] / "bin" / "delfin-agent",
+         f"#!{sys.executable}\nimport sys\nsys.stderr.write('KIT 503')\n"
+         "sys.exit(1)\n")
+
+
+def test_a_failed_turn_leaves_its_event_for_the_next_pass(forge, capsys):
+    """A turn that fails (endpoint 503) is retried, and given up after a cap."""
+    from delfin.agent import forge_watch
+    _run(["forge", "watch", "--once", "--repos", "x/y"])     # marks 11, 12
+    _failing_agent(forge)
+    newer = dict(ISSUE_B, number=13, updated_at="2026-12-05T09:00:00Z")
+    _set_gh(forge, None, issues=[ISSUE_A, ISSUE_B, newer])
+    _run(["forge", "watch", "--once", "--repos", "x/y"])
+    st = _state(forge)
+    assert "x/y:issue:13" not in st["handled"], "a failed turn consumed it"
+    assert st["repos"]["x/y"]["last_seen"] != newer["updated_at"], (
+        "the watermark moved past an event that is still to be drafted")
+    for _ in range(forge_watch.MAX_ATTEMPTS):
+        _run(["forge", "watch", "--once", "--repos", "x/y"])
+    capsys.readouterr()
+    st = _state(forge)
+    assert "x/y:issue:13" in st["handled"], "a failing event is retried forever"
+    assert st["attempts"].get("x/y:issue:13") is None
+
+
+def test_a_once_pass_beside_a_running_watch_drafts_nothing(forge, capsys):
+    """``--once`` takes the daemon's pid lock: two passes never draft one event."""
+    from delfin.agent import cli_forge
+    from delfin.agent.scheduler_daemon import acquire_pid_lock, release_pid_lock
+    _run(["forge", "watch", "--once", "--repos", "x/y"])     # marks 11, 12
+    newer = dict(ISSUE_B, number=13, updated_at="2026-12-05T09:00:00Z")
+    _set_gh(forge, None, issues=[ISSUE_A, ISSUE_B, newer])
+    lock = cli_forge._pid_path()
+    assert acquire_pid_lock(lock)
+    try:
+        code = _run(["forge", "watch", "--once", "--repos", "x/y"])
+    finally:
+        release_pid_lock(lock)
+    capsys.readouterr()
+    assert code == 3
+    assert _requests(forge["tmp"] / "agent.jsonl") == []
+
+
+def test_a_dry_run_lists_only_what_a_pass_would_draft(forge, capsys):
+    """Handled events, the first pass and the budget are what a dry run reports."""
+    assert _run(["forge", "watch", "--once", "--dry-run", "--repos", "x/y"]) == 0
+    out = capsys.readouterr().out
+    assert "would be drafted" not in out, out          # a first pass drafts 0
+    _run(["forge", "watch", "--once", "--repos", "x/y"])     # marks 11, 12
+    capsys.readouterr()
+    assert _run(["forge", "watch", "--once", "--dry-run", "--repos", "x/y"]) == 0
+    out = capsys.readouterr().out
+    assert "would be drafted" not in out, out          # 11, 12 are handled
+    _write_settings(forge["settings"], allowlist=["x/y"],
+                    clone_root=forge["clones"],
+                    extra={"max_drafts_per_pass": 1})
+    new = [dict(ISSUE_B, number=n, updated_at=f"2026-12-05T0{n - 20}:00:00Z")
+           for n in (21, 22)]
+    _set_gh(forge, None, issues=[ISSUE_A, ISSUE_B, *new])
+    assert _run(["forge", "watch", "--once", "--dry-run", "--repos", "x/y"]) == 0
+    out = capsys.readouterr().out
+    assert "1 event(s) would be drafted" in out, out
+
+
+@pytest.mark.parametrize("value", [123, True, 1.5, {"x/y": False}])
+def test_an_allowlist_of_the_wrong_type_refuses(forge, capsys, value):
+    """Not a list or a comma string: no repository is allowed, and no traceback."""
+    from delfin import user_settings
+    user_settings.save_settings({"agent": {"forge_bot": {
+        "allowlist": value, "clone_root": str(forge["clones"])}}},
+        forge["settings"])
+    code = _run(["forge", "watch", "--once", "--repos", "x/y"])
+    capsys.readouterr()
+    assert code == 2
+    assert _requests(forge["record"]) == []

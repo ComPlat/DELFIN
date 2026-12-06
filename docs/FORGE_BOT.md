@@ -18,11 +18,28 @@ delfin-agent forge drafts [--limit 20] [--json]
 ```
 
 `forge watch` polls, drops the events it has already handled, and for each
-remaining event runs **one** turn that drafts the answer. `--once` runs one
-pass and exits; without it the command stays up as a daemon and repeats every
-`--interval` seconds. `--dry-run` prints the events a pass *would* take and
-consumes nothing, so the allow-list can be checked before anything is
-drafted.
+remaining event runs **one** turn that drafts the answer, within three rules:
+
+- **The first pass over a repository drafts nothing.** It reads the
+  repository (up to 2,000 open items), marks them handled and records the
+  repository, so the backlog of a busy repository is not drafted on the first
+  run. Every item that opens or changes afterwards is new, including the
+  first issue of a repository that had none when watching began.
+- **One pass drafts at most `max_drafts_per_pass` events** (default 5). An
+  event over the budget waits for the next pass; the repository's watermark
+  does not move past it.
+- **A draft that failed is retried** (the turn errored, no clone, no
+  worktree) on the next passes, up to three attempts, then it is marked
+  handled with its last error.
+
+Each read goes page by page from the repository's watermark; a window wider
+than 2,000 items stops the pass with an error rather than skipping what did
+not fit. `--once` runs one pass and exits; without it the command stays up as
+a daemon and repeats every `--interval` seconds. Both take the same pid lock,
+so a `--once` beside a running daemon refuses (exit 3) instead of drafting an
+event twice. `--dry-run` prints exactly the events the next pass would draft
+(none on a first pass, none already handled, at most the budget) and consumes
+nothing, so the allow-list can be checked before anything is drafted.
 
 `forge drafts` lists the queue. The total is always reported, even when the
 page is shorter than it — a truncated list must not read as the whole queue.
@@ -74,8 +91,8 @@ before anything leaves.
   read in a checkout someone is working in. The worktree is removed
   afterwards, whether the turn succeeded or not.
 - Only where the host can confine a shell command (bubblewrap, Landlock or
-  Seatbelt). A host with no layer runs **no** turn; the draft records why it
-  was skipped. Setting `agent.forge_bot.require_confinement` to `false`
+  Seatbelt). On a host with no layer the pass is refused before any event is
+  read, so no event is consumed by the refusal. Setting `agent.forge_bot.require_confinement` to `false`
   accepts plan mode alone, in writing.
 - The answer is scanned by `delfin.agent.output_guard` before it enters the
   queue. A draft whose text carries credential-shaped material is redacted
@@ -103,8 +120,11 @@ loosening anything in this one.
 
 | key | default | what it does |
 |---|---|---|
+| `agent.forge_bot.allowlist` | none | the repositories the bot may watch: a list, or one comma-separated string. Empty, missing or of another type: every pass is refused (exit 2) |
 | `agent.forge_bot.clone_root` | `~/.delfin/forge_watch/clones` | where the local clones live (an empty value means the default) |
+| `agent.forge_bot.max_drafts_per_pass` | `5` | the most drafts (turns) one pass runs; a value that is not a positive integer is the default |
 | `agent.forge_bot.require_confinement` | `true` | when `false`, a host with no isolation layer still runs the drafting turn (plan mode only) |
 
-The repository allow-list is not a setting: it is the `--repos` argument, so
-what is watched is visible on the command line that started the watcher.
+The allow-list is the boundary: `--repos` only selects among the
+repositories it allows, and a repository it does not name is dropped and
+logged (`~/.delfin/forge_watch/dropped.log`).

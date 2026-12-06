@@ -61,15 +61,36 @@ def _forge_watch_command(args) -> int:
             print(f"forge watch: {exc}", file=sys.stderr)
             return 2
         if not drafts:
-            print("forge watch: no events on " + ", ".join(repos))
+            print("forge watch: no event is due for a draft on "
+                  + ", ".join(repos))
             return 0
         print(f"forge watch: {len(drafts)} event(s) would be drafted")
         for d in drafts:
             _print_event(d.event)
         return 0
     if args.once:
-        return _one_pass(repos)
+        return _locked_pass(repos)
     return _daemon(repos, interval)
+
+
+def _locked_pass(repos: list[str]) -> int:
+    """``--once`` under the daemon's pid lock.
+
+    A pass loads the state, runs turns of up to 30 minutes, then saves the
+    whole state: a ``--once`` beside a running daemon drafted the same event
+    twice and the later save dropped the other pass's marks (review
+    2026-12-06). One lock for both, so at most one pass runs.
+    """
+    from .scheduler_daemon import acquire_pid_lock, release_pid_lock
+    lock = _pid_path()
+    if not acquire_pid_lock(lock):
+        print(f"forge watch is already running (pid file {lock}).",
+              file=sys.stderr)
+        return 3
+    try:
+        return _one_pass(repos)
+    finally:
+        release_pid_lock(lock)
 
 
 def _one_pass(repos: list[str]) -> int:
