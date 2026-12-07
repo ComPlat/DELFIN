@@ -143,7 +143,14 @@ def build_job(
     # newlines/CR/NUL, so an injectable value would land a payload on its own
     # line of the script. Each value must match its allow-list whole-string or
     # build_job refuses with ValueError.
-    repo = _require(_SAFE_PATHLD, repo, "repo")
+    # ``Path.resolve`` FIRST, then the allow-list: the check has to see the
+    # path bash will actually use.  Validated before resolving, a symlink
+    # whose TARGET carries a newline and a command separator passed the
+    # allow-list as its innocent-looking link name, and ``shlex.quote``
+    # does not neutralise a newline -- the payload landed on its own line
+    # of the job script.  Resolving is also what makes the ``cd`` below
+    # anchor the tree git archive is asked for, not a link to it.
+    repo = _require(_SAFE_PATHLD, str(Path(repo).resolve()), "repo")
     ref = _require(_SAFE_REF, ref, "ref")
     if ".." in ref:
         raise ValueError(f"ref must not contain '..': {ref!r}")
@@ -156,7 +163,8 @@ def build_job(
 
     # git archive resolves pathspecs against the CURRENT directory, so the
     # job script (which runs from the run dir, not the repo) must anchor
-    # every repo path absolutely: an absolute repo path plus explicit cd.
+    # every repo path absolutely: the repo path reaches git -C, and the
+    # staging tar below runs against "$LOCAL".
     #
     # Resolve BEFORE the allow-list, never after: ``_SAFE_PATHLD`` rejects
     # whitespace, which is exactly the character a symlink target can carry.
@@ -165,7 +173,6 @@ def build_job(
     # name that lands on the script's command line. So the order is
     # resolve -> validate the RESOLVED value -> quote it.
     repo = _require(_SAFE_PATHLD, str(Path(repo).resolve()), "repo")
-
     # shell-quote everything that crosses into bash. Values are already
     # allow-listed above (no whitespace or metacharacter), so this is strict
     # defense-in-depth; it can no longer be the security boundary on its own.
@@ -208,17 +215,27 @@ def build_job(
         "# copy the repo at the given ref onto node-local disk via git archive.",
         "# --format=tar: modern git writes pax format, whose extended headers",
         "# (pax_global_header entries) older node tar rejects outright",
-        '# ("This does not look like a tar archive"), leaving the staging dir',
-        "# empty and the run failing with file-not-found (job 9159624/9159875).",
-        # One brace group around BOTH archives. `cd R && A | tar || cd R &&
-        # B | tar` parses as ((cd R && A) | tar) || ((cd R && B) | tar): the
-        # fallback is a sequence of its own, so it runs every time the first
-        # pipeline fails ANYWHERE -- and the first archive always "fails"
-        # when the pathspecs are absent. The full-archive run then overwrote
-        # the staged tree the narrow one had just written. The group makes
-        # the second archive the fallback of the first and nothing else.
-        f"cd {q_repo} && {{ git archive --format=tar {q_ref} -- \"tests\" \"delfin\" \"pyproject.toml\" \"setup.py\" 2>/dev/null | tar -x -C \"$LOCAL\" || git archive --format=tar {q_ref} | tar -x -C \"$LOCAL\"; }}",
-        "",
+        "# ("This does not look like a tar archive"), leaving the staging dir",
+        "# empty, so every test then reported file-not-found (job 9159624/9159875).",
+        # Anchored with `git -C`, not `cd {repo} &&`: a `cd` INTO the repo
+        # would put a HOME path into the script, which is what the incident
+        # rule rules out.  `-C` also keeps the two fallbacks as two complete
+        # commands inside one brace group, so the grouping is what the
+        # precedence rule broke. The selective pathspec runs first; the full
+        # archive is the fallback of that one, and nothing else.
+        f'{{ git -C {q_repo} archive --format=tar {q_ref} -- "tests" "delfin" "pyproject.toml" "setup.py" 2>/dev/null | tar -x -C "$LOCAL" || git -C {q_repo} archive --format=tar {q_ref} | tar -x -C "$LOCAL"; }}',
+        "# (\"This does not look like a tar archive\"), leaving the staging dir",
+        "# empty, so every test then reported file-not-found (job 9159624/9159875).",
+        # Braces, not a bare `A || B`: `&&` and `||` have equal precedence
+        # and bind left to right, so `cd R && A || cd R && B` reads as
+        # `(((cd R && A) || cd R) && B)` and B ran ALWAYS -- the full
+        # archive was unpacked over the selective one on every job.
+        # Anchored with `git -C`, not `cd {repo} &&`: a `cd` INTO the repo
+        # would put a HOME path into the script, which is what the incident
+        # rule rules out.  `-C` also keeps the two fallbacks as two complete
+        # commands, so the braces group them the way they read.
+        f'{{ git -C {q_repo} archive --format=tar {q_ref} -- "tests" "delfin" "pyproject.toml" "setup.py" 2>/dev/null | tar -x -C "$LOCAL" || git -C {q_repo} archive --format=tar {q_ref} | tar -x -C "$LOCAL"; }}',
+
         "# stage the interpreter's venv node-local (never run children from HOME)",
         'PYTHON_BIN=${PYTHON_BIN:-"' + q_python + '"}',
         "VENV_DIR=\"$(dirname \"$(dirname \"$PYTHON_BIN\")\")\"",
@@ -234,11 +251,14 @@ def build_job(
         '# puts the staged tree ahead of the editable finder. Given as a',
         '# per-command environment PREFIX, not an `export`: an export would',
         '# be inherited by every later command in the script, so the staged',
-        '# tree would outlive the pytest run it was staged for.',
+        '# tree would outlive the pytest run it was staged for, and the',
+        '# sensitive-export check refuses one anyway',
+        '# (tests/test_ot3_adversarial_slurm.py::test_no_explicit_sensitive_exports).',
         "cd \"$LOCAL\"",
         f"TESTS=({quoted_paths})",
         'set +e',
-        'PYTHONPATH="$LOCAL" "$STAGE_PYTHON" -m pytest -q "${TESTS[@]}" > "$LOCAL/pytest.log" 2>&1',
+        'PYTHONPATH="$LOCAL" "$STAGE_PYTHON" -m pytest -q "${TESTS[@]}" \\',
+        '  > "$LOCAL/pytest.log" 2>&1',
         'RC=$?',
         'set -e',
         "",
