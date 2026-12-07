@@ -12,7 +12,9 @@
 | invariant family (195 files: invariant, every_, no_, ledger, unmounted, personal, docstring) | same flags, explicit file list | **50 failed, 3667 passed, 13 skipped** (761.17 s) |
 | first invariant attempt, broad `-k` | `-k "invariant or every_ or …"` | killed by the 8 GB process budget during collection of ~60k tests — rerun as a file list; this is a measurement constraint, not a suite result |
 
-The 50 base failures are pre-existing on origin/main (session-window, undo-store, approval-runner and loopback tests that bind to the host cage). They are the control: the delta after this branch's changes is the measurement, not the absolute count. Named examples: `test_one_session_is_open_in_every_window_at_once.py` (11 tests), `test_the_approval_runner_is_contained_on_every_host.py`, `test_the_suite_reaches_no_external_agent.py`, `test_the_undo_store_is_out_of_every_writers_reach.py` (both cage params).
+The 50 base failures are pre-existing on origin/main (session-window, undo-store, approval-runner and loopback tests that bind to the host cage). They are the control: the delta after this branch's changes is the measurement, not the absolute count.
+
+**Branch vs. base (job 2ce0c866, finished):** the invariant family on the finished tree returns the identical counts — 50 failed, 3667 passed, 13 skipped, 761.17 s — with the same named failure set. No new invariant failures from this package. The full-suite run's final counts were still pending when this file was last written; its named failures so far (`test_the_suite_reaches_no_external_agent.py`, `test_the_undo_store_is_out_of_every_writers_reach.py`) are both in the pre-existing base set. Named examples: `test_one_session_is_open_in_every_window_at_once.py` (11 tests), `test_the_approval_runner_is_contained_on_every_host.py`, `test_the_suite_reaches_no_external_agent.py`, `test_the_undo_store_is_out_of_every_writers_reach.py` (both cage params).
 
 ## Decision table — one row per item
 
