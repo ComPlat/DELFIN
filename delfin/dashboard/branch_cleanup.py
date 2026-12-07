@@ -140,6 +140,69 @@ def _changes(path: str) -> str:
     return BL._out(path, "status", "--porcelain")
 
 
+#: Ignored entries a test or a tool run leaves behind. ``branch_ops`` already
+#: strips exactly these before it judges a tree, and calls them "not work"; a
+#: worktree that a suite ran in must stay removable.
+_DERIVED_IGNORED = frozenset({
+    "__pycache__", ".pytest_cache", ".ruff_cache", ".mypy_cache",
+    ".hypothesis", ".ipynb_checkpoints", "node_modules", ".venv",
+    "*.pyc", "*.pyo",
+})
+
+
+def ignored_work(path: str) -> list[str]:
+    """Ignored entries in *path* that no commit records and no tool rebuilds.
+
+    Plain ``status --porcelain`` omits ``!!`` rows, so a ``results/energy.out``
+    under a ``.gitignore``d ``results/`` reads as "nothing here" -- and it is
+    exactly what ``git worktree remove`` then takes away, with no commit and no
+    undo log behind it. A person who ignores a directory did not say "delete
+    it"; they said "keep it out of the index".
+
+    Output of a test or tool run (:data:`_DERIVED_IGNORED`) is excluded: it is
+    rebuilt by running the tool again, and counting it would make every tree a
+    suite ever ran in permanent.
+    """
+    out: list[str] = []
+    for flags, raw in _ignored_entries(path):
+        entry = raw[3:].strip().strip('"').rstrip("/")
+        base = entry.rsplit("/", 1)[-1]
+        if base in _DERIVED_IGNORED or any(
+                base.endswith(s[1:]) for s in _DERIVED_IGNORED
+                if s.startswith("*")):
+            continue
+        out.append(entry)
+    return out
+
+
+def _ignored_entries(path: str):
+    """``(flags, line)`` for each ignored entry, files inside them too.
+
+    ``--untracked-files=all`` lists the FILES an ignored directory holds,
+    which is what a person needs named: "results/" says the directory, and
+    "results/energy.out" says the measurement that would be lost.
+    """
+    listed = BL._out(path, "status", "--porcelain", "--ignored",
+                     "--untracked-files=all")
+    for line in listed.splitlines():
+        if line.startswith("!! "):
+            yield line[:2], line
+
+
+def _base_contains(repo, sha: str, base: str) -> bool:
+    """Does *base* contain commit *sha*? ``merge-base --is-ancestor``'s answer.
+
+    One place for the question, so a detached worktree is judged by ancestry
+    and never by a branch name it does not have: the same call
+    :func:`candidates` makes for a worktree row, reused by the report that
+    answers the same question for the same tree.
+    """
+    if not sha:
+        return False
+    return BL._git(repo, "merge-base", "--is-ancestor", sha,
+                   base).returncode == 0
+
+
 def _commits_on_no_branch(path: str) -> int:
     raw = BL._out(path, "rev-list", "--count", "HEAD", "--not",
                   "--branches", "--remotes", "--tags")
@@ -189,6 +252,26 @@ def _jobs_hold(path: str) -> str:
     except Exception:
         jobs = []
     return f"{len(jobs)} background job(s) running in it" if jobs else ""
+
+
+def _prunable_entry(repo, path: str) -> str:
+    """Remove ONE worktree whose directory is gone; "" on success, else why.
+
+    ``git worktree prune`` was what this replaced, and it was a measured
+    defect: prune takes EVERY prunable entry in the repository, including
+    worktrees no plan named and no person saw. ``worktree remove <path>`` is
+    the per-entry form -- git's own documentation names a missing directory as
+    the case it prunes that one entry for -- so the blast radius is the row
+    that was planned.
+
+    If a git old enough to need ``prune`` ever meets this, the refusal is the
+    outcome: nothing is removed and the person is told, rather than falling
+    back to the repo-wide form.
+    """
+    r = BL._git(repo, "worktree", "remove", path)
+    if r.returncode == 0:
+        return ""
+    return (r.stderr or r.stdout or "git worktree remove failed").strip()
 
 
 def _pr_note(prs: dict, branch: str):
@@ -251,6 +334,15 @@ def candidates(repo, *, gh: Optional[str] = "auto",
         if _changes(path):
             kept.append(Kept("worktree", path, "uncommitted or untracked changes"))
             continue
+        ignored = ignored_work(path)
+        if ignored:
+            # Not offered at all: removing the tree removes these, and no undo
+            # log can bring a file that was never committed back.
+            kept.append(Kept("worktree", path, (
+                "it holds ignored files no commit records: "
+                + ", ".join(ignored[:4])
+                + (" …" if len(ignored) > 4 else ""))))
+            continue
         if not branch and _commits_on_no_branch(path):
             kept.append(Kept("worktree", path,
                              "has commits that are on no branch"))
@@ -265,15 +357,16 @@ def candidates(repo, *, gh: Optional[str] = "auto",
                 reason = f"branch {branch}: PR #{pr.number} {pr.state.lower()}"
             elif gone:
                 reason = f"branch {branch}: its upstream is gone"
-        elif sha and BL._git(repo, "merge-base", "--is-ancestor", sha,
-                             base).returncode == 0:
+        elif sha and _base_contains(repo, sha, base):
             reason = f"detached at a commit {base} contains"
         if not reason:
             idle = now - _last_activity(path)
             if idle > float(stale_days) * 86400:
                 reason = f"no change for {int(idle // 86400)} days"
         if not reason:
-            kept.append(Kept("worktree", path, "recent and not merged"))
+            why = ("it is detached at a commit " + base + " does not contain"
+                   if not branch else "recent and not merged")
+            kept.append(Kept("worktree", path, why))
             continue
         c = Candidate("worktree", path, sha, reason, path=path, branch=branch)
         cands.append(c)
@@ -304,7 +397,18 @@ def candidates(repo, *, gh: Optional[str] = "auto",
         after = ""
         if holders:
             removable = [p for p in holders if p in wt_cands]
-            if len(removable) != len(holders) or len(holders) != 1:
+            if len(removable) != len(holders):
+                # Held by a worktree the report keeps. Say so: a branch that
+                # vanishes from the list without a reason reads as "nothing
+                # here", and a person then cannot tell a merged branch from an
+                # unmerged one.
+                stay = [p for p in holders if p not in wt_cands]
+                kept.append(Kept("branch", name,
+                                 "it is checked out in " + ", ".join(stay)))
+                continue
+            if len(holders) != 1:
+                kept.append(Kept("branch", name,
+                                 "it is checked out in " + ", ".join(holders)))
                 continue
             after = removable[0]
         sha, up = refs[name]
@@ -415,7 +519,13 @@ def delete(repo, selected: Iterable[Candidate], *,
                 report.skipped.append((c.name, "the main checkout is never removed"))
                 continue
             if c.prunable or not os.path.isdir(c.path):
-                r = BL._git(repo, "worktree", "prune", "--expire=now")
+                # ONE entry, not `git worktree prune`: prune takes every
+                # prunable entry in the repository, planned or not. See
+                # :func:`_prunable_entry`.
+                why = _prunable_entry(repo, c.path)
+                if why:
+                    report.skipped.append((c.name, why))
+                    continue
             else:
                 if str(row.get("HEAD") or "") != c.sha:
                     report.skipped.append((c.name, "it moved since the listing"))
@@ -423,16 +533,24 @@ def delete(repo, selected: Iterable[Candidate], *,
                 if _changes(c.path):
                     report.skipped.append((c.name, "it has uncommitted changes now"))
                     continue
+                ignored = ignored_work(c.path)
+                if ignored:
+                    report.skipped.append((c.name, (
+                        "it holds ignored files no commit records now: "
+                        + ", ".join(ignored[:4]))))
+                    continue
                 from delfin.dashboard.worktree_use import in_use
                 busy = in_use([c.path]).get(c.path)
+                if not busy:
+                    busy = _session_hold(c.path) or _jobs_hold(c.path)
                 if busy:
                     report.skipped.append((c.name, busy))
                     continue
                 r = BL._git(repo, "worktree", "remove", c.path)
-            if r.returncode != 0:
-                report.skipped.append((c.name, (r.stderr or r.stdout).strip()
-                                       or "git worktree remove failed"))
-                continue
+                if r.returncode != 0:
+                    report.skipped.append((c.name, (r.stderr or r.stdout).strip()
+                                           or "git worktree remove failed"))
+                    continue
             removed_paths.add(c.path)
             undo = _undo_worktree(repo, c)
             entry = {"at": time.time(), "repo": str(repo), "kind": "worktree",
