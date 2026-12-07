@@ -57,13 +57,18 @@ module that must not import the product it grades) and the census cannot tell
 that from the tree.
 
 Determinism and cost: one ``ast.parse`` per file, no imports of the code it
-measures, no git, no network, no clock. ``CENSUS_SECONDS`` is the measured
-wall time on the tree this was written against (1374 files) and exists so a
-future slowdown shows up as a number rather than as a slow suite.
+measures, no git, no network, no clock. Measured on this tree (982 files,
+20001 units, after the frozen subtrees were excluded): 82 s end to end, of
+which the clone scan is the large part, because it decides the documented test
+itself (multiset share AND the symmetric sequence ratio) with no prefilter; a
+cheaper prefilter was measured dropping 175 pairs the test accepts. That is
+stated here rather than as a module constant because nothing read the constant,
+and a number with no reader is a number that goes stale unobserved.
 """
 from __future__ import annotations
 
 import ast
+import copy as copy_module
 import difflib
 import hashlib
 import re
@@ -78,6 +83,20 @@ from pathlib import Path
 #: thing it measures is the defect it reports.
 from delfin.agent import credflow
 
+#: Identifier splitting, imported not restated. The shell-segment name test used
+#: to match a regex against the whole name -- ``re.search("segments?|...")`` --
+#: which is a second, weaker splitter than the product's own: it cannot tell a
+#: word from a substring. Measured over all 18380 distinct function names in
+#: ``delfin/``, the token form accepts and rejects exactly the same 33 names as
+#: the regex did, so this is one implementation where there were two.
+from delfin.agent.exists_first import words
+
+#: The identifier words that name the job of splitting a shell line into
+#: commands. A word, not a substring: ``_segment_distance_sq`` is geometry and
+#: is excluded by the structural half, but the NAME test should not have to
+#: rely on that.
+_SEGMENT_WORDS = frozenset({"segment", "segments", "statement", "statements"})
+
 #: Smallest function, in normalised nodes, that is worth calling a clone.
 #: Below this a "duplicate" is a two-line accessor and the finding is noise:
 #: measured at floor 40 the tree held 169 clusters and 416 copies, most of
@@ -91,21 +110,28 @@ SIZE_FLOOR = 60
 #: 10 copies into one cluster instead of 45 pairwise findings.
 NEAR_RATIO = 0.90
 
-#: Directories whose copies are templated ON PURPOSE and are not findings.
-#: The benchmark accept modules must not import the product they grade, so the
-#: scaffolding they share with each other cannot be merged away; 13 of the 221
-#: clusters were exactly that. Named as a prefix rather than allowlisted cluster
-#: by cluster, because the next generated script would need a new row.
-EXCLUDED_PREFIXES: tuple[str, ...] = ("delfin/agent/pack/benchmark/",)
-
-#: Measured on this tree (1115 files, 22,090 units, benchmark tree excluded):
-#: 112 s end to end on a loaded 384-core host. Parsing and normalising is ~20 s;
-#: the clone scan is ~85 s, because it now decides the documented test itself
-#: (multiset share AND the symmetric sequence ratio) with no prefilter -- a
-#: cheaper prefilter was measured dropping 175 pairs the test accepts. It stays
-#: inside CI's 300 s per-test limit but the margin is not large, and the ratchet
-#: censuses this tree on every run, so this number is worth watching.
-CENSUS_SECONDS = 112
+#: Directory prefixes the census does not scan, and therefore cannot gate.
+#: Two different reasons are here, and each entry says which:
+#:
+#: * ``delfin/agent/pack/benchmark/`` -- the copies are templated ON PURPOSE.
+#:   The benchmark accept modules must not import the product they grade, so
+#:   the scaffolding they share with each other cannot be merged away; 13 of
+#:   the 221 clusters were exactly that.
+#: * ``delfin/manta/`` and ``delfin/weddell/`` -- frozen prototype code owned
+#:   by a different effort, whose merges this package's maintainers do not
+#:   decide. 53 of the 182 recorded clusters sat wholly inside ``delfin/manta/``
+#:   (measured), so a gate over them asked this package to schedule work on
+#:   another owner's paper code. ``delfin/weddell/`` is listed whether or not it
+#:   exists in a given tree: it is the same kind of tree, and a prefix that
+#:   matches nothing costs nothing.
+#:
+#: Named as a prefix rather than allowlisted cluster by cluster, because a
+#: generated script or a frozen module would each need a new row.
+EXCLUDED_PREFIXES: tuple[str, ...] = (
+    "delfin/agent/pack/benchmark/",
+    "delfin/manta/",
+    "delfin/weddell/",
+)
 
 #: Strings that name a provider a client talks to. A branch on one of these is
 #: the fork the project rule forbids: the client should be asked, not named.
@@ -124,6 +150,24 @@ PROVIDER_NAMES: tuple[str, ...] = (
 #: Methods whose string argument names a provider as a prefix, e.g.
 #: ``model.startswith("kit.")``.
 _PREFIX_METHODS = frozenset({"startswith", "endswith"})
+
+#: The separator inside a cluster's identity, in ONE place.
+#:
+#: A cluster's identity is its member set, and three things have to name that
+#: set the same way: ``Cluster.key`` (which the fixture and the allowlist
+#: record), the fixture row's text (``render``/``parse``) and anything that
+#: reads a key's members back (``_members``, used by ``_nearly_the_same``).
+#: They used three different separators -- ``" + "``, ``"|"`` and ``"|"`` --
+#: and the consequences were measured, not theorised: ``_members(key)``
+#: returned the whole key as one member, so a cluster that lost a copy was
+#: reported as NEW plus GONE instead of CHANGED, and an allowlist row written
+#: in the documented ``<a>|<b>`` shape matched nothing and made ``compare``
+#: raise "stale" for every row.
+#:
+#: ``"|"`` is the choice because it is what the fixture and the allowlist
+#: syntax already document and what every recorded row holds; changing the key
+#: to ``" + "`` would have rewritten 182 recorded rows for no gain.
+KEY_SEPARATOR = "|"
 
 #: The credential-name pattern is credflow's, not a second copy of it: the
 #: duplicate that used to live here matched anywhere in the name, so
@@ -168,6 +212,11 @@ def _body(fn: ast.AST) -> list[ast.stmt]:
     Removing only the first one left an inner docstring free to admit a
     member: 8 of the 29 ``heredoc_scan`` members were in that family because
     a docstring inside them said ``<<EOF``.
+
+    NESTED docstrings are stripped too (:func:`_strip_docstrings`). This walk
+    used to remove the leading one only, which left an inner def's prose free
+    to satisfy a predicate asked of the OUTER function: 9 of the 30
+    ``heredoc_scan`` members were in the family on a docstring alone.
     """
     out: list[ast.stmt] = []
     for stmt in list(getattr(fn, "body", []) or []):
@@ -176,6 +225,41 @@ def _body(fn: ast.AST) -> list[ast.stmt]:
             continue
         out.append(stmt)
     return out
+
+
+def _strip_docstrings(node: ast.AST) -> ast.AST:
+    """*node* with every bare-string statement removed, however deep.
+
+    A docstring is an ``Expr`` holding a string constant, and it is prose
+    wherever it sits: at the top of a function, at the top of a nested def, in
+    an ``if`` branch. The family predicates ask what a function DOES, so prose
+    must not be able to answer. Applied to a COPY for :func:`facts_of`; the
+    compared token sequence (:func:`_normalise`) already skips docstrings
+    through :func:`_body` and is deliberately not changed here, because the
+    recorded clone census was measured with that rule.
+
+    One predicate exception: a bare string that is the WHOLE body of a
+    function is still that function's docstring by Python's own rule, and is
+    removed like any other.
+    """
+    copy = copy_module.deepcopy(node)
+
+    def prune(holder: ast.AST) -> None:
+        for field_name, value in ast.iter_fields(holder):
+            if not isinstance(value, list):
+                continue
+            kept = [item for item in value
+                    if not (isinstance(item, ast.Expr)
+                            and isinstance(item.value, ast.Constant)
+                            and isinstance(item.value.value, str)
+                            and isinstance(item, ast.stmt))]
+            setattr(holder, field_name, kept)
+            for item in kept:
+                if isinstance(item, ast.AST):
+                    prune(item)
+
+    prune(copy)
+    return copy
 
 
 def _normalise(nodes: Iterable[ast.AST]) -> list[str]:
@@ -238,16 +322,12 @@ class Unit:
     path: str          #: ``delfin/x.py``
     leaf: str          #: the bare function name
     tokens: tuple[str, ...]
-    #: Per-statement fingerprints. Retained with a default because ``Unit`` is
-    #: constructed by callers outside this module (the suite builds units from
-    #: hand-written source); nothing in the scan reads it any more now that the
-    #: rare-statement anchor is gone, so a caller may omit it.
-    blocks: frozenset[str] = frozenset()
     #: The ``def`` node itself, so the family predicates read the body they
     #: were built from. Held here rather than re-resolved from the tree by
     #: qualified name: that lookup walked the whole file once per unit and
     #: cost 57 s of the census's 68 s (measured), for an answer the walk that
-    #: produced the unit already had.
+    #: produced the unit already had. Keyword-only in practice -- see the
+    #: ``node=`` call in :func:`units_of`.
     node: ast.AST | None = field(default=None, compare=False, repr=False)
 
     @property
@@ -270,7 +350,7 @@ class Cluster:
         Anchored by qualified NAME and never by position, because a line
         number is wrong the moment anyone inserts a line above it.
         """
-        return " + ".join(sorted(self.members))
+        return KEY_SEPARATOR.join(sorted(self.members))
 
 
 @dataclass(frozen=True)
@@ -294,14 +374,6 @@ class Census:
     forks: dict[str, int] = field(default_factory=dict)
     units: int = 0
     files: int = 0
-    #: The census cannot tell "this duplicate went away" from "this file is not
-    #: in this tree" by counting files, and the two answers are opposite: the
-    #: first wants the fixture row deleted, the second wants it left alone. A
-    #: tree measured as ``land/w183`` alone does not hold ``delfin/agent/
-    #: forge_watch.py`` at all, so its rows are not stale -- the tree is a
-    #: different, smaller tree. Recorded here so :func:`compare` can say which.
-    #: Empty for a census read back from a fixture, which has no tree to ask.
-    paths: frozenset[str] = frozenset()
 
     # -- what the ratchet compares -------------------------------------------
     def cluster_keys(self) -> set[str]:
@@ -322,33 +394,36 @@ class Census:
     def fork_counts(self) -> dict[str, int]:
         return dict(self.forks)
 
-    def has_file(self, path: str) -> bool:
-        """Whether this tree holds *path*, at all.
-
-        A census parsed from a fixture answers True: it has no tree to ask, and
-        inventing an absence there would suppress a stale row nobody could see.
-        """
-        return not self.paths or path in self.paths
-
 
 @dataclass
 class Difference:
-    """New duplication, and duplication that went away.
+    """What changed against the fixture, and which of it GATES.
 
-    Both directions matter and for different reasons: ``appeared`` is the
-    defect the ratchet exists to refuse, ``vanished`` is a stale fixture row
-    that would otherwise slowly turn the recorded number into a lie.
+    Only the clone clusters are findings. They are the one column the census
+    can prove from the tree itself: an identical normalised body, or two bodies
+    at or above ``NEAR_RATIO``, over a relation made transitive by union-find.
+
+    ``families_*`` and ``forks_*`` are REPORTED and not gated. Each is a guess
+    from a predicate that was measured to be weaker than the question it is
+    asked: the recorded ``credential_read`` family held
+    ``_ensure_orca_scratch_dir`` and ``dashboard.create_dashboard``, and
+    ``quote_state_scanner`` held ``skills._parse_frontmatter``, none of which
+    are the mechanism the family names. A fork count is a guess from a provider
+    NAME in one file, and ``delfin/agent/swarm/prior_art.py``'s ``resemblance``
+    already answers "is this the same mechanism" from the body and the rare
+    literals, mechanically and across revisions -- the same question, measured
+    rather than guessed.
+
+    Keeping a guess INSIDE the gate is worse than not gating: a finding a
+    reviewer cannot defend is a finding they silence by adding a fixture row,
+    and each row weakens every real one beside it.
     """
 
     clusters_appeared: list[Cluster] = field(default_factory=list)
     clusters_vanished: list[str] = field(default_factory=list)
+    #: Reported, never gated -- see the class docstring.
     families_appeared: list[str] = field(default_factory=list)
     families_vanished: list[str] = field(default_factory=list)
-    #: Recorded rows whose FILE this tree does not hold. Not a finding: the row
-    #: is right about the tree it was recorded on, and this tree is a smaller
-    #: one (a landing branch, before a merge brings the file in). Reported so
-    #: the silence is visible -- an unmeasured row, never a stale one.
-    families_absent: list[str] = field(default_factory=list)
     forks_increased: list[tuple[str, int, int]] = field(default_factory=list)
     forks_decreased: list[tuple[str, int, int]] = field(default_factory=list)
     #: Accepted clusters the reviewer allowed, as ``(key, reason)``. Printed
@@ -356,9 +431,12 @@ class Difference:
     allowed: list[tuple[str, str]] = field(default_factory=list)
 
     def __bool__(self) -> bool:
-        return bool(self.clusters_appeared or self.clusters_vanished
-                    or self.families_appeared or self.families_vanished
-                    or self.forks_increased or self.forks_decreased)
+        """Whether the ratchet FAILS: only a clone cluster can make it.
+
+        Deliberately not ``any(describe())``: every column is still printed,
+        and printing is not failing.
+        """
+        return bool(self.clusters_appeared or self.clusters_vanished)
 
     def describe(self) -> str:
         """One line per finding, naming names -- what a failure message quotes."""
@@ -384,9 +462,6 @@ class Difference:
             lines.append(f"NEW same-purpose duplicate: {member}")
         for member in self.families_vanished:
             lines.append(f"GONE family member, remove its fixture row: {member}")
-        for member in self.families_absent:
-            lines.append(f"family member not measured here, file is not in "
-                         f"this tree: {member}")
         for path, was, now in self.forks_increased:
             lines.append(f"NEW provider fork in {path}: {was} -> {now}")
         for path, was, now in self.forks_decreased:
@@ -403,19 +478,7 @@ class Difference:
 
 def _members(key: str) -> frozenset[str]:
     """The member names of a rendered cluster key."""
-    return frozenset(m for m in key.split("|") if m)
-
-
-def _member_path(member: str) -> str:
-    """The ``delfin/...`` file a family member row names.
-
-    A family member is ``family::path::qualname``; a clone member is
-    ``path::qualname``. The path is the field that ends in ``.py``.
-    """
-    for part in member.split("::"):
-        if part.endswith(".py"):
-            return part
-    return ""
+    return frozenset(m for m in key.split(KEY_SEPARATOR) if m)
 
 
 def _nearly_the_same(key: str, others: Iterable[str]) -> str | None:
@@ -493,10 +556,12 @@ def units_of(path: Path, tree: ast.Module, root: Path | str) -> Iterator[Unit]:
     10,636 reach the floor and the filter removed none of them wrongly (0
     violations).
 
-    The filter exists because normalising every function's body was 24 s of
-    the census's 38 s wall (profiled). A body is normalised twice on the way
-    -- once for the compared sequence and once per top-level statement for the
-    prefilter anchor -- and only bodies that can cluster are.
+    The filter exists because normalising a function's body to compare it is
+    the expensive half of the census, and only bodies that can cluster need it.
+    A body used to be normalised twice -- once for the compared sequence and
+    once per top-level statement for a rare-statement prefilter -- and that
+    prefilter is gone (it dropped 175 pairs the test accepts), so a body is now
+    normalised once.
     """
     base = Path(root)
     package = base / "delfin" if (base / "delfin").is_dir() else base
@@ -511,10 +576,11 @@ def units_of(path: Path, tree: ast.Module, root: Path | str) -> Iterator[Unit]:
                 body = _body(child)
                 if sum(1 for _ in ast.walk(child)) >= SIZE_FLOOR:
                     tokens = tuple(_normalise(body))
-                    # ``node=`` by keyword: the dataclass gained ``blocks``
-                    # before ``node``, and a positional call put the AST into
-                    # the wrong field, which left the family census with no
-                    # body to read and made every family disappear.
+                    # ``node=`` by keyword, never positionally: a field was
+                    # once inserted before ``node`` and a positional call put
+                    # the AST into the wrong field, which left the family
+                    # census with no body to read and made every family
+                    # disappear.
                     yield Unit(f"{rel}::{_qualify(prefix, child.name)}", rel,
                                child.name, tokens, node=child)
                 else:
@@ -668,20 +734,15 @@ def clone_clusters(units: Iterable[Unit], *,
         return long.startswith(short + ".")
 
     edges = _exact_edges(candidates)
+    # _near_pairs has ALREADY decided this pair by the same test: the multiset
+    # share over the union AND the symmetric sequence ratio at *ratio*. This
+    # loop used to recompute both SequenceMatcher ratios to ask the question a
+    # second time, which doubled the most expensive part of the census for an
+    # answer it had been handed.
     for i, j in _near_pairs(candidates, ratio):
         if _contained(i, j):
             continue
-        left, right = candidates[i], candidates[j]
-        # The sequence half of the test, made symmetric: ratio() is not
-        # symmetric, because its matching blocks are found greedily from the
-        # left while its denominator is order-free. Taking the worse direction
-        # makes the answer independent of which file the walk reached first.
-        first = difflib.SequenceMatcher(None, left.tokens, right.tokens,
-                                        autojunk=False).ratio()
-        swapped = difflib.SequenceMatcher(None, right.tokens, left.tokens,
-                                          autojunk=False).ratio()
-        if min(first, swapped) >= ratio:
-            edges.add((i, j))
+        edges.add((i, j))
 
     parent = list(range(len(candidates)))
 
@@ -758,7 +819,14 @@ class Facts:
 
 
 def facts_of(fn: ast.AST) -> Facts:
-    """One walk of *fn*'s own body, recording every family's evidence."""
+    """One walk of *fn*'s own body, recording every family's evidence.
+
+    The walk starts in :func:`_body`, so the function's own docstrings are
+    prose and not evidence. It used to start at *fn* itself, which made every
+    string constant in the ``def`` -- the docstring included -- count as
+    evidence, and put 9 of 30 ``heredoc_scan`` members in that family on a
+    docstring alone.
+    """
     calls: set[str] = set()
     strings: list[str] = []
     chars: set[str] = set()
@@ -799,7 +867,12 @@ def facts_of(fn: ast.AST) -> Facts:
                         loop_chars.add(inner.value)
             walk(child)
 
-    walk(fn)
+    # The stripped node, not ``fn`` itself: same walk as before, over a copy
+    # whose docstrings are gone. Walking the body STATEMENTS instead would
+    # start below the top-level ``for``/``while`` and stop counting it
+    # (measured: ``loops`` read 0 for a function whose only statement was a
+    # loop), which is a different question than the one asked here.
+    walk(_strip_docstrings(fn))
     return Facts(frozenset(calls), tuple(strings), frozenset(chars),
                  frozenset(loop_chars), frozenset(env_credentials), loops,
                  assigns_in_loop)
@@ -820,7 +893,9 @@ def _splits_shell_line(name: str, facts: Facts) -> bool:
     with shell syntax. A hand-written segmenter compiles a pattern and then
     splits with it, so the pattern has to be USED to split.
     """
-    if not re.search(r"(segments?|split_pipeline|statements?)", name, re.I):
+    parts = set(words(name))
+    if not (_SEGMENT_WORDS & parts
+            or {"split", "pipeline"} <= parts):
         return False
     if _SPLIT_PRIMITIVE & facts.calls:
         return True
@@ -999,21 +1074,12 @@ def census(root: Path | str) -> Census:
     clusters = clone_clusters(units)
     families = family_members(units)
     forks = collect_forks(files, root, trees)
-    base = Path(root)
-    top = (base if (base / "delfin").is_dir() else base.parent)
-    paths: set[str] = set()
-    for path in files:
-        try:
-            paths.add(path.relative_to(top).as_posix())
-        except ValueError:
-            paths.add(path.as_posix())
     return Census(
         clusters={c.key: c for c in clusters},
         families=families,
         forks=forks,
         units=len(units),
         files=len(files),
-        paths=frozenset(paths),
     )
 
 
@@ -1101,16 +1167,15 @@ def compare(now: Census, recorded: Census,
     now_members = now.family_keys()
     was_members = recorded.family_keys()
     diff.families_appeared = sorted(now_members - was_members)
-    # A recorded member whose FILE this tree does not hold is not a stale row:
-    # it is a row about a file that is not here. A landing branch before its
-    # merge is exactly that tree -- it lacks modules current main has -- and
-    # deleting the rows there would make the merged tree report them NEW.
-    for member in sorted(was_members - now_members):
-        path = _member_path(member)
-        if path and not now.has_file(path):
-            diff.families_absent.append(member)
-        else:
-            diff.families_vanished.append(member)
+    # Every vanished row is reported, whether or not this tree holds its file.
+    # An earlier version excused the ones whose file is missing, on the theory
+    # that a landing branch measured against a bigger tree's fixture should not
+    # be told to delete rows. From a tree on disk the two cases are the same
+    # observation -- the file is absent -- so the census could not honestly say
+    # which it had, and the exemption hid a real deletion as readily as it
+    # spared a branch. With families no longer gating, nothing needs saving and
+    # nothing is excused: the row is printed, and printing is not failing.
+    diff.families_vanished = sorted(was_members - now_members)
 
     for path, count in now.forks.items():
         was = recorded.forks.get(path, 0)
@@ -1157,16 +1222,23 @@ _HEADER = """\
 #                                             groups read back as one.
 #   family       <family>  <name>            one row per MEMBER of a
 #                                             same-purpose mechanism family --
-#                                             different code, one job.
+#                                             different code, one job. REPORTED
+#                                             ONLY: a family is a guess from a
+#                                             predicate and does not fail CI.
 #   fork         <count>   <file>            branches on a provider name in
-#                                             that file.
+#                                             that file. REPORTED ONLY.
 #
-# THE NUMBER MAY ONLY GO DOWN. A new clone cluster, a new member of a
-# recorded family, and a risen fork count each fail the test, which names
-# what appeared. A cluster that is merged, a family member that is deleted
-# and a fork that is removed each have to REMOVE their rows, because a
-# fixture row that no longer matches is a stale entry that would let the
-# number drift back up.
+# THE GATED NUMBER MAY ONLY GO DOWN, and the gate is the clone clusters. A new
+# clone cluster fails the test, which names every member; a cluster that was
+# merged away has to remove its row, because a fixture row that no longer
+# matches is a stale entry that would let the number drift back up.
+#
+# Family members and fork counts are RECORDED AND PRINTED, and never fail the
+# test. Their predicates were measured to admit functions that are not the
+# mechanism they name, and swarm/prior_art.py already answers "is this the same
+# mechanism" from the body's rare literals, mechanically and across revisions.
+# A row a reviewer cannot defend is a row they silence, and every silenced row
+# weakens the real findings beside it.
 #
 # Deliberately NOT recorded: the provider-fork count of a file that has none,
 # and any cluster below {floor} normalised nodes. A two-line accessor built
@@ -1190,7 +1262,7 @@ def render(cens: Census) -> str:
     for cluster in sorted(cens.clusters.values(),
                           key=lambda c: (-c.size, -len(c.members), c.key)):
         lines.append(f"clone-size\t{cluster.size}\t"
-                     + "|".join(sorted(cluster.members)))
+                     + KEY_SEPARATOR.join(sorted(cluster.members)))
     for family in sorted(cens.families.values(), key=lambda f: f.name):
         for name in family.members:
             lines.append(f"family\t{family.name}\t{name}")
@@ -1215,7 +1287,7 @@ def parse(text: str) -> Census:
                 size = int(value)
             except ValueError as exc:
                 raise CensusError(f"clone row has no size in {line!r}") from exc
-            members = tuple(sorted(m for m in name.split("|") if m))
+            members = tuple(sorted(m for m in name.split(KEY_SEPARATOR) if m))
             if len(members) < 2:
                 raise CensusError(
                     "a clone cluster needs two members to be duplication; "
@@ -1378,6 +1450,41 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
 
     if args.write:
+        # The number may only go DOWN, and this is the door it could go UP
+        # through. Measured before this guard: record a clean tree (0
+        # clusters), add a copied function, run `--write`, and it exited 0
+        # with the cluster recorded -- the ratchet was then green on a
+        # brand-new duplicate, and the person who adds a copy is the person
+        # who runs this command.
+        #
+        # So compare against the fixture and refuse to raise the GATED number
+        # (clusters and copies). Lowering it is what this command is FOR: a
+        # merge removes copies, and the frozen subtrees were excluded, so the
+        # number has to be recordable downwards. An absent fixture has nothing
+        # to compare with and records, which is how a tree gets its first one.
+        refused = ""
+        if fixture.exists():
+            try:
+                was = load(fixture)
+            except CensusError as exc:
+                print(f"dup: {exc}", file=__import__("sys").stderr)
+                return 2
+            grew = compare(now, was)
+            if grew.clusters_appeared:
+                refused = (
+                    "refusing to record: the clone census ROSE against "
+                    f"{fixture} -- the number may only go down.\n"
+                    + "\n".join(
+                        f"  cluster {c.size} nodes: "
+                        + ", ".join(sorted(c.members))
+                        for c in grew.clusters_appeared)
+                    + "\nA new duplicate is a defect to remove, not a row to "
+                      "add. If every cluster above IS a merge artefact, say so "
+                      "under '## Prior art' in the pull request instead of "
+                      "silencing the ratchet.")
+        if refused:
+            print(f"dup: {refused}", file=__import__("sys").stderr)
+            return 1
         fixture.write_text(render(now), encoding="utf-8")
         print(f"recorded {fixture}")
         return 0
@@ -1418,7 +1525,6 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 __all__ = [
-    "CENSUS_SECONDS",
     "Census",
     "CensusError",
     "Cluster",
