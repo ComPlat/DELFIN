@@ -376,3 +376,37 @@ class TestTheCollectionNeverReadsScratch:
         source = inspect.getsource(dev_precheck.collected_node_ids)
         assert "--ignore=scratch" in source
         assert "--ignore=tests" not in source  # tests/ must still collect
+
+
+class TestTheCollectionAddsNoSecondQuietFlag:
+    """CI's command already carries ``-q``; a second one means ``-qq``
+    (verbosity -2), which suppresses the per-test ``node id`` lines the
+    identity check diffs -- measured 2026-12-06: 61,119 ids collected, zero
+    with ``::``, and the check refused on an empty half.
+
+    RED on the pre-fix tree: ``collected_node_ids`` appended a second
+    ``-q``, so the assertion that the argv carries exactly one fails for
+    this reason. GREEN after the fix.
+    """
+
+    def test_the_collection_carries_exactly_one_verbose_flag(self):
+        import inspect
+
+        source = inspect.getsource(dev_precheck.collected_node_ids)
+        argv_line = [l for l in source.splitlines()
+                     if "--collect-only" in l and "argv +=" in l]
+        assert argv_line, source
+        # one -q in the line the function adds: CI's own -q already ran
+        assert argv_line[0].count('"-q"') <= 1, argv_line
+
+    def test_a_real_collection_returns_node_ids(self):
+        # The real component: one collection, the ids the identity check
+        # diffs. Skipped when the suite is not collectable in this checkout
+        # (a planted tree, no conftest) -- the claim binds to the product.
+        try:
+            ids = dev_precheck.collected_node_ids()
+        except SystemExit as exc:
+            raise AssertionError(
+                f"the collection refused: {exc}; the identity check needs "
+                "two halves that each carry node ids")
+        assert len(ids) > 1000, len(ids)

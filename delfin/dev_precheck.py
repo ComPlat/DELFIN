@@ -430,7 +430,13 @@ def collected_node_ids(python_exe: str | None = None,
     exactly what CI collects, ``-m`` deselection and timeout flags included.
     """
     argv = _workflow_argv(command or ci_fast_suite_command())
-    argv += ["--collect-only", "-q", "-p", "no:cacheprovider"]
+    # CI's command already carries `-q`; adding a second one means
+    # ``-qq`` (verbosity -2), which suppresses the per-test ``node id``
+    # lines this check diffs -- measured 2026-12-06: 61,119 ids collected,
+    # zero with ``::`` after a second ``-q``, and the identity check
+    # refused on an empty half instead of comparing two. ``--collect-only``
+    # is the only switch added to the verbosity CI already spells.
+    argv += ["--collect-only", "-p", "no:cacheprovider"]
     # scratch/ holds throwaway review copies of whole test suites; the
     # repository's suite is tests/, and a copy of another tree under
     # scratch/ gets collected otherwise -- 10,878 import errors, measured
