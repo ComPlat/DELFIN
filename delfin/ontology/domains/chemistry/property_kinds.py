@@ -9,7 +9,9 @@ temperature).
 Each kind declares the unit it is stated in when nothing says otherwise, and
 :class:`~delfin.ontology.core.registry.PropertyKind` derives its dimension from
 that unit rather than from a second declaration -- two places that disagree
-about a kind's dimension would both be "right".
+about a kind's dimension would both be "right". The units themselves are the
+chemistry pack's own codes, registered in :mod:`.units`; this module is
+imported after it (see :mod:`delfin.ontology.domains.chemistry`).
 
 ``external`` records the external vocabulary term where one is KNOWN, for the
 mapping table the draft's section 6 asks for. It is empty for every kind here,
@@ -40,82 +42,74 @@ PROPERTY_KINDS = (
         "The zero-point energy correction."),
     PropertyKind(
         "gibbs_energy", "[Eh]",
-        "The Gibbs free energy at a stated temperature, without the "
-        "electronic energy unless the kind says so.",
-    ),
+        "The Gibbs free energy at a stated temperature, INCLUDING the "
+        "electronic energy. This is ORCA's 'Final Gibbs free energy' line: "
+        "it is the energy a reaction or a cycle is considered at, so adding "
+        "the electronic energy to it again would count it twice."),
     PropertyKind(
         "enthalpy", "[Eh]",
-        "The enthalpy at a stated temperature.",
-    ),
+        "The enthalpy at a stated temperature, INCLUDING the electronic "
+        "energy, for the same reason as gibbs_energy."),
     # ---- excited states --------------------------------------------------
     PropertyKind(
         "s1_energy", "eV",
-        "The energy of the first singlet excited state, relative to S0.",
-    ),
+        "The energy of the first singlet excited state, relative to S0."),
     PropertyKind(
         "t1_energy", "eV",
-        "The energy of the lowest triplet state, relative to S0.",
-    ),
+        "The energy of the lowest triplet state, relative to S0."),
     PropertyKind(
         "delta_e_st", "eV",
         "The singlet-triplet gap E(S1) - E(T1). Derived from the S1 and T1 "
-        "energies of ONE method; the rule that enforces that is step 3.",
-    ),
+        "energies of ONE calculation; rule_delta_e_st_from_one_calculation "
+        "enforces it."),
     PropertyKind(
         "soc", "cm-1",
         "A spin-orbit coupling matrix element. cm-1 is ORCA's own unit for "
-        "it, which is why it is not stated in an energy unit here.",
-    ),
+        "it, which is why it is not a kind of molar energy here."),
     # ---- rates -----------------------------------------------------------
     PropertyKind(
         "k_risc", "s-1",
-        "The reverse intersystem crossing rate constant, T1 -> S1.",
-    ),
+        "The reverse intersystem crossing rate constant, T1 -> S1."),
     PropertyKind(
         "k_isc", "s-1",
-        "The intersystem crossing rate constant, S1 -> T1.",
-    ),
+        "The intersystem crossing rate constant, S1 -> T1."),
     PropertyKind(
         "k_r", "s-1",
         "A radiative rate constant (fluorescence k_F or phosphorescence "
-        "k_P), as the ESD module reports it.",
-    ),
+        "k_P), as the ESD module reports it."),
     # ---- electrochemistry ------------------------------------------------
     PropertyKind(
         "redox_potential", "V",
         "A redox potential against a NAMED reference electrode in a NAMED "
         "solvent. The electrode is the property's ``reference`` field, never "
         "part of the unit: 'V vs SHE' and 'V vs Fc/Fc+' are one unit and two "
-        "different results.",
-    ),
+        "different results."),
     PropertyKind(
         "pka", "1",
         "A pKa. Dimensionless, and stated with the reference acid and the "
-        "solvent it was computed relative to.",
-    ),
+        "solvent it was computed relative to."),
     # ---- vibrations and spectra ------------------------------------------
     PropertyKind(
         "imaginary_mode_count", "1",
         "How many imaginary vibrational modes a structure has. The one "
-        "quantity in this list whose zero is meaningful.",
-    ),
+        "quantity in this list whose zero is meaningful."),
     PropertyKind(
         "wavenumber", "cm-1",
-        "A vibrational mode's wavenumber.",
-    ),
+        "A vibrational mode's wavenumber. Held in the same dimension as a "
+        "molar energy because that is what ORCA prints and what every "
+        "conversion in DELFIN assumes; see domains/chemistry/units.py."),
     # ---- response properties ---------------------------------------------
     PropertyKind(
-        "beta_hrs", "1",
-        "The hyper-Rayleigh scattering first hyperpolarisability. DELFIN "
-        "reports it in atomic units and in esu; ``1`` here means the value "
-        "carries its unit in its own conditions, because the two esu "
-        "conventions DELFIN writes (10^-30 esu and plain esu) differ by 30 "
-        "orders of magnitude and a table entry would have to pick one.",
-    ),
+        "beta_hrs", "C^3 m^3 J-2",
+        "The hyper-Rayleigh scattering first hyperpolarisability, in the SI "
+        "product C^3 m^3 J^-2. DELFIN usually prints it in its atomic unit "
+        "(e^3 a0^3 Eh^-2 = 3.206e-53 C^3 m^3 J^-2) and also quotes esu; all "
+        "three are CONDITIONS of the property, never its unit, because a bare "
+        "'a.u.' does not say which atomic unit and the two esu conventions in "
+        "use differ by 30 orders of magnitude."),
     PropertyKind(
         "dipole_moment", "D",
-        "The magnitude of the molecular dipole moment.",
-    ),
+        "The magnitude of the molecular dipole moment."),
 )
 
 #: The kinds decision E2 names for the first two reference specialists.

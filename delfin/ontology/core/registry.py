@@ -41,12 +41,10 @@ from dataclasses import MISSING, dataclass, field, fields, is_dataclass
 import types
 from typing import Any, Dict, Tuple, Union, get_type_hints
 
+from . import identifier as identifier_mod
 from . import rules as rules_mod
 from . import units
-from .quantity import QUANTITY_SCHEMA, Quantity as _Quantity
-
-#: The JSON Schema of a Quantity, referenced by every class that has one.
-_QUANTITY_REF = "#/$defs/Quantity"
+from .quantity import quantity_schema, Quantity as _Quantity
 
 
 @dataclass(frozen=True)
@@ -83,8 +81,8 @@ class PropertyKind:
 class VocabularyMapping:
     """One term's mapping to an external vocabulary.
 
-    The draft's section 6: InChI/InChIKey for identity, CHEMINF for
-    computational-chemistry terms, UCUM for units, PROV for provenance. A
+    The draft's section 6: the identity standards a domain registers, its
+    own term vocabulary, UCUM for units, PROV for provenance. A
     mapping is recorded, not enforced -- DELFIN builds no RDF -- so that an
     export (step 5) has a table to read and a reviewer can check that the
     claim about a standard is the standard's own term.
@@ -107,6 +105,18 @@ class Registry:
     _rules: Dict[str, rules_mod.Rule] = field(default_factory=dict, repr=False)
     _mappings: Dict[str, VocabularyMapping] = field(default_factory=dict, repr=False)
 
+    def _refuse_if_sealed(self, what: str) -> None:
+        """Refuse a registration after :meth:`seal`.
+
+        Sealing publishes the schemas; a later registration would be in the
+        enumeration and out of every schema -- the half-registered state
+        ``seal`` exists to make impossible.
+        """
+        if self._sealed:
+            raise RuntimeError(
+                f"{self.name}: cannot register {what} after the registry is "
+                "sealed; register everything, then seal once")
+
     # -- registration -------------------------------------------------------
 
     def register_class(self, kind: str, cls: type) -> type:
@@ -117,6 +127,7 @@ class Registry:
         and the ambiguity would surface as a wrong schema rather than an
         error.
         """
+        self._refuse_if_sealed(f"the class {kind!r}")
         if kind in self._classes:
             raise ValueError(f"{self.name}: kind {kind!r} is already registered")
         if not is_dataclass(cls):
@@ -126,6 +137,7 @@ class Registry:
 
     def register_kind(self, kind: PropertyKind) -> PropertyKind:
         """Register one property kind; a duplicate name is refused."""
+        self._refuse_if_sealed(f"the property kind {kind.name!r}")
         if kind.name in self._kinds:
             raise ValueError(
                 f"{self.name}: property kind {kind.name!r} is already registered")
@@ -135,6 +147,7 @@ class Registry:
     def register_rule(self, rule: rules_mod.Rule) -> rules_mod.Rule:
         """Register one rule; a duplicate name is refused, a bad target is not
         (a rule may name a kind registered later)."""
+        self._refuse_if_sealed(f"the rule {rule.name!r}")
         if rule.name in self._rules:
             raise ValueError(f"{self.name}: rule {rule.name!r} is already registered")
         self._rules[rule.name] = rule
@@ -142,11 +155,29 @@ class Registry:
 
     def register_mapping(self, mapping: VocabularyMapping) -> VocabularyMapping:
         """Register one term's mapping; the key is ``"<vocabulary>:<term>"``."""
+        self._refuse_if_sealed(f"the mapping {mapping.term!r}")
         key = f"{mapping.vocabulary}:{mapping.term}"
         if key in self._mappings:
             raise ValueError(f"{self.name}: mapping {key!r} is already registered")
         self._mappings[key] = mapping
         return mapping
+
+    def register_unit(self, unit: units.UnitDef) -> units.UnitDef:
+        """Register a unit code this domain needs into the core's one table.
+
+        The registry keeps no table of its own -- two would disagree the first
+        time one was updated -- so this delegates to
+        :func:`delfin.ontology.core.units.register_unit`."""
+        self._refuse_if_sealed(f"the unit {unit.code!r}")
+        return units.register_unit(unit)
+
+    def register_identifier_scheme(
+            self, scheme: identifier_mod.IdentifierScheme
+    ) -> identifier_mod.IdentifierScheme:
+        """Register an identifier scheme this domain needs; delegates to
+        :func:`delfin.ontology.core.identifier.register_scheme`, one table."""
+        self._refuse_if_sealed(f"the identifier scheme {scheme.name!r}")
+        return identifier_mod.register_scheme(scheme)
 
     def seal(self) -> "Registry":
         """Derive every registered class's schema and check rule targets.
@@ -155,7 +186,8 @@ class Registry:
         schema references other registered classes by name and a rule may
         name a kind declared after it. Sealing twice is refused: a schema
         derived against a half-registered registry is the defect this exists
-        to prevent, and re-sealing would hide that it happened.
+        to prevent, and re-sealing would hide that it happened. Every
+        ``register_*`` refuses to run after this, for the same reason.
         """
         if self._sealed:
             raise RuntimeError(f"{self.name}: the registry is already sealed")
@@ -200,8 +232,7 @@ class Registry:
         Both a class kind and a property kind are accepted: the result gate
         asks about the properties of an entity and about the entity itself.
         """
-        return tuple(r for r in self._rules.values()
-                     if r.applies_to == kind and r.applies_to == kind)
+        return tuple(r for r in self._rules.values() if r.applies_to == kind)
 
     def class_for(self, kind: str) -> type:
         """The registered dataclass for ``kind``; ``KeyError`` when absent."""
@@ -228,8 +259,29 @@ class Registry:
         return schema
 
     def schemas(self) -> dict:
-        """Every class's schema, keyed by kind, plus the shared Quantity def."""
-        return {kind: self.schema(kind) for kind in sorted(self._classes)}
+        """The whole schema DOCUMENT: every class and Quantity under ``$defs``.
+
+        One document, because a ``$ref`` pointing at ``#/$defs/<kind>`` is only
+        resolvable inside the document that carries those ``$defs``. The
+        earlier shape returned the classes alone and emitted no ``$defs``, so
+        every reference in it was dangling -- and a validator skips a reference
+        it cannot resolve, which means the nested object went unvalidated while
+        the schema still read as a description of it.
+        """
+        defs: Dict[str, Any] = {"Quantity": quantity_schema()}
+        for kind in sorted(self._classes):
+            defs[kind] = self.schema(kind)
+        document: Dict[str, Any] = {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "title": f"{self.name} ontology",
+            "$defs": defs,
+        }
+        if self._classes:
+            # The document's own entry point. Every class stays reachable
+            # through $defs, so naming one here does not hide the others.
+            document["anyOf"] = [{"$ref": f"#/$defs/{kind}"}
+                                 for kind in sorted(self._classes)]
+        return document
 
     def _schema_for(self, kind: str, cls: type) -> dict:
         """Derive one class's schema from its dataclass fields."""
@@ -293,7 +345,9 @@ class Registry:
         # A Quantity, either by identity or by the annotation's own name.
         name = getattr(annotation, "__name__", str(annotation))
         if name == "Quantity":
-            return dict(QUANTITY_SCHEMA)
+            # A reference, not a copy: `schemas()` emits the `$defs` this
+            # points at, so the Quantity is described once.
+            return {"$ref": "#/$defs/Quantity"}
         if name in self._classes:
             return {"$ref": f"#/$defs/{name}"}
         if name in _PRIMITIVE_BY_NAME:
