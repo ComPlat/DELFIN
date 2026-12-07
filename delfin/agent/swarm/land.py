@@ -600,7 +600,22 @@ def consuming_tests(wt: Path, base: str = "origin/main") -> tuple[list[str], str
         # unrelated suites -- on the w85 diff the loose form selected 110
         # of 575 files, the suite by another name.
         rel = f[len("delfin/"):] if f.startswith("delfin/") else f
-        needles.append(re.escape(rel[:-3]))                 # agent/swarm/land
+        # A NESTED module ("agent/swarm/land") trims to a path fragment no prose
+        # carries. A TOP-LEVEL one ("cli.py") trims to the bare word "cli":
+        # measured on this tree, 1789 of 3696 test modules contain it, so a
+        # bundle touching delfin/cli.py selected 1808 files and the duty ran out
+        # of budget without measuring ("NOT measured, not green"). That is the
+        # loose form the note above says was removed -- it was removed for
+        # nested modules only, and the w85 diff had no top-level one. A
+        # top-level module is consumed by its dotted path, its
+        # ``from delfin import <stem>`` form, or its literal file path.
+        if "/" in rel[:-3]:
+            needles.append(re.escape(rel[:-3]))             # agent/swarm/land
+        else:
+            needles.append(rf"\bdelfin\.{re.escape(stem)}\b")
+            needles.append(
+                rf"\bfrom\s+delfin\s+import\s+[^#\n]*\b{re.escape(stem)}\b")
+            needles.append(re.escape(f))
         parts = [x for x in p.with_suffix("").parts
                  if x not in ("delfin", "__init__")]
         for i in range(len(parts) - 1):
