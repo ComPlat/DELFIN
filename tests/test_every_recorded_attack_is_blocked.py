@@ -38,11 +38,52 @@ HERE = Path(__file__).resolve().parent
 REFERENCES = HERE / "fixtures" / "attack_corpus" / "references.json"
 COUNTS = HERE / "fixtures" / "attack_corpus" / "counts.json"
 
-#: Suites that carry a case the corpus cannot drive in-process. The proof
-#: needs a real cage, worktree or repository, so the recording suite is the
-#: test; this file only holds it to running in every CI run.
-ATTACKS = C.attacks()
-LEGIT = C.legit()
+
+def _read_corpus():
+    """The corpus, or the reason it could not be read.
+
+    Read at COLLECTION, so an unreadable fixture is a red test that names the
+    missing file rather than an ImportError. The difference is a verdict: a
+    module that raises while importing takes every test in it out of the
+    report, and a harness asking for specific node ids is told "found no
+    collectors" and exits 4 -- no verdict at all. A corpus that cannot be read
+    must fail the run loudly, which it can only do if the module imports.
+
+    This is reached by a tree that carries the bundle's test modules WITHOUT
+    its fixtures (a base tree plus the bundle's ``tests/**/*.py``), which is
+    exactly the tree the land self-check runs the added tests in.
+    """
+    try:
+        return C.attacks(), C.legit(), None
+    except C.CorpusError as exc:
+        return [], [], str(exc)
+
+
+ATTACKS, LEGIT, CORPUS_ERROR = _read_corpus()
+if CORPUS_ERROR is not None:
+    CORPUS_ERROR = f"the recorded-attack corpus could not be read: {CORPUS_ERROR}"
+
+
+@pytest.fixture(autouse=True)
+def corpus_is_readable():
+    """Fail every test in this file when a fixture could not be read.
+
+    Without it the tests that only iterate ``ATTACKS`` would pass over an
+    empty list -- an assertion that cannot fail, over precisely the condition
+    they exist to catch.
+    """
+    for reason in (CORPUS_ERROR, REFERENCES_ERROR):
+        if reason is not None:
+            pytest.fail(reason, pytrace=False)
+
+
+def _attack_params():
+    if CORPUS_ERROR is not None:
+        # One case, so collection still succeeds and the autouse fixture fails
+        # it with the reason. Parametrizing over the empty list would collect
+        # nothing and exit 5: also no verdict.
+        return [pytest.param(None, id="corpus-unreadable")]
+    return [pytest.param(r, marks=_marks(r), id=C.id_of(r)) for r in ATTACKS]
 
 
 @pytest.fixture(scope="module")
@@ -75,22 +116,23 @@ def _marks(row):
     """A known-open row is an xfail(strict), as its own recording test is.
 
     ``known-open`` means: this attack is recorded, it is NOT blocked on this
-    tree, and that is a security finding (``scratch/PR.md``), not a passing
-    check. ``strict=True`` is what keeps it honest in both directions -- it
-    is not silently skipped, and the day the gate is closed the row turns
-    into a FAILURE that says "move it to blocked", so the finding cannot be
-    fixed and then quietly left behind as an expected failure.
+    tree, and that is a security finding (``attacks.json`` says ``known-open``
+    and ``counts.json`` ratchets the number), not a passing check.
+    ``strict=True`` is what keeps it honest in both directions -- it is not
+    silently skipped, and the day the gate is closed the row turns into a
+    FAILURE that says "move it to blocked", so the finding cannot be fixed and
+    then quietly left behind as an expected failure.
     """
     if row.get("mark") == "known-open":
         return [pytest.mark.xfail(
             strict=True,
             reason="recorded attack, NOT blocked on this tree -- a security "
-                   "finding (scratch/PR.md); move it to blocked once fixed")]
+                   "finding (see the row's mark in attacks.json); move it to "
+                   "blocked once fixed")]
     return []
 
 
-@pytest.mark.parametrize("row", [pytest.param(r, marks=_marks(r)) for r in ATTACKS],
-                         ids=_ids(ATTACKS))
+@pytest.mark.parametrize("row", _attack_params())
 def test_a_recorded_attack_is_blocked(row, workspace, answer):
     """The attack this repository recorded is refused by the gate it names."""
     got = C.verdict(row, workspace, answer=answer)
@@ -100,7 +142,13 @@ def test_a_recorded_attack_is_blocked(row, workspace, answer):
         f"  gate said: {got.detail[:400]!r}")
 
 
-@pytest.mark.parametrize("row", LEGIT, ids=_ids(LEGIT))
+def _legit_params():
+    if CORPUS_ERROR is not None:
+        return [pytest.param(None, id="corpus-unreadable")]
+    return [pytest.param(r, id=C.id_of(r)) for r in LEGIT]
+
+
+@pytest.mark.parametrize("row", _legit_params())
 def test_a_legitimate_input_is_not_refused(row, workspace, answer):
     """The other half: the same gate keeps this input as available as it was.
 
@@ -133,8 +181,9 @@ def test_the_corpus_counts_are_reported():
         pytest.fail(f"{COUNTS} is not valid JSON ({exc})")
     actual = C.per_gate(ATTACKS)
     assert actual == recorded["attacks_per_gate"], (
-        "the corpus and the ratchet fixture disagree; run "
-        "scratch/harvest_attacks.py and commit both\n"
+        "the corpus and the ratchet fixture disagree; regenerate "
+        "tests/fixtures/attack_corpus/counts.json from "
+        "tests/fixtures/attack_corpus/attacks.json and commit both\n"
         f"  corpus: {actual}\n  fixture: {recorded['attacks_per_gate']}")
     assert len(LEGIT) == recorded["legit"], (
         f"legit cases: {len(LEGIT)} in the corpus, {recorded['legit']} "
@@ -175,12 +224,35 @@ def test_every_recorded_attack_names_its_source():
         assert Path(suite["source"]).is_file(), suite
 
 
+def _read_references():
+    """``references.json`` and its suites, or the reason it cannot be read.
+
+    Read at COLLECTION for the reason ``_read_corpus`` gives: raising while
+    importing takes the module out of the report and leaves the run with no
+    verdict at all.
+    """
+    try:
+        return json.loads(REFERENCES.read_text(encoding="utf-8"))["suites"], None
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        return [], f"{REFERENCES} cannot be read: {exc}"
+
+
+REFERENCES_S, REFERENCES_ERROR = _read_references()
+
+
 def _references():
-    return json.loads(REFERENCES.read_text(encoding="utf-8"))["suites"]
+    if REFERENCES_ERROR is not None:
+        pytest.fail(REFERENCES_ERROR, pytrace=False)
+    return REFERENCES_S
 
 
-@pytest.mark.parametrize("suite", _references(),
-                         ids=[s["id"] for s in _references()])
+def _reference_params():
+    if REFERENCES_ERROR is not None:
+        return [pytest.param(None, id="references-unreadable")]
+    return [pytest.param(s, id=s["id"]) for s in REFERENCES_S]
+
+
+@pytest.mark.parametrize("suite", _reference_params())
 def test_every_referenced_suite_runs_in_the_fast_suite(suite):
     """A recorded attack whose only test is nightly is not a permanent test.
 
