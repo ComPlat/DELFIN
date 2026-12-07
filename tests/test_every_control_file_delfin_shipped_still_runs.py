@@ -113,22 +113,11 @@ def test_every_template_in_the_history_still_validates():
     if not history:
         pytest.skip("no repository history here; the templates kept beside this test are checked above")
 
-    wanted = len(_templates())
-    if len(history) < wanted:
-        # The history is readable but thinner than the fixtures: this tree was
-        # built without the commits the templates came from (a shallow clone,
-        # an exported tree, or a single synthetic commit). That says nothing
-        # about DELFIN's product code, so it is not this test's claim to fail:
-        # the completeness of the history is a property of the checkout, and
-        # the product claim below is still asserted on every template the
-        # checkout does hold. CI checks out with full history (`fetch-depth: 0`).
-        pytest.skip(f"this checkout holds {len(history)} of the {wanted} template revisions; "
-                    "the history is too shallow to check them all")
-
     refused = {name: validate_control_text(_filled(text), converts_smiles=False)
                for name, text in history}
     refused = {name: errors for name, errors in refused.items() if errors}
 
+    assert len(history) >= len(_templates()), "the history holds fewer templates than the fixtures"
     assert sorted(refused) == sorted(BROKEN_ON_THE_DAY), (
         "a template DELFIN shipped is no longer accepted: "
         + "; ".join(f"{n}: {e[:1]}" for n, e in refused.items()))
