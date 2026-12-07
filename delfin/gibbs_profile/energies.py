@@ -38,9 +38,9 @@ from collections import Counter
 from typing import Dict, Iterable, Mapping, Optional, Sequence, Tuple
 
 from .types import (
-    HARTREE_TO_KCAL, KCAL_TO_KJ, SMALL_IMAG_CM, GibbsProfileError, Kind,
-    Profile, ProfilePoint, Route, SpeciesRecord, concentration_shift_kcal,
-    standard_state_shift_kcal,
+    HARTREE_TO_KCAL, KCAL_TO_KJ, SMALL_IMAG_CM, STANDARD_STATES,
+    GibbsProfileError, Kind, Profile, ProfilePoint, Route, SpeciesRecord,
+    concentration_shift_kcal, standard_state_shift_kcal,
 )
 
 #: The route's ``energy`` values and what each one reads a fragment's G from.
@@ -233,76 +233,104 @@ def _balance_refusal(state, reference, by_key: Mapping[str, SpeciesRecord],
 # --------------------------------------------------------------------------
 # refusals and warnings
 
-def _check_route(route: Route, by_key: Mapping[str, SpeciesRecord]) -> None:
-    """Every refusal of the contract that can be judged before any energy.
+def route_problems(route: Route, records: Iterable[SpeciesRecord]) -> list:
+    """Every reason this route cannot be priced from these records; ``[]`` ok.
 
-    Each one is a route that would produce a *plausible* profile of a
-    different question, which is why they refuse instead of warning.
+    One list, used twice: :func:`build_profile` turns it into a refusal (the
+    first problem, raised), and ``route.validate_route`` hands it to the
+    person who is editing the YAML. The rules live here and only here, so
+    "the file is valid" and "the profile builds" cannot drift apart -- a
+    second copy of these checks is how a route passes the check and then
+    refuses to draw.
+
+    Each problem is a route that would produce a *plausible* profile of a
+    different question, which is why it is a refusal and not a warning.
     """
+    problems: list[str] = []
+    by_key = records_by_key(records)
     if not route.states:
-        raise GibbsProfileError("route defines no states")
+        return ["route defines no states"]
     names = [state.name for state in route.states]
     if len(set(names)) != len(names):
         seen, dups = set(), []
         for name in names:
-            if name in seen:
+            if name in seen and name not in dups:
                 dups.append(name)
             seen.add(name)
-        raise GibbsProfileError(
-            f"route defines state(s) twice: {', '.join(sorted(set(dups)))}")
-    try:
-        reference = route.state(route.reference)
-    except GibbsProfileError as exc:
-        raise GibbsProfileError(
+        problems.append(
+            f"route defines state(s) twice: {', '.join(sorted(dups))}")
+
+    reference = next((s for s in route.states
+                      if s.name == route.reference), None)
+    if reference is None:
+        problems.append(
             f"route reference {route.reference!r} is not a state of the "
-            f"route ({exc})") from exc
-    if not reference.computed:
-        raise GibbsProfileError(
+            f"route")
+    elif not reference.computed:
+        problems.append(
             f"route reference {reference.name!r} has no fragments; a "
             f"reference must be a computed state")
 
     for pathway in route.pathways:
+        if not pathway.states:
+            problems.append(f"pathway {pathway.label!r} has no states")
         for name in pathway.states:
             if name not in names:
-                raise GibbsProfileError(
+                problems.append(
                     f"pathway {pathway.label!r} uses state {name!r}, which "
                     f"the route does not define")
 
+    known = ", ".join(sorted(by_key)[:6]) + (", ..." if len(by_key) > 6 else "")
     for state in route.states:
         for key in state.fragments:
             if key not in by_key:
-                raise GibbsProfileError(
+                problems.append(
                     f"state {state.name!r} names fragment {key!r}, which is "
-                    f"not among the records read (known keys: "
-                    f"{', '.join(sorted(by_key)[:6])}"
-                    f"{', ...' if len(by_key) > 6 else ''})")
-        if state.kind is Kind.TS and len(state.fragments) != 1:
-            raise GibbsProfileError(
+                    f"not among the records read (known keys: {known})")
+        if state.kind is Kind.TS and len(state.fragments) > 1:
+            problems.append(
                 f"transition state {state.name!r} has "
-                f"{len(state.fragments)} fragment(s); a saddle is one "
-                f"structure, so a TS state is one fragment (and a TS that "
-                f"was never computed has none)")
+                f"{len(state.fragments)} fragments; a saddle is one "
+                f"structure, so a TS state is one fragment")
+        if state.kind is not Kind.TS and not state.fragments:
+            problems.append(
+                f"state {state.name!r} is a {state.kind.value} with no "
+                f"fragments; only a transition state may be left uncomputed")
 
-    if route.standard_state not in ("1atm", "1M"):
-        raise GibbsProfileError(
+    if route.standard_state not in STANDARD_STATES:
+        problems.append(
             f"route standard_state {route.standard_state!r} is not one of "
-            f"('1atm', '1M')")
+            f"{STANDARD_STATES}")
     if route.concentrations and route.standard_state != "1M":
-        raise GibbsProfileError(
-            f"route gives concentrations ({', '.join(sorted(route.concentrations))})"
-            f" while standard_state is {route.standard_state!r}; a "
-            f"concentration is measured against 1 M, so it needs "
-            f"standard_state: 1M")
+        problems.append(
+            f"route gives concentrations "
+            f"({', '.join(sorted(route.concentrations))}) while "
+            f"standard_state is {route.standard_state!r}; a concentration is "
+            f"measured against 1 M, so it needs standard_state: 1M")
     for key in route.concentrations:
         if key not in by_key:
-            raise GibbsProfileError(
+            problems.append(
                 f"concentrations name fragment {key!r}, which is not among "
                 f"the records read")
-    for key in route.single_points:
+    if route.energy not in ENERGIES:
+        problems.append(f"route energy {route.energy!r} is not one of {ENERGIES}")
+    for key, single_point in route.single_points.items():
         if key not in by_key:
-            raise GibbsProfileError(
+            problems.append(
                 f"single_points name fragment {key!r}, which is not among "
                 f"the records read")
+        if single_point not in by_key:
+            problems.append(
+                f"single_points pair {key!r} with {single_point!r}, which is "
+                f"not among the records read")
+    return problems
+
+
+def _check_route(route: Route, by_key: Mapping[str, SpeciesRecord]) -> None:
+    """Refuse a route :func:`route_problems` has something to say about."""
+    problems = route_problems(route, by_key.values())
+    if problems:
+        raise GibbsProfileError(problems[0])
 
 
 def _check_temperatures(route: Route, used: Sequence[SpeciesRecord]) -> None:
