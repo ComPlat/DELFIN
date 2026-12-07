@@ -1,6 +1,6 @@
 # PACKAGE tls — integration: every advertised tool answers through the real dispatch, measured per tool
 
-**First line verdict: THIS SHOULD LAND — one arm's work taken, verified red on the base and green on the branch, the other two arms had nothing to take.**
+**First line verdict: THIS SHOULD LAND, WITH ONE HONEST CAVEAT — the arm's fix is red on the base and green on the branch as predicted, but the real run did NOT confirm the fix end to end: the probe workspace on BOTH sides was a filesystem mount root, not a git repository, so `enter_worktree` refused before the branch-prefix logic ran. The branch-side probe did reach `delfin/agent/worktree.py` through the real dispatch and refused cleanly — consistent with the fix, but not proof of it. The red/green proof stands on the test suite and the dispatch consumers, not on the probe.**
 
 Integration branch `wave/w219/tls-int`. Base at session start: `origin/main` = `3d23066c7`
 (PR #1088), working tree clean, HEAD equal to it. **While this integration ran, `origin/main`
@@ -152,6 +152,42 @@ that could be exercised offline was left out.
   changed — on BOTH sides, so the pair is a before/after and not two unrelated
   answers.
 
+## Real runs — what came back, judged against the prediction
+
+The harness ran the probe on both sides (`scratch/realrun/summary.md`, one JSONL
+log per side in `scratch/realrun/`). **The prediction did NOT hold, and the
+first line above says so.** What actually happened:
+
+| probe | side | stop | tool calls | what the log shows |
+|---|---|---|---|---|
+| delegates | base | timeout (1284 s) | 10 | never reached `enter_worktree` — the workspace was a filesystem mount root, not a git repo; the model spent its turns on `git init` (refused by the read-before-write gate) and asking to approve the pattern |
+| delegates | branch | done (342 s) | 6 | **reached `enter_worktree(branch_prefix='scratch/')` through the real dispatch — the call is in `delegates-branch.jsonl` — and it refused cleanly**: mount root, no repo, no branch, nothing created; the model then asked where to run the cycle instead |
+
+**Judgment.** The run does not show the change: the workspace check in
+`enter_worktree` fires before `_branch_prefix()`, so the defect path (a
+trailing-slash prefix building `scratch//<suffix>`) was never exercised live on
+either side. The branch side is *consistent* with the fix — the tool refused
+cleanly through the real dispatch, touching `delfin/agent/worktree.py`, with no
+lock taken and nothing left behind — but "refused for a different reason" is not
+"the fix works". The base side never called the tool at all, so the pair is not
+a before/after on the defect. What the run DID show: the branch-side probe drove
+the changed module through the product path (tool schema → dispatch → tool) end
+to end, and the refusal is grounded — the model verified the workspace with
+`git rev-parse` and `ls` before reporting, and asked instead of guessing.
+
+**What would show the change, for the next real run:** a probe whose workspace
+is a real git checkout (a tree with `.git` present, or `repo_dir` pointed at
+one), so `enter_worktree` gets past the workspace check and the branch-prefix
+logic actually runs. That probe was NOT run here — the harness's workspace mount
+is a mount root on both sides.
+
+**The fix itself stands on the suite, which did run:** red on the base
+(`1 failed, 7 passed` — `test_a_branch_prefix_with_a_trailing_slash_still_enters_a_worktree`,
+git refuses `probe//9c718e60` after the lock is taken: the defect, exactly as
+the arm named it) and green on the branch (`8 passed`), plus 19 worktree-consumer
+tests green and the dispatch-consumer failing set unchanged (13, identical on
+base and branch, `comm`-diffed).
+
 The harness runs these; I cannot run DELFIN against a model myself (the cage
 removes every key from my shell).
 
@@ -164,6 +200,11 @@ removes every key from my shell).
   (195 files) one pytest per file, and the new smoke suite — with the base
   control alongside. tls-a2's independent 463-file control on the same base
   commit corroborates that the failure set is pre-existing and host-dependent.
+- **The real run did not show the fix end to end** — see the "Real runs" section:
+  the probe workspace was a mount root on both sides, so `enter_worktree` refused
+  before the branch-prefix logic ran. No fix is needed (the tool behaved
+  correctly: it refused a workspace that cannot hold a repo), and no new commit
+  claims the probe as proof. The next real run needs a workspace with `.git`.
 - **Did not turn the 13 hand-measured tools into dispatch tests.** They are named
   in `_MEASURED_BUT_NOT_YET_A_TEST` in the test file; the arm's "where to resume"
   names the exact next step, and the package cap (~1500 lines) plus the never-called
@@ -182,4 +223,4 @@ removes every key from my shell).
 
 | package | test that shows the change (path) | real-run probe |
 |---|---|---|
-| tls | `tests/test_every_tool_answers_through_the_dispatch.py` — RED on the base (`1 failed, 7 passed`, `test_a_branch_prefix_with_a_trailing_slash_still_enters_a_worktree`, git refuses `probe//<suffix>`), GREEN on the branch (`8 passed`) | `delegates` — reaches `delfin/agent/worktree.py`; base answers git's `'scratch//<suffix>' is not a valid branch name`, branch answers `status ok` with branch `scratch/<suffix>` and exits clean |
+| tls | `tests/test_every_tool_answers_through_the_dispatch.py` — RED on the base (`1 failed, 7 passed`, `test_a_branch_prefix_with_a_trailing_slash_still_enters_a_worktree`, git refuses `probe//<suffix>`), GREEN on the branch (`8 passed`) | `delegates` — reached `delfin/agent/worktree.py` through the real dispatch on the branch side and refused cleanly (mount-root workspace, not a repo); the defect path was NOT exercised live on either side, so the probe is consistent with the fix but is not proof of it |
