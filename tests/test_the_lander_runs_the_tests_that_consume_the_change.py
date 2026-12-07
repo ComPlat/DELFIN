@@ -383,3 +383,81 @@ def test_the_composed_lander_brief_says_the_duty_and_names_the_verb():
     assert "TEST DUTY" in brief
     assert "FULL test suite once" not in brief
     assert "full suite is CI's" in brief or "FULL test suite is CI's" in brief
+
+
+@pytest.fixture
+def tests_only_tree(tmp_path, monkeypatch):
+    """A member worktree whose branch changes ONLY ``tests/``, and deletes one.
+
+    The field case (2026-12-07, this wave's lander): a bundle that replaces one
+    repo-wide invariant suite with another touches nothing under ``delfin/``,
+    so ``consuming_tests`` takes its tests-only path. ``git diff --name-only``
+    lists the DELETED file, which the branch's ``tests/`` no longer holds, and
+    pytest aborts the whole selection with exit 4 -- the duty then reports no
+    verdict at all.
+    """
+    wt = tmp_path / "wt"
+    (wt / "scratch").mkdir(parents=True)
+    (wt / "delfin").mkdir()
+    (wt / "tests").mkdir()
+    env = {"GIT_AUTHOR_NAME": "person", "GIT_AUTHOR_EMAIL": "person@example.org",
+           "GIT_COMMITTER_NAME": "person",
+           "GIT_COMMITTER_EMAIL": "person@example.org",
+           "GIT_CONFIG_GLOBAL": str(tmp_path / "gitconfig"),
+           "HOME": str(tmp_path), "PATH": os.environ["PATH"]}
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+    _git("init", "-q", "-b", "main", cwd=wt)
+    (wt / "scratch" / ".gitignore").write_text("*\n")
+    (wt / "delfin" / "__init__.py").write_text("")
+    (wt / "tests" / "test_replaced.py").write_text(_BASE_TEST)
+    (wt / "tests" / "test_kept.py").write_text(_BASE_TEST)
+    _git("add", "-A", cwd=wt)
+    _git("commit", "-qm", "base", cwd=wt)
+    _git("update-ref", "refs/remotes/origin/main", "HEAD", cwd=wt)
+    # The branch: deletes one test, adds another, touches no product module.
+    _git("rm", "-q", "tests/test_replaced.py", cwd=wt)
+    (wt / "tests" / "test_added.py").write_text(_NEW_TEST)
+    _git("add", "-A", cwd=wt)
+    _git("commit", "-qm", "replace a suite", cwd=wt)
+    return {"root": tmp_path, "wt": wt}
+
+
+def test_a_deleted_test_is_not_handed_to_the_run(tests_only_tree, monkeypatch):
+    """The SELECTION names a deleted suite; the RUN is not handed it.
+
+    Two contracts meet here and they are not the same one. The selection keeps
+    the deleted name, because naming a removal is what lets a reader see it
+    (``landcheck.removed_invariants`` reports it as a finding of its own). The
+    pytest argv cannot take it: the file is not in the branch's tree, so pytest
+    aborts the whole run with exit 4 and the duty reports no verdict at all.
+
+    This drives ``land.test_duty`` -- the function the land stage runs -- and
+    reads the argv it hands to the run, so it measures the change rather than
+    re-deriving the filter. The input that makes it fail: the run gets the
+    selection verbatim, and ``tests/test_replaced.py`` is in that argv although
+    the branch deleted it. Measured on this wave's bundle as "the report has no
+    test case for a selection of 51 (exit 4); nothing was measured".
+    """
+    seen: dict[str, list[str]] = {}
+
+    def fake_run(cmd, tree, *, env=None, timeout=1800, write=()):
+        side = "base" if "duty-base" in str(tree) else "branch"
+        seen[side] = [c for c in cmd if c.startswith("tests/")]
+        xml = Path(next(c for c in cmd if c.startswith("--junitxml="))
+                   .split("=", 1)[1])
+        _junit(xml, [("tests.test_x", "test_ok")])
+        class R:
+            returncode = 0
+            stdout = ""
+            stderr = ""
+        return R()
+
+    monkeypatch.setattr(pr_bot, "run_branch_code", fake_run)
+    got = pr_bot.test_duty(tests_only_tree["wt"], "origin/main")
+    branch_argv = seen.get("branch") or []
+    # The removed suite is named by the selection, so a reader learns of it...
+    assert "tests/test_replaced.py" in got["tests"], got["tests"]
+    # ...and it is not handed to the run, which is what made pytest exit 4.
+    assert "tests/test_replaced.py" not in branch_argv, branch_argv
+    assert "tests/test_added.py" in branch_argv, branch_argv

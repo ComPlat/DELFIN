@@ -1040,6 +1040,22 @@ def test_duty(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = 
                 "tests": [], "seconds": round(time.monotonic() - started, 1),
                 "pre_existing": [], "own": [], "recorded": False}
 
+    # The SELECTION keeps a file the branch DELETED: that is what names the
+    # removal to a reader, and ``landcheck.removed_invariants`` reports it as a
+    # finding of its own. The RUN cannot take it -- pytest aborts the whole
+    # selection with exit 4 ("file or directory not found"), and the duty then
+    # reports no verdict rather than a measured one. Measured on a tests-only
+    # bundle that replaces one invariant suite with another: "the report has no
+    # test case for a selection of 51 (exit 4); nothing was measured". So the
+    # argv is what gets the existence guard, not the selection.
+    runnable = [t for t in tests if (Path(wt) / t).is_file()]
+    if not runnable:
+        return {"ok": False, "why": ("every selected test file is absent from "
+                                     "the branch's tree, so there is nothing to "
+                                     "run"), "tests": tests,
+                "seconds": round(time.monotonic() - started, 1),
+                "pre_existing": [], "own": [], "recorded": False}
+
     def cases(report: Path) -> dict[str, str]:
         got: dict[str, str] = {}
         root = ET.parse(report).getroot()
@@ -1061,7 +1077,7 @@ def test_duty(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = 
     try:
         run_branch_code([PYCI, "-m", "pytest", "-q", "-p", "no:cacheprovider",
                          *harness_pytest_args(report_dir, wt),
-                         f"--junitxml={branch_report}", *tests],
+                         f"--junitxml={branch_report}", *runnable],
                         wt, timeout=timeout, write=[report_dir])
         if not _junit_counts(branch_report)[0]:
             return {"ok": False,
@@ -1072,9 +1088,14 @@ def test_duty(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = 
         try:
             _archive_tree(Path(wt), base, Path(base_tree))
             base_report = Path(report_dir) / "base.xml"
+            # The base tree is its own archive: a file the branch deleted is
+            # still THERE, and measuring it there is the control that says the
+            # removal changed an outcome. So each side is filtered by its own
+            # tree, not by the branch's.
+            on_base_side = [t for t in tests if (Path(base_tree) / t).is_file()]
             run_branch_code([PYCI, "-m", "pytest", "-q", "-p", "no:cacheprovider",
                              *harness_pytest_args(report_dir, base_tree),
-                             f"--junitxml={base_report}", *tests],
+                             f"--junitxml={base_report}", *on_base_side],
                             base_tree, timeout=timeout, write=[report_dir])
             if not _junit_counts(base_report)[0]:
                 return {"ok": False,
