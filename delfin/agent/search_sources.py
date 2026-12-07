@@ -123,9 +123,22 @@ def terms(text: str) -> list[str]:
 # quotes and sent "s optimisation of my unpublished Ru complex isn" to the
 # public issue search (review 2026-12-06).
 _QUOTED = re.compile(r"(?<!\w)[\"'`]([^\"'`]{3,200})[\"'`](?!\w)")
+# -- the one search vocabulary -------------------------------------------------
+#
+# Four lists, one section, and a role written next to each. They used to be
+# scattered over the file under three spellings of two ideas (``_ERROR_WORDS``,
+# ``_CODE_WORDS``, ``CODE_WORDS``) plus a fifth copy of the error words inside
+# ``_CODE_QUESTION_WORDS``' regex, so adding ``fails`` in one of them left the
+# other four saying no. Each list still answers a DIFFERENT question, and that
+# is deliberate: they are not merged into one set, because two of the gates
+# below are narrower than the words in them on purpose (see
+# ``CODE_QUESTION_WORDS``).
+
 #: What an error message or a program's own output looks like: a line that
 #: names an error, an abort, or a missing file, in the words programs use.
-_ERROR_WORDS = frozenset({
+#: Asked by ``error_words`` / ``error_query`` -- the query a program's tracker
+#: is narrowed to.
+ERROR_WORDS = frozenset({
     "error", "errors", "failed", "failure", "fatal", "abort", "aborted",
     "terminated", "crash", "crashed", "exception", "traceback", "segfault",
     "warning", "denied", "refused", "unable", "cannot", "invalid",
@@ -133,12 +146,45 @@ _ERROR_WORDS = frozenset({
     "killed", "missing", "unknown", "unsupported", "overflow", "underflow",
 })
 #: A keyword a person writes when asking how to get something DONE, in the
-#: words of a manual's headings rather than of prose.
-_CODE_WORDS = frozenset({
+#: words of a manual's headings rather than of prose. Asked by ``error_query``
+#: as the second half of what an error question narrows to.
+MESSAGE_WORDS = frozenset({
     "keyword", "keywords", "block", "input", "output", "syntax", "flag",
     "option", "options", "setting", "settings", "command", "commandline",
     "example", "examples", "restart", "exit", "exitcode", "status", "log",
 })
+#: The words that make a question one for the places about code: a language,
+#: a tool, or a file format, as a person names one. Asked by ``names_code`` --
+#: GitHub's REPOSITORY search is asked only for a question naming one of these.
+CODE_WORDS = frozenset("""
+api bash c c++ clang cmake code compile compiler conda cpp csharp docker
+fortran git github golang java javascript json julia jupyter kernel lua make
+makefile matlab module numpy pandas package perl php pip pytest python regex
+rst rust rscript ruby script shell slurm sphinx sql swift tar tcl tmux tsv
+ubuntu virtualenv wsl yaml zsh
+""".split())
+#: The NARROWER set ``code_question`` uses for Stack Overflow and for GitHub's
+#: repository search. Deliberately not ``ERROR_WORDS``: ``invalid``,
+#: ``converged``, ``missing``, ``terminated`` and ``unknown`` are ordinary
+#: words in a chemistry question, and asking the programming places about
+#: "invalid geometry" or a "missing basis set" put a private compound in front
+#: of two more third parties (measured 2026-12-05). What a TOKEN adds -- a
+#: dotted or underscored name, a path, a flag, a call -- is
+#: ``_CODE_QUESTION_TOKEN`` below.
+CODE_QUESTION_WORDS = frozenset("""
+api abort aborted bash compile compiler crash crashed crashes error errors
+exception failed fails import module python script segfault segmentation
+traceback undefined errno warning
+""".split())
+#: Phrases, not words: matched as alternatives of the same regex. ``stacktrace``
+#: is one token and ``stack trace`` two -- the single regex this list replaced
+#: (``stack ?trace``) matched both, and dropping either would send a traceback
+#: question to a general index instead of a place that answers it.
+_CODE_QUESTION_PHRASES = ("stack trace", "stacktrace")
+#: Built from the list above, so the regex cannot drift from it.
+_CODE_QUESTION_WORDS_RE = re.compile(
+    r"\b(?:" + "|".join(sorted(CODE_QUESTION_WORDS | set(_CODE_QUESTION_PHRASES),
+                               key=len, reverse=True)) + r")\b", re.IGNORECASE)
 
 
 def error_text(text: str) -> str:
@@ -163,11 +209,11 @@ def error_words(text: str) -> list[str]:
     """The content words of *text* that say what went wrong, in order.
 
     ``terms`` already drops the stopwords, and that matters here: ``not`` sits
-    in both ``STOPWORDS`` and ``_ERROR_WORDS``, so counting the raw word set
+    in both ``STOPWORDS`` and ``ERROR_WORDS``, so counting the raw word set
     made "why is my ORCA job not starting" read as an error question whose
     query is the single word ``not``.
     """
-    return [w for w in terms(text) if w in _ERROR_WORDS]
+    return [w for w in terms(text) if w in ERROR_WORDS]
 
 
 def carries_error_text(text: str) -> bool:
@@ -203,7 +249,7 @@ def error_query(text: str) -> str:
     quoted = error_text(text)
     if quoted:
         return quoted
-    words = [w for w in terms(text) if w in _ERROR_WORDS or w in _CODE_WORDS]
+    words = [w for w in terms(text) if w in ERROR_WORDS or w in MESSAGE_WORDS]
     return " ".join(words[:6])
 
 
@@ -475,21 +521,14 @@ def undeclared_host_reason(url: str) -> Optional[str]:
             f"({', '.join(search_hosts())})")
 
 
-#: Words that say "this is a programming question", the only ones that send a
-#: query to GitHub. Measured 2026-12-05: every question reached GitHub, so a
-#: compound name or a method question left the building for a code host that
-#: had nothing to say about it.
-CODE_WORDS = frozenset("""
-api bash c c++ clang cmake code compile compiler conda cpp csharp docker
-fortran git github golang java javascript json julia jupyter kernel lua make
-makefile matlab module numpy pandas package perl php pip pytest python regex
-rst rust rscript ruby script shell slurm sphinx sql swift tar tcl tmux tsv
-ubuntu virtualenv wsl yaml zsh
-""".split())
-
-
 def names_code(words) -> bool:
-    """True when *words* name a programming language, tool or file format."""
+    """True when *words* name a programming language, tool or file format.
+
+    The list is ``CODE_WORDS`` in the vocabulary section at the top of this
+    module -- one list, in one place. Measured 2026-12-05: every question
+    reached GitHub, so a compound name or a method question left the building
+    for a code host that had nothing to say about it.
+    """
     return bool(set(words) & CODE_WORDS)
 
 
@@ -1074,19 +1113,18 @@ def metasearch(query: str, timeout_s: float, max_results: int = 6) -> list[dict]
 
 # -- asking them together --------------------------------------------------------
 
-#: What makes a question a code question: an error word, or a token that only
-#: code has (a dotted or underscored name, a path, a flag, a call).
-_CODE_QUESTION_WORDS = re.compile(
-    r"\b(?:error|errors|exception|traceback|segfault|segmentation|abort(?:ed)?|"
-    r"crash(?:es|ed)?|failed|fails|warning|undefined|errno|stack ?trace|"
-    r"compile|compiler|import|module|python|bash|script|api)\b", re.IGNORECASE)
+#: What makes a question a code question: a word from ``CODE_QUESTION_WORDS``
+#: (built into its regex in the vocabulary section above), or a token that
+#: only code has -- a dotted or underscored name, a path, a flag, a call.
+#: ``stack trace`` used to be matched as ``stack ?trace``, which also matched
+#: the two words apart; it is one phrase in the list now.
 _CODE_QUESTION_TOKEN = re.compile(r"[A-Za-z_][\w]*(?:[._:/][\w]+)+|(?<!\w)--?[A-Za-z][\w-]*|\w+\(\)")
 
 
 def code_question(query: str) -> bool:
     """Whether *query* reads like a question about code or an error message."""
     q = query or ""
-    return bool(_CODE_QUESTION_WORDS.search(q) or _CODE_QUESTION_TOKEN.search(q))
+    return bool(_CODE_QUESTION_WORDS_RE.search(q) or _CODE_QUESTION_TOKEN.search(q))
 
 
 def gather(query: str, fetch: Callable, timeout_for: Callable[[], Optional[float]],
