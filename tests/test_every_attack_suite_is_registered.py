@@ -157,11 +157,6 @@ def _linked_test(entry: dict) -> str:
     return str(entry.get("link", ""))
 
 
-def _gap_rows() -> list[dict]:
-    """The entries that record an attack class with no covering test yet."""
-    return [e for e in _index()["suites"] if e.get("gap")]
-
-
 def test_the_population_rule_still_sees_the_suites():
     """A glob or a parse that stopped matching must not read as 'all clear'."""
     suites = attack_suites()
