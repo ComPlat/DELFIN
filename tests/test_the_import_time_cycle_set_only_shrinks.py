@@ -33,7 +33,25 @@ from pathlib import Path
 
 import pytest
 
-from delfin.agent import import_map
+try:
+    from delfin.agent import import_map
+except ImportError:  # a tree without the module: every test below must FAIL
+    class _MissingModule:
+        """Stands in for a module this tree does not have.
+
+        A raising proxy rather than ``pytest.importorskip``: a skip would let
+        this file report "not applicable" on a tree that simply lacks the
+        ratchet, and green-by-absence is the result this file exists to make
+        impossible. ``mypy``/``ruff`` see the name bound either way, so the
+        tests below are unchanged.
+        """
+
+        def __getattr__(self, name):
+            raise AssertionError(
+                "delfin.agent.import_map does not exist on this tree, so the "
+                "import-time cycle ratchet cannot be measured or exercised")
+
+    import_map = _MissingModule()
 
 ROOT = Path(__file__).resolve().parents[1]
 
