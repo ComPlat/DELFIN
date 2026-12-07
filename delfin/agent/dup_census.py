@@ -374,21 +374,37 @@ class Census:
 
 @dataclass
 class Difference:
-    """New duplication, and duplication that went away.
+    """What changed against the fixture, and which of it GATES.
 
-    Both directions matter and for different reasons: ``appeared`` is the
-    defect the ratchet exists to refuse, ``vanished`` is a stale fixture row
-    that would otherwise slowly turn the recorded number into a lie.
+    Only the clone clusters are findings. They are the one column the census
+    can prove from the tree itself: an identical normalised body, or two bodies
+    at or above ``NEAR_RATIO``, over a relation made transitive by union-find.
+
+    ``families_*`` and ``forks_*`` are REPORTED and not gated. Each is a guess
+    from a predicate that was measured to be weaker than the question it is
+    asked: the recorded ``credential_read`` family held
+    ``_ensure_orca_scratch_dir`` and ``dashboard.create_dashboard``, and
+    ``quote_state_scanner`` held ``skills._parse_frontmatter``, none of which
+    are the mechanism the family names. A fork count is a guess from a provider
+    NAME in one file, and ``delfin/agent/swarm/prior_art.py``'s ``resemblance``
+    already answers "is this the same mechanism" from the body and the rare
+    literals, mechanically and across revisions -- the same question, measured
+    rather than guessed.
+
+    Keeping a guess INSIDE the gate is worse than not gating: a finding a
+    reviewer cannot defend is a finding they silence by adding a fixture row,
+    and each row weakens every real one beside it.
     """
 
     clusters_appeared: list[Cluster] = field(default_factory=list)
     clusters_vanished: list[str] = field(default_factory=list)
+    #: Reported, never gated -- see the class docstring.
     families_appeared: list[str] = field(default_factory=list)
     families_vanished: list[str] = field(default_factory=list)
-    #: Recorded rows whose FILE this tree does not hold. Not a finding: the row
-    #: is right about the tree it was recorded on, and this tree is a smaller
-    #: one (a landing branch, before a merge brings the file in). Reported so
-    #: the silence is visible -- an unmeasured row, never a stale one.
+    #: Recorded rows whose FILE this tree does not hold. Not a finding and not
+    #: a stale row: the row is right about the tree it was recorded on, and
+    #: this tree is a smaller one (a landing branch, before a merge brings the
+    #: file in). Printed so the silence is visible.
     families_absent: list[str] = field(default_factory=list)
     forks_increased: list[tuple[str, int, int]] = field(default_factory=list)
     forks_decreased: list[tuple[str, int, int]] = field(default_factory=list)
@@ -397,9 +413,12 @@ class Difference:
     allowed: list[tuple[str, str]] = field(default_factory=list)
 
     def __bool__(self) -> bool:
-        return bool(self.clusters_appeared or self.clusters_vanished
-                    or self.families_appeared or self.families_vanished
-                    or self.forks_increased or self.forks_decreased)
+        """Whether the ratchet FAILS: only a clone cluster can make it.
+
+        Deliberately not ``any(describe())``: every column is still printed,
+        and printing is not failing.
+        """
+        return bool(self.clusters_appeared or self.clusters_vanished)
 
     def describe(self) -> str:
         """One line per finding, naming names -- what a failure message quotes."""
