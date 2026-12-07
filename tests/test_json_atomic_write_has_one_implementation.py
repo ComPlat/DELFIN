@@ -39,9 +39,10 @@ REPO = Path(delfin.__file__).resolve().parent
 
 #: How many temp-then-replace writers exist outside the helper.  Measured
 #: at the commit this ratchet was added: 55 on the base this package
-#: started from, 40 after the migration below.  It may only go DOWN; lower
-#: it whenever a copy is migrated, and never raise it.
-MAX_COPIES_OUTSIDE_HELPER = 40
+#: started from, 38 after the migration below (capacity._mark_unknown
+#: moved too, review of #1114).  It may only go DOWN; lower it whenever a
+#: copy is migrated, and never raise it.
+MAX_COPIES_OUTSIDE_HELPER = 38
 
 
 # --- the helper's crash safety ---------------------------------------------
@@ -311,3 +312,45 @@ def test_the_ratchet_sees_a_copy_written_in_the_other_spelling(tmp_path,
                         tmp_path / "delfin")
     copies = _temp_replace_writers(tmp_path / "delfin")
     assert any("new_writer.py" in c for c in copies), copies
+
+
+def test_a_writer_that_used_json_dump_keeps_ascii_bytes(tmp_path):
+    """Thirteen writers used json.dump's default ensure_ascii=True; through
+    the helper they must still write \\u00e4 for an umlaut, or a reader that
+    decodes with the locale reads a different file (review of #1114)."""
+    from delfin.agent.swarm import rework
+    target = tmp_path / "r.json"
+    SF.write_json_atomic(target, {"note": "Bür\u2014o"}, indent=1,
+                         ensure_ascii=True)
+    raw = target.read_bytes()
+    assert raw.isascii(), raw
+    assert b"\\u00fc" in raw and b"\\u2014" in raw, raw
+    # CONTROL: the helper's own default keeps UTF-8 for its first callers.
+    SF.write_json_atomic(target, {"note": "Bür"}, indent=1)
+    assert "ü".encode() in target.read_bytes()
+
+
+#: The writers that used json.dump (ensure_ascii=True) before they moved to
+#: the helper: each call keeps the flag, so their bytes did not change.
+_ASCII_WRITERS = (
+    "agent/loops.py", "agent/refusal_memory.py", "agent/remote_gate.py",
+    "agent/repair.py", "agent/scheduler.py", "agent/swarm/autoscale.py",
+    "agent/swarm/capacity.py", "agent/swarm/landcheck.py",
+    "agent/swarm/rework.py", "dashboard/kept_agent_sessions.py",
+    "dashboard/turn_record.py", "dashboard/window_state.py",
+    "tools/chain_state.py",
+)
+
+
+@pytest.mark.parametrize("rel", _ASCII_WRITERS)
+def test_each_migrated_json_dump_writer_keeps_ensure_ascii(rel):
+    import ast
+    tree = ast.parse((REPO / rel).read_text(encoding="utf-8"))
+    calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)
+             and getattr(n.func, "id", getattr(n.func, "attr", "")) == "write_json_atomic"]
+    assert calls, rel
+    for c in calls:
+        flag = [k for k in c.keywords if k.arg == "ensure_ascii"]
+        assert flag and getattr(flag[0].value, "value", None) is True, (
+            f"{rel}:{c.lineno} writes through the helper without "
+            "ensure_ascii=True: its bytes change for non-ASCII text")

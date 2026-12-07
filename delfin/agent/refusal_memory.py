@@ -304,7 +304,7 @@ class RefusalMemory:
             # is small. A store that cannot be written must never fail the
             # refusal it records, so the swallow stays here, at the caller
             # that decided it -- the helper raises for its other callers.
-            write_json_atomic(self.store, self.to_dict(), indent=None,
+            write_json_atomic(self.store, self.to_dict(), ensure_ascii=True, indent=None,
                               default=str)
         except Exception:
             # Memory is a convenience: a store that cannot be written

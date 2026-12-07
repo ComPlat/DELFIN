@@ -101,7 +101,7 @@ def _write(path: Path, payload: dict) -> None:
         os.chmod(directory, 0o700)
     except OSError:
         pass
-    write_json_atomic(path, payload, indent=1)
+    write_json_atomic(path, payload, ensure_ascii=True, indent=1)
 
 
 def arm(session_id: str, workspace: str, settings: Optional[dict] = None, *,

@@ -87,7 +87,7 @@ def _write(kid: str, root: str) -> str:
     try:
         _own_directory(directory)
         path = record_path(kid, root=directory)
-        write_json_atomic(path, payload, indent=1, chmod_after=0o600)
+        write_json_atomic(path, payload, ensure_ascii=True, indent=1, chmod_after=0o600)
     except OSError:
         # A record that cannot be written costs the turn its protection,
         # never the turn itself.

@@ -475,7 +475,7 @@ class ChainState:
             "work_dir": str(self.work_dir),
             "steps": [s.to_dict() for s in self.steps],
         }
-        write_json_atomic(self.state_path, data, indent=2, default=str)
+        write_json_atomic(self.state_path, data, ensure_ascii=True, indent=2, default=str)
 
 
 # ---------------------------------------------------------------------------

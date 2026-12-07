@@ -64,7 +64,7 @@ def mark(kid: str, windowless: bool, *, root: str = "") -> None:
         directory = root or RECORD_DIR
         os.makedirs(directory, mode=0o700, exist_ok=True)
         write_json_atomic(path, {"kernel_id": str(kid), "host": _hostname(),
-                                 "since": time.time()}, indent=None)
+                                 "since": time.time()}, ensure_ascii=True, indent=None)
     except OSError:
         pass
 

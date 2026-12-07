@@ -363,7 +363,7 @@ def write_record(run: str, tid: str, result: dict) -> bool:
     if path is None:
         return False
     try:
-        write_json_atomic(path, result, indent=1, sort_keys=True,
+        write_json_atomic(path, result, ensure_ascii=True, indent=1, sort_keys=True,
                           newline=True)
         return True
     except OSError:

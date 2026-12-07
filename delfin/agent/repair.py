@@ -206,7 +206,7 @@ def _atomic_write_json(path: Path, data: dict) -> None:
     before the mechanism moved to ``state_file``; a doctor backup compared
     against the file it replaced would otherwise see a formatting diff.
     """
-    write_json_atomic(path, data, indent=2, sort_keys=True, newline=True)
+    write_json_atomic(path, data, ensure_ascii=True, indent=2, sort_keys=True, newline=True)
 
 
 def _say(on_line, line: str) -> None:

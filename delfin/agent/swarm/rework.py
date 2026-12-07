@@ -240,7 +240,7 @@ def write_record(pr: int | str, verdict: str, findings, *, branch: str = "",
 
 def _write_private(target: Path, rec: dict) -> None:
     """``rec`` to ``target`` atomically, 0600, never linked through."""
-    write_json_atomic(target, rec, indent=1, newline=True)
+    write_json_atomic(target, rec, ensure_ascii=True, indent=1, newline=True)
 
 
 def plan(rec: dict) -> list[dict]:

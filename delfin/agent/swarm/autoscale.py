@@ -121,7 +121,7 @@ def _load() -> dict:
 
 
 def _save(st: dict) -> None:
-    write_json_atomic(_state_file(), st, indent=None)
+    write_json_atomic(_state_file(), st, ensure_ascii=True, indent=None)
 
 
 def _append(row: dict) -> None:

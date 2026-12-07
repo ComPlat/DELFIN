@@ -134,7 +134,8 @@ def write_json_atomic(path: str | Path, data: Any, *,
                       mode: int = 0o600, indent: int = 2,
                       default: Any = None, sort_keys: bool = False,
                       newline: bool = False, fsync_dir: bool = False,
-                      chmod_after: int | None = None) -> None:
+                      chmod_after: int | None = None,
+                      ensure_ascii: bool = False) -> None:
     """Write *data* as JSON so the file is never seen half-written.
 
     A temporary file in the same directory, then a rename: a reader
@@ -163,6 +164,10 @@ def write_json_atomic(path: str | Path, data: Any, *,
       wider mode; ``None`` (the default) means the temporary file's mode
       is the only mode the write sets, which is what ``os.replace``
       inherits;
+    * *ensure_ascii* is ``json.dumps``' own flag: a writer that used
+      ``json.dump`` with its default (True) keeps writing ``\\u00e4`` for
+      ``ä``, so a reader that decodes with the locale still reads the file
+      (13 of the migrated writers, review of #1114);
     * *fsync_dir* makes the rename itself durable, for a caller whose
       readers are on another host sharing the home directory.
 
@@ -176,7 +181,7 @@ def write_json_atomic(path: str | Path, data: Any, *,
     """
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
-    payload = (json.dumps(data, indent=indent, ensure_ascii=False,
+    payload = (json.dumps(data, indent=indent, ensure_ascii=ensure_ascii,
                           default=default, sort_keys=sort_keys)
                + ("\n" if newline else "")).encode("utf-8")
     fd, tmp_name = tempfile.mkstemp(prefix=f".{p.name}.", suffix=".tmp",

@@ -180,7 +180,7 @@ def save_config(*, enabled: bool, max_mode: str = "default", workspace: str = ""
             "workspace": str(workspace or DEFAULT_WORKSPACE)}
     path = config_path()
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    write_json_atomic(path, data, indent=2)
+    write_json_atomic(path, data, ensure_ascii=True, indent=2)
     workspace_dir(data).mkdir(parents=True, exist_ok=True, mode=0o700)
     return load_config()
 

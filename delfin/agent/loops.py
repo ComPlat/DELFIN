@@ -498,7 +498,7 @@ def confirm(spec: LoopSpec) -> None:
     data[_key(spec)] = {"sha256": spec.sha256, "name": spec.name,
                         "at": time.strftime("%Y-%m-%dT%H:%M:%S")}
     path = ledger_path()
-    write_json_atomic(path, data, indent=1, sort_keys=True)
+    write_json_atomic(path, data, ensure_ascii=True, indent=1, sort_keys=True)
 
 
 # ---------------------------------------------------------------------------

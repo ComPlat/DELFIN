@@ -402,7 +402,7 @@ class Scheduler:
     @staticmethod
     def _write_json(path: Path, payload: dict) -> None:
         """Atomic JSON write: a reader never sees a half-written file."""
-        write_json_atomic(path, payload, indent=2)
+        write_json_atomic(path, payload, ensure_ascii=True, indent=2)
 
     # --- which session a wake-up belongs to ------------------------------
     # Kept beside cron.json, not in it: a build from before this field
