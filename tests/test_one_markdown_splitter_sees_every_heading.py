@@ -1,0 +1,121 @@
+"""One Markdown splitter, so a heading the index can cite is one the search can name.
+
+Two readers split Markdown into sections: ``doc_server.indexer`` (what the
+search index stores) and ``agent.search_sources`` (what a question about
+DELFIN's own docs is answered from). They carried two heading rules:
+
+    indexer   ``^(#{1,4})\\s+(.+)$``   one to FOUR hashes, whitespace needed
+    agent     ``line.startswith("#")``  any number of hashes, whitespace not
+
+Measured on the 52 real Markdown files this repository searches (``docs/``,
+``README``, ``CHANGELOG``): 815 headings, and the two rules find the same 815,
+because 0 of those files carries a fifth-level heading and 0 line begins with
+a hash and no space. The corpus therefore cannot see what the rules disagree
+about, and nothing told anyone they disagreed. Two ways it bites a document
+that is not in that corpus:
+
+* a fifth- or sixth-level heading is folded into the section above it by the
+  indexer, so a passage under it can never be cited at its own heading -- the
+  section id, the title and the anchor all name the parent;
+* a line such as ``#NoSpace`` is a paragraph in Markdown, and the agent's
+  search minted a section and a ``file://...#nospace`` anchor out of it.
+
+Both tests below drive a real entry point (``build_index`` and
+``local_docs_search``, the two callers), not the private helpers, and both are
+RED on the base for the reason their docstring names.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+
+from delfin.agent import search_sources as ss
+from delfin.doc_server.indexer import build_index
+
+#: One document that exercises every place the two rules disagreed.
+#: ``## Second`` is the control: both rules already make it a section, so a
+#: test that asserts it passes on the base and after the change.
+DOC = """# Top
+
+alpha text mentioning widget here
+
+## Second
+
+second body also about widget
+
+##### Deep five
+
+deep body about widget
+
+#NoSpace
+
+quokka body
+"""
+
+
+def _workspace(tmp_path: Path) -> Path:
+    """A root shaped like a checkout: ``docs/USER_MANUAL.md`` plus ``literature/``.
+
+    That is the layout both callers read: ``build_index`` takes the
+    literature directory and picks up ``<root>/docs/*.md`` beside it, and
+    ``local_docs_search(root=...)`` reads the same file by its
+    ``DELFIN_DOC_FILES`` name.
+    """
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "USER_MANUAL.md").write_text(DOC, encoding="utf-8")
+    (tmp_path / "literature").mkdir()
+    return tmp_path
+
+
+def _index_titles(tmp_path: Path) -> list[str]:
+    index = build_index(tmp_path / "literature", quiet=True)
+    doc = index["documents"]["delfin_USER_MANUAL"]
+    return [section["title"] for section in doc["sections"].values()]
+
+
+def _search_titles(tmp_path: Path, query: str) -> list[str]:
+    hits = ss.local_docs_search(query, max_results=10, root=str(tmp_path))
+    return [hit["title"].rsplit(" -- ", 1)[-1] for hit in hits]
+
+
+def test_the_index_sees_a_fifth_level_heading(tmp_path):
+    """RED on the base: the indexer's rule stopped at four hashes, so
+    ``##### Deep five`` was not a section at all -- its text and its title
+    were folded into ``## Second``, and a passage under it could only ever be
+    cited at the parent heading."""
+    titles = _index_titles(_workspace(tmp_path))
+    assert "Deep five" in titles, (
+        "a fifth-level heading is a section of the document it is written in; "
+        f"the index holds {titles!r}")
+    assert titles == ["Top", "Second", "Deep five"], titles
+
+
+def test_the_doc_search_does_not_mint_a_section_from_a_hash_without_a_space(tmp_path):
+    """RED on the base: the agent's rule split on any line beginning with
+    ``#``, so ``#NoSpace`` became a section titled ``NoSpace`` with a
+    ``file://...#nospace`` anchor -- a heading that is a paragraph."""
+    root = _workspace(tmp_path)
+    titles = _search_titles(root, "quokka")
+    assert titles == ["Deep five"], (
+        "the text after a hash without a space belongs to the heading above "
+        f"it; the search named {titles!r}")
+
+
+def test_the_two_readers_name_the_same_headings(tmp_path):
+    """RED on the base: the index held ``['Top', 'Second']`` and the search
+    named ``['Top', 'Second', 'Deep five', 'NoSpace']`` for one file -- two
+    answers to one question, so a hit could name a heading no index entry
+    has and an index entry could name a heading no hit can reach."""
+    root = _workspace(tmp_path)
+    from_index = _index_titles(root)
+    from_search = sorted(_search_titles(root, "widget"))
+    assert from_search == sorted(from_index), (
+        "the index and the doc search are two readers of one rule; "
+        f"index={from_index!r} search={from_search!r}")
+
+
+def test_a_second_level_heading_is_a_section_for_both(tmp_path):
+    """Control: passes on the base and after the change. If this went red,
+    the suite would be measuring the fixture rather than the rule."""
+    root = _workspace(tmp_path)
+    assert "Second" in _index_titles(root)
+    assert "Second" in _search_titles(root, "second body")
