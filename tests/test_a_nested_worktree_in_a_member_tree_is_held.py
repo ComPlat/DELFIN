@@ -54,6 +54,17 @@ if "NESTED" in words:
 if "CLONE" in words:
     # The other shape of the same act: a clone written into the tree.
     git("clone", "-q", ".", ".clone-%s" % words["CLONE"])
+if "NESTDIR" in words:
+    # A nested repository whose ``.git`` is a DIRECTORY (a clone, a
+    # repository made with ``git init``), not the ``.git`` FILE a linked
+    # worktree writes. One character from a tree above it, so the depth
+    # walk sees it, and skipped by the repository's ignore rule so ``git
+    # status`` stays as blind to it as it was to the worktree leftovers.
+    d = ".nested-%s" % words["NESTDIR"]
+    os.makedirs(os.path.join(d, ".git", "objects"), exist_ok=True)
+if "PLAINDIR" in words:
+    # The control: an ordinary directory is not a repository.
+    os.makedirs(".plaindir", exist_ok=True)
 if "PRMD" in words:
     os.makedirs("scratch", exist_ok=True)
     open("scratch/PR.md", "w").write("# the report\n")
@@ -79,7 +90,7 @@ def waves(tmp_path, monkeypatch):
     # The ignore that made the leftovers invisible. Taken from this
     # repository's own .gitignore: the checkout that held the w166 trees
     # ignores those names.
-    (repo / ".gitignore").write_text("scratch/\n.worktree-*/\n")
+    (repo / ".gitignore").write_text("scratch/\n.worktree-*/\n.nested-*/\n")
     subprocess.run(["git", "add", "."], cwd=repo, check=True)
     subprocess.run(["git", "commit", "-qm", "init"], cwd=repo, check=True)
     member = tmp_path / "member.py"
@@ -188,6 +199,52 @@ def test_a_clone_written_into_the_tree_is_reported_too(waves):
     wt = Path(a["worktree"])
     assert (wt / ".clone-a1" / ".git").is_dir(), "the stand-in made no clone"
     assert ".clone-a1/" in stages.uncommitted(wt)
+
+
+def test_a_nested_repository_git_ignores_is_reported_from_the_disk(waves):
+    """A repository whose ``.git`` is a DIRECTORY, not the ``.git`` FILE a
+    linked worktree writes.
+
+    The w166 leftovers wrote a ``.git`` file, so the file half of the disk
+    read covered them and hid this: a clone, or a repository made with
+    ``git init``, writes ``.git`` as a directory, and the ignore rule in this
+    fixture keeps ``git status`` as blind to it as it was to the worktree.
+    The member is held on the tree being on disk, not on git admitting it.
+    """
+    _start("r4", [_task("p4-a1", "PRMD=1 NESTDIR=a1")], waves["repo"])
+    a = _wait_ended("r4", "p4-a1")
+    wt = Path(a["worktree"])
+    assert (wt / ".nested-a1" / ".git").is_dir(), "the stand-in made no repository"
+    # The premise, measured in the case rather than assumed: git says nothing.
+    status = subprocess.run(["git", "status", "--porcelain"], cwd=wt,
+                            capture_output=True, text=True, check=True).stdout
+    assert ".nested-a1" not in status, status
+
+    assert stages.nested_repo_roots(wt) == [".nested-a1"], \
+        stages.nested_repo_roots(wt)
+    assert ".nested-a1/" in stages.uncommitted(wt), stages.uncommitted(wt)
+
+    guard.tick()
+    assert not (wave.run_dir("r4") / "p4-a1.final").exists(), \
+        "a member that left a nested repository was marked final"
+
+
+def test_an_ordinary_directory_is_not_a_nested_tree(waves):
+    """The control for the case above: a directory with no ``.git`` in it is
+    not a repository, and a clean member is still marked final.
+
+    Without this, a disk read that answered "every directory is a nested
+    tree" would pass the case above and hold every member.
+    """
+    _start("r5", [_task("p5-a1", "PRMD=1 PLAINDIR=1")], waves["repo"])
+    a = _wait_ended("r5", "p5-a1")
+    wt = Path(a["worktree"])
+    assert (wt / ".plaindir").is_dir(), "the stand-in made no directory"
+    assert stages.nested_repo_roots(wt) == [], stages.nested_repo_roots(wt)
+    assert stages.uncommitted(wt) == [], stages.uncommitted(wt)
+    guard.tick()
+    assert (wave.run_dir("r5") / "p5-a1.final").exists(), \
+        "a clean member was not marked final"
 
 
 def test_the_members_own_git_directory_is_not_a_nested_tree(waves):

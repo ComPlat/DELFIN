@@ -193,7 +193,12 @@ def nested_repo_roots(wt) -> list[str]:
             # ``list_dirs`` reports only when it is a real directory and not a
             # link (its ``O_NOFOLLOW`` read).
             git = f"{rel}/.git"
-            if member_files.is_regular(wt, git) or ".git" in member_files.list_dirs(wt, rel):
+            # ``is_regular`` answers for the ``.git`` FILE a linked worktree or
+            # a submodule writes; ``list_dirs`` answers for the ``.git``
+            # DIRECTORY a clone or a nested repository writes, and it returns
+            # PATHS relative to the worktree -- so the test is the full
+            # ``<rel>/.git``, not the bare name, which no list ever holds.
+            if member_files.is_regular(wt, git) or git in member_files.list_dirs(wt, rel):
                 out.append(rel)
                 continue                   # not walked into: it is another tree
             if level < _NESTED_DEPTH:
