@@ -4,9 +4,12 @@ run_tool is driven directly with real-shaped arguments (registration in
 delfin.agent.api_client is the orchestrator's step after the wave).
 """
 
+import types
+
 import pytest
 
 from delfin.gibbs_profile.agent_tool import TOOL_SCHEMA, run_tool
+from delfin.gibbs_profile.types import GibbsProfileError
 
 
 def test_schema_names_three_actions():
@@ -20,10 +23,26 @@ def test_unknown_action_returns_ok_false():
     assert result["ok"] is False
 
 def _stub_neighbours(monkeypatch):
+    """Stub each neighbour with the names agent_tool imports."""
     import sys
+    def _discover(root):
+        return ()
+    def _build(route, records, allow_missing=False):
+        raise GibbsProfileError("stubbed refusal")
+    mods = {}
     for name in ("discover", "route_io", "energies", "analysis"):
-        monkeypatch.setitem(sys.modules, "delfin.gibbs_profile." + name,
-                            types.ModuleType(name))
+        mod = types.ModuleType(name)
+        if name == "discover":
+            mod.discover_records = _discover
+        elif name == "energies":
+            mod.build_profile = _build
+        elif name == "route_io":
+            mod.load_route = lambda path: None
+        elif name == "analysis":
+            mod.analyse = lambda profile: profile
+        mods["delfin.gibbs_profile." + name] = mod
+    for key, mod in mods.items():
+        monkeypatch.setitem(sys.modules, key, mod)
 
 
 def test_check_action_reports_problems(tmp_path, monkeypatch):
