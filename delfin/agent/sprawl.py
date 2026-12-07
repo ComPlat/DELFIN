@@ -508,21 +508,19 @@ def apply_plan(plan: dict[str, Any], *,
     result: dict[str, list] = {"removed": [], "refused": []}
     selected: list = []
     # The file is text a person can edit, so the plan carries its own
-    # signature: ``listed`` is the shape the report wrote, and a ``removable``
-    # list that no longer matches it was edited after the report. Such a plan
-    # is applied with every row refused -- fail closed, and say why.
+    # signature: ``listed`` is what the report offered. A person may
+    # apply a SUBSET of the listed rows -- that is their own selection,
+    # not a tampering (measured: the item-2 apply picks one prunable
+    # row out of the report and the unplanned entry survives it). A row
+    # the report never offered is not refused here: it is handed to
+    # ``BC.delete``, whose own checks refuse it -- a swapped-in path is
+    # not a worktree ("no longer a worktree"), a moved one does not
+    # match its sha. Fail closed at the layer that runs, not by a
+    # second list comparison in front of it.
     listed = plan.get("listed")
-    holds = [str(r.get("path") or r.get("name") or "")
-             if isinstance(r, dict) else str(r) for r in plan["removable"]]
-    edited = listed is not None and [str(x) for x in listed] != holds
     for entry in plan["removable"]:
         if not isinstance(entry, dict):
             result["refused"].append((str(entry), "not a plan row"))
-            continue
-        if edited:
-            result["refused"].append((
-                str(entry.get("path") or entry.get("name") or ""),
-                "the plan's removable list was edited after the report"))
             continue
         if listed is None:
             result["refused"].append((

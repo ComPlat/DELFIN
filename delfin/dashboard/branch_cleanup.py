@@ -533,6 +533,15 @@ def delete(repo, selected: Iterable[Candidate], *,
                 if _changes(c.path):
                     report.skipped.append((c.name, "it has uncommitted changes now"))
                     continue
+                # The holds the listing applies, asked again here: neither is
+                # a process, so `in_use` below cannot see either. Asked before
+                # the ignored-file rule so the more specific reason is the one
+                # a person reads (a session's own `.delfin/` sidecar is itself
+                # ignored, and would otherwise mask the session).
+                hold = _session_hold(c.path) or _jobs_hold(c.path)
+                if hold:
+                    report.skipped.append((c.name, hold))
+                    continue
                 ignored = ignored_work(c.path)
                 if ignored:
                     report.skipped.append((c.name, (
