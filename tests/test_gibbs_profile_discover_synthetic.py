@@ -44,7 +44,8 @@ def orca_output(*, input_line="! wB97X-D4 def2-TZVP CPCM(dichloromethane) Opt Fr
                 gibbs="-155.961890",
                 spe="-155.961890",
                 converged="OPTIMIZATION CONVERGED",
-                terminated=True) -> str:
+                terminated=True,
+                no_freq_table=False) -> str:
     """A minimal ORCA-format output, hand-written, synthetic.
 
     ``freqs`` are the last VIBRATIONAL FREQUENCIES table; ``modes_block``
@@ -62,9 +63,10 @@ def orca_output(*, input_line="! wB97X-D4 def2-TZVP CPCM(dichloromethane) Opt Fr
     for element, x, y, z in coords:
         lines.append(f"  {element}  {x:.6f}  {y:.6f}  {z:.6f}")
     lines.append(converged)
-    lines.append("VIBRATIONAL FREQUENCIES")
-    for i, nu in enumerate(freqs, 1):
-        lines.append(f"  {i}:  {nu:.2f} cm**-1")
+    if not no_freq_table:
+        lines.append("VIBRATIONAL FREQUENCIES")
+        for i, nu in enumerate(freqs, 1):
+            lines.append(f"  {i}:  {nu:.2f} cm**-1")
     if modes_block:
         lines.append("NORMAL MODES")
         lines.extend(modes_block)
@@ -151,7 +153,7 @@ UNCONVERGED = orca_output(converged="OPTIMIZATION NOT CONVERGED")
 
 NO_FREQ_BLOCK = orca_output(
     input_line="! wB97X-D4 def2-TZVP Opt",
-    freqs=(), gibbs="-155.961890")
+    freqs=(), gibbs="-155.961890", no_freq_table=True)
 
 SP_ONLY = orca_output(
     input_line="! wB97X-D4 def2-TZVP SP",
