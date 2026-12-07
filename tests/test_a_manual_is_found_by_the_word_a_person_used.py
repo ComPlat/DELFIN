@@ -277,17 +277,18 @@ def test_a_delfin_question_is_answered_from_the_local_documentation(monkeypatch)
     and the answer for "what does OCCUPIER do" was a paper. Now the hit comes
     from the checkout the agent runs in.
 
-    The DELFIN hit is local -- that is what its ``file://`` URL says -- but
-    the web sources are still asked with the question: the fallback path runs
-    whatever the local source found, so DuckDuckGo, OpenAlex and Wikipedia
-    all carry it (measured 2026-12-05, 6 requests). The line that used to
-    stand here said the opposite and ended in ``or True``, so it could not
-    fail either way."""
+    The DELFIN hit names a file in the checkout, by a path RELATIVE to it (it
+    is handed to the model, so the absolute path would carry the account name
+    of whoever runs DELFIN -- measured 2026-12-06), and the web sources are
+    still asked with the question: the fallback path runs whatever the local
+    source found, so DuckDuckGo, OpenAlex and Wikipedia all carry it (measured
+    2026-12-05, 6 requests). The line that used to stand here said the
+    opposite and ended in ``or True``, so it could not fail either way."""
     sent = _use(monkeypatch, {})
     out = w.web_search("DELFIN OCCUPIER what does it do")
     docs = [r for r in out["results"] if str(r.get("source", "")).startswith("docs")]
     assert docs, out["results"]
-    assert docs[0]["url"].startswith("file://"), docs[0]
+    assert docs[0]["url"].startswith("docs:delfin/"), docs[0]
     assert "USER_MANUAL" in docs[0]["url"], docs[0]
     # The hit's own URL is local; the question did leave for the web sources.
     assert sent, "the search asked nobody -- the double recorded nothing"
@@ -304,7 +305,7 @@ def test_the_local_documentation_is_read_not_fetched(monkeypatch):
     monkeypatch.setattr(w, "_fetch_index", refuse)
     hits = ss.local_docs_search("CONTROL key for the number of cores")
     assert hits, "the local checkout documents this"
-    assert all(h["url"].startswith("file://") for h in hits), hits
+    assert all(h["url"].startswith("docs:delfin/") for h in hits), hits
 
 
 # -- item 5: the manual is merged even when the web answered ------------------
@@ -463,6 +464,6 @@ def test_a_question_delfin_answers_needs_no_resolver(monkeypatch):
     docs = [r for r in (out.get("results") or [])
             if str(r.get("source", "")).startswith("docs")]
     assert docs, out
-    assert docs[0]["url"].startswith("file://"), docs[0]
+    assert docs[0]["url"].startswith("docs:delfin/"), docs[0]
     # The engine's failure is still reported, not hidden.
     assert out.get("error_ignored") or out.get("note"), out

@@ -884,7 +884,13 @@ def local_docs_search(query: str, max_results: int = 3,
         # Each section is a page of its own, so the link names the heading.
         for heading, body in _markdown_sections(text):
             anchor = re.sub(r"[^a-z0-9]+", "-", heading.lower()).strip("-")
-            url = f"file://{path}" + (f"#{anchor}" if anchor else "")
+            # A path relative to the checkout, never the absolute one: this hit
+            # is handed to the MODEL, and the absolute path carried the home
+            # directory and the account name of whoever runs DELFIN (measured
+            # 2026-12-06: ``file:///home/<account>/.../docs/USER_MANUAL.md#...``
+            # in a tool result). ``rel`` is what a person reads and what
+            # ``read_file`` takes.
+            url = f"docs:delfin/{rel}" + (f"#{anchor}" if anchor else "")
             pages.append((f"DELFIN: {rel.rsplit('/', 1)[-1]} -- {heading}",
                           url, heading + " " + body))
     hits = _score_pages(query, pages, max_results)

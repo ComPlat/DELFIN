@@ -586,10 +586,20 @@ def _html_to_text(body: bytes) -> str:
 #: anchor) whose value ends at the quote. The trailing quote matters --
 #: ``#id57`` must not match ``id="id570"``, and on a Sphinx manual page every
 #: section carries an ``id`` of exactly this shape.
+#:
+#: The LEADING boundary matters just as much, and was missing: a plain
+#: ``id="{frag}"`` also matches ``data-id="{frag}"``, so a page that puts the
+#: same slug on a wrapper element and on the heading cut at the wrapper -- the
+#: decoy before the section the link names (measured 2026-12-06 on a page with
+#: ``<div data-id='keyword-list'>`` before ``<h2 id='keyword-list'>``: the
+#: section began at the div). ``(?<![-\w])`` is what tells those apart, and a
+#: real id is still matched whether it is the first attribute or not.
 _ANCHOR_FORMS = (
     'id="{frag}"', "id='{frag}'",
     '<a name="{frag}"', "<a name='{frag}'",
 )
+#: Matched with the leading boundary applied, so ``data-id`` cannot pass.
+_ANCHOR_BOUNDARY = re.compile(r"(?<![-\w])")
 
 
 def _section_start(html_text: str, fragment: str) -> int:
@@ -618,7 +628,15 @@ def _section_start(html_text: str, fragment: str) -> int:
         return -1
     best = -1
     for form in _ANCHOR_FORMS:
-        at = html_text.find(form.format(frag=frag))
+        needle = form.format(frag=frag)
+        at = html_text.find(needle)
+        # A match that a word character or a hyphen runs into is a DIFFERENT
+        # attribute: ``data-id="x"`` ends in ``id="x"`` and is not the anchor.
+        # Every candidate is checked, not only the first, so a decoy earlier
+        # on the page cannot stand in for the real heading.
+        while at != -1 and html_text[max(0, at - 1):at] and not _ANCHOR_BOUNDARY.match(
+                html_text, at):
+            at = html_text.find(needle, at + 1)
         if at != -1 and (best == -1 or at < best):
             best = at
     return best
