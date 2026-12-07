@@ -222,11 +222,17 @@ def test_the_answer_says_the_redaction_could_not_run(monkeypatch):
 
 
 def test_an_identity_lookup_that_raises_sends_nothing(monkeypatch):
-    """The same rule for the other redaction input.
+    """The same rule for the other redaction input, in the caller's words.
 
-    ``_identity`` says whose home, account and host to remove. Empty on the
-    base when it raised, which disabled every identity-shaped removal without
-    a word.
+    ``_identity`` says whose home, account and host to remove. On the base a
+    failure there returned ``{}``, which disabled every identity-shaped removal
+    without a word; the caller now hears the one reason it can act on. The
+    assertion is on that reason, not merely on "an error came back": a refusal
+    that returns nothing recognisable is a refusal the model retries.
+
+    Failing input: the identity lookup raising. The base copy answers with the
+    runtime failure of whatever the unguarded call then did, not with the
+    redaction's own reason.
     """
     rec = _Recorder(monkeypatch)
 
@@ -236,7 +242,8 @@ def test_an_identity_lookup_that_raises_sends_nothing(monkeypatch):
     monkeypatch.setattr(ss, "_identity", boom)
     payload = rec.ask("the geometry failed")
     assert rec.sent == [], f"a request left after the identity lookup failed: {rec.sent}"
-    assert payload.get("error"), payload
+    said = str(payload.get("error") or "")
+    assert "private-text redaction could not run" in said, payload
 
 
 def test_the_home_path_pass_is_the_one_the_product_uses(monkeypatch):
