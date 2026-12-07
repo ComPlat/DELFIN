@@ -876,12 +876,19 @@ def test_the_merged_worktree_carries_main_and_the_bundle_and_has_git(repo):
     import tempfile
     dest = Path(tempfile.mkdtemp(prefix="delfin-lsc-test-")) / "wt"
     try:
-        landcheck.worktree_of_tree(repo.wt, merged["tree"], dest)
+        landcheck.worktree_of_tree(repo.wt, merged["tree"], dest,
+                                   merged["base_sha"])
         assert (dest / "delfin" / "from_main.py").is_file(), "main's file is missing"
         assert "+ 1" in (dest / "delfin" / "mod.py").read_text(), \
             "the bundle's change is missing"
         # A real worktree: git answers in it, which an archive cannot.
         assert (dest / ".git").exists(), "the merged tree has no .git"
+        # And it carries HISTORY: the base as its parent, so a consuming test
+        # that reads git history sees the same thing it sees on the base side
+        # (``bench ab --base HEAD~1``, ``git log -- <file>``).
+        parents = land_mod.git(["rev-list", "--parents", "-n", "1", "HEAD"],
+                               dest).stdout.split()[1:]
+        assert parents == [merged["base_sha"]], parents
         files = land_mod.git(["ls-files", "delfin/mod.py"], dest).stdout
         assert "delfin/mod.py" in files, files
     finally:

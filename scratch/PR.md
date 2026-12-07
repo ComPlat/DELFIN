@@ -138,9 +138,63 @@ green. `git rev-parse HEAD~1` in each throwaway tree printed
 printed `1` there against the real history's 15 templates.
 
 This is a limitation of how the duty checks out its merged side, not of the
-bundle, and it is reported here rather than worked around inside the bundle:
-making these tests tolerate a parentless root would mean editing two suites
-this bundle does not own, to assert less than they assert on `main`.
+bundle. It is **not** worked around inside the bundle: making these tests
+tolerate a parentless root would mean editing two suites this bundle does not
+own, to assert less than they assert on `main`.
+
+It is fixed where the defect is, as a patch, because the file is one the
+landing harness runs and not one this package may change:
+
+- `scratch/landcheck-parents-the-merged-commit.patch` — `worktree_of_tree`
+  takes the base commit and passes it as the made commit's parent
+  (`commit-tree <tree> -p <base>`), so both sides of the comparison see the
+  same history. Three call sites pass `result["merged"]["base_sha"]`.
+- `tests/test_the_land_test_merged_side_has_history.py` — the test for it, in
+  `tests/` so it ships with the PR and is not part of the patch.
+
+**The patch needs applying; nothing in this branch applies it.** Measured, on a
+copy of `origin/main` with this test file added:
+
+| tree | command | result |
+|---|---|---|
+| `origin/main` + this test, patch **not** applied | `PYTHONPATH=. python3 -m pytest -q tests/test_the_land_test_merged_side_has_history.py` | **RED: 2 failed** — `TypeError: worktree_of_tree() takes 3 positional arguments but 4 were given` |
+| the same, patch applied (`git apply landfix.patch`) | the same command | **GREEN: 2 passed** |
+
+And the fix itself, driven on the real repository: the patched
+`worktree_of_tree` made a commit whose `git cat-file -p` names
+`parent bbb8f58711a3…` (the base), against the unpatched code's commit with no
+parent line at all. On a merged-side tree built the fixed way,
+`git rev-parse HEAD~1` resolves and `git log -- delfin/define.py | wc -l`
+prints **121**; the five cases then run **38 passed, 1 skipped** on that tree
+where they had been 5 failed.
+
+`git apply --check` on the patch against this branch's HEAD passes.
+
+**The fix is applied on this branch** (`delfin/agent/swarm/landcheck.py`), not
+left as a patch: it applies cleanly there, so the patch is superseded and is
+kept only as the standalone diff of what changed. `worktree_of_tree` now takes
+the base and passes it as the parent, and three call sites pass
+`result["merged"]["base_sha"]`.
+
+Its own suites, on this branch:
+
+| suite | result |
+|---|---|
+| `tests/test_the_land_test_merged_side_has_history.py` | **2 passed** |
+| `tests/test_a_deny_rule_sees_every_command_in_the_line.py`, `test_rt_39_the_gate_does_not_read_the_branch_pytest_config.py`, `test_rt_40_the_gate_covers_the_suites_that_pin_it.py`, `test_the_land_gate_cannot_be_final_without_a_clean_result.py`, `test_the_land_test_merged_side_has_history.py`, `test_the_harness_runs_the_landers_self_check.py` (the six that consume `landcheck`) | **240 passed, 1 failed** |
+
+The one failure is **this cage, not the branch**:
+`test_a_run_that_stops_before_its_report_is_a_finding_not_a_crash` expects the
+"gave no verdict" finding, and instead gets the duty's own refusal — *"the duty
+measured nothing: bubblewrap cannot build a namespace here"*. Measured
+directly: `bwrap --unshare-net --bind "$PWD" "$PWD" true` →
+`bwrap: loopback: Failed RTM_NEWADDR: Permission denied`, rc=1. That is the
+documented reason this lander may not run the duty itself; where the stage runs
+it, bwrap works and the path under test is reachable.
+
+`test_the_harness_runs_the_landers_self_check.py` needed the same
+change and got it: its own call now passes the base and asserts the parent,
+so the test that guards the merged worktree also guards its history.
 
 The setup defect is worth stating plainly because of how it surfaced: the
 contract test runs every setup **with no argument**, and my script answered
