@@ -426,12 +426,20 @@ def added_tests(wt, base: str, rev: str = "HEAD") -> list[str]:
     """
     added = added_lines(wt, base, rev)
     whole = _new_paths(wt, base, rev)
+    deleted = _deleted_paths(wt, base, rev)
     out: list[str] = []
     for path in added_or_changed_tests(wt, base, rev):
+        if path in deleted:
+            # A deleted test file has no test to be red on the base: the diff
+            # names it, the tip does not have it.  Skipping it BY NAME keeps
+            # the distinction from an unreadable file, which still refuses.
+            continue
         try:
             src = _show(wt, rev, path)
             tree = ast.parse(src)
-        except (RuntimeError, SyntaxError):
+        except SyntaxError:
+            # Not Python this walk can read: it contributes no node ids. The
+            # gate parses the same file when it runs it, and refuses there.
             continue
         once = added.get(path) or set()
         for cls, node in _test_defs(tree):
@@ -455,6 +463,21 @@ def _test_defs(tree: ast.AST):
 def _new_paths(wt, base: str, rev: str = "HEAD") -> frozenset[str]:
     """The paths the bundle creates (``A`` in ``--diff-filter``)."""
     got = _git(["diff", "--name-only", "--diff-filter=A", f"{base}...{rev}"], wt)
+    return frozenset((got.stdout or "").split())
+
+
+def _deleted_paths(wt, base: str, rev: str = "HEAD") -> frozenset[str]:
+    """The paths the bundle DELETES (``D`` in ``--diff-filter``).
+
+    A deleted file is one the tip does not have, so ``_show`` at ``rev`` raises
+    for it.  That is the intended state, not an unreadable tree: asking whether
+    a deleted test calls a changed module is a question with no subject, and
+    asking whether it is red on the base is one about a test that will not
+    exist after the merge.  Callers skip these BY NAME (``_deleted_paths``)
+    rather than by catching the error, so a genuinely unreadable file still
+    refuses.
+    """
+    got = _git(["diff", "--name-only", "--diff-filter=D", f"{base}...{rev}"], wt)
     return frozenset((got.stdout or "").split())
 
 
@@ -1404,12 +1427,17 @@ def text_only_decisions(wt, base: str, rev: str = "HEAD") -> list[dict]:
     act can be spelled all five ways and a rule matched on text only sees the
     one it was written against.
 
+    The corpus searched is the bundle's OWN added and changed tests
+    (:func:`_bundle_test_text`), never all of ``tests/``: over the whole
+    directory every spelling occurs somewhere and the class reports nothing.
+    A deleted test file is skipped by name; a file that cannot be read raises.
+
     The finding names the decision AND the missing spellings, so the reviewer
     knows which test to ask for rather than that "a test is missing".
     """
     added = added_lines(wt, base, rev)
     out: list[dict] = []
-    tests_text = _all_test_text(wt)
+    corpus = _bundle_test_text(wt, base, rev)
     for path in product_files(wt, base, rev):
         lines = added.get(path) or set()
         if not lines:
@@ -1420,7 +1448,7 @@ def text_only_decisions(wt, base: str, rev: str = "HEAD") -> list[dict]:
                 continue
             if not _MATCHER.search(text) or not _DECISION_NAME.search(text):
                 continue
-            have = {name for name, rx in _SPELLINGS if rx.search(tests_text)}
+            have = {name for name, rx in _SPELLINGS if rx.search(corpus)}
             missing = [name for name, _ in _SPELLINGS if name not in have]
             if len(have) < 3:
                 out.append({"file": path, "line": i, "kind": "text-only",
@@ -1429,19 +1457,25 @@ def text_only_decisions(wt, base: str, rev: str = "HEAD") -> list[dict]:
     return out
 
 
-def _all_test_text(wt) -> str:
-    """Every ``tests/*.py`` file's text, joined: the spelling corpus."""
-    from . import member_files
-    try:
-        listing = member_files.list_files(wt, "tests", "*.py")
-    except OSError:
-        return ""
+def _bundle_test_text(wt, base: str, rev: str = "HEAD") -> str:
+    """The text of the test files THIS BUNDLE adds or changes, joined.
+
+    The corpus is the bundle's own tests, not every ``tests/*.py`` in the
+    repository.  Over all of ``tests/`` every spelling matches somewhere -- tens
+    of megabytes of other people's tests -- so ``len(have) < 3`` never fired and
+    the whole class was dead.  What the class asks is whether THIS bundle
+    guarded the decision it just added.
+
+    Raises when a file it must read cannot be read: a corpus that silently
+    loses a file reports a missing spelling that the lost file may have had,
+    which is a finding about the reader rather than about the bundle.
+    """
+    deleted = _deleted_paths(wt, base, rev)
     parts = []
-    for rel in listing:
-        try:
-            parts.append(member_files.read_text(wt, rel, limit=1 << 22))
-        except OSError:
+    for rel in added_or_changed_tests(wt, base, rev):
+        if rel in deleted:
             continue
+        parts.append(_show(wt, rev, rel))
     return "\n".join(parts)
 
 

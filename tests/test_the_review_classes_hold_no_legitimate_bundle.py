@@ -158,3 +158,117 @@ def test_a_pin_is_code_and_a_docstring_is_not_a_pin():
     assert landcheck._pinned(real_pin), (
         "a real monkeypatch pin was not recognised, so a correctly written test "
         "would be reported")
+
+
+def _tiny_repo(root, files):
+    """A repository holding ``files``, committed; returns it and a commit fn.
+
+    Self-contained: nothing here reads DELFIN's own history or the host, so the
+    two tests below assert the same thing on any machine.
+    """
+    import pathlib
+    import subprocess as sp
+
+    d = pathlib.Path(root)
+    d.mkdir(parents=True, exist_ok=True)
+
+    def git(*args):
+        return sp.run(["git", *args], cwd=d, capture_output=True, text=True,
+                      check=True)
+
+    git("init", "-q", "-b", "main")
+    git("config", "user.email", "author@example.invalid")
+    git("config", "user.name", "author")
+    _write_all(d, files)
+    git("add", "-A")
+    git("commit", "-qm", "base")
+    base = git("rev-parse", "HEAD").stdout.strip()
+    return d, git, base
+
+
+def _write_all(d, files):
+    for rel, text in files.items():
+        p = d / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text)
+
+
+def test_a_deleted_test_file_is_not_an_unreadable_tree(tmp_path):
+    """A bundle that deletes a test still has its surviving tests measured.
+
+    RED before the rework: ``added_tests`` caught ``RuntimeError`` from
+    ``_show`` and dropped the file, so a deletion and a genuinely unreadable
+    tree were the same event.  The deleted file is now skipped BY NAME
+    (``_deleted_paths``) and the test the bundle ADDS is still returned.
+    """
+    d, git, base = _tiny_repo(tmp_path / "r", {
+        "delfin/x.py": "def f():\n    return 1\n",
+        "tests/test_a.py": "def test_one():\n    assert 1\n",
+    })
+    (d / "tests" / "test_a.py").unlink()
+    _write_all(d, {"tests/test_b.py": "def test_two():\n    assert 2\n"})
+    git("add", "-A")
+    git("commit", "-qm", "bundle")
+
+    assert landcheck._deleted_paths(d, base, "HEAD") == frozenset({"tests/test_a.py"})
+    assert landcheck.added_tests(d, base, "HEAD") == ["tests/test_b.py::test_two"], (
+        "the surviving added test is the measurement; a deleted file must not "
+        "take it down with it")
+
+
+#: All five spellings of the same act, as a test OUTSIDE the bundle would
+#: carry them.  Kept in one string so both tests below use the same corpus.
+_SPELLED_ELSEWHERE = (
+    "def test_spellings():\n"
+    "    alias()                          # alias\n"
+    "    run_bash_dash_c()                # bash -c\n"
+    "    quote('a b')                     # quoting\n"
+    "    startswith('/usr/bin/')          # path prefix\n"
+    "    env_wrap()                       # env/exec\n"
+)
+
+
+def test_the_spelling_corpus_is_the_bundles_own_tests(tmp_path):
+    """Spellings in a test the bundle did NOT touch do not guard its new rule.
+
+    RED before the rework: the corpus was every ``tests/*.py`` in the
+    repository, so the pre-existing file below supplied all five spellings and
+    ``len(have) < 3`` never fired -- the class reported nothing for a bundle
+    whose own tests spell the act zero ways.  Measured on the real repository:
+    that corpus is 28,455,331 bytes with 5 of 5 spellings present, so the class
+    could not fire there either.
+
+    The control is the same bundle with the spellings moved INTO its own test,
+    which must stay silent.
+    """
+    rule = ("import re\n"
+            "_DENY = re.compile(r'^purge --force')\n\n\n"
+            "def allowed(cmd):\n"
+            "    return not _DENY.search(cmd)\n")
+
+    # The bundle does NOT touch tests/test_a.py; it already carries the spellings.
+    d, git, base = _tiny_repo(tmp_path / "r", {
+        "delfin/x.py": "def f():\n    return 1\n",
+        "tests/test_a.py": _SPELLED_ELSEWHERE,
+    })
+    _write_all(d, {"delfin/x.py": rule,
+                   "tests/test_b.py": "def test_two():\n    assert 2\n"})
+    git("add", "-A")
+    git("commit", "-qm", "bundle")
+
+    found = landcheck.text_only_decisions(d, base, "HEAD")
+    assert found, ("spellings in a test the bundle never touched were counted as "
+                   "guarding the rule it added: the corpus is not bundle-scoped")
+    assert all(f["kind"] == "text-only" for f in found)
+    assert found[0]["missing"], "the finding names no missing spelling to ask for"
+
+    # Control: the same rule, but the spellings ship in the bundle's own test.
+    d2, git2, base2 = _tiny_repo(tmp_path / "c", {
+        "delfin/x.py": "def f():\n    return 1\n",
+        "tests/test_a.py": "def test_one():\n    assert 1\n",
+    })
+    _write_all(d2, {"delfin/x.py": rule, "tests/test_b.py": _SPELLED_ELSEWHERE})
+    git2("add", "-A")
+    git2("commit", "-qm", "bundle")
+    assert not landcheck.text_only_decisions(d2, base2, "HEAD"), (
+        "a rule whose own bundle spells the act five ways was still reported")
