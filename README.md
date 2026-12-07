@@ -760,16 +760,20 @@ delfin/
 
   # ── Structure generation ──
   manta/                   # the coordination-structure engine (~120 modules)
+  cluster_bench/           # batch construction runs on a Slurm cluster
   cli_manta.py             # the delfin-manta CLI
   smiles_converter.py      # SMILES→3D entry points, orchestrates delfin.manta
   guppy_sampling.py        # multi-start sampling, ranking and refinement funnel
   build_up_complex.py      # stepwise metal-complex assembly (ORCA %DOCKER)
   class_modules/           # chemistry-domain SMILES→XYZ specialists
+  fffree/                  # force-field-free aromatic bond targets (vendored data)
   topology_hard_gate.py    # optional SMILES-vs-XYZ topology gate
+  ml_train/                # build, train and evaluate chemistry models
 
   # ── ORCA and recovery ──
   orca.py                  # running ORCA, retries
   orca_recovery.py         # error detection and input repair
+  orca_knowledge/          # ORCA knowledge cards, checked before they are used
   common/orca_input.py     # reading and writing ORCA inputs
 
   # ── Recalculation ──
@@ -778,6 +782,7 @@ delfin/
 
   # ── Resource management and clusters ──
   cluster_utils.py         # SLURM / PBS / LSF resource detection
+  remote/                  # DELFIN on HPC clusters driven from a PC (ctun)
   slurm_submit.py, scheduler_profiles.py, submit_templates/
   ssh_transfer_jobs.py, remote_archive.py, quota.py
   runtime_setup.py         # auto-detection of external programs
@@ -795,7 +800,12 @@ delfin/
   agent/                   # the AI agent (engine, clients, tools, sandbox, memory)
   doc_server/              # MCP documentation server
   ops_server/              # MCP operations server
+  lab/                     # lab device control behind a deterministic safety kernel
+  messenger/               # SimpleX rooms, one per session, plus a shared forum
+  watchpost/               # read-only look-out over the user's own account
+  chemdarwin/              # the molecule-GA foundations
   installers/              # install_delfin.sh
+  logo/                    # the README logo/gif, and the script that builds them
   reporting/               # DOCX, JSON and text reports
   common/                  # logging, paths, ORCA block assembly
 ```
