@@ -664,6 +664,34 @@ under either of them alone can listen on the host's interfaces.
   (`web_tools._GuardedRedirectHandler`). After untrusted text in the turn,
   a fetch also needs the user's words (the tainted turn, "Text the model
   reads").
+- **What `web_search` sends, per source.** A search asks up to nine third
+  parties, and each one receives a different part of the question -- decided
+  in one place, `search_sources.public_query`, and documented here so a person
+  can see who learns what:
+
+  | Source | Receives |
+  |---|---|
+  | GitHub repository search, Stack Exchange | only the words that name a language, a tool (`xtb`, `orca`, …) or an error; asked at all only for a question that names one |
+  | GitHub issue search | only the narrowed error text -- a quoted message, or at most six error words; never the question |
+  | DuckDuckGo (HTML and Instant Answer), OpenAlex, Wikipedia (en/de), the keyed engines (Google CSE, Brave), the `ddgs` metasearch | the question with the shape of private text removed |
+  | DELFIN's own manuals and documentation | nothing: the manuals' indexes are fetched *by the question*, and DELFIN's own docs are read from disk, never sent |
+
+  "The shape of private text" is removed, not "everything but a vocabulary":
+  a general index given only tool and error words could not answer "Was ist
+  eine Glovebox" or a long question about a package. What is dropped is an
+  identifier after a compound/batch/sample/project label, any token shaped
+  like an ID (`DX-4471`, `12-A`, `2024-12-06`), a path, an e-mail address, a
+  URL, a quotation that is not an error message, and -- where the question
+  identified something -- the supplier or customer named after it (`… for
+  compound DX-4471 from Novartis` loses `Novartis`). A question with none of
+  those shapes is sent word for word.
+
+  The bound, stated plainly: this is a redaction of *shapes*, and a name
+  spelled as an ordinary word that is not introduced as a supplier still
+  travels (`Novartis` alone in a sentence, `Stuttgart` in a long question).
+  The metasearch is off unless the person switches it on by name
+  (`agent.web_metasearch`, `DELFIN_WEB_METASEARCH=on`), because it asks
+  third-party engines under a browser identity of its own.
 - **MCP servers** run as processes DELFIN did not write a command line for;
   the shell isolation does not reach them. A stdio server declared with
   `roots`/`read_roots` starts in a namespace holding only those paths
