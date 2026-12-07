@@ -3,11 +3,11 @@
 ``agent.swarm.autoscale`` and ``agent.swarm.capacity`` are two decisions (the
 swarm's total size vs one cap per model), but they read the same four settings
 and they join the members' records to the run state for the same key. That
-shared machinery is ``autoscale.read_block`` and ``autoscale.member_index``;
+shared machinery is ``autoscale.settings_block`` and ``autoscale.member_index``;
 these tests drive the CLI entry points a person uses and the tick's own path,
 not the helpers, so they fail if a copy is reintroduced behind either surface.
 
-RED ON BASE: neither ``read_block`` nor ``member_index`` exists there, and
+RED ON BASE: neither ``settings_block`` nor ``member_index`` exists there, and
 ``capacity._index`` walks the runs itself with no ``key`` in its answer.
 """
 from __future__ import annotations
@@ -27,17 +27,17 @@ def _cli_swarm():
 # -- one reader for both blocks -------------------------------------------------------
 
 def test_the_two_sizing_blocks_read_their_shared_numbers_from_one_function():
-    """Both blocks, over their own defaults, through ``read_block``.
+    """Both blocks, over their own defaults, through ``settings_block``.
 
     The four numbers both blocks carry are clamped in ONE place, so a person
     setting either block gets the same reading of ``min``/``max``/``interval_s``/
-    ``slow_s``. RED on base: ``read_block`` does not exist.
+    ``slow_s``. RED on base: ``settings_block`` does not exist.
     """
     a = autoscale.config({"autoscale": {}})
     b = capacity.config({"capacity": {}})
     for key in ("min", "max", "interval_s", "slow_s"):
         assert a[key] == b[key], (key, a[key], b[key])
-    assert autoscale.read_block({"autoscale": {}}, "autoscale",
+    assert autoscale.settings_block({"autoscale": {}}, "autoscale",
                                 autoscale._DEFAULTS, {}) is not None
 
 

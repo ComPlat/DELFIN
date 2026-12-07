@@ -123,7 +123,7 @@ def config(cfg: dict | None = None) -> dict | None:
     own = (cfg if cfg is not None else wave.settings()).get("capacity")
     if not isinstance(own, dict):
         return None
-    return autoscale.read_block(cfg, "capacity", _DEFAULTS,
+    return autoscale.settings_block(cfg, "capacity", _DEFAULTS,
                                 {"min_calls": lambda v: max(1, int(v)),
                                  "trial_intervals": lambda v: max(1, int(v))})
 

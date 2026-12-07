@@ -78,7 +78,7 @@ def _now() -> float:
     return time.time()
 
 
-def read_block(cfg: dict | None, name: str, defaults: dict,
+def settings_block(cfg: dict | None, name: str, defaults: dict,
                clamps: dict) -> dict | None:
     """One ``agent.swarm`` settings block over its defaults, or ``None``.
 
@@ -123,7 +123,7 @@ def config(cfg: dict | None = None) -> dict | None:
     A dict -- even an empty one -- turns it on, with the defaults above
     filled in for whatever it leaves out.
     """
-    return read_block(cfg, "autoscale", _DEFAULTS,
+    return settings_block(cfg, "autoscale", _DEFAULTS,
                       {"per_key": lambda v: max(1, int(v))})
 
 
@@ -523,5 +523,5 @@ def view(cfg: dict | None = None) -> dict:
 
 
 __all__ = ["audit_path", "ceiling", "config", "kind_of", "live_cap",
-           "member_index", "member_records", "read_block", "step",
+           "member_index", "member_records", "settings_block", "step",
            "target", "view"]
