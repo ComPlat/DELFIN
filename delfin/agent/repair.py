@@ -32,6 +32,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
+from delfin.agent.state_file import write_json_atomic
+
 #: Where the user-global DELFIN settings live; overridable per call for tests.
 DEFAULT_SETTINGS_PATH = Path("~/.delfin/settings.json").expanduser()
 
@@ -198,11 +200,13 @@ def _apply_command(step: dict, on_line: Callable) -> dict:
 
 
 def _atomic_write_json(path: Path, data: dict) -> None:
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    with tmp.open("w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2, sort_keys=True)
-        f.write("\n")
-    os.replace(tmp, path)
+    """The settings write, through the one atomic-write implementation.
+
+    ``sort_keys`` and the trailing newline are what this writer produced
+    before the mechanism moved to ``state_file``; a doctor backup compared
+    against the file it replaced would otherwise see a formatting diff.
+    """
+    write_json_atomic(path, data, indent=2, sort_keys=True, newline=True)
 
 
 def _say(on_line, line: str) -> None:

@@ -53,6 +53,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from ..state_file import write_json_atomic
+
 #: The request a member writes to ask the land stage for the duty. The whole
 #: content is one optional key: the selection is the stage's, not the member's.
 REQUEST_REL = "scratch/landtest.json"
@@ -311,10 +313,8 @@ def write_record(run: str, tid: str, result: dict) -> bool:
     if path is None:
         return False
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(result, indent=1, sort_keys=True) + "\n")
-        os.replace(tmp, path)
+        write_json_atomic(path, result, indent=1, sort_keys=True,
+                          newline=True)
         return True
     except OSError:
         return False

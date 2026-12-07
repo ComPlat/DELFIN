@@ -61,6 +61,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from .state_paths import state_root
+from .state_file import write_json_atomic
 from typing import Any, Optional
 
 __all__ = [
@@ -497,14 +498,7 @@ def confirm(spec: LoopSpec) -> None:
     data[_key(spec)] = {"sha256": spec.sha256, "name": spec.name,
                         "at": time.strftime("%Y-%m-%dT%H:%M:%S")}
     path = ledger_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, indent=1, sort_keys=True), encoding="utf-8")
-    try:
-        os.chmod(tmp, 0o600)
-    except OSError:
-        pass
-    os.replace(tmp, path)
+    write_json_atomic(path, data, indent=1, sort_keys=True)
 
 
 # ---------------------------------------------------------------------------

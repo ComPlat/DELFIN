@@ -71,6 +71,7 @@ import time
 from pathlib import Path
 
 from . import wave
+from ..state_file import write_json_atomic
 
 #: What a bare ``agent.swarm.capacity: {}`` means. The thresholds are the
 #: numbers the operator's script used after the 2026-12-04 measurements:
@@ -335,11 +336,8 @@ def _save(st: dict) -> None:
 
 
 def _write_state(p: Path, st: dict) -> None:
-    """The atomic write itself: a temp file, then ``os.replace``."""
-    p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_name(f"{p.name}.{os.getpid()}.tmp")
-    tmp.write_text(json.dumps(st))
-    os.replace(tmp, p)
+    """The state write, through the one atomic-write implementation."""
+    write_json_atomic(p, st, indent=None)
 
 
 def _append(row: dict) -> None:
