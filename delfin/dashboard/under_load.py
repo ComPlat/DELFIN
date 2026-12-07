@@ -439,7 +439,8 @@ def settle_the_load_off(loaded: _Loaded, settled_from: Any,
         # Nothing broke: the loaded end *is* the structure, and a second start
         # would be a relaxation of the same walk it already made.
         return _said(load_end, 'the load')
-    if holds and settled_pieces(loaded, load_end['bohr']) == 1:
+    pieces = settled_pieces(loaded, load_end['bohr']) if holds else 0
+    if pieces == 1:
         # It broke, and what came back holds together: that is the product,
         # higher in energy than the reactant or not.  Not asked twice.
         return _said(load_end, 'the load')
@@ -456,11 +457,16 @@ def settle_the_load_off(loaded: _Loaded, settled_from: Any,
     if near_holds and settled_pieces(loaded, near['bohr']) == 1:
         # The near side found one piece where the shelf had more: recombined.
         return _said(near, 'before the bond gave')
-    if holds:
-        # The shelf stands, and the near start did not do better than it.
+    if holds and pieces != 0:
+        # It settled as more than one piece and the near start did not put it
+        # back together: the shelf stands.
         return _said(load_end, 'the load')
-    # Neither start settled: hand back the pre-break start's refusal rather
-    # than an empty success, and say nothing settled.
+    # Neither start holds together -- or the shelf could not be read at all,
+    # which is not a reason to prefer either.  The one that holds, the loaded
+    # end first; and when neither does, a refusal rather than an empty
+    # success.
+    if holds:
+        return _said(load_end, 'the load')
     return _said(near if near_holds or near.get('ok') is False else load_end,
                  'before the bond gave')
 
