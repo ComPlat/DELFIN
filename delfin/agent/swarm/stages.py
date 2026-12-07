@@ -1043,8 +1043,9 @@ def _land_test_gate(run: str, tid: str, wt: Path, task: dict, *,
         # tick would resume the lander for ever on one unchanged result. An
         # unserved record is served even when main has moved since: the
         # lander hears every result before a new one is measured.
-        if _note_served(run, tid, got):
-            return _land_test_served(run, tid, wt)
+        row = _serve_once(run, tid, wt, got)
+        if row is not None:
+            return row
         if not _remeasure_due(run, tid, wt, got):
             return None
         # Re-measured on the new main; counted per HEAD.
@@ -1075,10 +1076,9 @@ def _land_test_gate(run: str, tid: str, wt: Path, task: dict, *,
     # making the lander wait a whole tick for a result already on disk.
     got = _measured(run, tid)
     if got is not None and str(got.get("head") or "") == _head_of(wt):
-        if _note_served(run, tid, got):
-            served_row = _land_test_served(run, tid, wt)
-            if served_row is not None:
-                return served_row
+        served_row = _serve_once(run, tid, wt, got)
+        if served_row is not None:
+            return served_row
     return row
 
 
@@ -1266,11 +1266,31 @@ def _land_test_wanted(run: str, tid: str, wt: Path) -> bool:
 
 
 def _served_key(got: dict) -> str:
-    """The identity of one served result: its HEAD, its base and its findings."""
+    """The identity of one served result: its HEAD and its findings.
+
+    Not its base: the same findings measured again on a newer main tell the
+    lander nothing new, and with the base in the key a held lander was
+    resumed again on every merge with the findings it was held on (review
+    of #1107)."""
     return hashlib.sha256(
-        (str(got.get("head") or "") + "\n" + str(got.get("base_sha") or "")
-         + "\n" + "\n".join(map(str, got.get("findings") or []))).encode()
+        (str(got.get("head") or "") + "\n"
+         + "\n".join(map(str, got.get("findings") or []))).encode()
     ).hexdigest()[:16]
+
+
+def _serve_once(run: str, tid: str, wt: Path, got: dict) -> dict | None:
+    """Serve ``got`` if the lander has not heard it; ``None`` when it has.
+
+    Recorded as served only once it REACHED the lander: a resume that found
+    no room is served again next tick, not counted as heard and then
+    re-measured over (review of #1107)."""
+    served = wave.run_dir(run) / f"{tid}.landtest_served"
+    if _served_key(got) in (served.read_text().split() if served.exists() else []):
+        return None
+    row = _land_test_served(run, tid, wt)
+    if not (row and row.get("did") == "land-test resume wait"):
+        _note_served(run, tid, got)
+    return row or {"id": tid, "did": "land-test served", "why": "nothing to resume"}
 
 
 def _note_served(run: str, tid: str, got: dict) -> bool:
@@ -1292,9 +1312,9 @@ def _note_served(run: str, tid: str, got: dict) -> bool:
 def _main_can_change(got: dict) -> bool:
     """Whether a new main could change this held result.
 
-    A failure only the merge shows, a test that is green on the base, a
-    conflict, a stale base or a run that gave no verdict for a reason other
-    than its budget: each is about (this HEAD, that main). What the bundle's
+    A failure only the merge shows, a conflict, a stale base or a run that
+    gave no verdict for a reason other than its budget: each is about (this
+    HEAD, that main). What the bundle's
     own diff decides -- shipped test configuration, a removed invariant suite,
     a branch that changes nothing, a run that ran out of budget -- a new main
     cannot clear, and re-running it would spend a duty of up to hours on
@@ -1302,12 +1322,17 @@ def _main_can_change(got: dict) -> bool:
     """
     if got.get("config_files") or got.get("removed_invariants"):
         return False
+    if got.get("truncated") or got.get("skipped_steps"):
+        return False               # out of budget: a new main will not fix it
     merged = got.get("merged") or {}
     if merged and (not merged.get("ok") or merged.get("conflicts")):
         return True
     if (merged.get("refreshed") or {}).get("ok") is False:
         return True
-    if got.get("own") or [n for n in got.get("not_red") or [] if not n.get("reason")]:
+    # A failure only the merge shows is about main. A test that is green on
+    # the base ("not red") rarely turns red on a newer main, so it is not
+    # re-measured: an hour of duty per merge for a near-certain repeat.
+    if got.get("own"):
         return True
     said = str(got.get("not_measured") or "")
     return bool(said) and "did not finish within" not in said \
