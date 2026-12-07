@@ -29,6 +29,7 @@ unreadable file, which is what it is to the harness.
 """
 from __future__ import annotations
 
+import errno
 import fnmatch
 import os
 import stat
@@ -46,6 +47,52 @@ class MemberPathRefused(OSError):
     """A path below a member's worktree that the harness will not follow:
     a link on it, a component that is not a directory, a final component
     that is not a regular file, ``..``, or a read above the size cap."""
+
+
+class DirectoryUnreadable(MemberPathRefused):
+    """A directory in a member's tree the harness was not allowed to look in.
+
+    Separate from :class:`MemberPathRefused` (which is also what a link on
+    the path raises, and which callers read as "no such file") because the
+    two answer different questions. A refused path is the harness's own
+    rule; an unreadable directory is the walk being BLIND, and a walk that
+    could not look must never report the tree clean. ``nested_repo_roots``
+    holds a member for it.
+
+    Measured 2026-12-07 on a throwaway tree: a clone under a parent
+    ``chmod 000`` or ``chmod 100`` answered ``nested_repo_roots() == []``
+    and ``uncommitted() == []`` -- the second repository was on disk, the
+    walk read the parent as an empty directory, and the member was called
+    clean. Fail closed: a permission failure is not an empty directory.
+    """
+
+
+#: The ``errno`` values that mean "there is nothing here to look at", as
+#: opposed to "the harness was not allowed to look". Only these answer an
+#: empty result; every other failure is a walk that did not finish.
+#:
+#: ``ELOOP`` is in the set because a link is a shape the harness REFUSES to
+#: follow by its own rule (the module docstring's rule, and what
+#: ``is_regular`` documents: a link reads as "no such file"); it is not a
+#: directory the walk was prevented from reading.
+_NOTHING_THERE = (errno.ENOENT, errno.ENOTDIR, errno.ELOOP)
+
+
+def _nothing_there(exc: BaseException) -> bool:
+    """Whether *exc*, or a cause of it, says that the name holds nothing.
+
+    The cause chain is followed because :class:`_Walk` wraps the ``OSError``
+    its ``open`` raised; the errno survives only in the cause. A failure
+    whose chain names no such errno is NOT "nothing there" -- it is a walk
+    the harness cannot classify, which fails closed like the rest.
+    """
+    seen: set[int] = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        if isinstance(exc, OSError) and exc.errno in _NOTHING_THERE:
+            return True
+        exc = exc.__cause__ or exc.__context__
+    return False
 
 
 def _parts(rel) -> list[str]:
@@ -269,8 +316,14 @@ def entry_kind(worktree, rel) -> str:
     try:
         with _Walk(worktree, rel) as w:
             st = os.lstat(w.name, dir_fd=w.dir_fd)
-    except OSError:
-        return ""
+    except OSError as exc:
+        if _nothing_there(exc):
+            return ""
+        # A directory on the way that the harness may not look in is not
+        # "nothing there": the caller must hold, not read the tree as clean.
+        raise DirectoryUnreadable(
+            f"{rel} below {worktree} could not be reached: the walk failed "
+            f"({exc.strerror or exc})") from exc
     if stat.S_ISLNK(st.st_mode):
         return "link"
     if stat.S_ISDIR(st.st_mode):
@@ -284,8 +337,14 @@ def list_entries(worktree, rel_dir) -> list[tuple[str, str]]:
     """Every entry directly in ``rel_dir`` below ``worktree`` as
     ``(relative path, kind)``, where kind is what :func:`entry_kind` answers;
     sorted by path. A link is reported as a link and never followed, so a
-    directory link is not walked into. Nothing for an absent or refused
-    directory.
+    directory link is not walked into. Nothing for an absent directory.
+
+    An ``OSError`` that is not "nothing there" raises
+    :class:`DirectoryUnreadable` instead of answering ``[]``: measured
+    2026-12-07, a directory the harness could not read (``chmod 000`` on a
+    parent) was reported as an EMPTY directory, so a clone on the other side
+    of it left the member clean. A walk that could not look is not a walk
+    that found nothing.
 
     The walk of a member's tree needs one call per directory that answers
     names AND types together: ``list_dirs`` drops a file and a link, and
@@ -313,8 +372,12 @@ def list_entries(worktree, rel_dir) -> list[tuple[str, str]]:
                 return out
             finally:
                 os.close(dfd)
-    except OSError:
-        return []
+    except OSError as exc:
+        if _nothing_there(exc):
+            return []
+        raise DirectoryUnreadable(
+            f"{rel_dir} below {worktree} could not be read: "
+            f"{exc.strerror or exc}") from exc
 
 
 

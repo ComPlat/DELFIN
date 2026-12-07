@@ -54,7 +54,7 @@ test-only	_disabled_keyring_factory	delfin/agent/credentials.py:395
 # the long-run metric -- which is its own change, not a line in an import.
 test-only	category_names	delfin/agent/compaction_quality.py:169
 test-only	for_files	delfin/agent/verify_recipe.py:327
-test-only	is_safe	delfin/agent/readonly_pipeline.py:391
+test-only	is_safe	delfin/agent/readonly_pipeline.py:374
 # _locator_value (cited_retrieval.py:218) DELETED 2026-11-22: zero callers
 # anywhere, including its own module -- check_answer_citations reads the
 # locator dicts from locator_for directly (cited_retrieval.py:287-291) and
@@ -337,17 +337,24 @@ test-only	validate_relspin	delfin/tools/adapters/orca_relspin_opi.py:220
 # does not silence the next one.
 test-only	forget_stackexchange_pause	delfin/agent/search_sources.py:916
 
-# _git_call_text and _is_git_rule STAYS test-only, measured 2026-12-07
-# (integration wave w226, package nrp). They are the parser half of the
-# nested-repository package: a deny rule about a git SUBCOMMAND is decided
-# from the parsed call (`_git_call_text` normalises the line, `_is_git_rule`
-# recognises the rule) instead of from prose, so `git -C . clone`, `git
-# --no-pager clone`, an alias and a quoted program are all read as the
-# subcommand they run, while `grep -rn "git clone" docs/` and a commit
-# message citing it are not refused. Their product caller arrives through
-# patches/api_client.nested-repo-spellings.patch, which wires them into
-# matches_bash_deny in delfin/agent/api_client.py; until the lander applies
-# that patch the scan sees no caller, and the test above names the file as
-# the route. Deleting either would strand the patch's deny half.
-nowhere	_git_call_text	delfin/agent/shell_words.py:241
-nowhere	_is_git_rule	delfin/agent/shell_words.py:283
+# _git_call_text, _is_git_rule and _git_word_runs STAY test-only, measured
+# 2026-12-07 (rework round 2 of #1098). They are the deny half of the
+# nested-repository package: a rule about a git SUBCOMMAND is decided from
+# the parsed call (`_git_call_text` normalises the line, `_is_git_rule`
+# recognises the rule) and, where a git word reaches a shell without being a
+# call this module splits, from the literal word in a command position
+# (`_git_word_runs`). So `git -C . clone`, `git --no-pager clone`, an alias
+# and a quoted program are read as the subcommand they run;
+# `grep -rn "git clone" docs/` and a commit message citing it are not.
+#
+# Their product caller is patches/api_client.nested-repo-spellings.patch,
+# which wires all three into matches_bash_deny in delfin/agent/api_client.py.
+# Until the operator applies that patch the scan sees no caller, which is
+# what this tier says: the suite reaches all three and the running product
+# reaches none until the operator applies it. The patch was measured both ways: without it the gate
+# refuses 9 of 18 matrix rows, with its decision 18 of 18
+# (scratch/matrix/measure.py, scratch/matrix/measure_patched.py). Deleting
+# any of the three would strand the patch's deny half.
+test-only	_git_call_text	delfin/agent/shell_words.py:276
+test-only	_is_git_rule	delfin/agent/shell_words.py:318
+test-only	_git_word_runs	delfin/agent/shell_words.py:226

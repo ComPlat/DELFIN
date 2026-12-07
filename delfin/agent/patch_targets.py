@@ -32,6 +32,15 @@ import re
 import shlex
 from pathlib import Path
 
+# One Solution, One Place: ``_git_subcommand`` -- "which subcommand does this
+# git argument list run" -- is the leaf parser in ``shell_words``, the module
+# that imports nothing else from ``delfin.agent``. This module and
+# ``readonly_pipeline`` each grew their own copy, and the copies disagreed:
+# only ``shell_words``' resolves a ``-c alias.c=clone`` on the same line and
+# treats a value-carrying option the same way. Re-imported under the name the
+# rest of this file uses, so no caller changed.
+from .shell_words import _git_subcommand  # noqa: F401
+
 
 class _Unknowable:
     """Sentinel for 'the write targets cannot be read from the command text'."""
@@ -306,26 +315,6 @@ def _dedup(paths: list[str]) -> list[str]:
             seen.add(p)
             out.append(p)
     return out
-
-
-def _git_subcommand(rest: list[str]) -> str:
-    """The git subcommand in *rest* (after ``git``), skipping global options
-    that carry a value (``-C dir``, ``-c k=v``, ``--git-dir=``…)."""
-    i = 0
-    value_opts = {"-C", "-c", "--git-dir", "--work-tree", "--namespace",
-                  "--exec-path", "--super-prefix"}
-    while i < len(rest):
-        arg = rest[i]
-        if not arg.startswith("-"):
-            return arg
-        if "=" in arg:
-            i += 1
-            continue
-        if arg in value_opts:
-            i += 2
-        else:
-            i += 1
-    return ""
 
 
 def _git_tree(rest: list[str], base: Path,
