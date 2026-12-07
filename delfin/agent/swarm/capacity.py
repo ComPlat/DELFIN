@@ -51,12 +51,14 @@ The four measured rules, each from a defect on 2026-12-04:
    answered cleanly. ``wave.start`` reads :func:`cap_of` and, at the cap,
    starts the queued task on a sibling named in ``agent.swarm.model_siblings``
    -- never a model id hard-coded here.
-4. **Nothing is judged while the swarm is stopped.** While the
-   ``EMERGENCY_STOPPED`` flag exists, :func:`decide` answers ``held`` and
-   writes nothing -- not the clock, not a cap. This is a rule of this module,
-   not of the tick that calls it: a stop ends the members, so an interval
-   measured across one reads as stalls and give-ups that no deployment caused,
-   which is what the operator's script refused to judge.
+4. **Nothing is judged while the swarm is stopped, and nothing is judged on
+   the stop either.** While the ``EMERGENCY_STOPPED`` flag exists,
+   :func:`decide` answers ``held`` and writes no cap: a stop ends the members,
+   so an interval measured across one reads as stalls and give-ups that no
+   deployment caused. The FIRST pass after the flag is lifted does not judge
+   either -- it sweeps the evidence at its own clock, moves the window start to
+   it and answers ``held``, so the window the next pass opens cannot contain
+   anything the stop produced (2026-12-07 review of #1101).
 
 The person's ``agent.swarm.model_caps`` is the hard bound; a decided cap is
 kept in the root's state file, keyed by the (provider, model) PAIR, and can
@@ -76,8 +78,9 @@ import os
 import time
 from pathlib import Path
 
-from . import wave
 from ..state_file import write_json_atomic
+from ..state_paths import write_text_atomic
+from . import wave
 
 #: What a bare ``agent.swarm.capacity: {}`` means. The thresholds are the
 #: numbers the operator's script used after the 2026-12-04 measurements:
@@ -203,16 +206,14 @@ def audit_path() -> Path:
 
 
 def _stop_mark() -> Path:
-    """When the observed stop BEGAN, as one line of decimal seconds.
+    """When the stop was last OBSERVED, as one line of decimal seconds.
 
-    A stop is not measured, so the interval it covers must not be judged
-    afterwards either. The first pass that finds the flag writes its clock here
-    and later held passes leave it alone, so the mark names the start of the
-    stop rather than the last time someone looked. The first pass after the
-    flag is lifted starts its window at this mark instead of at the ``at`` the
-    last decision wrote -- otherwise it measures ``since=at`` across the whole
-    stop and charges the swarm for an outage it was told not to judge
-    (2026-12-07 review of #1101, F2).
+    The mark's presence is the signal -- a stop was seen and no pass has
+    settled it yet -- and its value is the clock of the most recent held pass,
+    which is what a person reading the root needs to see how long the stop has
+    been going on. It is NOT a window boundary: the boundary is the settling
+    pass's own clock (:func:`_settle_stop`), because evidence keeps arriving
+    after the last held pass (2026-12-07 review of #1101, probes a-c).
 
     A file of its own rather than a field in the state, because the state and
     the audit row are what a stop leaves ABSOLUTELY untouched -- an existing
@@ -223,61 +224,117 @@ def _stop_mark() -> Path:
 
 
 def _record_stop(now: float) -> None:
-    """Stamp the stop's evidence with the stop's OWN clock, once per stop.
+    """Sweep what this held pass can see, and date the stop by its own clock.
 
-    ``friction.sweep`` stamps every row with the clock of the pass that reads
-    it, and only a judged pass sweeps. So a log line written DURING a stop is
-    first read by the pass that runs after the flag is lifted, and it lands in
-    that pass's window stamped with the post-clear clock -- no window start can
-    exclude it, because the row does not know when it was written (2026-12-07
-    review of #1101, F2). Sweeping here, at the held pass's own clock, is what
-    puts the stop's bytes in the stop's interval: the judged pass then finds
-    the cursor already past them, and its window -- which starts at the first
-    held pass's clock -- excludes every row the stop produced.
+    Two things happen under the flag, and both matter:
 
-    The mark is written ONCE, by the first held pass, and never moved: the
-    interval to skip is the one the stop started with, so a later held pass
-    must not push it forward past evidence it already swept.
+    * ``friction.sweep`` reads every member log from its cursor and stamps the
+      rows it finds with ``now``. Only a pass that sweeps can, so a line a
+      member wrote during the stop is otherwise first read by a LATER pass and
+      stamped with that pass's clock -- a clock the window being opened cannot
+      exclude it from (review of #1101, F2).
+    * the mark moves to ``now``, so the root says when the stop was last seen.
+
+    The mark is MOVED, not written once: a stop that runs for hours has held
+    passes at several clocks, and the useful statement is the latest one. What
+    the boundary of the next window is stays the settling pass's decision, so
+    moving the mark forward can never hide evidence: whatever this pass did not
+    read, :func:`_settle_stop` reads at ITS clock and thereby places before the
+    window it opens.
 
     Under the flag nothing is judged: this writes the ledger, the cursor and
     the mark, never the state or the audit row, which an existing test pins.
-    A failure here is not raised over -- the pass holds either way -- and the
-    next held pass reads the same bytes again, so nothing is lost.
+    Neither failure is raised over -- the pass holds either way, and a sweep
+    that failed now is repeated by the settling pass, which excludes what it
+    finds.
     """
     try:
         from . import friction
         friction.sweep(now=now)
     except Exception:
         pass
-    p = _stop_mark()
     try:
-        if p.exists():
-            return
-        tmp = p.with_name(f"{p.name}.{os.getpid()}.tmp")
-        tmp.write_text(f"{float(now)!r}\n")
-        os.replace(tmp, p)
+        write_text_atomic(_stop_mark(), f"{float(now)!r}\n")
     except OSError:
         pass
 
 
-def _stop_since() -> float:
-    """The recorded stop boundary, or ``0.0`` when no stop has been seen."""
+def _stop_pending() -> bool:
+    """Whether a held pass saw a stop that no pass has settled yet.
+
+    FAIL CLOSED: a mark that cannot be LOOKED FOR is not an absent mark. The
+    question is asked with ``stat`` rather than ``exists`` for that reason --
+    ``Path.exists`` answers False for a permission error, and a stop nobody
+    could see must hold the decision, not release it.
+    """
     try:
-        return float(_stop_mark().read_text().strip() or 0)
-    except (OSError, ValueError):
-        return 0.0
+        _stop_mark().stat()
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return True
 
 
 def _clear_stop_since() -> None:
-    """Drop the boundary: called when a judged pass started its window there.
+    """Drop the mark: called by the settling pass once it opened the window.
 
-    Removed rather than consumed on read, so a window that was advanced once
-    cannot be advanced again by a second reader of the same stop.
+    Removed rather than consumed on read, so a window that was opened once
+    cannot be opened again by a second reader of the same stop.
     """
     try:
         _stop_mark().unlink()
     except OSError:
         pass
+
+
+def _settle_stop(now: float) -> str:
+    """The first pass after a stop: date its evidence, open the window, judge nothing.
+
+    A stop hides evidence in two shapes, and neither can be excluded by a
+    window start that is older than the evidence:
+
+    * friction rows are stamped with the clock of the pass that SWEEPS them, so
+      a line written after the last held pass carries the settling pass's own
+      clock -- it lands inside any window that pass opens;
+    * turn records carry the member's own ``ts``, which is inside the stop.
+
+    So this pass sweeps at ``now`` (which writes every byte the stop produced
+    into the ledger with this clock), writes ``at = now`` and judges nothing.
+    The window the NEXT pass opens starts at ``now``, and a row stamped ``now``
+    is excluded by ``since < t``: the stop's evidence is behind the cursor and
+    behind the boundary at once.
+
+    It writes the clock into the state -- a stop leaves the state untouched
+    while it is in force, but this pass runs after the flag is gone, and the
+    stale ``at`` of the last real decision is exactly what must not be kept.
+    No cap and no audit row: nothing is judged.
+
+    FAIL CLOSED. A sweep that raises leaves the ledger unfilled, a torn state
+    has no caps to keep and cannot take the clock, and either attempt that
+    fails keeps the mark: the pass answers ``held`` and the next one tries
+    again, rather than opening a window over evidence it never read.
+    """
+    said = "the stop is over; this pass sweeps its evidence and starts the window here"
+    try:
+        from . import friction
+        friction.sweep(now=now)
+    except Exception as exc:      # noqa: BLE001 -- an unread stop's bytes are not judged
+        return (f"{said}, but the sweep failed ({type(exc).__name__}: "
+                f"{str(exc)[:120]}), so no window is opened yet")
+    st = _load()
+    if st.get("corrupt") and not (st.get("models") or {}):
+        # ``_save`` would refuse this write, and rightly: the caps are unknown.
+        return (f"{said}, but the caps are unknown (a torn state) until they "
+                "are rebuilt, so no window is opened yet")
+    st["at"] = now
+    try:
+        _save(st)
+    except OSError as exc:
+        return (f"{said}, but the clock could not be written "
+                f"({type(exc).__name__}: {str(exc)[:120]}), so no window is opened yet")
+    _clear_stop_since()
+    return said
 
 
 def _load() -> dict:
@@ -1116,26 +1173,27 @@ def decide(*, live: list[dict] | None = None, now: float | None = None,
         # Said even when nothing is judged on purpose: the same rule ``decide``
         # refuses on is the one the guard's tick holds, so the tick's answer and
         # the decision's cannot disagree about whether this swarm is stopped.
-        # The clock is remembered (in its own marker, never in the state) so
-        # the interval this stop covers is not judged once the flag is lifted.
+        # The clock is remembered (in its own marker, never in the state) so a
+        # later pass knows a stop has to be settled before a window is opened.
         _record_stop(_now() if now is None else float(now))
         return {"decision": "held", "why": stopped}
     now = _now() if now is None else float(now)
+    # The windows a stop covers are not measured, in any order evidence can
+    # arrive in. A held pass sweeps what it can see, but a member writes while
+    # the pass runs, and a turn record carries the member's own timestamp -- so
+    # the first pass after the clear would measure rows written during the stop
+    # whatever start it took. It therefore settles instead: sweep once more at
+    # its own clock, move the window start to it, judge nothing. Everything the
+    # stop produced is then before both the cursor and the boundary.
+    if _stop_pending():
+        why = _settle_stop(now)
+        return {"decision": "held", "why": why}
     every = float(auto["interval_s"])
     st = _load()
     last = float(st.get("at") or 0)
     if last and now - last < every:
         return {"decision": "waiting", "next_in_s": round(every - (now - last), 1)}
     since = last if last else now - every
-    # The stop's own interval is not measured. The first judged pass after the
-    # flag is lifted starts its window where the stop began, so the evidence
-    # the stop hid is neither charged to the swarm nor counted twice; the
-    # marker goes once a window has started on it. A boundary later than this
-    # pass's own clock (a clock that went backwards) is ignored rather than
-    # making the window empty in a way the next pass would read as quiet.
-    stop_since = _stop_since()
-    if since < stop_since <= now:
-        since = stop_since
     # The give-up and retry counts come from the friction ledger, and the sweep
     # is what fills it. Run it here, stamped with THIS decision's clock, so the
     # bytes a member wrote since the last decision are in the ledger THIS
@@ -1350,11 +1408,6 @@ def decide(*, live: list[dict] | None = None, now: float | None = None,
     if unknown:
         out["corrupt"] = True
     _save(out)
-    # The stop's boundary was used by this window, so it is spent: a later
-    # pass must not skip the same interval again, which would silently drop
-    # everything between this pass and the next one.
-    if stop_since and since == stop_since:
-        _clear_stop_since()
     return dict(row)
 
 
