@@ -79,6 +79,20 @@ from pathlib import Path
 #: thing it measures is the defect it reports.
 from delfin.agent import credflow
 
+#: Identifier splitting, imported not restated. The shell-segment name test used
+#: to match a regex against the whole name -- ``re.search("segments?|...")`` --
+#: which is a second, weaker splitter than the product's own: it cannot tell a
+#: word from a substring. Measured over all 18380 distinct function names in
+#: ``delfin/``, the token form accepts and rejects exactly the same 33 names as
+#: the regex did, so this is one implementation where there were two.
+from delfin.agent.exists_first import words
+
+#: The identifier words that name the job of splitting a shell line into
+#: commands. A word, not a substring: ``_segment_distance_sq`` is geometry and
+#: is excluded by the structural half, but the NAME test should not have to
+#: rely on that.
+_SEGMENT_WORDS = frozenset({"segment", "segments", "statement", "statements"})
+
 #: Smallest function, in normalised nodes, that is worth calling a clone.
 #: Below this a "duplicate" is a two-line accessor and the finding is noise:
 #: measured at floor 40 the tree held 169 clusters and 416 copies, most of
@@ -890,7 +904,9 @@ def _splits_shell_line(name: str, facts: Facts) -> bool:
     with shell syntax. A hand-written segmenter compiles a pattern and then
     splits with it, so the pattern has to be USED to split.
     """
-    if not re.search(r"(segments?|split_pipeline|statements?)", name, re.I):
+    parts = set(words(name))
+    if not (_SEGMENT_WORDS & parts
+            or {"split", "pipeline"} <= parts):
         return False
     if _SPLIT_PRIMITIVE & facts.calls:
         return True

@@ -658,6 +658,48 @@ def test_recording_a_tree_that_lost_a_cluster_is_still_allowed(tmp_path):
         "the real one and the next duplicate lands in the slack")
 
 
+def test_the_shell_name_test_reads_words_not_substrings(tmp_path):
+    """``_unsegmented`` is not a shell segmenter, and the name test must know it.
+
+    The name half of ``_splits_shell_line`` matched a REGEX against the whole
+    identifier, so any name CONTAINING "segment" passed the name test. That
+    left the mechanism/consumer distinction this family exists for resting
+    entirely on the structural half, and a function that mentions segmentation
+    only to say it does not do it was admitted by name.
+
+    The token form asks the identifier's words, using the product's own
+    splitter (``exists_first.words``) rather than a second one here.
+
+    Failing input: two functions whose names contain "segment" as a substring
+    but not as a word, both splitting with ``re.split``. They are a family
+    pair on the base.
+    """
+    body = '''
+        import re
+
+        def {name}(cmd):
+            return [s for s in re.split(r"&&|[;|]", cmd) if s.strip()]
+    '''
+    root = _tree(tmp_path, {
+        "delfin/a.py": body.format(name="_unsegmented_command"),
+        "delfin/b.py": body.format(name="_nonsegmented_line"),
+    })
+    found = census(root)
+    assert not found.families.get("shell_segments"), (
+        "a name that merely CONTAINS 'segment' was enough to join the family: "
+        f"{found.families.get('shell_segments')}")
+
+    # The control: the same body under WORD names IS the family, so the name
+    # test is the reason and not a broken predicate.
+    worded = _tree(tmp_path / "worded", {
+        "delfin/a.py": body.format(name="_split_segments"),
+        "delfin/b.py": body.format(name="_shell_segments"),
+    })
+    family = census(worded).families.get("shell_segments")
+    assert family and len(family.members) == 2, (
+        f"the same body under word names is not the family: {family}")
+
+
 def test_a_merged_cluster_reddens_the_ratchet_until_its_row_goes(recorded):
     """The other direction: a stale row is a failure, not a free pass.
 
