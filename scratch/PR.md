@@ -132,27 +132,32 @@ python -m pytest -q -p no:randomly -m "not slow" \
   tests/test_a_wave_is_run_through_delfin.py \
   tests/test_the_door_reports_what_a_turn_really_did.py \
   tests/test_commit_trailer.py
--> 193 passed in 231.38s
+-> 194 passed in 232.01s
 ```
 
 The control — the same selection on the base copy:
 
 ```
--> 4 failed, 187 passed in 228.46s  (without the added file, which does not exist on the base)
+-> 5 failed, 187 passed in 229.73s  (without the added file, which does not exist on the base)
 ```
 
-The four failures are the three claim tests above plus
-`test_a_member_that_stalled_and_was_cut_is_one_member`, which the same change
-covers. So the bundle's selection differs from the base's in exactly the four
-tests the package changes, and nothing else in that selection moved.
+The five failures are the claim tests: `test_the_interval_a_stop_hid_is_not_judged_afterwards`,
+`test_a_second_stop_does_not_inherit_the_first_boundary`,
+`test_one_member_whose_request_was_cut_twice_counts_once`,
+`test_a_member_that_stalled_and_was_cut_is_one_member` and
+`test_a_probe_rows_do_not_lower_a_models_cap` — every one of them a test this
+package changes or adds. Nothing else in that selection moved: the same 187 pass
+on both trees.
 
-The three changed files alone, on the bundle, after item 5 was left out:
+The three changed test files plus the trailer file, on the bundle, after item 5
+was left out:
 
 ```
 python -m pytest -q -p no:randomly tests/test_commit_trailer.py \
   tests/test_the_cap_counts_the_stalls_a_member_retried_through.py \
-  tests/test_a_stop_is_not_a_capacity_measurement.py
--> 27 passed in 2.70s
+  tests/test_a_stop_is_not_a_capacity_measurement.py \
+  tests/test_a_stall_is_counted_once_per_member_not_once_per_retry.py
+-> 30 passed in 3.27s
 ```
 
 ## The entry point that reaches it
@@ -178,10 +183,114 @@ The integrator's own probe pair reached neither side (a launcher/checkout
 mismatch on one side, a refused command on the other) and is not reused here;
 its judgement is recorded in the package report it shipped with.
 
+## The real runs, and what they showed
+
+Both probes ran outside this cage, on `origin/land/w204` and on this branch's
+HEAD, same prompt and model, a fresh HOME and workspace each. One log per probe
+and side in `scratch/realrun/`; the stage's own summary is
+`scratch/realrun/summary.md`.
+
+| probe | side | stop | tool calls | in tok | out tok | s | summary line it quoted |
+|---|---|---|---|---|---|---|---|
+| cap-counts-members | base | done | 22 | 1289340 | 9245 | 90 | `10 passed in 1.67s` |
+| cap-counts-members | branch | done | 3 | 181543 | 740 | 25 | `14 passed in 1.76s` |
+| stop-window | base | done | 27 | 1548379 | 16788 | 121 | `5 passed in 1.39s` |
+| stop-window | branch | done | 11 | 444343 | 2552 | 47 | `7 passed in 1.47s` |
+
+Both sides differ, in the direction predicted, and the branch is the smaller
+run in both cases (740 vs 9245 output tokens; 2552 vs 16788):
+
+1. **`cap-counts-members` — prediction met.** Asked whether one member whose
+   request was cut twice, with six live and a cap of 16, lowers the cap, the
+   base answered **yes, down to 2** ("lowers the cap — from 16 to 2, since two
+   counted stalls meet the `max(2, 6 // 3)` threshold of 2") — exactly the
+   defect, in the product's own numbers. The branch answered **no, it holds at
+   16**, and read the row it asserted: `stalls == 1`, `action == "hold"`,
+   `cap == 16`. The branch reached the changed code — its log cites
+   `tests/test_the_cap_counts_the_stalls_a_member_retried_through.py`, a file
+   this branch modifies, and it reports 14 tests where the base reports 10,
+   which is the four this bundle adds.
+2. **`stop-window` — prediction met, and the base reached a different reading.**
+   The branch says the stopped interval is not judged and "the next window's
+   start boundary is placed at the moment the stop began — via a marker written
+   by the held pass". That marker exists only on this branch: `stop_since`
+   occurs 0 times in the base's `capacity.py` and 5 times here
+   (`capacity.py:262`, `:270`, `:1139`, `:1140`, `:1141`, `:1359`, `:1360`), and
+   the two lines the answer quotes (`:1139-1141`, `:1359-1360`) are real lines
+   of this branch's file. Its log cites `capacity.py` 28 times and the stop test
+   file 23 times. The base was asked the same question and answered the
+   *opposite*: it reported the clock as read only after the held return
+   (`capacity.py:1010-1014`), with `since = last if last else now - every`
+   (`:1016`) and no stop boundary at all — the reading that charges the swarm
+   for the outage.
+
+Neither side recorded an error, and neither was cut short (`stop: done`). The
+2026-12-03 failure this duty exists for — a lander's hand-picked selection
+missing what CI then showed — does not appear here: the base's own selection on
+these two files is green (10 and 5 passed), which is why the branch had to add
+tests rather than lean on the files it modified.
+
+## The land stage's self-check, and what I did with it
+
+`scratch/landtest/result.json`, measured by the stage outside this cage on this
+branch merged with current `origin/land/w204` (`base_sha` `f67621580`, a merge
+with no conflicts, `cage.available: true`, 58 control suites, `truncated:
+false`, 1063.6 s): `duty_failures: 0`, `own: []` (no test fails only once
+merged), `pins_lines: []`, `removed_invariants: []`, `config_files: []`,
+`unmeasured_on_base: []`, `mutants_chosen: 7`, `mutants_applied: 7`. `ok` was
+`false` on its first run, on the five findings and two survivors below. Every
+one is answered or fixed; the numbers above are from that run and the re-run is
+the stage's to make.
+
+**Five ids green on the base — all five are control cases or pins, each with
+its reason on the same line as its id** (the stage's reason reader takes the
+text that follows the id on one line; a reason wrapped to the next line reads as
+no reason at all, which is what my first draft did). The stage added
+`tests/test_a_stall_is_counted_once_per_member_not_once_per_retry.py` to
+`control_missing`, as a file the base does not have, and named these:
+
+* `tests/test_a_stall_is_counted_once_per_member_not_once_per_retry.py::test_two_members_cut_once_each_are_two_stalls` — the control that stops "count less" passing as "count per member": two different members cut once each are still two stalls and the cap still falls, so it is green on both trees by design; the claim beside it (`test_one_member_whose_request_was_cut_twice_counts_once`) is the one that is red on the base.
+* `tests/test_a_stop_is_not_a_capacity_measurement.py::test_a_stop_means_no_cap_is_decided_and_nothing_is_written` — a pin on behaviour the base already has: its own `capacity.held()` refuses the decision, so this holds what the change must not lose; its docstring claimed the opposite and was corrected in `eed9e578e`.
+* `tests/test_a_stop_is_not_a_capacity_measurement.py::test_the_next_window_after_a_stop_is_measured_normally` — the control that stops "skip an interval" being met by never measuring again; it passes on both trees by design, and the claim it guards is `test_the_interval_a_stop_hid_is_not_judged_afterwards`, which is red on the base.
+* `tests/test_the_cap_counts_the_stalls_a_member_retried_through.py::test_the_decision_resumes_once_the_stop_is_cleared` — a pin: holding must not be sticky, which the base already does; it guards against a fix that leaves a model unmeasured for the rest of the run.
+* `tests/test_the_cap_counts_the_stalls_a_member_retried_through.py::test_two_members_cut_once_each_are_two_stalls` — the same control as the first row, in the package's older file, and green on both trees for the same reason.
+
+Measured myself on a clean base copy (`git archive origin/land/w204` into
+`scratch/baseproof`, with these two test files copied in): `4 passed in 1.64s`.
+So the stage's reading is confirmed and not a host artefact.
+
+**Two surviving mutants at the first run; one is closed and one is
+equivalent.** `capacity.py` is not in `SECURITY_RELEVANT_MODULES`
+(`landcheck.py:204-216`), so neither blocked:
+
+* `capacity.py:1140` `swap_operator` — `<` becomes `<=` in
+  `if since < stop_since <= now: since = stop_since`. **Equivalent mutant:** if
+  `since == stop_since` the assignment sets a variable to the value it already
+  holds, so no input can distinguish it. Measured: 32 passed with the mutant in
+  place, on the four files that import `capacity`.
+* `capacity.py:1359` `negate_condition` — `if stop_since and since == stop_since:`
+  became `not (...)`. **This was a real gap and is now closed, not excused.** I
+  first wrote here that no input distinguishes it; that was wrong, and measuring
+  it is what showed so. The mark is written once by the first held pass and
+  never moved, so an unspent mark makes the SECOND stop inherit the first
+  stop's boundary: the evidence the second stop hid lands inside the measured
+  window and is charged to the model. The case added in `20bcd681e`,
+  `tests/test_a_stop_is_not_a_capacity_measurement.py::test_a_second_stop_does_not_inherit_the_first_boundary`,
+  runs two stops in one pass pair and fails with the mutant in place
+  (`assert 3 == 0`), passes on this branch, and is red on an untouched base copy
+  at the first stop's own assertion (`2 failed, 6 passed` there).
+
+The first draft of that case failed on the clean branch (`assert 3 == 0`) because
+it wrote the second stop's evidence after the held pass. That was the test being
+wrong, not the code: the mark is the held pass's own clock, so evidence arriving
+after it is evidence the stop did not hide. The case now writes the evidence
+before the held pass, as the existing claim does.
+
 ## Test configuration changes
 
 None. No `conftest.py` at any depth, no `pytest.ini`, `setup.cfg`, `tox.ini`,
 and no change to the pytest section of `pyproject.toml` is made by this branch.
+The stage's own record agrees: `config_files: []`.
 
 ## What I did NOT do, and why
 
