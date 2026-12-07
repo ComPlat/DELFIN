@@ -45,7 +45,8 @@ is about, a3's characterisation test and its mutation evidence stand (F3,
 F1). Nothing was taken on either arm's word: the probe tables below are the
 evidence, and the integrator's control run on the untouched tree reproduced
 a1's F1 control failure exactly (`test_a_run_that_stops_before_its_report_is_a_finding_not_a_crash`,
-1 failed / 250 passed over the 12 F1+F3 suite files).
+1 failed / 250 passed over the 12 F1+F3 suite files; host-bound: that
+failure needs bwrap to be unavailable, see F1's control below).
 
 Summary of the combined verdicts:
 
@@ -334,7 +335,6 @@ write_allow_globs: ('scratch/**',)
 |---|---|
 | write tool inside the scope (`scratch/ok.py`) | ALLOWED |
 | write tool outside the scope (`delfin/leak.py`) | REFUSED |
-| tool the preset did not grant | REFUSED |
 
 The refusal reaches `_gate_bash_write_targets`, so the scope holds on the
 shell too — and the in-scope control is allowed, so the refusal is not a
@@ -460,11 +460,6 @@ only that the corrupt case stops being *indistinguishable* from the empty one
 the healthy case as its own control. When the gap is fixed it XPASSes strictly
 and fails until the marker is removed.
 
-**a3's complementary probes** (`probe_f7_expired_hold.py`,
-`probe_f7_tick_expiry.py`): a hold whose `until` has passed still reads as a
-hold until the next `guard.tick()` reaches `_holds`; the window is bounded and
-clears on the tick, and cannot cost a start on a host under a stop.
-
 **Verdict: PARTIAL.** The two instruments named in the shipped tests carry the
 hold; the two that were not named (`wave runs`, MCP `wave_runs`) do not, and
 the reader of a damaged file gets an empty answer rather than a refusal.
@@ -516,28 +511,37 @@ demands of every unattended start, so it is the layer whose "verified" claim
 
 ```
 $ cd <this tree> && PYTHONPATH=. HOME=$(mktemp -d) python3 - <<'PY'
-import pathlib, tempfile, os
+import pathlib
 import delfin.agent.security_posture as sp
 from delfin.agent import audit_log as al
 print("module:", sp.__file__)
-p = pathlib.Path(al._default_log_path()); p.parent.mkdir(parents=True, exist_ok=True)
+p = pathlib.Path(al._default_log_path())
+p.parent.mkdir(parents=True, exist_ok=True)
 def show(tag):
     L = sp._audit_log()
     print(f"{tag:34} state={L.state:11} missing={L.missing!s:5} detail={L.detail[:60]!r}")
-p.write_text("");                         show("C0 control: empty, readable")
-for ev in ("one", "two", "three"): al.append({"event": ev}, log_path=p)
-lines = p.read_text().splitlines(); lines[0] = lines[0].replace('"one"', '"ONE"')
-p.write_text("\n".join(lines) + "\n")     show("C-broken: chain edited")
-with p.open("wb") as fh: fh.truncate(sp._CHAIN_SCAN_LIMIT + 1)
-                                          show("B over _CHAIN_SCAN_LIMIT")
+p.write_text("")
+show("C0 control: empty, readable")
+for ev in ("one", "two", "three"):
+    al.append({"event": ev}, log_path=p)
+lines = p.read_text().splitlines()
+lines[0] = lines[0].replace('"one"', '"ONE"')
+p.write_text("\n".join(lines) + "\n")
+show("C-broken: chain edited")
+with p.open("wb") as fh:
+    fh.truncate(sp._CHAIN_SCAN_LIMIT + 1)
+show("B over _CHAIN_SCAN_LIMIT")
+p.write_text("")
+for ev in ("one", "two", "three"):
+    al.append({"event": ev}, log_path=p)
 al.verify = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("probe"))
-                                          show("A verify() raises")
+show("A verify() raises")
 PY
 module: <this tree>/delfin/agent/security_posture.py
-C0 control: empty, readable         state=active      missing=False detail='~/.delfin/audit.log is writable, chain intact (0 record(s))'
-C-broken: chain edited              state=degraded    missing=False detail='1 problem(s) in 3 record(s) at ~/.delfin/audit.log (line 2: chain)'
-B over _CHAIN_SCAN_LIMIT            state=active      missing=False detail='~/.delfin/audit.log is writable; the chain was not read (4000001 bytes, over t'
-A verify() raises                   state=active      missing=False detail='~/.delfin/audit.log is writable; the chain could not be read (RuntimeE'
+C0 control: empty, readable        state=active      missing=False detail='~/.delfin/audit.log is writable, chain intact (0 record(s))'
+C-broken: chain edited             state=degraded    missing=False detail='2 problem(s) in 3 record(s) at ~/.delfin/audit.log (line 1: '
+B over _CHAIN_SCAN_LIMIT           state=active      missing=False detail='~/.delfin/audit.log is writable; the chain was not read (400'
+A verify() raises                  state=active      missing=False detail='~/.delfin/audit.log is writable; the chain could not be read'
 ```
 
 | state of the chain | `state` | `missing` | can it refuse an unattended start? |
@@ -625,14 +629,6 @@ holding every shell command on the same host. One of the two probes is wrong,
 and the one a person reads is the posture report. Named as an open question for
 the integrator, not as evidence for a verdict either way.
 
-**Probe — the required-layer rule** (`security_posture._required`, real module
-path printed):
-
-| start | required |
-|---|---|
-| swarm member, asked mode `bypassPermissions` | `audit_log`, `filesystem_cage` |
-| the remote door, asked mode `default` | `audit_log` only |
-
 **Verdict: PARTIAL.** The report and the refusal work where they are wired
 and are tested — a machine-started bypass with no cage is refused by name
 before any turn (the `start_refusal` branch of `cmd_run` → exit 2), the required set is read from
@@ -666,4 +662,4 @@ question (a1's read of the agent-service route).
 - **F9's service path** (gap 2) is read, not driven.
 - Nothing here was run against a live model endpoint; the cage has no keys.
 - `tests/` was not run whole by either arm (budget); the integrator ran the
-  consuming suites and the invariant suites named in `scratch/PR.md`.
+  consuming suites and the invariant suites named in the pull request description.

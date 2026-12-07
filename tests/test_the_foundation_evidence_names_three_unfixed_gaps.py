@@ -46,7 +46,7 @@ from delfin.agent.swarm import guard, landcheck, wave
 _MODEL = "alias-a-model-the-tick-holds"
 
 
-@pytest.mark.xfail(strict=True, reason="F1: blocking_findings returns [] for a duty "
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="F1: blocking_findings returns [] for a duty "
                    "result that reached no measurement (a1's probe)")
 def test_an_empty_duty_is_a_blocking_finding():
     """F1: a duty that reached no measurement must not be certified ``ok``.
@@ -64,7 +64,8 @@ def test_an_empty_duty_is_a_blocking_finding():
     """
     result = {"merged": {}, "tests": [], "cage": {"available": True}}
     findings = landcheck.blocking_findings(result)
-    assert any("measured nothing" in f for f in findings), (
+    # Any blocking finding is the fix; its wording is the fix's to choose.
+    assert findings, (
         "a duty result that reached no measurement was certified clean: "
         f"{findings!r}")
 
@@ -82,7 +83,7 @@ def _waves_root(tmp_path) -> Path:
     return root
 
 
-@pytest.mark.xfail(strict=True, reason="F7: guard.model_holds() turns a ValueError into "
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="F7: guard.model_holds() turns a ValueError into "
                    "{} so a corrupt .guard.json reads as 'nothing held' (a1's probe)")
 def test_a_corrupt_hold_file_does_not_read_as_no_hold(tmp_path, monkeypatch):
     """F7: an unreadable hold store must not answer "nothing is held".
@@ -113,7 +114,10 @@ def test_a_corrupt_hold_file_does_not_read_as_no_hold(tmp_path, monkeypatch):
     healthy = (guard.model_holds(), wave.held_by_mass_failure(_MODEL))
 
     path.write_text(json.dumps({"model_holds": {_MODEL: {"kind": "mass-failure"}}})[:40])
-    corrupt = (guard.model_holds(), wave.held_by_mass_failure(_MODEL))
+    try:
+        corrupt = (guard.model_holds(), wave.held_by_mass_failure(_MODEL))
+    except Exception as exc:  # a fix that refuses by raising tells the cases apart
+        corrupt = ("raised", type(exc).__name__)
 
     assert healthy[1] == "mass-failure", (
         f"the control failed: a well-formed hold did not read as one ({healthy!r}); "
@@ -198,7 +202,7 @@ def _unattended_start(tmp_path, monkeypatch, *, verify_raises: bool):
     return rc, ran
 
 
-@pytest.mark.xfail(strict=True, reason="F9: security_posture._audit_log reports "
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="F9: security_posture._audit_log reports "
                    "ACTIVE when verify() raised, so the one layer every unattended "
                    "start requires can never refuse it (a1's probe)")
 def test_an_unverifiable_audit_log_refuses_an_unattended_start(
