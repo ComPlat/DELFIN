@@ -57,7 +57,7 @@ def test_record_without_imag_mode_gets_no_frames():
 def test_view_without_imag_mode_disables_play():
     rec = SpeciesRecord(key='r', path='r.out', xyz=XYZ, imag_cm=())
     from delfin.gibbs_profile.types import (
-        Kind, Profile, ProfilePoint, Route, State)
+        Profile, ProfilePoint, Route, State)
     route = Route(title='t', root='.', reference='r',
                   pathways=(),
                   states=(State(name='r', fragments=('r',)),))
