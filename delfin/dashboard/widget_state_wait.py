@@ -50,9 +50,9 @@ import os
 import re
 import shutil
 import tempfile
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable, Optional
 
 #: How long a reopened page waits for the widget states, in milliseconds.
 #: Long enough for a long session over a slow link; a kernel that is gone
@@ -105,11 +105,11 @@ class Overlay:
     empty when a directory is given.
     """
 
-    directory: Optional[str]
+    directory: str | None
     reason: str
 
 
-def patched(text: str, wait_ms: int = WAIT_MS) -> Optional[str]:
+def patched(text: str, wait_ms: int = WAIT_MS) -> str | None:
     """*text* with the control-comm timeout set to *wait_ms*, or None when
     the bundle does not carry exactly one timeout in a shape this knows.
 
@@ -121,7 +121,7 @@ def patched(text: str, wait_ms: int = WAIT_MS) -> Optional[str]:
     """
     found = 0
 
-    def _minified(match: "re.Match[str]") -> str:
+    def _minified(match: re.Match[str]) -> str:
         nonlocal found
         found += 1
         return f"{match.group(1)}{int(wait_ms)})"
@@ -153,7 +153,7 @@ def _same(one: str, other: str) -> bool:
     return _norm(one) == _norm(other)
 
 
-def _served(rel: str, ordered: Iterable[str]) -> Optional[Path]:
+def _served(rel: str, ordered: Iterable[str]) -> Path | None:
     """The file the server hands the browser for *rel*: the first one along
     its own path list (its handler is a FileFindHandler)."""
     for base in ordered:

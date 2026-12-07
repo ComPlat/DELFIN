@@ -82,7 +82,7 @@ def _install(share: Path, extension: str, name: str, text: str) -> Path:
     static = share / extension / "static"
     static.mkdir(parents=True, exist_ok=True)
     (static.parent / "package.json").write_text(
-        '{"name": "%s", "version": "0.0.0"}' % extension.split("/")[-1],
+        '{{"name": "{}", "version": "0.0.0"}}'.format(extension.split("/")[-1]),
         encoding="utf-8")
     js = static / name
     js.write_text(text, encoding="utf-8")
@@ -144,6 +144,11 @@ def launched(monkeypatch, tmp_path):
     notebook.write_text('{"cells": []}', encoding="utf-8")
 
     monkeypatch.setenv("DELFIN_VOILA_ROOT_DIR", str(root))
+    # The launcher exports its lifeline to the server it starts; register
+    # the names so monkeypatch removes them again after the test.
+    for name in ("DELFIN_LIFELINE_PID", "DELFIN_LIFELINE_TICKS"):
+        monkeypatch.setenv(name, "")
+        monkeypatch.delenv(name)
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path / "runtime"))
     monkeypatch.setattr(cli_voila, "_voila_is_available", lambda: True)
