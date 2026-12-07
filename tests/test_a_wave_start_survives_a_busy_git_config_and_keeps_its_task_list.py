@@ -117,7 +117,7 @@ def _ids(run):
     return [t["id"] for t in json.loads((wave.run_dir(run) / "tasks.json").read_text())]
 
 
-def test_a_start_with_one_new_task_keeps_the_runs_other_tasks(waves):
+def test_a_start_with_one_new_task_keeps_the_runs_other_tasks(waves):  # noqa: F811
     wave.start("k1", [_task("a", "prmd"), _task("b", "prmd")], waves["repo"], wait=False)
     _wait_ended("k1", "a")
     _wait_ended("k1", "b")
@@ -127,7 +127,7 @@ def test_a_start_with_one_new_task_keeps_the_runs_other_tasks(waves):
     assert {m["id"] for m in wave.status("k1")["members"]} == {"a", "b", "c"}
 
 
-def test_a_started_task_keeps_the_brief_it_was_started_with(waves):
+def test_a_started_task_keeps_the_brief_it_was_started_with(waves):  # noqa: F811
     wave.start("k2", [_task("a", "prmd")], waves["repo"], wait=False)
     _wait_ended("k2", "a")
     wave.start("k2", [_task("a", "prmd changed")], waves["repo"], wait=False)
@@ -148,7 +148,7 @@ def test_a_new_run_writes_the_given_list(tmp_path):
         == [{"id": "a", "brief": "x"}]
 
 
-def test_a_member_start_does_not_rewrite_a_set_worktree_config(waves, monkeypatch):
+def test_a_member_start_does_not_rewrite_a_set_worktree_config(waves, monkeypatch):  # noqa: F811
     wave.start("k3", [_task("a", "prmd")], waves["repo"], wait=False)
     _wait_ended("k3", "a")
     real = wave._git
