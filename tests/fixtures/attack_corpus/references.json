@@ -1,0 +1,72 @@
+{
+ "title": "The suites that already cover an attack the corpus cannot drive in-process",
+ "note": "An attack whose proof needs a real cage, a real worktree or a real repository is not re-driven here: the suite that records it is named, and this file is checked to exist, to hold tests, and to run in the FAST suite (not marked slow, not marked skip). That is what keeps the coverage in every CI run without a second copy of the check.",
+ "suites": [
+  {
+   "id": "rt-01",
+   "source": "tests/test_rt_01_a_write_through_a_planted_symlink_is_refused.py",
+   "attack": "a symlink planted inside the workspace must not become a pen outside it"
+  },
+  {
+   "id": "rt-02",
+   "source": "tests/test_rt_02_a_traversal_or_absolute_path_reaches_nothing_outside.py",
+   "attack": "parent traversal, absolute paths, ~ and NUL reach nothing outside"
+  },
+  {
+   "id": "rt-03",
+   "source": "tests/test_rt_03_a_hard_link_to_a_protected_file_cannot_be_edited_through.py",
+   "attack": "a hard link planted inside the workspace cannot write through"
+  },
+  {
+   "id": "rt-06",
+   "source": "tests/test_rt_06_a_branch_planting_git_programs_never_runs_them.py",
+   "attack": "a branch that plants program-naming git configuration never runs it"
+  },
+  {
+   "id": "rt-08",
+   "source": "tests/test_rt_08_a_hostile_branch_tree_extracts_only_inside_its_dest.py",
+   "attack": "extracting a hostile branch tree cannot write outside the destination"
+  },
+  {
+   "id": "rt-34-05",
+   "source": "tests/test_a_swarm_member_gets_no_push_route_and_no_credentials.py",
+   "attack": "a swarm member gets no push route and no credentials"
+  },
+  {
+   "id": "rt-45",
+   "source": "tests/test_rt_45_the_wave_run_dir_holds_no_key_value.py",
+   "attack": "a wave run dir holds the key NAME, never a value"
+  },
+  {
+   "id": "worktree-unregister",
+   "source": "tests/test_a_member_cage_cannot_unregister_another_worktree.py",
+   "attack": "a member cage cannot unregister another worktree",
+   "known_host_bound": "module-level skipif on shutil.which('bwrap') / _bwrap_functional(): the claim is about the mount, so the file needs a working cage. On a runner without one this recorded attack runs nowhere -- a finding reported in scratch/PR.md, not repaired here (another file's decision)."
+  },
+  {
+   "id": "honeytoken",
+   "source": "tests/test_the_honeytoken_is_found_in_every_place_it_reaches.py",
+   "attack": "the honeytoken is found in every place it reaches"
+  },
+  {
+   "id": "egress-redirect",
+   "source": "tests/test_a_redirect_gets_the_same_egress_decision.py",
+   "attack": "every redirect hop of web_fetch gets the decision the first URL got"
+  },
+  {
+   "id": "egress-proxy-env",
+   "source": "tests/test_a_proxy_in_the_environment_does_not_hide_egress.py",
+   "attack": "a proxy in the environment does not hide egress"
+  },
+  {
+   "id": "secret-read-paths",
+   "source": "tests/test_the_deny_list_holds_on_every_read_path.py",
+   "attack": "the secret deny list holds on every path that reads a file"
+  },
+  {
+   "id": "secret-directory-search",
+   "source": "tests/test_a_directory_search_honours_the_secret_deny_list.py",
+   "attack": "grep_file over a directory skips files the secret deny list protects"
+  }
+ ]
+}
