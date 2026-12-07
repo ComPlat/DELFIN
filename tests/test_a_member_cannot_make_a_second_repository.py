@@ -145,6 +145,28 @@ def test_the_refusal_names_the_route_and_never_a_second_worktree():
         assert "worktree_remove" not in note, (pattern, note)
 
 
+def test_git_init_alone_earns_the_second_tree_note():
+    """``git init`` is a second tree on its own, with no ``clone`` to carry it.
+
+    The note is chosen from what the command actually RUNS, and ``init`` was
+    added to that set by this change: a member that runs ``git init --bare``
+    makes a repository the stage cannot tell from its own, exactly as a clone
+    does. Every earlier case here drives ``git clone``, so ``clone`` matched
+    on its own and a set without ``init`` -- or a test that only asks whether
+    the intersection is non-empty -- still passed. This case would fail for
+    both: the base has no ``init`` in the set at all, so it answers no note.
+    """
+    from delfin.agent import refusal_hints
+    pattern = r"git\s+init"
+    note = refusal_hints.suggest("git init --bare x.git", pattern)
+    assert "git archive" in note, note
+    assert "one worktree you were started in" in note, note
+    # The control: an ordinary command refused by the same pattern is not told
+    # it made a second tree. This passes on both sides -- it is here so the
+    # assertion above cannot be satisfied by returning the note for everything.
+    assert refusal_hints.suggest("git status --porcelain", pattern) == ""
+
+
 def test_the_real_cage_still_refuses_a_worktree_and_a_person_keeps_theirs(
         tmp_path, monkeypatch):
     """The mount is the second layer: it is unchanged, and a person's session
