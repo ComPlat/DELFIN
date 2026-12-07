@@ -20,9 +20,8 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 from pathlib import Path
-
-import pytest
 
 ROOT = Path(__file__).resolve().parents[1] / "tools" / "windows-launcher"
 APP = (ROOT / "DELFIN.ps1").read_text(encoding="utf-8")
@@ -75,9 +74,28 @@ def test_the_ssh_window_comes_to_the_front_for_the_codes():
             in APP)
 
 
-@pytest.mark.skipif(shutil.which("bash") is None or shutil.which("sha256sum") is None,
-                    reason="needs bash and sha256sum")
+#: ``sha256sum -c --status`` as the check script uses it: "<hash>  <file>"
+#: lines on stdin, exit 0 only when every file matches. A stand-in of our own,
+#: so the test runs on every machine instead of skipping where the tool is
+#: missing.
+_SHA256SUM = """#!{python}
+import hashlib, sys
+ok = True
+for line in sys.stdin.read().splitlines():
+    digest, _, name = line.partition("  ")
+    try:
+        ok &= hashlib.sha256(open(name, "rb").read()).hexdigest() == digest
+    except OSError:
+        ok = False
+sys.exit(0 if ok else 1)
+"""
+
+
 def test_a_copy_scp_left_open_is_made_owner_only_before_it_runs(tmp_path):
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    (tools / "sha256sum").write_text(_SHA256SUM.format(python=sys.executable))
+    (tools / "sha256sum").chmod(0o755)
     home = tmp_path / "home"
     home.mkdir()
     hb = hashlib.sha256((ROOT / "remote_bootstrap.sh").read_bytes()).hexdigest()
@@ -91,7 +109,7 @@ def test_a_copy_scp_left_open_is_made_owner_only_before_it_runs(tmp_path):
     copy.chmod(0o755)
     copy.parent.chmod(0o755)
     result = subprocess.run(["bash", "-c", _check_script(), "delfin", folder, hb, hl],
-                            env={"PATH": "/usr/bin:/bin", "HOME": str(home)},
+                            env={"PATH": f"{tools}:/usr/bin:/bin", "HOME": str(home)},
                             capture_output=True, text=True, timeout=15)
     assert result.returncode == 0, result.stdout + result.stderr
     assert stat.S_IMODE(copy.stat().st_mode) == 0o700
