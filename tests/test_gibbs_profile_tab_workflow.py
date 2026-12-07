@@ -141,14 +141,33 @@ class FakeRouteModule:
                      pathways=(Pathway(label="main", states=("SM", "P")),))
 
 
+def _fake_build(route, records, *, allow_missing=False):
+    """Shared fake build: dG 0 for computed states, None for humps."""
+    points = tuple(
+        ProfilePoint(state=s.name, kind=s.kind,
+                     dg_kcal=0.0 if s.fragments else None,
+                     g_eh=None, fragments=s.fragments)
+        for s in route.states)
+    return Profile(route=route, points=points, records=tuple(records))
+
+
 def install_route_stub(monkeypatch):
+    """Route + energies + analysis stubs together: since every gesture
+    ends in a rebuild, any test that gestures needs the energy stubs
+    too, not only the route stub."""
     import sys, types
-    stub = types.ModuleType("gp_route_stub")
-    stub.propose_route = FakeRouteModule.propose_route
-    stub.dump_route = FakeRouteModule.dump_route
-    stub.load_route = FakeRouteModule.load_route
-    monkeypatch.setitem(sys.modules, "gp_route_stub", stub)
+    route = types.ModuleType("gp_route_stub")
+    route.propose_route = FakeRouteModule.propose_route
+    route.dump_route = FakeRouteModule.dump_route
+    route.load_route = FakeRouteModule.load_route
+    monkeypatch.setitem(sys.modules, "gp_route_stub", route)
     monkeypatch.setattr(tab_mod, "_ROUTE", "gp_route_stub")
+    energy = types.ModuleType("gp_energy_stub")
+    energy.build_profile = _fake_build
+    energy.analyse = lambda profile: profile
+    monkeypatch.setitem(sys.modules, "gp_energy_stub", energy)
+    monkeypatch.setattr(tab_mod, "_ENERGIES", "gp_energy_stub")
+    monkeypatch.setattr(tab_mod, "_ANALYSIS", "gp_energy_stub")
 
 
 def test_propose_then_combine_then_rename_move_the_route(tab, monkeypatch):
@@ -172,20 +191,15 @@ def test_propose_then_combine_then_rename_move_the_route(tab, monkeypatch):
 
 def test_every_gesture_reruns_build_and_analyse(tmp_path, monkeypatch):
     install_route_stub(monkeypatch)
-    import sys, types
     builds = []
 
-    def fake_build(route, records, *, allow_missing=False):
+    def counting_build(route, records, *, allow_missing=False):
         builds.append(route.title)
-        points = tuple(
-            ProfilePoint(state=s.name, kind=s.kind,
-                         dg_kcal=0.0 if s.fragments else None,
-                         g_eh=None, fragments=s.fragments)
-            for s in route.states)
-        return Profile(route=route, points=points, records=tuple(records))
+        return _fake_build(route, records)
 
+    import sys, types
     stub = types.ModuleType("gp_energy_stub")
-    stub.build_profile = fake_build
+    stub.build_profile = counting_build
     stub.analyse = lambda profile: profile
     monkeypatch.setitem(sys.modules, "gp_energy_stub", stub)
     monkeypatch.setattr(tab_mod, "_ENERGIES", "gp_energy_stub")
@@ -193,13 +207,14 @@ def test_every_gesture_reruns_build_and_analyse(tmp_path, monkeypatch):
 
     tab = tab_mod.GibbsProfileTab(StubContext(tmp_path))
     tab.records = (make_record("a"), make_record("b"))
-    tab.propose()
-    tab.reorder(["P", "SM"])                                  # gesture 1
+    tab.propose()                                  # propose itself builds
+    tab.reorder(["P", "SM"])                                # gesture 1
     tab.set_pathways((Pathway(label="cyc", states=("P", "SM")),))  # gesture 2
-    tab.rename("SM", "Start")                                 # gesture 3
-    # three gestures, three rebuilds on the CACHED records -- the claim
-    # "every gesture re-runs build_profile + analyse" is the count.
-    assert builds == ["proposed", "proposed", "proposed"]
+    tab.rename("SM", "Start")                              # gesture 3
+    # propose + three gestures: four rebuilds on the CACHED records --
+    # the claim "every gesture re-runs build_profile + analyse" is the
+    # count, and the records are read only in Find, never here.
+    assert builds == ["proposed", "proposed", "proposed", "proposed"]
 
 def test_a_refusal_is_a_red_message_never_a_traceback(tab, monkeypatch):
     """A GibbsProfileError lands in the error box -- the tab stays up."""
