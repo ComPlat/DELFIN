@@ -303,6 +303,23 @@ def ci_fast_suite_command(workflow: dict | None = None) -> str:
         "what the fast suite is")
 
 
+def _workflow_argv(command: str) -> list[str]:
+    """CI's command as argv, quoting honoured.
+
+    A bare ``str.split()`` breaks on any argument a value in quotes holds a
+    space in: CI runs ``pytest -q -m "not slow" ...``, and splitting on
+    whitespace hands pytest ``not`` as the ``-m`` value and ``slow`` as a
+    free positional, so the run collects a suite CI never runs and the
+    shard identity check fails on the difference (measured 2026-12-06:
+    ``ERROR: file or directory not found: slow`` and 50 shard failures).
+    ``shlex.split`` keeps ``"not slow"`` one argument, the way the shell
+    CI runs it does.
+    """
+    import shlex
+
+    return shlex.split(command)
+
+
 def ci_ruff_argv(workflow: dict | None = None) -> list[str]:
     """CI's ruff invocation, as argv (the ``ruff`` head included)."""
     job = (workflow or _ci_workflow()).get("jobs", {}).get("lint") or {}
@@ -412,7 +429,7 @@ def collected_node_ids(python_exe: str | None = None,
     args are reused with ``--collect-only`` so local collection selects
     exactly what CI collects, ``-m`` deselection and timeout flags included.
     """
-    argv = (command or ci_fast_suite_command()).split()
+    argv = _workflow_argv(command or ci_fast_suite_command())
     argv += ["--collect-only", "-q", "-p", "no:cacheprovider"]
     run = subprocess.run([python_exe or sys.executable, "-m", *argv],
                          cwd=REPO, capture_output=True, text=True)

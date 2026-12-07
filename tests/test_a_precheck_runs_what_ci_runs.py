@@ -303,3 +303,43 @@ class TestTheNamingConventionIsInTheOneDerivation:
         assert _scan_areas(source) == frozenset()
         assert "test_a_mention_only.py" not in \
             [p for p in str(dev_precheck._TEST_ROOT.glob("*.py"))]
+
+
+class TestTheWorkflowCommandIsSplitLikeTheShellDoes:
+    """CI's command is spelled ``pytest -q -m \"not slow\" ...`` (ci.yml:187).
+
+    ``collected_node_ids`` reused a bare ``str.split()`` on it, which hands
+    pytest ``not`` as the ``-m`` value and ``slow`` as a free positional --
+    so every collection selected a suite CI never runs, and the real run
+    refused with ``ERROR: file or directory not found: slow`` and 50 shard
+    failures (measured 2026-12-06 on this branch, before the fix).
+
+    RED on the pre-fix tree: ``_workflow_argv`` does not exist there and the
+    split behaves like ``str.split()``, so ``\"not slow\" in argv`` fails --
+    the reason this class states. GREEN after ``_workflow_argv`` uses
+    ``shlex.split``.
+    """
+
+    def test_the_quoted_marker_stays_one_argument(self):
+        from delfin.dev_precheck import _workflow_argv
+
+        argv = _workflow_argv('pytest -q -m "not slow" --timeout=300')
+        assert "not slow" in argv, argv
+        assert "slow" not in argv, argv
+
+    def test_the_command_ci_spells_is_split_this_way(self):
+        # The real workflow text, read out of ci.yml, not a copy of it.
+        command = dev_precheck.ci_fast_suite_command()
+        assert '"not slow"' in command or "not slow" in command
+        argv = dev_precheck._workflow_argv(command)
+        assert "not slow" in argv, argv
+        assert "--timeout=300" in argv, argv
+
+    def test_a_control_without_quotes_is_unchanged(self):
+        # Control case: no quotes, no space in a value -- plain whitespace
+        # splitting and shlex agree here, so any future change to the
+        # splitter that alters this spelling is the finding, not the fix.
+        from delfin.dev_precheck import _workflow_argv
+
+        assert _workflow_argv("pytest -q --timeout=300") == \
+            ["pytest", "-q", "--timeout=300"]
