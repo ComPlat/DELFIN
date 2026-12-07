@@ -1,0 +1,294 @@
+"""The shared contract of the Gibbs-profile package: what one output, one
+state, one route and one profile are.
+
+A Gibbs profile is built from finished calculations in four steps, each
+owned by one module, and these types are what passes between them:
+
+    discover.py   folder(s) of outputs  -> [SpeciesRecord]
+    route.py      [SpeciesRecord]       -> Route   (proposed, then edited
+                                                    by a person as YAML)
+    energies.py   Route + records       -> Profile (dG per state)
+    export.py     Profile               -> JSON / CSV / PNG / SVG
+
+Rules every module keeps, because each one guards against a number that
+looks right and is wrong:
+
+* **Nothing is guessed.** A state whose energy cannot be read is missing
+  and named, never interpolated or filled with a neighbour's value.
+* **A state is a sum of fragments.** "SM = indolizine + Rh carbene" is one
+  state with two fragments; its G is the sum. Every state of one route has
+  the same composition (formula and charge) as the reference state, or the
+  route is refused -- a profile that silently loses a molecule is a
+  profile of two different reactions.
+* **One level of theory per profile.** Mixing levels is the commonest quiet
+  error in this kind of figure; records carry their method so it can be
+  checked.
+* **Minimum or saddle is read, not named.** The number of imaginary modes
+  decides the kind; a folder called ``TS-2`` with no imaginary mode is a
+  finding, not a transition state. A small imaginary mode on a minimum
+  (|nu| below :data:`SMALL_IMAG_CM`, typically a soft rotor) is a warning,
+  not a refusal.
+
+Everything here is plain data: frozen dataclasses with ``to_dict`` /
+``from_dict`` so a profile can be written as JSON and read back unchanged.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import asdict, dataclass, field
+from enum import Enum
+from typing import Any, Dict, Optional, Tuple
+
+#: Written into every route and profile file and checked on every read.
+SCHEMA = "delfin-gibbs-profile/1"
+
+#: Hartree -> kcal/mol, the value ``delfin.dashboard.reaction_graph`` uses.
+HARTREE_TO_KCAL = 627.5094740631
+
+#: Molar gas constant in kcal/(mol K) (CODATA 2018: 8.314462618 J/(mol K)).
+R_KCAL = 8.314462618 / 4184.0
+
+#: Below this magnitude (cm^-1) an imaginary mode on a minimum is a warning,
+#: not a refusal. Measured case: an Rh2 carbene optimised as a minimum
+#: carries one mode at -22 cm^-1 (soft acetate rotation).
+SMALL_IMAG_CM = 50.0
+
+#: Standard-state conventions a route can ask for.
+STANDARD_STATES = ("1atm", "1M")
+
+
+def standard_state_shift_kcal(temperature_k: float) -> float:
+    """Free-energy shift per molecule from 1 atm to 1 mol/L, in kcal/mol.
+
+    ``RT ln(V_m / 1 L)`` with ``V_m = RT/p`` at 1 atm: 1.894 kcal/mol at
+    298.15 K. Applied once per fragment, so it changes a profile only where
+    the number of molecules changes (a bimolecular step).
+    """
+    t = float(temperature_k)
+    v_m_litre = 0.082057366080960 * t     # L atm/(mol K) * K
+    return R_KCAL * t * math.log(v_m_litre)
+
+
+class Kind(str, Enum):
+    """What a stationary point is, as its frequencies say."""
+    MINIMUM = "minimum"      # 0 imaginary modes (or only small ones)
+    TS = "ts"                # exactly 1 imaginary mode, not small
+    UNKNOWN = "unknown"      # no frequencies, or 2+ significant modes
+
+
+class GibbsProfileError(ValueError):
+    """A route or profile that cannot be built; the message names the file
+    or state and what is wrong with it."""
+
+
+@dataclass(frozen=True)
+class SpeciesRecord:
+    """One finished calculation: one molecule (or complex) at one geometry.
+
+    ``key`` is stable and human-readable, derived from the path relative to
+    the discovery root (``SM/indolizine``), and is what a route refers to.
+    ``path`` is relative to that root too, never absolute, so a route file
+    travels with its folder.
+    """
+    key: str
+    path: str
+    program: str = "ORCA"
+    method: str = ""                       # e.g. "r2SCAN-3c", "" if unread
+    g_eh: Optional[float] = None           # Final Gibbs free energy, Eh
+    e_eh: Optional[float] = None           # final electronic energy, Eh
+    imag_cm: Tuple[float, ...] = ()        # imaginary modes, negative cm^-1
+    formula: str = ""                      # Hill order, e.g. "C8 H7 N1"
+    charge: Optional[int] = None
+    multiplicity: Optional[int] = None
+    temperature_k: Optional[float] = None
+    converged: Optional[bool] = None       # geometry optimisation converged
+    kind: Kind = Kind.UNKNOWN
+    warnings: Tuple[str, ...] = ()
+
+    def to_dict(self) -> Dict[str, Any]:
+        d = asdict(self)
+        d["kind"] = self.kind.value
+        d["imag_cm"] = list(self.imag_cm)
+        d["warnings"] = list(self.warnings)
+        return d
+
+    @classmethod
+    def from_dict(cls, d: Dict[str, Any]) -> "SpeciesRecord":
+        d = dict(d)
+        d["kind"] = Kind(d.get("kind", Kind.UNKNOWN.value))
+        d["imag_cm"] = tuple(d.get("imag_cm") or ())
+        d["warnings"] = tuple(d.get("warnings") or ())
+        return cls(**d)
+
+
+@dataclass(frozen=True)
+class State:
+    """One point of the profile: the sum of its fragments.
+
+    ``fragments`` are :attr:`SpeciesRecord.key` values. An empty tuple is a
+    transition state that was not computed: drawn as a hump between its
+    neighbours, with no energy and no column of its own.
+    """
+    name: str
+    fragments: Tuple[str, ...]
+    kind: Kind = Kind.MINIMUM
+    label: str = ""
+
+    @property
+    def computed(self) -> bool:
+        return bool(self.fragments)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {"name": self.name, "fragments": list(self.fragments),
+                "kind": self.kind.value, "label": self.label}
+
+    @classmethod
+    def from_dict(cls, d: Dict[str, Any]) -> "State":
+        return cls(name=str(d["name"]),
+                   fragments=tuple(d.get("fragments") or ()),
+                   kind=Kind(d.get("kind", Kind.MINIMUM.value)),
+                   label=str(d.get("label") or ""))
+
+
+@dataclass(frozen=True)
+class Pathway:
+    """One line through the profile: state names in reading order.
+
+    A state named in two pathways is one column, so a branch lines up by its
+    names (the convention of :mod:`delfin.agent.energy_profile`).
+    """
+    label: str
+    states: Tuple[str, ...]
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {"label": self.label, "states": list(self.states)}
+
+    @classmethod
+    def from_dict(cls, d: Dict[str, Any]) -> "Pathway":
+        return cls(label=str(d.get("label") or ""),
+                   states=tuple(d["states"]))
+
+
+@dataclass(frozen=True)
+class Route:
+    """What ``route.yaml`` holds: which states, which pathways, measured
+    from which reference, under which convention.
+
+    ``root`` is the discovery root the fragment keys are relative to; in the
+    file it is stored relative to the route file's own folder.
+    """
+    title: str
+    root: str
+    reference: str                              # a State.name
+    states: Tuple[State, ...]
+    pathways: Tuple[Pathway, ...]
+    temperature_k: float = 298.15
+    standard_state: str = "1atm"                # one of STANDARD_STATES
+    energy: str = "gibbs"                       # "gibbs" or "electronic"
+    schema: str = SCHEMA
+
+    def state(self, name: str) -> State:
+        for s in self.states:
+            if s.name == name:
+                return s
+        raise GibbsProfileError(f"route names no state {name!r}")
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {"schema": self.schema, "title": self.title,
+                "root": self.root, "reference": self.reference,
+                "temperature_k": self.temperature_k,
+                "standard_state": self.standard_state,
+                "energy": self.energy,
+                "states": [s.to_dict() for s in self.states],
+                "pathways": [p.to_dict() for p in self.pathways]}
+
+    @classmethod
+    def from_dict(cls, d: Dict[str, Any]) -> "Route":
+        if d.get("schema") != SCHEMA:
+            raise GibbsProfileError(
+                f"route schema {d.get('schema')!r}, expected {SCHEMA!r}")
+        if d.get("standard_state", "1atm") not in STANDARD_STATES:
+            raise GibbsProfileError(
+                f"standard_state must be one of {STANDARD_STATES}, got "
+                f"{d.get('standard_state')!r}")
+        return cls(title=str(d.get("title") or ""), root=str(d["root"]),
+                   reference=str(d["reference"]),
+                   states=tuple(State.from_dict(s) for s in d["states"]),
+                   pathways=tuple(Pathway.from_dict(p)
+                                  for p in d["pathways"]),
+                   temperature_k=float(d.get("temperature_k", 298.15)),
+                   standard_state=str(d.get("standard_state", "1atm")),
+                   energy=str(d.get("energy", "gibbs")))
+
+
+@dataclass(frozen=True)
+class ProfilePoint:
+    """One state's place on the profile. ``dg_kcal`` is None for an
+    uncomputed transition state (drawn as a hump) and for a state whose
+    energy could not be read (named in :attr:`Profile.missing`)."""
+    state: str
+    kind: Kind
+    dg_kcal: Optional[float]
+    g_total_eh: Optional[float]
+    fragments: Tuple[str, ...]
+    warnings: Tuple[str, ...] = ()
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {"state": self.state, "kind": self.kind.value,
+                "dg_kcal": self.dg_kcal, "g_total_eh": self.g_total_eh,
+                "fragments": list(self.fragments),
+                "warnings": list(self.warnings)}
+
+    @classmethod
+    def from_dict(cls, d: Dict[str, Any]) -> "ProfilePoint":
+        return cls(state=str(d["state"]), kind=Kind(d["kind"]),
+                   dg_kcal=d.get("dg_kcal"), g_total_eh=d.get("g_total_eh"),
+                   fragments=tuple(d.get("fragments") or ()),
+                   warnings=tuple(d.get("warnings") or ()))
+
+
+@dataclass(frozen=True)
+class Profile:
+    """The answer: every state's dG against the reference, plus everything
+    a reader must know to trust it (warnings, missing points, records)."""
+    route: Route
+    points: Tuple[ProfilePoint, ...]
+    records: Tuple[SpeciesRecord, ...]
+    missing: Tuple[str, ...] = ()
+    warnings: Tuple[str, ...] = ()
+    schema: str = SCHEMA
+
+    def point(self, state: str) -> ProfilePoint:
+        for p in self.points:
+            if p.state == state:
+                return p
+        raise GibbsProfileError(f"profile has no state {state!r}")
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {"schema": self.schema, "route": self.route.to_dict(),
+                "points": [p.to_dict() for p in self.points],
+                "records": [r.to_dict() for r in self.records],
+                "missing": list(self.missing),
+                "warnings": list(self.warnings)}
+
+    @classmethod
+    def from_dict(cls, d: Dict[str, Any]) -> "Profile":
+        if d.get("schema") != SCHEMA:
+            raise GibbsProfileError(
+                f"profile schema {d.get('schema')!r}, expected {SCHEMA!r}")
+        return cls(route=Route.from_dict(d["route"]),
+                   points=tuple(ProfilePoint.from_dict(p)
+                                for p in d["points"]),
+                   records=tuple(SpeciesRecord.from_dict(r)
+                                 for r in d["records"]),
+                   missing=tuple(d.get("missing") or ()),
+                   warnings=tuple(d.get("warnings") or ()))
+
+
+__all__ = [
+    "SCHEMA", "HARTREE_TO_KCAL", "R_KCAL", "SMALL_IMAG_CM",
+    "STANDARD_STATES", "standard_state_shift_kcal", "Kind",
+    "GibbsProfileError", "SpeciesRecord", "State", "Pathway", "Route",
+    "ProfilePoint", "Profile",
+]
