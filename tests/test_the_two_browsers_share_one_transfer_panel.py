@@ -217,3 +217,81 @@ def test_an_unreadable_job_index_is_reported_not_swallowed(monkeypatch, tmp_path
         assert "job index unreadable" in value
         # a failure must not be dressed up as the empty case
         assert "No background transfer jobs yet." not in value
+
+
+def test_an_empty_source_is_skipped_and_the_count_still_says_how_many_follow():
+    """A blank entry in ``sources`` is not an item, and the remainder is honest.
+
+    ``items_html`` skips a source that is empty after stripping, returns ``n/a``
+    when nothing survived that, and counts the remainder from the LIST rather
+    than from what it printed. Each of those three is a separate line, and a
+    test that only ever passed a filled list left all three alive.
+    """
+    from delfin.dashboard import calc_listing
+
+    # (a) every source empty -> nothing was rendered, so the panel says n/a
+    #     rather than an empty cell.
+    assert calc_listing.items_html({"sources": ["", "   "]}) == "n/a"
+    # (b) a blank FIRST source is skipped, and the real one is still shown.
+    two = calc_listing.items_html({"sources": ["", "/remote/real.nc"]})
+    assert ">real.nc<" in two
+    assert two.endswith(" + 1 more")
+    # (c) the remainder counts the unprinted list entries, blanks included:
+    #     four sources with a limit of 2 prints two and says "2 more".
+    four = calc_listing.items_html(
+        {"sources": ["/remote/a.nc", "/remote/b.nc", "/remote/c.nc", "/remote/d.nc"]},
+        limit=2)
+    assert four.endswith(" + 2 more")
+    assert ">a.nc<" in four and ">b.nc<" in four
+    assert ">c.nc<" not in four and ">d.nc<" not in four
+
+
+def test_a_timestamp_with_an_offset_that_is_not_utc_is_left_alone():
+    """Only a ``+00:00`` suffix becomes ``UTC``; any other offset is not UTC.
+
+    The line normalises a timestamp that ends in ``+00:00`` and leaves every
+    other one as it was. Negating that test, or cutting six characters off a
+    timestamp that has no offset, changes what a job's age reads as; asserting
+    merely that "UTC" appears somewhere cannot see it, because the fixtures
+    carry one UTC timestamp and one with no offset at all.
+    """
+    from delfin.dashboard import calc_listing
+
+    utc = calc_listing.render_jobs(
+        [{"job_id": "u", "status": "queued", "updated_at": "2026-01-02T03:04:05+00:00"}])
+    assert "2026-01-02 03:04:05 UTC" in utc
+
+    # A timestamp with NO offset keeps its trailing characters: the code must
+    # not "normalise" it by cutting six characters that are not there.
+    plain = calc_listing.render_jobs(
+        [{"job_id": "p", "status": "queued", "updated_at": "2026-01-02T03:04:05"}])
+    assert "2026-01-02 03:04:05<" in plain
+    assert "UTC" not in plain
+
+    # A non-UTC offset is a different instant and is not relabelled.
+    shifted = calc_listing.render_jobs(
+        [{"job_id": "s", "status": "queued", "updated_at": "2026-01-02T03:04:05+02:00"}])
+    assert "+02:00" in shifted
+    assert "UTC" not in shifted
+
+
+def test_the_remainder_counts_what_it_did_not_print_not_what_it_did():
+    """``len(raw_sources) - len(rendered)`` vs ``> 0`` are different questions.
+
+    One asks "how many are left", the other "is anything left". Swapping them
+    for each other, or negating the comparison, changes the number a person
+    reads beside a job with more sources than the panel shows.
+    """
+    from delfin.dashboard import calc_listing
+
+    exact = calc_listing.items_html(
+        {"sources": ["/remote/a.nc", "/remote/b.nc"]}, limit=2)
+    assert "more" not in exact            # nothing left over: no suffix at all
+
+    one_left = calc_listing.items_html(
+        {"sources": ["/remote/a.nc", "/remote/b.nc", "/remote/c.nc"]}, limit=2)
+    assert one_left.endswith(" + 1 more")
+
+    five_left = calc_listing.items_html(
+        {"sources": [f"/remote/{i}.nc" for i in range(6)]}, limit=1)
+    assert five_left.endswith(" + 5 more")
