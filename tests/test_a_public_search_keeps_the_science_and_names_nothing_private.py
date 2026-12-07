@@ -275,18 +275,21 @@ def test_the_method_or_material_a_question_names_survives(monkeypatch,
 
 
 def test_the_naming_preposition_does_not_eat_the_next_word(monkeypatch):
-    """``BP86 vs PBE0 for spin states of iron`` -> ``vs PBE0 states`` on the
-    base: the preposition after the "identifier" took ``spin`` with it."""
+    """RED on the base: ``BP86 vs PBE0 for spin states of iron`` -> ``vs PBE0
+    states``, the preposition after the "identifier" taking ``spin`` with it.
+
+    The second half is the control for that fix, folded in here instead of
+    standing alone: it asks the same of a question with no identifier in it, so
+    an over-eager preposition rule that ate an ordinary word fails here. It
+    cannot be a test of its own -- the base passes it, having no preposition
+    rule to break -- and a test that is green on the base measured nothing.
+    """
     out = ss.public_query("BP86 vs PBE0 for spin states of iron")
     for kept in ("BP86", "PBE0", "spin", "states", "iron"):
         assert kept in out, (kept, out)
-
-
-def test_an_ordinary_sentence_keeps_its_preposition():
-    """The control: no identifier in the question, so nothing is dropped after
-    a preposition. Passes on both trees."""
-    out = ss.public_query("energy of caffeine with B3LYP-D3(BJ)")
-    assert "energy" in out and "caffeine" in out and "B3LYP-D3(BJ)" in out
+    ordinary = ss.public_query("energy of caffeine with B3LYP-D3(BJ)")
+    for kept in ("energy", "caffeine", "B3LYP-D3(BJ)"):
+        assert kept in ordinary, (kept, ordinary)
 
 
 # -- 3. never an empty query --------------------------------------------------
@@ -337,9 +340,17 @@ def test_a_doi_goes_to_the_resolver_instead_of_a_search(monkeypatch):
 
 
 def test_an_ordinary_question_is_still_asked(monkeypatch):
-    """The control for the class above: a question with public words in it
-    reaches a source instead of being refused. Passes on both trees."""
-    sent, _payload = _record(monkeypatch)("how to cancel a slurm job")
-    texts = [text for _host, _key, text in _queries(sent)]
-    assert texts, f"no source was asked for an ordinary question: {sent}"
-    assert any(text.strip() for text in texts), texts
+    """RED on the base: an identifier-only question was SENT anyway, as ``q=''``
+    to six hosts. The base redacts it to nothing and then searches for nothing.
+
+    The second half is the control for the refusal, folded in here rather than
+    standing alone: an over-eager refusal that also swallowed a plain question
+    fails there. Standing alone it could never be red on the base -- the base
+    refuses nothing -- so it would measure nothing.
+    """
+    sent, _payload = _record(monkeypatch)("DX-4471")
+    assert not sent, f"a request went out for an identifier-only question: {sent}"
+    sent2, _payload2 = _record(monkeypatch)("how to cancel a slurm job")
+    texts2 = [text for _host, _key, text in _queries(sent2)]
+    assert texts2, f"no source was asked for an ordinary question: {sent2}"
+    assert any(text.strip() for text in texts2), texts2
