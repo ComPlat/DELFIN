@@ -270,8 +270,11 @@ test-only	workflow_is	delfin/agent/pack/benchmark/accept/w20_common.py:15
 # self-path fixes, then 3029 when the secret scrubbing moved out of the API
 # client into its own module, then 3044 when the base was resolved through the
 # operator repository, then 3066 once the merged tree carried both that and
-# the refusal of a base that did not resolve); the row's tier is unchanged.
-test-only	calibration_record	delfin/agent/swarm/land.py:3066
+# the refusal of a base that did not resolve, then 3107 when the merged invariant
+# list held the two ratchets ONCE instead of twice -- the union of both arms'
+# placements, which put two entries in twice and grew the file above this def);
+# the row's tier is unchanged.
+test-only	calibration_record	delfin/agent/swarm/land.py:3107
 # ---------------------------------------------------------------------------
 # Rows added 2026-11-25 by the widening of the census to delfin/tools/.
 # Measured on the tree BEFORE that widening: delfin/tools/ held 591
