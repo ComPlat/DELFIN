@@ -268,7 +268,7 @@ test-only	workflow_is	delfin/agent/pack/benchmark/accept/w20_common.py:15
 # then 2455 when wave 174's self-check gate grew it, then 3003 with the land
 # gate's self-protection and wave 179's shape-scan, pytest-config and
 # self-path fixes); the row's tier is unchanged.
-test-only	calibration_record	delfin/agent/swarm/land.py:3039
+test-only	calibration_record	delfin/agent/swarm/land.py:3141
 # ---------------------------------------------------------------------------
 # Rows added 2026-11-25 by the widening of the census to delfin/tools/.
 # Measured on the tree BEFORE that widening: delfin/tools/ held 591
