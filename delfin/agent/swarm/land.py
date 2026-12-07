@@ -1044,7 +1044,19 @@ def test_duty(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = 
         return {"ok": False, "why": f"the base is not usable: {exc}", "tests": [],
                 "seconds": round(time.monotonic() - started, 1),
                 "pre_existing": [], "own": [], "recorded": False}
-    base = str(resolved.get("sha") or base)
+    # ``refresh_base`` answers a base it could not RESOLVE with ``ok`` False and
+    # an empty ``sha`` -- a fetch that failed still merges the ref as it stands,
+    # which is the self-check's stale-base case, but a ref that never resolved
+    # names no commit at all. Falling back to the NAME there would hand the
+    # unresolved name to every call below, i.e. measure against the member's
+    # own main after all. Refuse instead.
+    if not resolved.get("sha"):
+        return {"ok": False,
+                "why": (f"the base is not usable: {base} did not resolve to a "
+                        f"commit ({resolved.get('why') or 'no reason given'})"),
+                "tests": [], "seconds": round(time.monotonic() - started, 1),
+                "pre_existing": [], "own": [], "recorded": False}
+    base = str(resolved["sha"])
     tests, why = consuming_tests(wt, base)
     if why:
         return {"ok": False, "why": why, "tests": [], "seconds": 0.0,

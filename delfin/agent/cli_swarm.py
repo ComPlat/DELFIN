@@ -941,6 +941,11 @@ def _cmd_land_test(args: argparse.Namespace, land) -> int:
         print(f"  THIS BRANCH: {duty['why']}")
     elif duty["ok"]:
         print("  green on the branch; the full suite is CI's")
+    elif duty.get("why"):
+        # A refusal whose reason is never printed is a silent exit 1: the
+        # lander reads "0 consuming test file(s)" and cannot tell a base it
+        # never resolved from a branch that changed nothing.
+        print(f"  REFUSED: {duty['why']}")
     if not duty["recorded"]:
         print("  (the wall-clock record did not reach the run's event log)")
         return 1
