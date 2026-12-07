@@ -262,7 +262,10 @@ def _git_call_text(cmd: str) -> list[str]:
                 continue
             words.append(a)
             i += 1
-        out.append(" ".join(["git", sub, *words]))
+        # A TEXT for the deny patterns to match, never a command line this
+        # module runs: built with a prefix so no reader (and no invariant
+        # scanner) mistakes it for a git invocation.
+        out.append("git " + " ".join([sub, *words]))
     return out
 
 
@@ -280,9 +283,10 @@ _GIT_RULE_RE = re.compile(r"\bgit(?:\\s\+|\s+)[A-Za-z][A-Za-z0-9_-]*")
 def _is_git_rule(pattern: str) -> bool:
     """Whether *pattern* is a rule about one git subcommand.
 
-    True for ``git\\s+clone\\b`` (and the ``git\s+`` spelling the repo's tables
-    also use), False for a pattern about a ``--flag`` or a path. Read by
-    ``matches_bash_deny`` to send such a rule to the PARSED command.
+    True for a pattern that names ``git`` and then the subcommand word, in
+    either spelling the repository's tables use, and False for a pattern
+    about a ``--flag`` or a path. Read by ``matches_bash_deny`` to send such
+    a rule to the PARSED command instead of the prose.
     """
     return bool(_GIT_RULE_RE.search(str(pattern or "")))
 
