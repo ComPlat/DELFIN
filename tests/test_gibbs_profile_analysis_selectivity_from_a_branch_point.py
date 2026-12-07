@@ -10,7 +10,8 @@ from __future__ import annotations
 import pytest
 
 from delfin.gibbs_profile import analysis as gp_analysis
-from delfin.gibbs_profile.types import Kind, Pathway, Profile, ProfilePoint, Route, State
+from delfin.gibbs_profile.types import (
+    R_KCAL, Kind, Pathway, Profile, ProfilePoint, Route, State)
 
 
 def _profile(energies: dict, pathways, *, temperature=298.15) -> Profile:
@@ -126,10 +127,16 @@ def test_boltzmann_shares_are_the_textbook_numbers():
     """Checked against the closed form, not against the code's own output."""
     import math
     shares = gp_analysis.boltzmann_shares([0.0, 2.0], 298.15)
-    r = 1.98720425864083e-3            # kcal/(mol K), CODATA
+    # The project's own constant, from the shared contract: 8.314462618/4184
+    # carries nine digits, and a hand-typed CODATA value with more disagrees in
+    # the tenth decimal (2e-12 in the share), which is not a defect in either.
+    r = R_KCAL
     ratio = math.exp(-2.0 / (r * 298.15))
     assert shares[0] == pytest.approx(1.0 / (1.0 + ratio), abs=1e-12)
     assert shares[1] == pytest.approx(ratio / (1.0 + ratio), abs=1e-12)
+    # The number a chemist quotes, independent of the constant's last digits.
+    assert round(shares[0], 3) == 0.967
+    assert round(shares[1], 3) == 0.033
 
 
 def test_a_zero_temperature_is_refused():

@@ -37,6 +37,17 @@ def reference() -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def _is_saddle(reference: dict, name: str) -> bool:
+    """Whether a species was optimised as a saddle, from its file stub.
+
+    Not the imaginary count: ``rh_carbene`` has one imaginary mode (a soft
+    mode of the minimum) but was written by a plain ``Opt_`` run, while every
+    real saddle carries ``OptTS`` in its stub. The imaginary count alone
+    would call the educt a transition state.
+    """
+    return "OptTS" in reference["species"][name]["file"].rsplit("/", 1)[-1]
+
+
 def _records(reference: dict) -> list[SpeciesRecord]:
     """One record per species, from the numbers the reference records.
 
@@ -48,14 +59,15 @@ def _records(reference: dict) -> list[SpeciesRecord]:
     out = []
     for key, species in reference["species"].items():
         imag = int(species.get("imag") or 0)
+        saddle = _is_saddle(reference, key)
         out.append(SpeciesRecord(
-            key=key, path=species["file"], calc="optts" if imag else "opt",
+            key=key, path=species["file"], calc="optts" if saddle else "opt",
             g_eh=float(species["G_Eh"]), e_eh=float(species["G_Eh"]),
             imag_cm=(-22.4,) * imag if imag else (),
             formula=species["formula"], charge=int(species["charge"]),
             multiplicity=1, temperature_k=float(reference["temperature_K"]),
             converged=True,
-            kind=Kind.TS if imag == 1 else Kind.MINIMUM))
+            kind=Kind.TS if saddle else Kind.MINIMUM))
     return out
 
 
@@ -63,8 +75,12 @@ def _route(reference: dict, **overrides) -> Route:
     """The indolizine route: SM, the two intermediates, four TS-2, products."""
     states = []
     for name, fragments in reference["states"].items():
-        imag = sum(int(reference["species"][f]["imag"]) for f in fragments)
-        kind = Kind.TS if imag else Kind.MINIMUM
+        # A state is a saddle when one of its molecules was optimised as one.
+        # The imaginary count cannot say: the carbene carries a soft mode but
+        # is a minimum. The EC saddles are bimolecular (TS + Rh2OAc4), so a
+        # fragment count cannot say either.
+        kind = (Kind.TS if any(_is_saddle(reference, f) for f in fragments)
+                else Kind.MINIMUM)
         states.append(State(name=name, fragments=tuple(fragments), kind=kind))
     # TS-1 was never computed: a hump between SM and the first intermediate.
     states.insert(1, State(name="TS-1-like", fragments=(), kind=Kind.TS))

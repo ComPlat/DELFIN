@@ -138,11 +138,35 @@ def test_a_route_that_names_an_undefined_state_in_a_pathway_is_reported():
 
 
 def test_a_saddle_with_two_fragments_is_reported():
+    """Two *saddles* in one ts state is what is wrong, not two molecules.
+
+    The spec asks for "exactly one TS fragment": a bimolecular saddle is real
+    (a spectator rides along on the cyclisation TS), so a ts state built from
+    one saddle plus one minimum is legal and is checked by
+    ``test_a_bimolecular_saddle_with_a_spectator_is_not_reported``.
+    """
     broken = _route(states=_route().states + (
-        State("TS-x", ("ind/TS-1/TS-1", "ind/Int-1/Int-1"), Kind.TS),))
+        State("TS-x", ("ind/TS-1/TS-1", "ind/TS-1/TS-1"), Kind.TS),))
     problems = gp_route.validate_route(broken, _records())
-    assert any("TS-x" in problem and "one fragment" in problem
+    assert any("TS-x" in problem and "saddle fragment" in problem
                for problem in problems)
+
+
+def test_a_ts_state_without_a_saddle_fragment_is_reported():
+    """A ts state made only of minima is a minimum with the wrong label."""
+    broken = _route(states=_route().states + (
+        State("TS-y", ("ind/H2/H2", "ind/F2/F2"), Kind.TS),))
+    problems = gp_route.validate_route(broken, _records())
+    assert any("TS-y" in problem and "saddle fragment" in problem
+               for problem in problems)
+
+
+def test_a_bimolecular_saddle_with_a_spectator_is_not_reported():
+    """One saddle plus one spectator minimum is a legal ts state."""
+    route = _route(states=_route().states + (
+        State("TS-z", ("ind/TS-1/TS-1", "ind/H2/H2"), Kind.TS),))
+    problems = gp_route.validate_route(route, _records())
+    assert not any("TS-z" in problem for problem in problems), problems
 
 
 def test_a_minimum_without_fragments_is_reported():
