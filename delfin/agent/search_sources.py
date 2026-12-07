@@ -384,12 +384,16 @@ def _names_private_thing(word: str, *, at: int, end: int,
     proper name by its CAPITAL -- ``project Falcon``, ``ligand Bipy``. An
     ordinary lower-case word is the question's subject and stays.
 
-    *after_label* says whether a label word was the token just before. Without
-    one, only a word that carries both letters and digits is dropped
-    (``DX4471``): that shape is nobody's subject, while ``HSE06``, ``MCM-41``,
-    ``SBA-15``, ``MD17`` and ``S66`` are -- a method, a material and three
-    benchmarks -- and they went on the draft because an ID shape was dropped
-    wherever it stood (measured 2026-12-07, item 5 of the rework).
+    *after_label* says whether a label word was the token just before. An
+    ID-shape is dropped wherever it stands, because a bare ``DX4471`` in a
+    question names a compound just as surely as ``compound DX4471`` does. What
+    protects the science is the vocabulary, not the position: ``HSE06``,
+    ``MCM-41``, ``SBA-15``, ``MD17`` and ``S66`` are identifier-SHAPED and are
+    in ``_science_vocabulary()``, so ``is_science_word`` clears them before
+    their shape is looked at. On the draft they were not in that vocabulary and
+    went with every other ID shape (measured 2026-12-07, item 5 of the rework).
+    Position alone cannot tell them apart from an identifier -- that was the
+    point -- so a label-gated rule would have kept ``DX4471`` too.
 
     The capital counts only away from the start of the question and only when
     the word is not a method, a tool, a counted thing (``CO2``, ``HSE06``) or
@@ -404,7 +408,7 @@ def _names_private_thing(word: str, *, at: int, end: int,
         return False
     has_digit = any(c.isdigit() for c in core)
     if _ID_TOKEN.match(core) or _LABEL_ID_RE.match(core):
-        return after_label or (has_digit and any(c.isalpha() for c in core))
+        return True
     if not after_label or at == 0 or not core[0].isupper() or core.isupper():
         return False
     # ``MP2``, ``CO2``, ``S66``: a capitalised shape carrying a number is how a
@@ -682,8 +686,7 @@ def _parses_as_molecule(token: str) -> bool:
         return Chem.MolFromSmiles(token) is not None
 
 
-def public_query(query: str, *, narrowed: str | None = None,
-                 host: str = "") -> str:
+def public_query(query: str, *, host: str = "") -> str:
     """What a public search source may receive for *query*.
 
     Two decisions live here because they are one question -- what may this
@@ -699,11 +702,13 @@ def public_query(query: str, *, narrowed: str | None = None,
       question, which carries no such word, so an allow-list would leave it
       with an empty query. It gets the question redacted (below) instead.
 
-    *narrowed* is the query the caller has already decided on -- ``error_query``
-    for a program's own tracker, or the colon/flag form a lookup site expects.
-    When it is given it is returned as it stands, for all but the code host:
-    the caller narrowed to words the source has to answer, and re-redacting
-    would remove the very error words the query exists for.
+    *narrowed* text -- what ``error_query`` decides for a program's own
+    tracker -- is NOT a parameter here. It is already redacted by ``error_query``,
+    which runs this same ``_redact``, so re-redacting it is a no-op and a
+    ``narrowed=`` argument was a second path nothing could tell apart
+    (measured 2026-12-07: ``_redact(error_query(q)) == error_query(q)`` for
+    every shape, and the test that pinned the argument could not fail). The
+    parameter is gone; ``error_query`` is the one place that decides it.
 
     The redaction keeps the words a search engine needs -- the tool, the error
     words, the subject -- and drops the shape of what belongs to one person:
@@ -730,12 +735,6 @@ def public_query(query: str, *, narrowed: str | None = None,
                  if w in CODE_WORDS or w in CODE_QUESTION_WORDS
                  or w in ERROR_WORDS or w in TOOL_WORDS]
         return " ".join(dict.fromkeys(words))
-    if narrowed is not None:
-        # The caller narrowed to words the source has to answer. It is still
-        # redacted: the quoted message an error question narrows to can carry
-        # a path ("invalid geometry in /home/alice/work/mol.xyz"), and that
-        # text went to Stack Exchange and GitHub verbatim (measured 2026-12-07).
-        return _redact(narrowed)
     return _redact(query)
 
 
@@ -1809,16 +1808,12 @@ def gather(query: str, fetch: Callable, timeout_for: Callable[[], float | None],
     # narrow to, so a caller can still choose the question itself; GitHub's
     # issue search treats that "" as "do not ask me at all".
     #
-    # Both strings are ALREADY redacted -- ``error_query`` through the same
-    # ``_redact`` the question goes through, ``public_query`` by definition --
-    # and they are handed on through ``public_query(narrowed=...)`` so there is
-    # one place that decides what a narrowed source is told. Passing them
-    # straight to the source functions was a second path around that decision:
-    # the ``narrowed=`` argument existed and no caller used it (measured
-    # 2026-12-07), and the quoted error text reached three sources with the
-    # identifier and the project name still in it.
+    # Both strings are ALREADY redacted: ``error_query`` through the same
+    # ``_redact`` the question goes through, ``public_query`` by definition.
+    # The narrowed text is handed to the sources from here, and this is the only
+    # place that decides it -- there is no second argument to pass it through.
     asked = error_query(query)
-    narrowed = public_query(query, narrowed=asked) if asked else public_query(query)
+    narrowed = asked or public_query(query)
     # The general programming places (Stack Overflow; GitHub below) only for
     # a question that reads like code or an error message: any other
     # question -- a compound, a person's plan -- would reach two more third

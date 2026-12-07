@@ -73,7 +73,14 @@ RELEASABLE_RULES = frozenset({"number", "sample-id", "refcode-like", "url"})
 # patterns
 # ---------------------------------------------------------------------------
 
-_EMAIL_RE = re.compile(r"(?<![\w.+-])[\w.+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
+#: A complete address, or the LOCAL half of one with its ``@`` but no host yet.
+#: The second form exists because a truncated address is still an address:
+#: ``bob.smith@ with batch 7`` reached a public search because the pattern
+#: required a host (measured 2026-12-07, item 3 of the rework). It needs a DOT
+#: in the local half, so a bare ``user@`` in prose -- which a lesson can carry
+#: -- stays text; ``bob.smith@`` and ``first.last@`` do not.
+_EMAIL_RE = re.compile(r"(?<![\w.+-])(?:[\w.+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+"
+                       r"|[\w+-]+(?:\.[\w+-]+)+@)")
 #: Any scheme, and a bare ``www.`` host: a link a person pastes is a link
 #: whether or not it says ``https``. ``www.example.org/x`` is the same address
 #: as ``https://www.example.org/x``, and the redaction that removes it from a
