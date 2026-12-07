@@ -32,7 +32,33 @@ from __future__ import annotations
 import pytest
 
 from delfin.agent import cli_swarm
-from delfin.agent.swarm import compose, land, review_recall
+from delfin.agent.swarm import compose, land
+
+
+class _Recall:
+    """``review_recall``, imported on first use.
+
+    A module-scope import of it makes this file UNCOLLECTABLE on the base,
+    where the module does not exist: pytest reports one import error, exits 4,
+    and none of the other tests here is collected -- the land gate then has no
+    verdict for the file at all instead of a red case per test. Importing on
+    access keeps every test collectable, so each fails on the base with the
+    reason it names.
+    """
+
+    def _module(self):
+        from delfin.agent.swarm import review_recall
+
+        return review_recall
+
+    def __getattr__(self, name):
+        return getattr(self._module(), name)
+
+    def __setattr__(self, name, value):
+        setattr(self._module(), name, value)
+
+
+review_recall = _Recall()
 
 
 def _fake(caught_files, *, verdict=None, calls=1):
