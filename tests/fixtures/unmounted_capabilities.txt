@@ -267,9 +267,10 @@ test-only	workflow_is	delfin/agent/pack/benchmark/accept/w20_common.py:15
 # then 2364 when wave 143 moved the patch-coverage measurement into the gate,
 # then 2455 when wave 174's self-check gate grew it, then 3003 with the land
 # gate's self-protection and wave 179's shape-scan, pytest-config and
-# self-path fixes, then 3044 when wave 186 resolved this duty's base through
-# the operator repository, then 3056 when the refusal for a base that could
-# not be resolved was added); the row's tier is unchanged.
+# self-path fixes, then 3029 when the secret scrubbing moved out of the API
+# client into its own module, then 3044 when wave 186 resolved this duty's base
+# through the operator repository, then 3056 when the refusal for a base that
+# could not be resolved was added); the row's tier is unchanged.
 test-only	calibration_record	delfin/agent/swarm/land.py:3056
 # ---------------------------------------------------------------------------
 # Rows added 2026-11-25 by the widening of the census to delfin/tools/.
