@@ -81,7 +81,7 @@ _LOG_NAMES = ("slurm.out",)
 #: for composite energies, ``Freq`` alone is a frequency run, anything
 #: else is ``other``.
 _INPUT_LINE = re.compile(
-    r"^INPUT\s+(?P<cmd>.+)$", re.IGNORECASE | re.MULTILINE)
+    r"^(?:INPUT\s+|!)(?P<cmd>.+)$", re.IGNORECASE | re.MULTILINE)
 
 # ---------------------------------------------------------------------------
 # classify / imaginary_frequencies -- what the frequencies say
@@ -129,8 +129,9 @@ def classify(imag_cm: Sequence[float]) -> tuple[Kind, tuple[str, ...]]:
 
 
 #: The header of the frequency table an ORCA output prints, and of the
-#: displacement table next to it. Both are exact ORCA banners.
-_FREQ_TABLE = "VIBRATIONAL FREQUENCIES"
+#: displacement table next to it, plus xtb's own banner. All exact.
+_FREQ_TABLES = ("VIBRATIONAL FREQUENCIES",
+                "projected vibrational frequencies")
 _MODES_TABLE = "NORMAL MODES"
 
 #: One frequency line of the ORCA table: ``   1:    -32.19 cm**-1``.
@@ -146,7 +147,8 @@ def imaginary_frequencies(text: str) -> tuple[float, ...]:
     (the same rule ``imaginary_modes`` of ``delfin.agent.energy_profile``
     keeps for the count). Returns ``()`` without a frequency block.
     """
-    at = text.rfind(_FREQ_TABLE)
+    at = max((text.rfind(b) for b in _FREQ_TABLES),
+             default=-1)
     if at < 0:
         return ()
     block = text[at:]
@@ -187,11 +189,13 @@ _XTB_GIBBS_EH = re.compile(
 _XTB_E_EH = re.compile(
     r"TOTAL ENERGY\s+(-?\d+\.\d+)\s+Eh", re.I)
 
-#: ``# wB97X-D4 def2-TZVP CPCM(dichloromethane)`` -- the method echo of
-#: DELFIN-written inputs. Method, basis and solvation read from one line
-#: always agree with what was run.
+#: ``! wB97X-D4 def2-TZVP CPCM(dichloromethane)`` -- the method echo of
+#: DELFIN-written inputs (the ``!`` command line). Method, basis and
+#: solvation read from one line always agree with what was run. The
+#: synthetic fixture marker (``# SYNTHETIC ...``) is not a method line
+#: and is skipped: ``#`` lines are comments in an ORCA input.
 _METHOD_LINE = re.compile(
-    r"^\s*#\s*(?P<method>[A-Za-z0-9\-\+]+)\s+(?P<basis>\S+)"
+    r"^\s*!\s*(?P<method>[A-Za-z0-9\-\+]+)\s+(?P<basis>\S+)"
     r"(?:\s+(?P<solv>CPCM\(\S+\)|SMD\(\S+\)|COSMO\(\S+\)))?",
     re.MULTILINE)
 
@@ -230,7 +234,12 @@ def _last_geometry_xyz(path: Path, text: str) -> str:
         lines = orca_out_section(path, "CARTESIAN COORDINATES (ANGSTROEM)",
                                 max_lines=500)
     except (KeyError, IndexError, OSError):
-        return ""
+        # the section index knows ORCA banners only; a synthetic fixture
+        # (or an unindexed output) is read from the text already in hand.
+        at = text.find("CARTESIAN COORDINATES (ANGSTROEM)")
+        if at < 0:
+            return ""
+        lines = text[at:].splitlines()
     rows: list[tuple[str, float, float, float]] = []
     for line in lines[2:]:
         cells = line.split()
@@ -384,7 +393,7 @@ def read_record(path, root) -> SpeciesRecord:
     program = _program(text)
     imag_cm = imaginary_frequencies(text)
     calc_kind = _calc_kind(text, bool(imag_cm))
-    has_freq_block = "VIBRATIONAL FREQUENCIES" in text
+    has_freq_block = any(b in text for b in _FREQ_TABLES)
     kind, kind_warnings = classify(imag_cm if has_freq_block else None)
     warnings.extend(kind_warnings)
 
