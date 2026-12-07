@@ -116,6 +116,40 @@ def rows_to_markdownish(columns: List[dict], rows: List[dict],
     )
 
 
+def _redox_stage_columns(rows) -> list:
+    """The redox stages to show as columns, in DELFIN's own order.
+
+    Only stages that at least one selected calculation actually has --
+    an empty column for every row would be noise.
+    """
+    from delfin.analysis.results_overview import state_geometries
+    seen = []
+    for row in rows or ():
+        try:
+            stages = [s["stage"] for s in state_geometries(row["path"])]
+        except Exception:  # noqa: BLE001 - one unreadable folder
+            continue
+        for st in stages:
+            if st != "S0" and st not in seen:
+                seen.append(st)
+    order = ["ox_step_1", "red_step_1", "red_step_2", "red_step_3"]
+    return ["SMILES " + st for st in sorted(
+        seen, key=lambda x: order.index(x) if x in order else 99)]
+
+
+def _stage_smiles(calc_path, stage_label) -> str:
+    """SMILES of one redox stage; empty string when it has no geometry."""
+    from delfin.analysis.results_overview import state_geometries
+    stage = stage_label[len("SMILES "):]
+    try:
+        for entry in state_geometries(calc_path):
+            if entry["stage"] == stage:
+                return _smiles_from_coordinates(entry["xyz"]) or ""
+    except Exception:  # noqa: BLE001 - a missing stage is not an error
+        return ""
+    return ""
+
+
 def _smiles_from_coordinates(block: str):
     """SMILES for a coordinate block in the printed text form.
 
@@ -552,12 +586,15 @@ class ResultsOverviewPanel:
         assert self._table is not None
         buf = _io.StringIO()
         w = _csv.writer(buf, delimiter=";")
+        stages = _redox_stage_columns(self._table["rows"])
         w.writerow(["Calculation"]
-                   + [c["label"] for c in self._table["columns"]])
+                   + [c["label"] for c in self._table["columns"]]
+                   + stages)
         for row in self._table["rows"]:
             w.writerow([row["label"]]
                        + [format_value(row["values"].get(c["id"]))
-                          for c in self._table["columns"]])
+                          for c in self._table["columns"]]
+                       + [_stage_smiles(row["path"], st) for st in stages])
         return buf.getvalue().encode("utf-8-sig")  # BOM: Excel opens UTF-8
 
     def _table_bytes_xlsx(self) -> bytes:
@@ -587,6 +624,8 @@ class ResultsOverviewPanel:
         if want_2d:
             header.append("SMILES")
         header += [c["label"] for c in self._table["columns"]]
+        stages = _redox_stage_columns(self._table["rows"])
+        header += stages
         header.append("RSS PNG (relativ)")
         wb = openpyxl.Workbook()
         ws = wb.active
@@ -615,8 +654,10 @@ class ResultsOverviewPanel:
                     rt.append(row["label"])
                     rt.append(" (")
                     for text, va in formula_to_richtext(form):
+                        # openpyxl >= 3.1 refuses a None font here.
                         rt.append(TextBlock(
-                            InlineFont(vertAlign=va) if va else None,
+                            InlineFont(vertAlign=va) if va
+                            else InlineFont(),
                             text))
                     rt.append(")")
                     label_cell = rt
@@ -631,7 +672,9 @@ class ResultsOverviewPanel:
                 row_vals.append(None)
             if want_2d:
                 row_vals.append(smiles)
-            ws.append(row_vals + cells + [None])
+            ws.append(row_vals + cells
+                      + [_stage_smiles(row["path"], st) for st in stages]
+                      + [None])
             row_height = 100
             # Column 2: 2D structure drawing.
             if want_2d and smiles:
