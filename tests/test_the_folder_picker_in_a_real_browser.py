@@ -207,6 +207,7 @@ def test_a_double_click_goes_in_after_typing_a_path(page):
     box.type(home + "/", delay=5)
     _until(page, lambda s: page.locator(".delfin-path-option").count() > 0)
     assert page.locator(".delfin-path-option").count() > 0
+    time.sleep(1.0)                      # the last keys reach the kernel
     row = page.locator(".delfin-folder-row", has_text="projects").first
     _double_click_like_a_person(page, row)
     s = _until(page, lambda s: s["at"].endswith("/projects"))
@@ -262,3 +263,30 @@ def test_enter_goes_in_and_backspace_comes_back_to_where_one_was(page):
                 window.scrollY]; }""")
     assert seen is not None and seen[0].endswith("sub30") and seen[1], seen
     assert seen[2] == 0, seen
+
+
+def test_enter_in_the_address_bar_opens_the_folder_and_starts_nothing(page):
+    home = _state(page)["home"]
+    box = page.locator(".delfin-path-input input").first
+    box.click()
+    box.fill("")
+    box.type("~/projects/nmr", delay=5)
+    # Enter with no suggestion highlighted: the folder is opened.
+    box.press("Enter")
+    s = _until(page, lambda s: s["wd"] == home + "/projects/nmr")
+    assert s["at"] == home + "/projects/nmr", s
+    assert s["wd"] == home + "/projects/nmr", s
+    time.sleep(1.5)
+    crumbs = page.evaluate("() => Array.from(document.querySelectorAll("
+                           "'.delfin-folder-crumb')).map(e => e.textContent.trim())")
+    assert crumbs == ["~", "projects", "nmr"], crumbs
+    # Still the form: no session was started.
+    assert page.locator(".delfin-session-form").first.is_visible()
+    # A path that is no folder says so and stays.
+    box.fill(home + "/nope")
+    box.press("Enter")
+    _until(page, lambda s: page.locator(".delfin-folder-status").first.is_visible())
+    assert "No such folder" in page.locator(".delfin-folder-status").first.inner_text()
+    assert _state(page)["at"] == home + "/projects/nmr"
+    assert page.locator(".delfin-session-form").first.is_visible()
+

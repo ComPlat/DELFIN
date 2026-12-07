@@ -535,10 +535,10 @@ a.delfin-agent-own-window:focus-visible { outline: 2px solid #93c5fd;
 #: scrolls; workspace_choices bounds what is read at _PICKER_MAX).
 _SUGGEST_SHOWN = 40
 
-#: Keys of the working-directory box (Tab, Up/Down, Enter, Esc) and the
-#: folder browser under it (double-click read from its two presses,
-#: Up/Down/Home/End, Enter, Backspace and Alt+Up; scroll and focus after a
-#: listing; list-box roles).
+#: Keys of the working-directory box (Tab, Up/Down, Enter opens the typed
+#: folder, Ctrl+Enter starts, Esc) and the folder browser under it
+#: (double-click read from its two presses, Up/Down/Home/End, Enter,
+#: Backspace and Alt+Up; scroll and focus after a listing; list-box roles).
 _PATH_KEYS_JS = """\
 (function () {
     if (window.__delfinPathKeys) return;
@@ -737,12 +737,24 @@ _PATH_KEYS_JS = """\
             e.preventDefault();
             (list[at >= 0 ? at : 0]).click();
             setTimeout(function () { t.focus(); }, 0);
-        } else if (e.key === 'Enter') {
+        } else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+            // Ctrl+Enter (Cmd+Enter) starts, as it sends a form elsewhere.
             e.preventDefault();
-            if (at >= 0) { list[at].click(); setTimeout(function () { t.focus(); }, 0); return; }
             var start = form.querySelector('.delfin-session-start');
             // Let the typed value reach the kernel before Start reads it.
             if (start) setTimeout(function () { start.click(); }, 120);
+        } else if (e.key === 'Enter') {
+            // Enter opens the typed folder, as an explorer's address bar
+            // does: the kernel shows it, or says why it cannot.
+            e.preventDefault();
+            if (at >= 0) { list[at].click(); setTimeout(function () { t.focus(); }, 0); return; }
+            var q = form.querySelector('.delfin-folder-open input');
+            // The path goes along: the box's own last update may still be
+            // held back by the page (the kernel keeps the opened folder).
+            if (q) {
+                q.value = JSON.stringify({path: t.value, typed: true, at: Date.now()});
+                q.dispatchEvent(new Event('input', {bubbles: true}));
+            }
         } else if (e.key === 'Escape') {
             var cancel = form.querySelector('.delfin-session-cancel');
             if (cancel) { e.preventDefault(); cancel.click(); }
@@ -2678,9 +2690,10 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
     # The working directory is picked the way a terminal or an editor's
     # quick-open does it: type a path, the folders that fit are listed
     # under the box; Tab takes the highlighted (or first) one, Up/Down move
-    # the highlight, a click goes into a folder, Enter starts (or takes the
-    # highlighted folder first), Esc closes the card. The browser's own
-    # datalist could do none of that.
+    # the highlight, a click goes into a folder, Enter opens the typed
+    # folder in the browser below (or takes the highlighted one first),
+    # Ctrl+Enter starts, Esc closes the card. The browser's own datalist
+    # could do none of that.
     workdir_box = widgets.Text(
         value=default_workspace(ctx), continuous_update=True,
         placeholder="Working directory -- type a path, Tab completes",
@@ -4920,14 +4933,27 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
         the browser selected changes neither."""
         if view.get("browser_sets"):
             return
-        _refresh_folder_choices(change)
         typed = str((change or {}).get("new") or "").strip()
+        # The page holds back a field's next update while one is on its
+        # way, so the last keys typed before Enter can arrive after the
+        # folder they name was opened: the box keeps the opened folder.
+        opened = view.pop("opened_typed", None)
+        if opened and typed == opened[0]:
+            _set_box(opened[1])
+            return
+        _refresh_folder_choices(change)
         browser = folder_view["browser"]
         if typed and browser is not None and browser.allowed(typed, typed=True):
             # A hidden folder in the home is shown only when typed: going
             # in further from there is allowed, clicking into another not.
             folder_view["typed"] = browser.hidden_top(typed)
-            _browse(typed, select=False)
+            real = os.path.realpath(os.path.expanduser(typed))
+            if real == folder_view["at"]:
+                # Still the folder shown: its rows stay (no redraw per key).
+                _show_status("")
+                _mark_selected()
+            else:
+                _browse(typed, select=False)
             return
         # A typed folder that exists but may not be shown says why (an
         # unreadable one, another account's home); a path still being
@@ -5134,8 +5160,33 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
         except ValueError:
             return
         path = str((ask or {}).get("path") or "") if isinstance(ask, dict) else ""
-        if path:
+        if isinstance(ask, dict) and ask.get("typed"):
+            _open_typed(path)
+        elif path:
             _browse(path)
+
+    def _open_typed(path: str) -> None:
+        """Enter in the box: show the typed folder (the box, the path bar
+        and the list), or say why not and stay. Nothing is started."""
+        typed = str(path or "").strip()
+        b = folder_view["browser"]
+        if not typed or b is None:
+            return
+        try:
+            is_dir = os.path.isdir(os.path.expanduser(typed))
+        except (OSError, ValueError):
+            is_dir = False
+        if not is_dir:
+            _show_status(f"No such folder: {typed}")
+            return
+        why = b.refusal(typed, typed=True)
+        if why:
+            _show_status(why)
+            return
+        folder_view["typed"] = b.hidden_top(typed)
+        _browse(typed)
+        if folder_view["at"]:
+            view["opened_typed"] = (typed, folder_view["at"])
 
     def _on_folder_go(_btn=None) -> None:
         """Go into the selected folder (Open: keyboard and touch)."""

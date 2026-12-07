@@ -775,3 +775,78 @@ def test_the_browser_carries_list_box_roles_and_a_focus_ring():
     css = AS._SIDEBAR_CSS
     assert ".delfin-folder-row:focus-visible" in css
     assert ".delfin-folder-use" in css and ".delfin-folder-status" in css
+
+
+# -- Enter in the box opens the typed folder; Start only by its button ----------
+
+def _enter(form, typed):
+    """Enter in the box: what the page sends the kernel."""
+    form["workdir"].value = str(typed)
+    form["folder_open"].value = json.dumps(
+        {"path": str(typed), "typed": True, "at": len(str(typed))})
+
+
+def test_enter_in_the_box_opens_the_typed_folder_and_starts_nothing(
+        tmp_path, monkeypatch, homes):
+    refs, form = _form(tmp_path, monkeypatch, homes)
+    me = homes["me"].resolve()
+    before = {r["key"] for r in refs["sessions"]()}
+    _enter(form, "~/projects/nmr")
+    assert form["folder_at"]() == str(me / "projects" / "nmr")
+    assert form["workdir"].value == str(me / "projects" / "nmr")
+    crumbs = [c.description for c in form["folder_bar"].children
+              if "delfin-folder-crumb" in c._dom_classes]
+    assert crumbs == ["~", "projects", "nmr"]
+    assert {r["key"] for r in refs["sessions"]()} == before   # nothing started
+    assert form["folder_status"].layout.display == "none"
+
+
+def test_enter_on_a_path_that_is_no_folder_says_so_and_stays(
+        tmp_path, monkeypatch, homes):
+    refs, form = _form(tmp_path, monkeypatch, homes)
+    me = homes["me"].resolve()
+    before = {r["key"] for r in refs["sessions"]()}
+    _enter(form, str(me / "nope"))
+    assert form["folder_at"]() == str(me)
+    assert "No such folder" in form["folder_status"].value
+    assert form["folder_status"].layout.display != "none"
+    _enter(form, str(me / "notes.txt"))                        # a file
+    assert "No such folder" in form["folder_status"].value
+    locked = (me / "projects").resolve()
+    real = FB._readable
+    monkeypatch.setattr(FB, "_readable", lambda p: p != locked and real(p))
+    _enter(form, str(locked))
+    assert "cannot be opened" in form["folder_status"].value
+    assert form["folder_at"]() == str(me)
+    assert {r["key"] for r in refs["sessions"]()} == before
+
+
+def test_enter_in_the_box_sends_the_typed_folder_and_ctrl_enter_starts():
+    js = AS._PATH_KEYS_JS
+    box = js[js.index("var host = t.closest('.delfin-path-input');"):]
+    box = box[:box.index("}, true);")]
+    plain = box[box.index("} else if (e.key === 'Enter') {"):]
+    plain = plain[:plain.index("} else if (e.key === 'Escape')")]
+    assert "typed: true" in plain and ".delfin-folder-open input" in plain
+    assert "delfin-session-start" not in plain           # Enter starts nothing
+    ctrl = box[box.index("e.key === 'Enter' && (e.ctrlKey || e.metaKey)"):]
+    ctrl = ctrl[:ctrl.index("} else if (e.key === 'Enter') {")]
+    assert ".delfin-session-start" in ctrl and "start.click()" in ctrl
+
+
+def test_the_typed_text_arriving_after_enter_keeps_the_opened_folder(
+        tmp_path, monkeypatch, homes):
+    # The page holds back a field's next update while one is on its way:
+    # measured in Chromium under load, the last keys typed reached the
+    # kernel after the Enter that opened their folder.
+    _refs, form = _form(tmp_path, monkeypatch, homes)
+    me = homes["me"].resolve()
+    form["folder_open"].value = json.dumps(
+        {"path": "~/projects/nmr", "typed": True, "at": 7})
+    assert form["workdir"].value == str(me / "projects" / "nmr")
+    form["workdir"].value = "~/projects/nmr"            # the late update
+    assert form["workdir"].value == str(me / "projects" / "nmr")
+    assert form["folder_at"]() == str(me / "projects" / "nmr")
+    form["workdir"].value = "~/Zeta"                    # typing goes on
+    assert form["workdir"].value == "~/Zeta"
+    assert form["folder_at"]() == str(me / "Zeta")
