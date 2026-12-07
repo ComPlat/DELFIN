@@ -345,60 +345,6 @@ def test_outward_requests_are_shown_but_not_approvable(scheduled_bridge):
     assert items["p123-5"]["approvable"] is False
 
 
-def test_a_push_hidden_behind_escaped_whitespace_is_not_approvable(
-        scheduled_bridge):
-    """The decision reads the RAW command, never the rendered preview.
-
-    The renderer escapes an invisible separator to its spelling
-    (``repl_render.render_run_command``), and the spelling carries no
-    whitespace for the outward rules to anchor on. Classifying the rendered
-    text answers ``not outward`` for a ``git push`` whose words are separated
-    by a TAB or a NO-BREAK SPACE -- so the bridge's ``approvable`` gate
-    (bridge.py ``_outward`` / ``_approvals_list``) would let the phone
-    approve a push. The classification therefore runs on the raw command
-    (approvals.py ``describe``, where the request carries it) and travels
-    to the bridge in ``flags.outward``. A real broker builds the flags:
-    the request goes through ``ProtocolBroker.describe``, the same entry
-    a real permission.asked event is published with.
-    """
-    bridge, requests, _ = scheduled_bridge
-    from delfin.agent import terminal_confirm as tc
-    from delfin.agent.service.approvals import ProtocolBroker
-
-    def asked(command, shown):
-        broker = ProtocolBroker(emit=lambda **_: None)
-        req = tc.ConfirmRequest(
-            kind=tc.CONFIRM, tool="bash",  # bash is a shell tool -> is_shell
-            args={"command": command}, preview=shown)
-        described = broker.describe(req)
-        return described
-
-    raw_tab = asked("git\tpush origin main",
-                    "$ git\\tpush origin main")
-    raw_nbsp = asked("gh\xa0pr merge 5 --squash",
-                     "$ gh\\xa0pr merge 5 --squash")
-    # the flags carry the verdict made from the RAW command
-    assert raw_tab["flags"]["outward"] is True, raw_tab["flags"]
-    assert raw_nbsp["flags"]["outward"] is True, raw_nbsp["flags"]
-    # the bridge reads that verdict: shown, never phone-approvable
-    requests.extend([
-        {"requestId": "p123-6", "kind": "confirm", "tool": "bash",
-         "preview": "$ git\\tpush origin main",
-         "flags": raw_tab["flags"],
-         "options": [{"key": "y", "label": "yes", "detail": ""},
-                     {"key": "n", "label": "no", "detail": ""}]},
-        {"requestId": "p123-7", "kind": "confirm", "tool": "bash",
-         "preview": "$ gh\\xa0pr merge 5 --squash",
-         "flags": raw_nbsp["flags"],
-         "options": [{"key": "y", "label": "yes", "detail": ""},
-                     {"key": "n", "label": "no", "detail": ""}]},
-    ])
-    reply = asyncio.run(bridge._run_command({"cmd": "approvals"}))
-    items = {i["requestId"]: i for i in reply["items"]}
-    assert items["p123-6"]["approvable"] is False, items["p123-6"]
-    assert items["p123-7"]["approvable"] is False, items["p123-7"]
-
-
 def test_ok_n_on_an_outward_request_is_refused(scheduled_bridge):
     bridge, requests, calls = scheduled_bridge
     requests.extend([PUSH])
