@@ -1,23 +1,18 @@
 # Gibbs profile from finished calculations
 
 Build a Gibbs free-energy profile (minima and transition states) from a
-folder of finished calculations, without typing one energy by hand:
-
-```
-delfin gibbs-profile propose <folder> -o route.yaml   # find, classify, propose
-delfin gibbs-profile draw route.yaml -o profile/      # dG, figure, tables
-```
-
-and interactively in the dashboard tab **Gibbs Profile**: find the
-structures, drag the states into order, click the states of each pathway
-one after another, look at every structure in 3D, export.
+folder of finished calculations, without typing one energy by hand. This
+package is the calculation core: it finds the species, proposes a route,
+prices every state as dG and reports the energetic span and selectivities.
+The interactive view (`delfin/dashboard/gibbs_profile_view.py`) shows a
+profile; files, a command line, an agent tool and a dashboard tab are not
+part of this package (see "Later").
 
 The contract the modules share is `delfin/gibbs_profile/types.py`. Read its
 module docstring first: the rules there (nothing is guessed, a state is a
 sum of fragments with a balanced composition, one level of theory, minimum
 or saddle is read from the frequencies) are the acceptance rules of every
-package. Do not change `types.py`; a contract problem is reported in
-`scratch/PR.md` with the concrete case.
+module.
 
 ## Scope of version 1
 
@@ -26,11 +21,15 @@ composite energies (high-level single point + thermal correction);
 1 M standard state and solvent concentrations; energetic span and
 selectivities; static figure (group layout) and an interactive dashboard
 view with drag-to-order, click-to-build pathways and a 3D viewer that
-animates a transition state's imaginary mode; JSON, CSV, PNG, SVG and an SI
-table; an agent tool so the DELFIN chat agent can build a profile.
+animates a transition state's imaginary mode.
 
-Out (later): starting calculations, assigning TS by IRC, re-evaluating
-thermochemistry at another temperature, Gaussian/Turbomole.
+Out (later): export (JSON, CSV, PNG, SVG, SI table), the `delfin
+gibbs-profile` command, the chat-agent tool and the dashboard tab. These
+belong on the shared results core (#1117, w240), not in a second
+evaluation layer here; this package moves onto that core as a domain
+package once it is on main. Also later: starting calculations, assigning
+TS by IRC, re-evaluating thermochemistry at another temperature,
+Gaussian/Turbomole.
 
 ## What already exists and MUST be reused
 
@@ -45,25 +44,20 @@ Do not write a second parser, a second figure layout or a second viewer.
 | Same structure? | `delfin.dashboard.reaction_graph.fingerprint` |
 | The group's profile figure (bars, dashes, humps, branches by shared names) | `delfin.agent.energy_profile.Pathway`, `placed`, `figsize`, `draw` |
 | Highest point of a route | `delfin.dashboard.reaction_profile.summit` |
-| Reaction network document (optional export) | `delfin.dashboard.reaction_graph` |
 | Playing precomputed frames in a viewer without moving the camera | `delfin.dashboard.molecule_viewer.ts_goat_viewer_frames_js` (as the calculations browser plays TS modes) |
 | Locating output sections (NORMAL MODES, ...) | `delfin.tools.orca_out_index.orca_out_index`, `orca_out_section` |
 | 3D viewer (rotate/zoom, vendored 3Dmol, hardened) | `delfin.dashboard.molecule_viewer` (`py3dmol`, `vendored_3dmol_js`, `build_viewer_config`, `get_viewer_profile`) |
 | Browser -> Python messages | the hidden-`Text` sync pattern of `molecule_viewer.py` (`pushCommandToPython`: JS sets the value of an `ipywidgets.Text` with a css class and dispatches `input`/`change`; Python `observe`s it; a serial number makes repeated commands distinct) |
 | Foreign scripts | none: everything the view runs is inline or vendored; `pinned_cdn.py` and the page-CSP test refuse anything else |
-| Tab registration, tab conventions | `delfin.dashboard.tab_registry.register_tab` + `_BUILTIN_DYNAMIC_TABS`; `delfin/dashboard/tab_reaction_graph.py` |
 
 ## The pipeline
 
 ```
 discover.py   folder(s)            -> [SpeciesRecord]
-route.py      [SpeciesRecord]      -> Route   (proposed; edited in YAML or the tab)
+route.py      [SpeciesRecord]      -> Route   (proposed; edited in YAML)
 energies.py   Route + records      -> Profile (dG per state, warnings, missing)
 analysis.py   Profile              -> Profile with spans and selectivities
-export.py     Profile              -> JSON / CSV / PNG / SVG / SI table
-cli.py        delfin gibbs-profile propose | draw | check
-agent_tool.py the chat agent's gibbs_profile tool (schema + handler)
-dashboard     tab_gibbs_profile.py (workflow) + gibbs_profile_view.py (interactive view)
+dashboard     gibbs_profile_view.py (interactive view of a Profile)
 ```
 
 ### `discover.py`
@@ -204,35 +198,6 @@ def analyse(profile) -> Profile      # returns the profile with spans and select
 * Uncomputed TS never enter either number; a span that would need one is
   reported with a warning instead of a value.
 
-### `export.py`
-
-```python
-def to_json(profile, path) -> Path
-def to_csv(profile, path) -> Path       # the group's "Index;deltaG" format, one block per pathway
-def to_figure(profile, path, *, fmt="png", title=None) -> Path   # energy_profile.draw
-def to_si_table(profile, path, *, fmt="csv"|"docx") -> Path      # per species: key, calc, method, E, G, imag, formula, charge, mult
-def to_reaction_graph(profile, folder) -> Path
-def write_all(profile, out_dir, formats=("json","csv","png","svg","si.csv")) -> list[Path]
-```
-
-JSON carries every record's `sha256` and `delfin_version`: the figure can
-always be traced to the exact outputs. The figure prints the warnings and
-missing states under the axes, the unit and standard state in the y label.
-
-### CLI (`cli.py`)
-
-Subcommand `gibbs-profile` of the `delfin` console script, dispatched from
-`delfin/cli.py` like the existing `co2` subcommand:
-
-```
-delfin gibbs-profile propose ROOT [-o route.yaml] [--title T]
-delfin gibbs-profile draw ROUTE [-o DIR] [--format png,svg,csv,json,si.csv,si.docx]
-                     [--standard-state 1atm|1M] [--units kcal/mol|kJ/mol] [--allow-missing]
-delfin gibbs-profile check ROUTE        # validate only; exit 1 on problems
-```
-
-Every warning is printed; exit 2 with the message on a refusal.
-
 ### Interactive view (`delfin/dashboard/gibbs_profile_view.py`)
 
 ```python
@@ -265,54 +230,11 @@ class ProfileView:
   owner of the route: the browser only reports gestures.
 * No foreign script, no network access, works in Voila.
 
-### Agent tool (`delfin/gibbs_profile/agent_tool.py`)
-
-```python
-TOOL_SCHEMA: dict      # name "gibbs_profile", JSON schema of the arguments
-def run_tool(args: dict, *, workspace: Path) -> dict   # JSON-able result
-```
-
-Actions: `propose` (root -> route.yaml written in the workspace, returns
-the route summary and every warning), `draw` (route.yaml -> exports in the
-workspace, returns dG per state, spans, selectivities, warnings, missing
-and the written paths), `check`. Paths resolve inside the workspace or
-under the configured calculations directory, nowhere else; reading outputs
-elsewhere needs the same permission `make_plot` asks for. The result is
-text a model can quote: numbers with units and the standard state.
-
-Registration in `delfin/agent/api_client.py` (schema list + dispatch) is
-done by the orchestrator after the wave, because that file is protected
-from swarm members; the module must therefore be complete and tested on
-its own (`run_tool` driven directly with real-shaped arguments).
-
-### Dashboard tab (`delfin/dashboard/tab_gibbs_profile.py`)
-
-Registered in `tab_registry._BUILTIN_DYNAMIC_TABS`. Workflow:
-
-1. **Folder** (default: the calculations directory from settings) ->
-   **Find**: table of records (key, calc, kind, G, imaginary modes,
-   formula, method, warnings; refusals red, duplicates marked).
-2. **Propose** -> route from `propose_route`; **Combine**: select records
-   in the table and combine them into one state (`SM = A + B`); rename
-   states; choose the reference; set standard state, units, T display,
-   composite/single points, concentrations, close cycle.
-3. The `ProfileView` with the current route: drag to order, click to build
-   pathways, click to inspect in 3D. Every change re-runs
-   `build_profile` + `analyse` (cached records, no re-read of outputs).
-4. Warnings, missing states, energetic span and selectivities under the
-   view.
-5. **Save route** (`route.yaml`) / **Load route**; **Export**
-   (`write_all`) next to the route file. An "Advanced: YAML" box shows the
-   route as text for direct editing.
-
-No calculation is ever started from this tab; long reads run off the UI
-thread like the other tabs do.
-
 ## Tests
 
 * Name tests after the behaviour they protect
-  (`tests/test_gibbs_profile_<module>_<behaviour>.py`); drive the product
-  entry points (`cli.main([...])`, the tab's callbacks) where one exists.
+  (`tests/test_gibbs_profile_<module>_<behaviour>.py`); drive the public
+  functions of each module.
 * **No ORCA output may be committed** (LICENSE_GUARD.md, rule family 2).
   CI tests use
   * hand-written ORCA-format fixtures whose FIRST line is exactly
@@ -321,15 +243,12 @@ thread like the other tabs do.
   * the real xtb fixtures `tests/fixtures/energy_profile/*.out.gz` (LGPL
     output: BH3 + NH3 -> H3N-BH3 with frequencies, a bimolecular case), or
   * contract objects built in the test.
-* The real indolizine case (ORCA 6.1.1, wB97X-D4/def2-TZVP CPCM(DCM),
-  14 species, 4 branches, an Rh carbene minimum with one -22 cm^-1 mode)
-  is in the private fixture store under
-  `tests/fixtures/gibbs_profile/indolizine/`, the expected numbers in
-  `tests/fixtures/gibbs_profile/reference/indolizine_reference.json`.
-  Tests reading it go through `delfin.fixtures_store.private_fixtures_path`,
-  carry the `private_fixtures` marker and SKIP when the store is absent.
-  **Acceptance**: every reference dG reproduced within 0.01 kcal/mol with
-  `standard_state: 1atm`; with `1M` the bimolecular states (SM, products,
-  EC states) move by exactly one `standard_state_shift_kcal(298.15)`
-  relative to the unimolecular ones.
+* Every test runs on every machine: no cluster paths, no test that skips
+  depending on the machine. The indolizine acceptance case (14 species,
+  4 branches, an Rh carbene minimum with one small imaginary mode) is to be
+  rebuilt as a small anonymised synthetic fixture under
+  `tests/fixtures/gibbs_profile/synthetic/`. **Acceptance**: every
+  reference dG reproduced within 0.01 kcal/mol with `standard_state: 1atm`;
+  with `1M` the bimolecular states move by exactly one
+  `standard_state_shift_kcal(298.15)` relative to the unimolecular ones.
 * Tests run on SLURM, never on a login node (`delfin-agent test-on-slurm`).
