@@ -23,16 +23,23 @@
 #                                             groups read back as one.
 #   family       <family>  <name>            one row per MEMBER of a
 #                                             same-purpose mechanism family --
-#                                             different code, one job.
+#                                             different code, one job. REPORTED
+#                                             ONLY: a family is a guess from a
+#                                             predicate and does not fail CI.
 #   fork         <count>   <file>            branches on a provider name in
-#                                             that file.
+#                                             that file. REPORTED ONLY.
 #
-# THE NUMBER MAY ONLY GO DOWN. A new clone cluster, a new member of a
-# recorded family, and a risen fork count each fail the test, which names
-# what appeared. A cluster that is merged, a family member that is deleted
-# and a fork that is removed each have to REMOVE their rows, because a
-# fixture row that no longer matches is a stale entry that would let the
-# number drift back up.
+# THE GATED NUMBER MAY ONLY GO DOWN, and the gate is the clone clusters. A new
+# clone cluster fails the test, which names every member; a cluster that was
+# merged away has to remove its row, because a fixture row that no longer
+# matches is a stale entry that would let the number drift back up.
+#
+# Family members and fork counts are RECORDED AND PRINTED, and never fail the
+# test. Their predicates were measured to admit functions that are not the
+# mechanism they name, and swarm/prior_art.py already answers "is this the same
+# mechanism" from the body's rare literals, mechanically and across revisions.
+# A row a reviewer cannot defend is a row they silence, and every silenced row
+# weakens the real findings beside it.
 #
 # Deliberately NOT recorded: the provider-fork count of a file that has none,
 # and any cluster below 60 normalised nodes. A two-line accessor built
@@ -43,75 +50,45 @@ clone-size	1213	delfin/workflows/engine/classic.py::_populate_classic_jobs|delfi
 clone-size	871	delfin/occupier.py::read_and_modify_file_OCCUPIER|delfin/occupier.py::run_OCCUPIER.read_and_modify_file_OCCUPIER
 clone-size	831	delfin/hyperpol.py::run_cli|delfin/tadf_xtb.py::run_cli
 clone-size	515	delfin/dashboard/tab_calculations_browser.py::create_tab.calc_on_upload_bridge_seq|delfin/dashboard/tab_calculations_browser.py::create_tab.calc_on_upload_trigger_click
-clone-size	488	delfin/manta/secondary_metal_modules.py::_fragment_donor_selectivity_penalty|delfin/manta/secondary_metal_modules.py::_secondary_fragment_donor_selectivity_penalty
-clone-size	442	delfin/manta/_conformer_pool.py::_ring_plane_normal|delfin/manta/_ring_conformer_templates.py::_ring_plane_normal
 clone-size	403	delfin/dashboard/tab_calculations_browser.py::create_tab._rebuild_table_col_rows|delfin/dashboard/tab_remote_archive.py::create_tab._rebuild_table_col_rows
 clone-size	391	delfin/dashboard/tab_calculations_browser.py::create_tab._extract_values|delfin/dashboard/tab_remote_archive.py::create_tab._extract_values
 clone-size	336	delfin/dashboard/tab_calculations_browser.py::create_tab._calc_render_transfer_jobs|delfin/dashboard/tab_remote_archive.py::create_tab._render_transfer_jobs
 clone-size	330	delfin/agent/api_client.py::_DocToolExecutor._execute_fill_docx_template|delfin/agent/api_client.py::_DocToolExecutor._execute_fill_pdf_form
-clone-size	323	delfin/manta/result_filters.py::_carbonyl_fix_filter|delfin/manta/result_filters.py::_hapto_declash_filter|delfin/manta/result_filters.py::_sigma_declash_filter
-clone-size	302	delfin/manta/_coord_angle_corrector.py::_detect_aromatic_atoms|delfin/manta/_h_vsepr_realism.py::_planar_ring_atom_set|delfin/manta/_pi_h_projector.py::_detect_planar_rings
 clone-size	300	delfin/cluster_bench/tool_workers/mace_convert.py::_free_valence_for_anchor|delfin/common/external_builders.py::_mace_ring_anchor
 clone-size	291	delfin/workflows/engine/classic.py::execute_classic_workflows|delfin/workflows/engine/classic.py::execute_manually_workflows
-clone-size	290	delfin/manta/_arom_planarize.py::_detect_aromatic_rings|delfin/manta/_aromatic_ring_flattener.py::_detect_aromatic_rings
-clone-size	278	delfin/manta/_atropisomer_enum.py::_atrop_aromatic_rings|delfin/manta/_pi_plane_full.py::_rings_5_6_aromatic
-clone-size	266	delfin/manta/_conformer_rank.py::_clash_components|delfin/manta/_conformer_rank.py::_frame_score
 clone-size	265	delfin/xyz_io.py::read_and_modify_file|delfin/xyz_io.py::read_xyz_and_create_input3
 clone-size	254	delfin/tools/adapters/orca_opt_freq_opi.py::OrcaFreqOpiAdapter.execute|delfin/tools/adapters/orca_opt_freq_opi.py::OrcaOptFreqOpiAdapter.execute
 clone-size	254	delfin/tools/adapters/orca_relspin_opi.py::build_soc_tddft_input|delfin/tools/adapters/orca_relspin_opi.py::build_zfs_input
-clone-size	253	delfin/manta/_conformer_pool.py::_rings_from_graph|delfin/manta/_ring_conformer_templates.py::_rings_from_graph
-clone-size	235	delfin/manta/_system_classifier.py::_find_hapto_groups_local|delfin/manta/hapto_detect.py::_find_hapto_groups
 clone-size	230	delfin/analysis_tools/conformer_shape_classification.py::diene_conformation|delfin/analysis_tools/conformer_shape_classification.py::double_bond_geometry
-clone-size	221	delfin/manta/stage_hooks.py::_apply_fixer_bridging_anion_if_enabled|delfin/manta/stage_hooks.py::_apply_fixer_wuxqak_if_enabled
 clone-size	212	delfin/tools/adapters/orca_dlpno_opi.py::run_dlpno|delfin/tools/adapters/orca_eprnmr_opi.py::run_eprnmr|delfin/tools/adapters/orca_goat_opi.py::run_goat|delfin/tools/adapters/orca_sp_opi.py::run_sp_dft|delfin/tools/opi_chain.py::run_opi_job|delfin/tools/orca_opt_opi.py::run_irc|delfin/tools/orca_opt_opi.py::run_neb
-clone-size	206	delfin/manta/_fix_bridging_anion.py::_new_clash_pair_appeared|delfin/manta/_fix_wuxqak_sp3_c_linear.py::_new_clash_pair_appeared
 clone-size	203	delfin/dashboard/tab_calculations_browser.py::create_tab._calc_element_assignment_for_rotation|delfin/dashboard/tab_orca_builder.py::create_tab._orca_element_assignment_for_rotation
-clone-size	198	delfin/manta/_pi_coplanar_final.py::_rot_align|delfin/manta/_pi_inplane_final.py::_rot_align
-clone-size	195	delfin/manta/_pi_plane_full.py::_rot_matrix|delfin/manta/_post_optimizer.py::_rotation_matrix|delfin/manta/assemble_orient.py::_axis_rot
 clone-size	195	delfin/reporting/occupier_reports.py::generate_summary_report_OCCUPIER._inp_candidates_for_index|delfin/reporting/occupier_reports.py::generate_summary_report_OCCUPIER_safe._inp_candidates_for_index
 clone-size	191	delfin/dashboard/tab_calculations_browser.py::create_tab._json_step|delfin/dashboard/tab_remote_archive.py::create_tab._json_step
-clone-size	182	delfin/manta/_fix_bridging_anion.py::_metal_set|delfin/manta/_fix_wuxqak_sp3_c_linear.py::_metal_set
-clone-size	182	delfin/manta/_fix_bridging_anion.py::_new_clash_pair_appeared._clash_set|delfin/manta/_fix_wuxqak_sp3_c_linear.py::_new_clash_pair_appeared._clash_set
-clone-size	180	delfin/manta/_hapto_diversity.py::_axis_angle_rotmat|delfin/manta/secondary_metal_modules.py::_axis_angle_rotation_matrix
-clone-size	176	delfin/manta/_chirality_enumerator.py::_helicity_hbp|delfin/manta/_chirality_enumerator.py::_helicity_pap|delfin/manta/_chirality_enumerator.py::_helicity_sap|delfin/manta/_chirality_enumerator.py::_helicity_tpr
-clone-size	168	delfin/manta/_prescribed_isomer_enumerator.py::_chelate_pairs_local|delfin/manta/isomer_labels.py::_chelate_pairs
 clone-size	167	delfin/esd_module.py::_populate_fluor_jobs|delfin/esd_module.py::_populate_phosp_jobs
 clone-size	164	delfin/dashboard/tab_calculations_browser.py::create_tab._json_split_path|delfin/dashboard/tab_remote_archive.py::create_tab._json_split_path
-clone-size	161	delfin/manta/_pi_coplanar_final.py::_axis_rot|delfin/manta/_pi_inplane_final.py::_axis_rot|delfin/manta/backbone_reembed.py::_rot_about_axis
 clone-size	160	delfin/dashboard/tab_calculations_browser.py::create_tab._parse_calc_table_preset_text|delfin/dashboard/tab_remote_archive.py::create_tab._parse_table_preset_text
 clone-size	158	delfin/config.py::OCCUPIER_parser|delfin/config.py::read_control_file
 clone-size	151	delfin/agent/web_tools.py::_brave_search|delfin/agent/web_tools.py::_google_cse_search
 clone-size	151	delfin/dashboard/structure_editor.py::build._path_then_orca._work._watch|delfin/dashboard/structure_editor.py::build._saddle_from_here._work._watch
 clone-size	151	delfin/dashboard/tab_settings.py::create_tab._conda_install_tool|delfin/dashboard/tab_settings.py::create_tab._conda_update_tool
 clone-size	151	delfin/tools/adapters/xtb.py::XtbGoatAdapter.execute|delfin/tools/adapters/xtb.py::XtbOptAdapter.execute
-clone-size	150	delfin/manta/_fix_sp3_h_tetrahedrality.py::_h_introduces_clash|delfin/manta/_h_vsepr_realism.py::_h_introduces_clash|delfin/manta/_pi_h_projector.py::_h_introduces_clash
 clone-size	143	delfin/workflows/engine/classic.py::_populate_classic_jobs._filtered_neutral_properties|delfin/workflows/engine/classic.py::_populate_manual_jobs._filtered_neutral_properties|delfin/workflows/engine/occupier.py::build_occupier_jobs._filtered_neutral_properties
-clone-size	143	delfin/manta/_ring_pucker.py::_relax_hold_pucker|delfin/manta/_ring_pucker.py::_relax_hold_pucker_multi
 clone-size	141	delfin/agent/code_nav.py::find_definition|delfin/agent/code_nav.py::find_references
-clone-size	136	delfin/manta/_cp_piano_stool.py::_build_geometric_adjacency|delfin/manta/_h_vsepr_realism.py::_build_geometric_adjacency|delfin/manta/_pi_h_projector.py::_build_geometric_adjacency
 clone-size	135	delfin/dashboard/climb.py::_read_turbomole_gradient|delfin/dashboard/gxtb_engrad.py::_read_turbomole_gradient
 clone-size	134	delfin/dashboard/tab_settings.py::create_tab._on_install_qm_tools|delfin/dashboard/tab_settings.py::create_tab._on_update_qm_tools
 clone-size	133	delfin/tools/adapters/orca_goat_opi.py::validate_goat|delfin/tools/adapters/orca_sp_opi.py::validate_method
-clone-size	131	delfin/manta/_energy_terms.py::_angle_band_table|delfin/manta/_energy_terms.py::_bond_band_table
 clone-size	128	delfin/dashboard/tab_calculations_browser.py::create_tab._calc_update_chunk_dom|delfin/dashboard/tab_remote_archive.py::create_tab._update_chunk_dom
-clone-size	128	delfin/manta/_pi_coplanar_final.py::_rings|delfin/manta/_pi_inplane_final.py::_rings
 clone-size	125	delfin/agent/mcp_client.py::MCPServer.list_prompts|delfin/agent/mcp_client.py::MCPServer.list_resources|delfin/agent/mcp_client.py::MCPServer.list_tools
 clone-size	125	delfin/tadf_xtb.py::_run_crest|delfin/tadf_xtb.py::_run_xtb_opt
-clone-size	124	delfin/manta/_cp_piano_stool.py::_snapshot_md_bonds|delfin/manta/_h_vsepr_realism.py::_snapshot_md_bonds|delfin/manta/_pi_h_projector.py::_snapshot_md_bonds
-clone-size	123	delfin/manta/_fix_bridging_anion.py::_intact_md_snapshot|delfin/manta/_fix_wuxqak_sp3_c_linear.py::_intact_md_snapshot
 clone-size	121	delfin/dashboard/tab_calculations_browser.py::create_tab._json_parse_part|delfin/dashboard/tab_remote_archive.py::create_tab._json_parse_part
 clone-size	117	delfin/dashboard/tab_calculations_browser.py::create_tab._calc_line_col_from_file_offset|delfin/dashboard/tab_remote_archive.py::create_tab._line_col_from_local_file_offset
 clone-size	117	delfin/dashboard/tab_calculations_browser.py::create_tab._calc_update_chunk_controls|delfin/dashboard/tab_remote_archive.py::create_tab._update_chunk_controls
 clone-size	117	delfin/dashboard/tab_settings.py::create_tab._pip_install_tool|delfin/dashboard/tab_settings.py::create_tab._pip_update_tool
-clone-size	117	delfin/manta/_rotamer_diversity.py::_grid_iter|delfin/manta/conformer_complete.py::_grid_iter
-clone-size	117	delfin/manta/stage_hooks.py::_apply_fixer_f19_if_enabled|delfin/manta/stage_hooks.py::_apply_fixer_f25_if_enabled
 clone-size	116	delfin/occupier.py::load_covalent_radii|delfin/occupier.py::run_OCCUPIER.load_covalent_radii|delfin/xyz_io.py::_load_covalent_radii
 clone-size	116	delfin/dashboard/tab_calculations_browser.py::create_tab._normalize_table_preset_col_defs|delfin/dashboard/tab_remote_archive.py::create_tab._normalize_table_preset_col_defs
 clone-size	116	delfin/reporting/occupier_reports.py::generate_summary_report_OCCUPIER._parse_method_from_inp|delfin/reporting/occupier_reports.py::generate_summary_report_OCCUPIER_safe._parse_method_from_inp
 clone-size	115	delfin/reporting/delfin_collector.py::parse_fluor_data|delfin/reporting/delfin_collector.py::parse_ic_data
 clone-size	115	delfin/reporting/delfin_docx_report.py::_create_dipole_moment_plot._autocrop_white|delfin/reporting/esp_report.py::_autocrop_white_pil
-clone-size	113	delfin/manta/_atropisomer_enum.py::_atrop_sum_angles|delfin/manta/_pi_plane_full.py::_angle_sum_deg
-clone-size	112	delfin/manta/_isolated_reseat.py::_max_angle_dev|delfin/manta/_vsepr_repair.py::_worst_angle_dev
 clone-size	106	delfin/remote_archive.py::remote_mkdir|delfin/remote_archive.py::remote_rename
 clone-size	105	delfin/agent/credentials.py::_quarantine_store|delfin/agent/scheduler.py::Scheduler._quarantine_unreadable|delfin/agent/state_file.py::quarantine
 clone-size	104	delfin/cluster_bench/tool_workers/mace_convert.py::mace_donor_groups|delfin/common/external_builders.py::_mace_donor_groups
@@ -127,15 +104,10 @@ clone-size	99	delfin/common/banners.py::BannerGenerator.create_compact_banner|de
 clone-size	99	delfin/tools/adapters/orca_selfheal_opi.py::_frequency_ladder|delfin/tools/adapters/orca_selfheal_opi.py::_scf_ladder
 clone-size	98	delfin/dashboard/backend_slurm.py::SlurmJobBackend.submit_hyperpol_xtb|delfin/dashboard/backend_slurm.py::SlurmJobBackend.submit_tadf_xtb
 clone-size	98	delfin/dashboard/tab_calculations_browser.py::create_tab._json_apply_selector|delfin/dashboard/tab_remote_archive.py::create_tab._json_apply_selector
-clone-size	98	delfin/manta/_pi_coplanar_final.py::_parse|delfin/manta/_pi_inplane_final.py::_parse
-clone-size	96	delfin/manta/_coord_angle_corrector.py::_parse_xyz|delfin/manta/_cp_piano_stool.py::_parse_xyz|delfin/manta/_fix_bridging_anion.py::_parse_xyz|delfin/manta/_fix_sp2n_planarize.py::_parse_xyz|delfin/manta/_fix_sp3_h_tetrahedrality.py::_parse_xyz|delfin/manta/_fix_sp3_n_pyramidality.py::_parse_xyz|delfin/manta/_fix_wuxqak_sp3_c_linear.py::_parse_xyz|delfin/manta/_h_vsepr_realism.py::_parse_xyz|delfin/manta/_pi_h_projector.py::_parse_xyz|delfin/manta/_post_optimizer.py::_parse_xyz|delfin/manta/_variational_refiner.py::_parse_xyz_to_array
 clone-size	96	delfin/agent/subagents.py::reap_dead_running|delfin/agent/subagents.py::reap_pending_reports
 clone-size	95	delfin/agent/change_journal.py::_read_journal|delfin/agent/pending_changes.py::_read_journal
-clone-size	94	delfin/manta/_fix_hydroxyl_geometry.py::_rings_up_to_6.dfs|delfin/manta/_pi_coplanar_final.py::_rings.dfs|delfin/manta/_pi_inplane_final.py::_rings.dfs
 clone-size	93	delfin/dashboard/tab_settings.py::create_tab._on_install_csp_tools|delfin/dashboard/tab_settings.py::create_tab._on_install_mlp_tools|delfin/dashboard/tab_settings.py::create_tab._on_update_csp_tools|delfin/dashboard/tab_settings.py::create_tab._on_update_mlp_tools
 clone-size	93	delfin/agent/daily_quota.py::_FileLock.__enter__|delfin/agent/endpoint_gate.py::_FileLock.__enter__
-clone-size	93	delfin/manta/_pi_coplanar_final.py::_components|delfin/manta/_pi_inplane_final.py::_components
-clone-size	92	delfin/manta/_coord_angle_corrector.py::_format_xyz|delfin/manta/_cp_piano_stool.py::_format_xyz|delfin/manta/_fix_bridging_anion.py::_format_xyz|delfin/manta/_fix_sp2n_planarize.py::_format_xyz|delfin/manta/_fix_sp3_h_tetrahedrality.py::_format_xyz|delfin/manta/_fix_sp3_n_pyramidality.py::_format_xyz|delfin/manta/_fix_wuxqak_sp3_c_linear.py::_format_xyz|delfin/manta/_h_placement.py::_hp_write|delfin/manta/_h_vsepr_realism.py::_format_xyz|delfin/manta/_pi_h_projector.py::_format_xyz|delfin/manta/_post_optimizer.py::_format_xyz
 clone-size	92	delfin/occupier.py::_first_coordination_sphere_indices|delfin/occupier.py::run_OCCUPIER._first_coordination_sphere_indices
 clone-size	90	delfin/occupier.py::_parse_xyz_atoms_with_indices|delfin/occupier.py::run_OCCUPIER._parse_xyz_atoms_with_indices|delfin/xyz_io.py::_parse_xyz_atoms
 clone-size	90	delfin/occupier.py::find_FSPE|delfin/occupier.py::find_G
@@ -143,8 +115,6 @@ clone-size	89	delfin/agent/scheduler.py::Scheduler.schedule_interval|delfin/agen
 clone-size	88	delfin/agent/engine.py::AgentEngine._append_ambiguous_column_caveat|delfin/agent/engine.py::AgentEngine._append_functional_caveat
 clone-size	88	delfin/analysis_tools/multiwfn_wrapper.py::bond_order_analysis|delfin/analysis_tools/multiwfn_wrapper.py::population_analysis
 clone-size	88	delfin/ssh_transfer_jobs.py::build_rsync_download_command|delfin/ssh_transfer_jobs.py::build_rsync_verify_download_command
-clone-size	85	delfin/manta/_coord_angle_corrector.py::_rodrigues_rotation_matrix|delfin/manta/_fix_bridging_anion.py::_rodrigues|delfin/manta/_fix_wuxqak_sp3_c_linear.py::_rodrigues
-clone-size	85	delfin/manta/topo_isomers.py::_emit_all_trans_by_type_arrangements._sig|delfin/manta/topo_isomers.py::_emit_chelate_pucker_variants._sig|delfin/manta/topo_isomers.py::_emit_nonmetal_ring_pucker_variants._sig
 clone-size	85	delfin/dashboard/tab_calculations_browser.py::create_tab._collect_table_col_values|delfin/dashboard/tab_remote_archive.py::create_tab._collect_table_col_values
 clone-size	85	delfin/reporting/delfin_docx_report.py::_orca_plot_binary|delfin/reporting/esp_report.py::_orca_plot_binary
 clone-size	85	delfin/reporting/occupier_reports.py::generate_summary_report_OCCUPIER.method_line_from_control|delfin/reporting/occupier_reports.py::generate_summary_report_OCCUPIER_safe.method_line_from_control
@@ -163,16 +133,12 @@ clone-size	79	delfin/cluster_bench/tool_workers/bench_worker.py::bench_write_arc
 clone-size	79	delfin/dashboard/tab_calculations_browser.py::create_tab._json_item_matches_filter|delfin/dashboard/tab_remote_archive.py::create_tab._json_item_matches_filter
 clone-size	79	delfin/hyperpol.py::_run_xtb4stda|delfin/tadf_xtb.py::_run_xtb4stda
 clone-size	79	delfin/tools/adapters/uv_vis.py::IrParseAdapter.execute|delfin/tools/adapters/uv_vis.py::UvVisParseAdapter.execute
-clone-size	78	delfin/manta/bv_embed_geom.py::_torsion_deg|delfin/manta/frame_realism.py::_fr_dihedral
 clone-size	77	delfin/agent/verify_guard.py::_read_this_turn_clause|delfin/agent/verify_guard.py::verification_marker
 clone-size	77	delfin/dashboard/tab_calculations_browser.py::create_tab._calc_mo_plot_parse_indices|delfin/dashboard/tab_calculations_browser.py::create_tab._calc_print_mode_parse_modes
 clone-size	77	delfin/dashboard/tab_settings.py::create_tab._on_install_analysis_tools|delfin/dashboard/tab_settings.py::create_tab._on_update_analysis_tools
-clone-size	77	delfin/manta/_conformer_pool.py::_rings_from_graph._dfs|delfin/manta/_ring_conformer_templates.py::_rings_from_graph._dfs
 clone-size	77	delfin/tools/adapters/orca.py::_extract_energy|delfin/tools/adapters/orca.py::_extract_gibbs
 clone-size	76	delfin/agent/api_client.py::_DocToolExecutor._execute_web_fetch|delfin/agent/api_client.py::_DocToolExecutor._execute_web_search
-clone-size	76	delfin/manta/_fix_bridging_anion.py::_bfs_fragment|delfin/manta/_fix_wuxqak_sp3_c_linear.py::_bfs_fragment
 clone-size	76	delfin/tools/_application.py::_paramspec_to_dict|delfin/tools/manifest.py::_keyspec_to_dict
-clone-size	75	delfin/manta/_coord_angle_corrector.py::_angle_deg|delfin/manta/_fix_sp2n_planarize.py::_angle_deg|delfin/manta/_fix_sp3_n_pyramidality.py::_angle_deg|delfin/manta/_post_optimizer.py::_vec_angle_deg
 clone-size	75	delfin/agent/bash_jobs.py::_atomic_write_json|delfin/agent/scheduler.py::Scheduler._write_json
 clone-size	75	delfin/esd_results.py::_parse_fluor_output|delfin/esd_results.py::_parse_ic_output
 clone-size	74	delfin/dashboard/tab_calculations_browser.py::create_tab._json_extract_path_values|delfin/dashboard/tab_remote_archive.py::create_tab._json_extract_path_values
@@ -182,22 +148,15 @@ clone-size	72	delfin/agent/longhorizon/runner.py::_decisions_to_metric|delfin/ag
 clone-size	72	delfin/agent/service/transcript.py::ProtocolTranscript._reasoning_delta|delfin/agent/service/transcript.py::ProtocolTranscript._text_delta
 clone-size	72	delfin/agent/swarm/autoscale.py::_member_index|delfin/agent/swarm/capacity.py::_index
 clone-size	72	delfin/dashboard/tab_calculations_browser.py::create_tab._calc_generate_proper_axis_rotations|delfin/dashboard/tab_orca_builder.py::create_tab._orca_generate_proper_axis_rotations
-clone-size	72	delfin/manta/_energy_terms.py::_pyykko_order_radius|delfin/manta/uff_constraints.py::_pyykko_order_radius
-clone-size	72	delfin/manta/hybrid_assembly.py::_build_multimetal_hapto_sequential._check_clash|delfin/manta/hybrid_assembly.py::_build_multimetal_hapto_sequential._min_dist_to_placed
 clone-size	71	delfin/dashboard/tab_calculations_browser.py::create_tab._calc_parse_complex_mol|delfin/dashboard/tab_chemdarwin.py::_parse_complex_mol
-clone-size	70	delfin/manta/_arom_planarize.py::correct_results|delfin/manta/_coord_angle_corrector.py::correct_results|delfin/manta/_h_vsepr_realism.py::correct_results|delfin/manta/_h_vsepr_realism.py::correct_results_alkyl_donor_axis|delfin/manta/_pi_coplanar_m.py::correct_results|delfin/manta/_pi_h_projector.py::correct_results
 clone-size	70	delfin/agent/bug_report.py::upload_policy|delfin/agent/bug_watcher.py::send_policy
 clone-size	70	delfin/api.py::extract_loewdin_charges|delfin/api.py::extract_mulliken_charges
-clone-size	70	delfin/manta/_arom_planarize.py::_fuse_components|delfin/manta/_aromatic_ring_flattener.py::_fuse_components
-clone-size	69	delfin/dashboard/gfn_optimize.py::_dihedral.cross|delfin/dashboard/molecule_builder.py::_cross|delfin/manta/_burnside_groups.py::_vcross|delfin/manta/_chirality_enumerator.py::_cross|delfin/manta/_conformer_pool.py::_vec_cross|delfin/manta/_theorem_d_asymmetric_bidentate.py::_cross
 clone-size	69	delfin/agent/change_journal.py::_atomic_write|delfin/agent/change_journal.py::_atomic_write_bytes|delfin/agent/memory_store.py::_atomic_write|delfin/agent/pending_changes.py::_atomic_write|delfin/agent/session_store.py::_atomic_write_text
 clone-size	69	delfin/agent/bug_report.py::resolve_archive_dir|delfin/dashboard/editor_journal.py::resolve_archive_dir
 clone-size	69	delfin/agent/process_budget.py::_children|delfin/agent/service/subreaper.py::_children
-clone-size	69	delfin/manta/_pi_coplanar_final.py::correct_results|delfin/manta/_pi_inplane_final.py::correct_results
-clone-size	69	delfin/manta/ligand_relax.py::_bonds_adj|delfin/manta/refine.py::_bonds_adj
+clone-size	69	delfin/dashboard/gfn_optimize.py::_dihedral.cross|delfin/dashboard/molecule_builder.py::_cross
 clone-size	68	delfin/agent/office.py::_header_index|delfin/agent/office.py::sum_column._column_index
 clone-size	68	delfin/agent/swarm/land.py::_archive_tree|delfin/agent/swarm/realrun.py::_archive
-clone-size	68	delfin/chemdarwin/oracles.py::_xyz_block|delfin/manta/_ring_pucker.py::_conf_to_xyz
 clone-size	68	delfin/dashboard/tab_calculations_browser.py::create_tab._json_collect_key_values|delfin/dashboard/tab_remote_archive.py::create_tab._json_collect_key_values
 clone-size	67	delfin/agent/swarm/land.py::calibration_record|delfin/agent/swarm/land.py::pair_calibration_record
 clone-size	67	delfin/cluster_bench/tool_workers/mace_convert.py::_ring_of|delfin/common/external_builders.py::_mace_carbon_ring
@@ -205,22 +164,16 @@ clone-size	67	delfin/common/control_validator.py::_as_aux_jk_rel|delfin/common/c
 clone-size	67	delfin/dashboard/tab_calculations_browser.py::create_tab._calc_read_text_chunk|delfin/dashboard/tab_remote_archive.py::create_tab._read_local_text_chunk
 clone-size	66	delfin/agent/mcp_client.py::MCPRegistry.discover_prompts|delfin/agent/mcp_client.py::MCPRegistry.discover_resources
 clone-size	66	delfin/dashboard/tab_orca_builder.py::create_tab.on_mol_next|delfin/dashboard/tab_orca_builder.py::create_tab.on_mol_prev
-clone-size	66	delfin/manta/joint_declash.py::declash_if_enabled|delfin/manta/torsion_relax.py::relax_if_enabled
 clone-size	65	delfin/dashboard/tab_calculations_browser.py::create_tab._calc_set_requested_ratio_for_offset|delfin/dashboard/tab_remote_archive.py::create_tab._set_requested_ratio_for_offset
 clone-size	65	delfin/dashboard/tab_chemdarwin.py::check_forbidden_patterns|delfin/dashboard/tab_chemdarwin.py::check_protected_patterns
-clone-size	64	delfin/manta/_post_optimizer.py::_compute_h_neighbors|delfin/manta/_variational_refiner.py::_compute_h_neighbors
 clone-size	63	delfin/dashboard/structure_editor.py::build._structure_fingerprint|delfin/dashboard/tab_orca_builder.py::create_tab._input_structure_elements
 clone-size	62	delfin/agent/api_client.py::_DocToolExecutor._execute_history_get|delfin/agent/api_client.py::_DocToolExecutor._execute_history_search
 clone-size	62	delfin/agent/patch_targets.py::_targets_from_gnupatch|delfin/agent/patch_targets.py::_targets_from_patch
 clone-size	62	delfin/dashboard/tab_calculations_browser.py::create_tab._table_preset_payload_from_ui|delfin/dashboard/tab_remote_archive.py::create_tab._table_preset_payload_from_ui
-clone-size	62	delfin/manta/_conformer_pool.py::_centroid|delfin/manta/_ring_conformer_templates.py::_centroid
-clone-size	61	delfin/manta/_pi_coplanar_final.py::_emit|delfin/manta/_pi_inplane_final.py::_emit
-clone-size	61	delfin/manta/assemble_ligand_confs.py::_joint_declash_frame|delfin/manta/assemble_ligand_confs.py::_sphere_flex_frame
 clone-size	61	delfin/reporting/delfin_collector.py::_extract_orca_input_job_text|delfin/reporting/delfin_collector.py::_extract_orca_output_job_text
 clone-size	60	delfin/agent/budget_ledger.py::BudgetLedger._run_budget_requests|delfin/agent/budget_ledger.py::BudgetLedger._run_budget_subagents|delfin/agent/budget_ledger.py::BudgetLedger._run_budget_turns
 clone-size	60	delfin/dashboard/tab_calculations_browser.py::create_tab.calc_next_match|delfin/dashboard/tab_remote_archive.py::create_tab._next_match
 clone-size	60	delfin/dashboard/tab_calculations_browser.py::create_tab.calc_prev_match|delfin/dashboard/tab_remote_archive.py::create_tab._prev_match
-clone-size	60	delfin/manta/_fix_sp3_h_tetrahedrality.py::_selftest._xyz_from_coords|delfin/manta/_pi_plane_full.py::_mk_xyz
 family	credential_read	delfin/agent/api_client.py::APIClient.__init__
 family	credential_read	delfin/agent/api_client.py::OpenAIClient.__init__
 family	credential_read	delfin/agent/api_client.py::create_client
@@ -247,7 +200,6 @@ family	credential_read	delfin/agent/web_tools.py::_brave_search
 family	credential_read	delfin/agent/web_tools.py::_credential
 family	credential_read	delfin/agent/web_tools.py::_google_cse_search
 family	credential_read	delfin/agent/web_tools.py::_known_secret_values
-family	credential_read	delfin/agent/web_tools.py::_secret_lookup_complete
 family	credential_read	delfin/agent/web_tools.py::keyed_engines_configured
 family	credential_read	delfin/cli_voila.py::_launch_token
 family	credential_read	delfin/cli_voila.py::main
@@ -262,34 +214,25 @@ family	credential_read	delfin/lab/drivers/opcua_lads.py::_credential
 family	credential_read	delfin/lab/drivers/shelly_tasmota.py::_auth_ref
 family	credential_read	delfin/lab/eln_tools.py::_credential
 family	credential_read	delfin/orca.py::_ensure_orca_scratch_dir
-family	heredoc_scan	delfin/agent/action_classifier.py::_bash_has_write_operator
 family	heredoc_scan	delfin/agent/api_client.py::KitToolPermissions.matches_bash_auto_allow
 family	heredoc_scan	delfin/agent/api_client.py::_ShellDirWalk.enter
 family	heredoc_scan	delfin/agent/api_client.py::_bash_outside_reads._segment_reads
 family	heredoc_scan	delfin/agent/api_client.py::_bash_write_targets
-family	heredoc_scan	delfin/agent/api_client.py::_deny_views
-family	heredoc_scan	delfin/agent/api_client.py::_heredoc_end
 family	heredoc_scan	delfin/agent/api_client.py::_inline_payload_is_readable
-family	heredoc_scan	delfin/agent/api_client.py::_names_a_shell
 family	heredoc_scan	delfin/agent/api_client.py::_quoted_text_spans
 family	heredoc_scan	delfin/agent/api_client.py::_rewrite_segments_for_trailer
 family	heredoc_scan	delfin/agent/api_client.py::_shell_data_blanked
 family	heredoc_scan	delfin/agent/api_client.py::_shell_read_heredoc_bodies
 family	heredoc_scan	delfin/agent/calc_policy.py::_without_redirections
-family	heredoc_scan	delfin/agent/dup_census.py::_body
 family	heredoc_scan	delfin/agent/inline_payload.py::extract_stdin_payloads
 family	heredoc_scan	delfin/agent/irreversible.py::_segments
-family	heredoc_scan	delfin/agent/kit_settings.py::_blocking_segments
-family	heredoc_scan	delfin/agent/kit_settings.py::suggest_pattern_for_command
 family	heredoc_scan	delfin/agent/patch_targets.py::_drop_redirections
 family	heredoc_scan	delfin/agent/shell_words.py::_consume_heredoc
 family	heredoc_scan	delfin/agent/shell_words.py::_split_shell_segments
 family	heredoc_scan	delfin/agent/shell_words.py::_strip_heredoc_bodies
-family	heredoc_scan	delfin/agent/verify_commands.py::shell_text
 family	heredoc_scan	delfin/hpc_io_check.py::_consume_gate_heredoc
 family	heredoc_scan	delfin/hpc_io_check.py::_heredoc_of_segment
 family	heredoc_scan	delfin/hpc_io_check.py::_herestring_of_segment
-family	heredoc_scan	delfin/hpc_io_check.py::_shell_command_head
 family	heredoc_scan	delfin/hpc_io_check.py::_split_gate_segments
 family	heredoc_scan	delfin/hpc_io_check.py::_stdin_redirect_of_segment
 family	json_atomic_write	delfin/agent/attention.py::_write_events
@@ -304,7 +247,6 @@ family	json_atomic_write	delfin/agent/remote_gate.py::save_config
 family	json_atomic_write	delfin/agent/repair.py::_atomic_write_json
 family	json_atomic_write	delfin/agent/scheduler.py::Scheduler._write_json
 family	json_atomic_write	delfin/agent/session_pause.py::pause
-family	json_atomic_write	delfin/agent/session_store.py::_atomic_write_text
 family	json_atomic_write	delfin/agent/skill_share.py::export_bundle
 family	json_atomic_write	delfin/agent/state_file.py::write_json_atomic
 family	json_atomic_write	delfin/agent/stop_all.py::request

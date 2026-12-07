@@ -36,8 +36,11 @@ itself against a tree whose answer is known by construction, and
 ``test_the_recorded_fixture_is_not_empty`` refuses a baseline that has been
 emptied.
 
-Cost: one census of ``delfin/`` per session (module-scoped), measured at 27-38 s
-on a 1370-file tree, and one small census per seeded tree.
+Cost: one census of ``delfin/`` per session (module-scoped), measured at 82 s
+on a 982-file tree after the frozen subtrees were excluded, and one small
+census per seeded tree. It stays inside CI's 300 s per-test limit but the
+margin is not large, so the number is stated here to be re-measurable rather
+than asserted.
 """
 from __future__ import annotations
 
@@ -50,6 +53,8 @@ import delfin.agent.dup_census as census_mod
 from delfin.agent.dup_census import (
     Census,
     CensusError,
+    Cluster,
+    Difference,
     Family,
     census,
     clone_clusters,
@@ -218,92 +223,51 @@ def test_the_working_tree_matches_the_recorded_census(measured, recorded):
         "--write` and say in the pull request which clusters went away.")
 
 
-def _measured(families: dict, paths: set[str]) -> Census:
-    """A census with known families and a known file set.
-
-    Set as an attribute rather than passed to the constructor so this test
-    states its claim on the comparison's ANSWER, not on a signature: on a tree
-    without the fix the attribute is simply never consulted, which is the
-    defect -- not a TypeError.
-    """
+def _measured(families: dict) -> Census:
+    """A census carrying known families, for a comparison's answer."""
     out = Census()
     out.families = families
-    out.paths = frozenset(paths)
     return out
 
 
-def test_a_row_whose_file_is_not_in_this_tree_is_not_a_stale_row():
-    """A smaller tree is not a stale fixture.
+def test_every_vanished_family_row_is_reported_the_same_way():
+    """A vanished family row is a REPORT, and its wording does not depend on
+    whether this tree happens to hold the file.
 
-    A landing branch is measured against a fixture recorded on a tree that has
-    more modules than it. Those rows name files this tree does not hold at all,
-    so nothing about the duplication there was measured and the row cannot be
-    stale. Measured before this fix on ``origin/land/w183``: the ratchet
-    reported two such rows as ``GONE family member, remove its fixture row``,
-    and deleting them turns the same rows into ``NEW same-purpose duplicate``
-    on the tree they came from -- two contradictory instructions from one file
-    set.
+    An earlier version excused a vanished row whose file this tree does not
+    hold, printing it as "not measured here" rather than as a stale row, so
+    that a landing branch measured against a bigger tree's fixture would not be
+    told to delete rows. That was a blanket exemption built on an observation
+    the census cannot make: from a tree on disk, "the file was deleted" and
+    "the file was never merged into this branch" look the same. It also hid a
+    real deletion as readily as it spared a branch.
 
-    Failing input: ``delfin/beta.py`` is not in ``measured``'s file set, so the
-    recorded row for it is not measurable here. The assertion is on the text
-    the failure prints, which is what a reviewer acts on.
+    With families no longer gating, the exemption has no job. Both rows are
+    reported as stale, and neither report is a finding, so nothing can be
+    silenced by it and nothing needs to be.
+
+    Failing input: two vanished rows, one file present, one absent. On the base
+    the absent one is diverted into a separate column and described
+    differently.
     """
     recorded = parse(
         "family\tshape\tdelfin/alpha.py::walk_a\n"
         "family\tshape\tdelfin/beta.py::walk_b\n"
+        "family\tshape\tdelfin/gone.py::walk_c\n"
     )
     measured = _measured(
-        {"shape": Family("shape", ("delfin/alpha.py::walk_a",))},
-        {"delfin/alpha.py"},
-    )
+        {"shape": Family("shape", ("delfin/alpha.py::walk_a",))})
     diff = compare(measured, recorded)
     text = diff.describe()
-    assert "remove its fixture row: shape::delfin/beta.py::walk_b" not in text, (
-        "a row whose file this tree does not hold was reported as a stale row "
-        f"to delete:\n{text}")
-    assert "delfin/beta.py" in text, (
-        "the unmeasured row was not reported at all, so the silence is "
-        f"invisible:\n{text}")
+    for member in ("delfin/beta.py::walk_b", "delfin/gone.py::walk_c"):
+        assert f"remove its fixture row: shape::{member}" in text, (
+            f"{member} vanished and was not reported as a stale row, so a real "
+            f"deletion looks like a clean tree:\n{text}")
+    assert "not measured here" not in text, (
+        "a vanished row was excused instead of reported:\n" + text)
     assert not diff, (
-        "a row for a file this tree does not have was counted as a finding:\n"
-        f"{text}")
-
-
-def test_a_row_whose_file_is_here_but_lost_its_copy_is_still_stale():
-    """The other direction, so the fix cannot silence a real stale row.
-
-    ``delfin/beta.py`` IS in this tree and simply no longer holds a member of
-    the family, so its recorded row is genuinely obsolete and must still be
-    reported for deletion. An implementation that treated every vanished row
-    as absent would pass the test above and fail this one.
-
-    The absent case is asserted in the same run, because on its own this test
-    is green on any tree -- the fix only ever *adds* a reason not to report, so
-    a suite with just this assertion would measure nothing on the base. The two
-    assertions together are the pair: one row that must still be demanded, one
-    that must not be.
-    """
-    recorded = parse(
-        "family\tshape\tdelfin/alpha.py::walk_a\n"
-        "family\tshape\tdelfin/beta.py::walk_b\n"
-        "family\tshape\tdelfin/gamma.py::walk_c\n"
-    )
-    measured = _measured(
-        {"shape": Family("shape", ("delfin/alpha.py::walk_a",))},
-        {"delfin/alpha.py", "delfin/beta.py"},
-    )
-    diff = compare(measured, recorded)
-    text = diff.describe()
-    assert "remove its fixture row: shape::delfin/beta.py::walk_b" in text, (
-        "a genuinely stale row was not reported for removal, so the ratchet "
-        f"would slowly record a number that is a lie:\n{text}")
-    assert "remove its fixture row: shape::delfin/gamma.py::walk_c" not in text, (
-        "a row whose file this tree does not hold was reported as a stale row "
-        f"to delete:\n{text}")
-    assert "delfin/gamma.py" in text, (
-        "the unmeasured row was not reported at all, so the silence is "
-        f"invisible:\n{text}")
-    assert diff, "a stale row must still make the comparison a finding"
+        "a vanished family row is a report; only a clone cluster gates:\n"
+        + text)
 
 
 def test_a_seeded_copy_reddens_the_ratchet(tmp_path, recorded):
@@ -355,8 +319,14 @@ def test_a_seeded_copy_reddens_the_ratchet(tmp_path, recorded):
     assert "delfin/seeded_copy.py::seeded_" + found.name in names, names
 
 
-def test_a_new_provider_fork_reddens_the_ratchet(tmp_path, recorded):
-    """One ``== "kit"`` added to a clean file is a new fork, named by file."""
+def test_a_new_provider_fork_is_reported_not_gated(tmp_path, recorded):
+    """One ``== "kit"`` added to a clean file is a fork, named by file.
+
+    Reported, never a gating finding: a fork count is a guess from a provider
+    NAME in one file, while ``prior_art.resemblance`` answers the same question
+    from the body. What this pins is that the report still NAMES the file and
+    the change, so a person reading the log sees it.
+    """
     path = "delfin/agent/some_module.py"
     root = tmp_path / "forked"
     (root / path).parent.mkdir(parents=True, exist_ok=True)
@@ -368,19 +338,30 @@ def test_a_new_provider_fork_reddens_the_ratchet(tmp_path, recorded):
         encoding="utf-8")
     seeded = census(root)
     assert seeded.forks == {path: 1}, seeded.forks
-    baseline = load(FIXTURE)
+    # The baseline is the seeded tree with the fork row removed, so the ONLY
+    # difference is the fork: a clone cluster legitimately differs from the
+    # recorded fixture for a one-file tree, and comparing against that would
+    # fail for a reason this test is not about.
+    baseline = parse(render(seeded))
     baseline.forks.pop(path, None)
     diff = compare(seeded, baseline)
     assert (path, 0, 1) in diff.forks_increased, diff.describe()
+    assert f"NEW provider fork in {path}: 0 -> 1" in diff.describe()
+    assert not diff, (
+        "a fork count must be reported, not gated:\n" + diff.describe())
 
 
-def test_a_new_family_member_reddens_the_ratchet(tmp_path):
-    """A third shell splitter is a new same-purpose duplicate, named by member.
+def test_a_new_family_member_is_reported_not_gated(tmp_path):
+    """A third shell splitter is a new same-purpose member, named by member.
 
     A family only exists while it has two members, so the second one CREATES
-    the family and the third one is the duplicate to refuse. Comparing the
-    family per member is what makes the third visible: a name-level comparison
-    would see ``shell_segments`` before and after and report nothing new.
+    the family and the third one is the new member. Comparing the family per
+    member is what makes the third visible: a name-level comparison would see
+    ``shell_segments`` before and after and report nothing new.
+
+    Reported, never a gating finding: the predicates behind the families were
+    measured to admit functions that are not the mechanism, so a family row a
+    reviewer cannot defend is a row they silence with a fixture entry.
     """
     root = tmp_path / "family"
     shared = '''
@@ -406,6 +387,320 @@ def test_a_new_family_member_reddens_the_ratchet(tmp_path):
     diff = compare(three, two)
     assert any("split_statements.py::split_statements" in m
                for m in diff.families_appeared), diff.describe()
+    assert "NEW same-purpose duplicate" in diff.describe()
+    assert not diff, (
+        "a family member must be reported, not gated:\n" + diff.describe())
+
+
+def test_only_a_clone_cluster_is_a_gated_finding(tmp_path):
+    """Families and forks REPORT; the clone clusters are the gate.
+
+    The three columns answer different questions with very different
+    precision. A clone cluster is a statement about syntax the census can
+    prove (an identical normalised body, or 0.90 alike), so it is the one the
+    ratchet gates. A family member is a guess from a predicate, and the
+    recorded ones held functions that are not the mechanism at all
+    (``credential_read`` held ``_ensure_orca_scratch_dir``); a fork count is a
+    guess from a provider NAME, which ``prior_art`` measures from the body. A
+    gate weaker than the rule it enforces trains reviewers to add fixture rows
+    until it is green, which is what this test pins against.
+
+    Failing input: a tree whose ONLY difference from the recorded census is a
+    new family member and a new provider fork. On the base both are findings,
+    so ``bool(diff)`` is True and the ratchet reddens for a guess.
+    """
+    recorded = parse(
+        "family\tshape\tdelfin/alpha.py::walk_a\n"
+        "fork\t0\tdelfin/alpha.py\n"
+    )
+    measured = parse(
+        "family\tshape\tdelfin/alpha.py::walk_a\n"
+        "family\tshape\tdelfin/beta.py::walk_b\n"
+        "fork\t2\tdelfin/alpha.py\n"
+    )
+    diff = compare(measured, recorded)
+    # They are still REPORTED: a person reads them in the log.
+    assert diff.families_appeared, (
+        "the new family member must still be reported, only not gated:\n"
+        + diff.describe())
+    assert diff.forks_increased, diff.describe()
+    assert "NEW same-purpose duplicate" in diff.describe()
+    assert "NEW provider fork" in diff.describe()
+    # But they are not findings, so the ratchet stays green.
+    assert not diff, (
+        "a family member and a fork count must not gate the ratchet -- they "
+        "are the weaker predicates prior_art already answers:\n"
+        + diff.describe())
+
+
+def test_a_clone_cluster_still_gates_the_ratchet(recorded):
+    """The control: exactly one clone cluster appearing IS a finding.
+
+    Without this, the test above passes for a ``Difference`` whose ``__bool__``
+    was emptied, and the gate would have been deleted rather than narrowed.
+    """
+    only_clone = Difference(clusters_appeared=[
+        Cluster(("delfin/a.py::f", "delfin/b.py::g"), 300, True)])
+    assert only_clone, "a new clone cluster must still gate the ratchet"
+    assert "NEW clone cluster" in only_clone.describe()
+    vanished = Difference(clusters_vanished=["delfin/a.py::f + delfin/b.py::g"])
+    assert vanished, "a stale clone row must still gate the ratchet"
+    assert "GONE clone cluster" in vanished.describe()
+
+
+def test_a_member_whose_evidence_is_only_in_a_docstring_is_not_a_member(tmp_path):
+    """A docstring saying ``<<EOF`` is prose, not a heredoc reader.
+
+    ``facts_of`` walked the whole ``def`` node, so every string constant in the
+    function counted as evidence -- including the docstring and any bare string
+    statement inside the body. The census then listed 9 of its 30
+    ``heredoc_scan`` members on prose alone, itself among them (``_body``
+    documents the ``<<EOF`` it strips).
+
+    Each function below has a real top-level loop, so the ONLY evidence in
+    doubt is the ``<<`` literal: it appears in the docstring and nowhere in the
+    body. The two readers at the end keep the ``<<`` in the body, which is the
+    control -- the filter must not empty the family, only drop the prose.
+    """
+    root = tmp_path / "docstrings"
+    (root / "delfin").mkdir(parents=True, exist_ok=True)
+    prose = '''
+        def {name}(text):
+            """Consume to the terminator of a <<EOF heredoc."""
+            for piece in text.split():
+                text = text.replace(piece, "")
+            return text
+    '''
+    for name in ("heredoc_end", "heredoc_tail"):
+        (root / "delfin" / f"{name}.py").write_text(
+            textwrap.dedent(prose.format(name=name)), encoding="utf-8")
+    quiet = census(root)
+    assert not quiet.families.get("heredoc_scan"), (
+        "a docstring alone made a heredoc scanner: "
+        f"{quiet.families.get('heredoc_scan')}")
+
+    # The control: the same loop, with the ``<<`` actually in the body.
+    for name in ("heredoc_reader", "heredoc_consumer"):
+        (root / "delfin" / f"{name}.py").write_text(textwrap.dedent(f'''
+            def {name}(text):
+                """Walk the text looking for a heredoc opener."""
+                for piece in text.split():
+                    if "<<EOF" == piece:
+                        return piece
+                return ""
+        '''), encoding="utf-8")
+    loud = census(root)
+    found = sorted(loud.families["heredoc_scan"].members)
+    assert [m.rsplit("::", 1)[-1] for m in found] == [
+        "heredoc_consumer", "heredoc_reader"], (
+        "the family should hold exactly the two readers, prose dropped: "
+        f"{found}")
+
+
+def test_a_shrunk_cluster_is_reported_as_changed_not_as_new_plus_gone():
+    """A cluster that lost one copy is ONE story, not a new defect and a stale row.
+
+    ``describe`` has a ``CHANGED`` branch for exactly this, and it never fired:
+    ``Cluster.key`` joined the members with ``" + "`` while ``_members`` split
+    on ``"|"``, so ``_members(key)`` returned the WHOLE key as one member. Two
+    member sets could then never intersect, ``_nearly_the_same`` always
+    answered None, and a two-of-three cluster was reported as ``NEW`` plus
+    ``GONE`` -- two instructions for one event, one of which tells the
+    maintainer to delete a fixture row that has simply changed.
+
+    Failing input: three members shrink to two, sharing both survivors.
+    """
+    was = Cluster(("delfin/a.py::f", "delfin/b.py::g", "delfin/c.py::h"), 300, False)
+    now = Cluster(("delfin/a.py::f", "delfin/b.py::g"), 300, False)
+    diff = compare(Census(clusters={now.key: now}),
+                   Census(clusters={was.key: was}))
+    text = diff.describe()
+    assert "CHANGED clone cluster" in text, (
+        "a cluster that lost one member was not reported as CHANGED:\n" + text)
+    assert "GONE clone cluster" not in text, (
+        "the same event was also reported as a stale row, which asks for a "
+        "fixture row to be deleted for a cluster that still exists:\n" + text)
+    assert "NEW clone cluster" not in text, (
+        "the surviving cluster was ALSO reported as a brand-new defect, so one "
+        "event reads as two findings:\n" + text)
+
+
+def test_an_allowlist_row_in_the_fixture_format_is_accepted():
+    """The allowlist and the fixture name a cluster the same way.
+
+    ``load_accepted_clusters`` documents its rows as ``<a>|<b>`` and
+    ``load_accepted_clusters`` matches them against ``Cluster.key``, which
+    joined with ``" + "``. Every allowlist row was therefore "stale" and
+    ``compare`` raised, so the reviewed door was unusable: the only way left to
+    accept a cluster was ``--write``, which re-records the whole fixture.
+
+    Failing input: an allowlist row written in the documented ``a|b`` shape for
+    a cluster that IS in the census.
+    """
+    cluster = Cluster(("delfin/a.py::f", "delfin/b.py::g"), 300, True)
+    recorded = Census(clusters={cluster.key: cluster})
+    # What a maintainer writes, following the documented format.
+    row = "delfin/a.py::f|delfin/b.py::g"
+    diff = compare(Census(), recorded, {row: "both copies are the compiler shim"})
+    assert diff.allowed, (
+        "an allowlist row in the documented format matched no cluster, so the "
+        f"reviewed door cannot be used; key was {cluster.key!r}")
+    assert "ALLOWED clone cluster" in diff.describe()
+    # And the report is a pass, not a finding: that is what "accepted" means.
+    assert not diff, diff.describe()
+
+
+def test_a_frozen_subtree_is_not_censused_or_gated(tmp_path):
+    """``delfin/manta/`` and ``delfin/weddell/`` are another session's paper code.
+
+    Both trees are frozen prototype code owned outside this package, and a
+    clone census that gates them asks this package's maintainers to merge code
+    they do not own. Of the recorded fixture, 53 of 182 clusters sat wholly
+    inside ``delfin/manta/`` -- a third of the gated number, on a tree whose
+    merges are somebody else's decision.
+
+    So they are not SCANNED. A copy seeded under ``delfin/manta/`` must not
+    appear in the census at all, which is what makes the exclusion hold for a
+    copy added tomorrow as well as for the rows deleted today.
+
+    Failing input: two identical functions under ``delfin/manta/``. On the base
+    they are a cluster; here the walk never sees the file.
+    """
+    root = _tree(tmp_path, {
+        "delfin/agent/kept.py": "def kept():\n    return 1\n",
+        "delfin/manta/_one.py": _COPY.format(name="collect", limit=10, budget=100),
+        "delfin/manta/_two.py": _COPY.format(name="gather", limit=99, budget=7),
+        "delfin/weddell/_one.py": _COPY.format(name="collect", limit=10, budget=100),
+        "delfin/weddell/_two.py": _COPY.format(name="gather", limit=99, budget=7),
+    })
+    found = census(root)
+    assert not found.clusters, (
+        "a frozen subtree was censused and would be gated:\n"
+        f"{found.clusters}")
+    # One unit: the file outside the frozen subtrees. Not 5, which is what the
+    # walk would read if the exclusion were not applied.
+    assert found.units == 1, (
+        f"the walk read {found.units} units; only delfin/agent/kept.py should "
+        "have been read, the four frozen files should not")
+
+    # The control: the SAME two files one directory up ARE a cluster, so the
+    # exclusion is the reason and not a blind walk.
+    moved = _tree(tmp_path / "elsewhere", {
+        "delfin/one.py": _COPY.format(name="collect", limit=10, budget=100),
+        "delfin/two.py": _COPY.format(name="gather", limit=99, budget=7),
+    })
+    assert census(moved).clusters, (
+        "the same two functions outside the frozen subtree are not a cluster, "
+        "so this test would pass for a census that sees nothing at all")
+
+
+def test_recording_a_new_duplicate_is_refused_not_written(tmp_path):
+    """`--write` cannot be the way a new duplicate goes away.
+
+    The test that reads the fixture is the ratchet, and the command that
+    rewrites the fixture is the door beside it. Measured before this change:
+    record a clean tree (0 clusters), add a copied function, run `delfin-dev
+    dup --write` -- it exited 0, the fixture gained the cluster, and the
+    ratchet was then GREEN on a brand-new duplicate. The person who adds a
+    copy is the person who runs the command.
+
+    So the command compares first and refuses to raise the gated number. It
+    still writes when every count goes DOWN or stays level, which is what a
+    legitimate merge and the frozen-subtree exclusion both need.
+
+    Failing input: a tree, recorded clean, gains one copied function.
+    """
+    root = _tree(tmp_path, {
+        "delfin/one.py": _COPY.format(name="collect", limit=10, budget=100),
+    })
+    fixture = root / "tests" / "fixtures" / "duplication_census.txt"
+    fixture.parent.mkdir(parents=True, exist_ok=True)
+    assert census_mod.main(["--root", str(root), "--write"]) == 0
+    assert not load(fixture).clusters, "the clean tree recorded a cluster"
+
+    # The duplicate a reviewer is meant to refuse.
+    (root / "delfin" / "two.py").write_text(
+        textwrap.dedent(_COPY.format(name="gather", limit=99, budget=7)),
+        encoding="utf-8")
+
+    code = census_mod.main(["--root", str(root), "--write"])
+    assert code == 1, (
+        f"re-recording a NEW duplicate exited {code}; it must refuse with 1")
+    recorded = load(fixture)
+    assert not recorded.clusters, (
+        "the new duplicate was written into the fixture, so the ratchet is now "
+        f"green on it: {recorded.clusters}")
+    assert compare(census(root), recorded).clusters_appeared, (
+        "the ratchet no longer reports the duplicate it was refused for")
+
+
+def test_recording_a_tree_that_lost_a_cluster_is_still_allowed(tmp_path):
+    """The control, and the case the command exists for.
+
+    A merge that removes copies lowers the number, and lowering it is what
+    `--write` is FOR -- refusing every write would leave the recorded number
+    above the real one. So a tree that lost a cluster must still record.
+    """
+    root = _tree(tmp_path, {
+        "delfin/one.py": _COPY.format(name="collect", limit=10, budget=100),
+        "delfin/two.py": _COPY.format(name="gather", limit=99, budget=7),
+    })
+    fixture = root / "tests" / "fixtures" / "duplication_census.txt"
+    fixture.parent.mkdir(parents=True, exist_ok=True)
+    assert census_mod.main(["--root", str(root), "--write"]) == 0
+    assert len(load(fixture).clusters) == 1, "the copy was not recorded"
+
+    # The merge: one of the two copies goes away, so the cluster is gone.
+    (root / "delfin" / "two.py").unlink()
+    (root / "delfin" / "two.py").write_text("def unrelated():\n    return 1\n",
+                                            encoding="utf-8")
+    assert census_mod.main(["--root", str(root), "--write"]) == 0, (
+        "a legitimate lowering of the number was refused")
+    assert not load(fixture).clusters, (
+        "the merged-away cluster is still recorded, so the number is now above "
+        "the real one and the next duplicate lands in the slack")
+
+
+def test_the_shell_name_test_reads_words_not_substrings(tmp_path):
+    """``_unsegmented`` is not a shell segmenter, and the name test must know it.
+
+    The name half of ``_splits_shell_line`` matched a REGEX against the whole
+    identifier, so any name CONTAINING "segment" passed the name test. That
+    left the mechanism/consumer distinction this family exists for resting
+    entirely on the structural half, and a function that mentions segmentation
+    only to say it does not do it was admitted by name.
+
+    The token form asks the identifier's words, using the product's own
+    splitter (``exists_first.words``) rather than a second one here.
+
+    Failing input: two functions whose names contain "segment" as a substring
+    but not as a word, both splitting with ``re.split``. They are a family
+    pair on the base.
+    """
+    body = '''
+        import re
+
+        def {name}(cmd):
+            return [s for s in re.split(r"&&|[;|]", cmd) if s.strip()]
+    '''
+    root = _tree(tmp_path, {
+        "delfin/a.py": body.format(name="_unsegmented_command"),
+        "delfin/b.py": body.format(name="_nonsegmented_line"),
+    })
+    found = census(root)
+    assert not found.families.get("shell_segments"), (
+        "a name that merely CONTAINS 'segment' was enough to join the family: "
+        f"{found.families.get('shell_segments')}")
+
+    # The control: the same body under WORD names IS the family, so the name
+    # test is the reason and not a broken predicate.
+    worded = _tree(tmp_path / "worded", {
+        "delfin/a.py": body.format(name="_split_segments"),
+        "delfin/b.py": body.format(name="_shell_segments"),
+    })
+    family = census(worded).families.get("shell_segments")
+    assert family and len(family.members) == 2, (
+        f"the same body under word names is not the family: {family}")
 
 
 def test_a_merged_cluster_reddens_the_ratchet_until_its_row_goes(recorded):
@@ -451,10 +746,10 @@ def test_clones_are_made_transitive_by_the_union_find():
     unit = census_mod.Unit("x::a", "x", "a",
                            tuple(census_mod._normalise(
                                census_mod._body(node))),
-                           frozenset(), node)
+                           node=node)
     siblings = [unit.__class__(
         f"x::{chr(ord('b') + i)}", "x", chr(ord('b') + i),
-        unit.tokens, frozenset(), node) for i in range(9)]
+        unit.tokens, node=node) for i in range(9)]
     clusters = clone_clusters([unit, *siblings])
     assert len(clusters) == 1, f"expected one cluster, got {len(clusters)}"
     assert len(clusters[0].members) == 10
@@ -470,7 +765,7 @@ def test_a_whitespace_and_comment_change_does_not_make_a_copy_legitimate():
         name="two", limit=55, budget=3))).body[0]
     units = [census_mod.Unit(
         f"x::{n.name}", "x", n.name,
-        tuple(census_mod._normalise(census_mod._body(n))), frozenset(), n)
+        tuple(census_mod._normalise(census_mod._body(n))), node=n)
         for n in (left, right)]
     clusters = clone_clusters(units)
     assert len(clusters) == 1, clusters
