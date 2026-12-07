@@ -336,3 +336,18 @@ test-only	validate_relspin	delfin/tools/adapters/orca_relspin_opi.py:220
 # process is long-lived. The suite needs it so a pause recorded by one test
 # does not silence the next one.
 test-only	forget_stackexchange_pause	delfin/agent/search_sources.py:916
+
+# _git_call_text and _is_git_rule STAYS test-only, measured 2026-12-07
+# (integration wave w226, package nrp). They are the parser half of the
+# nested-repository package: a deny rule about a git SUBCOMMAND is decided
+# from the parsed call (`_git_call_text` normalises the line, `_is_git_rule`
+# recognises the rule) instead of from prose, so `git -C . clone`, `git
+# --no-pager clone`, an alias and a quoted program are all read as the
+# subcommand they run, while `grep -rn "git clone" docs/` and a commit
+# message citing it are not refused. Their product caller arrives through
+# patches/api_client.nested-repo-spellings.patch, which wires them into
+# matches_bash_deny in delfin/agent/api_client.py; until the lander applies
+# that patch the scan sees no caller, and the test above names the file as
+# the route. Deleting either would strand the patch's deny half.
+nowhere	_git_call_text	delfin/agent/shell_words.py:241
+nowhere	_is_git_rule	delfin/agent/shell_words.py:283
