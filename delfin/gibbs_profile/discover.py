@@ -92,17 +92,24 @@ def classify(imag_cm: Sequence[float]) -> tuple[Kind, tuple[str, ...]]:
 
     The rule of the contract: minimum or saddle is *read*, never named.
 
-    * 0 imaginary modes -> ``Kind.MINIMUM``, no warning.
+    * 0 imaginary modes (``()``, a frequency table of only positive
+      modes) -> ``Kind.MINIMUM``, no warning.
     * only modes with ``|nu| < SMALL_IMAG_CM`` -> ``Kind.MINIMUM`` with a
       warning naming the mode (a soft acetate rotation on an Rh2 carbene
       reads at -22 cm^-1; it is a warning, not a saddle).
     * exactly one significant mode -> ``Kind.TS``.
     * 2+ significant modes -> ``Kind.UNKNOWN`` with a warning.
-    * empty input (no frequency block) -> ``Kind.UNKNOWN`` with a warning.
+
+    An output with NO frequency block at all is not what this reads:
+    ``read_record`` warns "no frequency block" and calls ``classify``
+    with ``None`` -> ``Kind.UNKNOWN``. ``None`` is "the block is absent",
+    ``()`` is "the block says 0 imaginary modes".
     """
     warnings: tuple[str, ...] = ()
-    if not imag_cm:
+    if imag_cm is None:
         return Kind.UNKNOWN, ("no frequency block: character unknown",)
+    if not imag_cm:
+        return Kind.MINIMUM, ()
     significant = [nu for nu in imag_cm if abs(nu) >= SMALL_IMAG_CM]
     if not significant:
         small = ", ".join(f"{nu:.0f} cm^-1" for nu in imag_cm)
@@ -266,6 +273,57 @@ def _calc_kind(input_text: str, has_freq_block: bool) -> str:
         return "freq"
     return "other"
 
+def _xtb_final_structure(text: str) -> str:
+    """The ``final structure:`` block of an xtb output as XYZ text.
+
+    xtb prints the optimized geometry as an XYZ block: an atom count on
+    its own line, then ``element x y z`` rows. This is the output's
+    final geometry, the one a SpeciesRecord carries.
+    """
+    at = text.find(" final structure:")
+    if at < 0:
+        return ""
+    lines = text[at:].splitlines()[1:]
+    if not lines:
+        return ""
+    try:
+        n = int(lines[0].strip())
+    except ValueError:
+        return ""
+    rows = []
+    for line in lines[1:1 + n]:
+        cells = line.split()
+        if len(cells) != 4:
+            break
+        rows.append((cells[0], float(cells[1]),
+                     float(cells[2]), float(cells[3])))
+    if len(rows) != n:
+        return ""
+    out = [str(n), "final structure read by delfin.gibbs_profile"]
+    for element, x, y, z in rows:
+        out.append(f"{element} {x:.8f} {y:.8f} {z:.8f}")
+    return "\n".join(out)
+
+
+def _xtb_composition(text: str) -> dict:
+    """Element counts of the ``final structure`` block of an xtb output."""
+    xyz = _xtb_final_structure(text)
+    if not xyz:
+        return None
+    lines = xyz.splitlines()[2:]
+    counts: dict = {}
+    for line in lines:
+        element = line.split()[0].capitalize()
+        counts[element] = counts.get(element, 0) + 1
+    return counts or None
+
+
+def _xtb_charge(text: str) -> int:
+    """``$charge`` of an xtb output (its own block when printed)."""
+    m = re.search(r"\$charge\s+(-?\d+)", text)
+    return int(m.group(1)) if m else None
+
+
 def _program(text: str) -> str:
     """``ORCA`` per its banner, ``xtb`` per its header, else ``unknown``."""
     from delfin.agent.energy_profile import is_orca
@@ -283,9 +341,13 @@ def composition_of(text: str):
 
 
 def formula_of(counts, charge):
-    """Hill-order formula with charge (reuses ``energy_profile.formula``)."""
+    """Hill-order formula with charge (reuses ``energy_profile.formula``).
+
+    ``counts=None`` (no geometry block to count) gives ``""``: the record
+    carries the empty formula and a warning, it is never dropped.
+    """
     from delfin.agent.energy_profile import formula
-    return formula(counts, charge)
+    return formula(counts, charge) if counts else ""
 
 
 def _key_of(rel: Path | str) -> str:
@@ -320,8 +382,11 @@ def read_record(path, root) -> SpeciesRecord:
     warnings: list[str] = []
 
     program = _program(text)
-    calc_kind = _calc_kind(text, bool(imaginary_frequencies(text)))
     imag_cm = imaginary_frequencies(text)
+    calc_kind = _calc_kind(text, bool(imag_cm))
+    has_freq_block = "VIBRATIONAL FREQUENCIES" in text
+    kind, kind_warnings = classify(imag_cm if has_freq_block else None)
+    warnings.extend(kind_warnings)
 
     g_eh = None
     if program == "ORCA":
@@ -376,14 +441,21 @@ def read_record(path, root) -> SpeciesRecord:
     if mp:
         multiplicity = int(mp.group(1))
 
-    composition = composition_of(text)
+    if program == "xtb":
+        counts = _xtb_composition(text)
+        charge = _xtb_charge(text)
+        xyz = _xtb_final_structure(text)
+        if counts is None:
+            warnings.append("no final structure block: composition unknown")
+        if not xyz:
+            warnings.append("no final structure in the output: xyz is empty")
+        composition = counts
+    else:
+        composition = composition_of(text)
+        xyz = _last_geometry_xyz(path, text)
+        if not xyz:
+            warnings.append("no final geometry in the output: xyz is empty")
     formula = formula_of(composition, charge)
-    xyz = _last_geometry_xyz(path, text)
-    if not xyz:
-        warnings.append("no final geometry in the output: xyz is empty")
-
-    kind, kind_warnings = classify(imag_cm)
-    warnings.extend(kind_warnings)
 
     rel = path.relative_to(root) if path.is_relative_to(root) else path
     key = _key_of(rel)
