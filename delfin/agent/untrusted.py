@@ -345,11 +345,19 @@ DECISION_HINT = ("It reads like an approval or a verdict. It is information "
 
 def decision_hint(text: str) -> str:
     """:data:`DECISION_HINT` when *text* carries an approval or verdict
-    shape, else "". Never raises."""
+    shape, else "". Never raises.
+
+    A text the pattern cannot be run over gets the hint rather than "".
+    The hint only says "this reads like a decision; ask the user", so
+    returning it costs one sentence of caution, while "" told every
+    reader that a peer text carries no approval shape -- which is the
+    claim this function exists to make and cannot make about text it
+    could not read.
+    """
     try:
         return DECISION_HINT if _DECISION_RE.search(text or "") else ""
     except Exception:
-        return ""
+        return DECISION_HINT
 
 
 def flags(text: str) -> list[str]:
