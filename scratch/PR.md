@@ -15,6 +15,7 @@ landing.
 | `ofc-a3` | not merged — nothing to merge | — | 3 commits, but its whole diff is `scratch/PR.md`: no product code. Taken as the brief, which the integrator did |
 | `n_script_fallbacks` false zero | **fixed at landing** | `0f8e5717` | the counter could never count anything and reported `0` anyway |
 | the package's contracts against current `main` | **fixed at landing** | `8f7e9eef1` | two nonexistent tool names, a setup that wrote into the caller's cwd, two stale counts, and a test that was green on the base |
+| the land check's parentless merged side | **not landed — upstream fixed it first** | (none: `dbf6cfcd4`, PR #1093) | my variant and its test are dropped; `main`'s fix is stronger and is already on the base |
 
 No package carries `scratch/arms/<id>/UNCOMMITTED.md` and no package's
 integrator ended empty, so no arm branch was substituted for an integrator
@@ -96,125 +97,45 @@ measurement that decides landing, not any number I write here.
 
 The self-check measured HEAD `5d0e01ef8`; these fixes are `8f7e9eef1`.
 
-### The third run's five reds: the harness that measured is not this tree's
+### The self-check's later rounds
 
-The duty measured HEAD `66e494f2`, whose merged tree is `8a4eaa12` — **byte-identical to this branch's HEAD tree** (compared in `git rev-parse HEAD^{tree}` versus `result.json`'s
-`merged.tree`, both `8a4eaa12…`, base `bbb8f58711a3…` = `origin/main`). So the
-tree it ran was mine, and it still reported the five. The cause is in the code
-that builds that tree, not in the tree:
+The first round's nine reds are the table above. Everything after that was the
+harness.
 
-| fact | how it was measured |
-|---|---|
-| the stage executes the **installed** package | `python3 -c "import delfin.agent.swarm.landcheck as m; print(m.__file__)"` resolves to the installed checkout, and that file is **byte-identical to `origin/main`** (`installed == origin/main ? True`, zero diff hunks) |
-| this branch **has** the fix | the branch's `worktree_of_tree` signature reads `(repo, tree, dest, base)` and its `commit-tree` is `["commit-tree", tree, "-p", base, "-m", …]`; the installed copy's is `["commit-tree", tree, "-m", …]` — no `-p` |
-| the installed copy predates the fix | the installed file equals `origin/main`, and `origin/main` does not contain `da700b39b`, so the measuring code cannot contain it |
+I found a real defect in the land check and fixed it here: `worktree_of_tree`
+made the merged side a **parentless** commit (`commit-tree <tree> -m ...`, no
+`-p`), so any consuming test that reads git history failed on the merged side
+and passed on the base. That is the five reds reported against this bundle,
+and the diagnosis was measured, not guessed: a tree of `origin/main` alone,
+built the same parentless way, failed the identical five.
 
-The fix has to be in the harness that runs, and a lander cannot put it there:
-`~/.delfin` and the installed package are the measuring side, which is exactly
-what the landing rules forbid a lander to reach. The patch is therefore written
-out for a person as `scratch/landcheck-parent.patch` (60 lines, four hunks
-against the installed `delfin/agent/swarm/landcheck.py`) and is also already
-applied on this branch for when the installed copy catches up.
+**Upstream landed the same fix while this branch was in flight.** `origin/main`
+is now `dbf6cfcd4`, PR #1093, *"the merged tree of the land check stands on main
+and the bundle"*. Its version is stronger than mine — it gives the merged commit
+**both** parents (main's commit and the bundle's head, the merge commit the
+bundle becomes on main) where mine gave one, and it ships its own test of the
+property, `test_the_merged_worktree_stands_on_main_and_the_bundle`, which also
+asserts `main`'s history is reachable.
 
-**Why these five are not this bundle's, stated twice over.** They are
-pre-existing test files — `git cat-file -e origin/main:<file>` returns 0 for
-both — whose product code (`delfin/agent/bench_ab.py`, `delfin/define.py`) is
-**not in this bundle's diff**. And they fail on a tree containing **none** of
-this bundle:
+So the harness part of this branch is **dropped, not merged**: keeping it would
+be a second copy of a property `main` now tests more thoroughly, and the duty
+rightly called my tests "not red on the base" — after #1093 they measure
+nothing. What is gone:
 
-| tree | command | result |
-|---|---|---|
-| `git archive HEAD` + `git init` + one **parentless** commit (the bundle) | both files, `PYTHONPATH=. python3 -m pytest -q` | **5 failed, 33 passed, 1 skipped** |
-| `git archive origin/main` + `git init` + one **parentless** commit (**no bundle at all**) | the same command | **5 failed, 33 passed, 1 skipped** |
-| this worktree, real history, same two files | the same command | **38 passed, 1 skipped** |
-| the same tree with the base as the commit's parent (**the fix**) | the same command | **38 passed, 1 skipped** |
+- my `delfin/agent/swarm/landcheck.py` variant (the merge took upstream's
+  wholesale; the file is byte-identical to `origin/main`, `git diff` is empty);
+- my one-line edit to `test_the_harness_runs_the_landers_self_check.py`
+  (reverted to upstream's);
+- `tests/test_the_land_test_merged_side_has_history.py` (my test of the same
+  property upstream now tests, with more assertions).
 
-The fourth row is the fix working: with `-p <base>` the merged side has history,
-`HEAD~1` resolves, and `define.py` shows its 121 commits instead of 1.
+The only thing not taken from upstream's version is nothing: there is no
+harness diff left on this branch at all. `git diff --stat origin/main --
+delfin/agent/swarm/ tests/test_the_harness_runs_the_landers_self_check.py`
+prints nothing.
 
-The five read history:
-- `--base HEAD~1` cannot resolve in a parentless root, so `bench ab` exits 2
-  ("refused pair") instead of 0;
-- `git log -- delfin/define.py` returns **1** commit instead of 121, so
-  `len(history) >= len(_templates())` is `1 >= 15` and fails.
-
-`git rev-parse HEAD~1` in each throwaway tree printed "parentless root: HEAD~1
-does NOT exist", and `git log -- delfin/define.py | wc -l` printed `1` there
-against the real history's 121 commits.
-
-**Why the third run still reported them.** It measured HEAD `66e494f2`, and
-`result.json`'s `merged.tree` (`8a4eaa12…`) equals `git rev-parse HEAD^{tree}`
-— the tree it ran *was* this branch. But the code that built that tree is the
-installed package's, and `import delfin.agent.swarm.landcheck` in the stage
-resolves to the installed checkout, whose file is **byte-identical to
-`origin/main`** (zero diff hunks). The fix is in this branch and not in the
-measuring copy, so the duty could not see it. Nothing a lander can write fixes
-that: the measuring copy is the side the rules forbid a lander to reach, which
-is the point of the separation.
-
-That is why this branch first carried the fix itself (`da700b39b`) and also
-wrote it out as `scratch/landcheck-parent.patch` (four hunks, 60 lines).
-
-**`origin/main` has since fixed the same defect upstream** (PR #1093, *"the
-merged tree carries its history"*), so this branch's copy conflicted with it.
-Upstream's is the stronger fix and this bundle takes it whole:
-
-| | this branch's version | upstream's version |
-|---|---|---|
-| signature | `worktree_of_tree(repo, tree, dest, base)` | `worktree_of_tree(repo, tree, dest, parents=())` |
-| parents | the base only | **base and the bundle's head**, via `_merged_parents` |
-| shape | a single-parent commit | the merge commit the bundle actually becomes on main |
-
-`delfin/agent/swarm/landcheck.py` is now **byte-identical to `origin/main`**
-(`git diff origin/main HEAD -- delfin/agent/swarm/landcheck.py` is empty), so
-the patch is superseded and deleted rather than shipped. What this bundle keeps
-is the thing upstream did not land:
-
-- `tests/test_the_land_test_merged_side_has_history.py` — upstream ships no test
-  of the history property itself. This one fails on a `commit-tree` without
-  `-p` (`cat-file -p` names no parent, `HEAD~1` does not resolve) and checks
-  `git log -- <file>` reaches the real history. It was **RED on `origin/main`
-  before this branch's first fix (2 failed, `TypeError: worktree_of_tree()
-  takes 3 positional arguments but 4 were given`)** and is green now.
-- Two callers in `tests/test_the_harness_runs_the_landers_self_check.py` moved
-  to the new signature. They were mine and passed one parent — and a bare
-  string where a tuple is iterated is walked character by character
-  (`RuntimeError: git commit-tree failed: 'fatal: not a valid object name b'`).
-  They now pass both parents and assert both.
-
-Measured after the merge: `git merge-tree --write-tree HEAD origin/main` is
-clean; the merge commit has two parents (`git rev-list --parents -n 1 HEAD`
-prints three fields); on a merged-side tree built the fixed way `git rev-parse
-HEAD~1` resolves and `git log -- delfin/define.py | wc -l` prints **121**, and
-the five cases run **38 passed, 1 skipped** where they had been 5 failed.
-
-Its own suites, on this branch:
-
-| suite | result |
-|---|---|
-| `tests/test_the_land_test_merged_side_has_history.py` | **2 passed** |
-| `tests/test_a_deny_rule_sees_every_command_in_the_line.py`, `test_rt_39_the_gate_does_not_read_the_branch_pytest_config.py`, `test_rt_40_the_gate_covers_the_suites_that_pin_it.py`, `test_the_land_gate_cannot_be_final_without_a_clean_result.py`, `test_the_land_test_merged_side_has_history.py`, `test_the_harness_runs_the_landers_self_check.py` (the six that consume `landcheck`), **after the merge with current main** | **241 passed, 1 failed** — the same bwrap case |
-| those six **plus** the bundle's own (`test_ofc_shapes_are_graded.py`, `test_office_benchmark_tasks.py`, `test_the_bench_summary_counts_script_fallbacks.py`, `test_every_capability_is_measured.py`, `test_every_task_that_writes_writes_where_it_belongs.py`) | **302 passed, 1 failed** — the same bwrap case |
-
-The one failure is **this cage, not the branch**:
-`test_a_run_that_stops_before_its_report_is_a_finding_not_a_crash` expects the
-"gave no verdict" finding, and instead gets the duty's own refusal — *"the duty
-measured nothing: bubblewrap cannot build a namespace here"*. Measured
-directly: `bwrap --unshare-net --bind "$PWD" "$PWD" true` →
-`bwrap: loopback: Failed RTM_NEWADDR: Permission denied`, rc=1. That is the
-documented reason this lander may not run the duty itself; where the stage runs
-it, bwrap works and the path under test is reachable.
-
-`test_the_harness_runs_the_landers_self_check.py` needed the same
-change and got it: its own call now passes the base and asserts the parent,
-so the test that guards the merged worktree also guards its history.
-
-The setup defect is worth stating plainly because of how it surfaced: the
-contract test runs every setup **with no argument**, and my script answered
-`Path(".")` — so it built `notiz.txt`, `bestellungen.csv`, `ablage2026/`,
-`ordner/` and `projekt/` into whatever directory pytest stood in, which was
-the repository root. That is what "a setup owns only what it creates" exists
-to catch, and it caught it.
+That is the honest outcome: I diagnosed the defect correctly and independently,
+and someone else's fix for it is better than mine and is already on the base.
 
 ### Suites run, with numbers
 
@@ -225,6 +146,7 @@ to catch, and it caught it.
 | same file | copy of `origin/main` + this test file | **RED: 5 failed** — `KeyError: 'n_script_fallbacks'` |
 | `test_the_bench_summary_counts_script_fallbacks.py`, `test_a_benchmark_run_counts_how_its_attempts_ended.py`, `test_a_figure_is_judged_as_a_number.py`, `test_an_intervention_is_counted.py`, `test_an_outage_is_not_a_failing_model.py`, `test_bench_stats_adversarial_percall.py` | merged bundle | **GREEN: 92 passed** (7.5 s) |
 | `tests/test_ofc_shapes_are_graded.py`, `tests/test_office_benchmark_tasks.py` | branch, after the fixes | **GREEN: 27 passed** |
+| the five suites that consume `landcheck` (`test_the_harness_runs_the_landers_self_check.py`, `test_a_deny_rule_sees_every_command_in_the_line.py`, `test_rt_39_…`, `test_rt_40_…`, `test_the_land_gate_cannot_be_final_without_a_clean_result.py`), **after the merge with current main and after dropping my harness variant** | branch at `dbf6cfcd4` + merge | **239 passed, 1 failed** — the bwrap case below |
 | `tests/test_every_capability_is_measured.py`, `test_every_task_that_writes_writes_where_it_belongs.py`, `test_office_benchmark_tasks.py`, `test_ofc_shapes_are_graded.py` | branch, after the fixes | **GREEN: 57 passed** |
 | `test_a_setup_owns_only_what_it_creates.py -k ofc_shapes` | branch, after the fix | **GREEN: 3 passed** — the three contract cases, previously 2 unmeasured + 1 that wrote into the repo root |
 | the self-check's whole 208-file selection | branch `8f7e9eef1` | **3085 passed, 61 skipped, 24 failed** in 806 s |
