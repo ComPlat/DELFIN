@@ -78,6 +78,19 @@ def test_a_shipped_template_still_gives_a_run_its_settings(template, tmp_path):
         assert str(config.get(key) or "").strip(), f"{template.stem} lost {key}"
 
 
+def _commits_walked() -> int:
+    """How many commits this checkout can see, for detecting a truncated history."""
+    repo = Path(__file__).resolve().parents[1]
+    out = subprocess.run(["git", "rev-list", "--count", "HEAD"], cwd=repo,
+                         capture_output=True, text=True, timeout=120)
+    if out.returncode != 0 or not out.stdout.strip():
+        return 0
+    try:
+        return int(out.stdout.strip())
+    except ValueError:
+        return 0
+
+
 def _templates_from_history() -> list:
     """Every distinct template in the repository's history, newest last."""
     repo = Path(__file__).resolve().parents[1]
@@ -112,6 +125,16 @@ def test_every_template_in_the_history_still_validates():
     history = _templates_from_history()
     if not history:
         pytest.skip("no repository history here; the templates kept beside this test are checked above")
+
+    # A truncated checkout -- a shallow clone, or an archive with one commit --
+    # holds a fraction of the history, and that is not a template DELFIN
+    # stopped accepting. Without this the test failed in a merged-tree bundle
+    # and passed in the full checkout of the same tree (`assert 1 >= 15`), so
+    # its red said nothing about the change.
+    walked = _commits_walked()
+    if walked < len(_templates()):
+        pytest.skip(f"history is truncated here ({walked} commits); the templates "
+                    "kept beside this test are checked above")
 
     refused = {name: validate_control_text(_filled(text), converts_smiles=False)
                for name, text in history}
