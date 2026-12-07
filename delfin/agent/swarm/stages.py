@@ -154,59 +154,144 @@ _UNANSWERED_STOPS = ("empty", "max_tokens")
 _SCRATCH_DIR = "scratch"
 
 
-#: How deep the nested-repository scan below looks, and how many roots it
-#: names before it stops. A member's own tree is the scale (a checkout, not a
-#: filesystem): ``git worktree add`` and ``git clone`` both write their
-#: ``.git`` within a level or two of where they were pointed. The cap keeps a
-#: pathological tree -- a test that nests directories until the walk itself
-#: becomes the problem, which ``realrun`` and ``land`` both met -- from
-#: turning a stage tick into a walk of the disk.
-_NESTED_DEPTH = 4
+#: How many directories the nested-repository scan below reads before it
+#: stops. A member's own tree is the scale (a checkout, not a filesystem), so
+#: the walk is bounded by the COST of walking, not by a depth: a depth cap of
+#: 4 meant a clone five levels down was not a repository as far as the stage
+#: was concerned, and ``mkdir -p a/b/c/d && git clone . a/b/c/d/x`` is one
+#: command. The budget is what makes the walk safe, and it holds when it is
+#: spent: the scan returns what it found PLUS the marker ``_NESTED_EXHAUSTED``,
+#: so a member is held and a person reads why, rather than a member being
+#: marked clean because the scan gave up (measured 2026-12-07, second review:
+#: a walk that stopped quietly reported a tree with a repository below the
+#: depth as ``[]``).
+_NESTED_BUDGET = 4000
 _NESTED_LIMIT = 50
 
+#: The path ``nested_repo_roots`` reports when it spent its budget before it
+#: had read the whole tree. It stands where a path stands, ends in ``/`` like
+#: every other entry, and is not a name the harness will ever meet on disk.
+_NESTED_EXHAUSTED = "(the nested-repository scan ran out of budget)"
 
-def nested_repo_roots(wt) -> list[str]:
+
+def nested_repo_roots(wt, *, budget: int | None = None) -> list[str]:
     """The directories BELOW the root of ``wt`` that are themselves a git
-    repository: another worktree, a clone, a nested repository.
+    repository: another worktree, a bare repository, a clone, a nested
+    repository -- in every shape a repository is written in.
 
-    The member's own ``.git`` is the root and is not one of these; a link is
-    never followed (``member_files``' rule for every harness read of a member
-    tree); a path that cannot be read is skipped, not raised.
+    A directory is one when it holds a ``.git`` ENTRY of any type: a file (a
+    linked worktree, a submodule, a ``--separate-git-dir`` clone), a real
+    directory (``git init``, ``git clone``), or a SYMLINK (measured
+    2026-12-07: ``ln -s ../../elsewhere/.git`` inside a member's tree passed
+    both ``is_regular`` and ``list_dirs``, which answer "regular file" and
+    "real directory"). Or, for a BARE repository, when it holds ``HEAD`` and
+    ``objects/`` and ``refs/`` -- ``git init --bare x`` and
+    ``git clone --bare`` write no ``.git`` at all.
 
-    Why this is not ``git status``'s job: ``git status --porcelain`` reports a
-    nested worktree as ``?? .worktree-a1/`` only while nothing ignores that
-    name. Measured on a throwaway repository (2026-12-06): with the tree
-    ignored, ``git status`` is EMPTY while the worktree is on disk and
-    registered. The w166 leftovers were that shape in exactly that kind of
-    repository, so the trees left behind by accident were invisible to the
-    check meant to catch them. The file is the evidence, not the status line.
+    "Is this a usable ``.git``" is ``safe_git.is_checkout``'s question and is
+    not asked here: the stage holds a repository that is on disk, whether or
+    not git can use it (an empty directory called ``.git`` in a member's tree
+    is something to look at, not something to pass).
+
+    The member's own ``.git`` is the root and is not one of these; no link is
+    followed (``member_files``' rule for every harness read of a member tree:
+    the entry's own type is read, its target never); ``scratch/`` is not read
+    at all, for the reason ``uncommitted`` excludes it -- the harness copies a
+    member's ``scratch/`` into the integrator's ``scratch/arms/<id>/``, so a
+    ``.git`` under it is a second repository of the HARNESS's making, not the
+    member's, and holding the member for it would hold every collected arm.
+
+    When the budget runs out before the tree is read, ``_NESTED_EXHAUSTED`` is
+    in the answer: a scan that could not finish fails closed.
+
+    Three exclusions, each measured against a real tree (2026-12-07, this
+    arm): the tree's OWN ``.git`` at level 1 (it is the root's, not a
+    repository below it -- reported, every member was held for its own
+    checkout); ``scratch/`` at ANY level, not only at level 1 (the leftovers
+    are ``scratch/base`` and ``scratch/wt-base``, which ``wave._copy_in``
+    copies into the integrator's ``scratch/arms/<id>/``: the harness's
+    repository, in a subtree the member is not held for); and a directory
+    that is only a PARENT on the way to a repository (``d1`` above
+    ``d1/d2/.../deep`` is not itself one).
     """
     from . import member_files
 
+    left = _NESTED_BUDGET if budget is None else budget
     out: list[str] = []
+
+    def is_excluded(rel: str) -> bool:
+        parts = rel.split("/")
+        return _SCRATCH_DIR in parts or (len(parts) == 1 and parts[0] == ".git")
+
     try:
-        frontier = [(rel, 1) for rel in member_files.list_dirs(wt, ".")]
-        while frontier and len(out) < _NESTED_LIMIT:
+        frontier = [(rel, 1) for rel in member_files.list_dirs(wt, ".")
+                    if not is_excluded(rel)]
+        while frontier:
             rel, level = frontier.pop(0)
-            # A linked worktree or a submodule writes a ``.git`` FILE; a clone
-            # or a nested repository writes a ``.git`` DIRECTORY, which
-            # ``list_dirs`` reports only when it is a real directory and not a
-            # link (its ``O_NOFOLLOW`` read).
-            git = f"{rel}/.git"
-            # ``is_regular`` answers for the ``.git`` FILE a linked worktree or
-            # a submodule writes; ``list_dirs`` answers for the ``.git``
-            # DIRECTORY a clone or a nested repository writes, and it returns
-            # PATHS relative to the worktree -- so the test is the full
-            # ``<rel>/.git``, not the bare name, which no list ever holds.
-            if member_files.is_regular(wt, git) or git in member_files.list_dirs(wt, rel):
+            left -= 1
+            if left < 0 or len(out) >= _NESTED_LIMIT:
+                return sorted(dict.fromkeys(out + [_NESTED_EXHAUSTED]))
+            if _is_repository_dir(wt, rel, member_files):
                 out.append(rel)
                 continue                   # not walked into: it is another tree
-            if level < _NESTED_DEPTH:
-                frontier += [(child, level + 1)
-                             for child in member_files.list_dirs(wt, rel)]
+            frontier += [(child, level + 1)
+                         for child in member_files.list_dirs(wt, rel)
+                         if not is_excluded(child)]
     except OSError:
-        return out
+        return sorted(dict.fromkeys(out + [_NESTED_EXHAUSTED]))
     return sorted(dict.fromkeys(out))
+
+
+def _as_entry(rel: str) -> str:
+    """The ``uncommitted`` entry naming the nested root ``rel``.
+
+    A path stands as ``rel/`` (the shape ``git status`` gives a directory, so
+    callers that strip nothing still get an unmistakable directory); the
+    exhausted-budget marker stands as itself, because appending a slash to it
+    would make it look like a name on disk.
+    """
+    return rel if rel == _NESTED_EXHAUSTED else f"{rel}/"
+
+
+def _is_repository_dir(wt, rel: str, member_files) -> bool:
+    """Whether ``rel`` below ``wt`` holds a repository, whatever shape.
+
+    Read through ``member_files``, so every component is opened
+    ``O_NOFOLLOW`` and the entry's own type is what is looked at.
+    """
+    if member_files.exists(wt, f"{rel}/.git"):
+        return True                       # file, directory or link alike
+    # The bare shape, which writes no ``.git``: ``git init --bare`` and
+    # ``git clone --bare`` make exactly these three.
+    return (member_files.exists(wt, f"{rel}/HEAD")
+            and member_files.exists(wt, f"{rel}/objects")
+            and member_files.exists(wt, f"{rel}/refs"))
+
+
+def committed_gitlinks(wt) -> set[str]:
+    """The paths in ``wt`` that are committed SUBMODULES, from git's index.
+
+    A checked-out submodule holds a ``.git`` FILE (a ``gitdir:`` pointer), so
+    the disk walk names it -- and a submodule the member committed and did not
+    touch is not a second repository it left behind: it is a gitlink in the
+    index (mode ``160000``), the shape ``git status`` reports as clean. Holding
+    a member for it held every member whose task legitimately uses one
+    (measured 2026-12-07, second review).
+
+    Read through the harness's git, never the branch's. An answer that cannot
+    be read is the empty set: a gitlink then still counts as a nested
+    repository and the member is held, which is the failing-closed direction.
+    """
+    try:
+        out = wave._git(Path(wt), "ls-files", "-s", cwd=Path(wt))
+    except (subprocess.CalledProcessError, OSError):
+        return set()
+    out_paths: set[str] = set()
+    for line in out.splitlines():
+        meta, _, path = line.partition("\t")
+        if path and meta.split(" ")[0] == "160000":
+            out_paths.add(path.strip().strip('"'))
+    return out_paths
 
 
 def uncommitted(wt) -> list[str]:
@@ -241,7 +326,12 @@ def uncommitted(wt) -> list[str]:
     a failed ``git status`` as no answer rather than "dirty" is unchanged for
     the paths git alone would have listed.
     """
-    nested = [f"{rel}/" for rel in nested_repo_roots(wt)]
+    # A committed, untouched submodule is not a repository the member left
+    # behind: it is a gitlink in the index. Its own entry under the walk's
+    # name would otherwise hold the member for its task's own dependency.
+    _gitlinks = committed_gitlinks(wt)
+    nested = sorted(_as_entry(rel) for rel in nested_repo_roots(wt)
+                    if rel not in _gitlinks)
     try:
         out = wave._git(Path(wt), "status", "--porcelain", cwd=Path(wt))
     except (subprocess.CalledProcessError, OSError):
@@ -315,8 +405,56 @@ being handed on as work.
 """
 
 
-def _dirty_note(paths: list[str]) -> str:
-    return _COMMIT_YOUR_WORK.format(files=_listing(paths))
+_RELOCATE_A_REPOSITORY = """
+A second repository is not work: {files} is a git repository inside your
+worktree. Move it out of the tree (into $TMPDIR or your scratch/ area), do not
+add it: `git add` would commit it as a gitlink and leave your tree holding it.
+Then commit the work that belongs to your task and end. Nothing of it survives
+otherwise: a member whose worktree still holds a second repository when its
+session ends is held, and its files are named to the integrator instead of
+being handed on as work.
+"""
+
+
+def _nested_entries(wt) -> set[str]:
+    """The ``uncommitted`` entries that are NESTED REPOSITORIES, as the walk
+    names them (``rel/`` plus the exhausted-budget marker).
+
+    Not "every entry that ends in ``/``": ``git status --porcelain`` writes an
+    ordinary untracked directory the same way (``?? d1/``), so a trailing
+    slash says "a directory", and telling that apart from a repository is what
+    ``nested_repo_roots`` is for. Asking it here is the one place that answer
+    comes from -- the note and the marker both read this set (measured
+    2026-12-07, this arm: ``d1/``, a parent of nothing, was labelled a second
+    repository and told to be moved out).
+    """
+    return {_as_entry(rel) for rel in nested_repo_roots(wt)}
+
+
+def _is_nested(path: str, nested: set[str]) -> bool:
+    """Whether ``uncommitted``'s entry *path* is one of ``nested``."""
+    return path in nested
+
+
+def _dirty_note(paths: list[str], wt) -> str:
+    """The note a member is resumed with, per kind of what it left.
+
+    Two kinds, because they need two different acts: a modified file is work
+    to commit or discard, a nested repository is not work at all and both
+    ways the generic note named are closed to a member -- ``rm`` is refused
+    by its policy, and ``git add`` commits a gitlink that leaves the tree
+    holding the repository (measured 2026-12-07, second review: the note said
+    "git add ... or rm" to a member that may do neither).
+    """
+    nested = _nested_entries(wt)
+    acquired = [p for p in paths if _is_nested(p, nested)]
+    rest = [p for p in paths if not _is_nested(p, nested)]
+    parts = []
+    if rest:
+        parts.append(_COMMIT_YOUR_WORK.format(files=_listing(rest)))
+    if acquired:
+        parts.append(_RELOCATE_A_REPOSITORY.format(files=_listing(acquired)))
+    return "\n".join(parts)
 
 
 def _dirty(run: str, tid: str, paths: list[str], wt: Path) -> dict:
@@ -334,12 +472,16 @@ def _dirty(run: str, tid: str, paths: list[str], wt: Path) -> dict:
     """
     _mark(run, tid, "dirty", "\n".join(paths) + "\n")
     wave.record(run, "member_dirty", tid, files=paths[:50], n=len(paths))
+    nested = _nested_entries(wt)
     body = ("# Uncommitted work\n\n"
             f"This member ended twice with work its worktree still carried and its\n"
             f"branch did not: {_listing(paths)}\n\n"
             "The files are in the member's worktree, uncommitted. Nothing here\n"
             "lands unless someone takes them.\n\n"
-            + "".join(f"- {p}\n" for p in paths[:_DIRTY_SHOWN]) + "\n")
+            "A `nested:` line is not a file of the member's work but a second\n"
+            "repository inside its tree: it is not to be added, only moved out.\n\n"
+            + "".join(f"- {'nested: ' if _is_nested(p, nested) else ''}{p}\n"
+                      for p in paths[:_DIRTY_SHOWN]) + "\n")
     try:
         from . import member_files
         member_files.write_text(wt, "scratch/UNCOMMITTED.md", body, make_dirs=True)
@@ -817,7 +959,7 @@ def advance(run: str, busy: set | None = None, *, start_real_run=None,
                 _mark(run, tid, "dirty_resumed", "\n".join(loose) + "\n")
                 wave.record(run, "dirty_resume", tid, files=loose[:50], n=len(loose))
                 try:
-                    got = wave.resume(run, tid, _dirty_note(loose),
+                    got = wave.resume(run, tid, _dirty_note(loose, wt),
                                       wait_max_s=_stage_wait_s())
                 except wave.WaitTimeout:
                     # Without the resume the note never reached the member;

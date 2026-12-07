@@ -234,6 +234,25 @@ def is_regular(worktree, rel) -> bool:
         return False
 
 
+def exists(worktree, rel) -> bool:
+    """Whether ANY entry called ``rel`` is below ``worktree`` -- a regular
+    file, a directory, a symlink, a fifo, a socket. Never followed: the
+    entry's own type is the answer, so a ``.git`` that is a LINK counts as
+    present (``safe_git.is_checkout`` refuses a link, correctly, and this is
+    the other question: is something there at all).
+
+    ``is_regular`` answers "a regular file"; ``list_dirs`` answers "a real
+    directory"; between them a linked ``.git`` -- the shape a ``git clone
+    --separate-git-dir`` / ``GIT_DIR`` leaves -- was reported by neither.
+    """
+    try:
+        with _Walk(worktree, rel) as w:
+            os.stat(w.name, dir_fd=w.dir_fd, follow_symlinks=False)
+            return True
+    except OSError:
+        return False
+
+
 def mkdir(worktree, rel) -> None:
     """Make the directory ``rel`` below ``worktree`` (parents too), each
     component a real directory. An existing link or file in its place
