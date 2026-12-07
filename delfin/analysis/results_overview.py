@@ -12,6 +12,7 @@ Data sources (verified against archive/403-429_403):
 * ``CO2_coordination/relaxed_surface_scan/scan.relaxscanact.dat`` — two
   columns: distance (Angstrom), energy (hartree).  Used for the
   endergonic/exergonic comparison between the CO2-bound minimum and 4 A.
+  Those energies are ELECTRONIC: the comparison is a dE, not a dG.
 * PNGs under ``CO2_coordination/relaxed_surface_scan/*.png`` — collected
   with paths relative to the calculation folder.
 """
@@ -42,8 +43,8 @@ RSS_DIR = os.path.join("CO2_coordination", "relaxed_surface_scan")
 RSS_DAT = os.path.join(RSS_DIR, "scan.relaxscanact.dat")
 
 # The CO2-bound minimum lies around 2.0-2.1 A; the unbound reference is
-# 3.5 A (4.0 A sits too close to the plain-minimum and mislabels endergonic
-# cases, per user guidance 2026-10-30).
+# 3.5 A (4.0 A sits too close to the plain minimum and mislabels cases where
+# binding costs electronic energy, per user guidance 2026-10-30).
 # Window around the CO2-bound minimum used for the legacy global-minimum
 # column and the shape (saddle vs minimum) judgement.
 RSS_MIN_WINDOW = (1.9, 2.3)
@@ -68,7 +69,8 @@ METRICS: List[Dict[str, str]] = [
     {"id": "mult_reduced", "label": "Multiplicity reduced (charge/mult bs)"},
     {"id": "mult_reduced2", "label": "Multiplicity 2x reduced (charge/mult bs)"},
     {"id": "rss_delta_kj", "label": "RSS: E(2.0 A) - E(3.5 A) (kJ/mol)"},
-    {"id": "rss_direction", "label": "RSS: endergonic/exergonic (2.0 vs 3.5 A)"},
+    {"id": "rss_direction", "label":
+     "RSS: bound lower/higher in E_el (2.0 vs 3.5 A; dE, not dG)"},
     {"id": "rss_shape", "label": "RSS: minimum type (global/local/none)"},
     {"id": "rss_min_distance", "label": "RSS: distance at sweep minimum (A)"},
     {"id": "rss_min_delta_kj", "label": "RSS: E(min) - E(3.5 A) (kJ/mol)"},
@@ -1849,16 +1851,24 @@ def optimized_3d_png_bytes(calc_dir: str, size: int = 320, show_h=False,
 def rss_metrics(calc_dir: str) -> Dict[str, Any]:
     """RSS energetics: E(2.0 A) vs E(3.5 A) plus shape around the bound point.
 
-    The unbound reference is 3.5 A, not 4.0 A: at 4.0 A the curve is already
-    near a plain minimum and the sign of the difference mislabels endergonic
-    coordination.  3.5 A is still on the descending branch, so
-    ``delta = E(2.0) - E(3.5)`` answers "does binding pay off" cleanly.
+    These are ELECTRONIC energies from the relaxed scan, i.e. a dE and not a
+    dG: no thermal or entropic term enters the number. The wording below
+    therefore says "lower/higher" (or "binding pays off / costs"), never
+    "exergonic/endergonic" -- a free-energy word on a dE is a claim the
+    calculation does not support, and a reader who takes it as a dG has a
+    wrong delta G in a paper.
 
-    When the delta is endergonic the bound point can still be a true local
-    minimum or sit on a shoulder/saddle.  The shape is judged from the
-    neighbourhood (1.7 ... 2.3 A): if E rises on both sides of 2.0 A, it is
-    a minimum; if it falls monotonically towards 2.0 A from above while the
-    short side keeps falling, it reads as "no clear minimum (saddle/shoulder)".
+    The unbound reference is 3.5 A, not 4.0 A: at 4.0 A the curve is already
+    near a plain minimum and the sign of the difference mislabels a
+    coordination that costs energy.  3.5 A is still on the descending branch,
+    so ``delta = E(2.0) - E(3.5)`` answers "does binding pay off" cleanly.
+
+    When the delta is positive (binding costs energy) the bound point can
+    still be a true local minimum or sit on a shoulder/saddle.  The shape is
+    judged from the neighbourhood (1.7 ... 2.3 A): if E rises on both sides
+    of 2.0 A, it is a minimum; if it falls monotonically towards 2.0 A from
+    above while the short side keeps falling, it reads as "no clear minimum
+    (saddle/shoulder)".
     """
     points = parse_rss_dat(calc_dir)
     result: Dict[str, Any] = {}
@@ -1883,8 +1893,11 @@ def rss_metrics(calc_dir: str) -> Dict[str, Any]:
 
     delta_ha = bound - ref
     result["rss_delta_kj"] = round(delta_ha * HARTREE_KJ_MOL, 2)
+    # The VALUES stay as they are (consumers and tests depend on them); only
+    # the meaning is stated correctly: this is an electronic dE, so a
+    # negative delta means the bound geometry is LOWER in electronic energy.
     result["rss_direction"] = ("exergonic" if delta_ha < 0
-                          else "endergonic")
+                            else "endergonic")
     result["rss_points"] = len(sweep)
 
     # Shape judgement around the bound point (only meaningful endergonic;

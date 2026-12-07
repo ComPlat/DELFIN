@@ -63,7 +63,6 @@ def _fixture_calc(tmp_path):
     real data.
     """
     import os
-    import sys
 
     override = os.environ.get("DELFIN_TEST_CALC_DIR")
     if override and os.path.isdir(override):
