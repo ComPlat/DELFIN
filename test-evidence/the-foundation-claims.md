@@ -487,7 +487,7 @@ refused rather than run weaker.
 
 **Code.** `delfin/agent/security_posture.py` — `posture()`,
 `_required()`, `missing_required()`, `start_refusal()`, `cage_demand_refusal()`, `_audit_log()`,
-`posture_report()` (line 405 — added after the branch real run's
+`posture_report()` (added after the branch real run's
 `gap-pins` probe found it missing from this list),
 `unattended_here()`, `source_of_this_process()`,
 `_MAY_BE_EXCUSED`.

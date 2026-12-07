@@ -43,6 +43,15 @@ SYMBOL_POINTER = re.compile(
 )
 #: ``(`:123`)`` — the semi-relative line pointer the document used to carry.
 LINE_POINTER = re.compile(r":(?P<line>\d+)(?:-\d+)?")
+#: ``line 405`` / ``lines 12-18`` — the same rot written as prose.
+#:
+#: The ``:123`` shape was removed with the pointers, and this file's pattern
+#: cannot see the prose spelling. A branch then re-added ``posture_report()``
+#: to the document as "``posture_report()`` (line 405)" and every test here
+#: stayed green: the citation named a symbol (fine) and gave its line as words.
+#: The line was right the day it was written and was the exact thing the
+#: document's own header forbids, because the next unrelated change moves it.
+PROSE_LINE_POINTER = re.compile(r"\blines?\s+(?P<line>\d+)(?:\s*-\s*\d+)?", re.I)
 
 #: A fenced block, with or without a language tag, up to its closing fence.
 _UNFENCED = re.compile(r"^```.*?^```[^\n]*$", re.DOTALL | re.MULTILINE)
@@ -114,6 +123,29 @@ def test_no_pointer_gives_a_line_number() -> None:
         "the document gives line numbers again, which rot on the next unrelated "
         f"change and which this document's own header says it does not carry: "
         f"{sorted(set(found))[:10]}"
+    )
+
+
+def test_no_prose_line_number_creeps_back_in() -> None:
+    """``line 405`` is the same rot as ``:405``, and only the prose shape returned.
+
+    Measured, not supposed: this branch's own document said
+    "``posture_report()`` (line 405 — added after the branch real run's
+    ``gap-pins`` probe found it missing from this list)". 405 was correct on
+    the commit that wrote it, the pointer checks above all passed — the
+    citation names a symbol, which is what they require — and the only thing
+    wrong with it was the number, which is what the header forbids. The
+    allowed shape is ``delfin/agent/security_posture.py:posture_report``.
+
+    Fenced blocks are excluded by :func:`_document`, so the probe output that
+    quotes ORCA-style ``(line 2: chain)`` text is not a citation and is not
+    counted here.
+    """
+    found = [m.group(0) for m in PROSE_LINE_POINTER.finditer(_document())]
+    assert not found, (
+        "the document gives line numbers as words, which rot exactly as the "
+        f"`file:line` shape did: {found[:10]}. Cite the symbol "
+        "(`path.py:symbol`), never where it currently sits."
     )
 
 
