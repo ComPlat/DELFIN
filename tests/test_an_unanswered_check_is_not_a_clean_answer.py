@@ -7,8 +7,8 @@ Three handlers reported a clean result when their own check had raised:
   text went out. A search query reaches up to five third parties.
 * ``web_tools._known_secret_values`` -- the held-value lookup swallowed its
   error, so "the store could not be read" was the same answer as "nothing
-  is held". Only the coincidence that ``_secret_lookup_complete()`` imports
-  the same module kept the egress decision closed.
+  is held". The answer now carries the reason in ``problem``, and every
+  reader takes both from that one read.
 * ``untrusted.decision_hint`` -- a raise returned "", i.e. "this peer text
   carries no approval shape", which is the one claim it cannot make about
   text it could not read.
