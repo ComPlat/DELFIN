@@ -636,9 +636,13 @@ class ResultsOverviewPanel:
         ws = wb.active
         ws.title = "Results Overview"
         ws.append(header)
-        # Metrics start after: calc(1) + image columns + [SMILES text].
+        # Metrics start after: calc(1) + image columns + [SMILES text]
+        # + the stage SMILES columns, which sit between the SMILES text and
+        # the metrics whatever the image options are. Counting them here is
+        # what keeps the RSS image out of the Gibbs column.
         metric_col0 = (1 + int(want_2d) + int(want_3d)
-                       + int(want_o3d) + int(want_2d) + 1)
+                       + int(want_o3d) + int(want_2d) + 1
+                       + len(stages))
         for r, row in enumerate(self._table["rows"], start=2):
             cells = []
             for c in self._table["columns"]:
