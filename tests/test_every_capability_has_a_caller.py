@@ -420,7 +420,16 @@ def _unreachable_tools() -> dict[str, str]:
 
 def test_the_dispatch_surfaces_are_not_empty():
     """The premise of every assertion below. A reader that finds nothing
-    makes every tool look unreachable, and an empty scan reports clean."""
+    makes every tool look unreachable, and an empty scan reports clean.
+
+    Anchored to the surface this change adds too: the two servers' own
+    handlers are read from their decorators by ``commit_metrics``. On a
+    tree where that reader returns nothing, every server tool looks
+    unreachable while the three premises below still hold -- which is how
+    this test passed on the base and measured nothing.
+    """
+    from delfin.agent import commit_metrics as cm
+
     routes = _dispatchable_tool_names()
     assert len(routes) > 200, (
         f"only {len(routes)} dispatchable tool names found -- a reader is "
@@ -429,6 +438,24 @@ def test_the_dispatch_surfaces_are_not_empty():
     assert len(advertised) > 60, f"only {len(advertised)} tools advertised"
     lists = _specialist_tool_lists()
     assert len(lists) >= 15, f"only {len(lists)} presets read"
+
+    handlers: set[str] = set()
+    for read in (cm._ops_server_names, cm._tools_server_names):
+        handlers |= set(read(ROOT))
+    assert len(handlers) > 20, (
+        f"only {len(handlers)} server handler names found -- the decorator "
+        "reader is looking at the wrong tree, and every server tool would "
+        "then read as unreachable")
+    # Specialists name server tools with the server prefix, so a reader that
+    # returns bare handler names leaves those spellings unmatched. This is
+    # the relation the ratchet depends on, asserted rather than assumed.
+    prefixed = {f"mcp__{server}__{b}"
+                for read, server in ((cm._ops_server_names, "delfin-ops"),
+                                     (cm._tools_server_names, "delfin-tools"))
+                for b in read(ROOT)}
+    named = {n for tools in lists.values() for n in tools if n}
+    assert prefixed & named, (
+        "no specialist's tool name matched a server handler spelling")
 
 
 def test_no_advertised_or_specialist_tool_is_newly_unreachable():
