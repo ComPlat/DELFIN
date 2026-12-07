@@ -78,6 +78,43 @@ def _now() -> float:
     return time.time()
 
 
+def settings_block(cfg: dict | None, name: str, defaults: dict,
+               clamps: dict) -> dict | None:
+    """One ``agent.swarm`` settings block over its defaults, or ``None``.
+
+    The ONE reader for the two sizing blocks -- ``agent.swarm.autoscale`` and
+    ``agent.swarm.capacity`` -- because they were a copy of each other, and a
+    copy of a clamp is a clamp that drifts: the four numbers both blocks share
+    (``min``, ``max``, ``interval_s``, ``slow_s``) are clamped here, in one
+    place, so a person setting either block gets the same reading.
+
+    ``None`` means OFF, and off is the shipped state for both: the block is
+    absent, or it is not a dict. A dict -- even an empty one -- turns it on,
+    with ``defaults`` filled in for whatever it leaves out. A key the person
+    left out or set to ``None`` takes its default; every other value is passed
+    through the matching entry of ``clamps``, which raises on a value that is
+    not a number rather than reading it as 0 -- a typo must not set a size.
+
+    ``min`` is clamped before ``max`` is, and ``max`` is clamped UP to ``min``:
+    a ``max`` below ``min`` is a block a person mis-typed, and reading it
+    literally would decide a size below the floor.
+    """
+    own = (cfg if cfg is not None else wave.settings()).get(name)
+    if not isinstance(own, dict):
+        return None
+    out = dict(defaults)
+    for key in defaults:
+        if own.get(key) is not None:
+            out[key] = own[key]
+    out["min"] = max(1, int(out["min"]))
+    out["max"] = max(out["min"], int(out["max"]))
+    out["interval_s"] = max(10.0, float(out["interval_s"]))
+    out["slow_s"] = max(1.0, float(out["slow_s"]))
+    for key, floor in clamps.items():
+        out[key] = floor(out[key])
+    return out
+
+
 def config(cfg: dict | None = None) -> dict | None:
     """The autoscale settings, or ``None`` when it is off.
 
@@ -86,19 +123,8 @@ def config(cfg: dict | None = None) -> dict | None:
     A dict -- even an empty one -- turns it on, with the defaults above
     filled in for whatever it leaves out.
     """
-    own = (cfg if cfg is not None else wave.settings()).get("autoscale")
-    if not isinstance(own, dict):
-        return None
-    out = dict(_DEFAULTS)
-    for key in _DEFAULTS:
-        if own.get(key) is not None:
-            out[key] = own[key]
-    out["min"] = max(1, int(out["min"]))
-    out["max"] = max(out["min"], int(out["max"]))
-    out["interval_s"] = max(10.0, float(out["interval_s"]))
-    out["per_key"] = max(1, int(out["per_key"]))
-    out["slow_s"] = max(1.0, float(out["slow_s"]))
-    return out
+    return settings_block(cfg, "autoscale", _DEFAULTS,
+                      {"per_key": lambda v: max(1, int(v))})
 
 
 # -- where the decisions live ---------------------------------------------------------
@@ -176,7 +202,7 @@ def live_cap(cfg: dict | None = None) -> int:
 
 # -- the members' own records ---------------------------------------------------------
 
-def member_index(fields: tuple[str, ...] = ("provider", "key")) -> dict:
+def member_index(fields: tuple[str, ...] = ("provider", "key", "model")) -> dict:
     """``{(run, member): {field: value}}`` over every run's state, read once.
 
     The turn records say which run and member they served but not which
@@ -188,6 +214,17 @@ def member_index(fields: tuple[str, ...] = ("provider", "key")) -> dict:
     writes it beside ``pid``, not inside ``task``). Each field is read from the
     record that owns it: projecting every field from ``task`` silently blanked
     the credential and emptied ``by_key`` (measured 2026-12-06).
+
+    ONE reader for every consumer: ``_tally`` needs the credential a refusal
+    charged, ``capacity.measure`` needs the model a member was STARTED with, and
+    both used to walk ``wave.runs()`` and ``wave.load_state`` themselves. On a
+    tick that had both settings on, that join was resolved four times (measured
+    2026-12-06); one walk hands the same dict to both decisions.
+
+    The turn records say which run and member they served but not which
+    credential that member ran on, nor always which model it was started with;
+    the state says both. Joined here rather than passed, so a member that ended
+    during the interval still resolves.
 
     ONE reader for every consumer: ``_tally`` needs the credential a refusal
     charged, ``capacity.measure`` needs the model a member was STARTED with, and
@@ -521,5 +558,5 @@ def view(cfg: dict | None = None) -> dict:
 
 
 __all__ = ["audit_path", "ceiling", "config", "kind_of", "live_cap",
-           "member_index", "member_of", "member_records", "step", "target",
-           "view"]
+           "member_index", "member_of", "member_records", "settings_block",
+           "step", "target", "view"]
