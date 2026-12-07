@@ -315,9 +315,16 @@ def test_a_rule_that_raises_is_an_error_not_a_pass():
     """A rule that raises must not read as a pass.
 
     The base CODE was already fail-closed; what was missing was any test at
-    all, so the branch could have returned ok on every crash unnoticed. Named
-    input: a ``check`` that raises. This test passes on the base too, and says
-    so rather than claiming a red it does not have.
+    all, so the branch could have returned ok on every crash unnoticed. This
+    test passes on the base too, and says so rather than claiming a red it
+    does not have.
+
+    Named inputs, and why there are two: ``run_rule`` catches ``Exception``,
+    so a test that raises only ``ZeroDivisionError`` still passes after the
+    handler is narrowed to ``except ZeroDivisionError`` -- measured, the
+    narrowed handler left such a test green. A ``TypeError`` is raised as
+    well, because it is not an ``ArithmeticError``: any handler narrower than
+    ``Exception`` lets it propagate out of ``run_rule`` and fails here.
     """
     from delfin.ontology.core.rules import Rule, run_rule
 
@@ -329,6 +336,15 @@ def test_a_rule_that_raises_is_an_error_not_a_pass():
     assert finding.severity == "error", finding
     assert "ZeroDivisionError" in finding.reason
     assert ("exception_type", "ZeroDivisionError") in finding.evidence
+
+    def exploding_unrelatedly(subject):
+        raise TypeError("the rule was handed the wrong kind of subject")
+
+    other = run_rule(Rule(name="rule_explodes_too", applies_to="Property",
+                          check=exploding_unrelatedly), object())
+    assert other.severity == "error", other
+    assert "TypeError" in other.reason
+    assert ("exception_type", "TypeError") in other.evidence
 
 
 def test_run_rule_passes_a_real_finding_through():
