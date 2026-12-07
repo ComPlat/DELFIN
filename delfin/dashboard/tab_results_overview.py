@@ -22,7 +22,7 @@ import os
 import tempfile
 import uuid
 import zipfile as _zipfile
-from typing import Any, List
+from typing import Any, Dict, List
 
 try:
     import ipywidgets as widgets
@@ -31,7 +31,7 @@ except ImportError:  # pragma: no cover
     HAS_WIDGETS = False
 
 from delfin.analysis.results_overview import (
-    METRICS, build_table, coordinates_page_lines, format_value, formula_to_latex, get_smiles, initial_xyz_png_bytes, list_calculations, list_rss_pngs, molecular_formula, optimized_3d_png_bytes, rss_plot_pdf_bytes, smiles_png_bytes, sort_table,
+    METRICS, build_table, coordinates_page_lines, format_value, formula_to_latex, get_smiles, initial_xyz_png_bytes, list_calculations, list_rss_pngs, molecular_formula, optimized_3d_png_bytes, rss_plot_pdf_bytes, smiles_png_bytes, sort_table, tex_escape,
     state_geometries)
 
 
@@ -992,15 +992,16 @@ class ResultsOverviewPanel:
 
     # -- LaTeX / PDF export ---------------------------------------------------
 
-    _TEX_ESCAPE = str.maketrans({
-        "\\": r"\textbackslash{}", "&": r"\&", "%": r"\%", "$": r"\$",
-        "#": r"\#", "_": r"\_", "{": r"\{", "}": r"\}",
-        "~": r"\textasciitilde{}", "^": r"\textasciicircum{}",
-    })
-
     @classmethod
     def _tex_escape(cls, text: str) -> str:
-        return str(text).translate(cls._TEX_ESCAPE)
+        """LaTeX-escape ``text``; the rule lives in ``results_overview``.
+
+        Delegated, not redefined: this was the only copy of the rule and the
+        export module needed the same one, so the definition moved into
+        ``results_overview.tex_escape`` and this method keeps the call sites
+        (and the panel's public name) working.
+        """
+        return tex_escape(text)
 
     @staticmethod
     def _downscale_png_bytes(png: bytes, target_px: int = 1400) -> bytes:
@@ -1082,12 +1083,16 @@ class ResultsOverviewPanel:
 
         for row in self._table["rows"]:
             formula = molecular_formula(row["path"])
-            # Escape ONLY the plain name: the formula already IS LaTeX
-            # (formula_to_latex); escaping it breaks the subscripts
-            # (C$_{33}$ lost its underscores).
+            # The plain name is escaped here; the formula escapes its OWN
+            # text inside formula_to_latex (before adding the subscripts, so
+            # `C$_{33}$` keeps its underscores) and is handed this class's
+            # escaping function so the tree keeps one LaTeX rule. A
+            # formula built from a hostile coordinate file used to reach
+            # `\input{...}` and `\end{verbatim}` unescaped.
             head_latex = self._tex_escape(row["label"])
             if formula:
-                head_latex += " (" + formula_to_latex(formula) + ")"
+                head_latex += " (" + formula_to_latex(
+                    formula, escape=self._tex_escape) + ")"
             lines.append(r"\begin{center}\textbf{"
                          + head_latex + r"}\end{center}")
             lines.append(r"\par\bigskip")
@@ -1279,9 +1284,20 @@ class ResultsOverviewPanel:
                     with open(os.path.join(td, name), "wb") as fh:
                         fh.write(png)
                 try:
+                    # A document built from data files is not allowed to
+                    # run shell commands or read outside its own directory.
+                    # `-no-shell-escape` disables \write18; the openin
+                    # restriction is the second half, because \input and
+                    # \openin do not go through \write18 at all -- that is
+                    # the path `\input{/etc/hostname}` took. Escaping the
+                    # interpolated text is the first line of defence; this
+                    # is the one that holds if a new interpolation is added
+                    # later and forgets it.
                     proc = subprocess.run(
                         ["pdflatex", "-interaction=nonstopmode",
-                         "-halt-on-error", "doc.tex"],
+                         "-halt-on-error", "-no-shell-escape",
+                         "-cnf-line=openin_any=p",
+                         "doc.tex"],
                         cwd=td, capture_output=True, timeout=120, env=env)
                     pdf_path = os.path.join(td, "doc.pdf")
                     if proc.returncode == 0 and os.path.exists(pdf_path):
