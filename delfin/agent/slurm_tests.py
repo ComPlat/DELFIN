@@ -27,6 +27,7 @@ import re
 import shlex
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Callable, Optional, Sequence
 
@@ -371,7 +372,23 @@ def cmd_test_on_slurm(args) -> int:
         print("usage: delfin-agent test-on-slurm <repo> <ref> <partition> "
               "<minutes> <tests/...>")
         return 2
-    run_dir = Path(getattr(args, "run_dir", ".") or ".")
+    # The repository as an absolute path: the job script runs on the node
+    # from its own directory, where a relative "." named the run dir, not
+    # the checkout, and the copy failed before any test ran (field case
+    # 2026-12-07, job 9296897: "not a git repository").
+    repo = str(Path(repo).expanduser().resolve())
+    # With no --run-dir the job and its logs go under the repository's
+    # ignored .delfin/hpc_tests/, not into the current directory: a member
+    # called this from its worktree root and every job left test_*.out,
+    # summary_*.json and test_run.sbatch there as uncommitted files, which
+    # held the member as dirty (field case 2026-12-07, run gibbs).
+    run_dir_arg = getattr(args, "run_dir", None)
+    if run_dir_arg:
+        run_dir = Path(run_dir_arg)
+    else:
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        tag = re.sub(r"[^A-Za-z0-9._-]", "_", ref)[:40]
+        run_dir = Path(repo) / ".delfin" / "hpc_tests" / f"{tag}-{stamp}"
     if not _node_visible(run_dir, repo):
         # Fail-closed BEFORE submission (QS ruling on the phase-3 round):
         # a caller that ignores rc=2 must never submit a job whose logs the
