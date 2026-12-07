@@ -115,11 +115,14 @@ def classify(imag_cm: Sequence[float]) -> tuple[Kind, tuple[str, ...]]:
     # than SMALL_IMAG_CM: a real saddle signature, not a soft rotation.
     significant = [nu for nu in imag_cm if nu <= -SMALL_IMAG_CM]
     if not significant:
-        small = ", ".join(f"{nu:.0f} cm^-1" for nu in imag_cm)
-        warnings = (
-            f"small imaginary mode(s) {small} below "
-            f"{SMALL_IMAG_CM:.0f} cm^-1: a soft mode of a minimum, not a saddle",
-        )
+        small = [nu for nu in imag_cm if nu < 0]
+        if small:
+            names = ", ".join(f"{nu:.0f} cm^-1" for nu in small)
+            warnings = (
+                f"small imaginary mode(s) {names} below "
+                f"{SMALL_IMAG_CM:.0f} cm^-1: a soft mode of a minimum, "
+                "not a saddle",
+            )
         return Kind.MINIMUM, warnings
     if len(significant) == 1:
         return Kind.TS, ()
