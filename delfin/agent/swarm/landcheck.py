@@ -1696,6 +1696,13 @@ def blocking_findings(result: dict) -> list[str]:
             if node.get("state") == "skip":
                 out.append(f"not red on the base: {node['test']} (it is SKIPPED "
                            f"there, so it never ran on the base either)")
+            elif node.get("state") == "error":
+                # A file that could not be collected on the base. The reason is
+                # in ``not_measured`` (which is itself a blocking finding): an
+                # absence of cases is not a verdict, so it is named here too
+                # rather than read as "red".
+                out.append(f"not red on the base: {node['test']} (it could not "
+                           f"run there: {node.get('why') or 'no case'})")
             else:
                 out.append(f"not red on the base: {node['test']}")
     for m in result.get("survived") or []:
@@ -1964,6 +1971,15 @@ def run(wt, base: str = "origin/main", *, run: str = "", tid: str = "",
     # A finding a person waived with a reason line in scratch/PR.md is not a
     # blocking finding. The waiver is READ, not promised (see :func:`waived`).
     waived(result, wt)
+    # ``ok`` is the ONE answer a caller reads (``cli_swarm`` turns it into the
+    # exit code), and it started ``True`` at the top of this function. Without
+    # this line a duty that found seventeen blocking findings still returned
+    # ``ok: True`` and exited 0 -- the fail-open this gate exists to refuse,
+    # measured on the w235 bundle (2026-12-07): the prior-art duplicate and
+    # the broken-search findings were both in ``findings`` and ``ok`` stayed
+    # True. It is derived from the findings AFTER the waiver, so a finding a
+    # person waived does not block, and one they did waive cannot un-block.
+    result["ok"] = not result["findings"]
     _record(run, tid, result)
     write_record(run, tid, result)
     return result
@@ -2311,12 +2327,49 @@ def _measure(wt, base: str, result: dict, *, timeout: int, cap: float,
     # (3) the added tests on the base, with the base's product code and the
     # bundle's own test files: a new test that is GREEN there measured
     # nothing. An ERROR at import (a name main does not have) is red.
+    #
+    # One FILE at a time. A bundle that adds a module (here: prior_art.py) has
+    # added tests that IMPORT it, and on the base those files cannot be
+    # collected at all: pytest exits 4 ("file or directory not found" /
+    # collection error) and NO case is written. Passed as one selection, that
+    # killed the whole step with a RuntimeError -- and, because the step sits
+    # inside _measure, the mutation gate and the drift check after it never ran
+    # either (measured on w235, 2026-12-07: not_measured = "pytest exited 4",
+    # mutants_applied = 0, drift absent, from ONE uncollectable file).
+    #
+    # Per file, that same error is what "red on the base" MEANS for those
+    # nodes: a file whose cases are absent is reported as not-red (state
+    # "error") instead of aborting its siblings. The state is deliberately
+    # NOT "fail": cases() only files a case with a failure/error child as
+    # red, and an uncollected file has no case at all -- calling that "fail"
+    # would claim a verdict nobody measured.
     added = added_tests(Path(wt), base)
     result["added_tests"] = added
     if added and left() > 0:
         mixture = _base_with_branch_tests(wt, base, dirs)
-        got = pytest_dir(Path(mixture), added, "notred", limit=left() * 0.3,
-                         expect=added)
+        budget = left() * 0.3
+        got: dict[str, str] = {}
+        for rel in sorted({_file_of(n) for n in added}):
+            here = [n for n in added if _file_of(n) == rel]
+            try:
+                part = pytest_dir(Path(mixture), here, "notred", limit=budget,
+                                  expect=here)
+            except RuntimeError as exc:
+                # This file (or its selection) did not run on the base. That is
+                # NOT MEASURED, never "red": the same rule N3 holds for one
+                # dropped case, now applied per file so one uncollectable test
+                # file cannot take the mutation gate and the drift check down
+                # with it. ``not_measured`` names what did not run, and the
+                # step carries on with the files that did.
+                note = (result.get("not_measured") or "")
+                result["not_measured"] = (
+                    (note + "; " if note else "")
+                    + f"{rel}: {str(exc)[:300]}")
+                result["not_red"].append({
+                    "test": rel, "reason": "", "state": "error",
+                    "why": str(exc)[:300]})
+                continue
+            got.update(part)
         for node in added:
             state = subtree_case(got, node)
             if state == "skip":
