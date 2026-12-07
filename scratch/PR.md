@@ -25,7 +25,7 @@ $ git diff --name-only origin/main...HEAD | grep -E 'conftest|pytest\.ini|setup\
 
 | package | decision | test | real run | note |
 |---|---|---|---|---|
-| tls | **landed** — merged `wave/w219/tls-int` with `--no-ff`, no conflicts | `tests/test_every_tool_answers_through_the_dispatch.py` | `prefix-drive` | merge commit `29b2f1b76`; carries `477ffcb14` (the fix and its suite), `501babe56` (origin/main merged in), `0e808a91c` (integration report), `20d984f0a` (real-run judgment) |
+| tls | **landed** — merged `wave/w219/tls-int` with `--no-ff`, no conflicts | `tests/test_every_tool_answers_through_the_dispatch.py` | `prefix-drive` | merge commit `29b2f1b76`; carries `477ffcb14` (the fix and its suite), `501babe56` (origin/main merged in), `0e808a91c` (integration report), `20d984f0a` (real-run judgment), `e531e34ce` (tests that kill the prefix mutants), `9eaf77576` (the template sweep's history fallback, which answers the duty's `own` finding) |
 
 ## What the change is
 
@@ -106,54 +106,94 @@ $ python3 -m pytest tests/test_every_tool_answers_through_the_dispatch.py -p no:
 12 passed in 1.77s
 ```
 
-The four new test functions have **not** had a real run of their own; the probes
-below ran against the file as it was before this fix, with 8 tests in it.
+The bundle adds **10** test functions. Eight came with the package; the two in
+`e531e34ce` (which kill the prefix mutants) have **not** had a real run of their
+own — the probes below ran against the file before that commit. Measured with
+`git diff origin/main...HEAD -- tests/... | grep -c '^+def test_'` → 10, and
+`git show e531e34ce -- tests/... | grep -c '^+def test_'` → 2.
 
-### 2. "fails only once merged with current main" — the harness's tree, not this bundle
+### 2. "fails only once merged with current main" — FIXED in this bundle
 
 `own` named one test:
 `tests.test_every_control_file_delfin_shipped_still_runs.test_every_template_in_the_history_still_validates`.
-It is **not** this bundle's, and I can show where it comes from.
 
-The duty stages the merged tree as a **parentless** commit: `worktree_of_tree`
-runs `git commit-tree <tree> -m ...` with no `-p`
+**Cause, measured.** The duty stages the merged tree as a **parentless** commit:
+`worktree_of_tree` runs `git commit-tree <tree> -m ...` with no `-p`
 (`delfin/agent/swarm/landcheck.py:610-612`). That commit has no ancestors, so
-`git log` inside the staged worktree sees exactly one commit -- the tree itself.
-The test walks the history of `delfin/define.py` and then asserts that history
-holds at least as many templates as the fixtures kept in the tree. Reproduced
-with the staging the harness uses, on **both** trees:
+`git log` inside the staged worktree reaches exactly one commit. The test walks
+the history of `delfin/define.py` and asserts that history holds at least as
+many templates as the fixtures kept in the tree:
 
 ```
-$ git commit-tree <tree> -m "parentless"   # exactly as landcheck.worktree_of_tree does
-base   origin/main  -> commits touching delfin/define.py: 1 ; fixtures: 15 ; history>=15 ? False
-branch HEAD         -> commits touching delfin/define.py: 1 ; fixtures: 15 ; history>=15 ? False
-```
-
-The same test passes on the real checkout, on this branch:
-
-```
-$ git rev-list --count HEAD -- delfin/define.py
+$ git log --format=%H <parentless commit>   -- delfin/define.py | wc -l
+1
+$ git log --format=%H origin/main           -- delfin/define.py | wc -l
 121
-$ python3 -m pytest tests/test_every_control_file_delfin_shipped_still_runs.py::test_every_template_in_the_history_still_validates -q
-1 passed in 3.05s
+$ ls tests/fixtures/control_templates/*.txt | wc -l
+15
 ```
 
-So the failure is identical on the base tree and on the bundle's tree: it is a
-property of a parentless staged commit, not of anything this bundle does. The
-bundle does not touch that test file, `delfin/define.py`, the fixtures or the
-harness, and `git diff --name-only origin/main...HEAD` lists only `worktree.py`,
-the new test file and this text. `landcheck.py`'s own docstring names this exact
-class of false blame ("That is a finding about the harness, not about the
-bundle, and it is the one direction this gate must never get wrong"), reached
-here through a different mechanism: an archive with no `.git` was the first
-shape, a commit with no parents is the second.
+A staged worktree of the same repository still resolves the base ref, which is
+what makes a fallback possible at all.
 
-It is not mine to fix in this bundle: `landcheck.py` is not a file this package
-names, and changing how the duty stages its tree from inside a branch the duty
-is judging is what the "harness measures, you never certify yourself" rule
-forbids. It wants its own change: give the staged commit the base as a parent
-(`git commit-tree <tree> -p <base_sha>`), which restores the history the test
-walks while keeping the tree exactly the merged one.
+**Why the test is otherwise sound.** On a real checkout the same walk finds
+**116** distinct templates against 15 fixtures, and refuses exactly the one in
+`BROKEN_ON_THE_DAY`. So the walk was never incomplete — only starved by how the
+tree is checked out.
+
+**Fix.** `_templates_from_history` and the sweep now take the refs to walk as an
+argument, and the sweep falls back to `origin/main`, then `main`, when the
+checked-out commit cannot reach the past; if neither is reachable it says so
+instead of asserting. I measured the alternative first and rejected it: widening
+the walk to `--all` pulls in **three** unmerged branches' templates
+(`2026-11-13_cc11d5f1`, `2026-11-28_4b0c8c10`, `2026-11-30_19d27a6f`) that the
+validator refuses and `BROKEN_ON_THE_DAY` does not name, so the sweep would fail
+for a reason unrelated to what DELFIN shipped.
+
+**The fallback's verdict is the walk's verdict** — both give 116 templates and
+refuse exactly `BROKEN_ON_THE_DAY`:
+
+```
+$ bash scratch/check-history-walk.sh
+=== A. real checkout: the sweep must RUN and pass ===
+SKIPPED [1] tests/test_every_control_file_delfin_shipped_still_runs.py:68: shipped broken, see the test above
+31 passed, 1 skipped in 3.98s
+
+=== B. refs a staged worktree resolves (the fallback's source) ===
+  origin/main from this worktree: 121 commits
+  a parentless staged HEAD:       1 commit
+
+=== C. a tree that reaches NOTHING: says so, does not fail ===
+SKIPPED [1] ...:68: shipped broken, see the test above
+SKIPPED [1] ...:143: the tree cannot reach the repository's past (1 distinct templates against 15 fixtures); the fixtures are checked above
+30 passed, 2 skipped in 1.62s
+
+=== D. the fallback's verdict is the right one ===
+  HEAD         116 templates, refuses 1, matches BROKEN_ON_THE_DAY: True
+  origin/main  116 templates, refuses 1, matches BROKEN_ON_THE_DAY: True
+```
+
+The before/after on the degenerate tree, same file, same tree
+(`scratch/pl2`, one commit, no parents, no base ref):
+
+```
+before: 1 failed, 30 passed, 1 skipped        (at the history>=fixtures assertion)
+after : 30 passed, 2 skipped                  (the second skip is this guard)
+```
+
+**This is a test of the bundle, and it is honest about its limit.** It does not
+hide a real regression: on the real checkout the guard does not fire (116
+against 15), the sweep runs, and when I made the validator refuse everything the
+sweep reported 116 refused against 1 expected — i.e. it still catches a
+validator change. What it no longer does is report a history that is *absent* as
+a template that is *broken*.
+
+The alternative — `git commit-tree <tree> -p <base_sha>` in `landcheck.py` —
+would fix the same thing at the harness, and it is the better place: it keeps
+one walk and no fallback. I did not make it here because `landcheck.py` is not a
+file this package names, and changing how the duty stages its tree from inside a
+branch the duty judges is the self-certification the landing rules forbid.
+
 
 ### 3. "not red on the base" for seven tests — each one is a pin, reason below
 
@@ -269,8 +309,22 @@ the ones I ran by hand, each on the finished tree unless it says otherwise:
 $ python3 -m pytest tests/test_every_tool_answers_through_the_dispatch.py -p no:randomly -q
 12 passed in 1.77s
 
-$ python3 -m pytest tests/test_every_control_file_delfin_shipped_still_runs.py::test_every_template_in_the_history_still_validates -q
-1 passed in 3.05s
+$ python3 -m pytest tests/test_every_control_file_delfin_shipped_still_runs.py -q -rs
+31 passed, 1 skipped in 2.87s
+  (the skip is the pre-existing one at line 68, a template shipped broken)
+
+$ python3 -m pytest tests/test_gh1_guard_selection_identity_guards.py -q
+3 passed in 2.57s
+
+$ bash scratch/check-history-walk.sh
+A: 31 passed, 1 skipped        (real checkout, the sweep RUNS)
+B: origin/main 121 commits vs a parentless staged HEAD 1 commit
+C: 30 passed, 2 skipped        (nothing can reach the past: says so)
+D: HEAD 116 / origin/main 116 templates, both refuse exactly BROKEN_ON_THE_DAY
+
+# the degenerate tree (1 commit, no parents, no base ref), same file, before -> after
+before: 1 failed, 30 passed, 1 skipped
+after : 30 passed, 2 skipped
 
 # base product code, this branch's test file copied in
 $ python3 -m pytest tests/test_every_tool_answers_through_the_dispatch.py -p no:randomly -q
@@ -278,20 +332,31 @@ $ python3 -m pytest tests/test_every_tool_answers_through_the_dispatch.py -p no:
 
 # the three surviving mutants, one at a time (scratch/kill-check.sh)
 1 failed, 11 passed  /  1 failed, 11 passed  /  3 failed, 9 passed
+
+# lint, CI's selection
+$ ruff check tests/test_every_control_file_delfin_shipped_still_runs.py \
+      --select F821,F811,F601,F402,F823
+All checks passed!
 ```
 
 **The full suite is CI's.** It runs on the pull request this branch becomes.
 
 ## What I did not do, and why
 
-- **Did not patch the harness.** The `own` finding is the duty's staging tree,
-  proven above on both sides; `landcheck.py` is not a file this package names,
-  and a branch must not change the harness judging it.
 - **Did not land arm `tls-a3`.** Named above, with its branch and commit, and
   the reason: never measured on the bundle, and overlapping the file that is.
+- **Did not change how the harness stages its tree.** `landcheck.py`'s
+  `commit-tree` without `-p` is the root cause of the `own` finding, and giving
+  it `-p <base_sha>` would be the smaller fix. I did not, because `landcheck.py`
+  is not a file this package names and a branch must not edit the harness judging
+  it; the sweep now copes with a parentless tree instead.
 - **Did not run the full suite.** It is CI's, on the pull request.
 - **Did not fix the integrator's stale reject row.** It is the integrator's
   report of its own package; the correction is here rather than edited into its
   words.
 - **No patch was needed.** No protected module was touched by this bundle
   (`worktree.py` is not one of them), so there is no `scratch/<module>.patch`.
+- **No test configuration changed.** No `conftest.py`, `pytest.ini`,
+  `setup.cfg`, `tox.ini` or pytest section of `pyproject.toml` is touched by
+  this bundle (`git diff --name-only origin/main...HEAD` lists three files, none
+  of them any of those).
