@@ -52,7 +52,7 @@ The four measured rules, each from a defect on 2026-12-04:
    starts the queued task on a sibling named in ``agent.swarm.model_siblings``
    -- never a model id hard-coded here.
 4. **Nothing is judged while the swarm is stopped.** While the
-   ``EMERGENCY_STOPPED`` flag exists, :func:`decide` answers ``stopped`` and
+   ``EMERGENCY_STOPPED`` flag exists, :func:`decide` answers ``held`` and
    writes nothing -- not the clock, not a cap. This is a rule of this module,
    not of the tick that calls it: a stop ends the members, so an interval
    measured across one reads as stalls and give-ups that no deployment caused,
@@ -1318,7 +1318,6 @@ def view(cfg: dict | None = None) -> dict:
                 r["stalls"] = d.get("stalls")
                 r["giveups"] = d.get("giveups")
                 r["calls"] = d.get("calls")
-                r["stalls"] = d.get("stalls")
                 r["zero_byte"] = d.get("zero_byte")
                 r["last"] = d.get("what") or r["last"]
     return {"enabled": auto is not None, "min": (auto or {}).get("min"),
