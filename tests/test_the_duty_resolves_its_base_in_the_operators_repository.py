@@ -43,8 +43,19 @@ from delfin.agent import cli_swarm
 from delfin.agent.cli import build_parser
 from delfin.agent.swarm import land as pr_bot
 
-from test_the_lander_runs_the_tests_that_consume_the_change import (  # noqa: F401
-    _junit, wave_tree)
+from test_the_lander_runs_the_tests_that_consume_the_change import (
+    _junit, wave_tree as _owner_wave_tree)
+
+
+@pytest.fixture
+def wave_tree(tmp_path, monkeypatch):
+    """The planted member repository, from the suite that owns it.
+
+    Imported rather than copied so the two suites cannot drift apart, and
+    declared here as a fixture of THIS module -- pytest injects a fixture by
+    the name in the test's signature, and a bare import shadows it (F811).
+    """
+    return _owner_wave_tree.__wrapped__(tmp_path, monkeypatch)
 
 
 def _duty(wave_tree, capsys, base: str) -> tuple[int, str]:
