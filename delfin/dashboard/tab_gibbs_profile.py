@@ -142,7 +142,7 @@ class GibbsProfileTab:
             rows.append(
                 "<tr>"
                 f"<td>{r.key}</td><td>{r.calc}</td><td>{r.kind.value}</td>"
-                f"<td>{r.g_total_eh if r.g_total_eh is not None else '-'}</td>"
+                f"<td>{r.g_eh if r.g_eh is not None else '-'}</td>"
                 f"<td>{imag}</td><td>{r.formula}</td><td>{r.method}</td>"
                 f'<td style="color:{colour}">'
                 f"{'; '.join(r.warnings) or ''}{dup}</td>"
