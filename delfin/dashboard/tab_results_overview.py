@@ -960,7 +960,7 @@ class ResultsOverviewPanel:
                            "officedocument.spreadsheetml.sheet")
 
     def _on_export_zip(self, _btn=None) -> None:
-        """LaTeX-ZIP: results.tex + every image the .tex references.
+        r"""LaTeX-ZIP: results.tex + every image the .tex references.
 
         The .tex comes from the SAME generator as the PDF export, so
         all \includegraphics paths match the archive entries exactly
