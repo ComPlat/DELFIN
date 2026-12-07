@@ -284,16 +284,24 @@ def _smiles_from_atoms(atoms):
                 _lig = Chem.RemoveHs(_lig)
                 _comb = Chem.RWMol(_lig)
                 _heavy = [_i for _i in _keep if sym[_i] != "H"]
-                _mi = _comb.AddAtom(Chem.Atom(sym[_metals[0]]))
-                _comb.GetAtomWithIdx(_mi).SetNoImplicit(True)
-                for _j in _nb.get(_metals[0], ()):
-                    if sym[_j] == "H":
-                        continue
-                    try:
-                        _tgt = _heavy.index(_j)
-                    except ValueError:
-                        continue
-                    _comb.AddBond(_mi, _tgt, Chem.BondType.DATIVE)
+                # EVERY metal, not only the first. The ligand graph above
+                # excludes all of them, so adding just `_metals[0]` back
+                # silently dropped the rest: a complex with two Zn centres
+                # came out with one metal and an orphaned ring, which is a
+                # different molecule rather than a cosmetic slip. Each metal
+                # is added with NoImplicit and its own coordination bonds as
+                # DATIVE, in the original atom order so the drawing is stable.
+                for _m in _metals:
+                    _mi = _comb.AddAtom(Chem.Atom(sym[_m]))
+                    _comb.GetAtomWithIdx(_mi).SetNoImplicit(True)
+                    for _j in _nb.get(_m, ()):
+                        if sym[_j] == "H":
+                            continue
+                        try:
+                            _tgt = _heavy.index(_j)
+                        except ValueError:
+                            continue  # ligand on a metal this graph dropped
+                        _comb.AddBond(_mi, _tgt, Chem.BondType.DATIVE)
                 return Chem.MolToSmiles(_comb.GetMol())
     except Exception:
         pass  # exotic metal cases: fall through to the old variants
