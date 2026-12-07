@@ -176,7 +176,30 @@ _GUARD_DEFAULTS = {"guard_max_load_per_core": 1.5,
 #: Two or more members of any run ending on the SAME endpoint error within
 #: this window (same model, same normalised message) is a mass failure: one
 #: event names it, and no new member starts on that model until it clears.
+#:
+#: It is also the window the torn-state marker gets. A marker that is never
+#: dropped refuses every model for ever -- nothing starts, so no member's log
+#: can re-earn a hold, so the marker never clears (measured 2026-12-07: five
+#: ticks on a torn ``{"model_holds": {}}``, ``held()`` still ``holds-unknown``,
+#: no member started). The marker therefore expires after this window and the
+#: notice names the remedy.
 MASS_FAILURE_WINDOW_S = 3600.0
+
+#: The keys the torn-state marker lives in. ``holds_unknown`` is the byte
+#: copy's path (``held`` reads it), ``holds_unknown_at`` when it was stamped
+#: (what the expiry measures) and ``holds_unknown_said`` that a person has
+#: already been told (one notice per tear, not one per pass).
+_UNKNOWN_KEYS = ("holds_unknown", "holds_unknown_at", "holds_unknown_said")
+
+
+class StateWriteFailed(OSError):
+    """The pass could not record its state (a full disk, a read-only root).
+
+    Raised only by :func:`_save`, so ``tick`` can tell a state write that
+    failed (the tick's own answer, with ``held`` naming why) from any other
+    ``OSError`` in the pass, which must not be flattened into "held" and
+    hidden from the loop's log.
+    """
 
 
 def _flag() -> Path:
@@ -217,17 +240,34 @@ def _load() -> dict:
         # The file exists and could not be moved aside either (a full disk,
         # a read-only root). Nothing may be written over it, so the pass
         # runs on empty state and says the holds are unknown.
-        return {"holds_unknown": str(_state_file())}
+        return {"holds_unknown": str(_state_file()),
+                "holds_unknown_at": _now()}
     if aside is not None:
         st = dict(st or {})
         st["holds_unknown"] = str(aside)
+        st["holds_unknown_at"] = _now()
     return st or {}
 
 
 def _save(st: dict) -> None:
     """Write the state so it is never seen half-written (``write_json_atomic``:
-    temporary file, then a rename)."""
-    sf.write_json_atomic(_state_file(), st)
+    temporary file, then a rename).
+
+    A write that cannot happen is reported HERE, as :class:`StateWriteFailed`
+    after an attention item names it: before, any ``OSError`` anywhere in the
+    pass became the tick's ``held`` string with nobody told and the loop's log
+    reduced to ``"held": true`` (measured 2026-12-07: the disk-full row was
+    the one place the reason disappeared)."""
+    try:
+        sf.write_json_atomic(_state_file(), st)
+    except OSError as exc:
+        why = f"the pass could not record its state: {type(exc).__name__}: {str(exc)[:200]}"
+        _attention("session_state",
+                   "Swarm guard cannot write its state: the pass changed nothing"
+                   " further and its holds are not recorded",
+                   why + ". Free space (or make the waves root writable) and the "
+                   "next pass records the state again.")
+        raise StateWriteFailed(str(exc)[:300]) from exc
 
 
 def _now() -> float:
@@ -537,7 +577,20 @@ def clear_stop() -> dict:
             except (wave.WaveError, OSError) as exc:
                 resumed.append({"run": run, "id": tid, "resumed": False,
                                 "error": f"{type(exc).__name__}: {str(exc)[:160]}"})
-    return {"cleared": cleared, "resumed": resumed}
+    # The torn-state marker is a person's to lift too: it is the refusal that
+    # holds every model, and a person clearing the stop has said "go on".
+    state_cleared = False
+    try:
+        st = sf.read_json(_state_file(), default={})
+        if isinstance(st, dict) and any(k in st for k in _UNKNOWN_KEYS):
+            for k in _UNKNOWN_KEYS:
+                st.pop(k, None)
+            _save(st)
+            state_cleared = True
+    except OSError:
+        pass                      # the flag is cleared; the marker ages out
+    return {"cleared": cleared, "resumed": resumed,
+            "state_cleared": state_cleared}
 
 
 def _honeytoken() -> dict:
@@ -609,15 +662,15 @@ def tick(*, start_tasks: bool = True) -> dict:
             return {"runs": {}, "stopped": None, "busy": True}
         try:
             return _tick(start_tasks)
-        except OSError as exc:
-            # A pass that cannot record what it decided (a full disk, a root
-            # gone read-only) must say so and change nothing further. Letting
-            # it escape kills the caller's loop with no record of why; the
-            # answer is the tick's own shape, with ``held`` naming the reason,
-            # so a wrapping loop can tell "nothing to do" from "cannot store".
+        except StateWriteFailed as exc:
+            # Narrowed to the state write on purpose: that is the fault whose
+            # answer is this shape (the pass did its work and cannot record
+            # it), and ``_save`` has already told a person. Any other OSError
+            # is a real failure of the pass and belongs in the loop's log as
+            # one, not flattened into a "held" that reads like a decision.
             return {"runs": {}, "stopped": None, "busy": False,
                     "held": f"the pass could not record its state: {exc}",
-                    "error": f"{exc.__class__.__name__}: {exc}"}
+                    "error": f"{type(exc).__name__}: {exc}"}
 
 
 def _tick(start_tasks: bool) -> dict:
@@ -646,12 +699,20 @@ def _tick(start_tasks: bool) -> dict:
     torn = bool(unknown)
     if torn:
         did["state"] = "corrupt"
-        _attention("session_state",
-                   "Swarm guard state was unreadable: holds re-earned from the "
-                   "members' logs, envelope decided on this pass",
-                   "the tick's own state file did not parse; what it held is not "
-                   f"known and no model is called free until the holds are "
-                   f"re-earned (bytes kept at {unknown})")
+        # One notice per tear, not one per pass: an unreadable state that is
+        # still unreadable on the next tick would otherwise strike a second
+        # time every minute (measured 2026-12-07: five ticks, five notices).
+        if not st.get("holds_unknown_said"):
+            _attention("session_state",
+                       "Swarm guard state was unreadable: holds re-earned from the "
+                       "members' logs, envelope decided on this pass",
+                       "the tick's own state file did not parse; what it held is not "
+                       f"known and no model is called free until the holds are "
+                       f"re-earned (bytes kept at {unknown}). If no member starts, "
+                       "no hold can be re-earned: the marker lifts by itself after "
+                       f"{MASS_FAILURE_WINDOW_S / 60:.0f} min, or now with "
+                       "``wave_clear_stop`` (a person's decision).")
+            st["holds_unknown_said"] = True
         # The marker is NOT dropped here: ``_holds`` drops it once the members'
         # logs have actually re-earned a hold. Dropping it on the strength of
         # this pass alone freed every model when the logs named none (measured
@@ -1236,14 +1297,26 @@ def _holds(state: dict, now: float, lim: dict | None = None) -> dict:
     for model in [m for m, h in holds.items()
                   if h.get("until") and now > float(h["until"])]:
         holds.pop(model)
-    # The torn-state marker lives until this point. A torn file means "what it
-    # held is unknown", and the answer is only good once the members' own logs
-    # have put a hold back (``holds`` is non-empty). With no hold re-earned
-    # there is nothing to replace it with, so it stays and every named model
-    # is refused for another pass rather than silently freed: the field case
-    # was 36 members spending themselves on one HTTP 400.
-    if state.get("holds_unknown") and holds:
-        state.pop("holds_unknown", None)
+    # The torn-state marker. A torn file means "what it held is unknown", and
+    # the answer is only good once the members' own logs have put a hold back
+    # (``holds`` is non-empty). With no hold re-earned there is nothing to
+    # replace it with, and keeping it is what refuses every model -- but a
+    # refusal nothing can lift is a stopped swarm: no member starts, so no
+    # member's log can earn a hold, so the marker never clears (measured
+    # 2026-12-07: five ticks, ``held()`` still ``holds-unknown``). It is
+    # therefore stamped when the tear is seen and EXPIRES after the same
+    # window a mass-failure hold gets; past that, the holds are what the
+    # members' logs say, and a person has been told both the reason and the
+    # remedy (``clear_stop`` lifts it at once).
+    if state.get("holds_unknown"):
+        seen = state.get("holds_unknown_at")
+        try:
+            aged = (now - float(seen)) if seen is not None else 0.0
+        except (TypeError, ValueError):
+            aged = 0.0
+        if holds or aged >= MASS_FAILURE_WINDOW_S:
+            for key in _UNKNOWN_KEYS:
+                state.pop(key, None)
     return holds
 
 
@@ -1361,7 +1434,13 @@ def loop(every_s: float = 60, *, ticks: int = 0, sleep=time.sleep, log=print) ->
                      for r, d in runs.items()}
             log(json.dumps({"t": time.strftime("%Y-%m-%d %H:%M:%S"), "runs": len(runs),
                             "moved": {r: k for r, k in moved.items() if k},
-                            "held": bool(did.get("held")), "busy": bool(did.get("busy")),
+                            "held": bool(did.get("held")),
+                            # The reason, not just the flag: a pass that could
+                            # not store its state said so in ``held`` and the
+                            # log kept only ``true`` (measured 2026-12-07).
+                            "held_why": (did.get("held") if isinstance(
+                                did.get("held"), str) else ""),
+                            "busy": bool(did.get("busy")),
                             "stopped": bool(did.get("stopped")),
                             "stalls": did.get("stalls") or 0,
                             "friction": (did.get("friction") or {}).get("appended", 0)}))

@@ -44,7 +44,6 @@ import time
 import pytest
 
 from delfin.agent.swarm import guard, wave
-from delfin.agent.swarm import mcp_server as M
 
 # --- the stand-in member ---------------------------------------------------
 #
@@ -193,7 +192,6 @@ def test_the_torn_guard_state_keeps_its_bytes_aside(swarm):
     """
     _torn_guard_state(swarm["root"], _MASS)
     before = (swarm["root"] / ".guard.json").read_text()
-    root = swarm["root"]
     guard.tick()
     kept = [p for p in swarm["root"].iterdir() if "unreadable" in p.name]
     assert kept, ("the torn guard state was replaced without keeping its "
@@ -208,30 +206,38 @@ def test_the_torn_guard_state_keeps_its_bytes_aside(swarm):
 
 def test_a_full_disk_on_the_state_write_closes_the_pass_and_says_why(swarm):
     """A write that cannot happen must fail closed: the pass refuses and names
-    the reason, and the holds already on disk are still there.
+    the reason, a person is told, and the holds already on disk still stand.
 
-    Injected at the write itself (``ENOSPC``), not at a helper -- that is the
-    fault the goal names, and it is the one that matters, because the state
-    file is what carries the holds into the next process.
+    Injected at the write itself (``ENOSPC`` in
+    ``state_file.write_json_atomic``, the call that actually touches the
+    disk), not at ``guard._save``: a stand-in for the guard's own wrapper
+    proves the wrapper was called, while the fault is the disk refusing the
+    bytes.
 
-    RED on the base: ``tick()`` lets the ``OSError`` escape, so a caller that
-    runs the pass in a loop dies instead of being told the pass could not
+    RED on the base: ``tick()`` let the ``OSError`` escape, so a caller that
+    runs the pass in a loop died instead of being told the pass could not
     record anything.
     """
     import errno
-    real = guard._save
+    from delfin.agent import state_file as sf
 
-    def full(st):
+    told = swarm["told"]
+    real = sf.write_json_atomic
+
+    def full(path, data, **kw):
         raise OSError(errno.ENOSPC, "No space left on device")
 
-    guard._save = full
+    sf.write_json_atomic = full
     try:
         did = guard.tick()
     finally:
-        guard._save = real
+        sf.write_json_atomic = real
     assert did.get("held") or did.get("error"), (
         f"a tick whose state could not be written reported a clean pass: {did}")
     assert "space" in json.dumps(did).lower() or "OSError" in json.dumps(did), did
+    assert any("state" in str(t.get("title", "")).lower() for t in told), (
+        "the disk-full pass told nobody: the reason lived only in the answer "
+        f"a wrapping loop reduces to 'held: true' ({told})")
 
 
 # =====================================================================
@@ -250,3 +256,78 @@ def test_a_second_tick_while_one_runs_refuses_rather_than_doing_half_a_pass(swar
         assert mine, "the test could not take the tick's lock"
         did = guard.tick()
     assert did.get("busy") is True, did
+
+
+# =====================================================================
+# Fault 1b: a torn state with NO holds must not stop the swarm for ever
+# =====================================================================
+
+def test_a_torn_state_with_no_holds_expires_and_frees_the_models(swarm):
+    """``{"model_holds": {}}`` torn: nothing held, so nothing can re-earn a
+    hold, so a marker that only ``_holds``' "holds is non-empty" branch could
+    drop stayed for ever -- ``held()`` answered ``holds-unknown`` for every
+    model, nothing started, and the marker could never clear because no
+    member ran to fail (measured 2026-12-07: five ticks, still
+    ``holds-unknown``, no member started).
+
+    The marker is stamped when the tear is seen and expires after the
+    mass-failure window; a person is told ONCE, with the remedy, not once
+    per pass.
+
+    RED on the base: after the expiry window ``guard.held("modelY")`` still
+    answers ``holds-unknown``.
+    """
+    root = swarm["root"]
+    root.mkdir(parents=True, exist_ok=True)
+    # Torn, and carrying no hold: the state a kill leaves on a quiet swarm.
+    (root / ".guard.json").write_text('{"model_holds": {}, "outs')
+
+    first = guard.tick()
+    assert first.get("state") == "corrupt", first
+    assert guard.held("modelY") == guard.HOLD_UNKNOWN, (
+        "the tear was not marked at all: the very pass that lost the holds "
+        "called every model free")
+
+    # Still inside the window: the refusal stands (that is the point of it).
+    guard.tick()
+    assert guard.held("modelY") == guard.HOLD_UNKNOWN
+
+    # Past the window the marker expires: a refusal nothing can lift would
+    # otherwise leave no model free for the life of the waves root.
+    state = json.loads((root / ".guard.json").read_text())
+    state["holds_unknown_at"] = time.time() - guard.MASS_FAILURE_WINDOW_S - 1
+    (root / ".guard.json").write_text(json.dumps(state))
+
+    expired = guard.tick()
+    assert guard.held("modelY") is None, (
+        f"a torn state with no holds still refuses every model after the "
+        f"window: {expired.get('model_holds')}")
+    assert "holds_unknown" not in json.loads((root / ".guard.json").read_text())
+
+    # Told once about the tear, with the remedy; not once per pass.
+    notes = [t for t in swarm["told"] if "unreadable" in t["title"].lower()]
+    assert len(notes) == 1, f"the tear was reported {len(notes)} times: {notes}"
+    assert "wave_clear_stop" in notes[0]["detail"], (
+        "the notice does not name the remedy a person can take: "
+        + notes[0]["detail"])
+
+
+def test_clear_stop_lifts_the_torn_state_marker(swarm):
+    """A person clearing the stop clears the marker too: it is the refusal
+    that holds every model, and ``wave_clear_stop`` is how a person says go on.
+
+    RED on the base: ``clear_stop`` answers ``{"cleared": False, "resumed": []}``
+    and the marker is still there, so ``held()`` refuses every model although
+    a person just lifted the stop.
+    """
+    root = swarm["root"]
+    root.mkdir(parents=True, exist_ok=True)
+    (root / ".guard.json").write_text('{"model_holds": {}, "outs')
+    guard.tick()
+    assert guard.held("modelY") == guard.HOLD_UNKNOWN
+
+    out = guard.clear_stop()
+    assert out.get("state_cleared") is True, out
+    assert guard.held("modelY") is None, (
+        "a person cleared the stop and the torn-state marker still refuses "
+        "every model")
