@@ -195,15 +195,44 @@ file this package names, and changing how the duty stages its tree from inside a
 branch the duty judges is the self-certification the landing rules forbid.
 
 
-### 3. "not red on the base" for seven tests — each one is a pin, reason below
+### 3. "not red on the base" for eight tests — each one a pin, reason below
 
-All seven are functions of the **same newly added file**, so on the base the
+Seven are functions of the **same newly added file**, so on the base the
 whole file is absent and every function in it is unmeasurable there. The duty
 copies the file onto base product code, which is the stronger question; on that
 tree one test fails and seven pass, because six are pins of dispatch behaviour
 that the base already has (and must keep), and the seventh is the ratchet on the
 advertised surface. Not one of them claims to demonstrate the fix; the five that
 do are in the red list above.
+
+The eighth is different, and it is the one the duty currently blocks on: it is
+**not** a new test at all. `origin/main` already defines it —
+`git show origin/main:tests/... | grep -c 'def test_every_template_in_the_history_still_validates'`
+→ 1 — and it is green there because the base is green there. My diff changes
+that function's body, so `added_tests` counts it as changed-in-place, and the
+duty's mixture tree then finds it passing on base product code. That is the
+correct measurement of a **repair**, not a claim of new coverage.
+
+- `tests/test_every_control_file_delfin_shipped_still_runs.py::test_every_template_in_the_history_still_validates` — pin: it is a pre-existing test on origin/main that passes there; this bundle repairs it for a tree whose checkout cannot reach the repository's past, so its being green on the base is the starting state, not a measurement of the fix.
+
+Measured for that eighth one, on origin/main's own tree with origin/main's own
+test file (`bash scratch/notred-control.sh`), so the control is the plain one
+and not only the duty's mixture:
+
+```
+=== base's own test file on the base tree (the plain control) ===
+1 skipped in 0.72s
+=== the branch's version of that test on the base tree (the duty's mixture) ===
+1 skipped in 0.71s
+```
+
+A `git archive` copy has no `.git`, so the pre-existing "no repository history
+here" guard skips in both and neither way can be red there. On the real checkout
+the base's own file passes (`31 passed, 1 skipped`) because the walk reaches 121
+commits against 15 fixtures; the branch's file passes for the same reason. That
+is why this id is green on base whichever tree the duty uses, and why it needs a
+reason rather than a red.
+
 
 ```
 $ cd <base tree> && python3 -m pytest tests/test_every_tool_answers_through_the_dispatch.py -p no:randomly -q
@@ -312,6 +341,10 @@ $ python3 -m pytest tests/test_every_tool_answers_through_the_dispatch.py -p no:
 $ python3 -m pytest tests/test_every_control_file_delfin_shipped_still_runs.py -q -rs
 31 passed, 1 skipped in 2.87s
   (the skip is the pre-existing one at line 68, a template shipped broken)
+
+$ python3 -m pytest tests/test_every_tool_answers_through_the_dispatch.py \
+                      tests/test_every_control_file_delfin_shipped_still_runs.py -q -p no:randomly
+43 passed, 1 skipped in 3.74s
 
 $ python3 -m pytest tests/test_gh1_guard_selection_identity_guards.py -q
 3 passed in 2.57s
