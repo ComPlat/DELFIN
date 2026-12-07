@@ -4,9 +4,10 @@ This is the FIRST domain, not the framework. Every class below is a dataclass
 built out of :mod:`delfin.ontology.core` types -- an Entity carries its
 provenance relations, a Property carries Quantities -- and is declared to a
 :class:`~delfin.ontology.core.registry.Registry` the same way an unrelated
-domain's classes are. ``tests/test_ontology_core_is_domain_neutral.py``
-registers a non-chemical domain through that same registry; if core ever needs
-a line for chemistry, that test is what fails.
+domain's classes are. ``test_core_is_domain_neutral`` in
+``tests/test_ontology_core_and_chemistry_pack.py`` constructs a registry under
+a second, non-chemical domain name through that same class; if core ever needs
+a line for chemistry, that is where it shows.
 
 The classes are the draft's section 2, and the field names follow the draft's
 table where it names one:

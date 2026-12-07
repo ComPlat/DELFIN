@@ -19,9 +19,10 @@ my kinds, and this is how my vocabulary maps to the standards I recognise.
 
 Nothing here names a domain. A registry is constructed by a domain pack and
 handed the pack's own classes, kinds and rules; the core only knows the
-mechanisms. ``tests/test_ontology_core_is_domain_neutral.py`` builds a second
-registry for a non-chemical domain through this same class and fails if a
-change to core is needed to admit it.
+mechanisms. ``test_core_is_domain_neutral`` in
+``tests/test_ontology_core_and_chemistry_pack.py`` constructs a registry under
+a second, non-chemical domain name and seals it, so a change to core that a
+new domain needed would be caught there.
 
 Derivation is deliberately a SUBSET of JSON Schema
 =================================================

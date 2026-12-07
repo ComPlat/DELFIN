@@ -15,8 +15,8 @@ names are used for the fields -- ``derived_from`` is ``wasDerivedFrom``,
 a rename and not an interpretation.
 
 Nothing here names chemistry: a Git commit is an Entity, a test run is an
-Activity and a build machine is an Agent just as readily, which is what
-``tests/test_ontology_core_is_domain_neutral.py`` registers to prove.
+Activity and a build machine is an Agent just as readily; nothing in this
+module could tell the two domains apart.
 
 Why the three types carry no required fields beyond an id
 =========================================================
