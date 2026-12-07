@@ -424,10 +424,10 @@ def scrub_secrets_certified(
         # Asked separately -- the values here, the completeness by a second
         # lookup -- a store that changed in between handed this caller the
         # values of one store and the completeness of another. Measured on
-        # the base with a store damaged on its reads: an empty value list
-        # (so nothing to remove) with ``certified`` True, i.e. the held key
-        # returned in clear and reported clean
-        # (tests/test_hsr_one_read_of_the_held_secrets.py).
+        # the base with a store unreadable during the first lookup and readable
+        # for the second: an empty value list (so nothing to remove) with
+        # ``certified`` True, i.e. the held key returned in clear and reported
+        # clean (tests/test_hsr_one_read_of_the_held_secrets.py).
         try:
             from .web_tools import _known_secret_values
             exact_values = _known_secret_values()

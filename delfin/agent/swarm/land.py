@@ -1199,8 +1199,9 @@ def _harness_secrets() -> tuple[list[str], bool]:
     Asked as two lookups it also failed open, one step later: the values came
     from one read and ``complete`` from another, so a store that changed
     between them handed this caller the values of one store and the
-    completeness of the other. Measured on the base with a store damaged on
-    its reads: an empty value list with ``complete`` True
+    completeness of the other. Measured on the base with a store unreadable
+    during the first lookup and readable for the second: an empty value list with
+    ``complete`` True
     (tests/test_hsr_one_read_of_the_held_secrets.py). ``web_tools`` makes the
     one call (``credentials.held_secret_values_complete``) and its answer
     carries the reason in ``problem``. Never raises, never printed.

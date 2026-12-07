@@ -409,8 +409,8 @@ def append(
     their value. The record becomes the next link of the hash chain
     (``prev``; see the module docstring). A failure never blocks or
     breaks the tool path it observes, and is not silent either: the
-    first one of a process records a blocked ``audit_write_failed``
-    security event.
+    first one per log and error type records a blocked
+    ``audit_write_failed`` security event.
     """
     path = Path(log_path or _default_log_path())
     now = _now()

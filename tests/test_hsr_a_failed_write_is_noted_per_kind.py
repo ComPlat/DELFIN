@@ -11,7 +11,7 @@ Semantics: ``security_events.record_once(key, kind, tool, detail)`` exists for
         implementation beside it: a process-global boolean with no key, so the
         first failed write of a process suppressed every different one after
         it -- a second, different log that could not be written was never
-        named at all. Measured on the base in ``scratch/PR.md``.
+        named at all. Measured on the base.
 
 Run: python -m pytest tests/test_hsr_a_failed_write_is_noted_per_kind.py -q
 """
@@ -69,7 +69,7 @@ def test_two_different_failed_writes_are_named_apart(tmp_path):
     assert len(notes) == 2, (
         "a second, different log that could not be written was not named: "
         f"{notes}")
-    assert any("a" in n for n in notes) and any("b" in n for n in notes), notes
+    assert any(str(first) in n for n in notes) and any(str(second) in n for n in notes), notes
 
 
 def test_the_same_failed_write_is_still_named_once(tmp_path):
