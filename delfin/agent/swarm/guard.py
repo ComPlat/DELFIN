@@ -637,15 +637,25 @@ def _tick(start_tasks: bool) -> dict:
     # and a host that is outside NOW has already had its second chance. The
     # share sparing below still applies, so a host that is busy with other
     # work is spared rather than stopped.
-    torn = bool(st.get("corrupt"))
+    # ``_load`` marks a torn file with ``holds_unknown`` (the quarantine path),
+    # not with a ``corrupt`` flag it never sets: reading ``corrupt`` here made
+    # this whole block unreachable, so the notice a person needs was never sent
+    # and the envelope floor below never applied (measured 2026-12-07: a corrupt
+    # state was repaired without a word to anyone).
+    unknown = str(st.get("holds_unknown") or "")
+    torn = bool(unknown)
     if torn:
         did["state"] = "corrupt"
         _attention("session_state",
                    "Swarm guard state was unreadable: holds re-earned from the "
                    "members' logs, envelope decided on this pass",
-                   "the tick's own state file did not parse; its bytes are kept "
-                   "beside it as a .corrupt file")
-        st.pop("corrupt", None)
+                   "the tick's own state file did not parse; what it held is not "
+                   f"known and no model is called free until the holds are "
+                   f"re-earned (bytes kept at {unknown})")
+        # The marker is NOT dropped here: ``_holds`` drops it once the members'
+        # logs have actually re-earned a hold. Dropping it on the strength of
+        # this pass alone freed every model when the logs named none (measured
+        # 2026-12-07: the tick lifted a mass-failure hold it had not rebuilt).
     flag = _flag()
     if flag.exists():
         for run in wave.runs():
@@ -1226,6 +1236,14 @@ def _holds(state: dict, now: float, lim: dict | None = None) -> dict:
     for model in [m for m, h in holds.items()
                   if h.get("until") and now > float(h["until"])]:
         holds.pop(model)
+    # The torn-state marker lives until this point. A torn file means "what it
+    # held is unknown", and the answer is only good once the members' own logs
+    # have put a hold back (``holds`` is non-empty). With no hold re-earned
+    # there is nothing to replace it with, so it stays and every named model
+    # is refused for another pass rather than silently freed: the field case
+    # was 36 members spending themselves on one HTTP 400.
+    if state.get("holds_unknown") and holds:
+        state.pop("holds_unknown", None)
     return holds
 
 
