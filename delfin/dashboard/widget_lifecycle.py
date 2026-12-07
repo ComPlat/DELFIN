@@ -15,7 +15,7 @@ sent again when a page reopens the session (widget_state_wait).
 
 from __future__ import annotations
 
-from typing import Iterable, Iterator
+from collections.abc import Iterable, Iterator
 
 
 def _subtree(widget) -> Iterator:
@@ -41,7 +41,9 @@ def close_dropped(old: Iterable, new: Iterable) -> int:
     Only for rows a list built for itself: a widget that also sits
     somewhere else on the page must not be in *old*. Anything reachable
     from *new* is kept, so a row that moves, or a Layout two rows share,
-    survives the swap.
+    survives the swap. A container whose rows are owned elsewhere (the
+    session list shows the running panel's rows) therefore assigns its
+    children without closing them; whoever owns the row closes it.
     """
     keep = {id(w) for root in new for w in _subtree(root)}
     closed = 0

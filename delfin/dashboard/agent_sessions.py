@@ -26,7 +26,7 @@ from typing import Any, Callable, Optional
 import ipywidgets as widgets
 
 from delfin.dashboard import agent_window as _agent_window
-from delfin.dashboard.widget_lifecycle import replace_children
+from delfin.dashboard.widget_lifecycle import close_dropped, replace_children
 
 _OPEN_SESSIONS_PATH = Path.home() / ".delfin" / "agent_open_sessions.json"
 # Each open session is a full agent tab with its own engine and timers.
@@ -2613,11 +2613,20 @@ class RunningPanel:
         self._ordered = ordered
         seen_ids = {r["sessionId"] for r in rows}
         for sid in [s for s in self._rows if s not in seen_ids]:
-            self._rows.pop(sid, None)
-            for widgets_of in (self.buttons, self.stops, self.confirms, self.confirm_yes,
-                               self.confirm_no):
+            row = self._rows.pop(sid, None)
+            for widgets_of in (self.buttons, self.stops, self.confirms,
+                               self.confirm_yes, self.confirm_no):
                 widgets_of.pop(sid, None)
-        replace_children(self.list_box, children)
+            # The row is the panel's own: nobody else hands it out, so it is
+            # closed here, where it is forgotten.
+            if row is not None:
+                close_dropped([row["box"]], [])
+        # Plain assignment: the rows and the "Headless runs" separator in
+        # this box are the panel's cache and the session list shows them
+        # too. Closing what this box no longer shows would take a cached
+        # row (or the separator) with it, and the next render would put the
+        # dead widget back on the page.
+        self.list_box.children = tuple(children)
         self.empty.layout.display = "none" if rows else ""
         count = f"{needs} need{'s' * (needs == 1)} you" if needs else ""
         if self.count.value != count:
@@ -3365,7 +3374,14 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
             for row in running_panel.ordered():
                 (running if row["running"] else stopped).append(row["box"])
             children = running + stopped
-            replace_children(list_box, children)
+            # Plain assignment, deliberately: a running panel's row is the
+            # panel's own (``_rows``, and its pop loop closes it when the
+            # service drops the session) and a session record's row is the
+            # record's. Closing what this box no longer shows would close a
+            # row that is only out of the list because its session is open
+            # here, and the panel would hand the dead row back on the next
+            # render ('NoneType' object has no attribute 'comm_id').
+            list_box.children = tuple(children)
 
     running_panel.on_render = lambda: _render_list()
 
@@ -5074,7 +5090,9 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
         """The folder Start uses: the box shows it. Gone into a folder,
         the suggestions of what was typed are done with."""
         _set_box(path)
-        path_suggest.children = ()
+        # The rows were built for what was typed, so they are closed, not
+        # only taken out of children.
+        replace_children(path_suggest, ())
         view["suggested"] = None
 
     def _set_box(path: str) -> None:
@@ -5083,8 +5101,6 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
             workdir_box.value = path
         finally:
             view["browser_sets"] = False
-        replace_children(path_suggest, ())
-        view["suggested"] = None
         _mark_selected()
 
     def _choose_row(button, path: str) -> None:

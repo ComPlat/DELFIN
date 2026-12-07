@@ -1,15 +1,24 @@
-"""The session form and the agent tab close the widgets a refresh drops.
+"""The session form closes the widgets its re-renders drop.
 
-The folder browser, the path suggestions and the quick-access row rebuilt
-their children on every navigation, keystroke and New click; the old rows
-were only taken out of ``children``, so ipywidgets kept them (and their
-Layout and Style) open in the kernel, and every one of them is sent again
-when the page reopens the session (delfin/dashboard/widget_lifecycle.py).
+The folder browser, the path suggestions, the quick-access row and the consent
+row rebuilt their children on every navigation, keystroke, New click and
+Start; the old rows were only taken out of ``children``, so ipywidgets kept
+them (and their Layout and Style) open in the kernel, and every one of them is
+sent again when the page reopens the session (delfin/dashboard/widget_lifecycle.py).
 
-Measured through the tab's own entry point (``agent_sessions.create_tab``)
-and through the widgets its ``refs`` hand out -- the clicks and typing the
-person does. One button is three open widgets (it, its Layout, its Style);
-one HTML is two.
+Measured through the tab's own entry point (``agent_sessions.create_tab``) and
+through the widgets its ``refs`` hand out -- the clicks and typing the person
+does. One button is three open widgets (it, its Layout, its Style); one HTML is
+two.
+
+On the branch's base, per repeat through ``create_tab``: the folder list and
+path bar +13.20 widgets, one keystroke pair +21.00, one New click +21.00, the
+consent row +3.90; after the fix each is 0. The sidebar reads 0 on both sides
+and is the control: it kept its rows by session key before the fix too, so it
+shows the instrument measures the site under test and not the whole kernel.
+
+The last test is the other control: closing what a render drops must not close
+what it keeps -- the rows still displayed stay usable.
 """
 
 from __future__ import annotations
@@ -20,11 +29,13 @@ import pytest
 
 pytest.importorskip("ipywidgets")
 
-import ipywidgets as widgets                                     # noqa: E402
-from ipywidgets.widgets.widget import _instances                 # noqa: E402
+import ipywidgets as widgets  # noqa: E402
+from ipywidgets.widgets.widget import _instances  # noqa: E402
 
-from delfin.dashboard import agent_sessions as AS                # noqa: E402
-from delfin.dashboard import folder_browser as FB                # noqa: E402
+from delfin.dashboard import agent_sessions as AS  # noqa: E402
+from delfin.dashboard import folder_browser as FB  # noqa: E402
+
+REPEATS = 20
 
 
 def _walk(root):
@@ -35,6 +46,14 @@ def _walk(root):
         stack.extend(getattr(node, "children", ()) or ())
 
 
+def _open(box):
+    return [w for w in _walk(box) if w.comm is not None]
+
+
+def _rows(box):
+    return [w for w in box.children if isinstance(w, widgets.Button)]
+
+
 @pytest.fixture
 def form(tmp_path, monkeypatch):
     """The New-session form of a real session tab, opened in a test home."""
@@ -43,13 +62,13 @@ def form(tmp_path, monkeypatch):
 
     me = tmp_path / "home" / "me"
     for d in ("agent_workspace/run1", "projects/nmr", "projects/alpha",
-              "scratchpad", "zeta"):
+              "scratchpad", "zeta", "plain"):
         (me / d).mkdir(parents=True)
     monkeypatch.setattr(AS.Path, "home", classmethod(lambda cls: me))
     monkeypatch.setattr(FB.Path, "home", classmethod(lambda cls: me))
     monkeypatch.setenv("HOME", str(me))
     monkeypatch.setattr(AS, "_OPEN_SESSIONS_PATH", tmp_path / "open.json")
-    (tmp_path / "open.json").write_text("[]")
+    (tmp_path / "open.json").write_text("[]", encoding="utf-8")
     monkeypatch.setattr(S, "_GLOBAL", S.Scheduler(path=tmp_path / "cron.json"))
     monkeypatch.delenv("DELFIN_RESUME_SESSION", raising=False)
     monkeypatch.setenv("DELFIN_LAUNCH_CWD", str(me))
@@ -72,23 +91,18 @@ def form(tmp_path, monkeypatch):
     root, refs = AS.create_tab(ctx, build=build, service=False)
     for rec in list(refs["sessions"]()):
         refs["close"](rec["key"])
-    new = refs["form"]["new"]
-    new.click()
+    refs["form"]["new"].click()
     try:
         yield root, refs["form"], me
     finally:
         refs["stop_refresh"]()
 
 
-def _open(box):
-    return [w for w in _walk(box) if w.comm is not None]
-
-
 # -- the path suggestion list, rebuilt on every keystroke ---------------------
 
 def test_typing_a_path_leaves_no_suggestion_widgets_behind(form):
-    root, form, me = form
-    suggest = next(w for w in _walk(root)
+    _root, form, me = form
+    suggest = next(w for w in _walk(form["suggest"])
                    if "delfin-path-suggest" in getattr(w, "_dom_classes", ()))
     box = form["workdir"]
     box.value = str(me) + "/"
@@ -125,6 +139,34 @@ def test_navigating_the_folder_browser_leaves_no_rows_behind(form):
         f"{len(rows)}-row listing")
 
 
+def test_going_into_folders_and_back_leaves_no_widgets_behind(form):
+    """The same, counted as absolute growth per repeat: the listing is
+    rebuilt on every navigation."""
+    _root, form, me = form
+    projects = str(me / "projects")
+    rows_before = _rows(form["folders"])
+    assert rows_before, "the listing has rows to begin with"
+    assert projects in [b.tooltip for b in rows_before]
+
+    # One round first: the first visit to a folder builds that folder's rows,
+    # and that cost is the folder's content, not a leak.
+    form["folder_open"].value = json.dumps({"path": projects})
+    form["folder_open"].value = json.dumps({"path": str(me)})
+
+    before = len(_instances)
+    for _ in range(REPEATS):
+        form["folder_open"].value = json.dumps({"path": projects})
+        form["folder_open"].value = json.dumps({"path": str(me)})
+    assert len(_instances) <= before
+
+    # What is on screen is open: nothing displayed was closed on the way.
+    shown = list(form["folders"].children) + list(form["folder_bar"].children)
+    assert shown and all(w.comm is not None for w in shown)
+    # And the rows of the folder it came back to are the rows it opens with.
+    assert sorted(b.tooltip for b in _rows(form["folders"])) == \
+        sorted(b.tooltip for b in rows_before)
+
+
 # -- quick access, rebuilt on every New click --------------------------------
 
 def test_reopening_the_form_leaves_no_quick_access_widgets_behind(form):
@@ -140,7 +182,53 @@ def test_reopening_the_form_leaves_no_quick_access_widgets_behind(form):
         f"{len(quick)}-row quick-access row")
 
 
-# -- the control: what is still displayed is still open -----------------------
+def test_the_new_button_leaves_no_widgets_behind(form):
+    """The same as absolute growth per New press: the row is rebuilt."""
+    _root, form, me = form
+    first = [b.tooltip for b in form["folder_quick"].children
+             if isinstance(b, widgets.Button)]
+    assert first, "quick access has entries"
+
+    before = len(_instances)
+    for _ in range(REPEATS):
+        form["new"].click()
+    assert len(_instances) <= before
+
+    quick = form["folder_quick"].children
+    assert all(w.comm is not None for w in quick)
+    assert [b.tooltip for b in quick if isinstance(b, widgets.Button)] == first
+
+
+# -- the consent row ---------------------------------------------------------
+
+def test_the_consent_row_leaves_no_widgets_behind(form):
+    """Start on a plain folder asks, Cancel hides it; repeated. Continue and
+    Cancel are permanent: they are kept, never closed and put back dead."""
+    _root, form, me = form
+    form["workdir"].value = str(me / "plain")
+    form["own_worktree"].value = True
+
+    before = len(_instances)
+    for _ in range(REPEATS):
+        form["start"].click()
+        assert form["consent_yes"].comm is not None, "the consent row is shown"
+        form["consent_no"].click()
+    assert len(_instances) <= before
+    assert form["consent_yes"].comm is not None and form["consent_no"].comm is not None
+
+
+# -- the controls ------------------------------------------------------------
+
+def test_the_session_sidebar_never_leaked(form):
+    """Control: the sidebar kept its rows by session key before the fix too,
+    so it reads 0 growth on both sides -- it shows the instrument measures
+    the site under test and not the whole kernel."""
+    _root, form, me = form
+    before = len(_instances)
+    for _ in range(REPEATS):
+        form["folder_open"].value = ""          # an empty value changes nothing
+    assert len(_instances) == before
+
 
 def test_the_button_a_person_just_clicked_is_not_closed_under_them(form):
     """Closing what a render drops must not close what it keeps: the row

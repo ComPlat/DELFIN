@@ -21,8 +21,8 @@ import pytest
 
 pytest.importorskip("ipywidgets")
 
-import ipywidgets as widgets                                     # noqa: E402
-from ipywidgets.widgets.widget import _instances                 # noqa: E402
+import ipywidgets as widgets  # noqa: E402
+from ipywidgets.widgets.widget import _instances  # noqa: E402
 
 
 def _live() -> int:
@@ -47,7 +47,6 @@ def _button(root, description: str):
 
 def _panel():
     """A BranchPanel over a fixed twelve-branch list, no repository."""
-    from delfin.dashboard import branch_list as BL
     from delfin.dashboard.branch_panel import BranchPanel
 
     panel = BranchPanel("", synchronous=True,
