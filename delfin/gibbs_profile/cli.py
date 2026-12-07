@@ -142,9 +142,9 @@ def _check(args) -> int:
     from delfin.gibbs_profile.discover import discover_records
     from delfin.gibbs_profile.energies import build_profile
 
-    route = _load_route(Path(args.route))
     problems: list[str] = []
     try:
+        route = _load_route(Path(args.route))
         records = discover_records(Path(route.root))
         build_profile(route, records, allow_missing=False)
     except GibbsProfileError as exc:
