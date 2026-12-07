@@ -109,7 +109,7 @@ would miss it, which is how two of these were once reported as unused.
 | `IMAG_sp_energy_window` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/imag.py`, `delfin/tools/workflows.py` (+1 more) |
 | `IMAG_optimize_candidates` | own name | `delfin/imag.py`, `delfin/workflow_connectivity.py` |
 | `IMAG_max_rounds` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/imag.py`, `delfin/tools/workflows.py` (+2 more) |
-| `method` | own name | `delfin/agent/api_client.py`, `delfin/agent/bench_ab.py`, `delfin/agent/briefing.py`, `delfin/agent/calc_budget.py` (+94 more) |
+| `method` | own name | `delfin/agent/api_client.py`, `delfin/agent/bench_ab.py`, `delfin/agent/briefing.py`, `delfin/agent/calc_budget.py` (+96 more) |
 | `calc_initial` | own name | `delfin/cli.py`, `delfin/cli_imag.py`, `delfin/cli_report.py`, `delfin/common/control_validator.py` (+7 more) |
 | `oxidation_steps` | own name | `delfin/cli.py`, `delfin/cli_imag.py`, `delfin/cli_report.py`, `delfin/common/control_validator.py` (+7 more) |
 | `reduction_steps` | own name | `delfin/cli.py`, `delfin/cli_imag.py`, `delfin/cli_report.py`, `delfin/common/control_validator.py` (+7 more) |
@@ -157,7 +157,7 @@ would miss it, which is how two of these were once reported as unused.
 | `ESD_modus` | own name | `delfin/common/control_validator.py`, `delfin/config.py`, `delfin/doc_server/calc_indexer.py`, `delfin/esd_input_generator.py` (+6 more) |
 | `ESD_T1_opt` | own name | `delfin/common/control_validator.py`, `delfin/config.py`, `delfin/esd_input_generator.py`, `delfin/tools/workflows.py` (+1 more) |
 | `ESD_frequency` | own name | `delfin/esd_input_generator.py`, `delfin/esd_module.py`, `delfin/tools/esd_opi.py`, `delfin/workflow_connectivity.py` |
-| `states` | own name | `delfin/agent/api_client.py`, `delfin/agent/chat_plots.py`, `delfin/agent/generate_fact_tasks.py`, `delfin/agent/office.py` (+13 more) |
+| `states` | own name | `delfin/agent/api_client.py`, `delfin/agent/chat_plots.py`, `delfin/agent/generate_fact_tasks.py`, `delfin/agent/office.py` (+15 more) |
 | `ISCs` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/config.py`, `delfin/esd_module.py` (+3 more) |
 | `ICs` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/config.py`, `delfin/esd_module.py` (+3 more) |
 | `emission_rates` | own name | `delfin/common/control_validator.py`, `delfin/config.py`, `delfin/dashboard/tab_help.py`, `delfin/esd_module.py` (+4 more) |

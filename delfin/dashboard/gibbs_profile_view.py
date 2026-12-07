@@ -15,6 +15,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import ipywidgets as widgets
 
+from delfin.dashboard import output_guard
 from delfin.dashboard.molecule_viewer import js_string_literal
 from delfin.gibbs_profile.types import Kind, Pathway, Profile
 
@@ -187,7 +188,7 @@ class ProfileView:
         self.pause.on_click(self._on_pause)
         self.amplitude.observe(self._on_amplitude, names='value')
         controls = widgets.HBox([self.play, self.pause, self.amplitude])
-        viewer_out = widgets.Output(layout=widgets.Layout(
+        viewer_out = output_guard.guarded_output(layout=widgets.Layout(
             width='100%', height='420px', overflow='hidden'))
         viewer_out.add_class('gibbs-profile-viewer-output')
         self.widget = widgets.VBox([
