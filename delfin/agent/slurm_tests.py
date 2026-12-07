@@ -157,7 +157,14 @@ def build_job(
     # git archive resolves pathspecs against the CURRENT directory, so the
     # job script (which runs from the run dir, not the repo) must anchor
     # every repo path absolutely: an absolute repo path plus explicit cd.
-    repo = str(Path(repo).resolve())
+    #
+    # Resolve BEFORE the allow-list, never after: ``_SAFE_PATHLD`` rejects
+    # whitespace, which is exactly the character a symlink target can carry.
+    # A directory named "evil\ntouch PWNED #" is allowed as a link NAME and
+    # would be validated clean, and only ``resolve()`` turns it into the
+    # name that lands on the script's command line. So the order is
+    # resolve -> validate the RESOLVED value -> quote it.
+    repo = _require(_SAFE_PATHLD, str(Path(repo).resolve()), "repo")
 
     # shell-quote everything that crosses into bash. Values are already
     # allow-listed above (no whitespace or metacharacter), so this is strict
@@ -201,9 +208,16 @@ def build_job(
         "# copy the repo at the given ref onto node-local disk via git archive.",
         "# --format=tar: modern git writes pax format, whose extended headers",
         "# (pax_global_header entries) older node tar rejects outright",
-        "# (\"This does not look like a tar archive\"), leaving the staging dir",
-        "# empty and pytest failing with file-not-found (job 9159624/9159875).",
-        f'cd {q_repo} && git archive --format=tar {q_ref} -- "tests" "delfin" "pyproject.toml" "setup.py" 2>/dev/null | tar -x -C "$LOCAL" || cd {q_repo} && git archive --format=tar {q_ref} | tar -x -C "$LOCAL"',
+        '# ("This does not look like a tar archive"), leaving the staging dir',
+        "# empty and the run failing with file-not-found (job 9159624/9159875).",
+        # One brace group around BOTH archives. `cd R && A | tar || cd R &&
+        # B | tar` parses as ((cd R && A) | tar) || ((cd R && B) | tar): the
+        # fallback is a sequence of its own, so it runs every time the first
+        # pipeline fails ANYWHERE -- and the first archive always "fails"
+        # when the pathspecs are absent. The full-archive run then overwrote
+        # the staged tree the narrow one had just written. The group makes
+        # the second archive the fallback of the first and nothing else.
+        f"cd {q_repo} && {{ git archive --format=tar {q_ref} -- \"tests\" \"delfin\" \"pyproject.toml\" \"setup.py\" 2>/dev/null | tar -x -C \"$LOCAL\" || git archive --format=tar {q_ref} | tar -x -C \"$LOCAL\"; }}",
         "",
         "# stage the interpreter's venv node-local (never run children from HOME)",
         'PYTHON_BIN=${PYTHON_BIN:-"' + q_python + '"}',
@@ -217,13 +231,14 @@ def build_job(
         '# checkout regardless of cwd (proven on job 9165426: pytest from',
         '# the staged tree still imported the main checkout, which lacks',
         "# the branch's code and produced NameErrors).  PYTHONPATH=$LOCAL",
-        '# puts the staged tree ahead of the editable finder.',
-        'PYTHONPATH="$LOCAL"',
-        'export PYTHONPATH',
+        '# puts the staged tree ahead of the editable finder. Given as a',
+        '# per-command environment PREFIX, not an `export`: an export would',
+        '# be inherited by every later command in the script, so the staged',
+        '# tree would outlive the pytest run it was staged for.',
         "cd \"$LOCAL\"",
         f"TESTS=({quoted_paths})",
         'set +e',
-        '"$STAGE_PYTHON" -m pytest -q "${TESTS[@]}" > "$LOCAL/pytest.log" 2>&1',
+        'PYTHONPATH="$LOCAL" "$STAGE_PYTHON" -m pytest -q "${TESTS[@]}" > "$LOCAL/pytest.log" 2>&1',
         'RC=$?',
         'set -e',
         "",
