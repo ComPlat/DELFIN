@@ -21,6 +21,18 @@ flag is ignored and the decision is taken) and no ``stalls`` key in a report
 row. The control case (no flag) passes on both trees and pins that an ordinary
 interval is decided exactly as before.
 
+Three of the cases are written so that they would still fail on an
+implementation whose first window after a clear starts at the stop's START.
+Those live in ``test_a_settle_moves_the_window_past_a_stop.py``, which the base
+does not hold -- so they are red there because they are absent, and red again
+when copied onto it, which is what the land gate requires of this package's
+evidence.
+
+A word on what each case HERE is. A PIN passes on main's own copy of the module
+and shows the change did not break something. A PROOF is red there for the
+reason it names and shows the change. The file's own cases are all red on main
+except the no-flag control, and each says which it is.
+
 Nothing here reads this machine's state: the waves root, the capacity state,
 the audit file and the turn-metrics directory are all under ``tmp_path``, the
 settings come from the test, and no member process is started.
@@ -30,14 +42,10 @@ from __future__ import annotations
 import json
 
 import pytest
-
-from delfin.agent.swarm import capacity, wave
-
-#: The full fixture (members, turn records, member logs, a test clock) the
-#: stop-interval tests need, plus the two helpers they share with it. Named
-#: ``rich_swarm`` so it cannot shadow the small local ``swarm`` fixture below.
 from test_swarm_capacity_holds_where_it_is_read import (  # noqa: E402,F401
     M_A,
+)
+from test_swarm_capacity_holds_where_it_is_read import (  # noqa: E402,F401
     swarm as _rich_swarm_fixture,
 )
 from test_the_cap_counts_the_stalls_a_member_retried_through import (  # noqa: E402,F401
@@ -45,6 +53,19 @@ from test_the_cap_counts_the_stalls_a_member_retried_through import (  # noqa: E
     _models,
     _zero_byte,
 )
+
+from delfin.agent.swarm import capacity, wave
+
+#: The full fixture (members, turn records, member logs, a test clock) the
+#: stop-interval tests need, plus the two helpers they share with it. Named
+#: ``rich_swarm`` so it cannot shadow the small local ``swarm`` fixture below.
+#:
+#: The alias is load-bearing rather than unused: a fixture is registered under
+#: the name it is BOUND to in this module, so ``swarm as _rich_swarm_fixture``
+#: is what makes ``getfixturevalue("_rich_swarm_fixture")`` resolve -- plain
+#: ``swarm`` would be shadowed by the small fixture defined below, and the two
+#: imports of one module are kept apart because the sorted form of an
+#: ``as``-import is its own statement.
 
 
 @pytest.fixture()
@@ -101,13 +122,12 @@ def test_a_stop_means_no_cap_is_decided_and_nothing_is_written(swarm):
     """Under the flag the decision refuses and leaves the state and the audit
     file exactly as they were.
 
-    PIN, GREEN ON BASE AND BRANCH: the base's ``capacity.held()`` already
-    refuses the decision, so this case holds the behaviour the change must not
-    lose rather than showing the change. Measured on an untouched base copy with
-    this file: it passes there (4 passed, with the three others below). What the
-    base does NOT do is bound the next window to the stop -- that is the claim,
-    and it is
-    ``test_the_interval_a_stop_hid_is_not_judged_afterwards`` that shows it."""
+    PROOF, RED ON MAIN: main's ``capacity`` has no ``held()`` at all -- the
+    flag is never read, so a stopped swarm is decided and a cap moves. Measured
+    on an untouched copy of main with this file: ``AttributeError: module
+    'delfin.agent.swarm.capacity' has no attribute 'held'`` at the first
+    assertion below. (The docstring here used to call this a pin that passes on
+    the base; that was wrong, and it is corrected.)"""
     _seed_cap(swarm, "m-a", 40)
     before = (swarm["root"] / ".capacity.json").read_text()
     _flag(swarm)
@@ -119,26 +139,29 @@ def test_a_stop_means_no_cap_is_decided_and_nothing_is_written(swarm):
     assert (swarm["root"] / ".capacity.json").read_text() == before
     assert not (swarm["root"] / "capacity.jsonl").exists(), \
         "a decision row was appended while the swarm was stopped"
-    # The clock the last real decision wrote is untouched, and that is exactly
-    # why the window cannot be left to it: the next judged pass would start at
-    # this `at` and measure across the WHOLE stop, charging the swarm for an
-    # outage it was told not to judge. `decide` therefore records the stop's
-    # own clock in `.capacity.stopped` and starts the next window there; see
-    # test_the_interval_a_stop_hid_is_not_judged_afterwards.
+    # The clock the last real decision wrote is untouched WHILE THE FLAG IS UP,
+    # and that is exactly why the window cannot be left to it: read straight
+    # across the stop and the swarm is charged for an outage it was told not to
+    # judge. The stop's own interval is closed by the pass that finds the flag
+    # gone (`_settle_stop`), which is what
+    # test_the_interval_a_stop_hid_is_not_judged_afterwards measures.
     assert json.loads(before)["at"] == (swarm["clock"]["now"] - 3600.0)
 
 
 def test_the_interval_a_stop_hid_is_not_judged_afterwards(rich_swarm):
-    """The stop's own evidence is never measured, not even on the first pass
-    after the flag is lifted.
+    """The stop's own evidence is never measured: probe (b), the normal case.
 
-    The shape from the review: past the floor at 8 live, evidence that would
-    lower the cap arrives DURING the stop, an hour passes, a person clears the
-    flag. The base leaves the clock where the last real decision wrote it and
-    holds, so the next pass measures ``since=at`` across the whole stop and
-    charges the swarm for the outage -- cap 16 -> 8 on numbers the rule said
-    not to judge. GREEN: the held pass records the stop's own clock and the
-    next window starts there, so the stop's evidence is excluded.
+    The evidence is written BETWEEN two held passes -- a member keeps writing
+    while the guard ticks during a stop, and `friction.sweep` stamps a row with
+    the clock of the pass that READS it. So a line written after the first held
+    pass carries a later clock, and an implementation whose first window after
+    the clear starts at the STOP'S START measures it: the row is inside the
+    window and the cap falls 16 -> 4 on an outage.
+
+    Acutely, the cap here is 16 with 8 live at the floor. Three cut requests
+    after the first held pass meet ``max(2, 8 // 3)``. RED on an implementation
+    that starts the window at the mark; GREEN when the first pass after the
+    clear sweeps at its own clock, writes ``at=now`` and judges nothing.
     """
     swarm = rich_swarm
     swarm["settings"](capacity=dict(ON), model_caps={})
@@ -150,16 +173,32 @@ def test_the_interval_a_stop_hid_is_not_judged_afterwards(rich_swarm):
                       total_ms=1500)
     _flag(swarm)
 
-    # Three members' requests are cut while the swarm is stopped: exactly the
-    # evidence that would meet max(2, 8 // 3) and lower the cap.
-    for tid in tids[:3]:
-        _zero_byte(swarm, tid)
     held = capacity.decide()
     assert held["decision"] == "held", held
 
-    swarm["advance"](3600)                 # the hour the outage lasted
+    # THE ORDERING THIS CASE IS ABOUT: the cuts arrive AFTER the first held
+    # pass, while the stop is still in force. This is what a stop looks like
+    # when the guard keeps ticking -- a member writes, a pass reads, the member
+    # writes again -- and it is the ordering the old version of this test
+    # missed: it wrote the cuts BEFORE the only held pass, which that pass swept
+    # at its own clock, so it passed on an implementation whose window still
+    # started at the stop's start.
+    swarm["advance"](1800)                 # half an hour into the stop
+    for tid in tids[:3]:
+        _zero_byte(swarm, tid)
+    assert capacity.decide()["decision"] == "held", "still stopped"
+
+    swarm["advance"](1800)                 # the hour the outage lasted
     (swarm["root"] / "EMERGENCY_STOPPED").unlink()
 
+    # The first pass after the clear judges NOTHING: it sweeps the stop's bytes
+    # at its own clock and moves the window start there.
+    settled = capacity.decide()
+    assert settled["decision"] == "held", settled
+    assert "stop is over" in settled["why"], settled
+
+    # The next pass opens a window that cannot contain anything above.
+    swarm["advance"](61)
     got = capacity.decide()
     assert got["decision"] == "decide", got
     row = _models(got)[M_A]
@@ -172,43 +211,45 @@ def test_a_second_stop_does_not_inherit_the_first_boundary(rich_swarm):
     """Two stops in one run: the second one's evidence must not be judged
     either.
 
-    The mark is written once, by the first held pass, and never moved. So a mark
-    that is not dropped when its window has been used turns the SECOND stop's
-    boundary into the first stop's, and the evidence the second stop hid is
-    swept at a clock no window excludes -- it lands in the measured interval
-    and is charged to the model. This is what the "the marker is spent"
-    statement at the end of the judged pass is for; nothing else in the file
-    reaches it twice, so without this case that statement could be deleted with
-    every test still green (measured: it was).
+    The mark is REMOVED by the settling pass, not carried forward, and the
+    second stop writes its own. An implementation that left the first stop's
+    settlement in place -- or that reused the first stop's boundary for the
+    second -- puts the second stop's evidence inside the measured interval and
+    charges the model for it. This is what the ``_clear_stop_since()`` at the
+    end of :func:`capacity._settle_stop` is for; nothing else reaches it twice,
+    so without this case that call could be deleted with every test still green.
     """
     swarm = rich_swarm
     swarm["settings"](capacity=dict(ON), model_caps={})
     tids = swarm["members"](specs=[(f"h{i}", M_A) for i in range(8)])
     _seed_cap(swarm, M_A, 16, at=swarm["clock"]["now"] - 61)
 
-    # First stop: evidence that would lower the cap, then an hour, then a clear.
+    # First stop: an hour, evidence arriving while it runs, then a clear.
     _flag(swarm)
-    for tid in tids[:3]:
-        _zero_byte(swarm, tid)
     assert capacity.decide()["decision"] == "held"
     swarm["advance"](3600)
+    for tid in tids[:3]:
+        _zero_byte(swarm, tid)
     (swarm["root"] / "EMERGENCY_STOPPED").unlink()
+    assert capacity.decide()["decision"] == "held"      # settles the first stop
+    swarm["advance"](61)
     first = capacity.decide()
     assert first["decision"] == "decide", first
     assert _models(first)[M_A]["cap"] == 16, first
 
-    # Second stop, one interval later, with its own three stalls -- written
-    # BEFORE the held pass, as in the first stop, because the mark is that
-    # pass's own clock and evidence arriving later is evidence the stop did not
-    # hide.
+    # Second stop, one interval later, with its own three stalls -- again
+    # arriving DURING it, after its own held pass.
     swarm["advance"](61)
     _flag(swarm)
-    for tid in tids[3:6]:
-        _zero_byte(swarm, tid)
     assert capacity.decide()["decision"] == "held"
     swarm["advance"](3600)
+    for tid in tids[3:6]:
+        _zero_byte(swarm, tid)
     (swarm["root"] / "EMERGENCY_STOPPED").unlink()
 
+    settled = capacity.decide()
+    assert settled["decision"] == "held", settled
+    swarm["advance"](61)
     got = capacity.decide()
     assert got["decision"] == "decide", got
     row = _models(got)[M_A]
@@ -217,11 +258,19 @@ def test_a_second_stop_does_not_inherit_the_first_boundary(rich_swarm):
 
 
 def test_the_next_window_after_a_stop_is_measured_normally(rich_swarm):
-    """The control, and it passes on BOTH trees: the boundary is spent by the
-    first judged pass, so evidence that arrives AFTER the stop is judged as
-    usual. PIN, not a claim: it passes on an untouched base copy with this file
-    (measured: 4 passed there). Without this, "skip an interval" could be met by
-    never measuring again, which would silently pin every cap after one outage."""
+    """The control: a stop costs ONE window, and the window after it is judged
+    as usual.
+
+    PIN, GREEN ON BOTH TREES -- and that is the point of it. On main the stop
+    rule is absent, so the first pass after a clear decides; here the settling
+    pass holds and the pass after it decides. Either way the evidence written a
+    full interval later is counted, so this case fails on both trees if
+    "skip the stop" were implemented as "never measure again", which would pin
+    every cap forever after one outage.
+
+    The evidence is written AFTER the stop is settled and the clock is advanced
+    past a whole interval, so it belongs to neither stop's interval.
+    """
     swarm = rich_swarm
     swarm["settings"](capacity=dict(ON), model_caps={})
     tids = swarm["members"](specs=[(f"h{i}", M_A) for i in range(8)])
@@ -235,8 +284,9 @@ def test_the_next_window_after_a_stop_is_measured_normally(rich_swarm):
     assert held["decision"] == "held", held
     swarm["advance"](3600)
     (swarm["root"] / "EMERGENCY_STOPPED").unlink()
-    first = capacity.decide()
-    assert _models(first)[M_A]["cap"] == 16, first
+    # Settling on main is a decision; on this branch it is a held pass. Either
+    # answer opens the next window at this clock, which is all this case needs.
+    assert capacity.decide()["decision"] in ("decide", "held")
 
     # A full interval later, three members stall: this window IS judged.
     swarm["advance"](61)
@@ -251,9 +301,13 @@ def test_the_next_window_after_a_stop_is_measured_normally(rich_swarm):
 
 def test_the_evidence_that_would_lower_a_cap_is_not_read_during_a_stop(swarm):
     """The case the rule exists for: three stalls over six live would lower the
-    cap to live minus a step. Under the flag the cap does not move -- on the
-    base it does, which is a deployment charged for an outage it did not
-    cause."""
+    cap to live minus a step. Under the flag the cap does not move.
+
+    PROOF, RED ON MAIN: main never reads the flag, so the pass decides from the
+    live members and lowers the cap -- a deployment charged for an outage it
+    did not cause. (The base's own copy of this case decides, and the cap moves
+    from 40; measured there.)
+    """
     _seed_cap(swarm, "m-a", 40)
     _flag(swarm)
 
@@ -283,7 +337,13 @@ def test_the_flag_is_read_where_the_brake_writes_it(swarm):
     """The rule reads ``capacity.held``, which reads ``guard._flag()``, the one
     place that names the file -- not a second path spelled here. ``held`` answers
     "" when no stop holds, and names the flag when one does; the control is that
-    the same call answers "" once the brake's flag is gone (``clear_stop``)."""
+    the same call answers "" once the brake's flag is gone (``clear_stop``).
+
+    PROOF, RED ON MAIN: main has no ``held`` on this module (measured:
+    ``AttributeError: module 'delfin.agent.swarm.capacity' has no attribute
+    'held'``). It is what makes the stop rule a rule of the MODULE rather than
+    of whichever caller remembered to check the flag.
+    """
     assert capacity.held() == ""
     _flag(swarm)
     got = capacity.held()

@@ -15,8 +15,9 @@ unioned with the members a turn record already called a stall.
 This file is the proof of that one claim and is ADDED by the change: it does
 not exist on the base, so the land gate finds it red there for the reason it
 names, and green on the branch. Once present on a base copy it is red there
-for the reason the docstrings below state -- measured on ``scratch/landbase``:
-``assert 2 == 1`` for one member cut twice.
+for the reason the docstrings below state -- measured on the package's base
+(land/w204) with this file copied onto it: ``assert 2 == 1`` for one member cut
+twice.
 
 The control passes on BOTH trees: two DIFFERENT members cut once each are two
 stalls. Deduplication may not be passed by collapsing every row of a model
@@ -30,8 +31,6 @@ turn-metrics directory all live under ``tmp_path``, and the fixture writes the
 shapes the real writers write.
 """
 from __future__ import annotations
-
-import pytest
 
 from test_swarm_capacity_holds_where_it_is_read import (  # noqa: F401
     M_A,
@@ -79,8 +78,9 @@ def test_two_members_cut_once_each_are_two_stalls(swarm):  # noqa: F811
     """The control, GREEN ON BASE AND BRANCH: deduplication must not swallow a
     real second stall. Two different members, one cut each, is two stalled
     members -- the rule's own floor -- and the cap falls. PIN, not a claim: it
-    passes on an untouched base copy with this file (measured: 1 failed, 1
-    passed there, and the failure is the claim above).
+    passes on the package's base (land/w204) with these two files copied onto
+    it (measured there: 1 failed, 1 passed in this file, and the failure is
+    the claim above).
 
     An implementation that collapsed every row of a model into one would pass
     the test above and fail here, so this case is what makes that one a claim
