@@ -687,10 +687,29 @@ def _expand_surfaces(stored: dict) -> dict:
                 raise FileNotFoundError(
                     f"the snapshot names tool surface {digest}, but {path} is "
                     f"not there; re-record with DELFIN_UPDATE_GOLDEN=1")
-            out[digest] = json.loads(path.read_text(encoding="utf-8"))
+            surface = json.loads(path.read_text(encoding="utf-8"))
+            # The file name IS the digest of what it should hold (the same
+            # canonical JSON the recorder hashes). Checked here, so a payload
+            # edited without its digest -- or copied to the wrong name -- is a
+            # refusal, not a snapshot that quietly compares something else.
+            got = _canonical_digest(surface)
+            if got != digest:
+                raise ValueError(
+                    f"tool surface {path.name} holds a payload whose digest is "
+                    f"{got}; the file is named by the digest it must contain, "
+                    f"so it was edited without its name. Re-record it.")
+            out[digest] = surface
         else:
             out[digest] = value
     return out
+
+
+def _canonical_digest(surface: Any) -> str:
+    """The digest a surface is filed under: sha256 of its canonical JSON."""
+    import hashlib
+
+    return hashlib.sha256(
+        json.dumps(surface, sort_keys=True).encode("utf-8")).hexdigest()
 
 
 def write_fixture(name: str, doc: dict) -> None:
