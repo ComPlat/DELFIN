@@ -215,25 +215,16 @@ def build_job(
         "# copy the repo at the given ref onto node-local disk via git archive.",
         "# --format=tar: modern git writes pax format, whose extended headers",
         "# (pax_global_header entries) older node tar rejects outright",
-        "# ("This does not look like a tar archive"), leaving the staging dir",
+        '# ("This does not look like a tar archive"), leaving the staging dir',
         "# empty, so every test then reported file-not-found (job 9159624/9159875).",
-        # Anchored with `git -C`, not `cd {repo} &&`: a `cd` INTO the repo
-        # would put a HOME path into the script, which is what the incident
-        # rule rules out.  `-C` also keeps the two fallbacks as two complete
-        # commands inside one brace group, so the grouping is what the
-        # precedence rule broke. The selective pathspec runs first; the full
-        # archive is the fallback of that one, and nothing else.
-        f'{{ git -C {q_repo} archive --format=tar {q_ref} -- "tests" "delfin" "pyproject.toml" "setup.py" 2>/dev/null | tar -x -C "$LOCAL" || git -C {q_repo} archive --format=tar {q_ref} | tar -x -C "$LOCAL"; }}',
-        "# (\"This does not look like a tar archive\"), leaving the staging dir",
-        "# empty, so every test then reported file-not-found (job 9159624/9159875).",
-        # Braces, not a bare `A || B`: `&&` and `||` have equal precedence
-        # and bind left to right, so `cd R && A || cd R && B` reads as
-        # `(((cd R && A) || cd R) && B)` and B ran ALWAYS -- the full
-        # archive was unpacked over the selective one on every job.
-        # Anchored with `git -C`, not `cd {repo} &&`: a `cd` INTO the repo
-        # would put a HOME path into the script, which is what the incident
-        # rule rules out.  `-C` also keeps the two fallbacks as two complete
-        # commands, so the braces group them the way they read.
+        # One brace group around BOTH archives, anchored with `git -C`, not
+        # `cd {repo} &&`: a `cd` INTO the repo would put a HOME path into the
+        # script, which is what the incident rule rules out. `&&` and `||`
+        # have equal precedence and bind left to right, so an unbraced
+        # `cd R && A || cd R && B` read as `(((cd R && A) || cd R) && B)` --
+        # B ran on EVERY job and its full archive unpacked over the
+        # selective one. The braces make the second archive the fallback of
+        # the first and nothing else.
         f'{{ git -C {q_repo} archive --format=tar {q_ref} -- "tests" "delfin" "pyproject.toml" "setup.py" 2>/dev/null | tar -x -C "$LOCAL" || git -C {q_repo} archive --format=tar {q_ref} | tar -x -C "$LOCAL"; }}',
 
         "# stage the interpreter's venv node-local (never run children from HOME)",
