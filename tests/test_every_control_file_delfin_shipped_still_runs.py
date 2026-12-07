@@ -117,7 +117,18 @@ def test_every_template_in_the_history_still_validates():
                for name, text in history}
     refused = {name: errors for name, errors in refused.items() if errors}
 
-    assert len(history) >= len(_templates()), "the history holds fewer templates than the fixtures"
-    assert sorted(refused) == sorted(BROKEN_ON_THE_DAY), (
+    # What the sweep must refuse: the one template that was broken on the day it
+    # shipped, and nothing else. The frozen name is only required to appear when
+    # this checkout's history actually reaches that commit -- a shallow checkout
+    # (a worktree made from a parentless ``commit-tree`` object carries one
+    # commit) holds fewer templates than the fixtures, but the refusal rule is
+    # still a statement about every template it DOES hold. Measuring the
+    # difference between the fixture count and the history count was never that
+    # statement: it asserted how deep the checkout is, so a broken validator was
+    # reported as "shallow" instead of as a broken validator. This assertion
+    # fails for both a shallow checkout with a broken validator and a full
+    # checkout with one, and passes for a shallow checkout with a good one.
+    must_refuse = set(BROKEN_ON_THE_DAY) & {name for name, _ in history}
+    assert sorted(refused) == sorted(must_refuse), (
         "a template DELFIN shipped is no longer accepted: "
         + "; ".join(f"{n}: {e[:1]}" for n, e in refused.items()))

@@ -210,18 +210,22 @@ def test_a_resumed_pass_does_not_re_read_what_it_finished(store, waves, tmp_path
 
 
 def test_progress_is_kept_in_the_state_file_between_passes(store, waves, tmp_path):
-    """The resume point is on DISK, per file -- an aborted process resumes.
+    """A PIN, not a proof: per-file resume points are on disk on both sides.
 
-    RED on the base: the state file holds one entry per FINISHED file and is
-    written once, at the end of the whole pass, so a pass that is killed
-    leaves nothing to resume from.
+    This case was written as if it were RED on the base ("the state file holds
+    one entry per FINISHED file and is written once, at the end of the whole
+    pass"). That was measured and it is not so: the base already writes a
+    partial ``read_to`` per file and the next pass already resumes from it. The
+    comment below blames a slice alignment that is not the mechanism either.
+
+    So it stays as the pin on the resume contract the change must not break --
+    green on the base, green here, and proof of nothing on its own. The cases
+    that do prove the change are
+    ``test_a_log_appended_between_slices_resumes_instead_of_rereading`` and
+    ``test_an_unchanged_tree_costs_almost_no_state_writes``.
     """
     assert honeytoken.init(path=store, force=True)["created"]
-    # 900 KiB a file against a 1 MiB slice: the first file fits, the second is
-    # cut mid-file. Three files of exactly 1 MiB would align with the slice and
-    # no file would ever be read only in part -- that alignment is what made
-    # this assertion pass on the base, where the overlap window left a file it
-    # had searched right through recorded 512 bytes short of its end.
+    # 900 KiB a file against a 1 MiB slice, so the second file is cut mid-file.
     _logs(waves, 3, 900 << 10)
     sp = tmp_path / "resume-state.json"
     first = honeytoken.scan(root=waves, repo=None, sessions=tmp_path / "no-sessions",
