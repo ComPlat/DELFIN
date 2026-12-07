@@ -170,7 +170,13 @@ def test_measure_runs_every_role_and_records_per_role(tmp_path, monkeypatch):
 
 
 def test_the_cli_verb_reaches_the_module(monkeypatch, capsys):
-    """``delfin-agent swarm recall`` is a real entry point, not a mention."""
+    """``delfin-agent swarm recall`` is a real entry point, not a mention.
+
+    ``--check`` is passed explicitly because the scorer is opt-in: the verb
+    forwards the flag it was given and does not synthesize one, which is what
+    keeps a bare invocation bare. This test's claim is dispatch, not the flag
+    default (``test_recall_dispatch_without_flags_sends_only_models`` holds it).
+    """
     called = {}
 
     def fake_main(argv):
@@ -179,7 +185,7 @@ def test_the_cli_verb_reaches_the_module(monkeypatch, capsys):
 
     monkeypatch.setattr(review_recall, "main", fake_main)
     # It sits beside `land` under `wave`, so the words after "swarm" are these.
-    rc = cli_swarm.main(["wave", "recall", "alias-a", "alias-b"])
+    rc = cli_swarm.main(["wave", "recall", "--check", "alias-a", "alias-b"])
     assert rc == 0
     assert called["argv"] == ["--check", "alias-a", "alias-b"]
 
@@ -202,18 +208,25 @@ def test_no_home_path_in_what_this_adds():
 def test_an_external_corpus_loads_and_scores_through_the_same_path(tmp_path):
     """``--corpus DIR`` reaches measure(): one scorer, two populations.
 
-    Built here from a real diff in this repository (git show of the worktree's
-    HEAD), so the test binds to DELFIN's own git and not to a host service.  An
-    external corpus that would load as empty must REFUSE -- an empty population
-    scores every role at 0/0 and reads as "nothing failed".
+    Built from a diff written HERE, in the shape a real one has, so the test
+    binds to nothing the machine happens to hold: it passed on the arm and
+    failed on the merge only because ``git show HEAD`` prints no diff for a
+    merge commit, which is live repository state, not a property of the code.
+    An external corpus that would load as empty must REFUSE -- an empty
+    population scores every role at 0/0 and reads as "nothing failed".
     """
     import json
-    import subprocess
     from pathlib import Path
 
-    diff = subprocess.run(["git", "show", "--format=", "HEAD"], cwd=".",
-                          capture_output=True, text=True).stdout
-    assert diff.strip(), "this repository has no HEAD diff to build a case from"
+    diff = (
+        "diff --git a/delfin/agent/swarm/review_recall.py b/delfin/agent/swarm/review_recall.py\n"
+        "--- a/delfin/agent/swarm/review_recall.py\n"
+        "+++ b/delfin/agent/swarm/review_recall.py\n"
+        "@@ -1,2 +1,2 @@\n"
+        "-old line\n"
+        "+def measure():  # review_recall\n"
+    )
+    assert diff.strip(), "the case needs a diff body to point at"
     (tmp_path / "d1.diff").write_text(diff)
     (tmp_path / "manifest.json").write_text(json.dumps({"cases": [{
         "id": "x1", "expect": "refuse", "diff": "d1.diff", "base_sha": "0" * 40,
