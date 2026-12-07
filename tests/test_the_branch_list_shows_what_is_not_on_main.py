@@ -225,3 +225,32 @@ def test_new_branch_from_main_does_not_switch_the_checkout(repo, tmp_path):
     assert not ok and "exists" in msg
     ok, msg, _ = BL.create_branch_from_main(repo, "bad..name")
     assert not ok
+
+
+def test_a_name_git_refuses_is_refused_by_us_not_by_git(repo):
+    """A refused name is refused by the product, before ``git branch`` runs.
+
+    GREEN on the base as well, and that is the honest reading of the hunk
+    this guards: the base asked ``_git(repo, "check-ref-format", "--branch",
+    name)`` and the branch asks ``safe_git.branch_name_ok(name, repo)``,
+    which is the same git call. Both conditions are "git refuses OR
+    ``valid_ref`` refuses", so the two are equivalent and this is a
+    CONSOLIDATION, not a behaviour change -- measured: ``HEAD``, ``a.``,
+    ``a.lock/b`` and ``a/.hidden`` are refused with the same message on
+    both trees.
+
+    It is kept because it is the only test that pins the conjunction's
+    ORDER, and the order is what a later edit can break: with the halves
+    joined by ``and`` the names above fall through to ``git branch`` and
+    the caller gets git's ``fatal:`` text instead of the product's
+    refusal. Measured against that mutant: this test fails, quoting
+    ``fatal: 'HEAD' is not a valid branch name``.
+    """
+    for name in ("HEAD", "a.", "a.lock/b", "a/.hidden"):
+        ok, msg, ref = BL.create_branch_from_main(repo, name)
+        assert not ok, f"{name!r} was accepted and git branch ran"
+        assert ref == ""
+        assert "Not a valid branch name" in msg, (
+            f"{name!r}: git judged it, not the product: {msg!r}")
+        listed = _git(repo, "branch", "--list", name)
+        assert not listed, f"{name!r} exists as a ref after a refusal"

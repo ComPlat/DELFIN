@@ -267,10 +267,13 @@ def test_a_prefix_git_accepts_still_enters_a_worktree(prefix):
 def test_a_prefix_with_a_trailing_separator_is_the_prefix_the_caller_meant():
     """``probe/`` is what a person types when the tool joins the halves.
 
-    RED on the base: the call built ``probe//7126ffc2`` and git refused it
-    after the lock was taken. Normalising is the product's job -- the
-    schema says only "string" and a caller has no way to know the tool
-    joins the two halves itself.
+    GREEN on the base as well, and kept as a CONTROL: the base already
+    normalised the separator (``_branch_prefix("probe/") == "probe"``,
+    measured), so this test is not evidence the bundle changed anything.
+    It stays because the joined judgement could have broken the case the
+    base got right -- ``probe//7126ffc2`` is a ref git refuses, and a
+    guard that refuses it would be a regression the red test above cannot
+    see. The duty reports it green on the base for this reason.
     """
     with tempfile.TemporaryDirectory() as d:
         repo = Path(d) / "repo"
@@ -307,6 +310,12 @@ def test_the_component_cap_allows_four_scopes_and_refuses_the_fifth():
     advertises. One more must be refused by the product, in a message about
     the scope, not by git in a message about ref syntax: dropping the cap
     let the call reach ``git worktree add`` and come back with git's wording.
+
+    GREEN on the base as well: the cap and the ``>`` comparison are on the
+    base (``_branch_prefix("a/b/c/d/e")`` raises "has 5 components; at most
+    4", measured), so this is a CONTROL, not evidence of a change. It
+    guards the cap against the joined judgement replacing ``_valid_ref``,
+    which is where it could have been lost.
     """
     cap = 4  # delfin.agent.worktree._PREFIX_MAX_COMPONENTS
 
