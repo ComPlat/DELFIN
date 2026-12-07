@@ -222,24 +222,29 @@ def test_the_answer_says_the_redaction_could_not_run(monkeypatch):
 
 
 def test_an_identity_lookup_that_raises_sends_nothing(monkeypatch):
-    """The same rule for the other redaction input, in the caller's words.
+    """The same rule for the other redaction input, at the real seam.
 
-    ``_identity`` says whose home, account and host to remove. On the base a
-    failure there returned ``{}``, which disabled every identity-shaped removal
-    without a word; the caller now hears the one reason it can act on. The
-    assertion is on that reason, not merely on "an error came back": a refusal
-    that returns nothing recognisable is a refusal the model retries.
+    ``_identity`` delegates to ``api_client._identity_for_commit_texts``, and
+    that is where the failure is patched: patching ``search_sources._identity``
+    itself would raise a plain ``RuntimeError``, which the wrapper around the
+    redaction turns into a ``RedactionFailed`` anyway -- so the test would pass
+    whether or not ``_identity`` states the failure itself, and would measure
+    nothing about this change. Through the delegate, ``_identity`` raises the
+    one exception the wrapper is written to pass through.
 
-    Failing input: the identity lookup raising. The base copy answers with the
-    runtime failure of whatever the unguarded call then did, not with the
-    redaction's own reason.
+    Failing input: the lookup raising. On the base ``_identity`` swallowed it
+    and returned ``{}``, so the search went ahead with no identity shapes to
+    remove; on a bundle that swallows the wrapper's own pass-through, the
+    refusal turns into ``'NoneType' object has no attribute 'strip'``.
     """
+    from delfin.agent import api_client as ac
+
     rec = _Recorder(monkeypatch)
 
-    def boom():
+    def boom(*args, **kwargs):
         raise RuntimeError("no identity available")
 
-    monkeypatch.setattr(ss, "_identity", boom)
+    monkeypatch.setattr(ac, "_identity_for_commit_texts", boom)
     payload = rec.ask("the geometry failed")
     assert rec.sent == [], f"a request left after the identity lookup failed: {rec.sent}"
     said = str(payload.get("error") or "")
