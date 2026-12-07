@@ -335,4 +335,4 @@ test-only	validate_relspin	delfin/tools/adapters/orca_relspin_opi.py:220
 # nothing to reset, because the memory only outlives a single search when the
 # process is long-lived. The suite needs it so a pause recorded by one test
 # does not silence the next one.
-test-only	forget_stackexchange_pause	delfin/agent/search_sources.py:916
+test-only	forget_stackexchange_pause	delfin/agent/search_sources.py:923
