@@ -56,6 +56,32 @@ def _findings(repo, **kw) -> list[str]:
     return list(got.get("findings") or [])
 
 
+def _result(repo, **kw) -> dict:
+    """:func:`_findings`, with the whole duty result the findings are read from."""
+    kw.setdefault("caged_pytest", _real_pytest)
+    kw.setdefault("cage", (True, ""))
+    kw.setdefault("budget_s", 240.0)
+    return landcheck.run(repo.wt, repo.base, **kw)
+
+
+def _measured(result: dict, *keys: str) -> None:
+    """Assert the named classes RAN, so "no finding" means "checked and clean".
+
+    A control test that only asserts the absence of a finding is green on a tree
+    where the check does not exist at all -- on the base, every one of these was
+    green for exactly that reason. The duty records a class it could not measure
+    in ``classes_not_measured`` and fills a measured one; asking for the key is
+    the difference between "the check found nothing" and "nothing checked".
+    """
+    unmeasured = " ".join(result.get("classes_not_measured") or [])
+    for key in keys:
+        assert key in result, f"{key} was never measured: {unmeasured or '(no reason given)'}"
+        assert f"{key}:" not in unmeasured, f"{key} raised instead of answering: {unmeasured}"
+        assert not (result.get("classes_not_measured") or []), (
+            f"a class of the review could not be measured, so a clean answer "
+            f"here is not a measured one: {unmeasured}")
+
+
 def _commit_with_scratch(repo) -> None:
     """Commit the bundle, FORCE-adding ``scratch/``.
 
@@ -118,8 +144,9 @@ def test_a_bundle_that_ships_its_own_result_is_refused(repo):
 def test_a_bundle_with_no_shipped_result_is_not_refused(repo):
     """The control: the same bundle, the same changed module, no result file."""
     _clean_bundle(repo)
-    findings = _findings(repo)
-    assert not [f for f in findings if "ships its own evidence" in f], findings
+    result = _result(repo)
+    assert not [f for f in result.get("findings") or [] if "ships its own evidence" in f], result["findings"]
+    _measured(result, "evidence_files")
 
 
 # -- 2. a guard that fails open ----------------------------------------------
@@ -214,8 +241,9 @@ def test_a_pinned_read_of_the_machine_is_not_refused(repo):
                 "    assert os.getloadavg()[0] == 0.0\n"
                 "    assert allowed('/tmp/x') is True\n")
     repo.commit()
-    findings = _findings(repo)
-    assert not [f for f in findings if "reads the live machine" in f], findings
+    result = _result(repo)
+    assert not [f for f in result.get("findings") or [] if "reads the live machine" in f], result["findings"]
+    _measured(result, "untouched_tests")
 
 
 # -- 4. a claim the record does not support ----------------------------------
@@ -243,8 +271,9 @@ def test_a_body_claim_the_record_supports_is_not_refused(repo):
     one it cannot -- not between having a PR body and not having one.
     """
     _clean_bundle(repo)
-    findings = _findings(repo)
-    assert not [f for f in findings if "claims" in f], findings
+    result = _result(repo)
+    assert not [f for f in result.get("findings") or [] if "claims" in f], result["findings"]
+    _measured(result, "claims")
 
 
 # -- 5. a decision matched by text alone -------------------------------------
@@ -289,8 +318,9 @@ def test_a_deny_decision_with_its_spellings_is_not_refused(repo):
                 "    assert denied('/usr/bin/git worktree prune') is True\n"
                 "    subprocess.run(['env', 'GIT_DIR=x', 'git', 'worktree', 'prune'])\n")
     repo.commit()
-    findings = _findings(repo)
-    assert not [f for f in findings if "decides by text alone" in f], findings
+    result = _result(repo)
+    assert not [f for f in result.get("findings") or [] if "decides by text alone" in f], result["findings"]
+    _measured(result, "text_only")
 
 
 # -- fail closed: a check that could not look is not a clean bundle ----------
