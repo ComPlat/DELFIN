@@ -182,6 +182,7 @@ Its own suites, on this branch:
 |---|---|
 | `tests/test_the_land_test_merged_side_has_history.py` | **2 passed** |
 | `tests/test_a_deny_rule_sees_every_command_in_the_line.py`, `test_rt_39_the_gate_does_not_read_the_branch_pytest_config.py`, `test_rt_40_the_gate_covers_the_suites_that_pin_it.py`, `test_the_land_gate_cannot_be_final_without_a_clean_result.py`, `test_the_land_test_merged_side_has_history.py`, `test_the_harness_runs_the_landers_self_check.py` (the six that consume `landcheck`) | **240 passed, 1 failed** |
+| those six **plus** the bundle's own (`test_ofc_shapes_are_graded.py`, `test_office_benchmark_tasks.py`, `test_the_bench_summary_counts_script_fallbacks.py`, `test_every_capability_is_measured.py`, `test_every_task_that_writes_writes_where_it_belongs.py`) | **302 passed, 1 failed** — the same bwrap case |
 
 The one failure is **this cage, not the branch**:
 `test_a_run_that_stops_before_its_report_is_a_finding_not_a_crash` expects the
