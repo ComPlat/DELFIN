@@ -52,7 +52,7 @@ def test_json_roundtrip_through_profile_from_dict(tmp_path):
     back = Profile.from_dict(loaded)
     assert back.route.title == "probe"
     assert [pt.state for pt in back.points] == ["SM", "TS1", "P"]
-    assert back.delfin_version
+    assert back.delfin_version == p.delfin_version
 
 
 def test_json_carries_sha256_and_delfin_version(tmp_path):
