@@ -587,14 +587,15 @@ class ResultsOverviewPanel:
         buf = _io.StringIO()
         w = _csv.writer(buf, delimiter=";")
         stages = _redox_stage_columns(self._table["rows"])
-        w.writerow(["Calculation"]
-                   + [c["label"] for c in self._table["columns"]]
-                   + stages)
+        # Stage SMILES sit directly behind the initial SMILES text column
+        # ("SMILES"), not at the end of the metric block.
+        w.writerow(["Calculation", "SMILES"] + stages
+                   + [c["label"] for c in self._table["columns"]])
         for row in self._table["rows"]:
-            w.writerow([row["label"]]
+            w.writerow([row["label"], get_smiles(row["path"] or "")]
+                       + [_stage_smiles(row["path"], st) for st in stages]
                        + [format_value(row["values"].get(c["id"]))
-                          for c in self._table["columns"]]
-                       + [_stage_smiles(row["path"], st) for st in stages])
+                          for c in self._table["columns"]])
         return buf.getvalue().encode("utf-8-sig")  # BOM: Excel opens UTF-8
 
     def _table_bytes_xlsx(self) -> bytes:
@@ -621,11 +622,15 @@ class ResultsOverviewPanel:
             header.append("Structure 3D")
         if want_o3d:
             header.append("3D view (optimized, viewer style)")
+        stages = _redox_stage_columns(self._table["rows"])
         if want_2d:
             header.append("SMILES")
+            # The stage SMILES belong to the initial SMILES: keep them
+            # adjacent instead of pushing them behind the metric columns.
+            header += stages
         header += [c["label"] for c in self._table["columns"]]
-        stages = _redox_stage_columns(self._table["rows"])
-        header += stages
+        if not want_2d:
+            header += stages
         header.append("RSS PNG (relativ)")
         wb = openpyxl.Workbook()
         ws = wb.active
@@ -670,11 +675,15 @@ class ResultsOverviewPanel:
                 row_vals.append(None)
             if want_o3d:
                 row_vals.append(None)
+            stage_cells = []
             if want_2d:
                 row_vals.append(smiles)
-            ws.append(row_vals + cells
-                      + [_stage_smiles(row["path"], st) for st in stages]
-                      + [None])
+                stage_cells = [_stage_smiles(row["path"], st)
+                               for st in stages]
+            else:
+                stage_cells = [_stage_smiles(row["path"], st)
+                               for st in stages]
+            ws.append(row_vals + stage_cells + cells + [None])
             row_height = 100
             # Column 2: 2D structure drawing.
             if want_2d and smiles:
