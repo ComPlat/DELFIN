@@ -1,0 +1,18 @@
+# Tests still carrying a timing-dependent wait, with owner, reproduction and
+# expiry. One line each:
+#   path::test | shape | owner | reproduction | expiry
+# The guard test tests/test_no_new_timing_patterns.py refuses a timing
+# pattern in tests/ that is NOT listed here. A line's expiry is the date
+# the owner says the fix lands by. The guard checks that the field is
+# there, not the date: an expired row stays listed until its owner acts.
+#
+# Everything below is a KNOWN, owned wait -- not a defect. An unlisted one
+# is what the guard refuses.
+#
+# (none yet: the two tests this package fixed -- test_a3_large_output_
+# after_adoption_is_complete and test_a_hand_that_eases_off_right_after_
+# the_third_refusal_is_answered -- no longer carry the pattern, and the
+# endpoint slot test was fixed in #978. Listed here so the guard's
+# history records where the pattern lived:)
+# tests/test_bg2_adversarial_registry.py::test_a3_large_output_after_adoption_is_complete | fixed-duration join racing a pump thread | s4-arm-a3 | fixed 2026-12-03 (wait for pump EOF, not a timer) | expired
+# tests/test_keep_bonds_keeps_the_structure_the_user_takes_away.py::test_a_hand_that_eases_off_right_after_the_third_refusal_is_answered | core-count left to the machine changes where constrained cycles land | s4-arm-a3 | fixed 2026-12-03 (DELFIN_GFN_CORES pinned to 1, the condition the file itself measured) | expired

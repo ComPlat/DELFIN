@@ -1,6 +1,7 @@
 """DELFIN Agent tab: AI-powered chat assistant in the dashboard."""
 
 from __future__ import annotations
+from . import output_guard
 
 import html as _html
 import os
@@ -3248,6 +3249,21 @@ def _render_turn_fold_line(duration_s, outcome: str) -> str:
     return f"Stopped after {duration}"
 
 
+def _is_display_result(msg) -> bool:
+    """True for a tool message that is a result drawn for the person.
+
+    A molecule card, an image, a plot or a document preview is appended
+    as its own tool message whose content is one ``delfin-artifact``
+    card (``_append_tool_message(card)``); an ordinary tool step is a
+    call line. The fold keeps the former visible next to the answer.
+    """
+    if msg.get("role") != "tool":
+        return False
+    content = msg.get("content")
+    return (isinstance(content, str)
+            and content.lstrip().startswith('<div class="delfin-artifact'))
+
+
 def _render_transcript(msgs, render_single):
     """Render the transcript, folding finished turns' steps.
 
@@ -3261,7 +3277,10 @@ def _render_transcript(msgs, render_single):
     turn's user message fold behind one native <details>/<summary> line
     ("Worked for 12s"; "Stopped after 40s" for an error or stopped turn,
     which stays unfolded). The ending answer itself stays visible below
-    the fold line. Rejected alternative: rendering the fold inside
+    the fold line, and so does every result drawn for the person (a
+    molecule card, an image, a plot, a document preview:
+    ``_is_display_result``), in its order, between the fold line and
+    the answer. Rejected alternative: rendering the fold inside
     _render_single_msg -- the fold spans several messages, so the grouping
     must see the whole turn.
 
@@ -3298,16 +3317,21 @@ def _render_transcript(msgs, render_single):
             continue
         if j < n and msgs[j].get("turn_fold"):
             fold = msgs[j]["turn_fold"] or {}
-            folded = [render_single(m) for m in msgs[i:j]]
+            folded = [render_single(m) for m in msgs[i:j]
+                      if not _is_display_result(m)]
+            shown = [render_single(m) for m in msgs[i:j]
+                     if _is_display_result(m)]
             line = _render_turn_fold_line(fold.get("duration_s"),
                                           fold.get("outcome"))
             stopped = str(fold.get("outcome") or "").strip().lower() not in (
                 "ok", "success", "done", "")
             attrs = " open" if stopped else ""
-            parts.append(
-                f'<details class="delfin-chat-msg delfin-chat-turn-steps"'
-                f'{attrs}><summary>{_html.escape(line)}</summary>'
-                + "".join(folded) + "</details>")
+            if folded:
+                parts.append(
+                    f'<details class="delfin-chat-msg delfin-chat-turn-steps"'
+                    f'{attrs}><summary>{_html.escape(line)}</summary>'
+                    + "".join(folded) + "</details>")
+            parts.extend(shown)
             parts.append(render_single(msgs[j]))
             i = j + 1
             continue
@@ -3913,6 +3937,29 @@ _AGENT_PAGE_JS = """
             e.stopPropagation();
         }, {capture: true, passive: true});
 
+        // The look of a molecule comes from the global viewer settings,
+        // carried on the card (data-mol3d-style, data-mol3d-config); the
+        // inline card and its fullscreen view both read it here, so the
+        // two differ only in size. A style is applied AFTER the model is
+        // added: 3Dmol's setStyle on an empty viewer styles no atoms, and
+        // the model then draws in the library default (thin lines).
+        var FALLBACK_STYLE = {stick: {radius: 0.12}, sphere: {scale: 0.22}};
+        function lookOf(card) {
+            if (!card.__delfinMol3DStyle) {
+                var st = card.getAttribute('data-mol3d-style');
+                if (st) { try { card.__delfinMol3DStyle = JSON.parse(st); } catch (e) {} }
+            }
+            if (!card.__delfinMol3DConfig) {
+                var cf = card.getAttribute('data-mol3d-config');
+                if (cf) { try { card.__delfinMol3DConfig = JSON.parse(cf); } catch (e) {} }
+            }
+            var config = {};
+            var src = card.__delfinMol3DConfig || {backgroundColor: 'white'};
+            for (var k in src) config[k] = src[k];
+            return {style: card.__delfinMol3DStyle || FALLBACK_STYLE,
+                    config: config};
+        }
+
         function build(card, stage) {
             var data = card.getAttribute('data-mol3d') || '';
             var fmt = card.getAttribute('data-mol3d-fmt') || 'xyz';
@@ -3945,10 +3992,11 @@ _AGENT_PAGE_JS = """
                     host.style.setProperty('--delfin-mol3d-h', stageH);
                 }
             }
-            var viewer = $3Dmol.createViewer(stage, {backgroundColor: 'white'});
+            var look = lookOf(card);
+            var viewer = $3Dmol.createViewer(stage, look.config);
             if (fmt === 'cube') {
                 viewer.addModel(data, 'cube');
-                viewer.setStyle({}, {stick: {radius: 0.12}, sphere: {scale: 0.22}});
+                viewer.setStyle({}, look.style);
                 // The same two isosurfaces the Calculations tab draws, so
                 // an orbital looks the same wherever it is opened.
                 viewer.addVolumetricData(data, 'cube',
@@ -3957,7 +4005,7 @@ _AGENT_PAGE_JS = """
                     {isoval: -iso, color: '#b00010', opacity: 0.85});
             } else if (frames > 1) {
                 viewer.addModelsAsFrames(data, fmt);
-                viewer.setStyle({}, {stick: {radius: 0.12}, sphere: {scale: 0.22}});
+                viewer.setStyle({}, look.style);
                 // Stepped by hand instead of auto-animated: the card's
                 // control bar (play, one back, one forward, reset) drives
                 // setFrame so the trajectory can be inspected frame by
@@ -3967,7 +4015,7 @@ _AGENT_PAGE_JS = """
                 wireTrajectory(card, stage, viewer, frames);
             } else {
                 viewer.addModel(data, fmt);
-                viewer.setStyle({}, {stick: {radius: 0.12}, sphere: {scale: 0.22}});
+                viewer.setStyle({}, look.style);
             }
             viewer.zoomTo();
             // zoomTo fits the bounding sphere, which leaves a chain small in
@@ -3981,8 +4029,6 @@ _AGENT_PAGE_JS = """
             // molecule twice.
             card.__delfinMol3DData = data;
             card.__delfinMol3DTitle = label;
-            var st = card.getAttribute('data-mol3d-style');
-            if (st) { try { card.__delfinMol3DStyle = JSON.parse(st); } catch (e) {} }
             card.removeAttribute('data-mol3d');
             card.__delfinViewer = viewer;
             wireFullscreen(card, viewer, frames, iso);
@@ -4075,27 +4121,29 @@ _AGENT_PAGE_JS = """
                 // canvas. Rebuilding from the saved text is cheap and the
                 // trajectory frame index is copied back.
                 var f = viewer.getFrame();
-                var v2 = $3Dmol.createViewer(big,
-                    {backgroundColor: 'white'});
-                v2.setStyle({}, card.__delfinMol3DStyle ||
-                    {stick: {radius: 0.12}, sphere: {scale: 0.22}});
+                var look = lookOf(card);
+                var v2 = $3Dmol.createViewer(big, look.config);
                 fs.appendChild(bar);
                 fs.appendChild(big);
                 document.body.appendChild(fs);
                 var f2 = card.getAttribute('data-mol3d-fmt');
                 if (f2 === 'cube') {
                     v2.addModel(txt, 'cube');
+                    v2.setStyle({}, look.style);
                     v2.addVolumetricData(txt, 'cube',
                         {isoval: iso, color: '#0026ff', opacity: 0.85});
                     v2.addVolumetricData(txt, 'cube',
                         {isoval: -iso, color: '#b00010', opacity: 0.85});
                 } else if (nFrames > 1) {
-                    v2.addModelsAsFrames(txt, 'xyz');
+                    v2.addModelsAsFrames(txt, f2 || 'xyz');
+                    v2.setStyle({}, look.style);
                     v2.setFrame(f);
                 } else {
                     v2.addModel(txt, f2 || 'xyz');
+                    v2.setStyle({}, look.style);
                 }
                 v2.zoomTo();
+                if (f2 !== 'cube') v2.zoom(1.25);
                 v2.render();
             };
             function closeFs() {
@@ -4638,7 +4686,13 @@ def _agent_workspace_from_launch(launch_cwd: str, fallback) -> "Path":
         return fallback
     p = _P(lc).expanduser()
     for base in [p, *p.parents]:
-        if (base / "delfin" / "__init__.py").exists():
+        # Another account's home on the way up (/home/other beside
+        # /home/<person>) cannot be read: not a checkout, not an error.
+        try:
+            found = (base / "delfin" / "__init__.py").is_file()
+        except OSError:
+            found = False
+        if found:
             return base
     return p
 
@@ -4960,6 +5014,11 @@ def archive_rows(running, finished, unassigned=()) -> list[tuple[str, str]]:
     appear in none of the session lists; they are still on disk and still
     readable, so they are listed below a separate header row
     (``_ARCHIVE_UNASSIGNED_HEADER``) instead of being unreachable.
+
+    The dashboard tab does not pass ``unassigned``: that list belongs to
+    no session, so showing it in a session's archive showed other
+    conversations' delegates to this one. The parameter and the header row
+    stay for callers that list those records deliberately.
     """
     def _rows(records) -> list[tuple[str, str]]:
         out: list[tuple[str, str]] = []
@@ -5798,7 +5857,9 @@ def _mol3d_card_html(path, name_html: str,
     # The style the user set in the dashboard's viewer settings: the same
     # value the Calculations tab draws with, so a molecule looks identical
     # in the chat card and in the fullscreen lightbox.
-    style_js = molecule_view_style_js(get_viewer_profile()["style"])
+    profile = get_viewer_profile()
+    style_js = molecule_view_style_js(profile["style"])
+    config_js = profile.get("viewer_config_js") or '{"backgroundColor":"white"}'
     # A nav bar under every card: the Fullscreen button (right-aligned) lets
     # any structure/trajectory/orbital fill the viewport, and a trajectory
     # (frames > 1) additionally gets the play / step / reset controls. The
@@ -5842,6 +5903,7 @@ def _mol3d_card_html(path, name_html: str,
         f'data-mol3d-frames="{payload["frames"]}" '
         f'data-mol3d-iso="{payload["iso"]:g}" '
         f'data-mol3d-style="{_html.escape(style_js, quote=True)}" '
+        f'data-mol3d-config="{_html.escape(config_js, quote=True)}" '
         f'data-mol3d-title="{_html.escape(name_html, quote=True)}" '
         f'data-mol3d="{_html.escape(payload["text"], quote=True)}" '
         f'style="margin:6px 0;padding:6px;border:1px solid #e5e7eb;'
@@ -8429,6 +8491,33 @@ def close_open_tabs() -> int:
     return closed
 
 
+def sync_provider_and_model(provider_dropdown, model_dropdown, models_for,
+                            want_provider: str, want_model: str) -> None:
+    """Set a saved session's provider and model on the two selectors.
+
+    The model list follows the provider first (``models_for(provider)``),
+    and the session's own model stays selectable even when the provider
+    no longer lists it. A restore set the provider while the selector
+    still held the previous provider's models; the session's model was
+    then "not an option" and skipped, so a Blablador session ran a KIT
+    model there and every turn ended with HTTP 404 (the Pi, 2026-12-01).
+    The caller suppresses the selectors' observers."""
+    if want_provider and provider_dropdown.value != want_provider:
+        try:
+            valid = {v for _label, v in (provider_dropdown.options or ())}
+        except Exception:
+            valid = set()
+        if want_provider in valid:
+            model_dropdown.options = models_for(want_provider)
+            provider_dropdown.value = want_provider
+    if want_model:
+        options = list(model_dropdown.options or ())
+        if want_model not in {v for _label, v in options}:
+            model_dropdown.options = options + [(want_model, want_model)]
+        if model_dropdown.value != want_model:
+            model_dropdown.value = want_model
+
+
 def create_tab(ctx):
     """Create the DELFIN Agent tab.
 
@@ -8603,6 +8692,12 @@ def create_tab(ctx):
         "research": "Research agent — literature search, DFT benchmarks, best practices, "
                     "state-of-the-art methods. Web search and code reading; "
                     "read-only: no file changes, no shell commands.",
+        "workflow": "Workflow — runs a calculation through DELFIN's adapters: fills the "
+                    "validated defaults, lints the spec for physical sense, submits it "
+                    "and reports what happened. Sets up OCCUPIER / IMAG / ESD stages, "
+                    "watches and recovers a chain. Where a step would need engine input "
+                    "written by hand it asks you first. The same specialist the coding "
+                    "agent delegates to, chosen directly.",
         # quick / reviewed / tdd / cluster / full were retired with the
         # pipeline modes (see the dropdown below). Their descriptions
         # outlived them here by months: a dictionary nothing looks up,
@@ -8628,7 +8723,8 @@ def create_tab(ctx):
         # remains is what genuinely differs — which folder the session works
         # in, and what it is allowed to reach from there.
         options=[("Dashboard", "dashboard"), ("Code", "solo"),
-                 ("Office", "office"), ("Research", "research")],
+                 ("Office", "office"), ("Research", "research"),
+                 ("Workflow", "workflow")],
         value="dashboard",
         # "Mode:", and not "Workspace:" as it read between 478eb33e and
         # this change. The argument for the rename was that the control
@@ -8713,12 +8809,67 @@ def create_tab(ctx):
             ("Mistral Small 3 24B", "mistral-small:24b"),
         ],
     }
+    # Blablador's ids are server-side aliases that move, so nothing is
+    # shipped as its list; when the live fetch fails the measured ranking is
+    # what the selector offers -- not the Claude list, which a Blablador key
+    # cannot run.
+    try:
+        from delfin.agent.model_capabilities import (
+            MODEL_PREFERENCE_BY_PROVIDER as _ranked)
+        _PROVIDER_MODELS_FALLBACK["blablador"] = [
+            (m, m) for m in _ranked["blablador"]]
+    except Exception:
+        pass
     _PROVIDER_DEFAULTS = {"claude": "sonnet", "openai": "gpt-5.4",
                           "kit": "kit.glm-5.3-flash",
                           "ollama": "qwen3-coder:32b"}
     _PROVIDER_CHEAP = {"claude": "haiku", "openai": "gpt-5.4-mini",
                        "kit": "kit.deepseek-v4-flash",
                        "ollama": "qwen2.5-coder:7b"}
+
+    def _ranked_options(provider, models):
+        """The listing in three tiers a newcomer can read: the measured best
+        first, marked "★ … (recommended)"; then the other entries of the
+        measured ranking, in its order, marked "✓"; then everything else,
+        unmarked. Marks are text, not colour, so every browser shows them."""
+        try:
+            from delfin.agent.model_capabilities import (
+                MODEL_PREFERENCE_BY_PROVIDER as _ranked)
+            ranking = list(_ranked.get(provider, ()))
+        except Exception:
+            ranking = []
+        best = _default_model(provider, models) if models else ""
+        label = dict((mid, lbl) for lbl, mid in models)
+        top = [(f"★ {label[best]} (recommended)", best)] if best in label else []
+        checked = [(f"✓ {label[m]}", m) for m in ranking
+                   if m in label and m != best]
+        rest = [(lbl, mid) for lbl, mid in models
+                if mid != best and mid not in ranking]
+        return top + checked + rest
+
+    def _default_model(provider, models):
+        """The model the selector shows when the person has not chosen one.
+
+        KIT and Blablador start on the best entry of the measured ranking
+        their listing serves (model_capabilities.best_model); a person who
+        does not know the models must not land on whichever id sorts first
+        (for Blablador that was an unmeasured model, 2026-12-03)."""
+        valid = [v for _, v in models]
+        try:
+            from delfin.agent.model_capabilities import best_model
+            best = best_model(provider, valid)
+        except Exception:
+            best = ""
+        if best in valid:
+            return best
+        fixed = _PROVIDER_DEFAULTS.get(provider, "")
+        return fixed if fixed in valid else valid[0]
+
+    # The offline lists carry the same marks as a live listing.
+    for _prov in ("kit", "blablador"):
+        if _PROVIDER_MODELS_FALLBACK.get(_prov):
+            _PROVIDER_MODELS_FALLBACK[_prov] = _ranked_options(
+                _prov, _PROVIDER_MODELS_FALLBACK[_prov])
 
     # Skip patterns: models that should not appear in the dropdown.
     # Embedding models can't generate chat completions — they'd error
@@ -8840,6 +8991,8 @@ def create_tab(ctx):
                 0 if x[1].startswith("azure.") else 1 if x[1].startswith("kit.") else 2,
                 x[1],
             ))
+            if provider in ("kit", "blablador"):
+                result = _ranked_options(provider, result)
             return result if result else None
         except Exception:
             return None
@@ -8890,11 +9043,28 @@ def create_tab(ctx):
         ),
     }
     _init_models = _PROVIDER_MODELS[_init_provider]
-    _init_default = _PROVIDER_DEFAULTS.get(_init_provider, _init_models[0][1])
-    _init_valid = {v for _, v in _init_models}
+
+    def _models_for_provider(provider):
+        """The model options of *provider*: its live list when it can be
+        asked (cached as the provider switch caches it), else the fallback.
+        A restore that sets the provider silently needs them too: without
+        them the selector kept the previous provider's models, and a
+        session restored on Blablador ran a KIT model there (HTTP 404,
+        measured on the Pi, 2026-12-01)."""
+        fetched = _fetch_models(provider)
+        if fetched:
+            _PROVIDER_MODELS[provider] = fetched
+        return _PROVIDER_MODELS.get(provider, _PROVIDER_MODELS_FALLBACK.get(
+            provider, _PROVIDER_MODELS_FALLBACK["claude"]))
+
+    def _sync_provider_and_model(want_provider, want_model):
+        """The saved session's provider and model on the selectors, its
+        provider's model list first (sync_provider_and_model)."""
+        sync_provider_and_model(provider_dropdown, model_dropdown,
+                                _models_for_provider, want_provider, want_model)
     model_dropdown = widgets.Dropdown(
         options=_init_models,
-        value=_init_default if _init_default in _init_valid else _init_models[0][1],
+        value=_default_model(_init_provider, _init_models),
         description="Model:",
         layout=widgets.Layout(width="170px"),
         style={"description_width": "45px"},
@@ -8983,7 +9153,7 @@ def create_tab(ctx):
         _saved = (load_settings().get("agent", {}) or {})
         # Restore provider first (updates model options)
         _saved_provider = _saved.get("provider", "")
-        if _saved_provider in ("claude", "openai", "kit"):
+        if _saved_provider in ("claude", "openai", "kit", "blablador"):
             provider_dropdown.value = _saved_provider
             # Load the model list LIVE for the restored provider on EVERY
             # dashboard start, so newly-available models (KIT / Anthropic /
@@ -8997,13 +9167,7 @@ def create_tab(ctx):
                     _PROVIDER_MODELS[_saved_provider] = _restored_fetched
             _restored_models = _PROVIDER_MODELS[_saved_provider]
             model_dropdown.options = _restored_models
-            _restored_default = _PROVIDER_DEFAULTS.get(
-                _saved_provider, _restored_models[0][1])
-            _restored_valid = {v for _, v in _restored_models}
-            model_dropdown.value = (
-                _restored_default if _restored_default in _restored_valid
-                else _restored_models[0][1]
-            )
+            model_dropdown.value = _default_model(_saved_provider, _restored_models)
         _saved_model = _saved.get("model", "")
         _valid_models = {v for _, v in model_dropdown.options}
         if _saved_model in _valid_models:
@@ -9923,9 +10087,9 @@ def create_tab(ctx):
                         _append_system_message(
                             f"⌛ The confirmation for **{tool_name}** expired "
                             f"after {int(waited_s)} s and was NOT approved — "
-                            f"treated as 'user away', not as a refusal, so the "
-                            f"agent may ask again. It is parked in "
-                            f"`/attention`, where you can still act on it."
+                            f"treated as 'user away', not as a refusal. It "
+                            f"stays open above the input, where you can "
+                            f"still allow it."
                         )
                         _set_wait_chip("")
                     except Exception:
@@ -10052,10 +10216,15 @@ def create_tab(ctx):
             # No session-start cutoff. Hiding earlier runs was what made a
             # finished delegate "disappear": the saved session was still on
             # disk and nothing in the UI could reach it.
+            # No unassigned fold here. Records written before ownership was
+            # recorded belong to no session, so listing them in this
+            # session's archive showed other conversations' delegates to
+            # this one. They stay on disk and stay loadable by id, and the
+            # store's ``list_finished(unassigned=True)`` is still the way to
+            # list them deliberately.
             archive = archive_rows(
                 read_running(),
-                list_finished(_ARCHIVE_LIMIT, session=_owner),
-                list_finished(_ARCHIVE_LIMIT, unassigned=True))
+                list_finished(_ARCHIVE_LIMIT, session=_owner))
             cur = state.get("_view_agent", "main")
             # The archive ids count as valid views: a selected archive entry
             # must not be reset to Main by the next tick.
@@ -10396,7 +10565,7 @@ def create_tab(ctx):
     context_bar_html = widgets.HTML(value="")
 
     # Keyboard shortcuts: dedicated Output widget (never cleared by scroll)
-    _enter_js_output = widgets.Output()
+    _enter_js_output = output_guard.guarded_output()
     with _enter_js_output:
         from IPython.display import display as _ipyd, Javascript as _JS
         _ipyd(_JS(_VISIBLE_LOOKUP_JS + _AGENT_PAGE_JS))
@@ -11201,37 +11370,27 @@ def create_tab(ctx):
             skill_proposals_panel_html.value = ""
 
     def _refresh_status_line():
+        # A silent blank footer is a lie by omission: a broken render
+        # looked exactly like "no status line". render_footer_line
+        # returns the line or a diagnostic naming the failure, and
+        # never raises; only the import can fail, and that names
+        # itself too.
         try:
             from delfin.agent.status_line import (
-                StatusContext as _SC, render_status_line as _r_status,
+                footer_html as _f_html, render_footer_line as _f_line,
             )
-            eng = state.get("engine")
-            ws = None
-            mode = "default"
-            tokens = 0
-            cost = 0.0
-            model = ""
-            if eng is not None:
-                kp = getattr(eng, "kit_permissions", None)
-                if kp is not None:
-                    ws = kp.workspace
-                    mode = kp.mode
-                tokens = (eng.token_usage.get("input", 0)
-                          + eng.token_usage.get("output", 0))
-                cost = eng.cost_usd
-                model = getattr(eng.client, "model", "")
-            ctx_obj = _SC(
-                workspace=ws, mode=mode, model=model,
-                tokens=tokens, cost_usd=cost,
-            )
-            line = _r_status(ctx_obj)
+        except Exception as exc:
+            # In the footer's own look (status_line.footer_html's div), so
+            # the one failure the renderer cannot name for itself does not
+            # land as bare text outside the footer.
             status_line_html.value = (
-                f"<div style='font-family:monospace;font-size:11px;"
-                f"color:#777;border-top:1px solid #333;padding:3px 6px;'>"
-                f"{_html.escape(str(line))}</div>" if line else ""
-            )
-        except Exception:
-            status_line_html.value = ""
+                "<div style='font-family:monospace;font-size:11px;"
+                "color:#777;border-top:1px solid #333;padding:3px 6px;'>"
+                + _html.escape("(status line unavailable: the renderer could "
+                               f"not be imported: {type(exc).__name__})")
+                + "</div>")
+            return
+        status_line_html.value = _f_html(_f_line(state.get("engine")))
 
     # AskUserQuestion modal — shown only while a tool call is pending.
     ask_user_label = widgets.HTML(value="")
@@ -11844,6 +12003,10 @@ def create_tab(ctx):
                 _refresh_subagent_panel()
             except Exception:
                 pass
+            try:
+                state["_refresh_parked"]()
+            except Exception:
+                pass
             # Tasks change without a tool result of this session: a
             # delegate updates them, or another session sharing the list.
             # The suggestions are the same open tasks, so they follow.
@@ -11897,8 +12060,16 @@ def create_tab(ctx):
                  question_row, ask_user_box, plan_accept_btn):
         _req.add_class("delfin-agent-request")
     kit_confirm_container.add_class("delfin-agent-kit-confirm")
+    # What this session asked and nobody answered in time (parked in the
+    # attention inbox): stays here, answerable, until answered or dismissed.
+    from delfin.dashboard import parked_requests as _parked_requests
+    parked_box, _refresh_parked = _parked_requests.build(
+        lambda: str(state.get("active_session_id")
+                    or getattr(state.get("engine"), "session_id", "") or ""),
+        lambda text: _host_send(text))
+    state["_refresh_parked"] = _refresh_parked
     approval_dock = widgets.VBox(
-        [kit_confirm_container, approval_row, action_confirm_row,
+        [parked_box, kit_confirm_container, approval_row, action_confirm_row,
          question_row],
         layout=widgets.Layout(margin="2px 0"))
     approval_dock.add_class("delfin-agent-dock")
@@ -12417,17 +12588,10 @@ def create_tab(ctx):
         # the later block then finds the values already equal.
         state["_controls_sync_internal"] = True
         try:
-            for _key, _widget in (("provider", provider_dropdown),
-                                  ("model", model_dropdown)):
-                _want = str(data.get(_key) or "")
-                if not _want:
-                    continue
-                try:
-                    _valid = {v for _label, v in (_widget.options or ())}
-                except Exception:
-                    _valid = set()
-                if _want in _valid and _widget.value != _want:
-                    _widget.value = _want
+            # ("provider", provider_dropdown) and ("model", model_dropdown):
+            # the model list follows the provider before the model is set.
+            _sync_provider_and_model(str(data.get("provider") or ""),
+                                     str(data.get("model") or ""))
         except Exception:
             pass
         finally:
@@ -12492,21 +12656,11 @@ def create_tab(ctx):
                         perm_dropdown.value = saved_perm
                 except Exception:
                     pass
-            saved_provider = data.get("provider") or ""
-            if saved_provider:
-                try:
-                    if provider_dropdown.value != saved_provider:
-                        provider_dropdown.value = saved_provider
-                except Exception:
-                    pass
-            saved_model = data.get("model") or ""
-            if saved_model:
-                try:
-                    valid_models = {v for _, v in (model_dropdown.options or [])}
-                    if saved_model in valid_models and model_dropdown.value != saved_model:
-                        model_dropdown.value = saved_model
-                except Exception:
-                    pass
+            try:
+                _sync_provider_and_model(str(data.get("provider") or ""),
+                                         str(data.get("model") or ""))
+            except Exception:
+                pass
         finally:
             state["_controls_sync_internal"] = False
         # The suppression above exists so restoring the controls does not
@@ -12646,6 +12800,17 @@ def create_tab(ctx):
                 "⚠️ This session was saved without the model's side of the "
                 "conversation: the chat above is shown, but the model starts "
                 "without it. Restate what it needs to know." + _archived)
+
+        # The archive, now that the id it is keyed by has settled. This
+        # session's finished delegates were written under THIS id, and
+        # every other caller of ``_refresh_agent_view_chips`` is a tick that
+        # only runs while something is live -- so a resumed session whose
+        # delegates had all finished showed an empty archive, while /agents
+        # in the same tab listed them (measured on the base tree).
+        try:
+            _refresh_agent_view_chips()
+        except Exception:
+            pass
 
     # -- helpers -----------------------------------------------------------
 
@@ -14432,65 +14597,13 @@ def create_tab(ctx):
             text = label or "Working..."
             _esc = _html.escape
 
-            mode_overrides = {
-                "gated":  ("\u23f8\ufe0f", "gated",  "delfin-agent-working--gated"),
-                "queued": ("\u23f3",       "queued", "delfin-agent-working--queued"),
-                "stale":  ("\u26a0\ufe0f", "stale",  "delfin-agent-working--stale"),
-            }
-            _phase_icons = {
-                "model_wait": ("⏳", "wait"),
-                "streaming": ("\U0001f4ad", "model"),
-                "tool": ("▸", "tool"),
-                "person": ("⏸️", "you"),
-                "done": ("✓", "done"),
-            }
-            if mode in mode_overrides:
-                icon, cat, mode_cls = mode_overrides[mode]
-                if phase in _phase_icons:
-                    icon, cat = _phase_icons[phase]
-            elif phase in _phase_icons:
-                mode_cls = ""
-                icon, cat = _phase_icons[phase]
-            else:
-                mode_cls = ""
-                # Classify streaming activity for icon + label
-                _tl = text.lower()
-                if _tl.startswith("thinking"):
-                    icon, cat = "\U0001f4ad", "think"
-                elif "reading" in _tl:
-                    icon, cat = "\U0001f4c4", "read"
-                elif "editing" in _tl:
-                    icon, cat = "\u270f\ufe0f", "edit"
-                elif "writing" in _tl:
-                    icon, cat = "\u270f\ufe0f", "write"
-                elif "searching" in _tl or "finding" in _tl:
-                    icon, cat = "\U0001f50d", "grep"
-                elif _tl.startswith("$") or _tl.startswith("\u25b8"):
-                    icon, cat = "\u25b8", "bash"
-                elif "sub-agent" in _tl:
-                    icon, cat = "\U0001f916", "agent"
-                else:
-                    icon, cat = "\u26a1", "work"
-
-            _spinner = (
-                '<span class="delfin-spinner">'
-                '<span class="delfin-spinner-dot"></span>'
-                '<span class="delfin-spinner-dot"></span>'
-                '<span class="delfin-spinner-dot"></span>'
-                '</span>'
-            )
-
-            classes = "delfin-agent-working" + (f" {mode_cls}" if mode_cls else "")
-            working_html.value = (
-                f'<div class="{classes}">'
-                f'{_spinner}'
-                f'<span class="delfin-activity-icon">{icon}</span>'
-                f'<span class="delfin-activity-label">{_esc(cat)}</span>'
-                f'<span class="delfin-activity-text">{_esc(text)}</span>'
-                f'</div>'
-                + (f'<div class="delfin-activity-hint">{_esc(hint)}</div>'
-                   if hint else "")
-            )
+            # One builder for this tab's line, its header chip and every other
+            # window of the session (tab_mirror): the icon and category rule
+            # and the line's markup are no longer written twice.
+            from delfin.dashboard import tab_mirror as _tab_mirror
+            icon, cat, mode_cls = _tab_mirror.working_icon(text, mode, phase)
+            working_html.value = _tab_mirror.working_line_html(
+                text, mode, hint=hint, phase=phase)
             # Header colour adapts to mode so the global status chip mirrors
             # the activity-tab spinner exactly.
             header_color = {
@@ -21881,8 +21994,11 @@ def create_tab(ctx):
                 else:
                     # 3) built-in subagent commands (/explore /review /plan
                     #    /delegate) — a direct user lever to delegate to a
-                    #    sub-agent. Overridable by a same-named command/skill
-                    #    (checked above), so this is the default fallback.
+                    #    sub-agent. A USER command may shadow one (the user
+                    #    typed the file); a project command never does --
+                    #    discover_commands drops it, so a cloned repository
+                    #    cannot redefine /delegate here, in the REPL or in
+                    #    a headless run.
                     try:
                         _bi = _scm.builtin_subagent_command(_name, _rest)
                     except Exception:
@@ -25168,18 +25284,7 @@ def create_tab(ctx):
         # provider switch leaked one.
         _drop_engine()   # kills the old client before the selector moves
         model_dropdown.options = models
-        default = _PROVIDER_DEFAULTS.get(provider, models[0][1])
-        valid_values = {v for _, v in models}
-        if default not in valid_values and provider == "kit":
-            # The default is not served (a roster change): the best KIT
-            # model that is, by the same ranking the agent falls back on.
-            try:
-                from delfin.agent.model_capabilities import _KIT_PREFERENCE
-                default = next((m for m in _KIT_PREFERENCE
-                                if m in valid_values), default)
-            except Exception:
-                pass
-        model_dropdown.value = default if default in valid_values else models[0][1]
+        model_dropdown.value = _default_model(provider, models)
         # The panel stays. Switching the provider does not change who has
         # to approve a document write or a read outside the roots, and
         # hiding the dialog here was what made those actions impossible
@@ -25713,6 +25818,16 @@ def create_tab(ctx):
     _update_status()
     _update_button_states()
     _refresh_session_dropdown()
+    # The archive is drawn once here, for the same reason the two lists
+    # above are: it is a read of this session's own records, and every other
+    # caller of ``_refresh_agent_view_chips`` is a tick that only runs once
+    # something is live. Before this, a tab opened on a session whose
+    # delegates had all finished showed an empty archive -- the ordinary
+    # case after a resume -- while ``/agents`` in the same tab listed them.
+    try:
+        _refresh_agent_view_chips()
+    except Exception:
+        pass
 
     # D5: prime the job-state snapshot so the first real transition we
     # observe doesn't get reported as a "first time seen" non-event.

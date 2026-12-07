@@ -257,11 +257,22 @@ def write_member_settings(member: dict[str, Any], repo_dir: Path,
     scope = list(member["owned"])
     requested_mode = member["permission_mode"]
 
+    # The worktree is the member's, and this runs on every launch into an
+    # existing one: read and written through member_files, so a link at
+    # .delfin or settings.json refuses the launch instead of being followed
+    # (reproduced 2026-11-29: a linked settings.json took the write).
+    from . import member_files
+    # The worktree root is the harness's to make (a first launch writes the
+    # settings before git has made the tree); everything below it is the
+    # member's and goes through member_files.
+    os.makedirs(wt, exist_ok=True)
     existing: dict[str, Any] = {}
-    if settings_path.exists():
-        with settings_path.open("r", encoding="utf-8") as f:
-            existing = json.load(f)
-    existing_kit = existing.get("kit", {})
+    try:
+        existing = json.loads(member_files.read_text(wt, ".delfin/settings.json",
+                                                     limit=1 << 20))
+    except FileNotFoundError:
+        pass
+    existing_kit = existing.get("kit", {}) if isinstance(existing, dict) else {}
 
     # deny patterns union -- existing survive, role patterns added.
     merged_deny: list[str] = []
@@ -282,7 +293,6 @@ def write_member_settings(member: dict[str, Any], repo_dir: Path,
     _SAFE_MODES = {"plan", "default", "diff_approval", "acceptEdits"}
     safe_mode = requested_mode if requested_mode in _SAFE_MODES else "default"
 
-    settings_path.parent.mkdir(parents=True, exist_ok=True)
     settings = {
         "kit": {
             "deny_patterns": merged_deny,
@@ -290,6 +300,6 @@ def write_member_settings(member: dict[str, Any], repo_dir: Path,
             "default_mode": safe_mode,
         },
     }
-    settings_path.write_text(json.dumps(settings, indent=2),
-                             encoding="utf-8")
+    member_files.mkdir(wt, ".delfin")
+    member_files.write_text(wt, ".delfin/settings.json", json.dumps(settings, indent=2))
     return settings_path

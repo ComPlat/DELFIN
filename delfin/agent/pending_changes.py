@@ -409,6 +409,22 @@ def approve(session_id: Any, change_id: Any, *, workspace: Any) -> dict:
         if not inside:
             return _conflict("target is outside the workspace")
 
+        # A container must not be replaced by text — the same refusal the
+        # direct write path gives (``text_files.write_text_file`` raises
+        # ``BinaryWriteRefused``). Without this second check the approval
+        # path is a way around that guard: it writes with
+        # ``_atomic_write_workspace``, which never asks what the file is.
+        # Measured 2026-12-02: a staged edit aimed at a PDF was approved and
+        # the document became the new text; a PDF survives the hash check
+        # because its bytes are valid UTF-8 with no NUL.
+        if target.is_file():
+            from .text_files import binary_file_kind as _binary_file_kind
+            kind = _binary_file_kind(target)
+            if kind is not None:
+                return _conflict(
+                    f"'{target.name}' is {kind} — a text change cannot be "
+                    "approved for it")
+
         sdir = _session_dir(session_id)
         try:
             new_text = (sdir / str(rec.get("new_file", ""))).read_bytes().decode("utf-8")

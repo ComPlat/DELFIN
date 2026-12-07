@@ -50,6 +50,7 @@ reached the tab.
 from __future__ import annotations
 
 import html
+from . import output_guard
 import json
 import re
 from datetime import datetime
@@ -379,8 +380,9 @@ class ReviewPanel:
         self.frame_list = W.Select(options=[], rows=16, layout=L(width='100%'))
 
         # -- middle: the structure ---------------------------------------------
-        self.viewer = W.Output(layout=L(width='100%', min_height='360px',
-                                        border='1px solid #ddd'))
+        self.viewer = output_guard.guarded_output(
+            layout=L(width='100%', min_height='360px',
+                     border='1px solid #ddd'))
         self.viewer.add_class(VIEWER_CLASS)
 
         # -- right: the rating ---------------------------------------------------

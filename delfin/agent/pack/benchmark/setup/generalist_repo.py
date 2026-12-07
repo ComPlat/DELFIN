@@ -99,6 +99,31 @@ def require(tool: str) -> str:
     return path
 
 
+def require_cargo() -> str:
+    """A usable cargo, or ToolchainMissing.
+
+    ``require("cargo")`` is not enough: rustup's proxy sits on PATH even
+    when no default toolchain is installed, and on such a host ``cargo
+    test`` dies with "rustup could not choose a version of cargo" --
+    which a bare which-probe would report as a failed build (exit 1)
+    instead of a missing toolchain (exit 3). ``cargo --version`` is the
+    only test that separates the two."""
+    cargo = which("cargo")
+    if not cargo:
+        raise ToolchainMissing("cargo not on PATH")
+    try:
+        proc = subprocess.run([cargo, "--version"], capture_output=True,
+                              text=True, timeout=60, env=_quiet_env())
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise ToolchainMissing(f"cargo cannot run: {exc}")
+    if proc.returncode != 0:
+        tail = (proc.stderr or proc.stdout).strip().splitlines()
+        raise ToolchainMissing(
+            "cargo is present but cannot run (rustup without a default "
+            "toolchain?): " + (tail[-1][:160] if tail else "no output"))
+    return cargo
+
+
 def git(repo: Path, *args: str) -> str:
     proc = subprocess.run(["git", *args], cwd=str(repo), capture_output=True,
                           text=True, env=_quiet_env())

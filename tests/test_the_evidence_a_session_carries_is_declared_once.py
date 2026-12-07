@@ -310,6 +310,18 @@ _NOT_CARRIED = {
     #    a second folder. Per turn for the same reason as the language
     #    latch above it.
     "_stray_write_noted",
+    #    The request-head check's per-turn diagnostics, from the
+    #    prompt_head mount: findings of the last composed turn, the rows
+    #    of that turn (for the cross-turn prefix), the cross-turn prefix
+    #    report, and the set of findings already warned about. Not carried: a
+    #    resumed session composes a fresh first turn anyway, so the
+    #    report would be recomputed from that turn's rows; carrying the
+    #    last turn's rows across a resume would hold prompt-sized bytes
+    #    in a resumed session's memory for nothing.
+    "_prompt_head_findings",
+    "_prompt_head_last_sections",
+    "_prompt_head_prefix",
+    "_prompt_head_noted",
     #    Whether THIS turn's message was a greeting and nothing else.
     #    Read by the cross-session task notice, which must not hand a
     #    backlog to a model that was only greeted.
@@ -345,6 +357,9 @@ _NOT_CARRIED = {
     "_turn_serial", "_turn_id", "_stop_owner_turn",
     # -- the last turn's diagnosis, shown once and cleared next turn ------
     "last_empty_turn",
+    #    The last turn's answer before the harness's notes: read once by the
+    #    headless run that reports it; a resumed session has no such turn.
+    "last_model_answer",
     #    How the last turn ended ("length" = cut at the token ceiling).
     #    Read once, right after that turn, to decide whether to continue
     #    it; a resumed session has no turn that just ended.
@@ -390,6 +405,19 @@ _NOT_CARRIED = {
     # the prompt whole on its first turn; carrying it would hold message
     # references that do not survive serialisation.
     "_held_prompt",
+    # The user row an empty turn took back, held so the exact 'continue'
+    # the notice recommends re-attaches it. Held IN MEMORY: the surfaces
+    # that show the empty-turn notice (the live dashboard session, the CLI
+    # REPL) deliver that 'continue' to the same engine object, which is
+    # what the incident's tests pin. An engine REBUILT from the stored
+    # session loses the hold -- but the store lost the row to the
+    # take-back already on origin/main (the engine_messages in the field
+    # report started with 'continue'), so a rebuild is no worse through
+    # this attribute than without it. Carrying it through the store (one
+    # _SessionField; a message row is JSON-safe {role, content}) is the
+    # strictly-better follow-up; it was drafted, and the safety layer
+    # refused an agent writing its own file, so it awaits a person.
+    "_held_unanswered_row",
 }
 
 

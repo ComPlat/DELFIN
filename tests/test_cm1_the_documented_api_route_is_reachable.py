@@ -56,7 +56,12 @@ def _short_base():
     for base in sorted({c for c in candidates if c and os.path.isdir(c)},
                        key=len):
         if len(base) + 1 + len("cm1x_") + 8 <= budget:
-            return tempfile.mkdtemp(prefix="cm1x_", dir=base)
+            # Removed at exit: these lived in /tmp and were never deleted --
+            # 78 of them collected over three days (2026-11-23).
+            _made = tempfile.mkdtemp(prefix="cm1x_", dir=base)
+            import atexit, shutil
+            atexit.register(shutil.rmtree, _made, True)
+            return _made
     raise RuntimeError("no temp directory short enough for an AF_UNIX socket")
 
 
@@ -70,7 +75,9 @@ def test_the_documented_stub_command_prints_the_api(capsys):
     out = capsys.readouterr().out
     assert rc == 0
     for name in code_mode.READ_ONLY_TOOLS:
-        assert "def %s(" % name in out
+        # by the name a program can write: a namespaced MCP name
+        # (mcp__delfin-tools__resolve_spec) is not a Python identifier.
+        assert "def %s(" % code_mode._py_name(name) in out
     assert "write_file" not in out
 
 
@@ -106,10 +113,11 @@ def test_a_generated_stub_reaches_a_tool_through_the_real_route(tmp_path):
             [sys.executable, "-m", "delfin.agent.code_mode", "stub"],
             capture_output=True, text=True, timeout=120,
             cwd=base,
-            env=dict(os.environ, **child_env(tmp_path),
-                     PYTHONPATH=os.path.dirname(
-                         os.path.dirname(os.path.dirname(
-                             os.path.abspath(code_mode.__file__))), )))
+            # child_env carries the suite's own PYTHONPATH when one is set;
+            # a keyword beside it raised "multiple values" (2026-12-06).
+            env={**os.environ, **child_env(tmp_path),
+                 "PYTHONPATH": os.path.dirname(os.path.dirname(os.path.dirname(
+                     os.path.abspath(code_mode.__file__))))})
         assert written.returncode == 0, written.stderr
         with open(stub_path, "w") as fh:
             fh.write(written.stdout)
@@ -147,10 +155,11 @@ def test_a_stub_without_the_env_var_refuses_instead_of_pretending(tmp_path):
         written = subprocess.run(
             [sys.executable, "-m", "delfin.agent.code_mode", "stub"],
             capture_output=True, text=True, timeout=120, cwd=base,
-            env=dict(os.environ, **child_env(tmp_path),
-                     PYTHONPATH=os.path.dirname(
-                         os.path.dirname(os.path.dirname(
-                             os.path.abspath(code_mode.__file__))), )))
+            # child_env carries the suite's own PYTHONPATH when one is set;
+            # a keyword beside it raised "multiple values" (2026-12-06).
+            env={**os.environ, **child_env(tmp_path),
+                 "PYTHONPATH": os.path.dirname(os.path.dirname(os.path.dirname(
+                     os.path.abspath(code_mode.__file__))))})
         assert written.returncode == 0, written.stderr
         with open(stub_path, "w") as fh:
             fh.write(written.stdout)

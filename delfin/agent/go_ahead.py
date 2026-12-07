@@ -182,6 +182,36 @@ def is_ask_request(text: str) -> bool:
     return bool(_ASK_ME_RE.search(t))
 
 
+# The user keeps a decision for themselves: "wenn du nicht sicher bist,
+# frage nach", "frag (mich) vorher", "Rückfrage, bevor ...", "ask me if
+# unsure", "check with me". Wider than an ask request (``is_ask_request``,
+# which wants a question card NOW): this says what may not be decided
+# without them. A question asked under it that times out stays open
+# (api_client's ask_user_question); without it, the agent may go on with
+# a sensible default and name it. Measured 2026-11-30: "Wenn du nicht
+# sicher bist, frage nach" -- not an ask request, and the question that
+# came of it was decided by the agent after 300 s.
+_CONSULT_RE = re.compile(
+    r"(?i)(\b(?:frag|frage|fragen)\s+(?:(?:mich|uns|bitte|vorher|erst|zuerst|"
+    r"einfach|lieber|immer)\s+){0,3}nach\b"
+    r"|\b(?:frag|frage)\s+(?:mich|uns)\b"
+    r"|\b(?:rück|rueck)frage\b"
+    r"|\bnicht\s+(?:selbst|allein|eigenmächtig|eigenmaechtig)\s+entscheid"
+    r"|\bentscheid\w*\s+(?:\w+\s+){0,3}nicht\s+(?:selbst|allein|eigenmächtig|eigenmaechtig)\b"
+    r"|\b(?:ask|check\s+with|consult)\s+(?:me|us)\b"
+    r"|\bdon'?t\s+(?:decide|guess)\b)")
+
+
+def wants_to_be_consulted(text: str) -> bool:
+    """Whether the user's message keeps open decisions for themselves
+    ("frage nach, wenn du nicht sicher bist"). Negative forms ("ohne
+    Rückfrage", "frag mich nicht") never count."""
+    t = str(text or "")
+    if _ASK_ME_NEG_RE.search(t):
+        return False
+    return bool(_CONSULT_RE.search(t))
+
+
 ASK_NOTE = (
     "The user asked you to ASK them -- present the question with "
     "ask_user_question: one question, 2-4 options (for a yes/no question "

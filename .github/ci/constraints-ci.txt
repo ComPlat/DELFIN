@@ -7,7 +7,10 @@
 # dependencies: those are ranges in pyproject.toml, held at both ends by the
 # py3.11 job (numpy<2) and the reference-environment job
 # (env/reference-environment.lock), and constraining them here would make
-# the fast suite test this file instead of what users install.
+# the fast suite test this file instead of what users install. One
+# exception, at the end of this file: the nightly slow-tests job applies the
+# file to the package install, and four of DELFIN's own dependencies are
+# pinned there for that job only.
 #
 # Each set is the full closure pip resolved for it on Python 3.11 on
 # 2026-10-15 (`pip install --dry-run --ignore-installed --report`); a
@@ -88,3 +91,21 @@ tomlkit==0.15.1
 
 # ci.yml coverage (combining the shards' data files)
 coverage==7.16.2
+
+# slow-tests.yml: the nightly applies this file to the PACKAGE install
+# (`pip install -c ... -e ".[agent,docs,dev]"`), not just to pip as the fast
+# job does. The seven MANTA construction tests it runs (UFF soft determinism,
+# multihapto, metal isomer, isomer benchmark, chelate backbone) are sensitive
+# to the RDKit / Open Babel / numpy / scipy release: left unconstrained the
+# nightly floats to the newest RDKit and a single upstream release (measured
+# 2026-10-09, rdkit 2026.3.5 -> 2026.9.x) broke them at once. These four are
+# pinned to the validated py3.11 reference environment (the operator's
+# delfin-ci: RDKit 2026.3.5), read 2026-11-29. The py3.11 fast leg and the
+# py3.12 reference leg do NOT apply this file to the package install, so they
+# keep holding the two ends of the pyproject ranges (numpy<2 and
+# env/reference-environment.lock) -- this section constrains only the nightly.
+# Raising a pin is an ordinary PR; the nightly is the test.
+rdkit==2026.3.5
+openbabel-wheel==3.1.1.23
+numpy==1.26.4
+scipy==1.17.1

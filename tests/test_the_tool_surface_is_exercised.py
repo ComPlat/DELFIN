@@ -65,6 +65,11 @@ _EXERCISED = {
 # Not exercised here, each with the reason. A reason like "hard to test"
 # is not a reason; every line below names the resource that is missing.
 _NOT_EXERCISED_HERE = {
+    # The deferral mechanism: a real _DocToolExecutor.execute call returns
+    # a deferred tool's schema, and an unknown name answers with the
+    # listing instead of a bare error.
+    "describe_native_tool":
+        "tests/test_the_schema_arrives_when_it_is_needed.py",
     # Live probes drive these through a real pty, where the approval
     # channel and the plan gate are themselves under test.
     "exit_plan_mode": "tests/agent_terminal_probes — needs the approval channel",
@@ -90,6 +95,11 @@ _NOT_EXERCISED_HERE = {
     "lab_set": "tests/test_lab_safety_kernel.py — needs the simulated lab",
     "lab_plan_check": "tests/test_lab_safety_kernel.py",
     "lab_estop": "tests/test_lab_deadman_and_estop.py",
+    # lab_run is EXERCISED, not just accounted for: the new file drives it
+    # through this same executor against the simulator, judges a plan, runs
+    # it, and checks that a hazardous step stops without writing. It is
+    # named here because it also needs a pinned manifest in a scratch lab.
+    "lab_run": "tests/test_a_lab_experiment_runs_through_the_kernel.py",
     # Cluster resources this machine does not have.
     "watch_job": "needs SLURM",
     "cluster_status": "tests/test_the_agent_reaches_a_cluster_only_through_"

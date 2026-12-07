@@ -43,6 +43,12 @@ def probe_first_token(sdk_client, model: str, *, provider: str = "",
         "stream": True,
         "timeout": float(timeout_s),
     }
+    # The probe IS a measurement: its number is the time to the first
+    # token, and a cached replay has no first-token time worth the name
+    # (measured 2026-12-01: 0.12 s for an answer that took 19.6 s cold).
+    # LiteLLM endpoints that honour the field get it; others don't.
+    from . import response_cache as _rc
+    _rc.attach(kwargs, provider=provider, measuring=True)
     if reasoning_effort:
         kwargs["reasoning_effort"] = reasoning_effort
     t0 = time.monotonic()

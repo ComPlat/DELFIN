@@ -156,6 +156,13 @@ class Route:
                    route and this clause together.
     ``source``     which SOURCES class the route string came from: "@3657b15"
                    or "exporter".
+    ``person_only``  True when the entry may be sent ONLY by a person's own
+                   process -- a delete, or a create whose whole point is a
+                   place to put something (the probe's collection).
+                   :meth:`eln_api.Client.send_approved` refuses such a route
+                   without a ticket this process could not mint inside an
+                   agent session, so an approval an agent filed does not
+                   reach it.
     """
 
     verb: str
@@ -165,6 +172,7 @@ class Route:
     scope_fields: tuple = ()
     reason: str = ""
     source: str = "@3657b15"
+    person_only: bool = False
 
 
 @dataclass
@@ -184,6 +192,9 @@ class Decision:
     ``reason``        "<token>:<facts>" per the module docstring's table.
     ``route``         the matched entry, or None for a refusal before lookup.
     ``scope``         the scope key/value pairs actually present in the body.
+    ``person_only``   the entry may be sent only by a person's own process
+                      (see :class:`Route`); copied from the entry so a
+                      sender consults the decision, not the table.
     """
 
     allowed: bool
@@ -194,6 +205,7 @@ class Decision:
     reason: str = ""
     route: Optional[Route] = None
     scope: dict = field(default_factory=dict)
+    person_only: bool = False
 
 
 #: Verbs Grape routes here carry. An unknown verb is unparseable, not unknown.
@@ -214,6 +226,17 @@ ELN_ROUTES: tuple = (
     Route("POST", "/api/v1/search/*", writes=False,
           reason="search: the POST body is the query, nothing is written",
           source="@3657b15"),
+    # -- a read added for the ELN specialist (e1). It is the collection
+    # listing the search path cannot replace: a collection's NAME has to be
+    # resolved to an id before a search can be scoped to it, and the server
+    # answers that only here (`GET /collections` -> own + shared_with_me).
+    # A GET, so there is no body whose scope could be misread, and the
+    # answer is scoped by the server to what this account may read
+    # (collection_api.rb: `serialized_own_collections_for(current_user)`
+    # plus the shared list).
+    Route("GET", "/api/v1/collections", writes=False,
+          reason="lists the collections this account may read; a read",
+          source="@main 2026-11-24"),
     # -- writes: everything below changes state. All refused at this gate.
     Route("POST", "/api/v1/authentication/token", writes=True,
           reason="mints an API token for the account (and the token has no "
@@ -227,6 +250,16 @@ ELN_ROUTES: tuple = (
           reason="creates a research plan under a collection (collection_id "
                  "in the body)",
           source="exporter"),
+    # The reaction create the ELN specialist drafts through. It was missing
+    # from this table, which is why a draft to it was refused as
+    # `refused_not_allowlisted` rather than as a write -- and a refusal for
+    # the wrong reason is how a route that is never reached looks the same
+    # as a rule that holds. Established from reaction_api.rb (`resource
+    # :reactions` + `post do`), read 2026-11-24.
+    Route("POST", "/api/v1/reactions", writes=True,
+          reason="creates a reaction under a collection (collection_id in the "
+                 "body; materials are resolved by UpdateMaterials)",
+          source="@main 2026-11-24"),
     Route("POST", "/api/v1/attachments/upload_chunk", writes=True,
           reason="writes bytes into a pending upload (its target is the key "
                  "in the body)",
@@ -255,15 +288,38 @@ ELN_ROUTES: tuple = (
     Route("POST", "/api/v1/molecules/delete_name", writes=True,
           reason="deletes a name of a molecule; there is no undo in the API",
           source="@3657b15"),
+    # -- the routes an ELN probe needs to leave the instance as it found it.
+    # They are DELETES, so they are `person_only`: an element model here is
+    # acts_as_paranoid and the API has no undelete, which is why a probe's
+    # cleanup is a person's action and not something an approval filed by an
+    # agent can reach (eln_api.Client.send_approved demands the ticket).
+    Route("POST", "/api/v1/collections", writes=True, person_only=True,
+          reason="creates a collection (parent_id + label). The probe creates "
+                 "its own so a real collection never holds its element; "
+                 "named after the probe",
+          source="@main 2026-12-04"),
+    Route("DELETE", "/api/v1/samples/*", writes=True, person_only=True,
+          reason="deletes a sample (delete '/:id' under resource :samples); "
+                 "acts_as_paranoid, so the delete stands",
+          source="@main 2026-12-04"),
+    Route("DELETE", "/api/v1/reactions/*", writes=True, person_only=True,
+          reason="deletes a reaction (delete do under route_param :id); no "
+                 "undelete via the API",
+          source="@main 2026-12-04"),
+    Route("DELETE", "/api/v1/collections/*", writes=True, person_only=True,
+          reason="deletes an OWN collection (delete '/:id'; a locked one is "
+                 "refused 403). The probe's own collection only",
+          source="@main 2026-12-04"),
 )
 
 
 def match_route(method: str, path: str) -> Optional[Route]:
     """Look one (verb, path) up. The matching entry or None.
 
-    Exact match on verb and the entry's route string; the trailing ``*``
-    segment of ``/api/v1/search/*`` is the only wildcard and it matches
-    exactly one more non-empty segment. Unknown verbs and unparseable paths
+    Exact match on verb and the entry's route string; a trailing ``*``
+    segment (``/api/v1/search/*`` and the person-only deletes such as
+    ``/api/v1/samples/*``) is the only wildcard, and it matches exactly one
+    more non-empty segment. Unknown verbs and unparseable paths
     simply match nothing (the caller is :func:`decide_route`, which refuses
     those before this runs and says why).
     """
@@ -340,6 +396,7 @@ def _decide_for(route: Route, path: str, body: object) -> Decision:
         "writes": route.writes,
         "route": route,
         "scope": scope,
+        "person_only": bool(route.person_only),
     }
 
     if not route.writes:

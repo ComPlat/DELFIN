@@ -147,6 +147,25 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# A general web metasearch for web_search (delfin/agent/search_sources.py),
+# OFF unless the person switches it on by name: the setting
+# ``agent.web_metasearch`` in the settings file, or ``DELFIN_WEB_METASEARCH=on``
+# for a scripted run. There is no control for it in the dashboard. ddgs asks
+# third-party engines under a
+# browser identity of its own and chooses its engines per call, which is why
+# an installed copy is not consent and why the engines are named explicitly
+# (``METASEARCH_BACKENDS``) when it does run. It is one source among the
+# manuals, Stack Exchange, GitHub, Wikipedia and OpenAlex, never the only one.
+# Without it web_search still answers from those.
+#
+# Exact pin, not a range: which engines a version ships, and therefore which
+# third parties a query reaches, is part of what this package does, so a new
+# release must be a reviewed change and not a silent upgrade.
+# ddgs is MIT; it brings primp (MIT), lxml (BSD-3-Clause) and click
+# (BSD-3-Clause). Recorded in LICENSE_GUARD.md.
+web = [
+    "ddgs==9.16.1",
+]
 messenger = ["websockets"]
 # The Raspberry Pi 5 GPIO relay/input driver (delfin/lab/drivers/gpio.py)
 # talks to the RP1 header through libgpiod v2. gpiod only runs on Linux with
@@ -445,6 +464,9 @@ include = ["delfin*"]
 "delfin.notebooks" = ["*.ipynb"]
 # The simulated demo lab: the smoke check and the tests load it as data.
 "delfin.lab" = ["examples/*.yaml"]
+# The landing review gate's calibration corpus: real diffs whose verdict is
+# known, the instrument a reviewer is measured with before it is trusted.
+"delfin.agent.swarm" = ["review_corpus.tar.gz"]
 "delfin.manta" = ["*.md", "data/*.tsv", "data/*.json"]
 "delfin.voila_assets" = ["login_templates/*.html", "jupyter_data/nbconvert/templates/delfin/*"]
 

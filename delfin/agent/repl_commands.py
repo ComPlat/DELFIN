@@ -311,12 +311,36 @@ def _model_check(client, name: str) -> tuple[str, str]:
 def _mode_cmd(ctx, args: str) -> CommandResult:
     name = args.strip()
     if not name:
-        return CommandResult(output=f"mode is {getattr(ctx.engine, 'mode', '?')}")
+        # The list, not just the current mode. A session at the prompt had no
+        # way to ask what it could switch to: the answer named one mode and
+        # nothing else, while a specialist defined by a role spec was
+        # selectable by id and invisible here.
+        return CommandResult(output=(
+            f"mode is {getattr(ctx.engine, 'mode', '?')}\n"
+            f"{_mode_listing()}"))
     try:
         ctx.engine._load_mode(name)
     except Exception as exc:
         return CommandResult(output=f"could not switch mode: {exc}")
     return CommandResult(output=f"mode → {name}")
+
+
+def _mode_listing() -> str:
+    """The modes there are, one per line, each with its source and its lock.
+
+    The count of what did not fit is part of it: a list that names twelve of
+    fifteen specialist modes and says nothing reads as a complete list.
+    """
+    try:
+        from . import role_specs as RS
+        rows = RS.all_mode_rows()
+    except Exception as exc:                              # noqa: BLE001
+        return f"(the mode list could not be read: {exc})"
+    kept, hidden = RS.cap_mode_rows([r for r in rows if r.selectable])
+    lines = [f"  {row.token}" for row in kept]
+    if hidden:
+        lines.append(f"  +{hidden} more")
+    return "modes:\n" + "\n".join(lines)
 
 
 def _permission_rules_view(ctx) -> str:
@@ -727,8 +751,8 @@ def _trust(ctx, args: str) -> CommandResult:
         return _trust_change(ctx, action, kind)
     if action:
         return CommandResult(output=(
-            "usage: /trust  |  /trust grant hooks|mcp|skills  |  "
-            "/trust revoke hooks|mcp|skills"))
+            "usage: /trust  |  /trust grant hooks|mcp|skills|commands  |  "
+            "/trust revoke hooks|mcp|skills|commands"))
     try:
         from . import workspace_trust
         notices = workspace_trust.pending_notices(ctx.workspace)
@@ -737,8 +761,8 @@ def _trust(ctx, args: str) -> CommandResult:
         body = "\n".join(f"  {n}" for n in notices)
         return CommandResult(output=(
             f"{body}\n"
-            "  /trust grant hooks | mcp | skills — only you can, and "
-            "only for what is listed above."))
+            "  /trust grant hooks | mcp | skills | commands — only you can, "
+            "and only for what is listed above."))
     except Exception as exc:
         return CommandResult(output=f"trust state unavailable ({exc})")
 
@@ -756,8 +780,11 @@ def _trust_change(ctx, action: str, kind: str) -> CommandResult:
             from . import mcp_editor as editor
         elif kind == "skills":
             from . import skills as editor
+        elif kind == "commands":
+            from . import slash_commands as editor
         else:
-            return CommandResult(output="/trust grant|revoke hooks|mcp|skills")
+            return CommandResult(output=
+                                 "/trust grant|revoke hooks|mcp|skills|commands")
     except Exception as exc:
         return CommandResult(output=f"{kind} trust is unavailable here ({exc})")
     try:
@@ -1481,6 +1508,46 @@ def _show_proposal(skill_proposals, target: str) -> CommandResult:
     else:
         parts.append("safety findings: none")
     return CommandResult(output="\n".join(parts))
+
+
+def _roles(_ctx, _args: str) -> CommandResult:
+    """The resolved role specs: where each was read, what it guarantees,
+    and what could not be read. A role listed with errors is locked and
+    its calls are refused (``role_specs.resolved_spec_or_refusal``)."""
+    try:
+        from . import role_specs
+        specs = role_specs.list_specs()
+    except Exception as exc:
+        return CommandResult(output=f"role specs unavailable ({exc})")
+    if not specs:
+        return CommandResult(output="no role specs")
+    lines: list[str] = []
+    # Which of these can be chosen. A spec with a body is a mode a session can
+    # run (`PromptLoader.load_mode`); one without is guarantees only, and a
+    # list that showed the two alike told a person to type a name that would
+    # be refused. Read once, not per row: the rows come from one scan.
+    try:
+        from . import role_specs as _rs
+        modes = {row.id: row for row in _rs.mode_rows() if row.selectable}
+    except Exception:                                     # noqa: BLE001
+        modes = {}
+    for s in specs:
+        tools = getattr(s, "tools", None)
+        row = modes.get(s.id)
+        lines.append(
+            f"  {s.id:<20} {'mode' if row else 'not a mode':<10}"
+            f"  scope_lock={'yes' if s.scope_lock else 'no'}"
+            f"  tools={'all' if tools is None else ','.join(tools) or '-'}"
+            f"  groups={','.join(s.tool_groups) or '-'}"
+            f"  memory={s.memory_domain or '-'}  hooks={len(s.hooks)}"
+            + (f"  from={row.source}" if row and row.source else ""))
+        for src in s.sources:
+            lines.append(f"        source {src}")
+        for err in tuple(s.errors) + tuple(s.hook_errors):
+            lines.append(f"    ! {err}")
+        for note in getattr(s, "warnings", ()):
+            lines.append(f"    - {note}")
+    return CommandResult(output="\n".join(lines))
 
 
 def _hooks(ctx, _args: str) -> CommandResult:
@@ -2302,6 +2369,8 @@ BUILTINS: dict[str, ReplCommand] = {
         ReplCommand("/hooks", "setup", "Hooks registered for this workspace",
                     _hooks),
         ReplCommand("/agents", "setup", "Subagent presets", _agents),
+        ReplCommand("/roles", "setup",
+                    "Role specs: source, guarantees, errors", _roles),
         ReplCommand("/skills", "setup", "Discovered skills", _skills, True),
         ReplCommand("/commands", "setup", "User-defined slash commands",
                     _commands, True),

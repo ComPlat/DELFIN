@@ -512,6 +512,29 @@ def get_default_index_path() -> Path:
     return Path.home() / ".delfin" / "doc_index.json"
 
 
+def shared_index_reason(path: Path, home: Path | None = None) -> str:
+    """Why the index at *path* must not be written from this home, or "".
+
+    People mode links each person's ``~/.delfin/doc_index.json`` to the
+    account owner's index (remote_bootstrap.sh), so every person searches
+    the same manuals. Written through that link, one person's agent would
+    rewrite what every other person's agent reads. A link that leads out
+    of the home is therefore read-only here; the owner's own file, or a
+    person's own copy, is not a link out and stays writable.
+    """
+    try:
+        if not path.is_symlink():
+            return ""
+        base = (home if home is not None else Path.home()).resolve()
+        target = path.resolve()
+    except (OSError, RuntimeError):
+        return f"{path} could not be resolved, so it is not written"
+    if target == base or base in target.parents:
+        return ""
+    return (f"{path} is the shared literature index ({target}); it is "
+            "read-only for this account. The account owner adds documents to it.")
+
+
 def get_default_literature_dir() -> Path | None:
     """Try to find the literature/ directory relative to the DELFIN repo."""
     # Walk up from this file to find the repo root
@@ -569,6 +592,10 @@ def main(argv: list[str] | None = None) -> None:
 
     # Resolve output path
     output_path = Path(args.output).expanduser() if args.output else get_default_index_path()
+    refused = shared_index_reason(output_path)
+    if refused:
+        print(f"Not written: {refused}", file=sys.stderr)
+        sys.exit(1)
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
     # Extra paths

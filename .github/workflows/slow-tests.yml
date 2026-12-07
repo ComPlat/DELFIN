@@ -82,9 +82,50 @@ jobs:
           cache: pip
 
       - name: Install package + test deps
+        # The constraints reach the PACKAGE install here, not just pip:
+        # the seven MANTA construction tests below are sensitive to the
+        # RDKit / Open Babel / numpy / scipy release (2026.3.5 vs 2026.9.x
+        # flips distibine, the multi-metal augmentation, the chelate
+        # backbone, multihapto and the isomer benchmark at once -- see
+        # .github/ci/constraints-ci.txt, the "slow-tests.yml" section).
+        # The fast py3.11 leg and the py3.12 reference leg deliberately do
+        # NOT carry these constraints: they hold the two ends of the
+        # pyproject ranges (numpy<2 / reference-environment.lock).
         run: |
           python -m pip install -c .github/ci/constraints-ci.txt --upgrade pip
-          pip install -e ".[agent,docs,dev]"
+          pip install -c .github/ci/constraints-ci.txt -e ".[agent,docs,dev]"
+
+      # Make the runner's Rust toolchain usable, so the three cargo tasks in
+      # test_generalist_tasks_score_the_end_state.py really run here instead
+      # of taking the not-run route. Two things matter:
+      #   * a default toolchain must be SET -- a bare rustup on the image
+      #     leaves "no default is configured", and cargo then dies with a
+      #     rustup error that the setup scripts must not read as a failed
+      #     build; `rustup default stable` closes that;
+      #   * RUSTUP_HOME and CARGO_HOME must be the ones the runner's rustup
+      #     actually uses, exported for the whole job. The test's setup and
+      #     acceptance scripts run in children whose HOME is redirected
+      #     (tests/conftest.py child_env) to keep the suite's user state off
+      #     the operator; rustup resolves its default against $RUSTUP_HOME
+      #     and falls back to $HOME/.rustup, so without this the children
+      #     would look in their redirected (empty) home and report the
+      #     toolchain as missing even though the default is set.
+      # If rustup is not on the runner the step is a no-op and those tasks
+      # honestly take the not-run path (exit 3) that the suite asserts.
+      - name: Make the runner's Rust toolchain usable
+        if: runner.os == 'Linux'
+        run: |
+          if command -v rustup >/dev/null 2>&1; then
+            RH="$(rustup show home 2>/dev/null)"
+            [ -n "$RH" ] || RH="$HOME/.rustup"
+            echo "RUSTUP_HOME=$RH" >> "$GITHUB_ENV"
+            CH="${CARGO_HOME:-$HOME/.cargo}"
+            echo "CARGO_HOME=$CH" >> "$GITHUB_ENV"
+            rustup default stable
+            cargo --version
+          else
+            echo "rustup not on the runner; cargo tasks will take the not-run route"
+          fi
 
       # A real xtb, because the slow half checks xtb's RESULTS: geometries,
       # energies, paths. Without one these tests got the suite's stand-in

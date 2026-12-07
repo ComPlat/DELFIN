@@ -43,6 +43,7 @@ _ICONS = {PASS: "✅", WARN: "⚠️", FAIL: "❌"}
 # values are looked up but NEVER printed.
 _PROVIDER_KEYS: tuple[tuple[str, str], ...] = (
     ("KIT", "KIT_TOOLBOX_API_KEY"),
+    ("Blablador", "BLABLADOR_API_KEY"),
     ("Anthropic", "ANTHROPIC_API_KEY"),
     ("OpenAI", "OPENAI_API_KEY"),
 )
@@ -1208,6 +1209,71 @@ def _check_state_files(ctx: dict) -> list[dict]:
     return rows
 
 
+def _check_specialist_presets(ctx: dict) -> list[dict]:
+    """Which specialist presets did NOT load, and why.
+
+    Why this check exists: ``subagents._build_preset_registry`` validates
+    every markdown preset and records the ones it refuses in
+    ``subagents.PRESET_LOAD_PROBLEMS`` (path -> reasons). A user preset is
+    refused outright for a problem that makes it unsafe or unresolvable,
+    and a shipped one is kept but recorded. Until this check, nothing in
+    the product read that record: the person saw a specialist documented
+    in ``docs/SPECIALIST_ACCEPTANCE.md`` and absent from ``/subagents``,
+    with the reason reachable only from a test.
+
+    Reading the record is also what makes it correct. It is derived data
+    (``_LoadProblemRecord._refresh``): the import-time build runs while
+    ``api_client`` may still be half-imported, so a preset can be refused
+    for a tool name the incomplete vocabulary had not seen. The first
+    read re-runs the build with the complete vocabulary and rebinds the
+    live ``SUBAGENT_PRESETS``. The doctor is a place that reads it every
+    time it runs, so ``delfin-agent doctor`` is now a way to ask the
+    question and get the answer the product actually has.
+
+    Deliberately prose-only, with no ``command``: the fix is the person's
+    own preset file, and no step this report could offer would edit it.
+    """
+    try:
+        from . import subagents as _sa
+    except Exception as exc:                            # noqa: BLE001
+        return [_row(
+            "specialist presets", WARN,
+            f"the preset registry could not be read: "
+            f"{type(exc).__name__}: {exc}",
+        )]
+    # One read of the record: this is what re-derives it (and the live
+    # registry with it) after the import graph has settled.
+    try:
+        problems = dict(_sa.PRESET_LOAD_PROBLEMS)
+    except Exception as exc:                            # noqa: BLE001
+        return [_row(
+            "specialist presets", WARN,
+            f"the preset load record could not be read: "
+            f"{type(exc).__name__}: {exc}",
+        )]
+    if not problems:
+        return [_row(
+            "specialist presets", PASS,
+            f"all {len(_sa.SUBAGENT_PRESETS)} specialist preset(s) loaded",
+        )]
+    rows: list[dict] = []
+    for path in sorted(problems):
+        reasons = tuple(problems[path])
+        # The registry key for a whole-graph problem is ``<registry>:name``
+        # rather than a file; the row says which is which instead of
+        # printing a path that does not exist.
+        where = ("the preset graph" if str(path).startswith("<registry>:")
+                 else _tilde(path))
+        rows.append(_row(
+            "specialist presets", WARN,
+            f"{where}: " + "; ".join(str(r) for r in reasons),
+            "this preset is NOT offered to the model. Fix the field named "
+            "above in that file, or delete it; a shipped preset is fixed "
+            "in the repository, not here.",
+        ))
+    return rows
+
+
 def _check_memory_store(ctx: dict) -> list[dict]:
     """~/.delfin writable — memory/credential/session stores live there."""
     delfin_dir = Path.home() / ".delfin"
@@ -1279,6 +1345,7 @@ def _check_tui(ctx: dict) -> list[dict]:
                  command="delfin-agent tui --setup")]
 
 
+
 # Names are looked up on the module at run time so tests can monkeypatch
 # a single ``_check_*`` function without rebuilding this table.
 _CHECK_ATTRS: tuple[tuple[str, str], ...] = (
@@ -1298,13 +1365,16 @@ _CHECK_ATTRS: tuple[tuple[str, str], ...] = (
     ("benchmark truth", "_check_benchmark"),
     ("memory store", "_check_memory_store"),
     ("state files", "_check_state_files"),
+    ("specialist presets", "_check_specialist_presets"),
     ("disk space", "_check_disk"),
     ("bash isolation", "_check_bash_isolation"),
     ("bash cage", "_check_bash_cage"),
     ("command network", "_check_child_network"),
+    ("security posture", "_check_security_posture"),
     ("document backends", "_check_document_backends"),
     ("terminal window", "_check_tui"),
     ("MLIP", "_check_mlip"),
+    ("provider live", "_check_provider_live"),
 )
 
 
@@ -1375,6 +1445,120 @@ def _normalise(row: Any, group: str) -> dict:
         str(row.get("detail", "")), str(row.get("fix", "")),
         command=command.strip(), setting=setting,
     )
+
+
+def _check_security_posture(ctx: dict) -> list[dict]:
+    """Every protection layer on this host, and what an unattended run does.
+
+    The rows the person needs in one place: ``security_posture.posture`` --
+    the same six probes ``delfin-agent security posture`` prints and
+    ``cmd_run`` refuses an unattended start from. This check does not probe
+    anything itself; a second detector here could disagree with the one that
+    refuses, and then the report would say a run is fine that the product
+    stops.
+    """
+    from . import security_posture as SP
+    try:
+        # The mode a fire from here would start in -- the scheduler's own
+        # decision (``scheduled_permission_mode``), not a guess: a report of
+        # "no session mode is in force" would be a degraded row on every
+        # host forever, and would not answer the question the row exists for.
+        from .scheduler_daemon import scheduled_permission_mode
+        mode = scheduled_permission_mode(ctx.get("settings") or {})
+        import types as _types
+        perms = _types.SimpleNamespace(mode=mode, supervised=False)
+        layers = SP.posture(perms, unattended=True, source="a scheduled fire")
+    except Exception as exc:                     # noqa: BLE001
+        return [_row("security posture", WARN, f"not verified: {exc}")]
+    rows = []
+    missing = SP.missing_required(layers)
+    names = ", ".join(l.label for l in layers)
+    if missing:
+        rows.append(_row(
+            "security posture", WARN,
+            "an unattended run is refused here: "
+            + ", ".join(l.label for l in missing)
+            + f" (of {names})",
+            "run `delfin-agent security posture` for each layer's state and "
+            "its fix; an unattended start names the same layer and refuses",
+        ))
+    else:
+        rows.append(_row(
+            "security posture", PASS,
+            f"nothing refuses an unattended run ({names}); "
+            "`delfin-agent security posture` shows each layer's state",
+        ))
+    # A layer that does NOT hold while nothing requires it is still the
+    # difference between what the person believes and what is true, so it is
+    # its own row rather than folded into the line above.
+    degraded = [l for l in layers
+                if l.state != SP.ACTIVE and not (l.required and l.missing)]
+    if degraded:
+        rows.append(_row(
+            "security posture", WARN,
+            "; ".join(f"{l.label}: {l.detail}" for l in degraded),
+            "`delfin-agent security posture` prints each layer with its fix",
+        ))
+    return rows
+
+
+def _check_provider_live(ctx: dict) -> list[dict]:
+    """Whether each stored key is accepted and the configured model ANSWERS.
+
+    Only on the network path (``delfin-agent doctor --live``). On a fast run
+    it is one row that says the question exists and how to ask it: a check
+    nobody is told about is a check nobody runs, which is how the KIT key
+    check before this one stayed callable by nothing in the product.
+
+    Two questions, because the first can be yes while the second is no --
+    measured 2026-11-23, when Blablador accepted the key, listed the model,
+    and answered every request with a sentence no model wrote. The answer
+    check reads the prompt tokens the endpoint reports, so it SENDS one
+    short prompt; nothing else here sends anything.
+    """
+    if ctx.get("fast", True):
+        return [_row(
+            "provider live", PASS,
+            "keys and models not asked (fast mode); "
+            "`delfin-agent doctor --live` asks each endpoint whether the "
+            "stored key is accepted and the configured model answers")]
+    from delfin import doctor as _live
+
+    def _as_row(result) -> dict:
+        detail = str(getattr(result, "detail", "") or "")
+        status = (PASS if result.status == _live.OK
+                  else WARN if "could not be checked" in detail else FAIL)
+        return _row("provider live", status,
+                    f"{result.name}: {detail}",
+                    str(getattr(result, "fix_hint", "") or ""))
+
+    rows = []
+    for provider, (_base, key_name) in sorted(_live._LIVE_PROVIDERS.items()):
+        if not _live._stored_key(key_name):
+            continue
+        check = {"kit": _live.check_kit_toolbox_key_live,
+                 "blablador": _live.check_blablador_key_live}.get(provider)
+        if check is not None:
+            rows.append(_as_row(check()))
+    settings = ctx.get("settings") or {}
+    if not settings:
+        try:
+            from delfin.user_settings import load_settings
+            settings = load_settings() or {}
+        except Exception:
+            settings = {}
+    agent_cfg = settings.get("agent") or {}
+    provider = str(agent_cfg.get("provider", "") or "kit")
+    model = str(agent_cfg.get("model", "") or "")
+    if not model:
+        rows.append(_row(
+            "provider live", WARN,
+            "no agent.model configured, so no model was asked to answer",
+            "set agent.model, or start a session with --model"))
+    else:
+        rows.append(_as_row(_live.check_model_answers_live(provider, model)))
+    return rows or [_row("provider live", WARN,
+                         "no stored provider key to check")]
 
 
 def run_doctor(

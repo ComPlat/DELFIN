@@ -1,6 +1,7 @@
 """Calculations Browser tab: file browser with viewer, search, recalc, and more."""
 
 import base64
+from . import output_guard
 import html as _html
 import io
 import json
@@ -1015,7 +1016,7 @@ def create_tab(ctx):
     )
     calc_mol_header.add_class('delfin-structure-fs-member')
     calc_mol_header.add_class('delfin-structure-fs-header')
-    calc_mol_viewer = widgets.Output(
+    calc_mol_viewer = output_guard.guarded_output(
         layout=widgets.Layout(
             width='100%',
             border='2px solid #1976d2',
@@ -1225,7 +1226,7 @@ def create_tab(ctx):
         value='',
         layout=widgets.Layout(width='100%', overflow_x='hidden'),
     )
-    calc_rmsd_preview = widgets.Output(
+    calc_rmsd_preview = output_guard.guarded_output(
         layout=widgets.Layout(
             width='100%',
             flex='1 1 0',
@@ -1827,14 +1828,14 @@ def create_tab(ctx):
     calc_preselect_title = widgets.HTML('<b>Preselection</b>')
     calc_preselect_progress = widgets.HTML('')
     calc_preselect_info = widgets.HTML('')
-    calc_preselect_img = widgets.Output(layout=widgets.Layout(
+    calc_preselect_img = output_guard.guarded_output(layout=widgets.Layout(
         width='100%',
         height='auto',
         margin='0', padding='0', border='1px solid #ccc', overflow='hidden',
         display='flex', align_items='center', justify_content='center',
     ))
     calc_preselect_img.add_class('calc-preselect-viz')
-    calc_preselect_3d = widgets.Output(layout=widgets.Layout(
+    calc_preselect_3d = output_guard.guarded_output(layout=widgets.Layout(
         width='100%',
         height='auto',
         margin='0', padding='0', border='1px solid #ccc', overflow='hidden',

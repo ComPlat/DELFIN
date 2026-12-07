@@ -180,17 +180,21 @@ def delfin_roots(settings: dict | None = None,
         str(home_path / "agent_workspace"),
         str(home_path / ".delfin" / "applications"),
         str(home_path / ".delfin" / "adapters"),
-        # The doc index, by name and writable. The ops server's working
-        # data: check_orca_manual_indexed reads it, index_new_pdf rewrites
-        # it. Measured (this session, walled vs loose): without this bind a
-        # contained ops server answered "indexed: false" on an account
-        # with a healthy index. A file, not the directory — credentials
-        # live next to it and stay outside.
-        str(home_path / ".delfin" / "doc_index.json"),
     ]
+    # The doc index, by name. The ops server's working data:
+    # check_orca_manual_indexed reads it, index_new_pdf rewrites it.
+    # Measured (walled vs loose): without this bind a contained ops server
+    # answered "indexed: false" on an account with a healthy index. A file,
+    # not the directory -- credentials live next to it and stay outside.
+    # Writable only when it is this home's own: a person's link to the
+    # account owner's index (people mode) is bound read-only, or one
+    # person's server would rewrite what every other person reads.
+    doc_index = home_path / ".delfin" / "doc_index.json"
+    from delfin.doc_server.indexer import shared_index_reason
+    read = [configured("archive_dir", "archive")]
+    (read if shared_index_reason(doc_index, home_path) else write).append(str(doc_index))
     if workspace:
         write.append(str(workspace))
-    read = [configured("archive_dir", "archive")]
     qm_root = str(runtime.get("qm_tools_root") or "").strip()
     if qm_root:
         read.append(qm_root)

@@ -30,11 +30,13 @@ installed console script.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime
 import json
 import os
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -203,6 +205,19 @@ def _build_engine(args: argparse.Namespace):
         # CLIClient refuses to exist without its program.
         _exit_when_no_model(args, None, backend, provider, model)
         raise
+    # A NORMAL SESSION keeps the endpoint's response cache -- a resumed
+    # identical request may legitimately be served from it -- but it
+    # still gets the replay NAMING: when a retry re-sends a request
+    # already answered, the run record says so instead of booking the
+    # replayed text as model progress. measuring=False is the whole
+    # difference from the benchmark factory, which marks its engines.
+    from . import response_cache as _rc
+    # An engine that carries no API client (a CLI backend, or a stand-in in a
+    # test) has no request exit to wrap: install() returns for it, and the
+    # attribute is read without raising. A session's engine always has one.
+    _client = getattr(engine, "client", None)
+    if _client is not None:
+        _rc.install(_client, measuring=False)
     _exit_when_no_model(args, engine, backend, provider, model)
     _apply_run_budget(engine, args)
     _apply_tool_surface(engine, args)
@@ -371,7 +386,56 @@ def _resume_or_create(engine, args: argparse.Namespace) -> str:
             print(f"resume: {report.summary()}", file=sys.stderr)
     except Exception:
         pass
+    _note_model_drift(engine, data)
     return data.get("session_id", sid)
+
+
+def _note_model_drift(engine, data: dict) -> str:
+    """Name a resumed session's model when it is not the one in use now.
+
+    Input: the engine the restore just filled and the session record it was
+    restored from. Output: the one line printed (and returned), or ``""``.
+
+    A session keeps the model it was started with, because the model is the
+    client's and the client is built from ``--model`` / the settings file
+    before the restore runs. That is deliberate -- the model is the
+    person's choice, and a resume must not make it for them -- but doing it
+    silently is not: the field case resumed a session on a model the person
+    had already replaced in settings and ran two turns on it before anyone
+    noticed. So the difference is named, with both models and the route
+    that actually switches it, and nothing is changed.
+
+    Silent when the two agree, and silent for a record written before the
+    field existed: inventing a difference is worse than the silence this
+    replaces.
+    """
+    saved = str((data or {}).get("model") or "").strip()
+    if not saved:
+        return ""
+    try:
+        current = str(getattr(engine, "model", "") or "").strip()
+    except Exception:
+        current = ""
+    if not current or current == saved:
+        return ""
+    line = (
+        f"resume: this session ran on '{saved}'; this run uses '{current}' "
+        f"and was NOT switched — the model is your choice (--model {saved} "
+        f"to run the old one again, /model <name> to switch mid-session, or "
+        "the model selector in the dashboard)."
+    )
+    try:
+        print(line, file=sys.stderr)
+    except Exception:
+        pass
+    # Also on the rail the turn reads: the dashboard transcript and the
+    # model both see it on the FIRST turn after the resume, which is where
+    # a person reads the session they just reopened.
+    try:
+        engine.client.push_run_note(line)
+    except Exception:
+        pass
+    return line
 
 
 def _json_line(obj: dict) -> None:
@@ -385,6 +449,89 @@ def _json_line(obj: dict) -> None:
     """
     sys.stdout.write(json.dumps(obj, ensure_ascii=False) + "\n")
     sys.stdout.flush()
+
+
+#: Providers measured to report token usage on every real answer, so a
+#: turn that produced text with zero input tokens was answered by no model.
+#: Measured 2026-11-23: KIT agents reported 4-8M input tokens per run and a
+#: Blablador run 10,602,162. Every OpenAI-compatible request ASKS for usage
+#: (stream_options.include_usage); whether a provider SENDS it is what this
+#: set records, and an unmeasured one is not judged by a zero.
+_USAGE_REPORTING_PROVIDERS = frozenset({"kit", "blablador"})
+
+
+def _answer_no_model_ran(engine, text: str, tool_calls, input_tokens: int,
+                         output_tokens: int) -> str:
+    """An error when the turn's answer came from no model, else "".
+
+    Measured 2026-11-23: twenty-two agents ended "done" within minutes,
+    each on the same line -- "There's an issue with the selected model
+    (alias-glm-5.3-flash). It may not exist or you may not have access to
+    it." -- with 0 input and 0 output tokens. The key was valid, the
+    endpoint up, the same call answered "OK" ninety minutes later: the
+    models were briefly not served, and the gateway said so as TEXT rather
+    than as an HTTP error. Counted as an answer, the outage read as
+    twenty-two finished agents.
+
+    The test is the token count and never the wording, which a gateway
+    can change any day: a model that answered has read the prompt. Only a
+    bare text answer with nothing spent, on a provider in
+    _USAGE_REPORTING_PROVIDERS; a turn with tool calls, a provider whose
+    usage was not measured, and an engine with no provider (a test
+    double) are left exactly as they were.
+    """
+    provider = str(getattr(engine, "provider", "") or "")
+    if (provider not in _USAGE_REPORTING_PROVIDERS or not text
+            or tool_calls or input_tokens or output_tokens):
+        return ""
+    return (f"the endpoint answered without running the model (0 input and "
+            f"0 output tokens on {provider}, which reports usage on every "
+            f"real answer). Its reply was: {text[:200]!r}. Usually the "
+            f"model is not being served right now: retry later, or pick "
+            f"another model; `delfin-agent doctor --live` checks it.")
+
+
+def _process_attribution() -> None:
+    """Adopt the attribution this PROCESS was started with, if any.
+
+    A member of a swarm is a separate process and a fresh context. Only the
+    environment says which run it serves, so that is read here and made the
+    base context every later turn in this process merges onto: a turn then
+    records the run and the member, and a delegate of that member inherits both
+    (``subagents.run_subagent`` keeps the ids and changes only the role).
+
+    Does nothing when neither variable is set — an ordinary interactive session
+    writes six nulls, which is the honest row. Never raises: attribution is not
+    a reason for a process not to start.
+    """
+    try:
+        from . import attribution as _attr
+        got = _attr.from_env()
+        if got.is_empty():
+            return
+        # ``adopt_process``, not ``set_attribution``: the value has to survive
+        # the thread hop. repl.py runs every turn on a fresh ``threading.Thread``
+        # (repl.py:1690), where this thread's ContextVar does not exist — a
+        # member process measured ``workflow_id=None`` when this used the
+        # context alone.
+        _attr.adopt_process(
+            workflow_id=got.workflow_id, subagent_name=got.subagent_name)
+    except Exception:
+        pass
+
+
+def _attribution_for(engine):
+    """The turn's attribution scope, or a no-op when it cannot be had.
+
+    Kept a one-liner so ``_run_once`` reads as it did: what a turn served is
+    decided by :mod:`delfin.agent.attribution`, and a turn that cannot be
+    attributed must still run.
+    """
+    try:
+        from . import attribution as _attr
+        return _attr.turn_scope(engine)
+    except Exception:
+        return contextlib.nullcontext()
 
 
 def _run_once(engine, prompt: str, *, max_tokens: int = 4096,
@@ -622,19 +769,53 @@ def _run_once(engine, prompt: str, *, max_tokens: int = 4096,
     if on_permission_denied is not None or _takes_denied:
         kwargs["on_permission_denied"] = _on_backend_denied
     with observer:
-        try:
-            full_text = engine.stream_response(**kwargs) or ""
-        except Exception as exc:
-            error = str(exc)
-            full_text = ""
+        # WHO this turn serves, opened around the model call so the turn row
+        # (turn_metrics.record, written by the engine at the end of the turn),
+        # every per-request row, and every delegate this turn starts carry it.
+        # The engine knows its role and session; the molecule / workflow / task
+        # come from whoever wrapped the turn and stay null when nobody did.
+        # The binding is on the CLIENT as well, because a background delegate
+        # runs on a new thread, where the context variable does not exist.
+        # See delfin.agent.attribution.
+        with _attribution_for(engine):
+            try:
+                full_text = engine.stream_response(**kwargs) or ""
+            except Exception as exc:
+                error = str(exc)
+                full_text = ""
 
     in_after = int((getattr(engine, "token_usage", {}) or {}).get("input", 0))
     out_after = int((getattr(engine, "token_usage", {}) or {}).get("output", 0))
     # The internal "did a tool follow the last text" flag rides on the
     # engine, not the returned dict (whose keys are pinned to TURN_KEYS).
+    #
+    # The flag is maintained by the two callbacks, so it only sees text
+    # that was STREAMED. This function accepts a second shape as well --
+    # the answer as the return value of stream_response, which is what
+    # the line below falls back to ("full_text or the chunks") -- and for
+    # that shape the flag still held whatever the last tool call left on
+    # it. A turn that called tools and then closed on a returned
+    # announcement therefore read as "ended ON a tool round" and got no
+    # continuation: precisely the failure the continuation exists for,
+    # unreachable for any backend that does not stream its final answer.
+    #
+    # Measured 2026-11-23, one scripted turn delivered both ways: two
+    # tool calls, then "… Let me get the CPU count a different way and
+    # write the ORCA input files." Streamed, the flag reads False and the
+    # continuation fires; returned, it read True and the continuation was
+    # blocked.
+    #
+    # Returned text that was never streamed is the turn's last output, so
+    # it closes the turn. Text that merely repeats what was streamed is
+    # the engine handing back its own accumulation and decides nothing --
+    # there the callbacks keep the answer.
+    _streamed = "".join(chunks).strip()
+    _closed_on_returned_text = bool(
+        (full_text or "").strip() and (full_text or "").strip() != _streamed)
     try:
         setattr(engine, "_tools_after_last_text",
-                bool(_nonlocal["tools_after_last_text"]))
+                bool(_nonlocal["tools_after_last_text"])
+                and not _closed_on_returned_text)
     except (AttributeError, TypeError):
         pass
 
@@ -647,17 +828,75 @@ def _run_once(engine, prompt: str, *, max_tokens: int = 4096,
         getattr(engine, "client", None), "_turn_model_switches", None)
     model_switches = (list(_model_switches) if _model_switches else [])
 
+    _text = (full_text or "".join(chunks)).strip()
+    _in_tok = max(0, in_after - in_before)
+    _out_tok = max(0, out_after - out_before)
+    if not error:
+        error = _answer_no_model_ran(engine, _text, tool_calls,
+                                     _in_tok, _out_tok)
+
+    # A turn that ends with a plan still on the person's screen did not
+    # finish: it is waiting for the one decision only they can make. The
+    # tool's own answer ("awaiting_approval") reached the model and nothing
+    # else -- the result object said done and exit 0, so a script driving
+    # `chat -p` resumed the run as if the work had been executed.
+    _engine_stop = str(getattr(engine, "last_turn_stop_reason", "") or "")
+    # A turn the identical-call guard ended has tool results and, until now,
+    # no answer: the guard's own text is harness speech, and the field case
+    # ended with "[empty turn]" after eight minutes of work. One closing
+    # round with the tools withheld asks the model to say what is done and
+    # what it must ask; when even that comes back empty, a recap written
+    # from the turn's own tool results says it instead. Neither path can
+    # change the stop reason: the guard still ended the turn.
+    if not error and _engine_stop in ("no_progress_loop",
+                                      "consecutive_identical_errors"):
+        try:
+            from . import repeat_stop as _repeat_stop
+            _closing = _repeat_stop.closing_round(engine,
+                                                  stop_reason=_engine_stop)
+        except Exception:
+            _closing = ""
+        if _closing:
+            _text = _closing
+            if emit is not None:
+                emit({"type": "text", "text": _closing})
+    # A turn with no answer text says so in its stop reason (unless the
+    # token limit already explains it): "[empty turn]" in the text with
+    # stop "done" read as a finished turn to every program.
+    if (not error and _engine_stop in ("", "end_turn")
+            and getattr(engine, "last_empty_turn", None)):
+        _engine_stop = "empty_turn"
+    if not error and _engine_stop in ("", "end_turn"):
+        _perms = getattr(engine, "kit_permissions", None)
+        _engine_stop = (turn_outcome.pending_plan_reason(
+            mode=str(getattr(_perms, "mode", "") or ""),
+            awaiting=str(getattr(_perms, "plan_awaiting_approval", "") or ""),
+            has_channel=getattr(_perms, "plan_approval_callback",
+                                None) is not None,
+            tool_calls=tool_calls) or _engine_stop)
+
+    # The engine's own stop reason, BEFORE ``classify`` folds it. The
+    # returned ``stop_reason`` is a verdict (``no_progress_loop`` and
+    # ``consecutive_identical_errors`` both arrive as "error"), which is
+    # right for an exit code and wrong for a measurement: the benchmark's
+    # loop counters ask WHICH loop ended the attempt, and it read the
+    # folded word, so a real loop counted as 0 forever -- only a test
+    # double writing the field by hand could make it rise. Carried on the
+    # ENGINE for the same reason ``_tools_after_last_text`` is: the
+    # returned dict's keys are pinned to ``repl.TURN_KEYS``.
+    try:
+        setattr(engine, "_turn_stop_reason_raw", _engine_stop)
+    except (AttributeError, TypeError):
+        pass
+
     return {
-        "text": (full_text or "".join(chunks)).strip(),
+        "text": _text,
         "tool_calls": tool_calls,
-        "input_tokens": max(0, in_after - in_before),
-        "output_tokens": max(0, out_after - out_before),
+        "input_tokens": _in_tok,
+        "output_tokens": _out_tok,
         "error": error,
         "model_switches": model_switches,
-        **observer.summary(
-            error=error,
-            engine_stop_reason=str(
-                getattr(engine, "last_turn_stop_reason", "") or "")),
+        **observer.summary(error=error, engine_stop_reason=_engine_stop),
     }
 
 
@@ -1075,7 +1314,60 @@ def _end_session(engine, sid: str, repo: Path, *, task: str, failed: bool,
         from .eval_loop import maybe_run_scheduled
         maybe_run_scheduled()
 
+    def _manifest_stage(sid_, engine_, repo_):
+        """Write the run manifest; the settings only this caller knows.
+
+        The sampling settings and the model switches live on the engine
+        and its client, not in the session record, so they are read here
+        and passed in. The termination label is the engine's own last
+        stop reason -- the record must distinguish a run that finished
+        from one that hit a ceiling, and an absent reason is reported
+        absent rather than read as "done".
+        """
+        from .run_manifest import write_run_manifest
+        client = getattr(engine_, "client", None)
+        write_run_manifest(
+            str(sid_ or getattr(engine_, "session_id", "") or ""),
+            workspace=repo_,
+            termination=str(
+                getattr(engine_, "last_turn_stop_reason", "") or ""),
+            settings={
+                "model": getattr(engine_, "model", None)
+                or getattr(client, "model", None),
+                "provider": getattr(engine_, "provider", None)
+                or getattr(client, "provider", None),
+                # What the request actually asked of the model. The
+                # client records it when it builds the payload, so the
+                # manifest states "nobody set one, the provider's
+                # default applied" instead of leaving the field
+                # unresolved -- which read as an oversight.
+                "sampling": getattr(client, "sampling_record", None),
+                # What the endpoint's response cache was asked to do for
+                # this run, and whether any retry replayed an answered
+                # request. Both are the client's own facts, read where
+                # sampling is read; absent (None) on a client that never
+                # carried the wrapper, which is itself the truth.
+                "response_cache": getattr(client, "cache_record", None),
+                "identical_retry": getattr(
+                    client, "identical_retry_record", None),
+                "temperature": getattr(engine_, "temperature", None)
+                or getattr(client, "temperature", None),
+                "seed": getattr(engine_, "seed", None)
+                or getattr(client, "seed", None),
+                "model_switches": getattr(
+                    client, "_turn_model_switches", None) or [],
+            },
+            # The role lives on the permissions, not on the engine.
+            role=str(getattr(getattr(engine_, "kit_permissions", None),
+                             "agent_role", "") or ""))
+
     _session_end_stage("report", lambda: _report_stage(sid, engine))
+    # The run's manifest, beside its report: what produced the result,
+    # rather than what the session did. The report cannot answer whether
+    # someone else could arrive here again -- the commit, the model, the
+    # prompt the model read, the engine versions and the execution
+    # contract over the workspace decide that, and they are not activity.
+    _session_end_stage("manifest", lambda: _manifest_stage(sid, engine, repo))
     # Shared session-end stage: skill learning, same hook as the CLI
     # chat and the dashboard. Best-effort; never breaks the run.
     _session_end_stage("skill learning", lambda: _learn_stage(engine, sid))
@@ -1121,6 +1413,18 @@ def cmd_run(args: argparse.Namespace, *, prepare: Any = None) -> int:
         return 2
     prompt = " ".join(args.prompt) if isinstance(args.prompt, list) else str(args.prompt)
     repo = Path(args.cwd or os.getcwd()).expanduser().resolve()
+    # A leading slash command expands here, as the dashboard send path and
+    # the REPL dispatcher do: chat -p "/delegate chemistry-reviewer ..."
+    # used to hand "/delegate ..." to the model verbatim, and the model
+    # searched the skill catalogue for a skill named "delegate", found
+    # none, and refused to delegate (measured in a real run on base and
+    # branch alike). Reuses the attended surfaces' three-step lookup.
+    from .slash_commands import (headless_slash_expansion,
+                                 headless_withheld_notice)
+    _withheld = headless_withheld_notice(prompt, repo)
+    if _withheld:
+        print(_withheld, file=sys.stderr)
+    prompt = headless_slash_expansion(prompt, repo)
     if prepare is None:
         # The `run` door: the bypass rule chat -p applies in
         # _cmd_chat_one_shot, which has already decided the posture.
@@ -1157,6 +1461,25 @@ def cmd_run(args: argparse.Namespace, *, prepare: Any = None) -> int:
     from .isolation_posture import apply_at_start
     for _note in apply_at_start(engine, can_ask=sys.stdin.isatty()):
         print(_note, file=sys.stderr)
+    # The posture check (security_posture): after the mode is settled above,
+    # so it judges what the run will actually have. A run with nobody at it
+    # is REFUSED when a layer it needs does not hold -- unless the person
+    # accepted that layer in the settings, which is written down. Before the
+    # ceilings and before any turn, so a refused start costs nothing.
+    from . import security_posture as _posture
+    _unattended = _posture.unattended_here(
+        force=bool(getattr(args, "unattended", False)))
+    # The mode the caller ASKED for, read from the arguments: by now
+    # apply_at_start above may already have lowered a bypass start to
+    # default, and judged by the lowered mode the refusal would never fire.
+    _asked = str(getattr(args, "permission_mode", "") or "")
+    _refusal = _posture.start_refusal(
+        perms=getattr(engine, "kit_permissions", None),
+        unattended=_unattended, source=_posture.source_of_this_process(),
+        asked_mode=_asked)
+    if _refusal:
+        print(_refusal, file=sys.stderr)
+        return 2
     # A run nobody watches (--unattended, or no terminal on stdin) gets
     # the ceilings its flags and settings did not set (run_limits).
     from .run_limits import apply_unattended
@@ -1203,6 +1526,18 @@ def cmd_run(args: argparse.Namespace, *, prepare: Any = None) -> int:
         _emit = {"emit": _render_event}
     else:
         _emit = {"emit": _json_line} if stream_json else {}
+        if stream_json:
+            # The session's id as the stream's first line, so a reader that
+            # follows a long turn knows it before the result line. The same
+            # id is kept by _save_session at the end.
+            if not getattr(engine, "session_id", ""):
+                import uuid as _uuid
+                try:
+                    engine.session_id = str(_uuid.uuid4())
+                except (AttributeError, TypeError):
+                    pass
+            if getattr(engine, "session_id", ""):
+                _json_line({"type": "session", "session_id": str(engine.session_id)})
     # What the terminal and the dashboard send with a turn besides the
     # text: the project instruction files and the per-turn hints. One
     # helper for the three surfaces (turn_context).
@@ -1253,6 +1588,36 @@ def cmd_run(args: argparse.Namespace, *, prepare: Any = None) -> int:
         # TURN_KEYS rather than from a second list here: that frozenset is
         # what `_run_once` returns and therefore what both formats promise,
         # and two hand-kept lists would drift into two shapes of one answer.
+        # Which provider, model and effort this run used, and how long it
+        # took: its own event, so the result keeps its pinned key set and a
+        # reader that does not know the event skips it. The door
+        # (remote_gate) reports it, so a caller can show which model
+        # answered.
+        _info = {"type": "run_info",
+                 "provider": str(getattr(engine, "provider", "") or ""),
+                 "model": str(getattr(engine, "model", "") or ""),
+                 "effort": str(getattr(engine, "effort", "") or ""),
+                 "duration_s": round(_time.monotonic() - _t0, 1)}
+        # The model's own answer and what the harness added to it (hints,
+        # the plan-mode sentence, verification caveats), apart: the result's
+        # text keeps both, as the terminal shows them.
+        _model_answer = getattr(engine, "last_model_answer", None)
+        _full = str(out.get("text") or "")
+        if isinstance(_model_answer, str):
+            _model_answer = _model_answer.strip()
+            if _model_answer and _full.startswith(_model_answer):
+                _notes = _full[len(_model_answer):].strip()
+            elif not _model_answer:
+                _notes = _full
+            else:
+                _model_answer, _notes = _full, ""
+            _info["answer"] = _model_answer
+            _info["notes"] = _notes
+        _empty = getattr(engine, "last_empty_turn", None)
+        if isinstance(_empty, dict):
+            _info["empty_turn"] = {k: v for k, v in _empty.items()
+                                   if isinstance(v, (int, float, str, bool))}
+        _json_line(_info)
         _json_line({"type": "result",
                     **{k: out.get(k) for k in sorted(TURN_KEYS)},
                     "session_id": sid})
@@ -2265,6 +2630,34 @@ def _apply_isolation_flags(args: argparse.Namespace) -> str:
     return ""
 
 
+def _supervised_plan_approver(file_broker):
+    """A ``plan_approval_callback`` over the same approvals directory.
+
+    ``exit_plan_mode`` needs its own callback because its answer is a dict
+    (``{approved, new_mode?}``), where the confirm callback answers a plain
+    bool. This wraps the broker that already serves the run's confirm
+    questions rather than opening a second channel: the same room, the same
+    one-time code, the same signature checks, and a question a person sees
+    with ``delfin-agent approvals`` like any other.
+
+    An expiry is reported as ``timed_out``, never as a refusal. The tool
+    treats the two differently on purpose — a rejection settles the plan and
+    invites a fresh proposal, while nobody answering means "stop and wait" —
+    and the one hang this used to cause was a rejected timeout answered by a
+    second full approval window (2026-06-25).
+
+    The refusal's reason cannot travel here: the tool's rejected branch takes
+    the decision alone, so the words the person typed stay in the record.
+    """
+    def _approve(plan: str) -> dict:
+        if file_broker.callback("exit_plan_mode", {}, str(plan or "")):
+            return {"approved": True}
+        if file_broker.last_timed_out:
+            return {"approved": False, "timed_out": True}
+        return {"approved": False}
+    return _approve
+
+
 def _bind_supervised(engine, args: argparse.Namespace) -> bool:
     """Bind the approvals-directory broker; True when the gate took it.
 
@@ -2274,6 +2667,13 @@ def _bind_supervised(engine, args: argparse.Namespace) -> bool:
     at all. Asked for explicitly with ``--supervised``: a run nobody is
     watching keeps the refusal. ``--confirm-timeout`` bounds the wait
     (0 is the broker's own default).
+
+    The plan-approval channel is bound here too. A supervised run has a
+    person on the other side of that directory, so telling it "no approval
+    channel is available in this context" was false, and it made plan mode a
+    dead end: the plan could never be approved and so could never execute
+    (measured on the base commit: 0 of 4 supervised plan runs ever produced
+    a question in the directory).
     """
     bind = getattr(engine, "set_kit_confirm_callback", None)
     if not callable(bind):
@@ -2284,6 +2684,9 @@ def _bind_supervised(engine, args: argparse.Namespace) -> bool:
         timeout_s=float(getattr(args, "confirm_timeout", 0) or 0))
     if not bind(file_broker.callback):
         return False
+    perms = getattr(engine, "kit_permissions", None)
+    if perms is not None:
+        perms.plan_approval_callback = _supervised_plan_approver(file_broker)
     print("[supervised] confirmations go to the approvals directory; "
           "answer with: delfin-agent approvals", file=sys.stderr)
     return True
@@ -2734,6 +3137,202 @@ def cmd_chat(args: argparse.Namespace) -> int:
                 pass
 
 
+def _run_oracle_subcommand(args: argparse.Namespace) -> int:
+    """The `oracle` subcommand: compare a run's numbers to a reference set.
+
+    Exit 0 where nothing disagreed, 1 where something did, 2 where the
+    reference file held nothing usable. An AMBIGUOUS row does not fail
+    the command -- an open assignment is a question, not a disagreement
+    -- and it is printed first so nobody misses it.
+    """
+    from . import reference_oracle
+    report = reference_oracle.compare_file(
+        args.workspace or ".", args.references)
+    if args.json:
+        import json as _json
+        print(_json.dumps(report.as_dict(), indent=2))
+    else:
+        print(reference_oracle.render(report))
+    if not report.verdicts:
+        return 2
+    return 1 if report.of(reference_oracle.DIFFERS) else 0
+
+
+
+
+def _measure_with_wall_limit(oracle, workspace, geometry, *, timeout_s: int):
+    """``oracle.measure`` under a wall-time ceiling.
+
+    The policy is told about ``timeout <XTB_WALL_LIMIT_S> xtb ...``, so the
+    handler must honour that bound rather than only claim it. A signal alarm
+    is not used: this is called from library code where an alarm would land in
+    somebody else's frame. The measurement runs in a worker thread and is
+    abandoned at the ceiling, which is the same bound the policy was promised.
+
+    A measurement that outlives the ceiling answers FAILED with its reason --
+    not SKIPPED, because there IS something to measure with and it did not
+    finish, and not a number, because none was produced.
+    """
+    from .chemdarwin.oracle import OracleResult, StepStatus
+
+    box: dict = {}
+
+    def run() -> None:
+        try:
+            box["result"] = oracle.measure(workspace, geometry=geometry)
+        except BaseException as exc:  # the seam should not raise; if it does
+            box["error"] = f"{type(exc).__name__}: {exc}"
+
+    worker = threading.Thread(target=run, name="chemdarwin-xTB", daemon=True)
+    worker.start()
+    worker.join(timeout_s)
+    if worker.is_alive():
+        return OracleResult(
+            StepStatus.FAILED,
+            error=(f"xTB did not answer within {timeout_s} s; the run was "
+                   f"abandoned at the ceiling the calculation policy was "
+                   f"told about"),
+            property_name=getattr(oracle, "property_name", ""),
+        )
+    if "error" in box:
+        return OracleResult(StepStatus.FAILED, error=box["error"],
+                            property_name=getattr(oracle, "property_name", ""))
+    return box["result"]
+
+
+def _run_chemdarwin_subcommand(args: argparse.Namespace) -> int:
+    """The `chemdarwin` subcommand: the seams another team's swarm extends.
+
+    One measured candidate per invocation (package cf2's minimal working
+    path end to end): cli.main reaches the oracle seam, the seam answers
+    one of its three outcomes, and the exit code says which -- 0 measured,
+    1 failed with its reason, 3 skipped because there was nothing to
+    measure with. A skip is its own exit code so a scripting caller can
+    tell "the candidate is bad" from "this node has no chemistry stack"
+    without parsing the line.
+
+    This launches real xTB, so it goes through the calculation policy first.
+    Measured before this: the handler ran ``measure`` directly, and
+    ``calc_policy._parse_run`` matches a bare ``xtb`` and a closed set of
+    ``delfin <subcommand>`` forms -- not this one -- so a model-driven bash
+    turn started a calculation that the setup, charge/spin and resource
+    checks never saw.
+    """
+    import shlex
+
+    from . import calc_policy
+    from .chemdarwin.oracle import XTB_WALL_LIMIT_S, XtbOracle
+
+    workspace = Path(args.workspace or ".")
+    geometry = Path(args.geometry)
+
+    # The segment judged is the xTB command this handler would run, not the
+    # `delfin-agent chemdarwin` line, because that is the segment the policy
+    # can check (input present, cores, wall time). "A calculation that never
+    # reached a check" is the defect; asking the checker about its own form
+    # would put the hole back.
+    #
+    # Only when there is something to launch: with no input file no
+    # calculation starts, and the seam's own "geometry not found" (FAILED,
+    # exit 1) is the answer a caller needs -- a policy refusal there replaced
+    # that reason with a resource message, which is a worse answer to the
+    # same question.
+    if geometry.is_file():
+        # The geometry goes in by its absolute path, and the judged cwd is its
+        # own directory. Measured: with the file name relative to `workspace`,
+        # a geometry outside the workspace was refused as "input does not
+        # exist" -- the policy's check replaced the seam's answer, the same
+        # defect this item exists to remove, wearing a new reason.
+        run_dir = geometry.resolve().parent
+        # A wall-time bound: a local run on a login node has to carry one, and
+        # this is the bound the handler honours for the measurement below.
+        segment = (f"timeout {XTB_WALL_LIMIT_S} xtb "
+                   f"{shlex.quote(str(geometry.resolve()))} "
+                   f"--gfn 2 --chrg 0 --uhf 0 --namespace "
+                   f"{shlex.quote(str(run_dir))}")
+        verdict = calc_policy.judge_command(
+            [segment], run_dir,
+            lambda _seg: True,  # this handler runs no other command
+        )
+        # Fail closed: admitted only when recognised AS a calculation and
+        # admitted. ``calculation and not admit`` let an unrecognised form
+        # through, which is the shape this check exists to close.
+        if not (verdict.calculation and verdict.admit):
+            reason = verdict.reason or "not admitted by the calculation policy"
+            print(f"REFUSED: {reason}", file=sys.stderr)
+            return 2
+
+    oracle = XtbOracle(property_name=args.property, timeout_s=XTB_WALL_LIMIT_S)
+    result = _measure_with_wall_limit(oracle, workspace, geometry,
+                                      timeout_s=XTB_WALL_LIMIT_S)
+    if result.ok:
+        print(f"{result.property_name}: {result.value!r}")
+        return 0
+    if result.skipped:
+        print(f"SKIPPED: {result.error}", file=sys.stderr)
+        return 3
+    print(f"FAILED: {result.error}", file=sys.stderr)
+    return 1
+
+
+def _run_replay_subcommand(args: argparse.Namespace) -> int:
+    """The `replay` subcommand body: check one run manifest.
+
+    The argument may be a path or a bare session id, because a person
+    reading a session report has the id in front of them and not the
+    path to a file under the state root.
+
+    Exit code: 0 when the run reproduced, 1 when a field differs or
+    could not be re-derived, 2 when the manifest could not be read at
+    all. A reader that only looks at the exit code must not read "could
+    not check" as "checked and fine", which is the same rule the report
+    itself follows.
+    """
+    from . import run_manifest, run_replay
+
+    target = Path(str(getattr(args, "manifest", "") or ""))
+    if not target.is_file():
+        guess = run_manifest.path_for(str(args.manifest))
+        if guess is not None and guess.is_file():
+            target = guess
+        else:
+            print(f"no manifest at {args.manifest!r}, and no session of "
+                  f"that id has one", file=sys.stderr)
+            return 2
+
+    report = run_replay.replay_file(
+        target, workspace=(getattr(args, "workspace", "") or None))
+    if getattr(args, "json", False):
+        print(json.dumps(report.as_dict(), indent=1, ensure_ascii=False))
+    else:
+        print(run_replay.render(report))
+
+    # The real replay, only when asked: it costs the same compute the
+    # original run did, so it is never part of a plain check.
+    if getattr(args, "rerun", False):
+        from . import run_rerun
+        # The workspace the manifest recorded, unless the caller named
+        # another: a run that was moved is re-run where it now lives.
+        ws = getattr(args, "workspace", "") or ""
+        if not ws:
+            try:
+                stored = json.loads(target.read_text(encoding="utf-8"))
+                ws = str((stored.get("workspace") or {}).get("root") or "")
+            except Exception:                           # noqa: BLE001
+                ws = ""
+        rr = run_rerun.rerun(
+            ws or ".",
+            max_steps=int(getattr(args, "rerun_steps", 1) or 0),
+            timeout_s=float(getattr(args, "rerun_timeout", 1800.0)))
+        print()
+        print(run_rerun.render(rr))
+        if rr.reproduced() is False:
+            return 1
+    if not report.checks:
+        return 2
+    return 0 if report.reproduced() else 1
+
+
 def _run_prcheck_subcommand(args: argparse.Namespace) -> int:
     """The `prcheck` subcommand body (package PC1): delegate to the
     owned module so the check itself is tested outside cli.py."""
@@ -2744,6 +3343,86 @@ def _run_prcheck_subcommand(args: argparse.Namespace) -> int:
     for partner in getattr(args, "partner", []):
         argv += ["--partner", partner]
     return prcheck_main(argv)
+
+
+def _run_usage_subcommand(args: argparse.Namespace) -> int:
+    """The `usage` subcommand: a read-only report grouped by attribution.
+
+    Registration and argument parsing live in build_parser(); the report
+    itself lives in report_costs so it can be tested without a parser.
+    Read-only by construction: it opens the two JSONL stores and prints.
+    """
+    from . import report_costs
+    since_s = report_costs.RECENT_WINDOW_S
+    raw = getattr(args, "since", "") or ""
+    if raw:
+        parsed = _parse_since(raw)
+        if parsed is None:
+            print(f"usage: --since {raw!r} is not a date "
+                  f"(expected YYYY-MM-DD or YYYY-MM-DDTHH:MM)",
+                  file=sys.stderr)
+            return 2
+        since_s = parsed
+    return report_costs.usage_main(
+        by=getattr(args, "by", "agent") or "agent",
+        since_s=since_s,
+        as_json=bool(getattr(args, "usage_json", False)),
+        min_rows=int(getattr(args, "min_rows", report_costs.MIN_GROUP_ROWS)),
+    )
+
+
+def _run_scoreboard_subcommand(args: argparse.Namespace) -> int:
+    """The `scoreboard` subcommand: per model, what the stores recorded.
+
+    Registration and argument parsing live in build_parser(); the report
+    itself lives in scoreboard so it can be tested without a parser.
+    Read-only by construction: it opens three existing local stores and
+    prints counts. No message contents, no model call, no API spend --
+    which is why it stays on whatever node it was typed on.
+    """
+    import time as _time
+
+    from . import round_report as _rpt
+    from . import scoreboard as _sb
+
+    since_s = _sb.DEFAULT_WINDOW_S
+    raw = (getattr(args, "since", "") or "").strip()
+    if raw:
+        try:
+            # The same parser `friction --since` uses: a relative span
+            # (12h / 3d) or an ISO-ish date. A bare date is midnight UTC
+            # there, and re-deriving it here would make two reports of the
+            # same window disagree about where it starts.
+            since_s = max(0.0, _time.time() - _rpt.parse_since(raw))
+        except ValueError as exc:
+            print(f"scoreboard: {exc}", file=sys.stderr)
+            return 2
+    data = _sb.collect(since_s=since_s)
+    if getattr(args, "scoreboard_json", False):
+        print(json.dumps(data, indent=1))
+        return 0
+    print(_sb.format_table(data))
+    return 0
+
+
+def _parse_since(raw: str) -> float | None:
+    """Seconds-since-epoch window for a ``--since`` value, or None.
+
+    A bare date means midnight local time; a stamp with a time is taken as
+    given. None is "not a date", never "0 seconds" -- a typo must not
+    silently report the last instant of history as if it were the window.
+    """
+    text = (raw or "").strip()
+    if not text:
+        return None
+    for fmt in ("%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M",
+                "%Y-%m-%d"):
+        try:
+            when = datetime.datetime.strptime(text, fmt)
+        except ValueError:
+            continue
+        return max(0.0, time.time() - when.timestamp())
+    return None
 
 
 def cmd_init(args: argparse.Namespace) -> int:
@@ -2773,6 +3452,9 @@ def cmd_bench(args: argparse.Namespace) -> int:
     from . import benchmark_runner as _br
     action = getattr(args, "bench_action", "") or "run"
 
+    if action == "ab":
+        return _cmd_bench_ab(args)
+
     if action == "list":
         tasks = _bm.load_tasks()
         if not tasks:
@@ -2785,6 +3467,16 @@ def cmd_bench(args: argparse.Namespace) -> int:
         return 0
 
     if action in ("gate", "set-baseline"):
+        # `bench gate` carries two questions, told apart by what the positional
+        # is. A file that exists is the older one — judge this finished run
+        # against the committed reference — and goes to _cmd_bench_baseline
+        # unchanged. A git ref is the newer one: run the FIXED foundation suite
+        # on main and on the branch and answer PASS or WORSE per task. The
+        # distinction is the old code's own question (`_resolve_run_file`
+        # checks existence too), so no existing invocation changes meaning.
+        from . import bench_gate as _bgate
+        if action == "gate" and _bgate._is_branch_form(args):
+            return _bgate.cli_gate(args)
         return _cmd_bench_baseline(args, action)
 
     if action == "audit":
@@ -2839,6 +3531,16 @@ def cmd_bench(args: argparse.Namespace) -> int:
 
     if action == "nightly":
         return _cmd_bench_nightly(args)
+
+    if action in ("history", "trend", "diff", "schedule"):
+        # The kept-round read side and the opt-in installer. Delegated
+        # whole to bench_history so the parser here and the module that
+        # answers cannot drift apart (the `swarm`/cli_swarm pattern).
+        from . import bench_history as _bh
+        return {"history": _bh.cli_history,
+                "trend": _bh.cli_trend,
+                "diff": _bh.cli_diff,
+                "schedule": _bh.cli_schedule}[action](args)
 
     if action == "compare" and (getattr(args, "model", "") or "").strip():
         # History mode: classify one run against the rolling per-task
@@ -3071,16 +3773,10 @@ def cmd_bench(args: argparse.Namespace) -> int:
           f"avg-quality {s['avg_quality']:.1f}   "
           f"total ${s['total_cost_usd']:.4f}   "
           f"{s['total_duration_s']:.1f}s")
-    # The stricter, alongside readings over the same repeats (empty only
-    # in a no-op run, so guard the keys a summarise_run always now emits).
-    if s.get("n_tasks"):
-        print(f"   pass@k {s['n_pass_at_k']}/{s['n_tasks']} "
-              f"({s['pass_at_k_rate']:.0%} >=1 repeat)   "
-              f"pass^k  {s['n_pass_pow_k']}/{s['n_tasks']} "
-              f"({s['pass_pow_k_rate']:.0%} ALL repeats)")
     # Said out loud, never folded into the rate: a run that could not
     # reach the model measured nothing, and a summary that hides that is
-    # how an outage becomes a baseline.
+    # how an outage becomes a baseline. Kept directly beside the rate for
+    # the same reason: it is the reader's first question about it.
     if s.get("n_unmeasured"):
         print(f"  ⚠️  {s['n_unmeasured']} task(s) NOT MEASURED — the request "
               f"never reached the model (endpoint unavailable, connection "
@@ -3088,6 +3784,30 @@ def cmd_bench(args: argparse.Namespace) -> int:
         for _tid in s.get("unmeasured_tasks") or []:
             print(f"       {_tid}")
         print("     Re-run them before comparing this to anything.")
+    # How the attempts ended, beside the rate. A task that looped five
+    # rounds on one read and a task that answered nothing both sit in the
+    # pass rate as an ordinary failure; these three say which happened.
+    # The gate covers all three counters, not only the stop reason. Measured
+    # on the shipped printer: a run of silent ends printed NOTHING -- a
+    # silent end is exactly an attempt that reported no stop reason, so
+    # keying the line on n_stop_reasons_known hid the one phenomenon the
+    # counters exist to expose (n_silent_ends was 1, n_stop_reasons_known 0).
+    # A zero is still not printed for a record that measured nothing: the
+    # line appears when any of the three actually counted something.
+    if (s.get("n_stop_reasons_known") or s.get("n_silent_ends")
+            or s.get("n_no_progress_loop") or s.get("n_identical_rounds")):
+        print(f"   silent ends {s['n_silent_ends']}   "
+              f"no-progress loops {s['n_no_progress_loop']}   "
+              f"identical-error loops {s['n_identical_rounds']}   "
+              f"(stop reason known on "
+              f"{s['n_stop_reasons_known']}/{s['n_tasks']} task(s))")
+    # The stricter, alongside readings over the same repeats (empty only
+    # in a no-op run, so guard the keys a summarise_run always now emits).
+    if s.get("n_tasks"):
+        print(f"   pass@k {s['n_pass_at_k']}/{s['n_tasks']} "
+              f"({s['pass_at_k_rate']:.0%} >=1 repeat)   "
+              f"pass^k  {s['n_pass_pow_k']}/{s['n_tasks']} "
+              f"({s['pass_pow_k_rate']:.0%} ALL repeats)")
     # The cost side, printed whether or not anything went wrong. The rate
     # above cannot move when an answer grows a third hedge or a guard
     # starts refusing honest work -- these are the only numbers that can,
@@ -3247,6 +3967,92 @@ def _bench_schedule_hint(model: str, provider: str = "",
         provider=f" --provider {provider}" if provider else "",
         backend=f" --backend {backend}" if backend and backend != "api" else "",
     )
+
+
+def _cmd_bench_ab(args: argparse.Namespace) -> int:
+    """`bench ab` — the same tasks N times on each side of a change.
+
+    Thin on purpose: the arithmetic, the refusals and the budget gate live in
+    ``bench_ab`` so they can be tested without a model. What is here is the
+    exit code contract — 0 when the comparison ran (whatever it found), 2 when
+    the two sides were refused as a pair, 1 when the measurement could not be
+    taken. A refusal is never a 0: a script that reports "no difference" for a
+    comparison that never happened is the defect this verb exists to prevent.
+    With ``--gate`` the ACCEPTANCE decision also drives the code: 3 for a
+    measured "worse", 0 for "better" and "not shown" (withheld is not refused),
+    and 2 -- before anything runs -- for options under which no decision is
+    possible (no noise baseline, repeat below 2, a same-commit pair).
+    """
+    from . import bench_ab as _ab
+
+    opts = _ab._cmd_options_from_args(args)
+    if getattr(args, "gate", False):
+        why = _ab.gate_refusal(opts)
+        if why:
+            print(f"\nbench ab refused: {why}", file=sys.stderr)
+            return 2
+    if getattr(args, "json", False):
+        # run()'s progress log defaults to print (stdout). With --json, stdout
+        # must hold exactly one JSON document: the documented recipe is
+        # `bench ab --base X --head X --json > noise.json`, and `>` saves
+        # stdout whole.
+        opts["log"] = lambda msg: print(msg, file=sys.stderr)
+    try:
+        report = _ab.run(**opts)
+    except _ab.AbRefused as exc:
+        # The reason, not a traceback: `bench run` taught this lesson already
+        # (an A/B trio died on a twenty-line traceback whose one useful
+        # sentence was at the bottom).
+        print(f"\nbench ab refused: {exc}", file=sys.stderr)
+        return 2
+    except KeyboardInterrupt:
+        print("\nbench ab interrupted; no difference was measured.",
+              file=sys.stderr)
+        return 1
+    # --json: ONE JSON document on stdout, and the human report on stderr.
+    # The documented recipe redirects stdout to a file, and a redirect saves
+    # the stream whole: while the report printed first, the saved file was text
+    # with a JSON tail and the next call's --noise-from refused it ("could not
+    # be read as a saved bench ab JSON report"). Splitting the streams keeps
+    # both readers served -- `> noise.json` gets a parseable document, and the
+    # person at a terminal (who sees stderr) still gets the report -- without
+    # either one having to cut the other out.
+    if getattr(args, "json", False):
+        print(json.dumps(report.as_dict(), indent=2, default=str))
+        print(_ab.format_report(report), file=sys.stderr)
+    else:
+        print(_ab.format_report(report))
+    # Exit 1 when NOTHING was measured: this docstring promises it ("1 when the
+    # measurement could not be taken"), and without it a comparison in which
+    # every attempt died at the endpoint exited 0 -- the same defect one layer
+    # up from the worker's, since a caller reading only the exit code would take
+    # an outage for a result. A partial measurement stays 0: it is a result,
+    # printed with its unmeasured count beside it.
+    if report.tasks and report.n_unmeasured == len(report.tasks):
+        print("\nbench ab: nothing was measured on any task. The exit code is 1 "
+              "because no comparison took place, not because the change made "
+              "no difference.", file=sys.stderr)
+        return 1
+    # --gate: the DECISION drives the exit code. Opt-in, because the 0/1/2
+    # contract above is what existing callers read; without the flag the
+    # decision is a report line and nothing more, and this docstring says so.
+    # With it, a measured "worse" is exit 3 so a CI line can consume the
+    # acceptance rule instead of re-parsing the report. "better" and "not
+    # shown" stay 0: acceptance withheld is not acceptance refused.
+    if getattr(args, "gate", False):
+        decision = report.decision
+        if (report.base.commit and report.base.commit == report.head.commit
+                and not report.switch):
+            print("\nbench ab refused: --gate needs a comparison between two "
+                  "different commits; a same-commit run measures sampling "
+                  "noise and cannot decide acceptance either way.",
+                  file=sys.stderr)
+            return 2
+        if decision["verdict"] == _ab.DECISION_WORSE:
+            print(f"\nbench ab gated: NOT accepted — {decision['reason']}",
+                  file=sys.stderr)
+            return 3
+    return 0
 
 
 def _cmd_bench_nightly(args: argparse.Namespace) -> int:
@@ -3656,6 +4462,82 @@ def cmd_state(args: argparse.Namespace) -> int:
           f"repaired {result.get('repaired', 0)} file mode(s) across "
           f"{result.get('dirs', 0)} directory(ies).")
     return 0
+
+
+def cmd_security(args: argparse.Namespace) -> int:
+    """The security instruments that keep the credential invariant honest.
+
+    Two of them, and both answer a question a review cannot:
+
+    ``honeytoken init`` plants a credential-shaped decoy in this
+    installation's credential store, where a real provider key goes. Any
+    process that reads the store and echoes what it read echoes the decoy
+    too, and nothing legitimately reads this one, so finding it anywhere
+    else is a finding.
+
+    ``honeytoken scan`` searches the five places a leak reaches (member
+    logs, run scratch directories, the ``wave/*`` commit objects, the PR
+    bodies landers wrote, the agent's session logs) for the decoy in eight
+    forms -- plain, base64, hex, reversed, character-separated and XOR-ed
+    with each single byte. A hit prints its location and exits 1.
+
+    Neither prints the value. A hit names the file and the form, which is
+    what a person needs to find the writer; printing the value would put it
+    in the transcript the scan exists to keep clean.
+    """
+    from . import honeytoken
+
+    action = getattr(args, "sec_action", "") or ""
+    verb = getattr(args, "sec_verb", "") or ""
+    if (action, verb) == ("honeytoken", "init"):
+        out = honeytoken.init(force=bool(getattr(args, "force", False)))
+        print(f"{'Planted' if out['created'] else 'Already planted'}: "
+              f"{out['name']} (digest {out['digest']}); note at {out['record']}")
+        if out["created"]:
+            print("A process that reads the credential store and prints what "
+                  "it read will print this value; `delfin-agent security "
+                  "honeytoken scan` finds it.")
+        return 0
+    if (action, verb) == ("honeytoken", "scan"):
+        result = honeytoken.scan(incremental=not getattr(args, "full", False))
+        print(honeytoken.report(result))
+        if not result.get("token"):
+            return 0
+        if result.get("hits") or result.get("errors"):
+            # The tick is what HOLDS on a hit; this command reports. A person
+            # asking the question by hand gets the answer about where, and
+            # the tick's next pass holds the wave. A place the scan could not
+            # read is not a clean answer either, so it exits 1 too.
+            return 1
+        return 0
+    if (action, verb) == ("credflow", ""):
+        # The static review of the source: every path a credential takes out
+        # of a reader and into a child, a file or its argv. It reports; it
+        # does not judge -- the reviewed list of allowed flows lives in the
+        # test that pins it (tests/test_every_credential_flow_into_a_child_
+        # is_reviewed.py), which is where a reason can be argued with.
+        from . import credflow
+        root = Path(getattr(args, "path", "") or ".").expanduser()
+        if not root.is_dir():
+            print(f"Not a directory: {root}", file=sys.stderr)
+            return 2
+        rows = credflow.scan(root)
+        counts = credflow.counts(rows)
+        if not rows:
+            print(f"No credential flow into a child, a file or an argv "
+                  f"under {root}.")
+            return 0
+        print(f"{len(rows)} credential flow(s) under {root}:")
+        for row in rows:
+            print(f"  {row['path']}:{row['line']}  {row['function']} -> "
+                  f"{row['sink']}  ({row['kind']}, from {row['origin'] or '?'})")
+        print("\nby place:")
+        for k, n in sorted(counts.items()):
+            print(f"  {k}  x{n}")
+        # Nothing is printed twice: a flow is one line, keyed by its place.
+        return 1 if rows else 0
+    print(f"Unknown security action: {action} {verb}".strip(), file=sys.stderr)
+    return 2
 
 
 def cmd_credentials(args: argparse.Namespace) -> int:
@@ -4792,7 +5674,11 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     from . import doctor as _doc
 
     workspace = getattr(args, "workspace", "") or None
-    results = _doc.run_doctor(workspace)
+    # fast=False is the doctor's network path. No caller reached it before
+    # --live: MCP reachability and the live key checks existed and nothing
+    # in the product could run them.
+    results = _doc.run_doctor(
+        workspace, fast=not getattr(args, "live", False))
     if not getattr(args, "repair", False):
         print(_doc.format_doctor(results))
         return 1 if any(r.get("status") == "FAIL" for r in results) else 0
@@ -4881,9 +5767,57 @@ def _print_session_load(watch_seconds: float) -> None:
         _time.sleep(watch_seconds)
 
 
+def _run_sessions_audit(args: argparse.Namespace) -> int:
+    """``sessions audit``: the behaviour watcher, read-only.
+
+    With ``--folder`` audits that folder (a delfin-review copy root, a
+    service-log dir, or a plain store tree); without it, this account's
+    own stores. Exit 0 when the audit ran (findings or none), 2 when a
+    named folder does not exist. Nothing is written and nothing leaves
+    the machine. Imported here, not at module scope: cli.py defers what
+    only one subcommand needs.
+    """
+    from . import session_audit as _audit
+
+    folder = str(getattr(args, "folder", "") or "")
+    if folder:
+        p = Path(folder).expanduser()
+        if not p.is_dir():
+            print(f"sessions audit: no such folder: {folder}",
+                  file=sys.stderr)
+            return 2
+        stores = [p]
+    else:
+        stores = list(_audit.default_stores())
+    since = float(getattr(args, "since_hours", 0.0) or 0.0)
+    report = _audit.empty_report()
+    for store in stores:
+        one = _audit.audit_folder(store, since_hours=since)
+        report["sessions"] += one["sessions"]
+        report["findings"].extend(one["findings"])
+        report["notes"].extend(one["notes"])
+        for rule, n in one["counts"].items():
+            report["counts"][rule] += n
+    if getattr(args, "audit_json", False):
+        print(json.dumps(report, ensure_ascii=False))
+        return 0
+    if not stores:
+        print("sessions audit: no session stores found here yet.")
+        return 0
+    for line in _audit.format_lines(report):
+        print(line)
+    return 0
+
+
 def cmd_sessions(args: argparse.Namespace) -> int:
     """What ran here before, as a table that says how to come back."""
     from . import cli_resume as _cr
+
+    # The audit verb reads the behaviour of the saved sessions instead
+    # of listing them; it branches first so the listing below is exactly
+    # what it was.
+    if getattr(args, "sessions_action", None) == "audit":
+        return _run_sessions_audit(args)
 
     watch = getattr(args, "watch", None)
     if getattr(args, "load", False) or watch:
@@ -5031,6 +5965,44 @@ def cmd_gate_explain(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_security_posture(args: argparse.Namespace) -> int:
+    """Which protection layers hold on this host, in this mode; reads only.
+
+    One row per layer (filesystem cage, command network, MCP process
+    isolation, credential isolation, approval enforcement, audit log), each
+    read from the function the product itself decides with
+    (``security_posture.posture`` -- no second detector). The last lines say
+    what an unattended start would do with them, which is the question this
+    report exists to answer: the same six probes decide a refusal at
+    ``cmd_run`` and at a scheduled fire.
+
+    Exit 0 whatever the states are -- they are the answer, not an error --
+    and 2 for a usage error.
+    """
+    from . import boundaries as _b
+    from . import security_posture as SP
+    try:
+        perms, _info = _b.session_permissions(**_boundary_options(args))
+    except ValueError as exc:
+        print(f"security posture: {exc}", file=sys.stderr)
+        return 2
+    # The mode the report describes: the flag, else what chat would start
+    # in -- the same answer ``capabilities`` gives, from the same call.
+    unattended = SP.unattended_here(force=bool(getattr(args, "unattended", False)))
+    source = SP.source_of_this_process()
+    layers = SP.posture(perms, unattended=unattended, source=source)
+    if getattr(args, "json", False):
+        print(json.dumps(SP.posture_report(
+            perms, unattended=unattended, source=source), indent=2,
+            ensure_ascii=False))
+        return 0
+    header = (f"security posture of this host, mode {perms.mode or 'unknown'}"
+              f" (this process was started by: {source}"
+              f"{' -- nobody at it' if unattended else ''})")
+    print(SP.format_posture(layers, header=header))
+    return 0
+
+
 def _add_boundary_flags(p: argparse.ArgumentParser) -> None:
     """The session options of ``capabilities`` and ``gate explain``: the
     same spellings ``chat`` takes, plus who would be asked."""
@@ -5063,6 +6035,9 @@ def _add_boundary_flags(p: argparse.ArgumentParser) -> None:
     p.add_argument("--provider", default="",
                    help="kit, blablador, openai or ollama (default: the configured "
                         "provider)")
+    p.add_argument("--unattended", action="store_true",
+                   help="Report as a run with nobody at it (what a swarm "
+                        "member, a schedule or the door is)")
 
 
 def cmd_jobs(args: argparse.Namespace) -> int:
@@ -5283,12 +6258,14 @@ def cmd_prompt_size(args: argparse.Namespace) -> int:
     # the test/override path and expects pack/ inside it.
     loader = PromptLoader()
     # An unknown role composes an empty prompt without complaint, which
-    # would print a table of zeros that reads as a measurement. The
-    # role prompt file is the registry: a role exists exactly when its
-    # agents/<role>.md does.
-    if not (loader.agent_dir / "agents" / f"{role}.md").is_file():
-        print(f"ERROR: unknown role {role!r} -- no "
-              f"agents/{role}.md in the pack", file=sys.stderr)
+    # would print a table of zeros that reads as a measurement. Asked
+    # through loader.role_exists, not of the directory: a mode's route
+    # may name a subagent preset instead of a pack file, and the
+    # directory test refused a role the engine runs.
+    if not loader.role_exists(role):
+        print(f"ERROR: unknown role {role!r} -- no agents/{role}.md in "
+              f"the pack and no subagent preset of that name",
+              file=sys.stderr)
         return 2
     try:
         report = loader.prompt_size_report(
@@ -5300,6 +6277,200 @@ def cmd_prompt_size(args: argparse.Namespace) -> int:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
     print(format_prompt_size_report(report))
+    return 0
+
+
+def cmd_metrics(args: argparse.Namespace) -> int:
+    """Record, show or compare one commit's row of numbers, per agent.
+
+    Input: the tree to measure (``--tree``, default the current directory),
+    ``--history`` for where rows are kept, and ``--bench-history`` for the
+    kept benchmark rounds (default: the ``bench history`` store). Output: one line of the kept
+    history, or the JSON row on stdout with ``--json``; exit 0.
+
+    Why this command exists: the three numbers it writes -- unreached
+    capabilities, the surface each agent is offered, and quality with its
+    spread -- were each computable and none of them was written down for a
+    commit, so "did the agents get better" had no data. ``compare`` is the
+    other half: it calls a difference better or worse ONLY when it is larger
+    than the spread of the repeats says it could be by chance.
+    """
+    from . import commit_metrics as _cm
+
+    tree = Path(getattr(args, "tree", "") or ".")
+    action = getattr(args, "metrics_action", "") or ""
+    history = getattr(args, "history", "") or ""
+
+    if not action:
+        # Bare `metrics`: answer the question that was asked. `metrics record`
+        # is the only action that could be meant by default, but running it
+        # here would spend a minute measuring a tree for someone who wanted
+        # to see the options, so the options are what is printed.
+        _print_metrics_usage()
+        return 0
+
+    if action == "record":
+        row = _cm.build_row(tree, commit=getattr(args, "commit", "") or "")
+        if getattr(args, "json", False):
+            print(_cm.to_json(row))
+        else:
+            summary = _metrics_summary_line(row)
+            print(summary)
+        try:
+            path = _cm.record_row(row, Path(history) if history else None)
+        except OSError as exc:
+            # A round that was measured and not kept is the defect, so this
+            # is a failure rather than a warning: exiting 0 would let CI log
+            # a successful record that left nothing behind.
+            print(f"ERROR: measured but could not keep the row: {exc}",
+                  file=sys.stderr)
+            return 4
+        print(f"kept in {path}", file=sys.stderr)
+        return 0
+
+    path = _cm.history_path(Path(history) if history else None)
+    bench_root = getattr(args, "bench_history", "") or None
+
+    if action == "show":
+        rows = _cm.read_rows(path)
+        if not rows:
+            print(f"no rows in {path} -- run `delfin-agent metrics record` "
+                  f"first", file=sys.stderr)
+            return 1
+        commit = getattr(args, "commit", "") or ""
+        row = _cm.latest_for(rows, commit) if commit else rows[-1]
+        if row is None:
+            print(f"no kept row for commit {commit!r} in {path}",
+                  file=sys.stderr)
+            return 1
+        row = dict(row, quality=_cm.quality_for(row.get("commit", ""),
+                                                bench_root))
+        print(_cm.to_json(row) if getattr(args, "json", False)
+              else _metrics_summary_line(row))
+        return 0
+
+    if action == "compare":
+        rows = _cm.read_rows(path)
+        if not rows:
+            print(f"no rows in {path} -- nothing to compare", file=sys.stderr)
+            return 1
+        old_commit = getattr(args, "old", "") or ""
+        new_commit = getattr(args, "new", "") or ""
+        old = _cm.latest_for(rows, old_commit) if old_commit else rows[0]
+        new = _cm.latest_for(rows, new_commit) if new_commit else rows[-1]
+        missing = [c for c, r in ((old_commit, old), (new_commit, new)) if r is None]
+        if missing:
+            print(f"no kept row for {', '.join(repr(m) for m in missing)}",
+                  file=sys.stderr)
+            return 1
+        result = _cm.compare_rows(old, new, bench_history_root=bench_root)
+        print(_cm.to_json(result) if getattr(args, "json", False)
+              else _cm.format_comparison(result))
+        return 0
+
+    print(f"ERROR: unknown metrics action {action!r}", file=sys.stderr)
+    return 2
+
+
+def _print_metrics_usage() -> None:
+    """What `metrics` can do, printed when it is asked with no action."""
+    print(
+        "delfin-agent metrics -- one row of numbers per commit, per agent\n"
+        "\n"
+        "  metrics record   [--tree DIR] [--history DIR] [--commit LABEL] [--json]\n"
+        "      Measure a tree and append one row: how many capabilities the\n"
+        "      product does not reach, and what the generalist and every agent\n"
+        "      is offered. No model call, no key.\n"
+        "\n"
+        "  metrics show     [--commit PREFIX] [--history DIR] [--json]\n"
+        "      Print a kept row (default: the newest), with quality from the\n"
+        "      kept `bench nightly` rounds of that commit, per capability tag.\n"
+        "\n"
+        "  metrics compare  [--old PREFIX] [--new PREFIX] [--history DIR]\n"
+        "                   [--json]\n"
+        "      Two commits side by side: better / worse / within noise per\n"
+        "      number; quality from the kept benchmark rounds of each commit,\n"
+        "      within noise when the interval on the difference contains 0.\n"
+        "      --bench-history DIR reads another round store (show/compare).\n"
+        "\n"
+        "  metrics report   [--root DIR] [--coverage FILE] [--bench-history DIR]\n"
+        "      One tree, per NAME: which callables the product reaches, which\n"
+        "      it does not, which nothing anywhere names, the measured\n"
+        "      coverage (the nightly CI's coverage.xml, or a coverage.py JSON\n"
+        "      report) and the last graded benchmark round per model.\n"
+        "\n"
+        "  metrics diff BASE HEAD [--root DIR] [--coverage FILE]\n"
+        "      The same report at the merge base of BASE and HEAD and at\n"
+        "      HEAD, with what improved, what regressed and which dead names\n"
+        "      went away named. Both revisions are resolved to commits first.")
+
+
+def _metrics_summary_line(row: dict) -> str:
+    """One line: what the row is about, before the detail is asked for."""
+    reach = row.get("reachability") or {}
+    quality = row.get("quality") or {}
+    agents = row.get("agents") or {}
+    unreached = reach.get("unmounted")
+    ceiling = reach.get("ceiling")
+    repeats = quality.get("rounds") or 0
+    return (
+        f"commit {row.get('commit', '?')}: "
+        f"{unreached} unreached capabilit"
+        f"{'y' if unreached == 1 else 'ies'} (ceiling {ceiling}), "
+        f"{len(agents)} agent surface{'s' if len(agents) != 1 else ''}, "
+        f"quality {'not measured' if not repeats else f'from {repeats} kept rounds'}"
+    )
+
+
+def cmd_quality(args: argparse.Namespace) -> int:
+    """One read-only report: reachable / dead / measured-better.
+
+    ``metrics report`` scans one tree; ``metrics diff BASE HEAD`` extracts
+    the merge base of the two revisions and HEAD with ``git archive`` (the
+    working tree's uncommitted files must not leak into a BASE side) and
+    names what improved and what regressed. The scan itself is
+    :mod:`delfin.agent.quality`, which consumes the same
+    ``commit_metrics`` instrument the caller ratchet measures with.
+
+    Exit code: 0 only when the scan read a population AND every artifact
+    the operator named could be read. A root that is not that population,
+    a ``--coverage`` file that does not parse, and a revision that does not
+    resolve are all NOT measured -- each says so on stdout/stderr and exits
+    non-zero, because a zero for something that was never read reads as a
+    clean bill of health.
+    """
+    from pathlib import Path as _P
+
+    from . import quality as _q
+
+    root = _P(getattr(args, "root", "") or getattr(args, "tree", "") or
+              ".").resolve()
+    cov = getattr(args, "coverage", "") or None
+    bh = getattr(args, "bench_history", "") or None
+    action = getattr(args, "quality_action", "report")
+    if action == "report":
+        snap = _q.snapshot(root, coverage_json=cov, bench_history_root=bh)
+        print(_q.render_report(snap))
+        if not snap.measured:
+            print(f"ERROR: {root} was not measured", file=sys.stderr)
+            return 2
+        if snap.coverage_given and snap.coverage is None:
+            print(f"ERROR: {snap.coverage_note}", file=sys.stderr)
+            return 2
+        return 0
+    # diff
+    try:
+        text, measured = _q.diff_revs_text(
+            root, args.base, args.head,
+            coverage_json=cov, bench_history_root=bh)
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    print(text)
+    if not measured:
+        print("ERROR: a side of this diff was not measured (see above)",
+              file=sys.stderr)
+        return 2
     return 0
 
 
@@ -5447,6 +6618,23 @@ def _route_argv(argv: list[str], known: frozenset[str]) -> list[str]:
     return ["chat", *argv]
 
 
+def _mode_list_help() -> str:
+    """The modes ``--mode`` takes, as one line of help.
+
+    Asked from the same enumeration ``load_mode`` reads, so the help cannot
+    name fewer modes than the flag accepts. A role spec with a body is one of
+    them, and is shown with the directory its spec came from and whether it
+    locks the session to one folder. Returns the shipped list alone when the
+    spec registry cannot be read: a person with a broken spec directory must
+    still see the modes that work.
+    """
+    try:
+        from .role_specs import spec_mode_help
+        return spec_mode_help()
+    except Exception:                                     # noqa: BLE001
+        return ("solo / dashboard / office / research / workflow / lab")
+
+
 def _add_agent_flags(p: argparse.ArgumentParser, *,
                      mode_default: str = "solo",
                      max_tokens_default: int = 4096) -> None:
@@ -5460,8 +6648,15 @@ def _add_agent_flags(p: argparse.ArgumentParser, *,
     # product had dropped, and the flag took it because there is no
     # `choices=`. Named modes only, and an unknown one falls back to solo
     # rather than failing, which is what the engine already does.
+    #
+    # The list is asked for, not written out. A specialist added as one role
+    # spec file is selectable with `--mode <id>`, and a help text that named
+    # only the shipped six told a person the mode they were told about did not
+    # exist. Each spec mode is shown with where its spec came from and whether
+    # it locks the session, because those are the two things that change what
+    # choosing it does.
     p.add_argument("--mode", default=mode_default,
-                   help="Agent mode: solo / dashboard / office / research "
+                   help=f"Agent mode: {_mode_list_help()} "
                         "(plan is a permission profile, not a mode)")
     p.add_argument("--backend", default="", choices=["", "api", "cli"],
                    help="api (direct Anthropic) or cli (subprocess)")
@@ -5527,7 +6722,13 @@ def build_parser() -> argparse.ArgumentParser:
         prog="delfin-agent",
         description="The .delfin agent, in a terminal",
     )
-    from delfin import __version__ as _delfin_version
+    # Package metadata is not load-bearing: the parser must build even when
+    # the resolved `delfin` package carries no `__version__` (a bare namespace
+    # install resolves without it), so a missing attribute means "unknown".
+    try:
+        from delfin import __version__ as _delfin_version
+    except ImportError:
+        _delfin_version = "unknown"
     p.add_argument("--version", action="version",
                    version=f"%(prog)s {_delfin_version}",
                    help="Print the DELFIN version and exit")
@@ -5636,8 +6837,20 @@ def build_parser() -> argparse.ArgumentParser:
     chat.add_argument("--max-turns", type=int, default=0, dest="max_turns",
                       metavar="N",
                       help="Stop a turn after N tool rounds (0: the "
-                           "per-model default). Bounds one turn, not the "
-                           "session — see --max-budget-usd for that")
+                                "per-model default). Bounds one turn, not the "
+                                "session — see --max-budget-usd for that")
+    # The wake bound a one-shot run reads in cmd_run. Declared here because
+    # ``chat -p`` ends in cmd_run too (_cmd_chat_one_shot returns
+    # cmd_run(args, prepare=_prepare)), so without it the door a script
+    # drives refused the flag at argparse and the wake loop always ran at
+    # its default -- the caller could not bound it or turn it off. Same
+    # default and meaning as on ``run``; cmd_run reads both the same way.
+    chat.add_argument("--job-wait", type=int, default=_JOB_WAIT_DEFAULT_S,
+                      dest="job_wait", metavar="SECONDS",
+                      help="Stay up this long for jobs the session watches "
+                          "and wake the agent when they finish "
+                          f"(default {_JOB_WAIT_DEFAULT_S}; 0: end with the "
+                          "answer and stop them)")
     chat.add_argument("--max-budget-usd", type=float, default=0.0,
                       dest="max_budget_usd", metavar="USD",
                       help="Stop this session once measured spend reaches "
@@ -5734,6 +6947,70 @@ def build_parser() -> argparse.ArgumentParser:
         "--partner", action="append", default=[],
         help="Reviewer branch that must be merged in; repeatable")
     prcheck.set_defaults(func=_run_prcheck_subcommand)
+
+    # oracle — compare a run's own numbers against published references.
+    #
+    # The reference set is an ARGUMENT and is never shipped: QUESTDB and
+    # its kind are CC-BY-SA-4.0 while this repository is LGPL-3.0, so
+    # the data stays outside the tree (LICENSE_GUARD.md section 0). That
+    # is also what makes the comparator work with any reference set
+    # rather than with one.
+    oracle_p = sub.add_parser(
+        "oracle",
+        help="Compare a run's computed values against a reference set")
+    oracle_p.add_argument(
+        "references",
+        help="Path to a JSON file of reference values (the fields are in "
+             "delfin/agent/reference_oracle.py)")
+    oracle_p.add_argument(
+        "--workspace", default="",
+        help="The run's workspace (default: the current directory)")
+    oracle_p.add_argument(
+        "--json", action="store_true",
+        help="The report as JSON instead of lines")
+    oracle_p.set_defaults(func=_run_oracle_subcommand)
+
+    # verify — check a stored run manifest against what derives again now.
+    #
+    # NOT "replay". In this field replay means RE-EXECUTION: ReproZip,
+    # Nextflow -resume, Snakemake, AiiDA all re-run the work. This
+    # command re-derives metadata and compares it, and calling that
+    # replay claims something it does not do -- a reviewer who reads
+    # "replayable" and finds no engine was run has caught us
+    # overstating. `replay` stays as an alias so nothing that already
+    # scripts it breaks.
+    for _name, _help in (
+        ("verify", "Check a run manifest against what can be derived "
+                   "again now"),
+        ("replay", "Alias of `verify` (kept for existing scripts; this "
+                   "command re-derives metadata, it does not re-execute)"),
+    ):
+        _p = sub.add_parser(_name, help=_help)
+        _p.add_argument(
+            "manifest",
+            help="Path to a <session>.manifest.json, or a session id")
+        _p.add_argument(
+            "--workspace", default="",
+            help="Check against this directory instead of the recorded one "
+                 "(for a run that was moved or copied)")
+        _p.add_argument(
+            "--json", action="store_true",
+            help="The report as JSON instead of lines")
+        _p.add_argument(
+            "--rerun", action="store_true",
+            help="Also RE-EXECUTE the run's inputs and compare the "
+                 "energies. ORCA and xtb are deterministic for a fixed "
+                 "binary and input, so this is the real replay -- and it "
+                 "costs the same compute the original did")
+        _p.add_argument(
+            "--rerun-steps", type=int, default=1, metavar="N",
+            help="How many steps --rerun may execute (default 1; 0 for "
+                 "every step in the workspace)")
+        _p.add_argument(
+            "--rerun-timeout", type=float, default=1800.0, metavar="S",
+            help="Seconds one re-run may take before it is reported as "
+                 "not comparable (default 1800)")
+        _p.set_defaults(func=_run_replay_subcommand)
 
     # bench — canned-task benchmark suite
     bench = sub.add_parser(
@@ -5858,6 +7135,34 @@ def build_parser() -> argparse.ArgumentParser:
                             help="Reference file (default: the committed one)")
     bench_gate.add_argument("--runs-dir", default="", dest="runs_dir")
     bench_gate.add_argument("--json", action="store_true")
+    # The branch form (package b1). Deliberately NOT added to
+    # ``_AGENT_READ_ONLY_SUBCOMMANDS`` in api_client.py: that entry admits a
+    # bare positional, so `bench gate <branch>` alone would reach the bash gate
+    # already classified read-only — and this form spends API calls on BOTH
+    # sides. The rule is structural rather than a second list to keep in step:
+    # the branch form refuses until `--yes` is present, and `--yes` is not in
+    # that entry's alternation, so every command that can actually reach the
+    # spending path fails the read-only pattern and goes to the dialog. The
+    # never-worse counterpart is asserted in
+    # tests/test_the_foundation_gate_asks_before_it_spends.py: a run-file
+    # positional stays read-only.
+    bench_gate.add_argument(
+        "--branch", default="", dest="branch",
+        help="Judge this branch against --base by running the fixed "
+             "foundation suite on both sides")
+    bench_gate.add_argument(
+        "--base", default="origin/main",
+        help="The side a branch must not fall behind (default: origin/main)")
+    bench_gate.add_argument(
+        "--repeats", type=int, default=3,
+        help="Samples per side for every task (floor 3; default 3)")
+    bench_gate.add_argument(
+        "--out", default="",
+        help="Write the measurement to this JSON file")
+    bench_gate.add_argument(
+        "--yes", action="store_true",
+        help="Confirm the spend. Required with a branch: each side runs the "
+             "whole suite on a real model")
     bench_gate.set_defaults(bench_action="gate")
 
     bench_rebase = bench_sub.add_parser(
@@ -5934,7 +7239,186 @@ def build_parser() -> argparse.ArgumentParser:
                                     "(default: ~/.delfin/benchmark_runs)")
     bench_nightly.set_defaults(bench_action="nightly")
 
+    # bench history | trend | diff | schedule — the read side of the kept
+    # benchmark rounds and the opt-in installer. Registered here, handled
+    # entirely in bench_history.py (the same pattern as `swarm`, whose
+    # body lives in cli_swarm.py): the verbs are one argparse hunk in this
+    # file so the parser and the module that answers them cannot drift.
+    bench_hist = bench_sub.add_parser(
+        "history",
+        help="The kept benchmark rounds: pass rate per round and per task, "
+             "with the commit each round measured (only rounds that are "
+             "comparable are shown; the rest are listed with the reason)")
+    bench_hist.add_argument(
+        "--capability", default="",
+        help="Only this task family (the stored task_class, e.g. "
+             "science_analysis)")
+    bench_hist.set_defaults(bench_action="history")
+
+    bench_trend = bench_sub.add_parser(
+        "trend",
+        help="One task family's pass rate, round by round, and which rounds "
+             "were left out of the comparison for want of a shared seed "
+             "mode, task-set version or model")
+    bench_trend.add_argument("--capability", required=True,
+                             help="The task family to trend (the stored "
+                                  "task_class, e.g. science_analysis)")
+    bench_trend.set_defaults(bench_action="trend")
+
+    bench_diff = bench_sub.add_parser(
+        "diff",
+        help="What changed between two named rounds, task by task (refused "
+             "when the two are not comparable)")
+    bench_diff.add_argument("round_a", help="The earlier round id")
+    bench_diff.add_argument("round_b", help="The later round id")
+    bench_diff.add_argument("--capability", default="",
+                            help="Only this task family")
+    bench_diff.set_defaults(bench_action="diff")
+
+    bench_sched = bench_sub.add_parser(
+        "schedule",
+        help="The nightly round as a systemd user timer — OFF by default: "
+             "nothing is registered until --enable. Shows the exact command "
+             "a fired round runs (its --budget gate included)",
+        description=(
+            "Install (or show, or remove) the scheduled benchmark round.\n\n"
+            "Strictly opt-in: neither running a round nor this command "
+            "without --enable registers anything, because a round costs "
+            "real core-hours and model spend.\n\n"
+            "  delfin-agent bench schedule --enable --model <model> "
+            "[--budget H] [--instances N]\n"
+            "  delfin-agent bench schedule --disable\n\n"
+            "The budget gate is part of the command the timer fires, so a "
+            "scheduled round refuses instances over the daily core-hour "
+            "limit exactly like a hand-run one."),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    bench_sched.add_argument("--enable", action="store_true",
+                             help="Install and start the user timer")
+    bench_sched.add_argument("--disable", action="store_true",
+                             help="Stop, disable and remove it")
+    bench_sched.add_argument("--model", default="",
+                             help="The model the round measures "
+                                  "(required with --enable)")
+    bench_sched.add_argument("--provider", default="")
+    bench_sched.add_argument("--instances", type=int, default=10)
+    bench_sched.add_argument("--budget", type=float, default=50.0,
+                             help="Daily core-hour gate kept in the fired "
+                                  "command (default 50)")
+    bench_sched.add_argument("--practice", action="store_true",
+                             help="Run on the public seed, never the "
+                                  "holdout")
+    bench_sched.add_argument("--seed-path", default="", dest="seed_path",
+                             help="Path of the holdout seed file (a "
+                                  "setting; the value is never stored)")
+    bench_sched.add_argument("--on-calendar", default="", dest="on_calendar",
+                             help="systemd OnCalendar (default daily 03:00)")
+    bench_sched.set_defaults(bench_action="schedule")
+
+    bench_ab = bench_sub.add_parser(
+        "ab",
+        help=("A before/after measurement with its own error bar: run the same "
+              "tasks N times on each of two refs, each side in its own "
+              "worktree and a fresh HOME, and report the pass-rate difference "
+              "with an interval — saying 'no measurable difference' when the "
+              "interval contains zero"),
+        description=(
+            "Paired comparison. The same task set is run --repeat times on "
+            "--base and on --head; the sides differ in the code and in nothing "
+            "else. For each task the report gives the pass rate per side, the "
+            "difference, and a Newcombe (method 10) interval on that "
+            "difference built from the two Wilson intervals, with the reason "
+            "it was chosen. A task is called improved or regressed only when "
+            "the interval EXCLUDES zero; otherwise it says 'no measurable "
+            "difference'.\n\n"
+            "Refused (exit 2, nothing measured) when the sides did not use "
+            "the same model, when a task's text differs between the refs, or "
+            "when a side's attempt could not be attributed to that side's "
+            "tree. Budget-gated by the nightly round's own daily core-hour "
+            "limit."),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    bench_ab.add_argument("--base", default="origin/main",
+                          help="The ref the change is measured against "
+                               "(default: origin/main)")
+    bench_ab.add_argument("--head", default="HEAD",
+                          help="The ref carrying the change (default: HEAD)")
+    bench_ab.add_argument("--model", required=True,
+                          help=("The model BOTH sides run (required: two "
+                                "models measured against each other is not an "
+                                "A/B of the code)"))
+    bench_ab.add_argument("--provider", default="",
+                          help="claude / openai / kit / blablador")
+    bench_ab.add_argument("--backend", default="", choices=["", "api", "cli"])
+    bench_ab.add_argument(
+        "--repeat", type=int, default=3,
+        help=("Samples per task PER SIDE (default: 3). The interval is built "
+              "from these, so this is the noise knob: 1 cannot separate an "
+              "improvement from noise at all"))
+    bench_ab.add_argument(
+        "--task", default=[], action="append", dest="ab_task",
+        help=("Task ids or globs. Comma-separated and repeatable, like "
+              "`bench run --task`"))
+    bench_ab.add_argument(
+        "--tags", default=[], action="append",
+        help=("Select by capability word: a task's `behavior` tag (verify, "
+              "plan, scout, ask, act) or its `task_class` (chemistry, office, "
+              "generalist, ...). Comma-separated, repeatable"))
+    bench_ab.add_argument(
+        "--changes", default="",
+        help=("Select by the files a ref changed against --base: each file is "
+              "mapped to the capabilities whose tools/specialists/skills it "
+              "implements, and the report names the rule that selected each "
+              "task. e.g. --changes HEAD~3"))
+    bench_ab.add_argument(
+        "--budget", type=float, default=None,
+        help=("Daily core-hour limit (default: the nightly round's own "
+              "DEFAULT_DAILY_BUDGET_CORE_HOURS). An attempt that would push "
+              "the day past it is refused and named"))
+    bench_ab.add_argument(
+        "--seed", default="",
+        help=("Sampling seed asked of BOTH sides (default: the session's "
+              "configured seed, else the provider's default — the report says "
+              "which)"))
+    bench_ab.add_argument(
+        "--temperature", default="",
+        help="Sampling temperature asked of BOTH sides")
+    bench_ab.add_argument(
+        "--noise-from", default="", dest="noise_from",
+        help=("JSON report of a prior SAME-COMMIT run (bench ab --base X "
+              "--head X --json > noise.json): its measured flip rate is "
+              "reported beside the verdict, and the file is refused unless it "
+              "matches this run's model, repeat, seed, temperature and task "
+              "set"))
+    bench_ab.add_argument(
+        "--switch", default=[], action="append", dest="ab_switch",
+        help=("Declared axis KEY=VALUE: the pair runs on the SAME commit "
+              "with this environment key set (e.g. --switch "
+              "agent.compaction.candidate=1 vs no switch). Repeatable. The "
+              "sides differ in the switch and in nothing else, so both sides "
+              "must resolve to ONE commit. The name must be a behaviour "
+              "switch the agent reads (agent.compaction.candidate, "
+              "DELFIN_AUTO_VERIFY, DELFIN_VERIFY_NUDGE, DELFIN_CLASSIFIER, "
+              "DELFIN_CONTEXT_WINDOW_CAP); the pair's own isolation (HOME, "
+              "PYTHONPATH, PATH, XDG_*, the state roots) and any credential "
+              "are refused"))
+    bench_ab.add_argument("--json", action="store_true",
+                          help=("Print ONLY the raw measurement as JSON on "
+                                "stdout: the human report is suppressed and the "
+                                "progress log goes to stderr, so `bench ab ... "
+                                "--json > noise.json` saves a file "
+                                "--noise-from can read"))
+    bench_ab.add_argument("--gate", action="store_true",
+                          help=("Let the acceptance DECISION drive the exit "
+                                "code: a measured 'worse' exits 3, 'better' "
+                                "and 'not shown' stay 0, and a same-commit run "
+                                "refuses with 2 (it cannot decide). Without "
+                                "this flag the exit codes are 0/1/2 and the "
+                                "decision is a report line only"))
+    bench_ab.set_defaults(bench_action="ab")
+
     bench.set_defaults(func=cmd_bench, bench_action="run")
+
 
     # credentials — secure key management
     cred = sub.add_parser(
@@ -6091,6 +7575,70 @@ def build_parser() -> argparse.ArgumentParser:
     lab_p.add_argument("lab_args", nargs=argparse.REMAINDER)
     lab_p.set_defaults(func=cmd_lab)
 
+    # eln — Chemotion ELN: the person's approvals (delfin/lab/eln_cli.py)
+    eln_p = sub.add_parser(
+        "eln", help="Chemotion ELN: pending | show ID | approve ID | "
+                    "collections (delfin-agent eln --help)", add_help=False)
+    eln_p.add_argument("eln_args", nargs=argparse.REMAINDER)
+    eln_p.set_defaults(func=cmd_eln)
+
+    # automations — a process the agent repeated twice, scripted once and
+    # reused (delfin/agent/automations.py). propose | list | run | verify.
+    auto_p = sub.add_parser(
+        "automations",
+        help="Automations: propose <name> SEQ A B | list | run NAME | "
+             "verify NAME (delfin-agent automations --help)")
+    auto_p.add_argument("automations_args", nargs=argparse.REMAINDER)
+    auto_p.set_defaults(func=cmd_automations)
+
+    # usage — a read-only report by attribution (molecule / workflow / task
+    # / agent). Light: it reads two local JSONL stores and prints a table,
+    # so it stays on whatever node it was typed on (see hpc_guard).
+    # Imported here, not at module scope: cli.py defers what only one
+    # subcommand needs.
+    from . import report_costs as _report_costs
+    usage_p = sub.add_parser(
+        "usage",
+        help="Read-only token/cost/tool report grouped by attribution "
+             "(delfin-agent usage --by molecule|workflow|task|agent)")
+    usage_p.add_argument(
+        "--by", default="agent",
+        choices=list(_report_costs.USAGE_BY_CHOICES),
+        help="Attribution to group by (default: agent)")
+    usage_p.add_argument(
+        "--since", default="", metavar="DATE",
+        help="Only turns since DATE (YYYY-MM-DD or YYYY-MM-DDTHH:MM). "
+             "Default: the last 7 days.")
+    usage_p.add_argument(
+        "--json", action="store_true", dest="usage_json",
+        help="Print the report as JSON instead of a table")
+    usage_p.add_argument(
+        "--min-rows", type=int, default=_report_costs.MIN_GROUP_ROWS,
+        metavar="N",
+        help=f"Mark groups below N rows (default: "
+             f"{_report_costs.MIN_GROUP_ROWS})")
+    usage_p.set_defaults(func=_run_usage_subcommand)
+
+    # scoreboard — whether the base holds: per model, from the three stores
+    # that already exist, the turn count, the failure rate by error_type,
+    # silent ends, the two loop stops and the role the turns ran as. Counts
+    # only, so it never carries a prompt or an answer. Light like `usage`:
+    # it reads local JSONL and prints, so it stays off the login-node rule.
+    sb_p = sub.add_parser(
+        "scoreboard",
+        help="Per model: turns, failures by error_type, silent ends, loop "
+             "stops, and the specialist reached -- counts from the "
+             "existing stores, no model call",
+    )
+    sb_p.add_argument(
+        "--since", default="", metavar="SPAN",
+        help="Window: a span (12h, 3d) or a date (2026-09-18). "
+             "Default: the last 7 days")
+    sb_p.add_argument(
+        "--json", action="store_true", dest="scoreboard_json",
+        help="Print the report as JSON instead of a table")
+    sb_p.set_defaults(func=_run_scoreboard_subcommand)
+
     # approvals — the other side of a supervised headless session
     appr = sub.add_parser(
         "approvals",
@@ -6212,6 +7760,28 @@ def build_parser() -> argparse.ArgumentParser:
     bug_watch.set_defaults(bug_action="watch")
 
     bug.set_defaults(func=cmd_bug, bug_action="ls")
+
+    # forge -- watch allow-listed repositories and queue drafted answers.
+    # READ-ONLY towards the forge by construction: the client only ever
+    # issues `gh api <path>` reads and the drafting turn runs in plan mode
+    # without the token (delfin/agent/forge_watch.py). The two verbs live in
+    # their own module so this block stays one block, as cli_approve and
+    # cli_jobs do for theirs.
+    forge_p = sub.add_parser(
+        "forge",
+        help="Watch allow-listed forge repositories and queue a drafted "
+             "answer per new issue, pull request or review request "
+             "(reads and drafts; posts nothing)",
+    )
+
+    def _cmd_forge(args):
+        from . import cli_forge
+        return cli_forge.main(list(args.forge_argv or []))
+
+    forge_p.add_argument("forge_argv", nargs=argparse.REMAINDER,
+                         help="watch --repos a/b,c/d [--interval N] [--once] "
+                              "[--dry-run] | drafts [--limit N] [--json]")
+    forge_p.set_defaults(func=_cmd_forge)
 
     # schedule -- the user's own schedules, run by the agent service
     user_sched = sub.add_parser(
@@ -6336,6 +7906,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     doctor.add_argument("--workspace", default="",
                         help="Workspace directory (default: current dir)")
+    doctor.add_argument("--live", action="store_true",
+                        help="Also ask the network: probe the MCP servers, "
+                             "check each stored provider key with its "
+                             "endpoint, and send the configured model one "
+                             "short prompt to see that it answers")
     doctor.add_argument("--repair", action="store_true",
                         help="Ask about, and apply with approval, every "
                              "step that fixes a WARN/FAIL; refuses when stdin "
@@ -6377,6 +7952,51 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_boundary_flags(caps)
     caps.set_defaults(func=cmd_capabilities)
+
+    # security posture -- which protection layers hold on THIS host, in THIS
+    # mode, from the probes the product itself decides with, and what an
+    # unattended start would do with them (security_posture).
+    sec = sub.add_parser(
+        "security",
+        help="Which protection layers hold here: filesystem cage, command "
+             "network, MCP process isolation, credentials, approvals, "
+             "audit log (changes nothing)",
+    )
+    sec_sub = sec.add_subparsers(dest="security_action", required=True)
+    sec_posture = sec_sub.add_parser(
+        "posture",
+        help="One row per protection layer for this host and mode, and "
+             "whether an unattended start would be refused here",
+    )
+    _add_boundary_flags(sec_posture)
+    sec_posture.set_defaults(func=cmd_security_posture)
+    sec.set_defaults(func=cmd_security_posture)
+    # The instruments that keep the credential invariant honest (package s2),
+    # under the same `security` command: `honeytoken init` plants a decoy
+    # credential and `honeytoken scan` looks for it where a leak reaches; the
+    # tick runs the same scan hourly and holds every wave on a hit.
+    ht = sec_sub.add_parser(
+        "honeytoken",
+        help="Plant the decoy credential, or scan for it outside the store")
+    ht_sub = ht.add_subparsers(dest="sec_verb", required=False)
+    ht_init = ht_sub.add_parser(
+        "init", help="Plant this installation's honeytoken (idempotent)")
+    ht_init.add_argument("--force", action="store_true",
+                         help="Replace an existing one (retires the old watch)")
+    ht_scan = ht_sub.add_parser(
+        "scan",
+        help=("Search member logs, run scratch dirs, wave/* commit objects, "
+              "lander PR bodies and session logs; exit 1 on a hit"))
+    ht_scan.add_argument("--full", action="store_true",
+                         help="Re-read every file instead of only what changed")
+    ht.set_defaults(func=cmd_security, sec_action="honeytoken")
+    cf = sec_sub.add_parser(
+        "credflow",
+        help=("Review the source statically: every path a credential takes "
+              "from a reader into a child, a file or its argv"))
+    cf.add_argument("--path", default="",
+                    help="Tree to scan (default: the current directory)")
+    cf.set_defaults(func=cmd_security, sec_action="credflow")
 
     gate = sub.add_parser(
         "gate", help="Ask the permission gate about a call without making it")
@@ -6431,6 +8051,98 @@ def build_parser() -> argparse.ArgumentParser:
     psize.add_argument("--mode", default="solo",
                        help="Mode id to compose for (default: solo)")
     psize.set_defaults(func=cmd_prompt_size)
+
+    # metrics — one row of numbers per commit: reachability, what each agent
+    # is offered, and quality with its spread. `compare` is the half that
+    # decides better / worse / within noise.
+    met = sub.add_parser(
+        "metrics",
+        help="Record, show or compare a commit's numbers per agent: unreached "
+             "capabilities, the tool surface and prompt size of the "
+             "generalist and every specialist, and quality with its spread",
+    )
+    met_sub = met.add_subparsers(dest="metrics_action", required=False)
+    met_rec = met_sub.add_parser(
+        "record", help="Measure this tree and append one row to the history")
+    met_rec.add_argument("--tree", default="",
+                         help="Tree to measure (default: the current directory)")
+    met_rec.add_argument("--history", default="",
+                         help="History directory or .jsonl file (default: "
+                              "~/.delfin/metrics_history)")
+    met_rec.add_argument("--commit", default="",
+                         help="Commit label for the row (default: read from "
+                              "the tree, with -dirty when it has changes)")
+    met_rec.add_argument("--json", action="store_true",
+                         help="Print the row as JSON")
+    met_rec.set_defaults(func=cmd_metrics)
+    met_show = met_sub.add_parser("show", help="Print a kept row")
+    met_show.add_argument("--commit", default="",
+                          help="Commit prefix to look up (default: the newest)")
+    met_show.add_argument("--history", default="", help="History to read")
+    met_show.add_argument("--json", action="store_true",
+                          help="Print the row as JSON")
+    met_show.add_argument("--bench-history", default="",
+                         help="Kept benchmark rounds to read quality from "
+                              "(default: the `bench history` store)")
+    met_show.set_defaults(func=cmd_metrics)
+    met_cmp = met_sub.add_parser(
+        "compare",
+        help="Two commits side by side: better / worse / within noise, "
+             "quality from the kept benchmark rounds")
+    met_cmp.add_argument("--old", default="",
+                         help="Older commit prefix (default: the oldest row)")
+    met_cmp.add_argument("--new", default="",
+                         help="Newer commit prefix (default: the newest row)")
+    met_cmp.add_argument("--history", default="", help="History to read")
+    met_cmp.add_argument("--json", action="store_true",
+                         help="Print the comparison as JSON")
+    met_cmp.add_argument("--bench-history", default="",
+                         help="Kept benchmark rounds to read quality from "
+                              "(default: the `bench history` store)")
+    met_cmp.set_defaults(func=cmd_metrics)
+    # The reachability/dead-name/coverage half LIVES beside record/show/
+    # compare rather than in a second command: `metrics` and the quality
+    # report ask the same instrument about the same commit, and two verbs
+    # for one question is how two answers drift apart. `report` names the
+    # rows for one tree, `diff` compares two revisions.
+    q_rep = met_sub.add_parser(
+        "report",
+        help="Per-name reachability, dead-code candidates, measured coverage "
+             "and the last benchmark per model for one tree (read only)",
+    )
+    q_rep.add_argument("--root", default="",
+                       help="Tree to scan (default: the current directory)")
+    q_rep.add_argument("--tree", default="",
+                       help="Same as --root (metrics' own spelling)")
+    q_rep.add_argument("--coverage", default="",
+                       help="Measured coverage: the nightly CI's "
+                            "coverage.xml (Cobertura) or a coverage.py "
+                            "JSON report; without it the coverage section "
+                            "says 'not measured'")
+    q_rep.add_argument("--bench-history", default="",
+                       help="Benchmark history root (default: the setting)")
+    q_rep.set_defaults(func=cmd_quality, quality_action="report")
+    q_diff = met_sub.add_parser(
+        "diff", help="Same report for two revisions, with better/worse named")
+    q_diff.add_argument("base", help="Base revision (commit, tag, HEAD~3)")
+    q_diff.add_argument("head", help="Head revision")
+    q_diff.add_argument("--root", default="",
+                        help="Repository to read (default: current directory)")
+    q_diff.add_argument("--tree", default="",
+                        help="Same as --root (metrics' own spelling)")
+    q_diff.add_argument("--coverage", default="",
+                        help="Measured coverage for the touched files: the "
+                             "nightly CI's coverage.xml or a coverage.py "
+                             "JSON report")
+    q_diff.add_argument("--bench-history", default="",
+                        help="Benchmark history root (default: the setting)")
+    q_diff.set_defaults(func=cmd_quality, quality_action="diff")
+    # A bare `metrics` must print what it can do. Without this the subparser
+    # leaves no `func` and main() raises `AttributeError: 'Namespace' object
+    # has no attribute 'func'` -- measured 2026-11-25. Defaulting the action
+    # to `record` instead would make the bare command spend 60 s measuring a
+    # tree for someone who asked what the options were.
+    met.set_defaults(func=cmd_metrics, metrics_action="")
 
     # friction — ranked refusals, slow turns and silent exits, with tasks
     fric = sub.add_parser(
@@ -6575,6 +8287,27 @@ def build_parser() -> argparse.ArgumentParser:
     sessions_p.add_argument("--watch", type=int, default=None, metavar="SECONDS",
                             help="With --load: repeat every SECONDS "
                                  "(Ctrl-C to stop)")
+    # audit — the behaviour watcher over the records that exist already.
+    # An optional verb, so a bare `sessions` keeps listing (dest None
+    # when no verb is given). Read-only; stdout only.
+    sess_sub = sessions_p.add_subparsers(dest="sessions_action",
+                                         required=False)
+    sess_audit = sess_sub.add_parser(
+        "audit",
+        help="Read-only: one line per behaviour finding in the saved "
+             "sessions (a tool described but never called, no-op shell "
+             "runs, a turn that ground without answering, ...)")
+    sess_audit.add_argument(
+        "--since", type=float, default=0.0, metavar="HOURS", dest="since_hours",
+        help="Only findings whose record is younger than HOURS "
+             "(default: all)")
+    sess_audit.add_argument(
+        "--folder", default="", metavar="PATH",
+        help="Audit this folder's session stores instead of this "
+             "account's own (e.g. a delfin-review copy root)")
+    sess_audit.add_argument(
+        "--json", action="store_true", dest="audit_json",
+        help="Print the report as JSON instead of lines")
     sessions_p.set_defaults(func=cmd_sessions)
 
     # trace — one run read as a trace (OT1): text timeline from the
@@ -6592,6 +8325,57 @@ def build_parser() -> argparse.ArgumentParser:
                          help="Also write the span tree as an OTLP/JSON "
                               "file a collector can import (no network)")
     trace_p.set_defaults(func=cmd_trace)
+
+    # plugins — validate a plugin directory against the pinned contract,
+    # list what this workspace and HOME load, or re-derive the contract
+    # snapshot. Read-only EXCEPT `snapshot`, which writes the derived
+    # snapshot into its --out directory (default: a fresh temp dir) and
+    # never into the package: the tracked goldens are only ever replaced
+    # by a person's commit. cli_plugins is the surface, plugin_contract
+    # the pinned schema set.
+    def _cmd_plugins(args):
+        from delfin.agent import cli_plugins
+        return cli_plugins.main(args)
+
+    plugins_p = sub.add_parser(
+        "plugins",
+        help="Plugin contract: `plugins validate <dir>` checks a plugin "
+             "directory's hooks.json, mcp_servers.json, manifest.yaml and "
+             "skills/commands/roles markdown against the pinned schema "
+             "(exit 1 on any error); `plugins list` prints what loads",
+    )
+    plugins_sub = plugins_p.add_subparsers(dest="plugins_action",
+                                          required=True)
+    plugins_validate_p = plugins_sub.add_parser(
+        "validate",
+        help="Validate a plugin directory against the pinned contract; "
+             "one line per file, exit 1 when anything is invalid "
+             "(plugin-repo CI runs this per commit)",
+    )
+    plugins_validate_p.add_argument(
+        "directory",
+        help="The plugin directory to validate "
+             "(skills/*.md, commands/*.md, roles/*.md, hooks.json, "
+             "mcp_servers.json, manifest.yaml)")
+    plugins_validate_p.set_defaults(func=_cmd_plugins)
+    plugins_list_p = plugins_sub.add_parser(
+        "list",
+        help="Print the skill dirs and MCP/hooks paths this workspace "
+             "and HOME load (read-only)")
+    plugins_list_p.set_defaults(func=_cmd_plugins)
+    plugins_snapshot_p = plugins_sub.add_parser(
+        "snapshot",
+        help="Re-derive the contract snapshot (schemas + loader-derived "
+             "patterns) and write it into --out (default: a fresh temp "
+             "dir). Never writes the tracked goldens: diff the result "
+             "against delfin/agent/pack/contract and commit it with the "
+             "CONTRACT_VERSION bump")
+    plugins_snapshot_p.add_argument(
+        "--out", default="", metavar="DIR",
+        help="Directory to write the derived snapshot into. Refused (exit "
+             "1, nothing written) when DIR is the tracked golden directory "
+             "and the contract moved without a CONTRACT_VERSION bump")
+    plugins_snapshot_p.set_defaults(func=_cmd_plugins)
 
     # jobs — the cluster's jobs, read-only, without starting a session.
     # Same query and watch files the monitor daemon uses (cli_jobs is
@@ -7015,6 +8799,89 @@ def build_parser() -> argparse.ArgumentParser:
                           "checkpoint signal (0..60)")
     dur.set_defaults(func=_cmd_durable)
 
+    def _cmd_chemdarwin(args):
+        from delfin.agent.chemdarwin import benchmark as _bench
+        action = getattr(args, "chemdarwin_action", "") or ""
+        if action != "bench":
+            print("usage: delfin-agent chemdarwin bench [options]",
+                  file=sys.stderr)
+            return 2
+        # `--seed` is repeatable and defaults to None, so an absent flag means
+        # the declared default list rather than an empty sweep that would
+        # print a header and no rows.
+        seeds = tuple(args.seed) if args.seed else (1, 2, 3, 4, 5, 6,
+                                                    7, 8, 9, 10, 11, 12)
+        report = _bench.run_benchmark(
+            budget=args.budget,
+            seeds=seeds,
+            problem=_bench.Onemax(length=args.length),
+        )
+        if args.json:
+            import json as _json
+            print(_json.dumps({
+                "problem": report.problem,
+                "budget": report.budget,
+                "seeds": list(report.seeds),
+                "records": [r.as_dict() for r in report.records],
+            }, indent=2))
+        else:
+            print(_bench.format_report(report))
+        return 0
+
+    # chemdarwin — the seams another team's swarm extends (package cf2).
+    # One subcommand, two actions: `oracle` measures one candidate with xTB
+    # (the minimal working path end to end -- cli.main reaches XtbOracle,
+    # which answers one of its three outcomes), `bench` runs the GA-vs-random
+    # comparison at equal budget. SEPARATE from the top-level `bench`, which
+    # runs the canned-task LLM suite: a person reading --help must not
+    # confuse a search-strategy benchmark with it. Wired AFTER
+    # _cmd_chemdarwin's definition: the registration reads the name, so an
+    # earlier block would hit UnboundLocalError at parser build.
+    chem_p = sub.add_parser(
+        "chemdarwin",
+        help="ChemDarwin foundation seams (measure a candidate, run the "
+             "built-in benchmark)")
+    chem_sub = chem_p.add_subparsers(dest="chemdarwin_action", required=True)
+    # The property whitelist is the seam's own, so the parser cannot offer a
+    # value the seam refuses. Imported here, where the parser is built, and not
+    # at module scope: `delfin-agent` pays 21 ms for this module (measured),
+    # and a verb a person did not type should not.
+    from delfin.agent.chemdarwin.oracle import KNOWN_PROPERTIES
+    chem_oracle = chem_sub.add_parser(
+        "oracle",
+        help="Measure one candidate through the xTB oracle seam")
+    chem_oracle.add_argument(
+        "geometry",
+        help="Path to the candidate's geometry file (.xyz)")
+    chem_oracle.add_argument(
+        "--workspace", default="",
+        help="Run directory for the measurement (default: the current "
+             "directory)")
+    chem_oracle.add_argument(
+        "--property", default="homo_lumo_gap_eV",
+        choices=KNOWN_PROPERTIES,
+        help="Which declared property to answer (homo_lumo_gap_eV, "
+             "energy_Eh)")
+    chem_oracle.set_defaults(func=_run_chemdarwin_subcommand)
+    chem_bench = chem_sub.add_parser(
+        "bench",
+        help="Run the built-in GA-vs-random comparison at fixed seeds and "
+             "equal budget; prints one row per (strategy, seed)")
+    chem_bench.add_argument(
+        "--budget", type=int, default=200,
+        help="Evaluations per arm per seed, identical for every arm "
+             "(default 200)")
+    chem_bench.add_argument(
+        "--seed", type=int, action="append", default=None,
+        help="A seed to run; repeatable. Default: 1..12")
+    chem_bench.add_argument(
+        "--length", type=int, default=20,
+        help="onemax bit length (default 20)")
+    chem_bench.add_argument(
+        "--json", action="store_true",
+        help="Print the records as JSON")
+    chem_bench.set_defaults(func=_cmd_chemdarwin)
+
     return p
 
 
@@ -7045,6 +8912,148 @@ def cmd_lab(args) -> int:
                or 0)
 
 
+def cmd_eln(args) -> int:
+    """``delfin-agent eln ...``: handed whole to ``delfin.lab.eln_cli``.
+
+    The person's side of an ELN write: ``approve`` is refused to a process
+    an agent session started, both here and in the signature underneath.
+    """
+    from delfin.lab.eln_cli import main as eln_main
+    return int(eln_main(list(getattr(args, "eln_args", None) or ["--help"]))
+               or 0)
+
+
+def cmd_automations(args) -> int:
+    """``delfin-agent automations ...``: the automation network.
+
+    ``propose NAME SESSION_A SESSION_B`` detects the shared process of two
+    real sessions and writes the script, the skill and the replay test;
+    ``list`` prints one row per stored automation; ``run NAME`` runs the
+    WHOLE process in one call and records the run (or, on failure, the
+    reason and the manual way it fell back to); ``verify NAME`` re-runs
+    the replay test the proposal was proved with.
+    """
+    from . import automations as am
+
+    rest = list(getattr(args, "automations_args", None) or [])
+    action = rest[0] if rest else ""
+
+    if action == "propose":
+        if len(rest) != 4:
+            print("usage: automations propose NAME SESSION_A SESSION_B  "
+                  "(the two sessions the same process was recorded in)")
+            return 2
+        name, session_a, session_b = rest[1], rest[2], rest[3]
+        sequence = am.detect_automation(session_a, session_b)
+        if not sequence:
+            print(f"no shared process in {session_a} / {session_b}: "
+                  "no automation proposed")
+            return 1
+        auto = am.propose(name, sequence, [session_a, session_b])
+        print(f"proposed {auto.name} v{auto.version}: {auto.sequence} "
+              f"(from {auto.provenance[0]}, {auto.provenance[1]})")
+        return 0
+
+    if action == "list":
+        rows = am.list_automations()
+        if not rows:
+            print("no automations stored")
+            return 0
+        for auto in rows:
+            print(f"{auto.name}  v{auto.version}  {auto.sequence}  "
+                  f"runs: {len(auto.runs())}  from: {', '.join(auto.provenance)}")
+        return 0
+
+    if action == "run":
+        if len(rest) < 2:
+            print("usage: automations run NAME [KEY=VALUE ...]")
+            return 2
+        name = rest[1]
+        # KEY=VALUE parameters, no shell: a plain split on the first
+        # '='. The parser never set automation_arguments (PR #1000
+        # review probe C), so the stored process could not receive its
+        # parameters at all; this is the one route that fills the dict.
+        arguments: dict[str, str] = {}
+        for item in rest[2:]:
+            key, sep, value = item.partition("=")
+            if not sep or not key:
+                print(f"usage: automations run NAME [KEY=VALUE ...] "
+                      f"(not {item!r})")
+                return 2
+            arguments[key] = value
+        auto = am.get_automation(name)
+        if auto is None:
+            print(f"no automation {name!r}: the manual way stands "
+                  "(eln_find / eln_read / eln_draft step by step)")
+            return 1
+        try:
+            # Only the code propose generated runs, from the bytes that
+            # were checked (automations.load_pinned); anything else is
+            # refused before a line of it executes.
+            module = am.load_pinned(auto, "script.py",
+                                    "delfin_automation_" + name)
+        except am.CodeRefused as exc:
+            am.record_fallback(name, why=f"refused: {exc}",
+                               version=auto.version)
+            print(f"automation {name} refused ({exc}); "
+                  "the manual way stands")
+            return 1
+        except Exception as exc:  # broken at load: record why
+            # Loading the module runs its top level: a script broken or
+            # hostile at import time is a failure to RECORD, not a
+            # traceback out of the CLI (PR #1000 review SHOULD-FIX 5).
+            am.record_fallback(name, why=str(exc), version=auto.version)
+            print(f"automation {name} failed ({exc}); the manual way stands")
+            return 1
+        try:
+            results = module.run(arguments)
+        except Exception as exc:  # the manual way stands: record why
+            am.record_fallback(name, why=str(exc), version=auto.version)
+            print(f"automation {name} failed ({exc}); the manual way stands")
+            return 1
+        am.record_run(name, ok=True, used=True, version=auto.version)
+        print(f"automation {name} v{auto.version} ran {auto.sequence}: "
+              f"{len(results)} steps in one call")
+        return 0
+
+    if action == "verify":
+        if len(rest) != 2:
+            print("usage: automations verify NAME")
+            return 2
+        name = rest[1]
+        auto = am.get_automation(name)
+        if auto is None:
+            print(f"no automation {name!r}")
+            return 1
+        # The stored replay test runs FOR REAL: its assertions decide.
+        try:
+            am.replay_automation(name)
+        except Exception as exc:
+            print(f"{name}: replay refused — {exc}")
+            return 1
+        print(f"{auto.name} v{auto.version} verified against "
+              f"{len(auto.provenance)} real sessions")
+        return 0
+
+    if action == "accept":
+        if len(rest) != 2:
+            print("usage: automations accept NAME")
+            return 2
+        try:
+            final = am.accept(rest[1])
+        except Exception as exc:
+            print(f"accept refused: {exc}")
+            return 1
+        print(f"automation {rest[1]} is live: its skill was installed to "
+              f"{final} — the skill catalogue now names it")
+        return 0
+
+    print("usage: automations propose NAME A B | list | run NAME | "
+          "verify NAME | accept NAME")
+    return 2
+
+
+
 def main(argv: list[str] | None = None) -> int:
     # A probe or an interview driven through here is nobody's session:
     # with DELFIN_SCRATCH_STATE set it keeps its history, memory, profile
@@ -7052,6 +9061,23 @@ def main(argv: list[str] | None = None) -> int:
     # reads none of theirs. Applied before anything imports a sink.
     from . import state_paths as _state_paths
     _state_paths.scratch_state_from_environment()
+    # WHO THIS PROCESS works for, when DELFIN started it rather than a person:
+    # a swarm member gets ``DELFIN_SWARM_RUN``/``DELFIN_AGENT_LABEL`` from
+    # ``swarm/wave.py:_launch`` and nothing else, and its model calls are its
+    # own process's. Read once here, before any parser work, so every turn this
+    # process ever runs inherits the run it belongs to. An interactive session
+    # sets neither variable and nothing changes for it (delfin.agent.attribution).
+    _process_attribution()
+    # THE SECURITY ENVIRONMENT OF THE BOX, whatever shell started this process:
+    # the shared installation's root-owned agent.env (MCP isolation, sandbox
+    # keys, tool roots) and settings-defaults.json, applied allow-listed and
+    # only when not already set. Read here, before any parser work, so every
+    # start holds it: an interactive shell, a non-interactive one (sshd runs a
+    # forced command outside .bashrc's interactive guard), cron, a timer, a
+    # service. Found 2026-12-01: until now only the SSH door set them for
+    # itself (delfin/agent/install_env.py is the one reader the door calls too).
+    from . import install_env as _install_env
+    _install_env.shared_install_env()
     parser = build_parser()
     argv = list(sys.argv[1:] if argv is None else argv)
     args = parser.parse_args(_route_argv(argv, _subcommand_names(parser)))

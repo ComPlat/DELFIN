@@ -1,6 +1,7 @@
 """Submit Job tab: main DELFIN job submission form."""
 
 import base64
+from . import output_guard
 import html
 import os
 import importlib.resources
@@ -145,7 +146,7 @@ def create_tab(ctx):
         style=COMMON_STYLE,
     )
 
-    smiles_batch_output = widgets.Output()
+    smiles_batch_output = output_guard.guarded_output()
     # Many SMILES with one builder: delfin cluster behind four buttons (construction_batch.py).
     construction_batch_panel = create_construction_batch_panel(ctx, smiles_batch_widget)
 
@@ -210,8 +211,8 @@ def create_tab(ctx):
         layout=widgets.Layout(width='150px'),
     )
 
-    output_area = widgets.Output()
-    validate_output = widgets.Output()
+    output_area = output_guard.guarded_output()
+    validate_output = output_guard.guarded_output()
 
 
     only_goat_label = widgets.Label('Only GOAT:')
@@ -245,7 +246,7 @@ def create_tab(ctx):
         description='SUBMIT ONLY GOAT', button_style='success',
         layout=widgets.Layout(width='150px'),
     )
-    only_goat_output = widgets.Output()
+    only_goat_output = output_guard.guarded_output()
 
     co2_species_delta = widgets.IntText(
         value=-2, description='Species delta:',
@@ -255,7 +256,7 @@ def create_tab(ctx):
         description='SUBMIT DELFIN + CO2', button_style='success',
         layout=widgets.Layout(width='180px'),
     )
-    co2_output = widgets.Output()
+    co2_output = output_guard.guarded_output()
 
     guppy_pal = widgets.IntText(
         value=12, description='PAL:',
@@ -274,7 +275,7 @@ def create_tab(ctx):
         description='SUBMIT GUPPY', button_style='warning',
         layout=widgets.Layout(width='170px'),
     )
-    guppy_output = widgets.Output()
+    guppy_output = output_guard.guarded_output()
 
     # ── Fukui submit block ────────────────────────────────────────────
     # Input (SMILES or XYZ) reuses the shared coords_widget from above.
@@ -302,7 +303,7 @@ def create_tab(ctx):
         description='SUBMIT FUKUI', button_style='primary',
         layout=widgets.Layout(width='170px'),
     )
-    fukui_output = widgets.Output()
+    fukui_output = output_guard.guarded_output()
 
     # -- state ----------------------------------------------------------
     state = {

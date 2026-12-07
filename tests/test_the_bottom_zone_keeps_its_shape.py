@@ -24,64 +24,7 @@ import pytest
 from delfin.agent import repl as R
 
 
-class Screen:
-    """Rows of text, a cursor, and the operations the painter uses."""
-
-    def __init__(self, width: int = 40, transcript=()):
-        self.width = width
-        self.rows: list[str] = list(transcript) or [""]
-        self.row = len(self.rows) - 1
-        self.col = 0
-
-    def _fit(self, row: int) -> None:
-        while len(self.rows) <= row:
-            self.rows.append("")
-
-    def write(self, data: str) -> None:
-        i = 0
-        while i < len(data):
-            ch = data[i]
-            if ch == "\x1b" and data[i + 1:i + 2] == "[":
-                j = i + 2
-                while j < len(data) and not data[j].isalpha():
-                    j += 1
-                n = int(data[i + 2:j] or 1)
-                verb = data[j]
-                if verb == "A":
-                    self.row = max(0, self.row - n)
-                elif verb == "B":
-                    self.row += n
-                    self._fit(self.row)
-                elif verb == "C":
-                    self.col += n
-                elif verb == "K":
-                    self._fit(self.row)
-                    self.rows[self.row] = self.rows[self.row][:self.col]
-                i = j + 1
-                continue
-            if ch == "\r":
-                self.col = 0
-            elif ch == "\n":
-                self.row += 1
-                self._fit(self.row)
-            else:
-                self._fit(self.row)
-                line = self.rows[self.row]
-                if len(line) < self.col:
-                    line += " " * (self.col - len(line))
-                self.rows[self.row] = line[:self.col] + ch + line[self.col + 1:]
-                self.col += 1
-            i += 1
-
-    def flush(self):
-        pass
-
-    def isatty(self):
-        return True
-
-    def text(self):
-        return [r.rstrip() for r in self.rows]
-
+from vt import Screen
 
 TRANSCRIPT = ["answer one", "answer two", "answer three", ""]
 
@@ -141,3 +84,26 @@ def test_clearing_nothing_writes_nothing(agent):
     before = list(agent.screen.text())
     agent._clear_bottom()
     assert agent.screen.text() == before
+
+
+def test_the_instrument_has_a_right_margin():
+    """The screen must wrap where a real terminal wraps.
+
+    vt.py exists because an earlier model screen applied the box's
+    escapes but not its WRAPPING, and on 2026-09-19 that gap let two
+    faults through: a row-sized erase that came up one short on a
+    wrapped row was invisible to the judge. Both bottom-zone suites
+    carried their own copy of exactly that blind model. Falsifiable
+    input: writing more than *width* characters in one row -- a blind
+    copy leaves one over-wide row (no right margin to wrap at), this
+    screen puts the overflow on the next row, as any real terminal
+    does. Red on the copy, green on vt.Screen.
+    """
+    screen = Screen(20)
+    screen.write("x" * 35)
+    rows = screen.text()
+    assert all(len(r) <= 20 for r in rows), (
+        "the judge cannot see wrapping — a one-row-short erase on a "
+        "wrapped row passes it invisibly:\n"
+        + "\n".join(f"{len(r)!r}>20: {r!r}" for r in rows))
+    assert sum(len(r) for r in rows) >= 35, "wrapping must not lose text"

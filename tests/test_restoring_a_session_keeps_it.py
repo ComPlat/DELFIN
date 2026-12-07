@@ -69,10 +69,10 @@ def test_the_flag_is_cleared_even_if_a_sync_raises():
 def test_the_restore_still_applies_the_saved_selection():
     """Guarding the observers must not stop the values being set."""
     body = _body("_load_saved_session", _source())
-    for line in ("perm_dropdown.value = saved_perm",
-                 "provider_dropdown.value = saved_provider",
-                 "model_dropdown.value = saved_model"):
-        assert line in body, line
+    assert "perm_dropdown.value = saved_perm" in body
+    # Provider and model go through one helper, which loads the provider's
+    # model list first (test_a_restored_session_loads_its_providers_models).
+    assert "_sync_provider_and_model(" in body
 
 
 # ---------------------------------------------------------------------------

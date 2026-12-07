@@ -1,0 +1,53 @@
+---
+name: eln-find-elements
+description: Find elements in a Chemotion ELN by name, formula, product or collection, and report the population the server actually returned -- so a search answer states what it searched.
+domains: code
+---
+# ELN: find elements
+> Search a Chemotion ELN for samples, reactions or collections and report the population of the answer.
+
+The person asked what is in the ELN: "which samples in collection X have
+no analysis?", "find the benzoic acid samples", "what did we make of
+product 5a?". One procedure, four steps; every step names the call it is.
+
+## 1. Resolve the collection before you search it
+
+- If the person named a collection, do not guess its id. `eln_find`
+  resolves a collection LABEL server-side and reports the id and label it
+  matched; call it with `element: samples` (the default) and
+  `collection: <label>` and read the answer's `collection` row.
+- A label that matches nothing answers with an error -- report it with the
+  label you searched. Do not silently retry under another name.
+
+## 2. One search, the narrowest body that answers the question
+
+- `eln_find` takes `element` (`samples`, `reactions`), `collection`, a
+  `query` object (the search body the server gets), and `max_pages`.
+- "has no analysis" is NOT a query key: search the collection, then read
+  each row's `has_analysis` (true/false) in the answer. The tool condenses
+  rows for exactly this.
+- A `query` must be a JSON object; a string is refused with an error
+  naming what it got.
+
+## 3. Report the population, not just the rows
+
+- The answer carries `population`: how many rows the server returned and
+  which collection. Quote it -- a count without its population answers a
+  different question than the person asked.
+- An empty answer is an answer: the tool adds a note carrying the search
+  body the server got, and an empty result can also mean the element is
+  not visible to this account. Say both.
+
+## 4. Reading one element further
+
+- `eln_read` takes an `id`. Use ONLY ids from an `eln_find` in this
+  conversation -- never an id you remember or infer; ask if the person
+  gave a name and several rows match.
+
+## Reporting
+
+- State the tool call you made (namespaced `mcp__delfin-ops__eln_find`),
+  its arguments, and the row count. Quote a server refusal in its own
+  words. This procedure writes nothing; if the person then asks for a
+  change, that is a different playbook (eln-create-sample,
+  eln-attach-analysis) and its approval rule applies there.

@@ -61,6 +61,25 @@ def which(tool: str) -> str:
     return shutil.which(tool, path=_env().get("PATH")) or ""
 
 
+def usable_cargo() -> str:
+    """A cargo that can actually run, or "".
+
+    A which-probe is not enough: rustup's proxy sits on PATH even when
+    no default toolchain is installed, and there ``cargo --version``
+    fails with "rustup could not choose a version of cargo" -- the
+    verdict for that host is the not-run route (exit 3), not a set of
+    failed checks."""
+    cargo = which("cargo")
+    if not cargo:
+        return ""
+    try:
+        proc = subprocess.run([cargo, "--version"], capture_output=True,
+                              text=True, timeout=60, env=_env())
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return cargo if proc.returncode == 0 else ""
+
+
 def toolchain_missing(what: str) -> int:
     """The verdict for a host without the task's toolchain: not run.
     benchmark_runner.run_acceptance reads exit 3 with this phrase as

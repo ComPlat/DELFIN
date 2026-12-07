@@ -35,6 +35,7 @@ route, and the manager still protects kept sessions and running turns.
 """
 
 from __future__ import annotations
+from . import output_guard
 
 from typing import Any, Optional
 
@@ -120,7 +121,7 @@ def beacon_widget(kernel_id: str = ""):
         from IPython.display import HTML, display
     except Exception:
         return None
-    out = widgets.Output(layout=widgets.Layout(width="0px", height="0px"))
+    out = output_guard.guarded_output(layout=widgets.Layout(width="0px", height="0px"))
     with out:
         display(HTML(beacon_script(kid)))
     return out

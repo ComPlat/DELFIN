@@ -2021,6 +2021,11 @@ def main(argv: list[str] | None = None) -> int:
     from .. import repl_commands as _commands
     from .. import state_paths
 
+    from .. import install_env
+
+    # Started by the service, not by cli.main: the box's security
+    # environment is read here as there (a no-op when inherited).
+    install_env.shared_install_env()
     # /keep is the service's switch here (repl_commands._keep).
     _commands.UNDER_SERVICE = True
     # Before anything imports a state sink, as cli.main does.

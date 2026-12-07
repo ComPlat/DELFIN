@@ -109,13 +109,25 @@ _TEXT_CODES: tuple[tuple[str, str], ...] = (
 # The policy a session would get
 # ---------------------------------------------------------------------------
 
+class _SettingsUnreadable(Exception):
+    """``agent.provider`` could not be read; no provider is assumed."""
+
+
 def _settings_provider() -> str:
+    """The provider named in the settings file, or "" when it names none.
+
+    Raises :class:`_SettingsUnreadable` when the file could not be read at
+    all. "" used to be returned for both, and ``session_permissions`` then
+    fell back to ``"kit"`` -- a provider it had verified as gated -- so an
+    unreadable settings file silently selected the gated path instead of
+    saying nothing could be verified. Absent stays "" (the caller's
+    documented default); unreadable refuses."""
     try:
         from delfin.user_settings import load_settings
         agent = (load_settings() or {}).get("agent", {}) or {}
         return str(agent.get("provider", "") or "")
-    except Exception:
-        return ""
+    except Exception as exc:                       # noqa: BLE001
+        raise _SettingsUnreadable(type(exc).__name__) from exc
 
 
 def default_asker(supervised: bool = False) -> str:
@@ -126,6 +138,9 @@ def default_asker(supervised: bool = False) -> str:
         if sys.stdin is not None and sys.stdin.isatty():
             return "terminal"
     except Exception:
+        # best-effort: an unreadable stdin falls through to the less
+        # permissive answer below ("nobody" unless --supervised), so the
+        # error cannot make a session believe someone could be asked.
         pass
     return "approvals" if supervised else "nobody"
 
@@ -165,7 +180,17 @@ def session_permissions(
     from . import launch_guard
     if asker not in ASKERS:
         raise ValueError(f"asker must be one of {ASKERS}, got {asker!r}")
-    provider = (provider or _settings_provider() or "kit").strip().lower()
+    if provider:
+        from_settings = ""
+    else:
+        try:
+            from_settings = _settings_provider()
+        except _SettingsUnreadable as exc:
+            raise ValueError(
+                "the provider could not be read from the settings file "
+                f"({exc}), so no gated provider is assumed; name one or fix "
+                "the settings file") from exc
+    provider = (provider or from_settings or "kit").strip().lower()
     if provider not in GATED_PROVIDERS:
         raise ValueError(
             f"provider {provider!r} does not run DELFIN's executor gate "
@@ -184,7 +209,7 @@ def session_permissions(
                                 readable, None)
     else:
         perms = ac._workspace_sandbox(str(workspace), mode, callback,
-                                      readable, None)
+                                      readable, None, granted)
     perms.session_allowed_tools = ac._normalise_tool_names(
         list(allowed_tools or ()))
     perms.session_denied_tools = ac._normalise_tool_names(

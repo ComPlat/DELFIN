@@ -172,6 +172,28 @@ def _roster_fallback(engine: Any, client: Any) -> list[dict[str, str]]:
             for m in mc._KIT_PREFERENCE]
 
 
+def _mode_rows(engine: Any) -> list:
+    """The engine's modes with their source and lock, or bare ids.
+
+    Asked of the engine's loader when it has one (the real engine does), so
+    the picker gets the same rows ``load_mode`` accepts, a role spec included.
+    A surface with only ``available_modes`` -- the service's stand-in engine,
+    an older embedder -- still gets its list, without the detail: the modes it
+    knows are the shipped ones, which have nothing to say.
+    """
+    loader = getattr(engine, "loader", None)
+    try:
+        return list(loader.mode_rows())
+    except Exception:                                     # noqa: BLE001
+        pass
+    try:
+        ids = [str(m) for m in (engine.available_modes() or [])]
+    except Exception:                                     # noqa: BLE001
+        ids = []
+    from ..role_specs import ModeRow
+    return [ModeRow(id=m) for m in ids if m]
+
+
 def choices(engine: Any, what: str) -> dict[str, Any]:
     """``{current, choices: [{value, detail?}]}`` for a picker."""
     client = getattr(engine, "client", None)
@@ -190,13 +212,13 @@ def choices(engine: Any, what: str) -> dict[str, Any]:
                             for e in EFFORTS]}
     if what == "mode":
         current = str(getattr(engine, "mode", "") or "")
-        try:
-            modes = [str(m) for m in (engine.available_modes() or [])]
-        except Exception:
-            modes = []
-        if current and current not in modes:
-            modes.insert(0, current)
-        return {"current": current, "choices": [{"value": m} for m in modes]}
+        rows = _mode_rows(engine)
+        choices = [{"value": row.id,
+                    **({"detail": row.detail} if row.detail else {})}
+                   for row in rows]
+        if current and current not in [c["value"] for c in choices]:
+            choices.insert(0, {"value": current})
+        return {"current": current, "choices": choices}
     raise ValueError("what must be model, effort, mode or args")
 
 

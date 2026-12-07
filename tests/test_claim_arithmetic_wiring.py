@@ -124,8 +124,9 @@ def test_a_wrong_equation_in_the_answer_fires_the_correction_turn(
                 and "[Verify]" in str(m.get("content", ""))]
     assert feedback, "a wrong stated equation must force a correction"
     assert "0.031522 - 0.087844 = 0.056322" in str(feedback[0]["content"])
-    # arithmetic_feedback's own wording, no other scanner emits it
-    assert "do not hold" in str(feedback[0]["content"])
+    # arithmetic_feedback's own wording, no other scanner emits it; it
+    # lets a right equation stand (test_the_arithmetic_check_reads_the_whole_sum)
+    assert "not adding up" in str(feedback[0]["content"])
 
 
 def test_a_correct_equation_in_the_answer_runs_no_correction(agent_tree):

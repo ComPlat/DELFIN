@@ -232,9 +232,15 @@ def _permissions(state: dict, token: str):
     from .file_confirm import FileConfirmBroker
     try:
         from . import kit_settings
-        persisted = ac._persisted_read_dirs(kit_settings.load())
+        settings = kit_settings.load(repo_dir=state.get("workspace") or None)
     except Exception:
-        persisted = ()
+        settings = None
+    persisted = ac._persisted_read_dirs(settings) if settings is not None else ()
+    # The persisted deny patterns and write scope narrow, so they hold on
+    # the CLI backends as on every chat-API provider; the persisted
+    # auto-allow patterns are not applied here.
+    _allow, deny_patterns, write_globs = ac._persisted_bash_and_write_scope(
+        settings, persisted_allow=False)
     session = []
     for d in state.get("session_read_dirs", []):
         try:
@@ -255,6 +261,8 @@ def _permissions(state: dict, token: str):
         read_only_workspace_dirs=tuple(
             Path(p) for p in state.get("read_only_dirs", [])),
         session_read_dirs=tuple(persisted) + tuple(session),
+        bash_deny_patterns=deny_patterns,
+        write_allow_globs=write_globs,
     )
     try:
         perms.denied_paths.update(state.get("denied_paths", []))

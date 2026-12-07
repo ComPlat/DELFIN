@@ -106,6 +106,9 @@ _CHILD_WINDOW = 800
 #: Files allowed to start DELFIN children without child_env, each with
 #: the reason its children cannot reach the real user state.
 _CHILD_ENV_EXEMPT: dict[str, str] = {
+    "test_a_side_that_errored_is_refused_not_abstained.py":
+        "its children run under bench_ab._child_env: a private HOME and "
+        "DELFIN_SCRATCH_STATE, no parent credentials",
     # This file's own control starts a bare child on purpose, with the
     # raw environment: it is the measured leak itself, read-only.
     "test_a_child_process_writes_into_no_real_home.py":
@@ -121,7 +124,48 @@ _CHILD_ENV_EXEMPT: dict[str, str] = {
     # test function's own delfin import.
     "test_an_emergency_stop_reaches_every_machine.py":
         "its child imports only os, sys and time",
+    # Script children the widened rule sees for the first time (2026-12-03),
+    # each verified by grep to import no delfin, so the child resolves no
+    # ~/.delfin sink:
+    "test_ci_installs_what_it_names.py":
+        "its script child runs .github/ci/audit_closure.py, which imports "
+        "no delfin (verified by grep 2026-12-03)",
+    "test_no_secrets_are_committed.py":
+        "its script children run scripts/secret_guard.py, which imports "
+        "no delfin (verified by grep 2026-12-03)",
+    # The guard's own regression file: its child starts are STRING LITERALS
+    # the predicate under test parses, never executed by this file.
+    "test_a_script_child_is_held_to_child_env.py":
+        "its child starts are string literals parsed by the guard, not "
+        "executed calls",
+    "test_what_it_built_either_runs_or_it_does_not.py":
+        "its script child runs the benchmark's acceptance script, which "
+        "imports only csv, re, subprocess, sys, pathlib, and the script it "
+        "runs in turn imports no delfin (verified by grep 2026-12-03)",
 }
+
+
+#: A child started as ``[sys.executable, <script>]`` whose argv list names
+#: a path under the repository: a ROOT/REPO-shaped name (``ROOT``, ``_ROOT``,
+#: ``REPO_ROOT``, ...), a ``Path(__file__)`` join, or a literal under one of
+#: the repository's own directories. Measured 2026-12-03: such a child is
+#: invisible to the module window below -- the started code is a SCRIPT on
+#: disk, and neither ``-m delfin`` nor an import appears anywhere near the
+#: call -- and the script it runs is DELFIN's own code, importing delfin
+#: modules and resolving the ``~/.delfin`` sinks against the real home.
+_REPO_SCRIPT_ARG = re.compile(
+    r"\b\w*(?:ROOT|REPO)\w*\b"
+    r"|Path\(__file__\)"
+    r"|[\"'](?:delfin|tests|scripts|\.github)/"
+)
+
+
+def _argv_list_text(text: str, call_start: int) -> str:
+    """The argv list of the child start matched at *call_start*: the text
+    from the call to the list's first closing bracket (capped -- a start
+    whose list never closes is malformed and gets its 500 chars)."""
+    end = text.find("]", call_start)
+    return text[call_start:end if end != -1 else call_start + 500][:500]
 
 
 def _delfin_children(path: Path, text: str) -> int:
@@ -131,6 +175,15 @@ def _delfin_children(path: Path, text: str) -> int:
     a probe, a subprocess to re-read a file) resolves no ``~/.delfin``
     sink and is not this guard's business -- the incident's children
     were the ones running DELFIN's own modules.
+
+    Two shapes name DELFIN's code: the started module or inline script
+    (the window below), and a SCRIPT ARGUMENT under the repository
+    (``_REPO_SCRIPT_ARG``): ``[sys.executable, str(ROOT / "scripts" /
+    "x.py")]`` starts DELFIN's own script, and the window cannot see it
+    because the imports live inside that script (measured 2026-12-03:
+    the guard answered 0 for exactly this shape, and a test that passed
+    the full ``os.environ`` to such a child ran DELFIN code against the
+    operator's real home).
 
     Where the started code sits: right after the call (an argv list
     with ``-m delfin...``, or an inline ``-c`` script), or just above
@@ -146,6 +199,8 @@ def _delfin_children(path: Path, text: str) -> int:
     import re as _re
     for match in _CHILD_START.finditer(text):
         head = text[:match.start()]
+        if _REPO_SCRIPT_ARG.search(_argv_list_text(text, match.start())):
+            return head.count("\n") + 1
         starts = [m.start() for m in _re.finditer(r"\n(?=def |class )", head)]
         func_start = starts[-1] + 1 if starts else 0
         window = text[func_start:match.start() + _CHILD_WINDOW]

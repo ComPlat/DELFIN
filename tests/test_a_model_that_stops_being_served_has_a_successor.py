@@ -114,20 +114,50 @@ def test_kit_is_unchanged():
 # --- the roster itself ----------------------------------------------------
 
 
-def test_the_blablador_roster_holds_only_measured_models():
-    """Ranked from a measurement on 2026-11-19, not from the names. The
-    two candidates that scored 2/4 on the code-reasoning items are absent
-    on purpose: continuing a turn on a model that misreads the code is
-    not a recovery, and `alias-kimi-k3-1m` is absent for its 452 s.
+def test_the_blablador_roster_leads_with_the_larger_measurement():
+    """The head of the roster is ordered by the largest measurement, not
+    by the one a four-item set produced.
+
+    2026-12-03/04, 12 dashboard-user tasks x 3 repeats: glm-5.3-flash
+    12/12, mistral-large 10/12, deepseek-v4.1-flash-at-hzdr 9/12. Before
+    it, 13 code-defect items x 3 (2026-11-22) put glm-5.3-flash at 39/39
+    and alias-code at 36/39; the four-item set (2026-11-19) orders only
+    what neither larger run covered.
     """
     ranked = mc.MODEL_PREFERENCE_BY_PROVIDER["blablador"]
 
-    assert "alias-glm-5.3-flash" not in ranked
+    assert ranked[:4] == ("alias-glm-5.3-flash", "alias-mistral-large",
+                          "deepseek-v4.1-flash-at-hzdr", "alias-code"), (
+        "the agent benchmark's order first (12/12, 10/12, 9/12), then the "
+        "39-request defect set's second (36/39)")
+
+
+def test_the_id_once_refused_returns_only_behind_better_measured_models():
+    """`deepseek-v4.1-flash-at-hzdr` was out of this roster from
+    2026-11-22: /v1/chat/completions answered HTTP 400 "Unsupported model
+    or no available clients" on 2 of 2 attempts while /v1/models listed
+    it. Through the night of 2026-12-03 it served about fifty concurrent
+    swarm members at 0.1-1 s, so it is back -- but behind the two models
+    the agent benchmark scored higher, so a turn that falls back reaches
+    it only after them."""
+    ranked = mc.MODEL_PREFERENCE_BY_PROVIDER["blablador"]
+    assert ranked.index("deepseek-v4.1-flash-at-hzdr") > ranked.index(
+        "alias-mistral-large") > ranked.index("alias-glm-5.3-flash")
+
+
+def test_the_roster_excludes_what_latency_rules_out():
+    """Latency is the one judgement a four-item set cannot get wrong, so
+    these exclusions stand: a fallback taken mid-turn on a model that
+    answers in three minutes turns a recovery into a stall.
+
+    `alias-qwen3.8-flash-next` is also absent, but on weaker ground --
+    its 2/4 came from the instrument that misjudged the model now leading
+    the roster, so that exclusion is unconfirmed rather than measured.
+    """
+    ranked = mc.MODEL_PREFERENCE_BY_PROVIDER["blablador"]
+    assert "alias-kimi-k3-1m" not in ranked      # 452.3 s
+    assert "alias-muse-spark" not in ranked      # 184.0 s
     assert "alias-qwen3.8-flash-next" not in ranked
-    assert "alias-kimi-k3-1m" not in ranked
-    assert ranked[0] == "deepseek-v4.1-flash-at-hzdr", (
-        "the one that scored 4/4 at 6.5 s with the highest request limit "
-        "leads; a fallback is taken mid-turn, so latency is part of it")
 
 
 def test_no_roster_offers_an_embedding_or_image_model():

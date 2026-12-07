@@ -13,6 +13,23 @@ licensed database, must never be committed here.
 
 ## Rule families
 
+### 0. Share-alike reference databases (LC2)
+
+A published reference set is INPUT to this software, never content of
+it. The case that prompted the rule: QUESTDB, the obvious source of
+reference vertical excitation energies (GitHub pfloos/QUESTDB, Zenodo
+10.5281/zenodo.15671385; Loos, Boggio-Pasqua, Blondel, Lipparini and
+Jacquemin, J. Chem. Theory Comput. 2025, 21, 8010) is CC-BY-SA-4.0.
+Share-alike plus this repository's LGPL-3.0 is the conflict the
+principle above forbids, and EU database rights apply on top.
+
+So `delfin/agent/reference_oracle.py` takes its references as an
+ARGUMENT -- a path to a file the user supplies -- and
+`tests/test_a_reference_the_agent_cannot_author.py` asserts the module
+embeds no data of its own. The forbidden pattern is a PATH rule and
+deliberately not a content rule: the comparator CITES the database, and
+a citation is not a copy.
+
 ### 1. CCDC/CSD (existing)
 
 CCDC/CSD data is licensed and used ONLY INTERNALLY (validation,
@@ -233,3 +250,37 @@ repository's LGPL-3.0, so depending on any of them does not move the
 combined work's licence. A test that needs one skips by naming that
 package; the skip is legitimate on a machine that does not have it, and the
 test must not silently depend on anything else.
+
+## The optional web metasearch: why it is pinned exactly
+
+`ddgs` (`pyproject.toml`, extra `web`) is a **metasearch** library: one call
+of it asks several third-party search engines, choosing which by a list the
+library owns. That makes two things about it properties of a *version* and
+not of the package in general:
+
+- **which engines a query reaches.** v9.16.1 ships bing, brave, duckduckgo,
+  google, mojeek, wikipedia and yandex for text, and its own `auto` backend
+  means "all of them, shuffled per call, widened when a range is short".
+  `search_sources.METASEARCH_BACKENDS` therefore names the engines DELFIN
+  uses, and `search_sources.metasearch` is OFF unless the person switches it
+  on by name: the setting `agent.web_metasearch` in the settings file, or
+  `DELFIN_WEB_METASEARCH=on` for a scripted run. There is no dashboard
+  control for it.
+- **who the request says it is.** Its HTTP client is
+  `primp.Client(impersonate="random", impersonate_os="random")`, i.e. a
+  random browser fingerprint. DELFIN's own fetches name the tool
+  (`web_tools._USER_AGENT`), and that difference is exactly why the library
+  may not run unasked.
+
+So the dependency is an **exact pin** (`ddgs==9.16.1`) and not a range: a
+newer release can add an engine, drop one or change the identity it presents,
+and none of that may arrive as a silent upgrade.
+
+- `ddgs` — **MIT**. It brings `primp` (**MIT**), `lxml` (**BSD-3-Clause**,
+  optional C accelerator) and `click` (**BSD-3-Clause**). All permissive and
+  compatible with LGPL-3.0; none is distributed with this repository, only
+  installed beside it when the person asks for the extra.
+- Licence texts: `REUSE.toml` records this repository's own files. The
+  third-party licences above are those of PyPI distributions, not vendored
+  code: nothing of `ddgs` is copied into this repository.
+

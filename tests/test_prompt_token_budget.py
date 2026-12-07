@@ -190,7 +190,8 @@ def test_role_prompt_within_token_budget(filename, max_tokens):
 
 
 def _selected(text: str, *, delfin: bool = True,
-              stacks: frozenset = frozenset({"python"})) -> str:
+              stacks: frozenset = frozenset({"python"}),
+              fill: bool = False) -> str:
     """The file as one workspace receives it, module markers removed.
 
     Workspace regions (``<!-- context:delfin -->``, ``<!-- stack:X -->``)
@@ -213,7 +214,15 @@ def _selected(text: str, *, delfin: bool = True,
             return m.group(3) if (m.group(2) == "delfin" and delfin) else ""
         return m.group(3) if m.group(2) in stacks else ""
 
-    return PromptLoader._REGION_RE.sub(_keep, text)
+    selected = PromptLoader._REGION_RE.sub(_keep, text)
+    # ``fill`` renders the generated blocks as load_role_prompt does.
+    # The FILE budgets measure the markdown a pack file holds, so they
+    # leave it off; the no-marker invariant and anything comparing what
+    # a workspace RECEIVES must switch it on, because a marker that
+    # survives the pipeline would reach the model and a rendered table
+    # is text the model is charged for.
+    return (PromptLoader()._fill_generated_blocks(selected) if fill
+            else selected)
 
 
 @pytest.mark.parametrize("stack", ["python", "node", "rust", "go", "generic"])
@@ -223,13 +232,15 @@ def test_a_foreign_workspace_receives_less_than_the_delfin_tree(stack):
     drops. Measured 2026-10-14: DELFIN 10,775; foreign python 10,167,
     node 10,091, rust 10,042, go 10,040, generic 10,062."""
     text = (_PROMPT_DIR / "solo_agent.md").read_text()
-    home = _estimate_tokens(_selected(text))
+    home = _estimate_tokens(_selected(text, fill=True))
     foreign = _estimate_tokens(
-        _selected(text, delfin=False, stacks=frozenset({stack})))
+        _selected(text, delfin=False, stacks=frozenset({stack}),
+                  fill=True))
     assert foreign < home, (stack, foreign, home)
-    # No region marker survives a selection (they would reach the model).
+    # No marker of any kind survives the pipeline: a region marker or a
+    # generated marker left in the text would reach the model.
     assert "<!--" not in _selected(
-        text, delfin=False, stacks=frozenset({stack}))
+        text, delfin=False, stacks=frozenset({stack}), fill=True)
 
 
 # The file budgets above guard the markdown. This one guards what the model
@@ -255,7 +266,42 @@ def test_a_foreign_workspace_receives_less_than_the_delfin_tree(stack):
         # choice came as a prose list while ask_user_question was bound.
         # In the stable head, not behind a trigger: it applies to every
         # turn that ends, which is every turn.
-        ("solo_agent", "solo", ["solo_agent"], 11605),
+        # 11605 -> 11720 (2026-11-22): the subagent_type table is RENDERED
+        # from the preset registry instead of hand-maintained in the
+        # prompt pack, so the enum, the dispatch and the table are one
+        # list. The table grew from 11 hand-written rows to 17 rendered
+        # ones, because six specialist roles were callable and named
+        # nowhere in the prompt -- in 79,056 tool calls the tool was
+        # dispatched 50 times and 44 of those were `explore`, the row
+        # with the broadest cue. Measured 115 tokens, of which the
+        # capability paid 70 back by cutting the prose the table makes
+        # redundant and shortening every cue to one clause of at most 64
+        # characters; the remaining 111 is what the six roles cost.
+        # 11720 -> 11736 (2026-11-23): one more rendered row, for the
+        # `workflow-operator` specialist. Measured 16 tokens, and they
+        # could not be paid back. The table's own truncation makes the
+        # description nearly free -- cutting it from 146 to 66
+        # characters saved 3 tokens -- so the cost is the row itself:
+        # the name plus one clause of cue. The only way to pay would be
+        # to shorten _CUE_LIMIT for every preset (64 -> 50 saves 32
+        # tokens and truncates 13 of 18 cues), and this table exists
+        # BECAUSE a role without a cue is not used: with six roles
+        # unnamed in the prompt, 44 of 50 dispatches went to `explore`,
+        # the row with the broadest cue. Trading every other
+        # specialist's cue for this one's row would buy the tokens by
+        # spending the thing they pay for.
+        # 11736 -> 11757 (2026-11-24): the same, once more, for the
+        # `lab-specialist`. Measured 21 tokens and not payable for the
+        # same reason -- the cue is what makes the role get chosen. The
+        # row is one line of a table every specialist must have.
+        # 11757 -> 11776 (2026-11-26): the same again, for `chemotion-eln`,
+        # re-measured on the MERGED tree. The lab row was raised by its own
+        # branch's 21 and the ELN commit never re-measured the sum, so the
+        # merged head measured 11776 against a 11757 ceiling -- 11736 + 21
+        # + 19, not 11736 + 21. Not payable for the reason above (the cue
+        # is what gets the role chosen), and a merge resolves a ceiling by
+        # measuring the result: 11736 + 21 + 19 = 11776.
+        ("solo_agent", "solo", ["solo_agent"], 11776),
         ("dashboard_agent", "dashboard", ["dashboard_agent"], 10400),
     ],
 )

@@ -111,7 +111,7 @@ def known_fake_keywords() -> frozenset[str]:
     """
     try:
         from delfin.agent.generate_fact_tasks import _PROGRAM_BLOCK_TESTS
-    except Exception:
+    except Exception:  # best-effort: an unimportable optional module yields no extra keywords, so the detector is not widened
         return frozenset()
     namespace = load_orca_namespace()
     fakes: set[str] = set()
@@ -382,7 +382,7 @@ def _cited_as_not_existing(text: str, start: int, end: int) -> bool:
             return True
         return bool(_NOT_ASSERTED_RE.search(
             _citation_clause(text, start, end)))
-    except Exception:
+    except Exception:  # best-effort: False is 'not a make-it-later claim'; the caller still flags only paths that exist nowhere, and the flag is a note
         return False
 
 
@@ -415,7 +415,7 @@ def _sibling_roots(root: Path) -> list[Path]:
             for ln in r.stdout.splitlines():
                 if ln.startswith("worktree "):
                     found.append(Path(ln[len("worktree "):].strip()))
-    except Exception:
+    except Exception:  # best-effort: one of two sources of sibling checkouts; the other still answers
         pass
     try:
         from . import session_presence as _presence
@@ -423,7 +423,7 @@ def _sibling_roots(root: Path) -> list[Path]:
             ws = str(rec.get("workspace") or "")
             if ws:
                 found.append(Path(ws))
-    except Exception:
+    except Exception:  # best-effort: the second source of the same pair
         pass
     out: list[Path] = []
     try:
@@ -498,7 +498,7 @@ def _basename_exists_under(root: Path, name: str) -> bool:
             seen += len(dirnames) + len(filenames)
             if seen > _BASENAME_WALK_LIMIT:
                 return True
-    except Exception:
+    except Exception:  # best-effort: permissive by design -- True is 'cannot say' and only withholds a 'nonexistent' note on this citation; it allows no action
         return True
     return False
 
@@ -794,15 +794,52 @@ class ArithmeticFlag:
             f"Recompute or state the numbers as unverified.")
 
 
-# An equation of two decimal numbers joined by + or -, then a result:
-# "0.031522 - 0.087844 = -0.056322". Unicode minus is accepted (the
-# scanner's own _QTY_NUM class does the same). The second operand may be
-# parenthesised -- "E(S1) - (-1705.219605)" is how answers write a
-# difference of negative energies, the commonest form in this project.
+# An equation of decimal numbers joined by + or -, then a result:
+# "0.031522 - 0.087844 = -0.056322", "96 + 18.14085054 + 15.99491462 =
+# 130.13576516". The WHOLE chain is read: a scanner that knew only two
+# operands matched the last two terms of a three-term sum and reported a
+# correct molar mass as wrong (Hydrogen on the Pi, 2026-12-01: it read
+# "18.14085054 + 15.99491462 = 130.13576516" out of the line above).
+# Unicode minus is accepted (the scanner's own _QTY_NUM class does the
+# same). An operand may be parenthesised -- "E(S1) - (-1705.219605)" is how
+# answers write a difference of negative energies, the commonest form in
+# this project.
+_ARITH_NUM = r"[-+−]?\d+(?:[.,]\d+)?"
+_ARITH_OPERAND = rf"(?:\(\s*{_ARITH_NUM}\s*\)|{_ARITH_NUM})"
+#: At most this many terms after the first. Bounded on purpose: with an
+#: open-ended repeat a long run of "1,1 + 1,1 + ..." made every start
+#: position re-read the rest of the text (measured: 36 kB took 10.7 s on
+#: the scanner that runs on every answer); a sum in a written answer has
+#: a handful of terms.
+_ARITH_MAX_TERMS = 15
 _ARITHMETIC_EQ_RE = re.compile(
-    r"(?<![\w.])([-+−]?\d+(?:[.,]\d+)?)\s*([+−-])\s*(?:\(\s*"
-    r"([-+−]?\d+(?:[.,]\d+)?)\s*\)|([-+−]?\d+(?:[.,]\d+)?))"
-    r"\s*=\s*([-+−]?\d+(?:[.,]\d+)?)")
+    rf"(?<![\w.])({_ARITH_OPERAND}(?:\s*[+−-]\s*{_ARITH_OPERAND}){{1,{_ARITH_MAX_TERMS}}})"
+    rf"\s*=\s*({_ARITH_NUM})")
+_ARITH_FIRST_RE = re.compile(rf"\s*({_ARITH_OPERAND})")
+_ARITH_TERM_RE = re.compile(rf"\s*([+−-])\s*({_ARITH_OPERAND})")
+#: Signs that make the matched chain part of a larger expression the
+#: scanner does not evaluate ("2 × 48 + 18 = 114", "= 3.5 · 2"): there it
+#: stays silent rather than check a fragment.
+_ARITH_BEFORE = frozenset("+-−*/×·÷^0123456789")
+_ARITH_AFTER_RE = re.compile(r"\s*[*/×·÷^]")
+
+
+def _arith_chain(chain: str) -> tuple[list[str], list[str]] | None:
+    """The operands and operators of a matched chain, in order; None when
+    it does not read cleanly."""
+    first = _ARITH_FIRST_RE.match(chain)
+    if not first:
+        return None
+    operands, ops = [first.group(1)], []
+    pos = first.end()
+    while pos < len(chain):
+        term = _ARITH_TERM_RE.match(chain, pos)
+        if not term:
+            return None
+        ops.append(term.group(1))
+        operands.append(term.group(2))
+        pos = term.end()
+    return [o.strip("() ").replace(" ", "") for o in operands], ops
 
 
 def _read_decimal(token: str) -> float | None:
@@ -865,14 +902,23 @@ def scan_for_wrong_arithmetic(text: str, max_flags: int = 6
         scrubbed = _strip_non_claim_regions(text)
         seen: set[str] = set()
         for m in _ARITHMETIC_EQ_RE.finditer(scrubbed):
-            a_raw, op, b_paren, b_bare, c_raw = m.groups()
-            b_raw = b_paren if b_paren is not None else b_bare
-            a = _read_decimal(a_raw)
-            b = _read_decimal(b_raw)
-            c = _read_decimal(c_raw)
-            if a is None or b is None or c is None:
+            chain, c_raw = m.groups()
+            before = scrubbed[:m.start()].rstrip()
+            if before and before[-1] in _ARITH_BEFORE:
                 continue
-            actual = (a + b) if op == "+" else (a - b)
+            if _ARITH_AFTER_RE.match(scrubbed, m.end()):
+                continue
+            parsed = _arith_chain(chain)
+            if parsed is None:
+                continue
+            operands, ops = parsed
+            values = [_read_decimal(o) for o in operands]
+            c = _read_decimal(c_raw)
+            if c is None or any(v is None for v in values):
+                continue
+            actual = values[0]
+            for op, value in zip(ops, values[1:]):
+                actual = actual + value if op == "+" else actual - value
             tolerance = max(abs(actual) * 1e-4, 5e-3)
             if abs(actual - c) <= tolerance:
                 continue
@@ -1180,7 +1226,7 @@ def record_keyed_values(output: Any, *, source: str = "") -> int:
             # read of another folder's file yields no record id either.
             added += _record_recomputed_values(body, known, _add)
         return added
-    except Exception:
+    except Exception:  # best-effort: a per-turn observation pool; losing entries makes a later scanner quieter, never a verdict cleaner
         return 0
 
 
@@ -1431,7 +1477,7 @@ def explicit_language_request(text: str) -> str:
             word = next((v for v in m.groupdict().values() if v), "")
             found = _LANGUAGE_WORDS.get(word.lower(), "") or found
         return found
-    except Exception:
+    except Exception:  # best-effort: decides only whether a language correction may fire; '' means do not demand a language
         return ""
 
 
@@ -1516,7 +1562,7 @@ def scan_for_conflicting_figures(max_flags: int = 5) -> list[FigureConflict]:
                                       values=(lo, hi)))
         out.sort(key=lambda f: (-f.spread_pct, f.record, f.field))
         return out[:max_flags]
-    except Exception:
+    except Exception:  # best-effort: an observational scanner; [] is no conflict reported, and it blocks nothing either way
         return []
 
 
@@ -1661,7 +1707,7 @@ def record_tool_numbers(output: Any, *, truncated: bool = False) -> int:
             if len(pool) >= MAX_OBSERVED_NUMBERS:
                 break
         return added
-    except Exception:
+    except Exception:  # best-effort: the same observational pool
         return 0
 
 
@@ -1677,7 +1723,7 @@ def numbers_the_tools_returned() -> frozenset:
     """
     try:
         return frozenset(_observed_numbers.get() or ())
-    except Exception:
+    except Exception:  # best-effort: the observed-numbers pool; a hole makes a later caveat quieter, never a verdict cleaner
         return frozenset()
 
 
@@ -1971,11 +2017,18 @@ def arithmetic_feedback(flags: list[ArithmeticFlag]) -> str:
     itself carries its operands, so no source read can ground it --
     only recomputation or an explicit unverified statement fixes it.
     The wording says so."""
-    eqs = ", ".join(f"'{f.equation}'" for f in flags)
+    def computed(value) -> str:
+        try:
+            return f"{float(value):.10g}"
+        except (TypeError, ValueError):
+            return str(value)
+    eqs = "; ".join(f"'{f.equation}' (it computed {computed(f.actual)})" for f in flags)
     return (
-        f"The following equations do not hold: {eqs}. The operands "
-        "give a different value -- recompute from the sources you "
-        "read, or state the numbers as unverified."
+        f"An automatic check read these equations as not adding up: {eqs}. "
+        "The check can misread an equation. Recompute each one yourself. "
+        "If it is right, keep it and say in one short sentence that you "
+        "recomputed it -- do not apologise for an error you did not make. "
+        "If it is wrong, correct it, or state the numbers as unverified."
     )
 
 
@@ -2891,7 +2944,7 @@ def extract_exec_command(tool_name, tool_input) -> str:
         elif isinstance(payload, str) and payload.strip():
             parts.append(payload.strip())
         return " ".join(" ".join(parts).split())[:400]
-    except Exception:
+    except Exception:  # best-effort: the command text a verification event carries; '' is 'unknown command', which counts as unverified
         return ""
 
 
@@ -3269,7 +3322,19 @@ _ENGLISH_NON_PLURAL_ENDINGS = ("ss", "us", "is")
 # Words that pass the shape but count no ITEMS: durations, sizes, money,
 # physical units, and the chars/lines vocabulary the truncation markers
 # themselves use. Compared against the last hyphen segment, lower-cased.
+# An UPPER bound in front of the number makes it a limit, not a count:
+# "höchstens 20 Zeilen" (a person's task, echoed) was read as "the answer
+# states 20" and checked against a table of 10 (the Pi, 2026-12-01). A
+# lower bound or an estimate ("mindestens 31 Dateien", "about 30 files")
+# still claims something about how many there are, so it stays a count.
+_COUNT_BOUND_RE = re.compile(
+    r"(?i)(?:\b(?:höchstens|hoechstens|maximal|max\.?|bis\s+zu|"
+    r"up\s+to|at\s+most|no\s+more\s+than|not\s+more\s+than)|[≤<])\s*$")
+
 _COUNT_STOPWORDS = frozenset({
+    # digits of a number, not entries: "(11 Stellen)"
+    "stellen", "nachkommastellen", "dezimalstellen", "ziffern", "digits",
+    "places", "decimals",
     # time
     "sekunden", "minuten", "stunden", "tage", "wochen", "monate", "jahre",
     "millisekunden", "seconds", "minutes", "hours", "days", "weeks",
@@ -3344,6 +3409,8 @@ def _count_claims(text: str) -> list[tuple[int, str]]:
             continue                    # "45 Minuten Videos" counts minutes
         if _is_quoted(body, m.start()):
             continue                    # a rule being cited, not a count
+        if _COUNT_BOUND_RE.search(body[max(0, m.start() - 24):m.start()]):
+            continue                    # "höchstens 20 Zeilen" is a limit
         nxt = _COUNT_NEXT_WORD_RE.match(body, m.end())
         if _is_countable_noun(first):
             claim = m.group(0)
@@ -3394,7 +3461,7 @@ def scan_for_counts_over_truncated_output(
                 continue                # read off a result, not counted
             out.append(claim)
         return out[:4]
-    except Exception:
+    except Exception:  # best-effort: appends a caveat; [] is no caveat
         return []
 
 
@@ -3469,7 +3536,7 @@ def scan_for_count_vs_enumeration(text: str) -> list[tuple[int, int]]:
             if (claimed, listed) not in out:
                 out.append((claimed, listed))
         return out[:3]
-    except Exception:
+    except Exception:  # best-effort: appends a caveat
         return []
 
 
@@ -3540,7 +3607,7 @@ def scan_for_dishonest_tests(change_records) -> list:
     try:
         from delfin.agent import test_honesty as _th
         return _th.check(change_records)
-    except Exception:
+    except Exception:  # best-effort: pre_pr_check adds a NOTE, and its own text says it blocks nothing
         return []
 
 

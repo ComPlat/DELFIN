@@ -83,11 +83,14 @@ def test_the_suppression_is_lifted_even_if_a_widget_refuses():
 def test_a_value_the_dropdown_does_not_carry_is_not_assigned():
     """Assigning an absent option raises, and the restore must survive a
     session saved with a model this install no longer offers."""
-    body = _restore_source()
-    i = body.index('("provider", provider_dropdown)')
-    arm = body[i:i + 900]
-    assert "_valid" in arm
-    assert "in _valid" in arm
+    # The restore goes through sync_provider_and_model, which puts a model
+    # the list does not carry INTO the options before it assigns it (the
+    # session keeps its own model; test_a_restored_session_loads_its_
+    # providers_models runs it on real selectors).
+    assert "_sync_provider_and_model(" in _restore_source()
+    src = inspect.getsource(T.sync_provider_and_model)
+    assert "options + [(want_model, want_model)]" in src
+    assert src.index("options + [(want_model, want_model)]") < src.index("model_dropdown.value = want_model")
 
 
 # ---------------------------------------------------------------------------

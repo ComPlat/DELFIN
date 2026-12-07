@@ -448,6 +448,23 @@ def _keep_by_default() -> bool:
         "1", "true", "yes", "on")
 
 
+def _another_kept_here() -> bool:
+    """Whether another dashboard on this machine is kept already.
+
+    ``--keep`` arms the first dashboard, not every one: each further
+    window (a second tab, a reconnect that found no session to return to)
+    used to arm itself as well, and every one of them then outlived its
+    window for good -- one Keep checkbox, a growing pile of dashboards.
+    The kept one is offered beside the switch instead; a further one is
+    kept only when somebody switches it on.
+    """
+    try:
+        host = _hostname()
+        return any(str(r.get("host") or "") in ("", host) for r in other_sessions())
+    except Exception:
+        return False
+
+
 def keep_dashboard_tooltip() -> str:
     """What the Keep dashboard switch does, and what holds a dashboard
     that is not kept -- the numbers the server uses (resume_server)."""
@@ -492,7 +509,7 @@ def build_status_strip():
     # terminal that started it, so its sessions start armed instead of
     # waiting for somebody to remember the switch in each window. The
     # switch still owns the state: turning it off here disarms as always.
-    _armed = _keep_by_default()
+    _armed = _keep_by_default() and not _another_kept_here()
     toggle = widgets.ToggleButton(
         value=_armed,
         # "Keep dashboard", not "Keep session": it keeps this dashboard's

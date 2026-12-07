@@ -6,6 +6,7 @@ This module is version-controlled and wired into the dashboard tab bar via
 """
 
 import io
+from . import output_guard
 import html as _html
 import json
 import re
@@ -1271,9 +1272,9 @@ def create_tab(ctx):
     )
 
     complex_info_label = widgets.HTML(value='')
-    seed_2d_out = widgets.Output(layout=widgets.Layout(width='100%', height='100%', margin='0', padding='0'))
+    seed_2d_out = output_guard.guarded_output(layout=widgets.Layout(width='100%', height='100%', margin='0', padding='0'))
     seed_2d_out.add_class('chemdarwin-seed-out')
-    seed_3d_out = widgets.Output(layout=widgets.Layout(width='100%', height='100%', margin='0', padding='0'))
+    seed_3d_out = output_guard.guarded_output(layout=widgets.Layout(width='100%', height='100%', margin='0', padding='0'))
     seed_3d_out.add_class('chemdarwin-seed-out')
 
     custom_smarts = widgets.Textarea(
@@ -1313,10 +1314,10 @@ def create_tab(ctx):
     custom_space_views = widgets.Checkbox(value=True, description='Generate space views (slower)')
 
     run_btn = widgets.Button(description='Run', button_style='primary')
-    out = widgets.Output(layout=widgets.Layout(width='100%', overflow_x='hidden'))
+    out = output_guard.guarded_output(layout=widgets.Layout(width='100%', overflow_x='hidden'))
     space_out = widgets.HTML(value='', layout=widgets.Layout(width='100%', overflow_x='hidden', display='none'))
 
-    grid_out = widgets.Output(layout=widgets.Layout(width='100%', overflow_x='hidden'))
+    grid_out = output_guard.guarded_output(layout=widgets.Layout(width='100%', overflow_x='hidden'))
     page_label = widgets.HTML('')
     btn_prev_page = widgets.Button(description='Prev 50', button_style='')
     btn_next_page = widgets.Button(description='Next 50', button_style='')

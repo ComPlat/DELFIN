@@ -34,6 +34,238 @@ def valid(name: object) -> bool:
     return isinstance(name, str) and (name == OWNER or bool(_NAME.fullmatch(name)))
 
 
+# -- one Linux account per person (the Pi's accounts variant) -----------------
+#
+# Beside people mode, a host may give each person a Linux account of their
+# own (scripts/pi/delfin_accounts.sh). Each such person has a bridge of
+# their own (delfin-messenger-bridge@<name>, running with their uid; its
+# socket /run/delfin-messenger-bridge-<name>/messenger.sock), and the
+# gateway binds their phones to the key ``acct:<name>``: a key no people-mode
+# name can be (":" is not in _NAME), so a person of people mode called
+# like an account never shares its phones. Here the boundary is the
+# operating system's: the bridge runs as the person, reaches only what the
+# person may reach, and only the gateway's user may connect to it.
+
+#: The prefix of an account person's key in the gateway's store.
+ACCOUNT_PREFIX = "acct:"
+
+#: A Linux user name delfin-accounts accepts (valid_name there).
+_ACCOUNT = re.compile(r"[a-z_][a-z0-9_-]{0,31}")
+
+
+def account_key(name: str) -> str:
+    """The gateway's person key of account ``name``."""
+    if not isinstance(name, str) or not _ACCOUNT.fullmatch(name):
+        raise ValueError(f"not an account name: {name!r}")
+    return ACCOUNT_PREFIX + name
+
+
+def account_of(key: object) -> str | None:
+    """The account name of an account person's key, None for anything else
+    (the owner, a person of people mode, junk)."""
+    if not isinstance(key, str) or not key.startswith(ACCOUNT_PREFIX):
+        return None
+    name = key[len(ACCOUNT_PREFIX):]
+    return name if _ACCOUNT.fullmatch(name) else None
+
+
+def valid_key(key: object) -> bool:
+    """A person key the gateway's store may hold: the owner, a person of
+    people mode, or an account person."""
+    return valid(key) or account_of(key) is not None
+
+
+def display(key: str) -> str:
+    """A person key as people read it: the account name without its prefix."""
+    return account_of(key) or key
+
+
+#: The bridge of an account person (delfin-messenger-bridge@<name>) asks
+#: for its person's agent service here when it is down: a new file
+#: ``start-<name>-<random>`` OWNED BY THAT PERSON in this root-owned, sticky,
+#: group-delfin-people directory. The starter (delfin-account-start, root,
+#: root-owned code) starts the service of the file's OWNER only, whatever the
+#: file is called, so nobody can ask for another person's start; the random
+#: part means no entry another person leaves there can block a request.
+ACCOUNT_STARTS_ENV = "DELFIN_MESSENGER_ACCOUNT_STARTS"
+
+#: Fresh names tried before a request gives up (each one is unguessable;
+#: a taken name is only ever a collision or an entry left on purpose).
+_REQUEST_TRIES = 4
+
+#: Who may be an account person (delfin_accounts.sh GROUP).
+PEOPLE_GROUP = "delfin-people"
+
+
+def account_wakes() -> bool:
+    """Whether this process is an account person's bridge that may ask for
+    its owner's agent service to be started."""
+    return bool(os.environ.get(ACCOUNT_STARTS_ENV, "").strip())
+
+
+def request_account_start(why: list | None = None) -> bool:
+    """Leave a new ``start-<own name>-<random>`` in the account start
+    directory: created here (O_EXCL) 0600 by this uid, never through a link.
+    True when it is there; otherwise False, and the reason appended to
+    ``why`` when a list is given."""
+    import pwd
+    import secrets
+
+    def refused(reason: str) -> bool:
+        if why is not None:
+            why.append(reason)
+        return False
+    where = os.environ.get(ACCOUNT_STARTS_ENV, "").strip()
+    if not where:
+        return refused(f"{ACCOUNT_STARTS_ENV} is not set")
+    try:
+        name = pwd.getpwuid(os.getuid()).pw_name
+    except KeyError:
+        return refused(f"uid {os.getuid()} has no user name")
+    if not _ACCOUNT.fullmatch(name):
+        return refused(f"{name!r} is not an account name")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    for _ in range(_REQUEST_TRIES):
+        path = Path(where) / f"start-{name}-{secrets.token_hex(8)}"
+        try:
+            fd = os.open(path, flags, 0o600)
+        except FileExistsError:
+            continue                     # a name already taken: never reused
+        except OSError as exc:
+            return refused(f"no request file in {where}: {exc.strerror or exc}")
+        os.close(fd)
+        return True
+    return refused(f"every request name tried in {where} was taken")
+
+
+def _shadow_expired(name: str, *, shadow: Path = Path("/etc/shadow"), today: int | None = None) -> bool:
+    """Whether ``name``'s account is locked the way delfin-accounts locks
+    it (an expiry date reached). Unreadable or missing: locked (fail closed)."""
+    import time
+    today = int(time.time() // 86400) if today is None else today
+    try:
+        for line in shadow.read_text().splitlines():
+            fields = line.split(":")
+            if fields and fields[0] == name:
+                expire = fields[7] if len(fields) > 7 else ""
+                return bool(expire) and int(expire) <= today
+    except (OSError, ValueError):
+        return True
+    return True
+
+
+def active_account(name: str, *, group: str = PEOPLE_GROUP, shadow: Path = Path("/etc/shadow")) -> int | None:
+    """The uid of ``name`` when it is an active account person: a valid
+    name, a real non-system account (uid >= 1000) in ``group``, not locked.
+    None otherwise. The gateway's discovery and the root starter both ask."""
+    import grp
+    import pwd
+    if not isinstance(name, str) or not _ACCOUNT.fullmatch(name):
+        return None
+    try:
+        entry = pwd.getpwnam(name)
+        members = grp.getgrnam(group).gr_mem
+    except KeyError:
+        return None
+    if entry.pw_uid < 1000 or name not in members:
+        return None
+    if shadow is not None and _shadow_expired(name, shadow=shadow):
+        return None
+    return entry.pw_uid
+
+
+def account_start_argv(name: str, root: Path, *, uid: int, gid: int, home: str) -> list:
+    """``systemd-run`` for account person ``name``'s agent service as a
+    transient unit (``delfin-account-<name>``): the supervisor of the shared
+    installation ``root``, as ``name``, in their HOME, after ``root``'s
+    agent.env and with its settings defaults -- what their login shell
+    (delfin_accounts.sh shell_block) gives a window of theirs."""
+    import shutil
+    venv = root / ".venv"
+    env = {"HOME": home, "USER": name, "LOGNAME": name, "VIRTUAL_ENV": str(venv),
+           "PATH": f"{venv}/bin:/usr/local/bin:/usr/bin:/bin", "LANG": "C.UTF-8"}
+    defaults = root / "settings-defaults.json"
+    if defaults.is_file():
+        env["DELFIN_SETTINGS_DEFAULTS"] = str(defaults)
+    argv = [shutil.which("systemd-run") or "/usr/bin/systemd-run", "--quiet", "--collect",
+            f"--unit=delfin-account-{name}", f"--uid={uid}", f"--gid={gid}",
+            f"--working-directory={home}", "--property=KillMode=mixed",
+            "--property=TimeoutStopSec=60"]
+    argv += [f"--setenv={k}={v}" for k, v in env.items()]
+    argv += ["/bin/bash", "-c", _WITH_AGENT_ENV, "delfin-account-service", str(root / "agent.env"),
+             str(venv / "bin" / "python"), "-P", "-m", "delfin.agent.service.supervisor"]
+    return argv
+
+
+def _remove_entry(path: Path, info: os.stat_result) -> bool:
+    """Remove one entry of the account start directory, whatever it is,
+    never through a link: a directory with the fd-based removal
+    (shutil.rmtree, which neither follows a link nor leaves the tree),
+    anything else unlinked. True when it is gone."""
+    import shutil
+    try:
+        if stat.S_ISDIR(info.st_mode):
+            shutil.rmtree(path)
+        else:
+            os.unlink(path)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    return not os.path.lexists(path)
+
+
+def start_accounts_requested(directory: Path, root: Path, *, run=None, active=None,
+                             failed: list | None = None) -> list[str]:
+    """The account starter's work: every entry in ``directory`` is removed
+    (a request is used once; an entry that is no request must not wake the
+    path unit again). A request is a plain file whose name starts with
+    ``start-``; it starts the agent service of the file's OWNER (its uid,
+    never the name written in the file name), and only when the owner is
+    an active account person. Returns the names started; entries that could
+    not be removed are appended to ``failed``."""
+    import pwd
+    import subprocess
+    active = active or active_account
+    run = run or subprocess.run
+    done = []
+    try:
+        entries = sorted(os.listdir(directory))
+    except OSError:
+        return done
+    for entry in entries:
+        path = Path(directory) / entry
+        try:
+            info = os.lstat(path)
+        except OSError:
+            continue
+        if not _remove_entry(path, info):
+            if failed is not None:
+                failed.append(entry)
+            continue
+        if not entry.startswith("start-") or not stat.S_ISREG(info.st_mode):
+            continue
+        try:
+            owner = pwd.getpwuid(info.st_uid)
+        except KeyError:
+            continue                     # a uid without a user
+        name = owner.pw_name
+        if name in done or not _ACCOUNT.fullmatch(name):
+            continue
+        uid = active(name)
+        if uid is None or uid != info.st_uid:
+            continue                     # no active person, or the name is another uid's
+        argv = account_start_argv(name, root, uid=uid, gid=owner.pw_gid, home=owner.pw_dir)
+        try:
+            result = run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, timeout=60, check=False)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if getattr(result, "returncode", 1) == 0:
+            done.append(name)
+    return done
+
+
 def account_home() -> Path:
     """The account's home: the HOME of the bridge (the service user)."""
     return Path.home()
@@ -274,6 +506,20 @@ def main(argv: list[str] | None = None) -> int:
     import pwd
     import sys
     args = list(sys.argv[1:] if argv is None else argv)
+    if len(args) == 2 and args[0] == "may-bridge":
+        # The account bridge's ExecCondition (root): exit 0 only for an
+        # active account person; any other exit skips the unit's start.
+        return 0 if active_account(args[1]) is not None else 1
+    if len(args) == 3 and args[0] == "start-accounts":
+        if os.getuid() != 0:
+            print("start-accounts runs as root (delfin-account-start.service)", file=sys.stderr)
+            return 1
+        failed: list = []
+        for name in start_accounts_requested(Path(args[1]), Path(args[2]), failed=failed):
+            print(f"started the agent service of account {name}")
+        for entry in failed:
+            print(f"could not remove {entry} from {args[1]}", file=sys.stderr)
+        return 1 if failed else 0
     if len(args) != 3 or args[0] != "start-requested":
         print("usage: python -m delfin.messenger.people start-requested DIR PYTHON", file=sys.stderr)
         return 2

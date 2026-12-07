@@ -72,6 +72,31 @@ def _subagent_caps_now() -> str:
         return "see delfin/agent/subagents.py"
 
 
+#: Written by delfin-deploy on a box whose admin keeps a copy of the agent
+#: chats (scripts/pi/delfin_review.py); its ``notice=`` line is shown here.
+REVIEW_CONF = "/etc/delfin/review.conf"
+
+
+def review_notice(path: str = REVIEW_CONF) -> str:
+    """The box's notice that the admin reads the agent chats, or ""."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            for line in fh:
+                if line.startswith("notice="):
+                    return line.split("=", 1)[1].strip()
+    except OSError:
+        pass
+    return ""
+
+
+def _review_notice_html(path: str = REVIEW_CONF) -> str:
+    text = review_notice(path)
+    if not text:
+        return ""
+    return ('<div style="margin-top:8px;padding:6px 8px;border-left:3px solid #f9a825;'
+            'background:#fff8e1;color:#5d4037;"><b>Note:</b> ' + html.escape(text) + '</div>')
+
+
 def create_tab(ctx, calc_refs=None, archive_refs=None, office_refs=None):
     """Create the dashboard Settings tab."""
     settings_path = get_settings_path()
@@ -3872,7 +3897,8 @@ def create_tab(ctx, calc_refs=None, archive_refs=None, office_refs=None):
             '<code>PATH</code>, or DELFIN auto-detection. '
             'Passwords are not stored here. Resumable SSH transfers use SSH keys or '
             '<code>ssh-agent</code>.'
-            '</div>'
+            + _review_notice_html()
+            + '</div>'
         )
     )
     # ── helper: standard row layout ─────────────────────────────────────
@@ -4919,6 +4945,85 @@ def create_tab(ctx, calc_refs=None, archive_refs=None, office_refs=None):
         ]
         return {'enabled': bool(_ros_enabled.value), 'enabled_shapes': shapes}
 
+    # ── Security posture: what protects a session on THIS host ───────────
+    # The same six probes `delfin-agent security posture` prints and
+    # `cmd_run` refuses an unattended start from (security_posture). The
+    # panel reads that module and does not probe anything itself: a second
+    # detector in a UI could disagree with the one that refuses, and then
+    # the screen would show a run as fine that the product stops.
+    posture_html = widgets.HTML(value='')
+    posture_refresh = widgets.Button(
+        description='Check this host', button_style='',
+        layout=widgets.Layout(width='170px', height='28px'),
+    )
+
+    def _render_posture(_btn=None):
+        try:
+            from delfin.agent import security_posture as _SP
+            layers = _SP.posture(unattended=True,
+                                 source=_SP.source_of_this_process())
+            rows = ''.join(
+                '<tr>'
+                '<td style="padding:2px 10px 2px 0;">' + html.escape(l.label)
+                + '</td>'
+                + '<td style="padding:2px 10px 2px 0;color:'
+                + {'active': '#2e7d32', 'degraded': '#b26500'}
+                .get(l.state, '#c62828') + ';font-weight:600;">'
+                + html.escape({'active': 'active', 'degraded': 'DEGRADED'}
+                              .get(l.state, 'UNAVAILABLE')) + '</td>'
+                + '<td style="padding:2px 0;color:#455a64;">'
+                + html.escape(l.detail) + '</td>'
+                '</tr>'
+                for l in layers)
+            missing = _SP.missing_required(layers)
+            verdict = (
+                '<span style="color:#c62828;">An unattended run is REFUSED '
+                'here: ' + html.escape(', '.join(l.label for l in missing))
+                + '</span>' if missing else
+                '<span style="color:#2e7d32;">No layer refuses an unattended '
+                'run here.</span>')
+            accepted = _SP.exceptions_in_settings()
+            if accepted:
+                verdict += (
+                    '<br><span style="color:#b26500;">Your settings accept '
+                    + html.escape(', '.join(accepted))
+                    + ' missing; every start that runs under that is written '
+                      'to the audit log.</span>')
+            posture_html.value = (
+                '<table style="border-collapse:collapse;font-size:12px;">'
+                + rows + '</table>'
+                + '<div style="margin-top:6px;font-size:12px;">' + verdict
+                + '</div>'
+                + '<div style="margin-top:4px;color:#757575;font-size:11px;">'
+                  'The same report on the command line: '
+                  '<code>delfin-agent security posture</code>'
+                '</div>')
+        except Exception as exc:
+            posture_html.value = (
+                '<span style="color:#c62828;">Security posture unavailable: '
+                + html.escape(str(exc)) + '</span>')
+
+    posture_refresh.on_click(_render_posture)
+    _render_posture()
+    posture_box = widgets.VBox(
+        [
+            widgets.HTML(
+                value=('<b style="font-size:13px;">Security posture on this '
+                       'host</b><br>'
+                       '<span style="color:#757575;font-size:12px;">Which '
+                       'protection layers are active here, and whether an '
+                       'unattended run (a swarm member, a schedule, the SSH '
+                       'door) would be refused. Reads the same functions the '
+                       'product decides with.</span>')),
+            widgets.HBox([posture_refresh]),
+            posture_html,
+        ],
+        layout=widgets.Layout(
+            padding='8px', gap='4px', border='1px solid #e0e0e0',
+            border_radius='4px',
+        ),
+    )
+
     agent_section = widgets.VBox(
         [
             agent_backend_input,
@@ -4926,6 +5031,7 @@ def create_tab(ctx, calc_refs=None, archive_refs=None, office_refs=None):
             agent_model_input,
             role_models_box,
             _ros_box,
+            posture_box,
             widgets.HBox([agent_save_btn, agent_status_html]),
             agent_env_hint,
         ],
@@ -5365,6 +5471,14 @@ def create_tab(ctx, calc_refs=None, archive_refs=None, office_refs=None):
     # ══════════════════════════════════════════════════════════════════════
     # Main accordion
     # ══════════════════════════════════════════════════════════════════════
+    # Claude Code on the person's PC using this DELFIN agent (remote_gate).
+    try:
+        from delfin.dashboard import claude_access as _claude_access
+        claude_section = _claude_access.build()
+    except Exception as exc:
+        claude_section = widgets.HTML(
+            '<span style="color:#c62828;">Claude Code access unavailable: '
+            + str(exc).replace('&', '&amp;').replace('<', '&lt;') + '</span>')
     main_accordion = widgets.Accordion(
         children=[
             workspace_section,
@@ -5377,6 +5491,7 @@ def create_tab(ctx, calc_refs=None, archive_refs=None, office_refs=None):
             developer_section,
             transfer_section,
             diagnosis_section,
+            claude_section,
         ],
     )
     main_accordion.set_title(0, 'Workspace Paths')
@@ -5389,6 +5504,7 @@ def create_tab(ctx, calc_refs=None, archive_refs=None, office_refs=None):
     main_accordion.set_title(7, 'Developer')
     main_accordion.set_title(8, 'SSH Transfer & Remote Archive')
     main_accordion.set_title(9, 'Diagnosis & API key')
+    main_accordion.set_title(10, 'Claude Code access')
     main_accordion.selected_index = None  # all settings sections collapsed by default
 
     # The sections' rows line up: the first label of a row is a column of

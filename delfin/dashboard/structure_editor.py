@@ -19,6 +19,7 @@ a frame, and leaves the model -- and with it the bonds -- untouched.
 """
 
 from __future__ import annotations
+from . import output_guard
 
 import base64
 import html
@@ -1261,7 +1262,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
     # but it must not be seen next to the line it is a copy of -- the message
     # would simply be printed twice.  Hidden here, shown in the overlay.
     mol_status_fs.layout.display = 'none'
-    mol_output = widgets.Output(layout=widgets.Layout(
+    mol_output = output_guard.guarded_output(layout=widgets.Layout(
         border='2px solid #1976d2', width='100%', height=f'{viewer_height}px',
         overflow='hidden', box_sizing='border-box',
     ))

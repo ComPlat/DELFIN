@@ -186,6 +186,12 @@ def run_entry(
     from .cli import _run_once, _save_session
 
     workspace = Path(str(entry.workspace)).expanduser()
+    if settings is None:
+        try:
+            from delfin.user_settings import load_settings
+            settings = load_settings()
+        except Exception:
+            settings = {}
     factory = engine_factory or _default_engine_factory
     engine = factory(str(workspace), settings)
     # An entry's own budget is the run's USD ceiling (one scheduled run is
@@ -216,6 +222,25 @@ def run_entry(
     except Exception:
         pass
 
+    # The posture check (security_posture) for a fire with nobody at it: a
+    # layer the run needs that does not hold refuses the fire by name,
+    # instead of running it with less protection than the person believes.
+    # Raised, so the scheduler counts it as a failed fire (and disables the
+    # entry at its third) rather than recording a silent success.
+    #
+    # ``asked_mode`` is the mode the settings asked for, read the same way
+    # the mode itself was resolved: ``apply_at_start`` above has already
+    # lowered a bypass start to ``default`` on a host where no layer holds,
+    # and judged by the lowered mode the cage this check exists for would
+    # never be required. ``cli.cmd_run`` passes the asked mode from its
+    # arguments for the same reason.
+    from . import security_posture as _posture
+    _refusal = _posture.start_refusal(
+        perms=getattr(engine, "kit_permissions", None),
+        unattended=True, source="a schedule", settings=settings,
+        asked_mode=scheduled_permission_mode(settings))
+    if _refusal:
+        raise RuntimeError(_refusal)
     header = "[scheduled:%s]%s" % (
         entry.id, f" {entry.reason}" if entry.reason else "")
     prompt = f"{header}\n\n{entry.prompt}"
@@ -341,6 +366,9 @@ def run_bench_entry(entry: ScheduleEntry, cfg: dict | None = None) -> dict:
 # scan directly: a read-only look-out must not become a model turn that
 # interprets "scan the account" in its own way, and it costs no tokens.
 WATCHPOST_ENTRY_PREFIX = "[watchpost]"
+#: The waves' tick (delfin.agent.swarm.guard.PROMPT_MARKER): run as a
+#: deterministic pass, never as a model turn.
+SWARM_GUARD_ENTRY_PREFIX = "[swarm-guard]"
 
 
 def run_watchpost_entry(entry: ScheduleEntry) -> dict:
@@ -388,6 +416,15 @@ def make_fire_callback(
         log(f"[scheduler-daemon] firing entry {entry.id} "
             f"({entry.kind}) in {ws}")
         bench_cfg = parse_bench_entry(entry.prompt)
+        if str(entry.prompt or "").startswith(SWARM_GUARD_ENTRY_PREFIX):
+            # The waves' tick: a deterministic pass every minute. It alerts
+            # through the inbox itself (a stop, a stalled member); a
+            # "finished" item each minute would bury those.
+            from .swarm import guard as _swarm_guard
+            done = _swarm_guard.tick()
+            log(f"[scheduler-daemon] swarm tick: {len(done.get('runs', {}))} run(s)"
+                + (", STOPPED" if done.get("stopped") else ""))
+            return
         try:
             if str(entry.prompt or "").startswith(WATCHPOST_ENTRY_PREFIX):
                 result = run_watchpost_entry(entry)
