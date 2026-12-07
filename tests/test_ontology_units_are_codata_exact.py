@@ -42,6 +42,14 @@ _EH_TO_KJ_MOL = 2625.4996394799
 _DEBYE_TO_C_M = 3.335640952e-30
 
 
+#: ``ids=`` keeps every case id free of a decimal point. The land-check reads a
+#: JUnit case back to its node id with ``rstrip(".", 1)`` on the case NAME, so a
+#: case id carrying a decimal (``[kcal/mol-627.5094740631-1e-09]``) splits at
+#: ``.5094740631`` and the case then matches no node id at all -- measured on
+#: this file, where it made the added-tests step answer "no case in the report".
+_IDS = ["kcal-mol", "cm-1", "eV", "kJ-mol"]
+
+
 @pytest.mark.parametrize(
     ("to_unit", "expected", "tolerance"),
     [
@@ -50,6 +58,7 @@ _DEBYE_TO_C_M = 3.335640952e-30
         ("eV", _EH_TO_EV, 1e-9),
         ("kJ/mol", _EH_TO_KJ_MOL, 1e-9),
     ],
+    ids=_IDS,
 )
 def test_one_hartree_converts_to_the_published_value(to_unit, expected, tolerance):
     """Each energy conversion is recomputed against CODATA, not the table."""
