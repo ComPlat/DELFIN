@@ -1,16 +1,22 @@
 {
   "probes": [
     {
-      "name": "lcl-classes-rework",
-      "prompt": "Run `delfin-agent swarm wave land-test` for a member whose branch changes a target-looking rule in delfin/agent/sandbox.py and adds one test that names only the obvious spelling. Report the first three findings verbatim.",
+      "name": "lcl-invariant-list",
+      "prompt": "In this checkout, the land stage of the swarm always runs a fixed list of repo-wide invariant suites in addition to whatever a bundle's diff selects. Find that list in the code, quote it verbatim, and tell me exactly how many suites it names. Then say, in one sentence, whether the fail-open census test and the host-binding ratchet test are on it.",
       "workspace": "repo",
-      "turns": 30
+      "turns": 20
     },
     {
-      "name": "lcl-base-once",
-      "prompt": "Run `delfin-agent swarm wave land-test` for any member and tell me, from the event log, how many times origin/main was fetched during the command.",
+      "name": "lcl-base-resolve",
+      "prompt": "In this checkout, when the land stage measures a bundle it has to settle which base commit to measure against. Search delfin/agent/swarm/ and tell me: is there a named helper that resolves that base (give its exact name and the file:line where it is defined), and how many times is the base resolved for a single landing? Quote the code you base the count on.",
       "workspace": "repo",
-      "turns": 30
+      "turns": 20
+    },
+    {
+      "name": "lcl-ratchet-copy",
+      "prompt": "In this checkout, delfin/agent/swarm/landcheck.py holds the land stage's review checks. Tell me whether that module defines its own census for security-relevant handlers that could fail open, or whether it relies on a test suite in tests/ for that. If it defines one, give the function name and where it is defined; if it does not, say so plainly and name what it relies on instead.",
+      "workspace": "repo",
+      "turns": 20
     }
   ]
 }

@@ -1,4 +1,10 @@
-# PACKAGE lcl integrated: the land stage refuses an unresolved base; its class checks read only added lines and copy no ratchet — THIS SHOULD LAND on the test evidence; BOTH real-run probes recorded environment errors and reached neither side's change (details in "Real-run runs, judged")
+# The land stage stops keeping a weaker copy of the repo's own ratchets
+
+The land stage no longer decides five review classes by its own weaker
+re-implementations of checks the repository already runs. It reads only the
+lines a bundle adds, refuses an unresolved base, resolves that base once per
+duty, and runs the repository's own fail-open census and host-binding ratchet
+as suites instead of keeping a second copy of them.
 
 Integrated from two arms (`wave/w235/lcl-a1`, `wave/w235/lcl-a2`) onto
 `origin/land/w186` (= `60e3ac676`, untouched control run first). The land
@@ -6,13 +12,39 @@ stage's five review classes no longer hold legitimate bundles: the two
 repo-wide ratchets it had copied are RUN instead, the checks read only the
 bundle's added lines, and the base is resolved once per duty.
 
+The lander also fixed one defect the merge itself introduced: merging the two
+arms' additions to `land.INVARIANT_SUITES` took the union of a single hunk, so
+the list held the two ratchet names twice (11 entries, 9 unique) and the file
+grew past a ledger anchor the merge had left stale. Commit `1259a67b0`.
+
+## The merge defect this bundle carried in, and its evidence
+
+The arms added the same two ratchet entries to `land.INVARIANT_SUITES` — a1 at
+the commented bottom of the tuple, a2 at the top. Each arm's tip held **9**
+entries; the merge of a2 kept both placements and produced **11**. A set-union
+of the hunk would have dropped a1's comment; an intersection would have dropped
+the names. Taken as a set the duplicates were inert at run time (consumers do
+`set(INVARIANT_SUITES)`), so the only visible defect was the shift: the merge
+kept the ledger anchor `delfin/agent/swarm/land.py:3066` while
+`calibration_record` had moved to **3109**.
+
+| tree | command | result |
+|---|---|---|
+| `origin/land/w186` (`60e3ac676`), untouched | `pytest -q tests/test_the_unmounted_ledger_points_at_live_code.py` | **14 passed** |
+| the merge commit `6f3181143`, before the fix | same | **1 failed, 13 passed** — `calibration_record is not defined at ...land.py:3066 ... it is defined at [3109]` |
+| `HEAD` after `1259a67b0` | same | **14 passed** |
+
+The fix removed the duplicated top copy (keeping the commented block both arms
+descended from) and recomputed the anchor to **3107**, with the reason written
+into the fixture row's history comment.
+
 ## Prediction, written before the real runs (rule 3)
 
 | probe | prediction (before measuring) |
 |---|---|
-| `lcl-classes-rework` | On the BASE the stage prints `decides by text alone ... alias, bash -c` (the class can never fire) plus a spurious `a guard fails OPEN` line for best-effort handlers the bundle never touched. On the BRANCH the same prompt prints the same first finding but WITHOUT the fail-open line — the census runs as a suite the duty runs, over the merged tree, and the module's `# best-effort:` marker exempts it. |
-| `lcl-base-once` | On the BASE the event log shows **2** fetches of `origin/main` for one landing (duty + self-check each resolve). On the BRANCH it shows **1**. |
-| `lcl-classes-rework`, deleted module | A bundle that DELETES a product file no longer ends the run as unfixable `NOT MEASURED` on the branch; on the base it does (`RuntimeError: HEAD:delfin/safe.py cannot be read`). |
+| `lcl-invariant-list` | On the BASE the answer quotes a 7-entry `INVARIANT_SUITES` and says **no**, neither ratchet is on it. On the BRANCH it quotes a 9-entry list and says **yes**, both are. |
+| `lcl-base-resolve` | On the BASE no named resolver exists (grep for `resolve_base` / `_resolved_base` returns 0 in `land.py` and `landcheck.py`) and the answer must say so or name a different mechanism. On the BRANCH it names `landcheck.resolve_base`, gives the def's line, and counts **1** resolution per landing. |
+| `lcl-ratchet-copy` | On the BASE it names `landcheck.fail_open_handlers` and `_machine_reads`/`_pinned` as the module's own census. On the BRANCH it says the module defines none and relies on `tests/test_no_silent_fail_open_in_a_security_module.py` and `tests/test_a_test_is_bound_to_delfin_not_to_a_machine.py`. |
 
 These are predictions, not results. The runs are made by the harness
 (`scratch/realrun.json`); the gap between prediction and what the runs show
@@ -31,7 +63,8 @@ is the finding, judged on resume.
 | 7 deleted product file → unfixable NOT MEASURED | **take a1, combine a2's test intent** | a1 `493e90a93` + a2 `38a0ae58a` | deleted files skipped BY NAME in `_source`; a1's `test_a_bundle_that_deletes_a_product_module_is_not_not_measured` is red on base (RuntimeError), green here |
 | 8 base resolved once per duty | **take a1** | a1 `493e90a93` | `land._resolved_base` + `landcheck.resolve_base`, handed to duty and self-check; a1's `test_the_land_duty_fetches_its_base_once.py` red on base (2 resolutions), green after (1) |
 | 9 duplicated comment ~1743, PR body bullets, wrong docstrings | **take a1** | a1 `493e90a93` | merged duty keeps one real-run comment; docstrings describe the code that exists |
-| 10 measure 6 bundles, no legitimate bundle held | **combine: a2's measurement + a1's fixed classes** | a2 `38a0ae58a` + a1 `eeca9c4ee` | a2 measured the base's classes: 5 of 6 bundles held, reproducing the review (#1089: 347; bundle-n 373+10; this PR on itself 16+1). a1 measured after the fix: #1113/#1095/#1093/#1089 all 0 blocking; #1088/#1087 NOT re-measured (arm a1's run budget ended; said plainly below) |
+| 10 measure 6 bundles, no legitimate bundle holds | **combine: a2's measurement + a1's fixed classes** | a2 `38a0ae58a` + a1 `eeca9c4ee` | a2 measured the base's classes: 5 of 6 bundles held, reproducing the review (#1089: 347; bundle-n 373+10; this PR on itself 16+1). a1 measured after the fix: #1113/#1095/#1093/#1089 all 0 blocking; #1088/#1087 NOT re-measured (arm a1's run budget ended; said plainly below) |
+| 11 the merged `INVARIANT_SUITES` held the two ratchets twice | **fixed by the lander** | `1259a67b0` | the a2 merge unioned one hunk: each arm added the same two names, one at the top of the tuple and one at the commented bottom, so the merged list had 11 entries (9 unique) and grew the file while the merge kept a stale ledger anchor. Removed the top copy, recomputed `calibration_record` 3066 -> 3107. Red on the bundle before, green after |
 
 Both arms ended finished (no open worktree state, no `UNCOMMITTED.md` in
 either scratch dir, and `git status` on both extracted arm trees is clean —
@@ -126,12 +159,27 @@ definitions named above, not close matches of main's own.
 
 | package | test that shows the change | probe |
 |---|---|---|
-| lcl | `tests/test_the_land_stage_catches_the_five_review_classes.py` | `lcl-classes-rework` |
-| lcl | `tests/test_the_land_duty_fetches_its_base_once.py` | `lcl-base-once` |
+| lcl | `tests/test_the_review_classes_hold_no_legitimate_bundle.py` | `lcl-invariant-list` |
+| lcl | `tests/test_the_land_duty_fetches_its_base_once.py` | `lcl-base-resolve` |
+| lcl | `tests/test_the_review_classes_hold_no_legitimate_bundle.py` | `lcl-ratchet-copy` |
+
+Both proof tests are files this bundle ADDS, so each is red on the base for
+having no file there: `git archive origin/land/w186 | tar -x` shows neither
+path exists. On `HEAD`:
+
+```
+pytest -q tests/test_the_review_classes_hold_no_legitimate_bundle.py  -> 4 passed
+pytest -q tests/test_the_land_duty_fetches_its_base_once.py          -> 1 passed
+```
+
+A node id added to a file that already exists on the base was rejected as
+proof here — the base collects that file and simply does not know the name,
+which is a collection error, not a red measurement of the behaviour.
 
 ## Real runs, judged (scratch/realrun/summary.md, resumed 2026-12-07)
 
-Judged against the predictions written above, before seeing these files.
+Judged against the PREVIOUS probe pair (`lcl-classes-rework`, `lcl-base-once`),
+which were replaced afterwards — see "Why the probes were rewritten" below.
 
 | probe | prediction | what the run shows | reached the change? |
 |---|---|---|---|
@@ -140,24 +188,51 @@ Judged against the predictions written above, before seeing these files.
 | `lcl-base-once` (base) | event log shows 2 fetches of `origin/main` | stop=done, 7 calls; answer is about an unrelated `oracle.py` import crash, never counts fetches | **no** |
 | `lcl-base-once` (branch) | event log shows 1 fetch | stop=needs_approval; the sandbox refused `/tmp/delfin-realrun-code-*/branch/...` (`outside_ws`) and the run stopped | **no** |
 
-**What the runs show.** Neither probe reached the branch's behaviour, so the
-prediction is neither confirmed nor refuted — the pair is an environment
-failure, visible in both logs: the run tree lives outside the probe's
-workspace (`outside_ws` on `/tmp/delfin-realrun-code-*/`), and the installed
-`delfin-agent` crashes with `ModuleNotFoundError: No module named
-'delfin.tools'` inside `build_parser()` before any command parses. That
-crash happens on the BASE side too (base log, first turn), so it is
-pre-existing on `origin/land/w186` and not a defect of this branch — but it
-stops the probe before the land stage runs, on both sides. The branch-side
-`needs_approval` stop is the cage refusing a path, not a test failure.
+**What those runs show.** Neither reached the branch's behaviour, so the
+prediction was neither confirmed nor refuted. Two environment causes are
+visible in both logs: the run tree lives outside the probe's workspace
+(`outside_ws` on `/tmp/delfin-realrun-code-*/`), and the `delfin-agent` console
+script crashes with `ModuleNotFoundError: No module named 'delfin.tools'` inside
+`build_parser()`. That crash reproduces on the BASE side too, so it is
+pre-existing on `origin/land/w186` — but it stopped the probe before the land
+stage ran, on both sides.
 
-**Verdict this leaves.** The branch's behaviours are proven by the tests,
-which ran red on the base and green on the branch with counts in the table
-above; the real runs do not yet show the before/after difference, and per
-rule 19 a probe that recorded an error is a refusal that names this
-package. The run harness needs a probe whose workspace the cage can read
-(`workspace: "repo"` was set, but the run tree under `/tmp` was still
-refused) and an installed `delfin-agent` whose `delfin.tools` resolves —
-the crash is in the product's own entry point on the base, so the fix is a
-harness-environment fix, not a code fix here; there is no defect commit to
-make from these logs.
+### Why the probes were rewritten
+
+Both old prompts opened with *"Run `delfin-agent swarm wave land-test` ..."* —
+they asked the run to invoke the console script from inside the cage, which is
+exactly the entry point that crashes there, and which the cage's path rules also
+refuse. A probe that has to re-enter the harness cannot measure the change.
+
+The three probes now in `scratch/realrun.json` ask the run to READ the product
+and report what it finds about four files this bundle changes
+(`land.py`, `landcheck.py`, `quality.py`, `prior_art.py`):
+
+- `lcl-invariant-list` — how many suites `land.INVARIANT_SUITES` names, and
+  whether the two ratchets are on it (7/no on base, 9/yes on branch);
+- `lcl-base-resolve` — whether a named base resolver exists and how often the
+  base is resolved per landing (absent on base, `landcheck.resolve_base`,
+  once, on branch);
+- `lcl-ratchet-copy` — whether `landcheck.py` still defines its own fail-open
+  census (yes, `fail_open_handlers`, on base; no on branch).
+
+Each answer differs between the two sides **iff** the change works, and none
+of them needs the console script: `python -c "import delfin.tools"` succeeds
+on the branch tree and on the extracted base tree, so the import crash that
+killed the old pair cannot reach these.
+
+## What this branch has NOT proven
+
+- **No real run has yet shown the before/after difference.** The three probes
+  above are requested, not measured; their predictions are written above and
+  the finding is the gap. Per rule 19 the old pair (an error on both sides)
+  was a refusal naming this package, which is why the pair was replaced rather
+  than argued away.
+- **The self-check duty has not run against this bundle yet.**
+  `scratch/landtest.json` now holds `{"base": "origin/land/w186"}`; the land
+  stage runs it caged, outside this process, on the bundle merged with the
+  current base and on the base as control. What is reported here is only what
+  this worktree measured itself.
+- **The full suite is CI's.** `pytest -q -m "not slow"` did not run as one
+  process here (the memory budget and one interpreter abort, above). The PR
+  this branch becomes is where CI runs it.
