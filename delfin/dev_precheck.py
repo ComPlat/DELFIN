@@ -359,8 +359,10 @@ def ci_ruff_argv(workflow: dict | None = None) -> list[str]:
 
     Split with :func:`_workflow_argv`, the same shell-quoting split the
     fast-suite command uses: a ``str.split()`` here would break on any quoted
-    value CI's lint line grows, silently handing ruff a selection that is not
-    the one the workflow spells.
+    value CI's lint line grows (it broke ``-m "not slow"`` for pytest),
+    silently handing ruff a selection that is not the one the workflow
+    spells. Two splitters for two commands CI writes the same way is the
+    drift this module exists to remove.
     """
     job = (workflow or _ci_workflow()).get("jobs", {}).get("lint") or {}
     for command in _run_commands(job):
@@ -569,6 +571,16 @@ def collection_identity(python_exe: str | None = None,
     """
     first = collected_node_ids(python_exe, command)
     second = collected_node_ids(python_exe, command)
+    # Fail closed on an EMPTY collection here too, not only inside
+    # ``collected_node_ids``: this function's answer is "[] means the two
+    # runs agreed", so an empty pair would read as agreement between two
+    # processes that collected nothing. Measured 2026-12-07: the test for
+    # this asserted ``== []``, which cannot fail, and a mutant that deletes
+    # the refusal survived it.
+    if not first or not second:
+        raise SystemExit(
+            "collection returned no node ids; refusing to treat two empty "
+            "collections as agreement")
     if first == second:
         return []
     difference = sorted(set(first) ^ set(second))
@@ -1013,6 +1025,19 @@ def precheck(argv: list[str]) -> int:
     for line in uncovered_ci_jobs(changed):
         print(f"ci job NOT COVERED: {line}", file=sys.stderr)
         failures.append(f"CI job this command cannot run: {line.split(' ')[0]}")
+    # (3) One shard of CI's fast suite, through CI's OWN mechanism.
+    if args.shard is not None:
+        shards = ci_shard_count()
+        if not 1 <= args.shard <= shards:
+            raise SystemExit(
+                f"--shard {args.shard} is outside 1..{shards}, the count "
+                "ci.yml names")
+        argv, env, report = shard_run(args.shard, shards, exe)
+        print("$", " ".join(argv))
+        run = subprocess.run(argv, cwd=REPO, env=env)
+        if run.returncode != 0:
+            failures.append(f"shard {args.shard} of the fast suite")
+        failures.extend(shard_selection_problems(args.shard, shards, report))
 
     if pins:
         pytest = [exe, "-m", "pytest", "-q", *sorted(pins)]

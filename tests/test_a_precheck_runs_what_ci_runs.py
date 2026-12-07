@@ -305,10 +305,15 @@ class TestTheCollectionIdentityCheck:
         assert dev_precheck.collection_identity() == []
 
     def test_an_empty_collection_is_an_error_not_agreement(self, monkeypatch):
-        # Fail closed: zero ids from both runs is not a passing diff.
+        # Fail closed: zero ids from both runs is not a passing diff. The
+        # product refuses it, so the assertion is that refusal -- not
+        # ``== []``, which is exactly what this function returns for REAL
+        # agreement and therefore could never fail.
         monkeypatch.setattr(dev_precheck, "collected_node_ids",
                             lambda *a, **k: [])
-        assert dev_precheck.collection_identity() == []
+        with pytest.raises(SystemExit) as caught:
+            dev_precheck.collection_identity()
+        assert "no node ids" in str(caught.value)
 
 
 class TestTheClearTextWarningList:
