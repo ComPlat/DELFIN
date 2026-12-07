@@ -55,6 +55,7 @@ def test_view_without_imag_mode_disables_play():
     from delfin.gibbs_profile.types import (
         Kind, Profile, ProfilePoint, Route, State)
     route = Route(title='t', root='.', reference='r',
+                  pathways=(),
                   states=(State(name='r', fragments=('r',)),))
     profile = Profile(route=route,
                       points=(ProfilePoint(state='r', kind=Kind.MINIMUM,
