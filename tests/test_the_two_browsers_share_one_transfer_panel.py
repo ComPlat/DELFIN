@@ -20,7 +20,6 @@ from pathlib import Path
 
 import pytest
 
-from delfin.dashboard import calc_listing
 from delfin.dashboard import tab_calculations_browser as browser
 from delfin.dashboard import tab_remote_archive as remote
 from delfin.dashboard.context import DashboardContext
@@ -174,7 +173,16 @@ def test_both_tabs_read_the_shared_panel_not_a_copy_of_their_own():
 
 
 def test_the_shared_panel_lays_out_every_field_the_tabs_show():
-    """The block layout moved too, so it is pinned here, not by eyeballing."""
+    """The block layout moved too, so it is pinned here, not by eyeballing.
+
+    The module is imported here, not at file level: on the base the module does
+    not exist, and a module-level import would make pytest stop at COLLECTION
+    for the whole file. Every test would then be unrun rather than red for its
+    own reason -- the pull-with-no-target case included, which is the one this
+    suite exists to pin.
+    """
+    from delfin.dashboard import calc_listing
+
     markup = calc_listing.render_jobs(ALL_JOBS, unknown_target="")
 
     for entry in ALL_JOBS:
