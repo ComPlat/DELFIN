@@ -57,6 +57,19 @@ class _Recorder:
         self.page = page
         ss._INDEX_CACHE.clear()
         w._QUERY_CACHE.clear()
+        # The DOI route caches its answer in ``source_apis._CACHE`` for an
+        # hour, in a module-level dict that ``monkeypatch`` does not restore.
+        # Left alone, this file's DOI test hands the crossref answer to the
+        # next DOI test in the same session: ``_GUARDED_FETCH`` is never
+        # called, nothing is recorded as sent, and a test asserting "the
+        # resolver was asked" fails on an empty list. Measured: this file's
+        # DOI test followed by the older public-search suite's is 1 failed /
+        # 1 passed before, 2 passed after. The empty original is cleared of
+        # an earlier test's entries, and the fresh dict is what this test
+        # writes into; teardown puts the (empty) original back, so this file
+        # also stops polluting the tests that run after it.
+        sa.clear_cache()
+        monkeypatch.setattr(sa, "_CACHE", {})
         ss.forget_stackexchange_pause()
         monkeypatch.setenv("DELFIN_WEB_METASEARCH", "off")
         monkeypatch.setattr(w, "_keyed_search", lambda q, m, t: ([], "", ""))
@@ -302,3 +315,50 @@ def test_the_real_home_path_pass_still_finds_a_home_path():
     """Pinned so the patched-out function above is the product's, and it
     answers the question the redaction asks of it."""
     assert home_paths_in("see /home/alice/x.inp for the run"), "no hit"
+
+
+# -- 3. one refusal class, not two --------------------------------------------
+
+def test_the_redaction_refusal_is_the_one_the_report_writer_raises():
+    """RED on the base: there was no ``search_sources.RedactionFailed``.
+
+    Two classes with one name is two answers to one question. ``web_tools``
+    caught this module's class and the bug-report writer caught
+    ``bug_report``'s, so a text that moved from one path to the other was
+    caught by neither. Failing input: a second class defined here instead of
+    imported -- the identity below is then False, and a caller that catches
+    one of them misses the other.
+    """
+    from delfin.agent import bug_report as br
+
+    assert ss.RedactionFailed is br.RedactionFailed, (
+        "search_sources defines its own RedactionFailed again")
+    assert issubclass(ss.RedactionFailed, RuntimeError)
+
+
+def test_two_searches_in_one_session_each_ask_the_resolver(monkeypatch):
+    """The DOI answer is cached for an hour in ``source_apis._CACHE``.
+
+    Failing input: two asks in one process where the first leaves its answer
+    behind. The second ask is then a cache hit -- ``_GUARDED_FETCH`` is never
+    called and the second recorder sees nothing. That is exactly how this file
+    made the older public-search suite's DOI test fail when both ran in one
+    session, because that suite clears its own caches and not this one
+    (measured: 1 failed / 1 passed before the fresh dict, 2 passed after).
+    """
+    first = _Recorder(monkeypatch)
+    first.ask("doi 10.1021/acs.jctc.0c00123")
+    assert first.sent, "the first recorder saw no request at all"
+
+    # The entry the first ask stored must not be in the module's dict after
+    # the test: ``monkeypatch.undo`` puts the original back, and the original
+    # is what the NEXT test file reads. Asserting on the module dict, not on
+    # a second recorder, is what tells "cleared for this test" apart from
+    # "left for the session" -- a ``clear_cache()`` at the start would make a
+    # second recorder pass while the pollution remained.
+    monkeypatch.undo()
+    assert not sa._CACHE, (
+        "the DOI answer outlived the test in the shared cache: "
+        f"{sorted(sa._CACHE)}")
+
+

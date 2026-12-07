@@ -77,6 +77,7 @@ import urllib.parse
 import zlib
 from collections.abc import Callable
 
+from .bug_report import RedactionFailed
 from .knowledge_check import _EMAIL_RE as _kc_EMAIL_RE
 from .knowledge_check import _URL_RE as _kc_URL_RE
 from .web_tools import _INDEX_MAX_BYTES
@@ -574,22 +575,6 @@ def is_science_word(token: str) -> bool:
     if not core:
         return False
     return _normalise_vocab(core) in _science_vocabulary()
-
-
-class RedactionFailed(RuntimeError):
-    """A redaction step could not run; nothing may be sent.
-
-    Raised by :func:`_identity` and by :func:`_identity_hits` when the pass
-    that decides whether the question carries the user's own home, account or
-    host name fails. The alternative -- what the code did until this rework --
-    was to carry on with whatever the other shapes could find: measured
-    2026-12-07, an ``except Exception: pass`` around the home-path pass sent a
-    question with the account name in it to every source that carries one.
-
-    The name is ``bug_report.RedactionFailed``'s on purpose: it is the same
-    decision (a text that could not be checked does not leave) and a caller
-    that catches one of them reads the same word for both.
-    """
 
 
 #: What a caller is told when a redaction step raised. One string, so the
