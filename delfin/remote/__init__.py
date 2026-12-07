@@ -18,6 +18,45 @@ from pathlib import Path
 __all__ = ["state_dirs"]
 
 
+def _appdirs_home() -> Path:
+    """The home ctun's own paths are built from: ``$HOME`` expanded.
+
+    ``cluster_tunnel.paths`` asks appdirs, which expands ``~`` through
+    ``os.path.expanduser`` -- ``$HOME``, never ``Path.home()``. That is the
+    wrong anchor for this process: DELFIN's every other state sink follows
+    ``Path.home()`` (``state_paths.state_root`` and the whole
+    ``USER_STATE_SINKS`` table), and a test or a benchmark attempt that
+    redirects its home does so by one of the two means -- setting ``$HOME``,
+    or pointing ``Path.home`` at a directory of its own
+    (``tests/conftest.py:_already_isolated``). The second one moves nothing
+    appdirs sees, so the paths below came back at the real user's home and
+    ``state_dirs`` created them there. Never raises.
+    """
+    try:
+        return Path(os.path.expanduser("~"))
+    except Exception:  # no apparent HOME: appdirs fell back the same way
+        return Path.home()
+
+
+def _reanchored(path: Path, home: Path, from_home: Path) -> Path:
+    """``path`` rebuilt under ``home`` when it was built under ``from_home``.
+
+    The identity for every process whose two homes agree, which is every
+    real run: a person's ``Path.home()`` IS ``expanduser("~")``. Only a
+    redirected home differs, and then this is the one mapping that lets the
+    directories follow it without a second copy of ctun's layout -- the
+    layout itself stays appdirs' and ctun's (``config_dir``, ``cache_dir``,
+    the legacy author folder, WSL's paths).
+    """
+    if home == from_home:
+        return path
+    try:
+        rel = path.relative_to(from_home)
+    except ValueError:
+        return path  # an XDG root outside the home: nothing to re-anchor
+    return home / rel
+
+
 def state_dirs() -> list[str]:
     """ctun's directories, created now and resolved: its config directory
     (config.yaml, the budget scripts, the pinned host keys), its cache
@@ -28,25 +67,33 @@ def state_dirs() -> list[str]:
     plant ~/.config/cluster-tunnel/config.yaml before the user writes one
     would choose the ssh options DELFIN's own process runs with. Never
     raises; an unusable location is left out.
+
+    Resolved at CALL time against this process's ``Path.home()``: ctun's
+    own layout (appdirs, i.e. ``$HOME``) is re-anchored onto it
+    (``_appdirs_home``, ``_reanchored``), so a process that redirected its home
+    gets the directories there instead of ctun's own appearing in the real
+    user's home.
     """
     out: list[str] = []
     try:
         from cluster_tunnel import paths as ctun_paths
     except Exception:
         return out
+    home = Path.home()
+    from_home = _appdirs_home()
     dirs: list[Path] = []
     try:
-        dirs += [ctun_paths.config_dir(), ctun_paths.cache_dir()]
+        dirs += [_reanchored(ctun_paths.config_dir(), home, from_home),
+                 _reanchored(ctun_paths.cache_dir(), home, from_home)]
     except Exception:
         return out
     try:
         from cluster_tunnel import api as ctun_api
         socket_dir = ctun_api.load_config().defaults.socket_dir
         if socket_dir:
-            dirs.append(Path(socket_dir).expanduser())
+            dirs.append(_reanchored(Path(socket_dir).expanduser(), home, from_home))
     except Exception:
         pass  # no config yet, or a broken one: the default locations stand
-    home = Path.home()
     # Masking one of these would hide far more than ctun's state.
     never = {Path("/"), Path("/tmp"), Path("/run"), home}
     try:
