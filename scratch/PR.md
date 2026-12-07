@@ -167,9 +167,12 @@ Both proof tests are files this bundle ADDS, so each is red on the base for
 having no file there: `git archive origin/land/w186 | tar -x` shows neither
 path exists. On `HEAD`:
 
-```
-pytest -q tests/test_the_review_classes_hold_no_legitimate_bundle.py  -> 4 passed
-pytest -q tests/test_the_land_duty_fetches_its_base_once.py          -> 1 passed
+```sh
+# on HEAD -- both proof files together
+pytest -q tests/test_the_review_classes_hold_no_legitimate_bundle.py \
+          tests/test_the_land_duty_fetches_its_base_once.py    -> 5 passed
+# the suite the lander's own fix repaired
+pytest -q tests/test_the_unmounted_ledger_points_at_live_code.py -> 14 passed
 ```
 
 A node id added to a file that already exists on the base was rejected as
@@ -236,3 +239,39 @@ killed the old pair cannot reach these.
 - **The full suite is CI's.** `pytest -q -m "not slow"` did not run as one
   process here (the memory budget and one interpreter abort, above). The PR
   this branch becomes is where CI runs it.
+
+## One refusal this branch carries, and where it comes from
+
+Running the land gate on the finished branch (`PYTHONPATH=. python3
+scratch/zz_gate_check.py`, which calls `land.check(wt, "origin/land/w186")`
+on this worktree's own code):
+
+```
+gate ok : False
+gate why: commit committer is not the configured identity:
+          ['hmaximilian496@gmail.com', 'noreply@github.com']
+          (the committer is a signature too)
+```
+
+The commit it names is `fefe11aeb`, *"Merge pull request #1095 from
+ComPlat/bundle/o1"* — a merge the forge created, whose committer is the
+forge's own noreply address and whose author is the configured identity. It
+is **on `origin/main`** and in neither arm; it entered through the merge of
+`origin/main` (`1a30c5f9e`) that arm a1 made. `origin/main`'s last 400
+commits carry a `noreply@github.com` committer 20 times, so this is the
+normal shape of every forge-side merge upstream, not a defect this bundle
+introduced.
+
+The wave's base `origin/land/w186` was cut before that pull request landed
+(`origin/land/w186..origin/main` is 94 commits), so the commit is in the
+range `origin/land/w186..HEAD` that `signers_refusal` scans, with no
+exemption for a commit already upstream.
+
+**Not fixed here, deliberately.** Every remedy rewrites history that is not
+this lander's: a rebase of 36 commits would rewrite both arms' commits and
+the merge structure that carries the wave's record, and this branch is the
+one that must stay stable for review. The correct remedy is upstream of the
+bundle — land on a base cut after `fefe11aeb` (any base at or past that
+`origin/main`), or narrow `signers_refusal` to the commits a branch
+*creates*, which is a change to the gate itself and a question for its
+owner, not something a lander rules on mid-landing.
