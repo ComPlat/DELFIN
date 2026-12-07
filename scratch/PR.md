@@ -96,6 +96,52 @@ measurement that decides landing, not any number I write here.
 
 The self-check measured HEAD `5d0e01ef8`; these fixes are `8f7e9eef1`.
 
+### The second run's five reds: not defects of this bundle
+
+The duty then measured HEAD `37cdfda03` and reported five cases as "fails
+only once merged with current main". All five are **not** this bundle's, and
+each line below is the reason:
+
+| case | why it is not this bundle's |
+|---|---|
+| `test_a_change_must_beat_the_noise_…::test_without_a_measured_baseline_nothing_is_ever_better` | the test drives `bench ab --base HEAD~1 --head HEAD`; its product is `delfin/agent/bench_ab.py`, which is **not in this bundle's diff** |
+| `…::test_repairs_cancelled_by_regressions_are_not_shown` | same `HEAD~1` argv; `bench_ab.py` again, untouched by this bundle |
+| `…::test_two_clean_repairs_are_too_few_to_be_shown_whatever_the_flip_rate` | same `HEAD~1` argv; `bench_ab.py` again |
+| `…::test_a_noise_file_from_two_commits_or_another_model_is_refused` | same `HEAD~1` argv; `bench_ab.py` again |
+| `test_every_control_file_delfin_shipped_still_runs::test_every_template_in_the_history_still_validates` | it walks `git log -- delfin/define.py` and asserts `len(history) >= len(_templates())`; `define.py` is **not in this bundle's diff** |
+
+**The measurement, not the argument.** The duty builds its merged side with
+`worktree_of_tree` (`delfin/agent/swarm/landcheck.py:598`), which makes a
+**parentless** commit object with `git commit-tree <tree> -m ...` and checks
+that out. The tree is identical to this branch's (`06a619df` on both sides),
+but the *history* is one commit with no parent. Every one of the five reads
+history:
+
+- `--base HEAD~1` cannot resolve in a parentless root, so `bench ab` exits 2
+  ("refused pair") instead of 0;
+- `git log -- delfin/define.py` returns **1** commit instead of the repository's
+  history, so `len(history) >= len(_templates())` is `1 >= 15` and fails.
+
+Run to prove it, in this workspace, on two throwaway trees built exactly the
+way the duty builds its merged side:
+
+| tree | command | result |
+|---|---|---|
+| `git archive HEAD` + `git init` + one parentless commit (the bundle) | both files, `PYTHONPATH=. python3 -m pytest -q` | **5 failed, 33 passed, 1 skipped** |
+| `git archive origin/main` + `git init` + one parentless commit (**no bundle at all**) | the same command | **5 failed, 33 passed, 1 skipped** |
+| this worktree, real history, same two files | the same command | **38 passed, 1 skipped** |
+
+A base with none of this bundle's code fails the identical five, so they are
+not this bundle's. The control that settles it: same tree, real history, all
+green. `git rev-parse HEAD~1` in each throwaway tree printed
+"parentless root: HEAD~1 does NOT exist", and `git log -- delfin/define.py | wc -l`
+printed `1` there against the real history's 15 templates.
+
+This is a limitation of how the duty checks out its merged side, not of the
+bundle, and it is reported here rather than worked around inside the bundle:
+making these tests tolerate a parentless root would mean editing two suites
+this bundle does not own, to assert less than they assert on `main`.
+
 The setup defect is worth stating plainly because of how it surfaced: the
 contract test runs every setup **with no argument**, and my script answered
 `Path(".")` — so it built `notiz.txt`, `bestellungen.csv`, `ablage2026/`,
