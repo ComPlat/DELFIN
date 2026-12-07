@@ -96,3 +96,22 @@ def test_a_copy_scp_left_open_is_made_owner_only_before_it_runs(tmp_path):
     assert result.returncode == 0, result.stdout + result.stderr
     assert stat.S_IMODE(copy.stat().st_mode) == 0o700
     assert stat.S_IMODE(copy.parent.stat().st_mode) == 0o700
+
+
+def test_after_a_typed_copy_the_next_login_waits_for_a_new_code():
+    copy = re.search(r"^function Copy-ServerScripts\b.*?^\}", APP, re.M | re.S).group(0)
+    assert "$started = [DateTime]::UtcNow" in copy
+    assert "if (([DateTime]::UtcNow - $started).TotalSeconds -ge 4) { Wait-NextOneTimeCode }" in copy
+    wait = re.search(r"^function Wait-NextOneTimeCode\b.*?^\}", APP, re.M | re.S).group(0)
+    # To the next 30 s step of the clock, at most 31 s, and a Disconnect ends it.
+    assert "ToUnixTimeMilliseconds() / 1000.0" in wait
+    assert "[Math]::Ceiling(30 - ($epoch % 30)) + 1" in wait
+    assert "if ($script:disconnectRequested) { throw 'Disconnected.' }" in wait
+    assert "Now use the NEW code your app shows." in wait
+
+
+def test_a_registered_key_does_not_promise_no_more_questions():
+    server = (ROOT / "remote_bootstrap.sh").read_text(encoding="utf-8")
+    assert "the next connection needs no password" not in server
+    assert "keeps asking" in server
+    assert "except on servers that always ask" in APP

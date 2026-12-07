@@ -31,7 +31,7 @@ if [ -n "$login_key" ] && [ ! -f "$HOME/.config/delfin/launcher-no-keys.conf" ];
         if ! grep -qsF " $key_body" "$HOME/.ssh/authorized_keys"; then
             (umask 077 && mkdir -p "$HOME/.ssh" \
                 && printf 'restrict,port-forwarding,pty %s\n' "$login_key" >> "$HOME/.ssh/authorized_keys") \
-                && printf '%s\n' 'DELFIN: Login key of this PC registered; the next connection needs no password.'
+                && printf '%s\n' 'DELFIN: Login key of this PC registered. A server that also asks for a password or one-time code (e.g. a cluster) keeps asking.'
         fi
     fi
 fi

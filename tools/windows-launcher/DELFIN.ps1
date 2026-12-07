@@ -201,9 +201,27 @@ function Copy-ServerScripts([string]$target, [string[]]$identity, $version) {
         $folder = Join-Path $stage ($version.Folder.Replace('/','\'))
         [void][IO.Directory]::CreateDirectory($folder)
         foreach ($name in @('remote_bootstrap.sh','remote_launcher.py')) { Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination (Join-Path $folder $name) }
+        $started = [DateTime]::UtcNow
         $code = Invoke-OpenSSH $scp (@('-q','-r') + @(Get-SSHOptions 'Copy') + $identity + @((Join-Path $stage '.cache'),($target + ':')))
     } finally { Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue }
     if ($code -ne 0) { throw "Could not copy the launcher scripts to the server (exit code $code)." }
+    # A copy that took a person typing was a login with questions. The next
+    # login follows within seconds, while an authenticator app still shows
+    # the code just used (TOTP: 30 s steps on the clock); the server refuses
+    # it and asks again (bwUniCluster, 2026-12-07). So wait for the next
+    # step. A key login (no typing) is fast and does not wait.
+    if (([DateTime]::UtcNow - $started).TotalSeconds -ge 4) { Wait-NextOneTimeCode }
+}
+function Wait-NextOneTimeCode {
+    # Until the next 30-second step of the clock (+1 s), when a one-time
+    # code app shows a new code. At most 31 s, once per launcher version.
+    $epoch = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() / 1000.0
+    $left = [int][Math]::Ceiling(30 - ($epoch % 30)) + 1
+    Write-Host ''
+    Write-Host ('If you used a one-time code: the next login comes in ' + $left + ' s, with a NEW code.') -ForegroundColor Cyan
+    $until = [DateTime]::UtcNow.AddSeconds($left)
+    while ([DateTime]::UtcNow -lt $until) { Update-WorkerControls; if ($script:disconnectRequested) { throw 'Disconnected.' }; Start-Sleep -Milliseconds 100 }
+    Write-Host 'Now use the NEW code your app shows.' -ForegroundColor Cyan
 }
 function Get-ScriptsKnownFile([string]$target, $version) {
     # This PC's note that this server has had this launcher version's
@@ -656,7 +674,7 @@ if ($Mode -ne 'App') {
             Write-Host '  one question per connection, not a refusal.' -ForegroundColor Cyan
             Write-Host '  A one-time code (OTP) works only ONCE: for each new question, wait for the NEXT code.' -ForegroundColor Cyan
             Write-Host '  TYPE the password. Ctrl+V does not work here - paste with a RIGHT-CLICK.' -ForegroundColor Cyan
-            if ($loginKey) { Write-Host '  After this once, this PC is known and no password is asked again.' -ForegroundColor Cyan }
+            if ($loginKey) { Write-Host '  After this once, this PC is known and no password is asked again - except on servers that always ask (e.g. a cluster with one-time codes).' -ForegroundColor Cyan }
             Write-Host ''
             Write-Host 'Password and OTP are handled by OpenSSH itself; this app never sees them.'
             Write-Host 'On first login, compare the host fingerprint with the official server fingerprint.'
