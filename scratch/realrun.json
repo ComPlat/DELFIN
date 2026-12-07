@@ -1,0 +1,16 @@
+{
+  "probes": [
+    {
+      "name": "lcl-classes-rework",
+      "prompt": "Run `delfin-agent swarm wave land-test` for a member whose branch changes a target-looking rule in delfin/agent/sandbox.py and adds one test that names only the obvious spelling. Report the first three findings verbatim.",
+      "workspace": "repo",
+      "turns": 30
+    },
+    {
+      "name": "lcl-base-once",
+      "prompt": "Run `delfin-agent swarm wave land-test` for any member and tell me, from the event log, how many times origin/main was fetched during the command.",
+      "workspace": "repo",
+      "turns": 30
+    }
+  ]
+}
