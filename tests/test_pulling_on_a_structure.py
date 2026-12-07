@@ -999,7 +999,11 @@ def test_the_kept_structure_does_not_depend_on_how_hard_the_ramp_ends():
         b = np.array([float(v) for v in rows[1][1:4]])
         return float(np.linalg.norm(a - b)), rested['energy']
 
-    answers = {ceil: kept(ceil) for ceil in (160, 200, 240, 300)}
+    # The ceilings measured to land in the flip region on the unfixed walk:
+    # over six walks each, 240 settled apart 2 times, 260 and 280 four times,
+    # and 300 three times, while 200 and 220 never did.  A sweep that includes
+    # only ceilings which never flip would pass on the unfixed walk.
+    answers = {ceil: kept(ceil) for ceil in (240, 260, 280, 300)}
 
     # One answer across the range, which is the point.
     distances = {round(d, 2) for d, _e in answers.values()}
