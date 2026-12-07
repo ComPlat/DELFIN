@@ -56,15 +56,15 @@ def _pathway_states(profile: Profile, pathway: Pathway
 
 
 def _in_kcal(profile: Profile, value: float) -> float:
-    """A kcal/mol number in the route's unit.
+    """A number already in the route's unit, returned unchanged.
 
-    The span is computed in kcal/mol (the constant in ``R_KCAL`` and every
-    textbook value are) and reported in the unit the profile's other numbers
-    are in, so a reader never has to convert one figure's axis in their head.
+    The span is a difference of the profile's own ``dg_kcal`` values, so it is
+    in whatever unit the profile is in -- ``build_profile`` converts once, at
+    the end, and every stored point carries that unit. Converting again here
+    squared the factor: a kJ/mol profile reported 385.1 for a 22.0 kcal/mol
+    barrier, because 22 * 4.184 * 4.184. The name is kept so a caller reading
+    the code sees the unit was considered.
     """
-    if profile.route.units == "kJ/mol":
-        from .types import KCAL_TO_KJ
-        return value * KCAL_TO_KJ
     return value
 
 
@@ -110,22 +110,19 @@ def energetic_span(profile: Profile, pathway) -> Span:
 
     dg_r = _reaction_free_energy(computed, profile, chosen)
     close = bool(profile.route.close_cycle)
-    order = [name for name, dg, kind in computed]
 
     best: Optional[Tuple[float, str, str]] = None
     for index, (saddle_name, saddle_dg) in enumerate(saddles):
         for minimum_name, minimum_dg in minima:
+            reachable = _reaches(profile, chosen, minimum_name, saddle_name,
+                                 close)
+            if not reachable:
+                continue
             rise = saddle_dg - minimum_dg
-            if close:
+            if reachable == "cycle":
                 # The cycle closes: a saddle that comes before the
                 # intermediate is reached the long way round, through dg_r.
-                if order.index(saddle_name) < order.index(minimum_name):
-                    rise += dg_r
-            else:
-                # Not a cycle: only a saddle that follows the intermediate can
-                # be reached from it, and only a rise is a barrier.
-                if order.index(saddle_name) < order.index(minimum_name):
-                    continue
+                rise += dg_r
             if best is None or rise > best[0] + SAME_ENERGY_KCAL:
                 best = (rise, saddle_name, minimum_name)
     if best is None or best[0] <= SAME_ENERGY_KCAL:
@@ -136,8 +133,42 @@ def energetic_span(profile: Profile, pathway) -> Span:
 
     delta_e, tdts, tdi = best
     return Span(pathway=chosen.label, tdts=tdts, tdi=tdi,
-                delta_e=_in_kcal(profile, delta_e),
-                dg_r=_in_kcal(profile, dg_r))
+                delta_e=delta_e, dg_r=dg_r)
+
+
+def _reaches(profile: Profile, pathway: Pathway, minimum_name: str,
+             saddle_name: str, close: bool) -> Optional[str]:
+    """How *saddle_name* is reached from *minimum_name*: ``"direct"``,
+    ``"cycle"`` (the long way round, through ``dg_r``) or ``None``.
+
+    An uncomputed saddle splits the pathway. It has no energy, so no number of
+    its own, but its position is still known -- and it is a barrier:
+    ``G(Int1)`` and ``G(TS2)`` on the two sides of it are not one rise, because
+    the state between them is unknown. A span taken across the gap would report
+    the later saddle's height over an earlier minimum as if that barrier had
+    been computed, which is the one number this must never invent. The
+    pathway's segments are therefore treated separately, and
+    :func:`analyse` reports the ends that lost their span with a warning.
+    """
+    order = [name for name, _dg, _kind in _pathway_states(profile, pathway)]
+    after = order.index(saddle_name) > order.index(minimum_name)
+    if not after and not close:
+        # Not a cycle: only a saddle that follows the intermediate can be
+        # reached from it, and only a rise is a barrier.
+        return None
+    low, high = sorted((order.index(minimum_name), order.index(saddle_name)))
+    for name in order[low + 1:high]:
+        if _is_uncomputed(profile, pathway, name):
+            return None
+    return "cycle" if not after else "direct"
+
+
+def _is_uncomputed(profile: Profile, pathway: Pathway, name: str) -> bool:
+    """Whether *name* on *pathway* is a saddle nobody computed."""
+    for state_name, dg, kind in _pathway_states(profile, pathway):
+        if state_name == name:
+            return dg is None and kind is Kind.TS
+    return False
 
 
 def _reaction_free_energy(computed: Sequence[Tuple[str, float, Kind]],

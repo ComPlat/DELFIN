@@ -83,7 +83,7 @@ def _hint_rank(key: str) -> Optional[float]:
     for part in _key_parts(key)[:-1] or _key_parts(key):
         low = part.lower()
         if re.fullmatch(r"(?:ts|saddle)[-_ ]?(\d+).*", low):
-            return 10.0 + 20.0 * _index_of(low)
+            return 10.0 + 20.0 * (_index_of(low) - 1)
         if re.fullmatch(r"(?:int|intermediate)[-_ ]?(\d+).*", low):
             return 20.0 + 20.0 * (_index_of(low) - 1)
     return None

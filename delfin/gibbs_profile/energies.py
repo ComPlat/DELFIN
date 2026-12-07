@@ -287,11 +287,19 @@ def route_problems(route: Route, records: Iterable[SpeciesRecord]) -> list:
                 problems.append(
                     f"state {state.name!r} names fragment {key!r}, which is "
                     f"not among the records read (known keys: {known})")
-        if state.kind is Kind.TS and len(state.fragments) > 1:
-            problems.append(
-                f"transition state {state.name!r} has "
-                f"{len(state.fragments)} fragments; a saddle is one "
-                f"structure, so a TS state is one fragment")
+        if state.kind is Kind.TS and state.fragments:
+            # "without exactly one TS fragment": the saddle is one of the
+            # state's molecules. A bimolecular saddle is real -- a spectator
+            # such as Rh2OAc4 rides along on the cyclisation TS -- so the
+            # count is of saddle records, not of fragments. A state with no
+            # fragments at all is the hump nobody computed, checked below.
+            saddles = [k for k in state.fragments
+                       if k in by_key and by_key[k].kind is Kind.TS]
+            if len(saddles) != 1:
+                problems.append(
+                    f"transition state {state.name!r} has {len(saddles)} "
+                    f"saddle fragment(s) among {len(state.fragments)} "
+                    f"fragment(s); a ts state needs exactly one TS record")
         if state.kind is not Kind.TS and not state.fragments:
             problems.append(
                 f"state {state.name!r} is a {state.kind.value} with no "
