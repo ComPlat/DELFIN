@@ -220,101 +220,51 @@ def test_the_working_tree_matches_the_recorded_census(measured, recorded):
         "--write` and say in the pull request which clusters went away.")
 
 
-def _measured(families: dict, paths: set[str]) -> Census:
-    """A census with known families and a known file set.
-
-    Set as an attribute rather than passed to the constructor so this test
-    states its claim on the comparison's ANSWER, not on a signature: on a tree
-    without the fix the attribute is simply never consulted, which is the
-    defect -- not a TypeError.
-    """
+def _measured(families: dict) -> Census:
+    """A census carrying known families, for a comparison's answer."""
     out = Census()
     out.families = families
-    out.paths = frozenset(paths)
     return out
 
 
-def test_a_row_whose_file_is_not_in_this_tree_is_not_a_stale_row():
-    """A smaller tree is not a stale fixture.
+def test_every_vanished_family_row_is_reported_the_same_way():
+    """A vanished family row is a REPORT, and its wording does not depend on
+    whether this tree happens to hold the file.
 
-    A landing branch is measured against a fixture recorded on a tree that has
-    more modules than it. Those rows name files this tree does not hold at all,
-    so nothing about the duplication there was measured and the row cannot be
-    stale. Measured before this fix on ``origin/land/w183``: the ratchet
-    reported two such rows as ``GONE family member, remove its fixture row``,
-    and deleting them turns the same rows into ``NEW same-purpose duplicate``
-    on the tree they came from -- two contradictory instructions from one file
-    set.
+    An earlier version excused a vanished row whose file this tree does not
+    hold, printing it as "not measured here" rather than as a stale row, so
+    that a landing branch measured against a bigger tree's fixture would not be
+    told to delete rows. That was a blanket exemption built on an observation
+    the census cannot make: from a tree on disk, "the file was deleted" and
+    "the file was never merged into this branch" look the same. It also hid a
+    real deletion as readily as it spared a branch.
 
-    Failing input: ``delfin/beta.py`` is not in ``measured``'s file set, so the
-    recorded row for it is not measurable here. The assertion is on the text
-    the failure prints, which is what a reviewer acts on.
+    With families no longer gating, the exemption has no job. Both rows are
+    reported as stale, and neither report is a finding, so nothing can be
+    silenced by it and nothing needs to be.
+
+    Failing input: two vanished rows, one file present, one absent. On the base
+    the absent one is diverted into a separate column and described
+    differently.
     """
     recorded = parse(
         "family\tshape\tdelfin/alpha.py::walk_a\n"
         "family\tshape\tdelfin/beta.py::walk_b\n"
+        "family\tshape\tdelfin/gone.py::walk_c\n"
     )
     measured = _measured(
-        {"shape": Family("shape", ("delfin/alpha.py::walk_a",))},
-        {"delfin/alpha.py"},
-    )
+        {"shape": Family("shape", ("delfin/alpha.py::walk_a",))})
     diff = compare(measured, recorded)
     text = diff.describe()
-    assert "remove its fixture row: shape::delfin/beta.py::walk_b" not in text, (
-        "a row whose file this tree does not hold was reported as a stale row "
-        f"to delete:\n{text}")
-    assert "delfin/beta.py" in text, (
-        "the unmeasured row was not reported at all, so the silence is "
-        f"invisible:\n{text}")
+    for member in ("delfin/beta.py::walk_b", "delfin/gone.py::walk_c"):
+        assert f"remove its fixture row: shape::{member}" in text, (
+            f"{member} vanished and was not reported as a stale row, so a real "
+            f"deletion looks like a clean tree:\n{text}")
+    assert "not measured here" not in text, (
+        "a vanished row was excused instead of reported:\n" + text)
     assert not diff, (
-        "a row for a file this tree does not have was counted as a finding:\n"
-        f"{text}")
-
-
-def test_a_row_whose_file_is_here_but_lost_its_copy_is_still_stale():
-    """The other direction, so the fix cannot silence a real stale row.
-
-    ``delfin/beta.py`` IS in this tree and simply no longer holds a member of
-    the family, so its recorded row is genuinely obsolete and must still be
-    reported for deletion. An implementation that treated every vanished row
-    as absent would pass the test above and fail this one.
-
-    The absent case is asserted in the same run, because on its own this test
-    is green on any tree -- the fix only ever *adds* a reason not to report, so
-    a suite with just this assertion would measure nothing on the base. The two
-    assertions together are the pair: one row that must still be demanded, one
-    that must not be.
-
-    It is a REPORT, not a gating finding: families are not gated (only clone
-    clusters are -- ``test_only_a_clone_cluster_is_a_gated_finding``), so this
-    asserts the row is named for removal and that the comparison stays green.
-    Both halves would still catch the defect this test exists for: an
-    implementation that treated every vanished row as absent drops the
-    ``beta.py`` line and fails the first assertion.
-    """
-    recorded = parse(
-        "family\tshape\tdelfin/alpha.py::walk_a\n"
-        "family\tshape\tdelfin/beta.py::walk_b\n"
-        "family\tshape\tdelfin/gamma.py::walk_c\n"
-    )
-    measured = _measured(
-        {"shape": Family("shape", ("delfin/alpha.py::walk_a",))},
-        {"delfin/alpha.py", "delfin/beta.py"},
-    )
-    diff = compare(measured, recorded)
-    text = diff.describe()
-    assert "remove its fixture row: shape::delfin/beta.py::walk_b" in text, (
-        "a genuinely stale row was not reported for removal, so the ratchet "
-        f"would slowly record a number that is a lie:\n{text}")
-    assert "remove its fixture row: shape::delfin/gamma.py::walk_c" not in text, (
-        "a row whose file this tree does not hold was reported as a stale row "
-        f"to delete:\n{text}")
-    assert "delfin/gamma.py" in text, (
-        "the unmeasured row was not reported at all, so the silence is "
-        f"invisible:\n{text}")
-    assert not diff, (
-        "a family row is a report, not a gate; only a clone cluster gates:\n"
-        f"{text}")
+        "a vanished family row is a report; only a clone cluster gates:\n"
+        + text)
 
 
 def test_a_seeded_copy_reddens_the_ratchet(tmp_path, recorded):
@@ -639,6 +589,73 @@ def test_a_frozen_subtree_is_not_censused_or_gated(tmp_path):
     assert census(moved).clusters, (
         "the same two functions outside the frozen subtree are not a cluster, "
         "so this test would pass for a census that sees nothing at all")
+
+
+def test_recording_a_new_duplicate_is_refused_not_written(tmp_path):
+    """`--write` cannot be the way a new duplicate goes away.
+
+    The test that reads the fixture is the ratchet, and the command that
+    rewrites the fixture is the door beside it. Measured before this change:
+    record a clean tree (0 clusters), add a copied function, run `delfin-dev
+    dup --write` -- it exited 0, the fixture gained the cluster, and the
+    ratchet was then GREEN on a brand-new duplicate. The person who adds a
+    copy is the person who runs the command.
+
+    So the command compares first and refuses to raise the gated number. It
+    still writes when every count goes DOWN or stays level, which is what a
+    legitimate merge and the frozen-subtree exclusion both need.
+
+    Failing input: a tree, recorded clean, gains one copied function.
+    """
+    root = _tree(tmp_path, {
+        "delfin/one.py": _COPY.format(name="collect", limit=10, budget=100),
+    })
+    fixture = root / "tests" / "fixtures" / "duplication_census.txt"
+    fixture.parent.mkdir(parents=True, exist_ok=True)
+    assert census_mod.main(["--root", str(root), "--write"]) == 0
+    assert not load(fixture).clusters, "the clean tree recorded a cluster"
+
+    # The duplicate a reviewer is meant to refuse.
+    (root / "delfin" / "two.py").write_text(
+        textwrap.dedent(_COPY.format(name="gather", limit=99, budget=7)),
+        encoding="utf-8")
+
+    code = census_mod.main(["--root", str(root), "--write"])
+    assert code == 1, (
+        f"re-recording a NEW duplicate exited {code}; it must refuse with 1")
+    recorded = load(fixture)
+    assert not recorded.clusters, (
+        "the new duplicate was written into the fixture, so the ratchet is now "
+        f"green on it: {recorded.clusters}")
+    assert compare(census(root), recorded).clusters_appeared, (
+        "the ratchet no longer reports the duplicate it was refused for")
+
+
+def test_recording_a_tree_that_lost_a_cluster_is_still_allowed(tmp_path):
+    """The control, and the case the command exists for.
+
+    A merge that removes copies lowers the number, and lowering it is what
+    `--write` is FOR -- refusing every write would leave the recorded number
+    above the real one. So a tree that lost a cluster must still record.
+    """
+    root = _tree(tmp_path, {
+        "delfin/one.py": _COPY.format(name="collect", limit=10, budget=100),
+        "delfin/two.py": _COPY.format(name="gather", limit=99, budget=7),
+    })
+    fixture = root / "tests" / "fixtures" / "duplication_census.txt"
+    fixture.parent.mkdir(parents=True, exist_ok=True)
+    assert census_mod.main(["--root", str(root), "--write"]) == 0
+    assert len(load(fixture).clusters) == 1, "the copy was not recorded"
+
+    # The merge: one of the two copies goes away, so the cluster is gone.
+    (root / "delfin" / "two.py").unlink()
+    (root / "delfin" / "two.py").write_text("def unrelated():\n    return 1\n",
+                                            encoding="utf-8")
+    assert census_mod.main(["--root", str(root), "--write"]) == 0, (
+        "a legitimate lowering of the number was refused")
+    assert not load(fixture).clusters, (
+        "the merged-away cluster is still recorded, so the number is now above "
+        "the real one and the next duplicate lands in the slack")
 
 
 def test_a_merged_cluster_reddens_the_ratchet_until_its_row_goes(recorded):

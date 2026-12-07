@@ -369,14 +369,6 @@ class Census:
     forks: dict[str, int] = field(default_factory=dict)
     units: int = 0
     files: int = 0
-    #: The census cannot tell "this duplicate went away" from "this file is not
-    #: in this tree" by counting files, and the two answers are opposite: the
-    #: first wants the fixture row deleted, the second wants it left alone. A
-    #: tree measured as ``land/w183`` alone does not hold ``delfin/agent/
-    #: forge_watch.py`` at all, so its rows are not stale -- the tree is a
-    #: different, smaller tree. Recorded here so :func:`compare` can say which.
-    #: Empty for a census read back from a fixture, which has no tree to ask.
-    paths: frozenset[str] = frozenset()
 
     # -- what the ratchet compares -------------------------------------------
     def cluster_keys(self) -> set[str]:
@@ -396,14 +388,6 @@ class Census:
 
     def fork_counts(self) -> dict[str, int]:
         return dict(self.forks)
-
-    def has_file(self, path: str) -> bool:
-        """Whether this tree holds *path*, at all.
-
-        A census parsed from a fixture answers True: it has no tree to ask, and
-        inventing an absence there would suppress a stale row nobody could see.
-        """
-        return not self.paths or path in self.paths
 
 
 @dataclass
@@ -435,11 +419,6 @@ class Difference:
     #: Reported, never gated -- see the class docstring.
     families_appeared: list[str] = field(default_factory=list)
     families_vanished: list[str] = field(default_factory=list)
-    #: Recorded rows whose FILE this tree does not hold. Not a finding and not
-    #: a stale row: the row is right about the tree it was recorded on, and
-    #: this tree is a smaller one (a landing branch, before a merge brings the
-    #: file in). Printed so the silence is visible.
-    families_absent: list[str] = field(default_factory=list)
     forks_increased: list[tuple[str, int, int]] = field(default_factory=list)
     forks_decreased: list[tuple[str, int, int]] = field(default_factory=list)
     #: Accepted clusters the reviewer allowed, as ``(key, reason)``. Printed
@@ -478,9 +457,6 @@ class Difference:
             lines.append(f"NEW same-purpose duplicate: {member}")
         for member in self.families_vanished:
             lines.append(f"GONE family member, remove its fixture row: {member}")
-        for member in self.families_absent:
-            lines.append(f"family member not measured here, file is not in "
-                         f"this tree: {member}")
         for path, was, now in self.forks_increased:
             lines.append(f"NEW provider fork in {path}: {was} -> {now}")
         for path, was, now in self.forks_decreased:
@@ -498,18 +474,6 @@ class Difference:
 def _members(key: str) -> frozenset[str]:
     """The member names of a rendered cluster key."""
     return frozenset(m for m in key.split(KEY_SEPARATOR) if m)
-
-
-def _member_path(member: str) -> str:
-    """The ``delfin/...`` file a family member row names.
-
-    A family member is ``family::path::qualname``; a clone member is
-    ``path::qualname``. The path is the field that ends in ``.py``.
-    """
-    for part in member.split("::"):
-        if part.endswith(".py"):
-            return part
-    return ""
 
 
 def _nearly_the_same(key: str, others: Iterable[str]) -> str | None:
@@ -1105,21 +1069,12 @@ def census(root: Path | str) -> Census:
     clusters = clone_clusters(units)
     families = family_members(units)
     forks = collect_forks(files, root, trees)
-    base = Path(root)
-    top = (base if (base / "delfin").is_dir() else base.parent)
-    paths: set[str] = set()
-    for path in files:
-        try:
-            paths.add(path.relative_to(top).as_posix())
-        except ValueError:
-            paths.add(path.as_posix())
     return Census(
         clusters={c.key: c for c in clusters},
         families=families,
         forks=forks,
         units=len(units),
         files=len(files),
-        paths=frozenset(paths),
     )
 
 
@@ -1207,16 +1162,15 @@ def compare(now: Census, recorded: Census,
     now_members = now.family_keys()
     was_members = recorded.family_keys()
     diff.families_appeared = sorted(now_members - was_members)
-    # A recorded member whose FILE this tree does not hold is not a stale row:
-    # it is a row about a file that is not here. A landing branch before its
-    # merge is exactly that tree -- it lacks modules current main has -- and
-    # deleting the rows there would make the merged tree report them NEW.
-    for member in sorted(was_members - now_members):
-        path = _member_path(member)
-        if path and not now.has_file(path):
-            diff.families_absent.append(member)
-        else:
-            diff.families_vanished.append(member)
+    # Every vanished row is reported, whether or not this tree holds its file.
+    # An earlier version excused the ones whose file is missing, on the theory
+    # that a landing branch measured against a bigger tree's fixture should not
+    # be told to delete rows. From a tree on disk the two cases are the same
+    # observation -- the file is absent -- so the census could not honestly say
+    # which it had, and the exemption hid a real deletion as readily as it
+    # spared a branch. With families no longer gating, nothing needs saving and
+    # nothing is excused: the row is printed, and printing is not failing.
+    diff.families_vanished = sorted(was_members - now_members)
 
     for path, count in now.forks.items():
         was = recorded.forks.get(path, 0)
@@ -1491,6 +1445,41 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
 
     if args.write:
+        # The number may only go DOWN, and this is the door it could go UP
+        # through. Measured before this guard: record a clean tree (0
+        # clusters), add a copied function, run `--write`, and it exited 0
+        # with the cluster recorded -- the ratchet was then green on a
+        # brand-new duplicate, and the person who adds a copy is the person
+        # who runs this command.
+        #
+        # So compare against the fixture and refuse to raise the GATED number
+        # (clusters and copies). Lowering it is what this command is FOR: a
+        # merge removes copies, and the frozen subtrees were excluded, so the
+        # number has to be recordable downwards. An absent fixture has nothing
+        # to compare with and records, which is how a tree gets its first one.
+        refused = ""
+        if fixture.exists():
+            try:
+                was = load(fixture)
+            except CensusError as exc:
+                print(f"dup: {exc}", file=__import__("sys").stderr)
+                return 2
+            grew = compare(now, was)
+            if grew.clusters_appeared:
+                refused = (
+                    "refusing to record: the clone census ROSE against "
+                    f"{fixture} -- the number may only go down.\n"
+                    + "\n".join(
+                        f"  cluster {c.size} nodes: "
+                        + ", ".join(sorted(c.members))
+                        for c in grew.clusters_appeared)
+                    + "\nA new duplicate is a defect to remove, not a row to "
+                      "add. If every cluster above IS a merge artefact, say so "
+                      "under '## Prior art' in the pull request instead of "
+                      "silencing the ratchet.")
+        if refused:
+            print(f"dup: {refused}", file=__import__("sys").stderr)
+            return 1
         fixture.write_text(render(now), encoding="utf-8")
         print(f"recorded {fixture}")
         return 0
