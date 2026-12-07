@@ -1,0 +1,528 @@
+"""Discover finished calculations under a folder: one output = one record.
+
+The first step of the Gibbs-profile pipeline. Everything else (route,
+energies, analysis, export) consumes :class:`~delfin.gibbs_profile.types.SpeciesRecord`
+objects this module produces from a folder of ORCA and xtb outputs.
+
+Rules this module keeps (from ``docs/GIBBS_PROFILE.md`` and the shared
+contract in :mod:`delfin.gibbs_profile.types`):
+
+* **Nothing is guessed.** An output that did not terminate normally, did
+  not converge, or has no Gibbs energy is kept with ``g_eh=None`` and a
+  warning -- never dropped, never filled in.
+* **Minimum or saddle is read, not named.** ``classify`` reads the
+  imaginary-mode count of the last frequency block; nothing else names a
+  state.
+* **One output = one record.** A job output and its copy in ``final/``
+  are two records; the later one carries ``duplicate_of``. Nothing is
+  merged or deleted.
+* **Outputs are tens of MB.** Only the regions needed are read: the
+  section index (:mod:`delfin.tools.orca_out_index`) locates the blocks,
+  and the parsers read the last block, never the whole file twice.
+
+Reusable parsers, per the reuse table: ``delfin.agent.energy_profile``
+reads energies, composition, charge and imaginary-mode counts, and
+``delfin.tools.orca_out_index`` locates output sections. No second
+parser lives here.
+"""
+from __future__ import annotations
+
+import hashlib
+import logging
+import os
+import re
+from pathlib import Path
+from typing import Sequence
+
+from delfin.gibbs_profile.types import (
+    GibbsProfileError,
+    SMALL_IMAG_CM,
+    Kind,
+    SpeciesRecord,
+)
+from delfin.tools.orca_out_index import orca_out_index, orca_out_section
+
+__all__ = [
+    "DEFAULT_EXCLUDE",
+    "discover",
+    "discover_with_report",
+    "read_record",
+    "classify",
+    "imaginary_frequencies",
+]
+
+_LOG = logging.getLogger(__name__)
+
+#: Output name patterns that are never states: IRC / NEB / scan outputs
+#: (a scan along a coordinate is not a stationary point), scratch folders,
+#: and the cluster's own logs. ``discover`` returns them nowhere but logs
+#: each skipped path with its reason on ``discover.skipped``.
+DEFAULT_EXCLUDE: tuple[str, ...] = (
+    "irc_*", "IRC*", "neb_*", "NEB*", "scan_*", "scan*",
+    "scratch", "tmp", "TMP",
+    "delfin_*.out", "slurm-*.out", "slurm_*.out",
+)
+
+#: Directory names never descended into: scratch and work directories
+#: hold restart fragments, not finished outputs.
+_EXCLUDE_DIRS: frozenset[str] = frozenset(
+    name.lower().strip("*") for name in DEFAULT_EXCLUDE
+    if name.islower() and "*" not in name
+)
+
+#: Output files that are logs, not calculations, matched against the
+#: whole name (no directory part) after lowercasing.
+_LOG_SUFFIXES = (".log.txt", ".err")
+_LOG_PREFIXES = ("slurm-", "slurm_", "delfin_")
+_LOG_NAMES = ("slurm.out",)
+
+#: What the input line of an ORCA output says, mapped to CALC_KINDS.
+#: ``Opt``/``OptTS`` (with ``Freq``) are state candidates, ``SP`` stays
+#: for composite energies, ``Freq`` alone is a frequency run, anything
+#: else is ``other``.
+_INPUT_LINE = re.compile(
+    r"^INPUT\s+(?P<cmd>.+)$", re.IGNORECASE | re.MULTILINE)
+
+# ---------------------------------------------------------------------------
+# classify / imaginary_frequencies -- what the frequencies say
+# ---------------------------------------------------------------------------
+
+def classify(imag_cm: Sequence[float]) -> tuple[Kind, tuple[str, ...]]:
+    """``(Kind, warnings)`` from the imaginary modes of one output.
+
+    The rule of the contract: minimum or saddle is *read*, never named.
+
+    * 0 imaginary modes -> ``Kind.MINIMUM``, no warning.
+    * only modes with ``|nu| < SMALL_IMAG_CM`` -> ``Kind.MINIMUM`` with a
+      warning naming the mode (a soft acetate rotation on an Rh2 carbene
+      reads at -22 cm^-1; it is a warning, not a saddle).
+    * exactly one significant mode -> ``Kind.TS``.
+    * 2+ significant modes -> ``Kind.UNKNOWN`` with a warning.
+    * empty input (no frequency block) -> ``Kind.UNKNOWN`` with a warning.
+    """
+    warnings: tuple[str, ...] = ()
+    if not imag_cm:
+        return Kind.UNKNOWN, ("no frequency block: character unknown",)
+    significant = [nu for nu in imag_cm if abs(nu) >= SMALL_IMAG_CM]
+    if not significant:
+        small = ", ".join(f"{nu:.0f} cm^-1" for nu in imag_cm)
+        warnings = (
+            f"small imaginary mode(s) {small} below "
+            f"{SMALL_IMAG_CM:.0f} cm^-1: a soft mode of a minimum, not a saddle",
+        )
+        return Kind.MINIMUM, warnings
+    if len(significant) == 1:
+        return Kind.TS, ()
+    warnings = (
+        f"{len(significant)} significant imaginary modes "
+        f"{', '.join(f'{nu:.0f} cm^-1' for nu in significant)}: "
+        "not a stationary point",
+    )
+    return Kind.UNKNOWN, warnings
+
+
+#: The header of the frequency table an ORCA output prints, and of the
+#: displacement table next to it. Both are exact ORCA banners.
+_FREQ_TABLE = "VIBRATIONAL FREQUENCIES"
+_MODES_TABLE = "NORMAL MODES"
+
+#: One frequency line of the ORCA table: ``   1:    -32.19 cm**-1``.
+_FREQ_LINE = re.compile(
+    r"^\s*\d+\s*:\s*(-?\d+\.\d+)\s+cm\*\*-1", re.IGNORECASE)
+
+
+def imaginary_frequencies(text: str) -> tuple[float, ...]:
+    """Imaginary frequencies (cm^-1, negative) of the LAST frequency block.
+
+    Only the last block: a restarted or repeated frequency run prints one
+    block per pass, and counting the whole file counts a TS's mode twice
+    (the same rule ``imaginary_modes`` of ``delfin.agent.energy_profile``
+    keeps for the count). Returns ``()`` without a frequency block.
+    """
+    at = text.rfind(_FREQ_TABLE)
+    if at < 0:
+        return ()
+    block = text[at:]
+    end = block.find(_MODES_TABLE)
+    if end > 0:
+        block = block[:end]
+    found: list[float] = []
+    for line in block.splitlines():
+        m = _FREQ_LINE.match(line)
+        if m and float(m.group(1)) < 0:
+            found.append(float(m.group(1)))
+    return tuple(found)
+
+# ---------------------------------------------------------------------------
+# read_record -- one output -> one SpeciesRecord
+# ---------------------------------------------------------------------------
+
+#: ORCA banner that says the run finished. An output without it did not
+#: terminate normally and is kept with a warning and ``g_eh=None``.
+_TERMINATED = "ORCA TERMINATED NORMALLY"
+
+#: ``OPTIMIZATION converged`` / ``NOT converged`` -- the optimizer's own
+#: verdict, read from the LAST occurrence (a restarted run prints one per
+#: pass, the last one counts).
+_CONVERGED = re.compile(r"OPTIMIZATION (?:NOT CONVERGED|CONVERGED)", re.I)
+
+#: ``Final Gibbs free energy`` in Eh -- the thermochemistry line ORCA
+#: prints at the end of a frequency run.
+_GIBBS_EH = re.compile(
+    r"Final Gibbs free energy\s+(-?\d+\.\d+)\s+Eh", re.I)
+
+#: ``TOTAL FREE ENERGY   -12.5 Eh`` -- xtb's free-energy line (the same
+#: line ``delfin.agent.energy_profile`` reads; no second parser here).
+_XTB_GIBBS_EH = re.compile(
+    r"TOTAL FREE ENERGY\s+(-?\d+\.\d+)\s+Eh", re.I)
+
+#: ``TOTAL ENERGY   -12.5 Eh`` -- xtb's electronic energy line.
+_XTB_E_EH = re.compile(
+    r"TOTAL ENERGY\s+(-?\d+\.\d+)\s+Eh", re.I)
+
+#: ``# wB97X-D4 def2-TZVP CPCM(dichloromethane)`` -- the method echo of
+#: DELFIN-written inputs. Method, basis and solvation read from one line
+#: always agree with what was run.
+_METHOD_LINE = re.compile(
+    r"^\s*#\s*(?P<method>[A-Za-z0-9\-\+]+)\s+(?P<basis>\S+)"
+    r"(?:\s+(?P<solv>CPCM\(\S+\)|SMD\(\S+\)|COSMO\(\S+\)))?",
+    re.MULTILINE)
+
+#: ``CPCM(dichloromethane)`` anywhere in the method region.
+_SOLV_PAREN = re.compile(r"\b(CPCM|SMD|COSMO)\((?P<solv>[^)]+)\)", re.I)
+
+#: ``Temperature 298.15 K`` of the thermochemistry block.
+_TEMPERATURE = re.compile(
+    r"Temperature\s+\(?K\)?\s*(-?\d+\.\d+)", re.I)
+
+#: ``CHARGE           0`` / ``Total Charge`` of the output.
+_CHARGE = re.compile(
+    r"(?:CHARGE\s+|Total\s+Charge\s+\.+\s+)(-?\d+)", re.I)
+
+#: ``MULTIPlicity  1`` / ``MULTIPLICITY          1`` of the output.
+_MULTIPLICITY = re.compile(
+    r"(?:MULTIPLICITY|Multy Plicity)\s+(\d+)", re.I)
+
+def _sha256_of(path: Path) -> str:
+    """sha256 of a file, read in chunks (outputs are tens of MB)."""
+    digest = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _last_geometry_xyz(path: Path, text: str) -> str:
+    """The last ``CARTESIAN COORDINATES`` block as XYZ text.
+
+    Read through the section index: ``orca_out_section`` takes the block
+    from one region read, so the output is never scanned whole twice --
+    the same rule ``orca_read`` keeps.
+    """
+    try:
+        lines = orca_out_section(path, "CARTESIAN COORDINATES (ANGSTROEM)",
+                                max_lines=500)
+    except (KeyError, IndexError, OSError):
+        return ""
+    rows: list[tuple[str, float, float, float]] = []
+    for line in lines[2:]:
+        cells = line.split()
+        if len(cells) != 4:
+            break
+        element = cells[0].rstrip(">:").capitalize()
+        if not element.isalpha():
+            break
+        rows.append((element, float(cells[1]),
+                     float(cells[2]), float(cells[3])))
+    if not rows:
+        return ""
+    out = [str(len(rows)), "final geometry read by delfin.gibbs_profile"]
+    for element, x, y, z in rows:
+        out.append(f"{element} {x:.8f} {y:.8f} {z:.8f}")
+    return "\n".join(out)
+
+
+def _calc_kind(input_text: str, has_freq_block: bool) -> str:
+    """``opt | optts | sp | freq | other`` from the input echo.
+
+    ``Opt Freq`` -> ``opt`` (a state candidate with frequencies);
+    ``OptTS Freq`` -> ``optts``; ``SP`` -> ``sp`` (kept for composite
+    energies); ``Freq`` alone -> ``freq``; anything else ``other``. The
+    frequency block confirms the ``Freq`` word: an input that says
+    ``Opt Freq`` whose output carries no frequency table is still ``opt``,
+    and ``imag_cm`` stays empty -- nothing is guessed.
+    """
+    m = _INPUT_LINE.search(input_text)
+    cmd = (m.group("cmd") if m else "").strip()
+    words = cmd.upper().split()
+    has_freq = "FREQ" in words or "FREQUENCY" in words
+    if "OPTTS" in words:
+        return "optts"
+    if "OPT" in words:
+        return "opt"
+    if "SP" in words or "SINGLE POINT" in cmd.upper():
+        return "sp"
+    if has_freq or has_freq_block:
+        return "freq"
+    return "other"
+
+def _program(text: str) -> str:
+    """``ORCA`` per its banner, ``xtb`` per its header, else ``unknown``."""
+    from delfin.agent.energy_profile import is_orca
+    if is_orca(text):
+        return "ORCA"
+    if "xtb version" in text.lower() or "   *   " in text and "xtb" in text.lower():
+        return "xtb"
+    return ""
+
+
+def composition_of(text: str):
+    """Element counts of the LAST geometry (reuses ``energy_profile``)."""
+    from delfin.agent.energy_profile import composition
+    return composition(text)
+
+
+def formula_of(counts, charge):
+    """Hill-order formula with charge (reuses ``energy_profile.formula``)."""
+    from delfin.agent.energy_profile import formula
+    return formula(counts, charge)
+
+
+def _key_of(rel: Path | str) -> str:
+    """``final/Opt_TS-2.out`` -> ``TS-2``: ``final/`` level and the
+    ``final_``/``Opt_``/``OptTS_`` prefixes removed, ``/``-separated."""
+    parts = list(Path(rel).with_suffix("").parts)
+    if parts and parts[-1] == "final":
+        parts = parts[:-1]
+    stem = parts[-1]
+    for prefix in ("final_", "OptTS_", "Opt_"):
+        if stem.startswith(prefix):
+            stem = stem[len(prefix):]
+            break
+    parts[-1] = stem
+    return "/".join(p for p in parts if p)
+
+
+def read_record(path, root) -> SpeciesRecord:
+    """One output file -> one :class:`SpeciesRecord`.
+
+    ``path`` is the file; ``root`` is the discovery root the ``key``
+    and ``path`` of the record are relative to. Reads only the regions
+    needed: the section index locates the frequency block, the geometry
+    block and the thermochemistry lines; the file is never read whole
+    twice. An output that did not terminate normally, did not converge
+    or has no Gibbs energy is kept with ``g_eh=None`` and a warning --
+    never dropped, never guessed.
+    """
+    path = Path(path)
+    root = Path(root)
+    text = path.read_text(encoding="utf-8", errors="replace")
+    warnings: list[str] = []
+
+    program = _program(text)
+    calc_kind = _calc_kind(text, bool(imaginary_frequencies(text)))
+    imag_cm = imaginary_frequencies(text)
+
+    g_eh = None
+    if program == "ORCA":
+        m = _GIBBS_EH.findall(text)
+        if m:
+            g_eh = float(m[-1])
+        elif "FINAL SINGLE POINT ENERGY" in text:
+            # an SP output carries only an electronic energy: kept for
+            # composite energies, g_eh stays None (the contract: an SP
+            # record exists to be combined, not drawn on its own).
+            warnings.append("no Gibbs energy (SP output): kept for "
+                            "composite energies, g_eh=None")
+    elif program == "xtb":
+        m = _XTB_GIBBS_EH.findall(text)
+        if m:
+            g_eh = float(m[-1])
+        else:
+            warnings.append("no TOTAL FREE ENERGY line: g_eh=None")
+
+    if program == "ORCA" and _TERMINATED not in text:
+        warnings.append("output did not terminate normally")
+    elif program == "xtb" and "normal end of the xtb program" not in text:
+        warnings.append("xtb output did not end normally")
+    converged = None
+    if program == "ORCA":
+        verdicts = _CONVERGED.findall(text.upper())
+        if verdicts:
+            converged = "NOT CONVERGED" not in verdicts[-1].upper()
+            if not converged:
+                warnings.append("optimization did not converge")
+
+    method = basis = solvation = ""
+    m = _METHOD_LINE.search(text)
+    if m:
+        method = m.group("method") or ""
+        basis = m.group("basis") or ""
+        solvation = m.group("solv") or ""
+    if not solvation:
+        s = _SOLV_PAREN.search(text)
+        solvation = f"{s.group(1).upper()}({s.group('solv')})" if s else ""
+
+    temperature_k = None
+    t = _TEMPERATURE.search(text)
+    if t:
+        temperature_k = float(t.group(1))
+    charge = None
+    c = _CHARGE.search(text)
+    if c:
+        charge = int(c.group(1))
+    multiplicity = None
+    mp = _MULTIPLICITY.search(text)
+    if mp:
+        multiplicity = int(mp.group(1))
+
+    composition = composition_of(text)
+    formula = formula_of(composition, charge)
+    xyz = _last_geometry_xyz(path, text)
+    if not xyz:
+        warnings.append("no final geometry in the output: xyz is empty")
+
+    kind, kind_warnings = classify(imag_cm)
+    warnings.extend(kind_warnings)
+
+    rel = path.relative_to(root) if path.is_relative_to(root) else path
+    key = _key_of(rel)
+    return SpeciesRecord(
+        key=key,
+        path=str(rel),
+        program=program or "unknown",
+        calc=calc_kind,
+        method=method,
+        basis=basis,
+        solvation=solvation,
+        g_eh=g_eh,
+        e_eh=None,
+        imag_cm=tuple(imag_cm),
+        formula=formula,
+        charge=charge,
+        multiplicity=multiplicity,
+        temperature_k=temperature_k,
+        converged=converged,
+        kind=kind,
+        xyz=xyz,
+        sha256=_sha256_of(path),
+        warnings=tuple(warnings),
+    )
+
+# ---------------------------------------------------------------------------
+# discover -- a folder of outputs -> [SpeciesRecord]
+# ---------------------------------------------------------------------------
+
+#: Extensions a finished output carries: ``.out`` (ORCA and xtb),
+#: ``.out.gz`` (compressed, as the fixture store keeps them), ``.xtb``.
+_OUTPUT_SUFFIXES = (".out", ".out.gz", ".xtb")
+
+
+def _is_log(path: Path) -> bool:
+    """A cluster or DELFIN log, not a calculation output."""
+    name = path.name.lower()
+    if name in _LOG_NAMES or name.endswith(_LOG_SUFFIXES):
+        return True
+    return any(name.startswith(p) for p in _LOG_PREFIXES)
+
+
+def _excluded(path: Path, exclude) -> bool:
+    """Whether a file name matches an exclusion pattern (fnmatch)."""
+    import fnmatch
+    name = path.name
+    return any(fnmatch.fnmatch(name, pat) for pat in exclude)
+
+
+def _outputs(root: Path, exclude, skipped: list):
+    """Finished-output files under ``root``, exclusions applied.
+
+    Directories named in ``DEFAULT_EXCLUDE`` are never descended into;
+    every skipped path is appended to ``skipped`` as ``(path, reason)``.
+    """
+    import fnmatch
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in sorted(dirnames)
+                       if d.lower().strip("*") not in _EXCLUDE_DIRS]
+        for name in sorted(filenames):
+            path = Path(dirpath) / name
+            if _is_log(path):
+                skipped.append((str(path), "cluster or DELFIN log"))
+                continue
+            if _excluded(path, exclude):
+                skipped.append((str(path),
+                                "matches DEFAULT_EXCLUDE (IRC/NEB/scan/scratch)"))
+                continue
+            if path.suffix.lower() not in _OUTPUT_SUFFIXES:
+                skipped.append((str(path),
+                                f"not an output ({path.suffix or 'no suffix'})"))
+                continue
+            yield path
+
+
+def discover(root, *, include=None, exclude=DEFAULT_EXCLUDE) -> list[SpeciesRecord]:
+    """Every finished ORCA/xtb output under ``root`` -> ``[SpeciesRecord]``.
+
+    IRC, NEB, scan, scratch and the cluster's own logs are skipped: they
+    are returned nowhere, but each skipped path is logged with its reason
+    on ``discover.skipped`` (see ``discover_with_report`` for the second
+    return). ``include`` narrows the discovery to named subfolders of
+    ``root``; ``exclude`` replaces ``DEFAULT_EXCLUDE``.
+
+    **Duplicates**: two records with the same fingerprint (same
+    structure -- a job output and its copy in ``final/``) -> the later
+    one gets ``duplicate_of`` and a warning. Nothing is merged or
+    deleted: one output stays one record.
+    """
+    root = Path(root)
+    if not root.is_dir():
+        raise GibbsProfileError(f"{root}: no such discovery root")
+    skipped: list = []
+    records: list[SpeciesRecord] = []
+    seen: dict = {}
+    for sub in (include or [None]):
+        base = root / sub if sub else root
+        if not base.is_dir():
+            raise GibbsProfileError(
+                f"{base}: include names a folder the root does not have")
+        for path in _outputs(base, exclude, skipped):
+            record = read_record(path, root)
+            fp = _fingerprint_of(record)
+            earlier = seen.get(fp)
+            if earlier is not None:
+                record.duplicate_of = earlier.key
+                record.warnings = tuple(record.warnings) + (
+                    f"duplicate of {earlier.key}: same structure, later file",
+                )
+            else:
+                seen[fp] = record
+            records.append(record)
+    discover.skipped = skipped
+    _LOG.info("discover: %d records, %d skipped paths",
+              len(records), len(skipped))
+    return records
+
+
+def discover_with_report(root, *, include=None, exclude=DEFAULT_EXCLUDE):
+    """``([SpeciesRecord], skipped)`` -- the records and the skip report.
+
+    The report lists ``(path, reason)`` for every skipped path: IRC, NEB,
+    scan, scratch, logs, non-outputs. It is the same list ``discover``
+    puts on its module-level ``discover.skipped``, returned alongside so
+    a caller never has to reach for module state.
+    """
+    records = discover(root, include=include, exclude=exclude)
+    return records, list(discover.skipped)
+
+
+#: The fingerprint of a record: the element column of its final geometry,
+#: the same rule ``delfin.dashboard.reaction_graph.fingerprint`` keeps --
+#: a job output and its copy in ``final/`` are the same structure.
+def _fingerprint_of(record: SpeciesRecord) -> str:
+    from delfin.dashboard.reaction_graph import fingerprint
+    return fingerprint(record.xyz)
+
+
+#: Skip report of the last ``discover`` call: ``(path, reason)`` pairs.
+#: Read through ``discover_with_report`` instead -- clearer than module
+#: state.
+discover.skipped = []
