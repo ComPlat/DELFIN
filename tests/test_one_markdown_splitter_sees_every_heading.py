@@ -132,6 +132,13 @@ def test_the_text_before_the_first_heading_is_still_a_section(tmp_path):
     sections. Asserting only that ``opening`` exists would pass even if the
     function returned the whole document as one ``opening`` section, which is
     exactly what an inverted preamble test leaves behind.
+
+    The second document has no preamble at all -- it begins with its heading,
+    so ``headings[0][1]`` is 0. That is the only input on which the bound
+    ``> 0`` and ``>= 0`` differ: a looser bound files an empty string as an
+    ``opening`` section of its own, and the search then offers a citation
+    naming no text. A document that starts with a heading must therefore name
+    no ``opening`` section, while the preamble document above must.
     """
     (tmp_path / "docs").mkdir()
     (tmp_path / "docs" / "USER_MANUAL.md").write_text(
@@ -145,3 +152,22 @@ def test_the_text_before_the_first_heading_is_still_a_section(tmp_path):
     assert "Second" in titles, (
         "a heading after the preamble is still a section of its own; "
         f"the search named {titles!r}")
+
+    # A document that opens with its heading has no preamble to file.
+    (tmp_path / "docs" / "USER_MANUAL.md").write_text(
+        "## Lead\n\nlead body about widget\n", encoding="utf-8")
+    titles = _search_titles(tmp_path, "widget")
+    assert "opening" not in titles, (
+        "a document that begins with a heading has no preamble, so nothing "
+        f"may be filed under 'opening'; the search named {titles!r}")
+    assert "Lead" in titles, (
+        f"the heading itself is still a section; the search named {titles!r}")
+
+    # The preamble section is citable, so a phantom one is reachable: a query
+    # that matches its name surfaces it even though it holds no text, and the
+    # answer then cites a section with an empty snippet. That is the visible
+    # cost of the off-by-one bound, and it is why this query is asked here.
+    hits = _search_titles(tmp_path, "opening")
+    assert "opening" not in hits, (
+        "a document with no preamble offers no 'opening' section to cite, "
+        f"not even for a query naming it; the search named {hits!r}")
