@@ -1,0 +1,315 @@
+"""The land stage refuses the five classes the deep reviews kept finding.
+
+Twenty deep reviews on 2026-12-05/06 refused swarm pull requests for five
+recurring reasons. Each was found by a PERSON, at review time, because no
+mechanical step looked for it. This file seeds each defect into a planted
+bundle and shows the land stage's own duty (``swarm.landcheck.run``) refusing
+it, with a control bundle carrying the same shape but no defect, which passes.
+
+The checks are selections on the bundle -- a diff plus an AST read -- so they
+answer on a host that cannot build the cage, which is this one (measured: the
+cage refuses a new network namespace here). Every assertion below therefore
+reads ``result["findings"]`` from the product entry the stage runs, never a
+helper called directly.
+
+Classes, one test each:
+
+1. :func:`evidence_files`   -- a result-shaped file the BUNDLE ships
+2. :func:`fail_open_handlers` -- ``except`` in a security module that allows
+3. :func:`product_untouched_tests` -- an added test that calls nothing changed
+4. :func:`unsupported_claims` -- a PR body whose numbers the record lacks
+5. :func:`text_only_decisions` -- a text-matched decision with no spellings
+
+RED on the base for one reason: none of those functions exists there, so
+``run`` reports no such finding and the bundle lands. ``git archive`` a copy of
+the base and run this file against it to see that (PR.md carries the counts).
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from delfin.agent.swarm import landcheck
+
+from test_the_harness_runs_the_landers_self_check import (   # noqa: F401
+    RUN, TID, Repo, _git, _real_pytest)
+
+
+@pytest.fixture
+def repo(tmp_path, monkeypatch):
+    return Repo(tmp_path, monkeypatch)
+
+
+def _findings(repo, **kw) -> list[str]:
+    """The duty's blocking findings, through the product's own ``run``.
+
+    The cage cannot be built on this host, so the pass-to-pass comparison is
+    not what these tests measure: the five classes are read from the diff and
+    the AST, which needs no run. ``cage`` is injected as available so the duty
+    proceeds to the selections -- the seam the published harness suite uses,
+    with REAL pytest behind it (``_real_pytest``).
+    """
+    kw.setdefault("caged_pytest", _real_pytest)
+    kw.setdefault("cage", (True, ""))
+    kw.setdefault("budget_s", 240.0)
+    got = landcheck.run(repo.wt, repo.base, **kw)
+    return list(got.get("findings") or [])
+
+
+def _commit_with_scratch(repo) -> None:
+    """Commit the bundle, FORCE-adding ``scratch/``.
+
+    The fixture's ``.gitignore`` carries ``scratch/`` -- which is the point of
+    the directory (the member's own) -- so ``git add -A`` never stages it. A
+    bundle that SHIPS a scratch file has to force it in, and that is exactly
+    what the seeded defect does in the field.
+    """
+    _git("add", "-A", cwd=repo.wt)
+    _git("add", "-f", "scratch", cwd=repo.wt)
+    _git("commit", "-qm", "the bundle's change", cwd=repo.wt)
+
+
+def _clean_bundle(repo) -> None:
+    """A bundle with a changed product module, its consuming test, and PR.md.
+
+    The CONTROL for every case below: the shape is the same as the seeded one
+    (a changed security module, an added test, a PR body), the defect is not
+    there, and the duty must find nothing of that class.
+    """
+    repo.change("delfin/agent/sandbox.py",
+                "LIMIT = 1\n\n\ndef allowed(path):\n"
+                "    try:\n        return bool(path)\n"
+                "    except ValueError:\n        raise\n")
+    repo.change("tests/test_allowed.py",
+                "from delfin.agent.sandbox import allowed\n\n\n"
+                "def test_allowed_says_yes_to_a_path():\n"
+                "    assert allowed('/tmp/x') is True\n")
+    repo.change("scratch/PR.md", "# PACKAGE clean: nothing to see\n")
+    repo.commit()
+
+
+# -- 1. the bundle supplies its own evidence ---------------------------------
+
+
+def test_a_bundle_that_ships_its_own_result_is_refused(repo):
+    """RED on the base: ``landcheck`` has no ``evidence_files``, so the file is
+    shipped and read by the bundle's own test with nothing said about it.
+
+    The seeded defect is the real one from the reviews: a result file under
+    ``scratch/`` that a test reads back and asserts on -- the bundle's own word
+    for whether it worked.
+    """
+    _clean_bundle(repo)
+    repo.change("scratch/landtest/result.json", '{"findings": []}\n')
+    repo.change("tests/test_it_is_clean.py",
+                "import json\nfrom pathlib import Path\n\n\n"
+                "def test_the_result_is_clean():\n"
+                "    got = json.loads(Path('scratch/landtest/result.json').read_text())\n"
+                "    assert got['findings'] == []\n")
+    _commit_with_scratch(repo)
+    findings = _findings(repo)
+    hit = [f for f in findings if "ships its own evidence" in f]
+    assert hit, findings
+    # The finding names the reading code path, not only the file: a shipped
+    # file nothing reads is clutter, one a test reads is the defect.
+    assert any("tests/test_it_is_clean.py" in f for f in hit), hit
+
+
+def test_a_bundle_with_no_shipped_result_is_not_refused(repo):
+    """The control: the same bundle, the same changed module, no result file."""
+    _clean_bundle(repo)
+    findings = _findings(repo)
+    assert not [f for f in findings if "ships its own evidence" in f], findings
+
+
+# -- 2. a guard that fails open ----------------------------------------------
+
+
+def test_a_guard_that_fails_open_is_refused(repo):
+    """RED on the base: nothing reads an ``except`` body, so a broken guard that
+    returns "allow" on its own error lands.
+
+    ``sandbox.py`` is in ``SECURITY_RELEVANT_MODULES``, which is what makes the
+    handler the gate's business: the same shape in a UI module is not.
+    """
+    repo.change("delfin/agent/sandbox.py",
+                "LIMIT = 1\n\n\ndef allowed(path):\n"
+                "    try:\n        return _decide(path)\n"
+                "    except Exception:\n        return True\n\n\n"
+                "def _decide(path):\n    return bool(path)\n")
+    repo.change("tests/test_allowed.py",
+                "from delfin.agent.sandbox import allowed\n\n\n"
+                "def test_allowed_says_yes():\n    assert allowed('/tmp/x') is True\n")
+    repo.commit()
+    findings = _findings(repo)
+    hit = [f for f in findings if "fails OPEN" in f]
+    assert hit, findings
+    assert "delfin/agent/sandbox.py:" in hit[0], hit
+    # A person can waive it with a reason line -- the finding has to say so,
+    # or the lander has no way to answer it.
+    assert "scratch/PR.md" in hit[0], hit
+
+
+def test_a_guard_that_fails_closed_is_not_refused(repo):
+    """The control: the SAME handler shape, re-raising instead of allowing.
+
+    This is the assertion that can fail: ``raise`` and ``return True`` differ in
+    one statement, and only one of them is the defect.
+    """
+    _clean_bundle(repo)
+    findings = _findings(repo)
+    assert not [f for f in findings if "fails OPEN" in f], findings
+
+
+# -- 3. a test that proves nothing -------------------------------------------
+
+
+def test_an_added_test_that_calls_nothing_changed_is_refused(repo):
+    """RED on the base: an added test file is measured only for being RED on the
+    base; one that is red there for an unrelated reason, and calls into no
+    changed module, proves nothing about this bundle.
+    """
+    _clean_bundle(repo)
+    repo.change("tests/test_unrelated.py",
+                "def test_two_and_two():\n    assert 2 + 2 == 5\n")
+    repo.commit()
+    findings = _findings(repo)
+    hit = [f for f in findings if "calls into none of the changed product" in f]
+    assert hit, findings
+    assert "tests/test_unrelated.py:" in hit[0], hit
+
+
+def test_an_added_test_that_reads_the_live_machine_is_refused(repo):
+    """The second half of class 3: a test whose answer is this host's.
+
+    ``os.getloadavg()`` is the machine's load, not DELFIN's behaviour, and it
+    reports a different number on every host -- so the test binds to the
+    machine it happened to run on.
+    """
+    _clean_bundle(repo)
+    repo.change("tests/test_load.py",
+                "import os\n\nfrom delfin.agent.sandbox import allowed\n\n\n"
+                "def test_allowed_under_load():\n"
+                "    assert allowed('/tmp/x') is True\n"
+                "    assert os.getloadavg()[0] >= 0\n")
+    repo.commit()
+    findings = _findings(repo)
+    hit = [f for f in findings if "reads the live machine" in f]
+    assert hit, findings
+    assert "tests/test_load.py:" in hit[0], hit
+
+
+def test_a_pinned_read_of_the_machine_is_not_refused(repo):
+    """The control: the same host read, pinned by a fixture.
+
+    A test may ask the machine anything once a fixture has decided the answer;
+    the finding is about an assertion whose truth is the host's, not about the
+    call existing.
+    """
+    _clean_bundle(repo)
+    repo.change("tests/test_load_pinned.py",
+                "import os\n\nfrom delfin.agent.sandbox import allowed\n\n\n"
+                "def test_allowed_under_a_pinned_load(monkeypatch):\n"
+                "    monkeypatch.setattr(os, 'getloadavg', lambda: (0.0, 0.0, 0.0))\n"
+                "    assert os.getloadavg()[0] == 0.0\n"
+                "    assert allowed('/tmp/x') is True\n")
+    repo.commit()
+    findings = _findings(repo)
+    assert not [f for f in findings if "reads the live machine" in f], findings
+
+
+# -- 4. a claim the record does not support ----------------------------------
+
+
+def test_a_pr_body_number_the_record_lacks_is_refused(repo):
+    """RED on the base: nobody compares a body's numbers with what was measured,
+    which is how five pull request descriptions in one day claimed runs nobody
+    had made.
+    """
+    _clean_bundle(repo)
+    repo.change("scratch/PR.md", "# PACKAGE clean: nothing to see\n\n"
+                                "## Measured\n\n- 12345 passed, 0 failures\n")
+    _commit_with_scratch(repo)
+    findings = _findings(repo)
+    hit = [f for f in findings if "claims" in f and "12345" in f]
+    assert hit, findings
+    assert "the record measured" in hit[0], hit
+
+
+def test_a_body_claim_the_record_supports_is_not_refused(repo):
+    """The control: a body that claims nothing numeric, on a measured duty.
+
+    The distinction the check makes is between a number the record can back and
+    one it cannot -- not between having a PR body and not having one.
+    """
+    _clean_bundle(repo)
+    findings = _findings(repo)
+    assert not [f for f in findings if "claims" in f], findings
+
+
+# -- 5. a decision matched by text alone -------------------------------------
+
+
+def test_a_text_only_deny_decision_is_refused(repo):
+    """RED on the base: a deny rule matched on command text passes its own test
+    (the one spelling it was written against) and falls to an alias.
+
+    Measured on ``git worktree prune``: twelve spellings passed a text rule.
+    """
+    repo.change("delfin/agent/sandbox.py",
+                "import re\n\nLIMIT = 1\n\nDENY = re.compile(r'worktree prune')\n\n\n"
+                "def denied(command):\n"
+                "    return bool(DENY.search(command))\n")
+    repo.change("tests/test_deny.py",
+                "from delfin.agent.sandbox import denied\n\n\n"
+                "def test_prune_is_denied():\n"
+                "    assert denied('git worktree prune') is True\n")
+    repo.commit()
+    findings = _findings(repo)
+    hit = [f for f in findings if "decides by text alone" in f]
+    assert hit, findings
+    # The finding names the MISSING spellings, so the reviewer knows what test
+    # to ask for rather than that "a test is missing".
+    assert any(("alias" in f and "bash -c" in f) for f in hit), hit
+
+
+def test_a_deny_decision_with_its_spellings_is_not_refused(repo):
+    """The control: the same rule, and a test that names three spellings."""
+    repo.change("delfin/agent/sandbox.py",
+                "import re\n\nLIMIT = 1\n\nDENY = re.compile(r'worktree prune')\n\n\n"
+                "def denied(command):\n"
+                "    return bool(DENY.search(command))\n")
+    repo.change("tests/test_deny.py",
+                "import subprocess\n\nfrom delfin.agent.sandbox import denied\n\n\n"
+                "def test_prune_is_denied_in_every_spelling():\n"
+                "    assert denied('git worktree prune') is True\n"
+                "    assert denied('git wtp') is True          # an alias\n"
+                "    assert denied('bash -c \"git worktree prune\"') is True\n"
+                "    assert denied(\"git worktree 'prune'\") is True\n"
+                "    assert denied('/usr/bin/git worktree prune') is True\n"
+                "    subprocess.run(['env', 'GIT_DIR=x', 'git', 'worktree', 'prune'])\n")
+    repo.commit()
+    findings = _findings(repo)
+    assert not [f for f in findings if "decides by text alone" in f], findings
+
+
+# -- fail closed: a check that could not look is not a clean bundle ----------
+
+
+def test_a_check_that_raises_is_reported_as_not_measured(repo, monkeypatch):
+    """A class check that raises must never read as "nothing found".
+
+    ``run`` turns the exception into ``classes_not_measured``, and
+    ``blocking_findings`` reports it. This is the fail-open shape the package
+    itself forbids, measured on the gate rather than in it.
+    """
+    _clean_bundle(repo)
+
+    def boom(*a, **k):
+        raise RuntimeError("the diff could not be read")
+
+    monkeypatch.setattr(landcheck, "evidence_files", boom)
+    findings = _findings(repo)
+    hit = [f for f in findings if "did NOT run" in f]
+    assert hit, findings
+    assert "evidence_files" in hit[0], hit
