@@ -752,7 +752,22 @@ def test_duty(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = 
     import time
     import tempfile
     import xml.etree.ElementTree as ET
+    from . import landcheck
     started = time.monotonic()
+    # Backlog 26: ``base`` reached git BY NAME from the member's worktree, so a
+    # member's own ``config.worktree`` chose what "origin/main" meant -- the same
+    # defect ``landcheck.refresh_base`` fixed for the self-check (measured
+    # 2026-12-06: a bundle fetched ITS main and measured clean against itself).
+    # Resolved to one SHA in the OPERATOR's repository, through the function that
+    # already does it, and the SHA is what every call below is handed.
+    try:
+        resolved = landcheck.refresh_base(landcheck.operator_repo(run, wt),
+                                          landcheck.check_base(base))
+    except ValueError as exc:
+        return {"ok": False, "why": f"the base is not usable: {exc}", "tests": [],
+                "seconds": round(time.monotonic() - started, 1),
+                "pre_existing": [], "own": [], "recorded": False}
+    base = str(resolved.get("sha") or base)
     tests, why = consuming_tests(wt, base)
     if why:
         return {"ok": False, "why": why, "tests": [], "seconds": 0.0,
