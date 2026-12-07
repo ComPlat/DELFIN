@@ -2173,7 +2173,7 @@ def _value_for_a_numeric_column(value: Any, column: str,
 
 
 def _first_row_is_numbers(rows: list) -> bool:
-    """True when every non-empty cell of row 0 is a number.
+    """True when every non-empty cell of row 0 would be stored as a number.
 
     Row 0 of a table made by a model is a header, and a header is text. The
     exception is a table that has none: ``[["2025", "1999"], ...]`` is
@@ -2181,6 +2181,9 @@ def _first_row_is_numbers(rows: list) -> bool:
     anywhere in row 0 settles it the other way — ``["Item", "2025"]`` is a
     header whose second cell happens to read as a year, and converting that
     cell would put the year inside ``SUM(B:B)``.
+
+    Asked through the SAME rule that stores a value, so a label (``007``,
+    ``+49721``) counts as not-a-number here without a second opinion.
     """
     if not rows:
         return False
@@ -2194,7 +2197,7 @@ def _first_row_is_numbers(rows: list) -> bool:
         text = str(cell if cell is not None else "").strip()
         if not text:
             continue
-        if _label_reason(text) or _numeric_body(text) is None:
+        if _value_for_a_numeric_column(text, "")[1]:
             return False
         seen = True
     return seen
@@ -2228,14 +2231,14 @@ def _numbers_in_new_rows(rows: list) -> tuple[list, list[str]]:
         if any(isinstance(v, bool) or not isinstance(v, (int, float, str))
                for _, v in body):
             continue
-        # A label anywhere in the column keeps the whole column as sent: a
-        # postcode beside an amount is not a reason to rewrite the amount
-        # into a postcode's shape, and it is not a reason to store 007 as 7.
-        if any(_label_reason(v) for _, v in texts):
-            continue
+        # One column, one answer. Every value is asked through
+        # _value_for_a_numeric_column -- the rule every other write path
+        # uses -- and a single note means this is not a number column, so
+        # the WHOLE column is left as it was sent. A postcode beside an
+        # amount is not a reason to rewrite the amount into a postcode's
+        # shape, and it is not a reason to store 007 as 7.
         head = rows[0][col] if col < len(rows[0]) else None
-        if (head_is_data and isinstance(head, str)
-                and not _label_reason(head.strip())):
+        if head_is_data and isinstance(head, str):
             texts = [(0, head.strip()), *texts]
             head = column_letter(col + 1)
         label = _fmt(head) or column_letter(col + 1)
@@ -2245,15 +2248,11 @@ def _numbers_in_new_rows(rows: list) -> tuple[list, list[str]]:
                 f"column {label!r} was stored as TEXT, so a formula over it "
                 f"counts it as 0: {reason}. Write the values as numbers.")
             continue
-        # A whole column is converted or none of it is. One value the
-        # convention cannot read means this is a text column that happens to
-        # hold digits, not a number column with a bad row -- converting the
-        # rest would make the exceptions look like the rule.
-        if any(parse_number(v, convention) is None for _, v in texts):
+        stored = [_value_for_a_numeric_column(v, label, convention=convention)
+                  for _, v in texts]
+        if any(note for _, note in stored):
             continue
-        for i, text in texts:
-            number = _value_for_a_numeric_column(
-                text, label, convention=convention)[0]
+        for (i, _), (number, _note) in zip(texts, stored):
             rows[i][col] = int(number) if number == int(number) else number
     return rows, notes
 
