@@ -143,7 +143,7 @@ def h_emergency_stop(why: str) -> str:
 
 
 def h_clear_stop() -> str:
-    return _answer(lambda: {"cleared": guard.clear_stop()})
+    return _answer(guard.clear_stop)
 
 
 def h_review(run: str, member: str) -> str:
@@ -395,7 +395,7 @@ def run_server(argv: list[str] | None = None) -> None:
 
     @mcp.tool()
     def wave_clear_stop() -> str:
-        """Lift an emergency stop. A person's decision: do not call it on your own."""
+        """Lift an emergency stop; members the host guard stopped are queued to resume. A person's decision: do not call it on your own."""
         return h_clear_stop()
 
     @mcp.tool()

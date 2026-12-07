@@ -61,7 +61,7 @@ interpreter, a symlink or an encoding can make differ from its *act*.
   credentials, is outside every boundary described here.
 - *The model provider.* Everything the model is shown is sent to the
   provider you configured; DELFIN redacts credentials from tool results
-  (`output_guard.scrub_secrets` via `api_client._redact_tool_result`) but does
+  (`output_guard.scrub_secrets` via `scrub._redact_tool_result`) but does
   not hide workspace content from the provider.
 
 ## The layers
@@ -698,6 +698,30 @@ under either of them alone can listen on the host's interfaces.
   else (mode `allowlist`) Landlock with the network denied as far as the
   host holds it, selected with `DELFIN_AGENT_SANDBOX`; `sandbox.confinement`
   names the state applied (`net=off`, `off-tcp` or `open`).
+
+  **Forge bot.** The watcher (`forge_watch.forge_env`, `delfin-agent forge
+  watch`) reads allow-listed repositories and queues drafted answers; it
+  posts nothing. Its permission model holds before anything is queued:
+
+  - **The token stays out of the turn.** The bot's `gh` child gets
+    `GH_TOKEN` and nothing else (`forge_watch.forge_env`); the drafting
+    turn is started without it, so one injected sentence in an issue body
+    cannot become a push.
+  - **A `gh` alias cannot fire.** `GH_CONFIG_DIR` points at an empty
+    directory under the state root (`forge_watch.gh_config_dir`), so no
+    repository's or operator's config is read.
+  - **The allowlist is the boundary.** A repository not named in
+    `agent.forge_bot.allowlist` is dropped from a poll result and logged
+    (`forge_watch.log_drop`), and an empty allowlist watches nothing: a pass
+    refuses rather than falling back to whatever `--repos` names.
+  - **Injected instructions are data.** The issue body reaches the turn
+    inside an `untrusted.wrap` fence, quoted rather than obeyed.
+  - **The posture is one line, and a weaker cage refuses.**
+    `forge_watch.posture_row()` prints `forge: token store = keyring|file,
+    allowlist = N repos, cage = <mechanism>`; an
+    unattended watch whose cage is weaker than the host's strongest is
+    refused at the start (`forge_watch.posture_refusal()`, reading
+    `isolation_posture.isolation_status()`), naming the row.
 
 ### 6. The managed policy
 

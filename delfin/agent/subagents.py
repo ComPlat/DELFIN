@@ -2374,8 +2374,10 @@ class _LoadProblemRecord(dict):
         # pass refused for a phantom unknown tool is now present. The object
         # is updated in place, keeping every existing importer's reference
         # (the same contract reload_subagent_presets keeps).
-        SUBAGENT_PRESETS.clear()
-        SUBAGENT_PRESETS.update(rebuilt)
+        # And the tool schema follows (``_install_registry``). Without it
+        # the enum kept what it had before the rebuild (CI, 2026-12-06: five
+        # roles in the enum that the registry no longer held).
+        _install_registry(rebuilt)
 
     def __setitem__(self, key, value):
         # A rebuild writes through this record; it must not trigger another
@@ -2542,20 +2544,30 @@ def _build_preset_registry() -> dict[str, SubagentPreset]:
 SUBAGENT_PRESETS: dict[str, SubagentPreset] = {}
 
 
-def reload_subagent_presets() -> dict[str, SubagentPreset]:
-    """Re-scan markdown preset directories. Useful in tests + after the
-    user drops a new file into ``~/.delfin/subagents/``."""
+def _install_registry(rebuilt: dict) -> None:
+    """Make ``rebuilt`` the live registry, and the tool schema follow it.
+
+    The one place a registry is installed: at import, on
+    ``reload_subagent_presets`` and on the load-problem record's lazy
+    rebuild. The object is updated in place, so every importer's reference
+    stays live, and the subagent tool's enum is refreshed: the catalogue is
+    a module-level literal whose enum was resolved at its own import, so a
+    rebuild that skipped this offered roles the registry no longer held.
+    Three copies of these lines drifted once (2026-12-06), which is why
+    there is one."""
     SUBAGENT_PRESETS.clear()
-    SUBAGENT_PRESETS.update(_build_preset_registry())
-    # The tool schema the model is given follows the registry. Without
-    # this a preset dropped in during a session was not offered until the
-    # process restarted: the catalogue is a module-level literal whose
-    # enum was resolved at import.
+    SUBAGENT_PRESETS.update(rebuilt)
     try:
         from .tool_catalog import refresh_subagent_tool
         refresh_subagent_tool()
-    except Exception:
+    except Exception:                                   # noqa: BLE001
         pass
+
+
+def reload_subagent_presets() -> dict[str, SubagentPreset]:
+    """Re-scan markdown preset directories. Useful in tests + after the
+    user drops a new file into ``~/.delfin/subagents/``."""
+    _install_registry(_build_preset_registry())
     return SUBAGENT_PRESETS
 
 
@@ -6877,11 +6889,6 @@ __all__ = [
 # validate_preset, which is defined above this line and below its caller.
 # A preset that fails its own check does not become a type, and why is in
 # PRESET_LOAD_PROBLEMS rather than nowhere.
-SUBAGENT_PRESETS.update(_build_preset_registry())
-# ... and the schema once, now that the registry is bound: the catalogue's
-# enum was resolved at ITS import, which may have been before this.
-try:
-    from .tool_catalog import refresh_subagent_tool as _refresh_subagent_tool
-    _refresh_subagent_tool()
-except Exception:
-    pass
+# The schema follows once the registry is bound: the catalogue's enum was
+# resolved at ITS import, which may have been before this.
+_install_registry(_build_preset_registry())

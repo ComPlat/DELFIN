@@ -260,12 +260,21 @@ def test_the_envelope_limits_stay_settings(host):
     assert guard.outside_envelope().startswith("load 400")
 
 
-def test_two_ticks_outside_the_envelope_stop_everything(host):
+def test_two_ticks_outside_the_envelope_stop_everything(host, monkeypatch):
     """The duty end to end: a busy host (load 400) stops nothing; past the stop
     line no member stops on the first tick outside, the second one stops them
     and writes the hold flag."""
     M.h_start("r1", [_task("a", "sleep:30")], str(host["repo"]))
     host["alive"].add(wave.load_state("r1")["agents"]["a"]["pid"])
+    # The load is the swarm's own: its members used nine tenths of the busy
+    # CPU between the ticks (a load stop weighs whose load it is).
+    used = {"busy": 0}
+
+    def readings(trees):
+        used["busy"] += 1000
+        return used["busy"], {k: used["busy"] * 9 // 10 for k in trees}
+
+    monkeypatch.setattr(guard, "cpu_readings", readings)
     host["host"]["load1"] = 400.0
     assert guard.tick()["stopped"] is None
     assert guard.tick()["stopped"] is None
@@ -274,7 +283,7 @@ def test_two_ticks_outside_the_envelope_stop_everything(host):
     out = guard.tick()["stopped"]
     assert out["stopped"] == {"r1": ["a"]}
     assert (host["root"] / "EMERGENCY_STOPPED").exists()
-    assert guard.clear_stop() is True
+    assert guard.clear_stop()["cleared"] is True
 
 
 def test_an_in_envelope_host_is_not_stopped(host):
