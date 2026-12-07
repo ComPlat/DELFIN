@@ -317,6 +317,7 @@ def list_entries(worktree, rel_dir) -> list[tuple[str, str]]:
         return []
 
 
+
 def mkdir(worktree, rel) -> None:
     """Make the directory ``rel`` below ``worktree`` (parents too), each
     component a real directory. An existing link or file in its place

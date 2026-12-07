@@ -175,7 +175,8 @@ _NESTED_LIMIT = 50
 _NESTED_BUDGET_MARK = "\x00nested-scan-incomplete"
 
 
-def nested_repo_roots(wt) -> list[str]:
+
+def nested_repo_roots(wt, *, budget: int | None = None) -> list[str]:
     """The directories BELOW the root of ``wt`` that are themselves a git
     repository: another worktree, a clone, a nested repository, a bare
     repository, a git directory ``GIT_DIR=`` pointed somewhere.
@@ -222,6 +223,7 @@ def nested_repo_roots(wt) -> list[str]:
     """
     from . import member_files
 
+    left = _NESTED_BUDGET if budget is None else budget
     out: list[str] = []
     tried = 0
     exhausted = False
@@ -987,7 +989,7 @@ def advance(run: str, busy: set | None = None, *, start_real_run=None,
                 _mark(run, tid, "dirty_resumed", "\n".join(loose) + "\n")
                 wave.record(run, "dirty_resume", tid, files=loose[:50], n=len(loose))
                 try:
-                    got = wave.resume(run, tid, _dirty_note(loose),
+                    got = wave.resume(run, tid, _dirty_note(loose, wt),
                                       wait_max_s=_stage_wait_s())
                 except wave.WaitTimeout:
                     # Without the resume the note never reached the member;
