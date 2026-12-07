@@ -989,7 +989,7 @@ def advance(run: str, busy: set | None = None, *, start_real_run=None,
                 _mark(run, tid, "dirty_resumed", "\n".join(loose) + "\n")
                 wave.record(run, "dirty_resume", tid, files=loose[:50], n=len(loose))
                 try:
-                    got = wave.resume(run, tid, _dirty_note(loose, wt),
+                    got = wave.resume(run, tid, _dirty_note(loose),
                                       wait_max_s=_stage_wait_s())
                 except wave.WaitTimeout:
                     # Without the resume the note never reached the member;

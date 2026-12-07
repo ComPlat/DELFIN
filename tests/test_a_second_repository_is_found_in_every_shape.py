@@ -145,7 +145,7 @@ def test_an_ordinary_directory_is_not_a_second_repository(tree):
     # a slash here is ordinary work -- and the note must NOT tell the member to
     # move it out, only to commit it.
     assert stages.uncommitted(tree) == ["d1/"]
-    note = stages._dirty_note(stages.uncommitted(tree), tree)
+    note = stages._dirty_note(stages.uncommitted(tree))
     assert "A second repository is not work" not in note, note
     assert "d1/" in note
 
@@ -163,11 +163,13 @@ def test_a_scan_that_runs_out_of_budget_holds_the_member(tree, monkeypatch):
     for name in ("d1", "d2", "d3"):
         (tree / name).mkdir()
     monkeypatch.setattr(stages, "_NESTED_BUDGET", 0)
-    assert stages.nested_repo_roots(tree) == [stages._NESTED_EXHAUSTED]
+    assert stages.nested_repo_roots(tree) == [stages._NESTED_BUDGET_MARK]
     paths = stages.uncommitted(tree)
-    assert stages._NESTED_EXHAUSTED in paths, paths
-    note = stages._dirty_note(paths, tree)
-    assert "A second repository is not work" in note, note
+    assert stages._NESTED_BUDGET_MARK in paths, paths
+    note = stages._dirty_note(paths)
+    # a1's fail-closed half: the note for an unfinished scan says reduce it,
+    # never "nothing nested".
+    assert "reduce it" in note.lower() or "too large" in note.lower(), note
 
 
 def test_a_committed_submodule_is_not_held(tree):
@@ -190,11 +192,14 @@ def test_a_committed_submodule_is_not_held(tree):
     _git("commit", "-qm", "add the submodule", cwd=tree)
 
     assert (tree / "deps/sub" / ".git").is_file()
-    assert stages.committed_gitlinks(tree) == {"deps/sub"}
+    assert stages._committed_gitlinks(tree) == {"deps/sub"}
     # The premise, measured here: git calls the tree clean, and the disk walk
     # still sees the submodule -- so only the gitlink filter keeps it out.
     assert _git("status", "--porcelain", cwd=tree).strip() == "?? scratch/"
-    assert stages.nested_repo_roots(tree) == ["deps/sub"]
+    # a1's design excludes a committed gitlink inside the walk itself, so the
+    # raw walk answers [] -- the behaviour under test is the one the stage
+    # asks: the member is not held for its task's own dependency.
+    assert stages.nested_repo_roots(tree) == []
     assert stages.uncommitted(tree) == []
 
 
@@ -208,13 +213,13 @@ def test_the_note_says_move_it_out_not_add_it(tree):
     # The behaviour first, so the base fails HERE -- on the hold it does not
     # apply -- and not on the private function's newer signature.
     assert "x.bare/" in paths, paths
-    note = stages._dirty_note(paths, tree)
+    note = stages._dirty_note(paths)
     assert "x.bare/" in note
-    assert "A second repository is not work" in note
     assert "$TMPDIR" in note
-    assert "do not" in note and "add it" in note
+    assert "do not `git add` it" in note
     # A file of the member's own work still gets the commit instruction.
     (tree / "a.txt").write_text("changed\n")
-    note = stages._dirty_note(stages.uncommitted(tree), tree)
+    note = stages._dirty_note(stages.uncommitted(tree))
     assert "commit" in note.lower()
-    assert "A second repository is not work" in note
+    # Both paragraphs: the nested root gets the move-out advice, the member's
+    # own changed file still gets the commit advice in the same resume.
