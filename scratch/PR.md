@@ -152,52 +152,48 @@ measuring copy, so the duty could not see it. Nothing a lander can write fixes
 that: the measuring copy is the side the rules forbid a lander to reach, which
 is the point of the separation.
 
-That is why the fix ships two ways — applied here (`da700b39b`) for when the
-installed copy catches up, and written out as `scratch/landcheck-parent.patch`
-(four hunks, 60 lines, against the installed
-`delfin/agent/swarm/landcheck.py`) for a person to apply to the harness itself.
+That is why this branch first carried the fix itself (`da700b39b`) and also
+wrote it out as `scratch/landcheck-parent.patch` (four hunks, 60 lines).
 
-It is fixed where the defect is, because the file is one the landing harness
-runs and not one this package may change:
+**`origin/main` has since fixed the same defect upstream** (PR #1093, *"the
+merged tree carries its history"*), so this branch's copy conflicted with it.
+Upstream's is the stronger fix and this bundle takes it whole:
 
-- `scratch/landcheck-parent.patch` — `worktree_of_tree` takes the base commit
-  and passes it as the made commit's parent (`commit-tree <tree> -p <base>`),
-  so both sides of the comparison see the same history. Three call sites pass
-  `result["merged"]["base_sha"]`.
-- `tests/test_the_land_test_merged_side_has_history.py` — the test for it, in
-  `tests/` so it ships with the PR and is not part of the patch.
-
-**The patch needs applying to the installed harness; this branch already has
-it as `da700b39b`.** Measured, on a
-copy of `origin/main` with this test file added:
-
-| tree | command | result |
+| | this branch's version | upstream's version |
 |---|---|---|
-| `origin/main` + this test, patch **not** applied | `PYTHONPATH=. python3 -m pytest -q tests/test_the_land_test_merged_side_has_history.py` | **RED: 2 failed** — `TypeError: worktree_of_tree() takes 3 positional arguments but 4 were given` |
-| the same, patch applied (`git apply landfix.patch`) | the same command | **GREEN: 2 passed** |
+| signature | `worktree_of_tree(repo, tree, dest, base)` | `worktree_of_tree(repo, tree, dest, parents=())` |
+| parents | the base only | **base and the bundle's head**, via `_merged_parents` |
+| shape | a single-parent commit | the merge commit the bundle actually becomes on main |
 
-And the fix itself, driven on the real repository: the patched
-`worktree_of_tree` made a commit whose `git cat-file -p` names
-`parent bbb8f58711a3…` (the base), against the unpatched code's commit with no
-parent line at all. On a merged-side tree built the fixed way,
-`git rev-parse HEAD~1` resolves and `git log -- delfin/define.py | wc -l`
-prints **121**; the five cases then run **38 passed, 1 skipped** on that tree
-where they had been 5 failed.
+`delfin/agent/swarm/landcheck.py` is now **byte-identical to `origin/main`**
+(`git diff origin/main HEAD -- delfin/agent/swarm/landcheck.py` is empty), so
+the patch is superseded and deleted rather than shipped. What this bundle keeps
+is the thing upstream did not land:
 
-`git apply --check` on the patch against this branch's HEAD passes.
+- `tests/test_the_land_test_merged_side_has_history.py` — upstream ships no test
+  of the history property itself. This one fails on a `commit-tree` without
+  `-p` (`cat-file -p` names no parent, `HEAD~1` does not resolve) and checks
+  `git log -- <file>` reaches the real history. It was **RED on `origin/main`
+  before this branch's first fix (2 failed, `TypeError: worktree_of_tree()
+  takes 3 positional arguments but 4 were given`)** and is green now.
+- Two callers in `tests/test_the_harness_runs_the_landers_self_check.py` moved
+  to the new signature. They were mine and passed one parent — and a bare
+  string where a tuple is iterated is walked character by character
+  (`RuntimeError: git commit-tree failed: 'fatal: not a valid object name b'`).
+  They now pass both parents and assert both.
 
-**The fix is applied on this branch** (`delfin/agent/swarm/landcheck.py`), not
-left as a patch: it applies cleanly there, so the patch is superseded and is
-kept only as the standalone diff of what changed. `worktree_of_tree` now takes
-the base and passes it as the parent, and three call sites pass
-`result["merged"]["base_sha"]`.
+Measured after the merge: `git merge-tree --write-tree HEAD origin/main` is
+clean; the merge commit has two parents (`git rev-list --parents -n 1 HEAD`
+prints three fields); on a merged-side tree built the fixed way `git rev-parse
+HEAD~1` resolves and `git log -- delfin/define.py | wc -l` prints **121**, and
+the five cases run **38 passed, 1 skipped** where they had been 5 failed.
 
 Its own suites, on this branch:
 
 | suite | result |
 |---|---|
 | `tests/test_the_land_test_merged_side_has_history.py` | **2 passed** |
-| `tests/test_a_deny_rule_sees_every_command_in_the_line.py`, `test_rt_39_the_gate_does_not_read_the_branch_pytest_config.py`, `test_rt_40_the_gate_covers_the_suites_that_pin_it.py`, `test_the_land_gate_cannot_be_final_without_a_clean_result.py`, `test_the_land_test_merged_side_has_history.py`, `test_the_harness_runs_the_landers_self_check.py` (the six that consume `landcheck`) | **240 passed, 1 failed** |
+| `tests/test_a_deny_rule_sees_every_command_in_the_line.py`, `test_rt_39_the_gate_does_not_read_the_branch_pytest_config.py`, `test_rt_40_the_gate_covers_the_suites_that_pin_it.py`, `test_the_land_gate_cannot_be_final_without_a_clean_result.py`, `test_the_land_test_merged_side_has_history.py`, `test_the_harness_runs_the_landers_self_check.py` (the six that consume `landcheck`), **after the merge with current main** | **241 passed, 1 failed** — the same bwrap case |
 | those six **plus** the bundle's own (`test_ofc_shapes_are_graded.py`, `test_office_benchmark_tasks.py`, `test_the_bench_summary_counts_script_fallbacks.py`, `test_every_capability_is_measured.py`, `test_every_task_that_writes_writes_where_it_belongs.py`) | **302 passed, 1 failed** — the same bwrap case |
 
 The one failure is **this cage, not the branch**:
