@@ -1212,9 +1212,8 @@ def signers_refusal(wt: Path, base: str) -> str:
 
 
 def _harness_secrets() -> tuple[list[str], bool]:
-    """``(values, complete)``: every credential this harness holds
-    (``web_tools._known_secret_values``) and whether every store could be
-    READ.
+    """``(values, complete)``: every credential this harness holds and
+    whether every store could be READ -- from ONE read of the stores.
 
     The two are one answer and not two, because the caller's question is a
     security decision: an empty list means "nothing to find" for a store that
@@ -1222,12 +1221,23 @@ def _harness_secrets() -> tuple[list[str], bool]:
     and only ``complete`` tells them apart. Returning the list alone -- what
     the first version of this check did -- made an unreadable store read as a
     clean branch, i.e. it failed OPEN on precisely the store whose value no
-    shape check can catch. Never raises, never printed.
+    shape check can catch.
+
+    Asked as two lookups it also failed open, one step later: the values came
+    from one read and ``complete`` from another, so a store that changed
+    between them handed this caller the values of one store and the
+    completeness of the other. Measured on the base with a store unreadable
+    during the first lookup and readable for the second: an empty value list with
+    ``complete`` True
+    (tests/test_hsr_one_read_of_the_held_secrets.py). ``web_tools`` makes the
+    one call (``credentials.held_secret_values_complete``) and its answer
+    carries the reason in ``problem``. Never raises, never printed.
     """
     try:
-        from delfin.agent.web_tools import _known_secret_values, _secret_lookup_complete
-        values = [s for s in _known_secret_values() if isinstance(s, str) and s]
-        return values, bool(_secret_lookup_complete())
+        from delfin.agent.web_tools import _known_secret_values
+        held = _known_secret_values()
+        values = [s for s in held if isinstance(s, str) and s]
+        return values, not getattr(held, "problem", "")
     except Exception:
         return [], False
 

@@ -100,9 +100,6 @@ _LOG_LOCK = threading.Lock()
 #: ``prev`` of the first line of a log that continues nothing.
 GENESIS = "0" * 64
 _NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
-# Set after the first failed write of this process: one event, not one
-# per record (a full disk would otherwise flood the panel).
-_WRITE_FAILURE_NOTED = False
 
 
 def _default_log_path() -> Path:
@@ -382,13 +379,19 @@ def _note_event(kind: str, detail: str) -> None:
 
 
 def _note_write_failure(path: Path, exc: BaseException) -> None:
-    global _WRITE_FAILURE_NOTED
-    if _WRITE_FAILURE_NOTED:
-        return
-    _WRITE_FAILURE_NOTED = True
-    _note_event("audit_write_failed",
-                f"{path}: {type(exc).__name__}: {exc}. Records of this "
-                "process are not in the audit log until it can be written.")
+    """Name a log this process cannot write -- once per (path, error type).
+
+    The once-flag this module kept (``_WRITE_FAILURE_NOTED``) was a
+    process-global boolean BESIDE ``security_events.record_once``, which
+    exists for exactly this. Keyless, it suppressed every failure after the
+    first: a second log that could not be written raised no event at all, so
+    the panel showed one broken destination where there were two
+    (tests/test_hsr_a_failed_write_is_noted_per_kind.py). The key names the
+    log and the error type, as ``record_once``'s does.
+    """
+    _note_once((str(path), type(exc).__name__),
+               f"{path}: {type(exc).__name__}: {exc}. Records of this "
+               "process are not in the audit log until it can be written.")
 
 
 def append(
@@ -406,8 +409,8 @@ def append(
     their value. The record becomes the next link of the hash chain
     (``prev``; see the module docstring). A failure never blocks or
     breaks the tool path it observes, and is not silent either: the
-    first one of a process records a blocked ``audit_write_failed``
-    security event.
+    first one per log and error type records a blocked
+    ``audit_write_failed`` security event.
     """
     path = Path(log_path or _default_log_path())
     now = _now()
