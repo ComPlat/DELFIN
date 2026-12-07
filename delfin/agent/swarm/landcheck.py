@@ -245,13 +245,63 @@ def changed_paths(wt, base: str, rev: str = "HEAD") -> list[str]:
     ref for a replay of a landed branch (which is how the real branches the deep
     review refused are measured without checking them out).
     """
-    return sorted(_git(["diff", "--name-only", f"{base}...{rev}"], wt).stdout.split())
+    # ``-z``: a path with a space, a tab or a non-ASCII letter (which git
+    # quotes otherwise) is still one path. A diff git refused is not "the
+    # bundle changes nothing": every selection built on it would be empty.
+    got = _git(["diff", "--name-only", "-z", f"{base}...{rev}"], wt)
+    if got.returncode != 0:
+        raise RuntimeError(f"git diff {base}...{rev} failed: "
+                           f"{(got.stderr or '')[-200:]!r}")
+    return sorted(p for p in (got.stdout or "").split("\0") if p)
 
 
 def product_files(wt, base: str, rev: str = "HEAD") -> list[str]:
     """The ``.py`` files the bundle changes that are not tests: what it ships."""
     return [f for f in changed_paths(wt, base, rev)
             if f.endswith(".py") and not f.startswith("tests/")]
+
+
+def _sources_at(wt, rev: str, paths=None) -> dict[str, str]:
+    """``{path: source}`` of the product ``.py`` files under ``delfin/`` at ``rev``.
+
+    Read through :func:`delfin.agent.quality.rev_blobs`, the one reader of a
+    revision's files. ``paths`` narrows the set; a path that does not exist at
+    ``rev`` is simply absent.
+    """
+    from delfin.agent.quality import rev_blobs
+    want = None if paths is None else set(paths)
+    keep = lambda p: (p.startswith("delfin/") and p.endswith(".py")
+                      and "/tests/" not in p and (want is None or p in want))
+    return {p: data.decode("utf-8", "replace") for p, data in rev_blobs(wt, rev, keep)}
+
+
+def prior_art(wt, base: str, rev: str = "HEAD") -> list[dict]:
+    """The definitions main already has that the bundle's new ones resemble.
+
+    See :mod:`delfin.agent.swarm.prior_art`. A definition the bundle removes
+    from main is a move, not prior art for the one it adds.
+    """
+    from . import prior_art as pa
+    changed = [p for p in product_files(wt, base, rev) if p.startswith("delfin/")]
+    if not changed:
+        return []
+    before = _sources_at(wt, base)
+    after = _sources_at(wt, rev, changed)
+    existing: dict[str, dict] = {}
+    for path, src in before.items():
+        for q, d in pa.definitions(path, src).items():
+            existing[f"{path}::{q}"] = d
+    added: dict[str, dict] = {}
+    gone: set[str] = set()
+    for path in changed:
+        now = pa.definitions(path, after.get(path, ""))
+        was = pa.definitions(path, before.get(path, ""))
+        added.update({f"{path}::{q}": d for q, d in now.items() if q not in was})
+        gone.update(f"{path}::{q}" for q in was if q not in now)
+    # A definition the bundle deletes is not one it could have reused: a
+    # name that leaves one module and arrives in another moved, and one
+    # renamed in place was renamed.
+    return pa.candidates(added, existing, frozenset(gone))
 
 
 def added_or_changed_tests(wt, base: str, rev: str = "HEAD") -> list[str]:
@@ -287,6 +337,39 @@ def check_base(base) -> str:
     if not ref or ref.startswith("-") or not BASE_REF.match(ref):
         raise ValueError(f"not a git ref: {ref!r}")
     return ref
+
+
+def resolve_base(wt, base: str = "origin/main", *, run: str = "",
+                 repo=None) -> dict:
+    """Validate ``base`` and resolve it to ONE commit in the operator's repo.
+
+    Input: the member's worktree, the ref the harness chose, the run/member it
+    belongs to (``""`` for a person's own checkout) and optionally the
+    OPERATOR's repository when the caller already knows it (``repo``, default
+    :func:`operator_repo`: the run's ``state["repo"]``). Output:
+    ``{"ok", "ref", "repo", "sha", "refreshed", "why"}`` -- ``sha`` the commit
+    every later git call of the duty is handed, ``refreshed`` the
+    :func:`refresh_base` answer for the sentences that report a stale base.
+
+    ONE call per duty, shared by both halves of it. ``test_duty`` and
+    ``land_check`` used to fetch separately -- two fetches of the same ref
+    seconds apart, and with them two chances to disagree about what base the
+    duty measured. ``ok`` False with an empty ``sha`` means the ref never
+    resolved: the caller REFUSES rather than falling back to the name, because
+    the name reaches git in the MEMBER's worktree, whose ``config.worktree`` the
+    member writes (``wave._launch`` turns that on). Raising ``ValueError`` is
+    reserved for a ref that is not a ref at all (:func:`check_base`).
+    """
+    ref = check_base(base)
+    where = Path(repo) if repo is not None else operator_repo(run, wt)
+    refreshed = refresh_base(where, ref)
+    sha = str(refreshed.get("sha") or "")
+    out = {"ok": bool(sha), "ref": ref, "repo": str(where), "sha": sha,
+           "refreshed": refreshed, "why": ""}
+    if not sha:
+        out["why"] = (f"{ref} did not resolve to a commit "
+                      f"({refreshed.get('why') or 'no reason given'})")
+    return out
 
 
 def record_path(run: str, tid: str):
@@ -966,6 +1049,68 @@ def not_red_reasons(worktree, nodes) -> dict[str, str]:
     return got
 
 
+def waived(result: dict, worktree) -> None:
+    """Drop the findings a person WAIVED in ``scratch/PR.md``, with their reason.
+
+    A finding is waived by a line that NAMES it and gives a reason after it --
+    the same shape :func:`not_red_reasons` reads for a test that is green on the
+    base, because it is the same act: a person decides something the gate cannot
+    measure, and says which one and why.
+
+    The name is the finding's own anchor: ``delfin/agent/sandbox.py:118`` for a
+    handler, the node id for a test, the shipped path for an evidence file. A
+    line naming it needs at least four characters of reason after the anchor;
+    a bare mention waives nothing. Nothing judges the reason -- it is recorded
+    in ``result["waived"]`` so the report shows what was waived and by what
+    sentence, and the person reading it can argue with that sentence.
+
+    This exists because ``blocking_findings`` used to PROMISE it ("a person may
+    waive it with a reason line in scratch/PR.md") when no code read such a
+    line: a promise a gate cannot keep is how a lander learns the gate's
+    sentences are decoration. Implemented here, or not promised at all.
+    """
+    from . import member_files
+    try:
+        text = member_files.read_text(worktree, "scratch/PR.md", limit=1 << 20)
+    except OSError:
+        return
+    wavers: dict[str, str] = {}
+    for line in text.splitlines():
+        for anchor in _finding_anchors(line):
+            said = line[line.find(anchor) + len(anchor):].lstrip(" \t:—-–,;")
+            if len(said.strip()) >= 4:
+                wavers.setdefault(anchor, " ".join(said.split())[:200])
+    if not wavers:
+        return
+    kept: list[str] = []
+    for line in result.get("findings") or []:
+        hit = next((a for a in wavers if a in line), "")
+        if hit:
+            result.setdefault("waived", []).append(
+                {"finding": line, "anchor": hit, "reason": wavers[hit]})
+            continue
+        kept.append(line)
+    result["findings"] = kept
+    result["ok"] = not kept
+
+
+#: The shapes a finding's anchor takes: ``path:line`` (a handler, a text rule,
+#: a machine read), a pytest node id, a shipped path. Deliberately narrow -- an
+#: anchor that matches everything would waive everything.
+_ANCHOR = re.compile(r"\b[\w./-]+\.(?:py|json|md|txt|ya?ml)(?::\d+)?"
+                     r"(?:::[A-Za-z_][\w.]*)?")
+
+
+def _finding_anchors(line: str) -> list[str]:
+    """Every anchor spelling a ``scratch/PR.md`` line could waive, in order."""
+    seen: list[str] = []
+    for m in _ANCHOR.finditer(line):
+        hit = m.group(0)
+        if hit not in seen:
+            seen.append(hit)
+    return seen
+
+
 def _head(wt) -> str:
     """The commit the measurement is about: the bundle's HEAD, or ""."""
     try:
@@ -1001,7 +1146,7 @@ def removed_invariants(wt, base: str, rev: str = "HEAD") -> list[str]:
 
 
 # ---------------------------------------------------------------------------
-# The five classes behind most failed reviews (20 deep reviews, 2026-12-05/06).
+# The classes behind most failed reviews (20 deep reviews, 2026-12-05/06).
 #
 # Each is one function here and one line in ``blocking_findings``. They are
 # selections and AST reads on the bundle -- deterministic, no model judgement,
@@ -1009,6 +1154,25 @@ def removed_invariants(wt, base: str, rev: str = "HEAD") -> list[str]:
 # cage cannot be built. A check that cannot read what it needs RAISES, and
 # ``run`` turns that into a blocking "NOT MEASURED" finding: a gate that could
 # not look must never read as a gate that found nothing.
+#
+# TWO OF THE FIVE ARE NOT HERE, on purpose. The fail-open handler check and the
+# host-read check below were written as whole-file AST reads of the bundle's
+# changed modules, and each duplicated a repo-wide ratchet that already existed
+# and was stricter: tests/test_no_silent_fail_open_in_a_security_module.py (a
+# down-only census over 50 modules that honours a `# best-effort:` marker and
+# plants its own defect), and
+# tests/test_a_test_is_bound_to_delfin_not_to_a_machine.py (a shrinking pin
+# over every test file). The copies held 5 of the last 6 merged bundles: on
+# #1089 they named 347 handlers the census's marker exempts -- the scrub
+# module's deliberate best-effort reads -- and a check that holds legitimate
+# bundles is worse than none, because the next finder is believed less. The
+# two ratchets are named in ``land.INVARIANT_SUITES`` instead, so the land duty
+# runs them on the MERGED tree and on the base as its control -- which the
+# copies, being diff-limited selections, never did.
+#
+# EVERY REMAINING CHECK READS THE WHOLE FILE IT NAMES, and its finding is
+# anchored on a line the bundle ADDED: an old handler, an old decision or an
+# old test that the bundle merely touched the file of is not the bundle's.
 # ---------------------------------------------------------------------------
 
 #: The names a result/verdict/record/report file is recognised by (class 1).
@@ -1023,163 +1187,6 @@ VERDICT_NAME = re.compile(
 #: directory -- the harness never reads it for a verdict -- and a fixture under
 #: ``tests/`` named like a result is the same act one directory over.
 EVIDENCE_DIRS = ("scratch/", "tests/", "tests/fixtures/")
-
-#: The value an ``except`` handler returns when it fails OPEN: the caller sees
-#: "allowed", "nothing to report", "no findings". ``pass`` alone is not on this
-#: list; a handler whose body is only ``pass`` fails open just as hard, and it
-#: is caught by :func:`_handler_falls_through` instead.
-_ALLOW_SHAPED: tuple = (True, "", None, "allow", "allowed", "ok", "pass")
-
-
-def _drops_to_allow(node, depth: int = 0) -> bool:
-    """Whether ``node``'s own body hands an allow-shaped value back to its caller.
-
-    Recursive over ``if``/``else`` and ``try``/``finally`` so that the three
-    ordinary ways of writing the bug are all seen: ``return True``,
-    ``return "" if ... else False``, and ``try: ... finally: return None``.
-    A ``raise`` is the opposite -- it fails closed -- and is not followed.
-    """
-    if depth > 8 or node is None:
-        return False
-    if isinstance(node, ast.Return):
-        return isinstance(node.value, ast.Constant) and node.value.value in _ALLOW_SHAPED
-    for field in ("body", "orelse", "finalbody"):
-        for child in getattr(node, field, None) or []:
-            if _drops_to_allow(child, depth + 1):
-                return True
-    if isinstance(node, ast.If):
-        return _drops_to_allow(node.test, depth + 1)
-    return False
-
-
-def _handler_falls_through(handler, func) -> bool:
-    """Whether an ``except`` handler leaves the function on its normal path.
-
-    An ``except`` whose body is only ``pass`` (or only a logging call) does not
-    decide anything: the function keeps going and whatever the next statement
-    allows is now an ALLOW decided by an error. A handler that ends in
-    ``raise`` -- bare or re-raised -- fails closed and is what the security
-    modules are supposed to do.
-    """
-    body = list(handler.body)
-    # A handler that ends the call -- ``return``, ``raise``, ``break``,
-    # ``continue`` -- does not reach the code after it, so nothing later in the
-    # function is allowed BY THE ERROR. (Measured on the three real landers: a
-    # first version treated every such handler as a fall-through and reported
-    # 97 and 32 findings, nearly all of them ``return (None, 'reason')`` -- the
-    # fail-CLOSED shape, named as the defect. A check that cries wolf on the
-    # correct pattern is worse than no check: nobody reads 97 findings.)
-    if body and isinstance(body[-1], (ast.Return, ast.Raise, ast.Break,
-                                      ast.Continue)):
-        return False
-    for stmt in body:
-        if isinstance(stmt, (ast.Pass, ast.Expr)):
-            # ``pass`` or a note (log/print): no decision, the function goes on.
-            continue
-        # Anything else is a real statement: it either decides inside the
-        # handler or ends it, and neither is the fall-through this looks for.
-        return False
-    # ``pass`` everywhere, or notes only: the function continues past the
-    # handler. Narrow handlers (``except OSError``) are let through here and
-    # caught by the caller's bare-handler rule only when they allow too.
-    return True
-
-
-def fail_open_handlers(wt, base: str, rev: str = "HEAD") -> list[dict]:
-    """Class 2: ``except`` handlers in changed security-relevant modules.
-
-    Input: the worktree, its base, the bundle's tip. Output: one dict per
-    handler that fails OPEN -- ``{file, line, kind, handler}``, ``kind`` "allow"
-    for a body that returns an allow-shaped value and "pass" for one that
-    leaves the function on its normal path (``pass``, a log line, or a
-    ``return`` of nothing at all in a function whose next statement allows).
-
-    Only modules in :data:`SECURITY_RELEVANT_MODULES` are read: in a UI module a
-    ``return ""`` on a failed decode is not a decision, and reporting it would
-    bury the ones that are.
-
-    AST, not grep: the text ``except Exception:`` appears in this module and in
-    a dozen correct ones, and the question is only ever what the body does.
-    A file that cannot be parsed RAISES (``SyntaxError``) -- an unreadable
-    security module is not a module that passed.
-    """
-    out: list[dict] = []
-    for path in product_files(wt, base, rev):
-        if not _security_relevant(path):
-            continue
-        data = _source(wt, path, rev)
-        try:
-            tree = ast.parse(data.decode("utf-8", "surrogateescape"), filename=path)
-        except SyntaxError as exc:
-            raise RuntimeError(f"{path} cannot be parsed to look for a fail-open "
-                               f"handler ({exc})")
-        for func in ast.walk(tree):
-            if not isinstance(func, _TEST_DEF + (ast.Lambda,)):
-                continue
-            handlers = [n for n in ast.walk(func) if isinstance(n, ast.ExceptHandler)]
-            for h in handlers:
-                if _drops_to_allow(h):
-                    out.append({"file": path, "line": h.lineno, "kind": "allow",
-                                "handler": _handler_text(h)})
-                elif _handler_falls_through(h, func):
-                    out.append({"file": path, "line": h.lineno, "kind": "pass",
-                                "handler": _handler_text(h)})
-    return sorted(out, key=lambda d: (d["file"], d["line"], d["kind"]))
-
-
-def _handler_text(handler) -> str:
-    """The handler's source, one line, for a person to read in the finding."""
-    try:
-        return ast.unparse(handler)[:160]
-    except Exception:
-        return f"except at line {handler.lineno}"
-
-
-#: Calls that read THIS machine rather than DELFIN. ``os.getloadavg``/``/proc``
-#: are the load of the host the test runs on; a bare ``socket`` connection
-#: reaches a service; ``Path.home()`` is one developer's disk. A test may use
-#: them behind a fixture that pins the value -- the finding is a test that
-#: reads them directly, because then the assertion is about the host.
-_MACHINE_CALLS = (
-    ("os", "getloadavg"), ("os", "uname"), ("platform", "platform"),
-    ("socket", "create_connection"), ("socket", "socket"),
-    ("socket", "gethostname"), ("multiprocessing", "cpu_count"),
-    ("os", "cpu_count"), ("os", "sched_getaffinity"),
-)
-_MACHINE_PATHS = ("/proc/", "/sys/", "/etc/os-release", "/etc/hostname")
-#: How a test pins what would otherwise be the machine's answer.
-_FIXTURE = ("monkeypatch.setattr", "monkeypatch.setenv", "mocker.patch",
-            "tmp_path", "monkeypatch.delenv")
-
-
-def _machine_reads(tree) -> list[int]:
-    """Line numbers of calls in ``tree`` that read the host, unless pinned."""
-    hits: list[int] = []
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call):
-            continue
-        attr = node.func
-        # os.getloadavg() / socket.create_connection(...)
-        if isinstance(attr, ast.Attribute) and isinstance(attr.value, ast.Name):
-            pair = (attr.value.id, attr.attr)
-            if pair in _MACHINE_CALLS:
-                hits.append(node.lineno)
-        # Path.home() -- one developer's disk
-        if (isinstance(attr, ast.Attribute) and attr.attr == "home"
-                and isinstance(attr.value, ast.Name)):
-            hits.append(node.lineno)
-        for arg in list(node.args) + [k.value for k in node.keywords]:
-            if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
-                if any(p in arg.value for p in _MACHINE_PATHS):
-                    hits.append(node.lineno)
-    return sorted(set(hits))
-
-
-def _pinned(tree) -> bool:
-    """Whether the test file pins the machine's answer somewhere in it."""
-    text = ast.unparse(tree) if hasattr(ast, "unparse") else ""
-    return any(m in text for m in _FIXTURE)
-
 
 def _imported_modules(tree) -> set[str]:
     """The dotted module names a file imports, from every import shape."""
@@ -1215,8 +1222,9 @@ def product_untouched_tests(wt, base: str, rev: str = "HEAD") -> list[dict]:
     """Class 3: an added test that never calls into a changed product module.
 
     Input: the worktree, its base, its tip. Output: one dict per added test
-    file that (a) imports none of the bundle's changed product modules AND
-    (b) calls nothing those modules define -- ``{file, line, kind, detail}``.
+    file that imports none of the bundle's changed product modules AND calls
+    nothing those modules' ADDED definitions define --
+    ``{file, line, kind, detail}``.
 
     The rule is about the DIFF's own modules: a test that only exercises a
     module the bundle did not change measures code that is not in review. A
@@ -1224,29 +1232,78 @@ def product_untouched_tests(wt, base: str, rev: str = "HEAD") -> list[dict]:
     if the call happens three helpers deep, because the import is what binds
     the test to the module. A test file the bundle does NOT add is never
     reported -- it is not this bundle's claim.
+
+    Two selections, both on the bundle's ADDED lines:
+
+    * a product module is ``offered`` by the names it defines ON AN ADDED LINE
+      -- a bundle that inserts a comment above an existing helper has not made
+      that helper reviewable, and reading the whole file counted every
+      function a touched file already had (``api_client.py`` alone: 318);
+    * a product file the bundle DELETES offers nothing and is skipped before
+      it is read: reading it raised "cannot be read", which turned into an
+      unfixable NOT MEASURED on every bundle that removed a module;
+    * an added test that READS the tree (:func:`_walks_the_tree`) is not a
+      test of nothing: a repo-wide scanner or a subprocess that runs the
+      product consumes a change to the tree without importing its module;
+    * a test that drives a ``tests/`` HELPER which walks the tree or runs a
+      subprocess is a consumer too (``imported_test_helper_reads_the_tree``):
+      measured on #1113, which main landed, where an added test drives the
+      product through ``tests/injection_suite`` and no import names a module
+      the bundle changed. ``land.consuming_tests`` cannot answer this -- it
+      selects every ADDED test by construction, so using it here would waive
+      the whole class.
+
+    The host-read half of this class is NOT here: it duplicated
+    ``tests/test_a_test_is_bound_to_delfin_not_to_a_machine.py``, which pins
+    every test file against a shrinking baseline instead of guessing which
+    calls in one added file "read the machine".
     """
     changed = product_files(wt, base, rev)
     if not changed:
         return []
+    fresh = _new_paths(wt, base, rev)
+    added = added_lines(wt, base, rev)
     # The names a changed module offers: what a test could call it by.
     offered: dict[str, set[str]] = {}
     dotted: set[str] = set()
     for path in changed:
-        data = _source(wt, path, rev)
+        lines = added.get(path) or set()
+        if not lines and path not in fresh:
+            continue                        # touched, but it adds nothing here
+        try:
+            data = _source(wt, path, rev)
+        except (RuntimeError, OSError):
+            continue                        # DELETED by the bundle: nothing to offer
         try:
             tree = ast.parse(data.decode("utf-8", "surrogateescape"), filename=path)
         except SyntaxError as exc:
             raise RuntimeError(f"{path} cannot be parsed to see what it offers "
                                f"({exc})")
+        whole = path in fresh               # every line of a new file is added
+        keep = (lambda node: whole or getattr(node, "lineno", None) in lines)
         names = {n.name for n in tree.body
-                 if isinstance(n, _TEST_DEF + (ast.ClassDef,))}
+                 if isinstance(n, _TEST_DEF + (ast.ClassDef,)) and keep(n)}
         names |= {t.id for n in tree.body
-                  if isinstance(n, ast.Assign)
+                  if isinstance(n, ast.Assign) and keep(n)
                   for t in n.targets if isinstance(t, ast.Name)}
+        if not names:
+            continue
         offered[path] = names
-        mod = path[:-3].replace("/", ".")          # delfin.agent...land
-        dotted.add(mod)
-        dotted.add(mod.rpartition(".")[2])         # land
+    # The modules a test can BIND to: every changed module that still exists,
+    # whether or not the bundle adds a definition to it (a line changed inside
+    # an existing function is still a change a test consumes by importing it).
+    for path in changed:
+        if path in _new_paths(wt, base, rev) or (added.get(path) or set()):
+            mod = path[:-3].replace("/", ".")      # delfin.agent...land
+            dotted.add(mod)
+            dotted.add(mod.rpartition(".")[2])     # land
+    if not dotted:
+        return []
+    # The harness's own answer to "does this test consume the change":
+    # ``land.consuming_tests`` selects by import, by dotted name and by the
+    # file's own text, and it already knows the spellings this check would
+    # otherwise be guessing at. A second, narrower answer beside it can only
+    # disagree, and did (a test driving the product through a helper module).
     out: list[dict] = []
     for path in added_or_changed_tests(wt, base, rev):
         if path not in _new_paths(wt, base, rev):
@@ -1269,14 +1326,91 @@ def product_untouched_tests(wt, base: str, rev: str = "HEAD") -> list[dict]:
                     reaches = True
                     break
         tests = [n for n in ast.walk(tree) if isinstance(n, _TEST_DEF)]
-        if not reaches and tests:
+        if (not reaches and tests and not _walks_the_tree(wt, path, rev)
+                and not imported_test_helper_reads_the_tree(wt, path, rev)):
             out.append({"file": path, "line": min(t.lineno for t in tests),
                         "kind": "no-caller", "detail": ", ".join(sorted(changed)[:3])})
-        if not _pinned(tree):
-            for line in _machine_reads(tree):
-                out.append({"file": path, "line": line,
-                            "kind": "machine", "detail": "the host's own answer"})
     return out
+
+
+def _walks_the_tree(wt, path: str, rev: str) -> bool:
+    """Whether a test file READS the repository's own tree, not one module.
+
+    A repo-wide scanner -- ``rglob``/``iterdir``/``Path('delfin')``, or a
+    subprocess that runs the product -- consumes a bundle that changes the tree
+    without importing anything the bundle changed. Measured on #1113, which main
+    landed: three added tests were reported by this class and every one of them
+    is such a scanner (two walk ``delfin/`` and ``tests/``, one drives the REPL
+    in a child process). A class that holds a legitimate bundle is worse than
+    none, so the shape is recognised rather than accused.
+
+    A file that cannot be read answers True: the finding must not fire on a
+    question this cannot answer.
+    """
+    try:
+        data = _source(wt, path, rev).decode("utf-8", "surrogateescape")
+    except (RuntimeError, OSError):
+        return True
+    return bool(_TREE_READ.search(data))
+
+
+#: What reading the repository's own tree looks like from a test.
+_TREE_READ = re.compile(
+    r"\.rglob\(|\.glob\(|os\.walk\(|\.iterdir\(|\bgit\s+ls-files\b"
+    r"|\bsubprocess\.(?:run|call|check_output|Popen)\("
+    r"|\bfrom\s+delfin\.agent\s+import\s+repl\b")
+
+
+_HELPER_IMPORT = re.compile(r"tests\s+import\b|from\s+tests\.")
+
+#: What a test helper does when it CONSUMES the tree: walk it, or run the
+#: product in a subprocess. A test that imports such a helper measures the tree
+#: the bundle changed, though no import of its own names the changed module.
+_HELPER_CONSUMES = re.compile(
+    r"\.rglob\(|\.glob\(|os\.walk\(|\.iterdir\(|\bgit\s+ls-files\b"
+    r"|\bsubprocess\.(?:run|call|check_output|Popen)\(")
+
+
+def imported_test_helper_reads_the_tree(wt, path: str, rev: str = "HEAD") -> bool:
+    """Whether a test file imports a ``tests/`` helper that reads the tree.
+
+    Input: the worktree, the test's path, the tip. Output: True when the file
+    imports ``tests.<name>`` and that helper's own source walks the tree or
+    runs a subprocess -- the shape measured on #1113 (main landed it), whose
+    added test drives the product through ``tests/injection_suite``.
+
+    A helper that cannot be read answers False: this widens a selection, so a
+    tree it cannot see must not silently grow it. (The other direction -- the
+    finding fires -- is what a person then reads.)
+    """
+    try:
+        text = _source(wt, path, rev).decode("utf-8", "surrogateescape")
+    except (RuntimeError, OSError):
+        return False
+    names = {m.group(1) for m in re.finditer(
+        r"\btests\.([A-Za-z_][\w]*)\b", text)}
+    if not names:
+        return False
+    for name in names:
+        for rel in (f"tests/{name}.py", f"tests/{name}/__init__.py"):
+            try:
+                helper = _source(wt, rel, rev).decode("utf-8", "surrogateescape")
+            except (RuntimeError, OSError):
+                continue
+            if _HELPER_CONSUMES.search(helper):
+                return True
+            if name == "__init__":
+                continue
+            # A package: any module under it may be the one that reads.
+            for sub in ("runner", "child", "__main__"):
+                try:
+                    more = _source(wt, f"tests/{name}/{sub}.py", rev).decode(
+                        "utf-8", "surrogateescape")
+                except (RuntimeError, OSError):
+                    continue
+                if _HELPER_CONSUMES.search(more):
+                    return True
+    return False
 
 
 def evidence_files(wt, base: str, rev: str = "HEAD") -> list[dict]:
@@ -1295,11 +1429,20 @@ def evidence_files(wt, base: str, rev: str = "HEAD") -> list[dict]:
     measurement. ``detail`` names the reading code path when it can be found,
     because a shipped file nothing reads is clutter and a shipped file a gate
     reads is the defect.
+
+    An EVIDENCE file, never a test module: ``VERDICT_NAME`` matches
+    ``test_the_gate_result_is_right.py`` as readily as a result file, and a
+    test module under ``tests/`` is a pytest module first -- 195 of the 3669
+    were named that way, so the whole selection was noise. This is the reason
+    the directory list is evidence directories only.
     """
     shipped = [p for p in changed_paths(wt, base, rev)
                if any(p.startswith(d) for d in EVIDENCE_DIRS)]
+    from . import land
     out: list[dict] = []
     for path in shipped:
+        if path.startswith("tests/") and land._is_test_module(path):
+            continue                    # a pytest module, not a shipped result
         stem = path.rsplit("/", 1)[-1].rsplit(".", 1)[0]
         if not VERDICT_NAME.search(stem):
             continue
@@ -1337,11 +1480,39 @@ def _read_by(wt, path: str) -> str:
 
 #: The verbs and numbers a PR body claims a measurement with. Each needs the
 #: duty's own record behind it, or it is a claim nobody measured.
+#:
+#: "N passed" and "N failed" are counts. The rest are the VERBS a body claims a
+#: run with, and each is checked against the part of the record that could back
+#: it: "real run" against the run's recorded real-run rows, "measured"/"ran it"
+#: against whether the duty ran a selection at all. "verified"/"confirmed" are
+#: NOT here: no part of this record can back or refute them, and a verb that is
+#: matched but never checked is a check that only ever reads one way.
 _CLAIM_PASSED = re.compile(r"\b(\d[\d,]*)\s*(?:tests?\s*)?passed\b", re.IGNORECASE)
 _CLAIM_FAILED = re.compile(r"\b(\d[\d,]*)\s*(?:tests?\s*)?(?:failed|failures?)\b",
                            re.IGNORECASE)
-_CLAIM_VERB = re.compile(r"\b(measured|real[- ]run|ran it|verified|confirmed)\b",
-                         re.IGNORECASE)
+_CLAIM_REAL_RUN = re.compile(r"\breal[- ]run\b", re.IGNORECASE)
+_CLAIM_MEASURED = re.compile(r"\b(measured|ran it)\b", re.IGNORECASE)
+
+#: A count in a TABLE: the header of a table, not a claim. ``| 12 passed |`` in
+#: a row of a measurement table is a number the table's own caption explains,
+#: and matching the header ``| N passed | total |`` flagged the column name.
+_TABLE_HEADER = re.compile(r"^\s*\|")
+
+
+def _negated(line: str, at: int) -> bool:
+    """Whether the verb at ``at`` is denied earlier in its own clause.
+
+    ``"the sample has not had a real run"`` claims the opposite of a real run,
+    and a check that reads it as the claim refuses the honest sentence. A
+    negation inside the same clause (since the last sentence stop, comma, or
+    table cell) with at most three words between it and the verb is what
+    English uses; anything further back belongs to another clause.
+    """
+    head = line[:at]
+    cut = max(head.rfind("."), head.rfind(";"), head.rfind("|"))
+    clause = head[cut + 1:]
+    return bool(re.search(r"\b(?:not|no|never|neither|nor|cannot|without)\b", clause)
+                and len(clause.split()) <= 3)
 
 
 def unsupported_claims(wt, result: dict) -> list[dict]:
@@ -1349,14 +1520,21 @@ def unsupported_claims(wt, result: dict) -> list[dict]:
 
     Input: the member's worktree and the duty's own result. Output: one dict
     per claim ``{line, claim, kind, why}`` -- ``kind`` "count" for a
-    "N passed"/"0 failures" and "verb" for "measured"/"real run".
+    "N passed"/"0 failures" and "verb" for "measured"/"real run"/"ran it".
 
-    Compared with what the duty MEASURED: ``tests``/``cases`` for the counts,
-    and the run's own real-run rows for the verbs. A body that says "1200
-    passed" when the selection ran 40 files is refused, and so is "measured"
-    for a bundle whose record carries no measurement at all (``truncated``,
-    ``not_measured``, or no test run). A claim is not checked against the
-    record's own jargon: the numbers a person reads in the body are.
+    Compared with what the duty MEASURED: ``tests_run`` for the counts, the
+    merged run's own failures for "0 failures", and the run's real-run rows and
+    test run for the verbs. A body that says "1200 passed" when the run measured
+    40 is refused, and so is "real run" for a bundle whose record holds no
+    real-run row.
+
+    Two selections keep the check from crying wolf, because a claim check that
+    refuses honest bodies is read as noise and then ignored:
+
+    * a NEGATED verb is the opposite claim ("the sample has not had a real
+      run"): :func:`_negated` skips it;
+    * a TABLE row is a measurement table's data, not a claim about the duty --
+      its numbers are the member's to explain in the caption beneath it.
     """
     from . import member_files
     try:
@@ -1369,6 +1547,8 @@ def unsupported_claims(wt, result: dict) -> list[dict]:
     realrun = bool(result.get("realrun_rows"))
     out: list[dict] = []
     for i, line in enumerate(text.splitlines(), 1):
+        if _TABLE_HEADER.match(line):
+            continue                    # a table row, not a claim sentence
         for m in _CLAIM_PASSED.finditer(line):
             n = int(m.group(1).replace(",", ""))
             if not measured or n > ran:
@@ -1380,13 +1560,17 @@ def unsupported_claims(wt, result: dict) -> list[dict]:
             if not measured:
                 out.append({"line": i, "claim": m.group(0), "kind": "count",
                             "why": "no test run in the record"})
-            elif n == 0 and int(result.get("own") and len(result["own"]) or 0):
+            elif n == 0 and len(result.get("own") or []):
                 out.append({"line": i, "claim": m.group(0), "kind": "count",
                             "why": f"the record carries {len(result['own'])} own failure(s)"})
-        for m in _CLAIM_VERB.finditer(line):
-            if "real" in m.group(0).lower() and not realrun:
+        for m in _CLAIM_REAL_RUN.finditer(line):
+            if not realrun and not _negated(line, m.start()):
                 out.append({"line": i, "claim": m.group(0), "kind": "verb",
                             "why": "the record holds no real-run row"})
+        for m in _CLAIM_MEASURED.finditer(line):
+            if not measured and not _negated(line, m.start()):
+                out.append({"line": i, "claim": m.group(0), "kind": "verb",
+                            "why": "the record holds no test run"})
     return out
 
 
@@ -1415,50 +1599,63 @@ def text_only_decisions(wt, base: str, rev: str = "HEAD") -> list[dict]:
 
     Input: the worktree, its base, its tip. Output: one dict per decision
     ``{file, line, kind, missing}`` -- the decision and the spellings of the
-    same act that no test names.
+    same act that the bundle's own tests do not name.
 
     A decision is changed when the bundle's diff adds a line in a changed
     product module that both matches :data:`_MATCHER` and mentions a name
-    :data:`_DECISION_NAME` calls a decision. That line is a text rule. The test
-    that guards it must name at least three of :data:`_SPELLINGS` -- an alias,
-    ``bash -c``, quoting, a path prefix, an env/exec wrapper -- because the
-    act can be spelled all five ways and a rule matched on text only sees the
-    one it was written against.
+    :data:`_DECISION_NAME` calls a decision. That line is a text rule. The tests
+    that guard it must name at least three of :data:`_SPELLINGS` -- an alias,
+    ``bash -c``, quoting, a path prefix, an env/exec wrapper -- because the act
+    can be spelled all five ways and a rule matched on text only sees the one it
+    was written against.
+
+    The pool is the tests the BUNDLE ADDS, never all of ``tests/``: ``have``
+    was computed once over the whole 28 MB tree, where every spelling appears
+    in somebody's test and the count was always five -- a check that can never
+    fire. The bundle's own tests are the only ones this bundle is answerable
+    for, and they are what the reviewer would have to ask to be extended.
 
     The finding names the decision AND the missing spellings, so the reviewer
     knows which test to ask for rather than that "a test is missing".
     """
     added = added_lines(wt, base, rev)
+    tests_text = _added_test_text(wt, base, rev)
+    have = {name for name, rx in _SPELLINGS if rx.search(tests_text)}
+    missing = [name for name, _ in _SPELLINGS if name not in have]
+    if len(have) >= 3:
+        return []
     out: list[dict] = []
-    tests_text = _all_test_text(wt)
     for path in product_files(wt, base, rev):
         lines = added.get(path) or set()
         if not lines:
             continue
-        data = _source(wt, path, rev).decode("utf-8", "surrogateescape")
+        try:
+            data = _source(wt, path, rev).decode("utf-8", "surrogateescape")
+        except (RuntimeError, OSError):
+            continue                    # DELETED by the bundle: no added lines
         for i, text in enumerate(data.splitlines(), 1):
             if i not in lines:
                 continue
             if not _MATCHER.search(text) or not _DECISION_NAME.search(text):
                 continue
-            have = {name for name, rx in _SPELLINGS if rx.search(tests_text)}
-            missing = [name for name, _ in _SPELLINGS if name not in have]
-            if len(have) < 3:
-                out.append({"file": path, "line": i, "kind": "text-only",
-                            "missing": missing,
-                            "rule": text.strip()[:120]})
+            out.append({"file": path, "line": i, "kind": "text-only",
+                        "missing": missing, "rule": text.strip()[:120]})
     return out
 
 
-def _all_test_text(wt) -> str:
-    """Every ``tests/*.py`` file's text, joined: the spelling corpus."""
+def _added_test_text(wt, base: str, rev: str = "HEAD") -> str:
+    """The text of the test files the bundle ADDS OR CHANGES, joined.
+
+    Through :mod:`delfin.agent.swarm.member_files`, the walk that refuses links:
+    this reads a member's tree. A file the diff names but the commit does not
+    carry (a worktree-only edit) contributes nothing, and one that cannot be read
+    is skipped -- which can only LOWER ``have`` and so can only make the check
+    report more, never fewer. The failure direction is the gate's to choose, and
+    it is the one that refuses.
+    """
     from . import member_files
-    try:
-        listing = member_files.list_files(wt, "tests", "*.py")
-    except OSError:
-        return ""
     parts = []
-    for rel in listing:
+    for rel in added_or_changed_tests(wt, base, rev):
         try:
             parts.append(member_files.read_text(wt, rel, limit=1 << 22))
         except OSError:
@@ -1524,27 +1721,25 @@ def blocking_findings(result: dict) -> list[str]:
     for path in result.get("config_files") or []:
         out.append(f"the bundle ships test-run configuration ({path}): it decides "
                    f"how its own failures are reported, so a person reads it")
-    # The five classes of the 2026-12-05/06 deep reviews. Each check is a
+    # The classes of the 2026-12-05/06 deep reviews. Each check is a
     # selection on the bundle (no test run), so it answers even when the cage
     # could not be built -- which is exactly when a person used to be the only
     # thing standing between the defect and main.
+    #
+    # The fail-open and host-read classes are NOT here: their repo-wide ratchets
+    # are in ``land.INVARIANT_SUITES``, so they run on the merged tree with the
+    # base as their control. A copy beside them could only disagree with them,
+    # and did -- see the note above :data:`VERDICT_NAME`.
     for f in result.get("evidence_files") or []:
         out.append(f"the bundle ships its own evidence ({f['file']}): "
                    + (f"read by {f['detail']}" if f.get("detail")
-                      else "a result-shaped file the bundle writes, not the harness"))
-    for f in result.get("fail_open") or []:
-        out.append(f"a guard fails OPEN: {f['file']}:{f['line']} "
-                   f"({f['kind']}) {f.get('handler', '')} -- an error there "
-                   f"allows what the guard exists to refuse; a person may waive "
-                   f"it with a reason line in scratch/PR.md")
+                      else "a result-shaped file the bundle writes, not the harness")
+                   + "; a person may waive it with a reason line in scratch/PR.md")
     for f in result.get("untouched_tests") or []:
-        if f["kind"] == "machine":
-            out.append(f"{f['file']}:{f['line']} reads the live machine with no "
-                       f"fixture pinning it: the test reports this host, not DELFIN")
-        else:
-            out.append(f"{f['file']}:{f['line']} is an added test that calls into "
-                       f"none of the changed product modules ({f['detail']}), so it "
-                       f"measures code that is not in review")
+        out.append(f"{f['file']}:{f['line']} is an added test that calls into "
+                   f"none of the changed product modules ({f['detail']}), so it "
+                   f"measures code that is not in review; a person may waive it "
+                   f"with a reason line in scratch/PR.md")
     for f in result.get("claims") or []:
         out.append(f"scratch/PR.md:{f['line']} claims {f['claim']!r} -- {f['why']}")
     for f in result.get("text_only") or []:
@@ -1577,6 +1772,15 @@ def blocking_findings(result: dict) -> list[str]:
         out.append(f"stale base: {refreshed.get('why') or refreshed.get('ref') or 'the base'} -- "
                    f"the bundle was compared against a ref as of the last fetch, "
                    f"not against current main")
+    # Rule L: a close match on main the PR does not answer is a possible
+    # second copy of a mechanism -- the commonest rework reason (2026-12-07).
+    for c in result.get("prior_art_unexplained") or []:
+        out.append(f"possible duplicate: new {c['new']} resembles existing "
+                   f"{c['existing']} ({c['why']}); name it under '## Prior art' "
+                   f"in scratch/PR.md with why it is not reused")
+    if result.get("prior_art_error"):
+        out.append(f"the prior-art search could not run: {result['prior_art_error']} "
+                   f"-- NOT measured, not 'nothing resembles it'")
     # Item 11: an invariant suite the bundle DELETES is measured by nothing --
     # the selection is existence-guarded, so a removal would silently drop it.
     for path in result.get("removed_invariants") or []:
@@ -1587,7 +1791,7 @@ def blocking_findings(result: dict) -> list[str]:
 
 def run(wt, base: str = "origin/main", *, run: str = "", tid: str = "",
         timeout: int = 7200, budget_s: float | None = None,
-        caged_pytest=None, cage=None, repo=None) -> dict:
+        caged_pytest=None, cage=None, repo=None, resolved: dict | None = None) -> dict:
     """The lander's self-check on the bundle at ``wt``, against current ``base``.
 
     Input: the member's worktree, the ref to compare with (``origin/main``),
@@ -1638,10 +1842,12 @@ def run(wt, base: str = "origin/main", *, run: str = "", tid: str = "",
     base = check_base(base)
     started = time.monotonic()
     cap = configured_budget() if budget_s is None else float(budget_s)
-    refreshed = refresh_base(operator_repo(run, wt) if repo is None else Path(repo), base)
+    from . import land
+    got_base = resolved or land._resolved_base(wt, base, run=run, repo=repo)
+    refreshed = got_base["refreshed"]
     # The commit every later call is handed. An unresolvable base leaves the
     # name in place only for the sentences; the merge below then refuses.
-    base_sha = str(refreshed.get("sha") or "")
+    base_sha = str(got_base.get("sha") or "")
     at = base_sha or base
     result: dict = {"ok": True, "base": base, "base_sha": base_sha,
                     "merged": {}, "tests": [],
@@ -1653,7 +1859,7 @@ def run(wt, base: str = "origin/main", *, run: str = "", tid: str = "",
                     "head": _head(wt), "config_files": config_paths(wt, at),
                     "removed_invariants": removed_invariants(wt, at),
                     "duty_failures": 0,
-                    "evidence_files": [], "fail_open": [],
+                    "evidence_files": [],
                     "untouched_tests": [], "claims": [], "text_only": [],
                     "classes_not_measured": []}
     # The five review classes, measured HERE -- before the cage is consulted and
@@ -1663,7 +1869,6 @@ def run(wt, base: str = "origin/main", *, run: str = "", tid: str = "",
     # Each is fail-closed: a check that raises becomes ``classes_not_measured``,
     # which ``blocking_findings`` reports as NOT MEASURED, never as clean.
     for key, fn in (("evidence_files", lambda: evidence_files(wt, at)),
-                    ("fail_open", lambda: fail_open_handlers(wt, at)),
                     ("untouched_tests", lambda: product_untouched_tests(wt, at)),
                     ("text_only", lambda: text_only_decisions(wt, at))):
         try:
@@ -1683,6 +1888,7 @@ def run(wt, base: str = "origin/main", *, run: str = "", tid: str = "",
         result["cage"] = {"available": False, "why": why}
         result["ok"] = False
         result["findings"] = blocking_findings(result)
+        waived(result, wt)
         result["seconds"] = round(time.monotonic() - started, 1)
         _record(run, tid, result)
         write_record(run, tid, result)
@@ -1695,6 +1901,13 @@ def run(wt, base: str = "origin/main", *, run: str = "", tid: str = "",
         _record(run, tid, result)
         write_record(run, tid, result)
         return result
+    # Rule L: what main already has. Measured on the base commit, read against
+    # PR.md at the end (the lander answers after it is told). A search that
+    # could not run says so; it never reads as "nothing resembles it".
+    try:
+        result["prior_art"] = prior_art(wt, base_sha or base)
+    except (RuntimeError, OSError, ValueError, IndexError) as exc:
+        result["prior_art_error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
     try:
         _measure(wt, base_sha, result, timeout=timeout, cap=cap, started=started,
                  caged_pytest=caged_pytest)
@@ -1740,10 +1953,17 @@ def run(wt, base: str = "origin/main", *, run: str = "", tid: str = "",
     reasons = not_red_reasons(wt, [n["test"] for n in result.get("not_red") or []])
     for node in result.get("not_red") or []:
         node["reason"] = reasons.get(node["test"], "")
-    # The real-run rows the stage recorded OUTSIDE the cage (``realrun.run``
-    # writes them into the run's event log): "real run" in a body needs one.
-    result["ok"] = not blocking_findings(result)
+    if result.get("prior_art"):
+        from . import member_files, prior_art as pa
+        try:
+            text = member_files.read_text(wt, "scratch/PR.md", limit=1 << 20)
+        except OSError:
+            text = ""
+        result["prior_art_unexplained"] = pa.unexplained(result["prior_art"], text)
     result["findings"] = blocking_findings(result)
+    # A finding a person waived with a reason line in scratch/PR.md is not a
+    # blocking finding. The waiver is READ, not promised (see :func:`waived`).
+    waived(result, wt)
     _record(run, tid, result)
     write_record(run, tid, result)
     return result

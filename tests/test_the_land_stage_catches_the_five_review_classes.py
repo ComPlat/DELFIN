@@ -149,47 +149,50 @@ def test_a_bundle_with_no_shipped_result_is_not_refused(repo):
     _measured(result, "evidence_files")
 
 
-# -- 2. a guard that fails open ----------------------------------------------
+# -- 2. the two ratchets the land stage USED to copy --------------------------
+#
+# The fail-open census and the machine-binding ratchet are no longer selections
+# of their own here: the copies named 347 handlers on #1089 that the census's
+# `# best-effort:` marker exempts. What the land stage does instead is RUN the
+# ratchets on the merged tree, which is what these two tests pin -- the module
+# list is the mechanism, so a test of the module list is a test of the reuse.
 
 
-def test_a_guard_that_fails_open_is_refused(repo):
-    """RED on the base: nothing reads an ``except`` body, so a broken guard that
-    returns "allow" on its own error lands.
+def test_the_fail_open_census_is_a_suite_the_duty_runs():
+    """RED on the base: the census exists and the duty never selects it.
 
-    ``sandbox.py`` is in ``SECURITY_RELEVANT_MODULES``, which is what makes the
-    handler the gate's business: the same shape in a UI module is not.
+    Failing input: nothing -- the assertion is on the product's own list, so it
+    fails on any tree where the land stage's classes are the ONLY place a
+    fail-open handler is looked for. A repo-wide ratchet the duty does not run
+    is a ratchet that answers after CI, not before a landing.
     """
-    repo.change("delfin/agent/sandbox.py",
-                "LIMIT = 1\n\n\ndef allowed(path):\n"
-                "    try:\n        return _decide(path)\n"
-                "    except Exception:\n        return True\n\n\n"
-                "def _decide(path):\n    return bool(path)\n")
-    repo.change("tests/test_allowed.py",
-                "from delfin.agent.sandbox import allowed\n\n\n"
-                "def test_allowed_says_yes():\n    assert allowed('/tmp/x') is True\n")
-    repo.commit()
-    findings = _findings(repo)
-    hit = [f for f in findings if "fails OPEN" in f]
-    assert hit, findings
-    assert "delfin/agent/sandbox.py:" in hit[0], hit
-    # A person can waive it with a reason line -- the finding has to say so,
-    # or the lander has no way to answer it.
-    assert "scratch/PR.md" in hit[0], hit
+    from delfin.agent.swarm import land as pr_bot
+
+    named = set(pr_bot.INVARIANT_SUITES)
+    assert "tests/test_no_silent_fail_open_in_a_security_module.py" in named, (
+        "the land duty no longer runs the fail-open census, and its own copy of "
+        "the check is gone: an except that allows on its own error is measured "
+        "nowhere before a landing")
+    assert "tests/test_a_test_is_bound_to_delfin_not_to_a_machine.py" in named, (
+        "the land duty no longer runs the machine-binding ratchet")
 
 
-def test_a_guard_that_fails_closed_is_not_refused(repo):
-    """The control: the SAME handler shape, re-raising instead of allowing.
+def test_both_named_ratchets_are_in_the_repository():
+    """The control: the two suites the list names are files a duty can run.
 
-    This is the assertion that can fail: ``raise`` and ``return True`` differ in
-    one statement, and only one of them is the defect. The class must also have
-    been MEASURED -- on the base the finding is absent because nothing reads an
-    ``except`` body at all, so asserting only its absence was green there for
-    the wrong reason.
+    A name in a constant is not a file in the tree, and ``consuming_tests``
+    existence-guards its selection -- so a renamed ratchet would silently drop
+    out and every test above would still pass.
     """
-    _clean_bundle(repo)
-    result = _result(repo)
-    assert not [f for f in result.get("findings") or [] if "fails OPEN" in f], result["findings"]
-    _measured(result, "fail_open")
+    from pathlib import Path
+
+    from delfin.agent.swarm import land as pr_bot
+
+    root = Path(pr_bot.__file__).resolve().parents[3]
+    for rel in ("tests/test_no_silent_fail_open_in_a_security_module.py",
+                "tests/test_a_test_is_bound_to_delfin_not_to_a_machine.py"):
+        assert rel in pr_bot.INVARIANT_SUITES, rel
+        assert (root / rel).is_file(), f"{rel} is named but does not exist"
 
 
 # -- 3. a test that proves nothing -------------------------------------------
@@ -210,12 +213,19 @@ def test_an_added_test_that_calls_nothing_changed_is_refused(repo):
     assert "tests/test_unrelated.py:" in hit[0], hit
 
 
-def test_an_added_test_that_reads_the_live_machine_is_refused(repo):
-    """The second half of class 3: a test whose answer is this host's.
+def test_an_added_test_that_reads_the_live_machine_is_not_a_class_finding(repo):
+    """The host-read check is the RATCHET's, not this gate's, and never was.
 
-    ``os.getloadavg()`` is the machine's load, not DELFIN's behaviour, and it
-    reports a different number on every host -- so the test binds to the
-    machine it happened to run on.
+    RED on the base for the wrong reason: on the base this file's gate HAD a
+    machine read of its own and flagged ``os.getloadavg()`` -- while the rachet
+    it duplicated (``tests/test_a_test_is_bound_to_delfin_not_to_a_machine.py``)
+    pins every test file against a baseline and never looked at this one. Two
+    answers to one question, and they disagreed.
+
+    Failing input: an added test that calls ``os.getloadavg()`` with no fixture.
+    The duty must report NO class finding for it (its classes are the diff's
+    own), and the machine-binding question is the ratchet's -- which the duty
+    runs as a suite (see ``test_the_fail_open_census_is_a_suite_the_duty_runs``).
     """
     _clean_bundle(repo)
     repo.change("tests/test_load.py",
@@ -224,10 +234,10 @@ def test_an_added_test_that_reads_the_live_machine_is_refused(repo):
                 "    assert allowed('/tmp/x') is True\n"
                 "    assert os.getloadavg()[0] >= 0\n")
     repo.commit()
-    findings = _findings(repo)
-    hit = [f for f in findings if "reads the live machine" in f]
-    assert hit, findings
-    assert "tests/test_load.py:" in hit[0], hit
+    result = _result(repo)
+    assert not [f for f in result.get("findings") or []
+                if "reads the live machine" in f], result["findings"]
+    _measured(result, "untouched_tests")
 
 
 def test_a_pinned_read_of_the_machine_is_not_refused(repo):
@@ -347,3 +357,147 @@ def test_a_check_that_raises_is_reported_as_not_measured(repo, monkeypatch):
     hit = [f for f in findings if "did NOT run" in f]
     assert hit, findings
     assert "evidence_files" in hit[0], hit
+
+
+# -- the rework of PR #1109: what each measure said, now measured -------------
+
+
+def test_a_test_module_named_like_a_verdict_is_not_shipped_evidence(repo):
+    """Item 3: ``VERDICT_NAME`` matched test MODULES; evidence is a file.
+
+    RED on the base: ``EVIDENCE_DIRS`` listed ``tests/`` and the stem of
+    ``tests/test_the_gate_result_is_right.py`` matches ``result``/``gate``, so
+    every test module about a gate or a report was reported as "the bundle ships
+    its own evidence" -- 195 of 3669 files by name alone. Failing input: an added
+    pytest module whose NAME matches and whose body reads nothing.
+
+    A shipped data file under ``tests/fixtures/`` is still caught: the narrowing
+    is "a test module is not evidence", not "tests/ is not scanned".
+    """
+    _clean_bundle(repo)
+    repo.change("tests/test_the_gate_result_is_right.py",
+                "def test_the_gate_result_is_right():\n    assert True\n")
+    repo.commit()
+    result = _result(repo)
+    assert not [f for f in result.get("findings") or []
+                if "ships its own evidence" in f], result["findings"]
+    _measured(result, "evidence_files")
+
+
+def test_a_fixture_named_like_a_verdict_is_still_shipped_evidence(repo):
+    """The control: the same NAME in a data directory is the defect.
+
+    Failing input: ``tests/fixtures/gate_result.json`` shipped by the bundle and
+    read by its own test. It is not a pytest module, so the narrowing above does
+    not reach it -- if this goes green the narrowing went too far.
+    """
+    _clean_bundle(repo)
+    repo.change("tests/fixtures/gate_result.json", '{"findings": []}\n')
+    repo.change("tests/test_it_is_clean.py",
+                "import json\nfrom pathlib import Path\n\n\n"
+                "def test_the_result_is_clean():\n"
+                "    got = json.loads(Path('tests/fixtures/gate_result.json').read_text())\n"
+                "    assert got['findings'] == []\n")
+    repo.commit()
+    findings = _findings(repo)
+    hit = [f for f in findings if "ships its own evidence" in f]
+    assert hit, findings
+    assert "tests/fixtures/gate_result.json" in hit[0], hit
+
+
+def test_the_spellings_pool_is_the_bundles_own_tests(repo):
+    """Item 4: ``have`` was computed over every test in the tree, so it was 5.
+
+    RED on the base: all five spellings appear somewhere in the 28 MB of
+    ``tests/``, so ``have`` was always ``{all five}`` and no text-only decision
+    was ever reported -- a class that could not fire. Failing input: a deny rule
+    on a line the bundle adds, and an added test that names ONE spelling.
+
+    After: the pool is the bundle's own added tests, so the finding appears and
+    names the four spellings that test does not exercise.
+    """
+    repo.change("delfin/agent/sandbox.py",
+                "import re\n\nLIMIT = 1\n\nDENY = re.compile(r'worktree prune')\n\n\n"
+                "def denied(command):\n"
+                "    return bool(DENY.search(command))\n")
+    repo.change("tests/test_deny.py",
+                "from delfin.agent.sandbox import denied\n\n\n"
+                "def test_prune_is_denied():\n"
+                "    assert denied('git worktree prune') is True\n")
+    repo.commit()
+    findings = _findings(repo)
+    hit = [f for f in findings if "decides by text alone" in f]
+    assert hit, findings
+    assert any("bash -c" in f for f in hit), hit
+
+
+def test_a_waived_finding_is_not_blocking_and_is_recorded(repo):
+    """Item 6: the finding promised a waiver line nothing read.
+
+    RED on the base: ``blocking_findings`` said "a person may waive it with a
+    reason line in scratch/PR.md" and no code looked for one, so the sentence
+    was decoration. Failing input: a finding the bundle CANNOT avoid -- it ships
+    ``tests/fixtures/landcheck_result.json``, whose name is the gate's own
+    ``<module>_result`` shape -- and a PR.md line that names the file and gives a
+    reason.
+
+    After: the finding is gone from ``findings``, the duty is ``ok``, and the
+    waiver is in ``waived`` with the sentence that made it -- a gate that drops a
+    finding silently would be worse than one that never offered to.
+    """
+    _clean_bundle(repo)
+    repo.change("tests/fixtures/landcheck_result.json", '{"findings": []}\n')
+    repo.change("scratch/PR.md",
+                "# PACKAGE clean: nothing to see\n\n"
+                "## Waivers\n\n"
+                "- tests/fixtures/landcheck_result.json -- the module-list fixture "
+                "this package's own test reads, written by hand, not a verdict\n")
+    _commit_with_scratch(repo)
+    result = _result(repo)
+    assert not [f for f in result.get("findings") or []
+                if "ships its own evidence" in f], result["findings"]
+    assert result["waived"], result
+    assert "landcheck_result.json" in result["waived"][0]["anchor"], result["waived"]
+    assert "not a verdict" in result["waived"][0]["reason"], result["waived"]
+
+
+def test_a_waiver_line_that_gives_no_reason_waives_nothing(repo):
+    """The control: naming a finding without a reason is not a decision.
+
+    Failing input: the same bundle, and a PR.md that mentions the file with
+    nothing after it (a link, not a sentence). A bare mention would let a lander
+    waive everything by quoting the gate's own output back at it.
+    """
+    _clean_bundle(repo)
+    repo.change("tests/fixtures/landcheck_result.json", '{"findings": []}\n')
+    repo.change("scratch/PR.md",
+                "# PACKAGE clean: nothing to see\n\n"
+                "See tests/fixtures/landcheck_result.json\n")
+    _commit_with_scratch(repo)
+    result = _result(repo)
+    assert [f for f in result.get("findings") or []
+            if "ships its own evidence" in f], result["findings"]
+    assert not result.get("waived"), result.get("waived")
+
+
+def test_a_bundle_that_deletes_a_product_module_is_not_not_measured(repo):
+    """Item 7: a deleted product file made the added-tests check RAISE.
+
+    RED on the base: ``product_untouched_tests`` read every changed product file
+    at HEAD with ``git show``, so ``git show HEAD:delfin/safe.py`` failed for a
+    file the bundle DELETED, the check raised, and the duty answered
+    ``untouched_tests: RuntimeError: HEAD:delfin/safe.py cannot be read`` --
+    NOT MEASURED, and unfixable by any lander, because deleting a module is a
+    legitimate change.
+
+    Failing input: a bundle that STARTS on main (a change the bundle really has
+    against its base) and deletes ``delfin/safe.py``. It adds no test, so the
+    only thing this case can measure is whether the deletion broke the check.
+    """
+    repo.advance_main("delfin/main_side.py", "STAMP = 2\n")
+    (repo.wt / "delfin" / "safe.py").unlink()
+    repo.commit()
+    result = _result(repo)
+    assert not [f for f in result.get("classes_not_measured") or []
+                if "untouched_tests" in f], result["classes_not_measured"]
+    assert "untouched_tests" in result, "the check did not run at all"
