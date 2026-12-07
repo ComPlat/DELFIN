@@ -1,0 +1,27 @@
+diff --git a/delfin/agent/swarm/landcheck.py b/delfin/agent/swarm/landcheck.py
+index 61da15ac7..8b201a6df 100644
+--- a/delfin/agent/swarm/landcheck.py
++++ b/delfin/agent/swarm/landcheck.py
+@@ -1652,6 +1652,22 @@ def _mutate(wt, base: str, result: dict, chosen: list[dict],
+                 {"file": mutation["file"], "line": mutation["line"],
+                  "kind": mutation["kind"], "why": str(exc)[:200]})
+             continue
++        # A mutant that turns the file into something Python cannot PARSE is not
++        # a behaviour under test: pytest cannot import the module, exits 4, and
++        # the step reports "not a finished run" instead of a kill or a survivor.
++        # `drop_constant_element` produced exactly that on `__all__` (measured:
++        # a mutant of provider_table.py made the added-test selection
++        # uncollectable and the whole duty go unmeasured). Reported as one more
++        # mutant that could not be applied, which is the channel that already
++        # exists for it.
++        try:
++            compile(mutated, str(target), "exec")
++        except SyntaxError as exc:
++            result.setdefault("unapplied", []).append(
++                {"file": mutation["file"], "line": mutation["line"],
++                 "kind": mutation["kind"],
++                 "why": f"the mutant does not parse: {exc.msg}"})
++            continue
+         try:
+             target.write_bytes(mutated)
+             result["mutants_applied"] = result.get("mutants_applied", 0) + 1
