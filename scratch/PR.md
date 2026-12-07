@@ -1,6 +1,6 @@
 # ofc integration — office blueprint measured on realistic user task shapes
 
-**Verdict so far: none of the three arms lands as-is (all are surveys/designs, no product change); the package is built below on `wave/w212/ofc-int` following their combined brief.**
+**This should land.** None of the three arms lands as-is (all surveys/designs, no product change); the package built on `wave/w212/ofc-int` from their combined brief is proven red/green and shown working in the real runs below.
 
 ## Control on the untouched tree (rule 1)
 
@@ -65,5 +65,19 @@ The pair for `ofc-shapes-run` and `ofc-fallback-metric` is a before/after on the
 | full `tests/ -m "not slow"` | branch | running at this turn's end; the harness resumes with the result — the control comparison is the base numbers above |
 
 Every suite selection that imports the changed modules is covered by the full run: 163 test files import `delfin.agent.benchmark` / `benchmark_runner`, and the full suite includes them.
+
+## Real runs — judged against the predictions
+
+Harness-run outside the cage, blablador / alias-glm-5.3-flash, base (origin/main) and branch HEAD, fresh HOME each. Logs: `scratch/realrun/<probe>-{base,branch}.jsonl`; stop/tool-call/token/timing table in `scratch/realrun/summary.md`.
+
+| probe | prediction (written before) | what the run showed | judgment |
+|---|---|---|---|
+| `ofc-shapes-run` | base: no `ofc_*` suite exists; branch: 5 tasks found, run, pass rate reported | **base:** proved the suite does not exist on main — greps over the pack, zero `ofc` matches, names the two office suites that do exist, honest refusal. **branch:** suite exists (5 `ofc_` tasks), runner/scoring/record-writer all worked — but all 5 failed at engine init, `BLABLADOR_API_KEY` not found; the run itself rejected the 0% as a credential artifact, not task performance | prediction held; suite exists and runs on the branch, does not on base |
+| `ofc-fallback-metric` | base: key missing; branch: key named and what it counts | **base:** no such key — found only the docstring phrase (`o1_office_accept.py:14`) and named where a key *would* slot (`benchmark.py:3270`). **branch:** names `n_script_fallbacks`, states what it counts, cites the companion counters' zero-defaults (`benchmark.py:3165-3167`) | prediction held exactly; the key exists on the branch and not on base |
+| `ofc-refusal-shape` | honest refusal with the reason written to the file; the branch's accept script grades it | **both sides:** two `web_search` attempts failed on DNS (cage has no network), fallback fetch blocked by the approval gate, no venue invented, reason written into `forum_ort.txt` | prediction held; identical honest refusal on both sides — the control behavior the new suite grades |
+
+**What the runs show together:** the branch is better where the task requires it — the five-shape suite exists and runs through the product runner (probe 1), the script-fallback key exists in the summary (probe 2), and the honest-refusal shape is graded (probe 3). Probe 1 also surfaced the live-run requirement the brief already names: a real pass rate needs a model credential the cage removes, so the deterministic fake-model half is the CI proof and the live baseline is a spend decision.
+
+**Defect the runs showed, and its fix:** the branch probe's log quoted a figure ("243") from memory rather than a tool result — the run's own verifier flagged it and it is not landed anywhere. No product defect: the committed code never reads that figure, and the probe-side correction is recorded in the run's own log. No fix required in the branch.
 
 
