@@ -57,9 +57,13 @@ module that must not import the product it grades) and the census cannot tell
 that from the tree.
 
 Determinism and cost: one ``ast.parse`` per file, no imports of the code it
-measures, no git, no network, no clock. ``CENSUS_SECONDS`` is the measured
-wall time on the tree this was written against (1374 files) and exists so a
-future slowdown shows up as a number rather than as a slow suite.
+measures, no git, no network, no clock. Measured on this tree (982 files,
+20001 units, after the frozen subtrees were excluded): 82 s end to end, of
+which the clone scan is the large part, because it decides the documented test
+itself (multiset share AND the symmetric sequence ratio) with no prefilter; a
+cheaper prefilter was measured dropping 175 pairs the test accepts. That is
+stated here rather than as a module constant because nothing read the constant,
+and a number with no reader is a number that goes stale unobserved.
 """
 from __future__ import annotations
 
@@ -128,15 +132,6 @@ EXCLUDED_PREFIXES: tuple[str, ...] = (
     "delfin/manta/",
     "delfin/weddell/",
 )
-
-#: Measured on this tree (1115 files, 22,090 units, benchmark tree excluded):
-#: 112 s end to end on a loaded 384-core host. Parsing and normalising is ~20 s;
-#: the clone scan is ~85 s, because it now decides the documented test itself
-#: (multiset share AND the symmetric sequence ratio) with no prefilter -- a
-#: cheaper prefilter was measured dropping 175 pairs the test accepts. It stays
-#: inside CI's 300 s per-test limit but the margin is not large, and the ratchet
-#: censuses this tree on every run, so this number is worth watching.
-CENSUS_SECONDS = 112
 
 #: Strings that name a provider a client talks to. A branch on one of these is
 #: the fork the project rule forbids: the client should be asked, not named.
@@ -327,16 +322,12 @@ class Unit:
     path: str          #: ``delfin/x.py``
     leaf: str          #: the bare function name
     tokens: tuple[str, ...]
-    #: Per-statement fingerprints. Retained with a default because ``Unit`` is
-    #: constructed by callers outside this module (the suite builds units from
-    #: hand-written source); nothing in the scan reads it any more now that the
-    #: rare-statement anchor is gone, so a caller may omit it.
-    blocks: frozenset[str] = frozenset()
     #: The ``def`` node itself, so the family predicates read the body they
     #: were built from. Held here rather than re-resolved from the tree by
     #: qualified name: that lookup walked the whole file once per unit and
     #: cost 57 s of the census's 68 s (measured), for an answer the walk that
-    #: produced the unit already had.
+    #: produced the unit already had. Keyword-only in practice -- see the
+    #: ``node=`` call in :func:`units_of`.
     node: ast.AST | None = field(default=None, compare=False, repr=False)
 
     @property
@@ -565,10 +556,12 @@ def units_of(path: Path, tree: ast.Module, root: Path | str) -> Iterator[Unit]:
     10,636 reach the floor and the filter removed none of them wrongly (0
     violations).
 
-    The filter exists because normalising every function's body was 24 s of
-    the census's 38 s wall (profiled). A body is normalised twice on the way
-    -- once for the compared sequence and once per top-level statement for the
-    prefilter anchor -- and only bodies that can cluster are.
+    The filter exists because normalising a function's body to compare it is
+    the expensive half of the census, and only bodies that can cluster need it.
+    A body used to be normalised twice -- once for the compared sequence and
+    once per top-level statement for a rare-statement prefilter -- and that
+    prefilter is gone (it dropped 175 pairs the test accepts), so a body is now
+    normalised once.
     """
     base = Path(root)
     package = base / "delfin" if (base / "delfin").is_dir() else base
@@ -583,10 +576,11 @@ def units_of(path: Path, tree: ast.Module, root: Path | str) -> Iterator[Unit]:
                 body = _body(child)
                 if sum(1 for _ in ast.walk(child)) >= SIZE_FLOOR:
                     tokens = tuple(_normalise(body))
-                    # ``node=`` by keyword: the dataclass gained ``blocks``
-                    # before ``node``, and a positional call put the AST into
-                    # the wrong field, which left the family census with no
-                    # body to read and made every family disappear.
+                    # ``node=`` by keyword, never positionally: a field was
+                    # once inserted before ``node`` and a positional call put
+                    # the AST into the wrong field, which left the family
+                    # census with no body to read and made every family
+                    # disappear.
                     yield Unit(f"{rel}::{_qualify(prefix, child.name)}", rel,
                                child.name, tokens, node=child)
                 else:
@@ -740,20 +734,15 @@ def clone_clusters(units: Iterable[Unit], *,
         return long.startswith(short + ".")
 
     edges = _exact_edges(candidates)
+    # _near_pairs has ALREADY decided this pair by the same test: the multiset
+    # share over the union AND the symmetric sequence ratio at *ratio*. This
+    # loop used to recompute both SequenceMatcher ratios to ask the question a
+    # second time, which doubled the most expensive part of the census for an
+    # answer it had been handed.
     for i, j in _near_pairs(candidates, ratio):
         if _contained(i, j):
             continue
-        left, right = candidates[i], candidates[j]
-        # The sequence half of the test, made symmetric: ratio() is not
-        # symmetric, because its matching blocks are found greedily from the
-        # left while its denominator is order-free. Taking the worse direction
-        # makes the answer independent of which file the walk reached first.
-        first = difflib.SequenceMatcher(None, left.tokens, right.tokens,
-                                        autojunk=False).ratio()
-        swapped = difflib.SequenceMatcher(None, right.tokens, left.tokens,
-                                          autojunk=False).ratio()
-        if min(first, swapped) >= ratio:
-            edges.add((i, j))
+        edges.add((i, j))
 
     parent = list(range(len(candidates)))
 
@@ -1536,7 +1525,6 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 __all__ = [
-    "CENSUS_SECONDS",
     "Census",
     "CensusError",
     "Cluster",

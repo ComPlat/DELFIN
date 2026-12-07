@@ -36,8 +36,11 @@ itself against a tree whose answer is known by construction, and
 ``test_the_recorded_fixture_is_not_empty`` refuses a baseline that has been
 emptied.
 
-Cost: one census of ``delfin/`` per session (module-scoped), measured at 27-38 s
-on a 1370-file tree, and one small census per seeded tree.
+Cost: one census of ``delfin/`` per session (module-scoped), measured at 82 s
+on a 982-file tree after the frozen subtrees were excluded, and one small
+census per seeded tree. It stays inside CI's 300 s per-test limit but the
+margin is not large, so the number is stated here to be re-measurable rather
+than asserted.
 """
 from __future__ import annotations
 
@@ -743,10 +746,10 @@ def test_clones_are_made_transitive_by_the_union_find():
     unit = census_mod.Unit("x::a", "x", "a",
                            tuple(census_mod._normalise(
                                census_mod._body(node))),
-                           frozenset(), node)
+                           node=node)
     siblings = [unit.__class__(
         f"x::{chr(ord('b') + i)}", "x", chr(ord('b') + i),
-        unit.tokens, frozenset(), node) for i in range(9)]
+        unit.tokens, node=node) for i in range(9)]
     clusters = clone_clusters([unit, *siblings])
     assert len(clusters) == 1, f"expected one cluster, got {len(clusters)}"
     assert len(clusters[0].members) == 10
@@ -762,7 +765,7 @@ def test_a_whitespace_and_comment_change_does_not_make_a_copy_legitimate():
         name="two", limit=55, budget=3))).body[0]
     units = [census_mod.Unit(
         f"x::{n.name}", "x", n.name,
-        tuple(census_mod._normalise(census_mod._body(n))), frozenset(), n)
+        tuple(census_mod._normalise(census_mod._body(n))), node=n)
         for n in (left, right)]
     clusters = clone_clusters(units)
     assert len(clusters) == 1, clusters
