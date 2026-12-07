@@ -184,6 +184,29 @@ def test_the_metasearch_is_asked_with_the_redacted_question(monkeypatch):
             assert frag not in text, f"the metasearch was told {text!r} (contains {frag})"
 
 
+# -- 1517: an index is not asked the same text twice ---------------------------
+
+def test_a_public_index_is_not_asked_the_same_text_twice(monkeypatch):
+    """Fails if line 1517's reuse of the first answer is negated.
+
+    ``_gather_and_rank`` has already asked both indexes with ``public``. The
+    loop's first attempt is that same text, so it REUSES those answers instead
+    of asking again. Negated, the first attempt re-asks: a public index gets the
+    same query twice, and -- because every request draws on the search's single
+    time limit -- the duplicate spends the deadline that the narrower attempts
+    need, so a long question then reaches no index at all.
+
+    Failing input: any question, on either side of the mutation; the assertion
+    is that no index is asked one text more than once.
+    """
+    sent = _record(monkeypatch)
+    w.web_search("what is a glovebox for chemists")
+    asked = [text for host, text in _queries(sent) if host == "api.openalex.org"]
+    assert asked, f"OpenAlex was never asked; the sources were {_queries(sent)}"
+    assert len(asked) == len(set(asked)), (
+        "a public index was asked the same text more than once: " + repr(asked))
+
+
 # -- 418: the oracle must accept what the redaction produced -------------------
 
 @pytest.mark.parametrize("text", [
