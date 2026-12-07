@@ -146,10 +146,10 @@ def test_the_paths_a_person_pastes_do_not_leave(monkeypatch):
     """A home path, an e-mail address and a URL inside the question: none of
     the three is a search term, and all three name somebody."""
     sent = _record(monkeypatch)
-    w.web_search("python script /home/anna/run/secret.py fails for "
-                 "anna.beispiel@example.org see https://intranet.example/run/77")
+    w.web_search("python script /home/alice/run/secret.py fails for "
+                 "alice.beispiel@example.org see https://intranet.example/run/77")
     joined = " ".join(sent)
-    for fragment in ("anna", "secret.py", "example.org", "intranet.example",
+    for fragment in ("alice", "secret.py", "example.org", "intranet.example",
                      "/home/"):
         assert fragment not in joined, (fragment, joined)
 
@@ -218,8 +218,8 @@ def test_public_query_keeps_what_a_search_needs(text, must_keep):
     "batch 7 crashed",
     "sample 12-A failed",
     "project 4471 diverged",
-    "see /home/anna/run/secret.py",
-    "write to anna.beispiel@example.org",
+    "see /home/alice/run/secret.py",
+    "write to alice.beispiel@example.org",
     "upload https://intranet.example/run/77",
 ])
 def test_public_query_drops_what_belongs_to_one_person(text):
