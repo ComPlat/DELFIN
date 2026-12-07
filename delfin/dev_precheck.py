@@ -410,10 +410,11 @@ def derived_invariant_tests() -> list[str]:
             raise SystemExit(f"cannot read {path} ({exc}); the invariant "
                              "derivation cannot run and must not report "
                              "clean")
-        selected = _scan_areas(source) or any(
+        rel = path.relative_to(REPO).as_posix()
+        selected = _scan_areas(source, rel) or any(
             pat in path.name for pat in _NAMED_INVARIANT_PATTERNS)
         if selected:
-            found.append(path.relative_to(REPO).as_posix())
+            found.append(rel)
     if not found:
         raise SystemExit(
             "the invariant derivation selected no test at all, which means "
@@ -544,11 +545,18 @@ def clear_text_logging_warnings(root: Path | None = None) -> list[str]:
 # The precheck command itself.
 
 
-def precheck(argv: list[str]) -> int:
-    """Run what CI runs, on the current tree: the derived invariant suites,
-    the collection identity check, one shard of the fast suite (or the
-    changed files' pins), ruff with CI's own selection, the clear-text
-    warnings, and the protocol regeneration. Exit non-zero on any failure."""
+def _precheck_parser() -> "argparse.ArgumentParser":
+    """The ``delfin-dev precheck`` argument parser, built without running.
+
+    ``precheck`` itself spends the parse and then runs the checks, so a test
+    that wants only "does the command accept this option" has no way to ask
+    through ``precheck``: an unknown option and an accepted one are both
+    reachable only after the parse. Those tests reached for ``--help`` to stop
+    early, but argparse answers ``--help`` BEFORE it validates anything else,
+    so ``["--shard", "1", "--help"]`` exits 0 on a tree with no ``--shard``
+    -- the assertion could not fail (measured 2026-12-07, land test duty).
+    This function is the parse alone; ``precheck`` uses it and so may a test.
+    """
     import argparse
 
     parser = argparse.ArgumentParser(
@@ -558,6 +566,7 @@ def precheck(argv: list[str]) -> int:
                     "check, one fast-suite shard, ruff with CI's selection, "
                     "a clear-text-logging warning list, and the changed "
                     "files' pins.",
+        add_help=False,
     )
     parser.add_argument(
         "--diff", default="origin/main...HEAD",
@@ -585,6 +594,20 @@ def precheck(argv: list[str]) -> int:
         "--skip-collection", action="store_true",
         help="skip collecting the suite twice (that is two ~100 s runs)",
     )
+    return parser
+
+
+def precheck(argv: list[str]) -> int:
+    """Run what CI runs, on the current tree: the derived invariant suites,
+    the collection identity check, one shard of the fast suite (or the
+    changed files' pins), ruff with CI's own selection, the clear-text
+    warnings, and the protocol regeneration. Exit non-zero on any failure."""
+    parser = _precheck_parser()
+    # argparse answers --help while it parses, so the parser the command uses
+    # carries it; _precheck_parser builds it without, for a caller that wants
+    # the parse alone (a test asking "does this option exist").
+    parser.add_argument("-h", "--help", action="help",
+                        help="show this help message and exit")
     args = parser.parse_args(argv)
 
     changed = changed_files(args.diff)

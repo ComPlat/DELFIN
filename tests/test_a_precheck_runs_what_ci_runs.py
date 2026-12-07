@@ -36,11 +36,17 @@ import delfin.dev_precheck as dev_precheck
 
 
 def _parser_accepts(*argv: str) -> bool:
-    """Does ``delfin-dev precheck`` accept these arguments? (no run)"""
+    """Does ``delfin-dev precheck`` accept these arguments? (no run)
+
+    ``precheck`` itself parses and then runs the checks, so it cannot answer
+    this: its old ``--help`` shortcut exited 0 before argparse ever looked at
+    the option, which made these tests green on the base (measured 2026-12-07,
+    land test duty). ``dev_precheck._precheck_parser`` is the same parser
+    ``precheck`` uses, without the run -- argparse itself writes the refusal,
+    so there is no second implementation to drift.
+    """
     try:
-        # --help raises SystemExit(0) after printing; an unknown option
-        # raises SystemExit(2). Only the parse matters here.
-        dev_precheck.precheck([*argv, "--help"])
+        dev_precheck._precheck_parser().parse_args(list(argv))
     except SystemExit as exc:
         return exc.code == 0
     return True
@@ -61,6 +67,101 @@ class TestTheCommandReachesTheChecks:
     def test_the_invariant_and_collection_switches_exist(self):
         assert _parser_accepts("--skip-invariants")
         assert _parser_accepts("--skip-collection")
+
+
+class TestAScanOfOneAreaCoversThatArea:
+    """``_guard_area`` turns a guard's scanned areas into the one area it
+    covers, and the bundle's tests drove ``_scan_areas`` but never this
+    decision: mutating either branch of it changed nothing a test noticed
+    (measured 2026-12-07, land test duty -- two mutants survived). Both
+    halves of the rule are asserted here, each with the input that would
+    fail if its branch were gone.
+    """
+
+    def test_a_test_that_scans_two_areas_covers_neither(self):
+        # The branch that survives is "select only when exactly one area was
+        # scanned": a test scanning both delfin/ and tests/ covers neither,
+        # because naming a change in one of them is not evidence about the
+        # other. A union here would select it for every change in the tree.
+        from delfin.agent.pre_pr_check import _guard_area
+
+        source = ("from pathlib import Path\n"
+                  "REPO = Path(__file__).resolve().parents[1]\n"
+                  "def test_both():\n"
+                  "    list(REPO.joinpath('tests').glob('*.py'))\n"
+                  "    list(REPO.joinpath('delfin').glob('*.py'))\n")
+        assert _guard_area(source, "tests/test_both.py",
+                           "tests/test_both.py") == ""
+
+    def test_the_one_area_a_guard_scans_is_the_one_it_covers(self):
+        from delfin.agent.pre_pr_check import _guard_area
+
+        source = ("from pathlib import Path\n"
+                  "REPO = Path(__file__).resolve().parents[1]\n"
+                  "def test_one():\n"
+                  "    list(REPO.joinpath('delfin').glob('*.py'))\n")
+        assert _guard_area(source, "tests/test_one.py",
+                           "tests/test_one.py") == "delfin/"
+
+    def test_a_whole_tree_listing_covers_every_area(self):
+        # The first branch: `git ls-files` scans everything, so the guard is
+        # selected for a change anywhere -- the wave-23 CI catch.
+        from delfin.agent.pre_pr_check import WHOLE_TREE, _guard_area
+
+        source = ("import subprocess\n"
+                  "def test_all():\n"
+                  "    return subprocess.run(['git', 'ls-files'],\n"
+                  "                          capture_output=True)\n")
+        assert _guard_area(source, "tests/test_all.py",
+                           "tests/test_all.py") == WHOLE_TREE
+
+    def test_a_whole_tree_listing_the_regex_misses_still_covers_everything(self):
+        # WHY the second WHOLE_TREE branch exists: the regex above only knows
+        # the literal 'ls-files' and needs subprocess/run( beside it, so a
+        # guard that lists the tree with 'ls-tree' (or through a helper) is
+        # invisible to it. The AST half finds the literal in any call; without
+        # that branch this guard is selected for nothing (measured 2026-12-07,
+        # land test duty -- a mutant of that branch survived).
+        from delfin.agent.pre_pr_check import WHOLE_TREE, _guard_area
+
+        source = ("import subprocess\n"
+                  "def test_all():\n"
+                  "    listing = subprocess.check_output(['git', 'ls-tree'])\n"
+                  "    return listing\n")
+        assert _guard_area(source, "tests/test_all.py",
+                           "tests/test_all.py") == WHOLE_TREE
+
+
+class TestAnUnreadableWorkflowRefuses:
+    """``_ci_workflow`` is the one place CI's own definitions are read, and
+    it must fail closed: a workflow file that cannot be read is an error, not
+    an empty mapping that makes every check below it pass. Deleting the raise
+    changed nothing a test noticed (measured 2026-12-07, land test duty).
+    """
+
+    def test_a_missing_workflow_is_an_error_not_an_empty_mapping(self, tmp_path):
+        import delfin.dev_precheck as dev_precheck
+
+        missing = tmp_path / "ci.yml"
+        with pytest.raises(SystemExit) as caught:
+            dev_precheck._ci_workflow(missing)
+        assert "cannot read" in str(caught.value)
+
+    def test_a_workflow_without_jobs_is_refused(self, tmp_path):
+        import delfin.dev_precheck as dev_precheck
+
+        not_a_workflow = tmp_path / "ci.yml"
+        not_a_workflow.write_text("on: push\n", encoding="utf-8")
+        with pytest.raises(SystemExit) as caught:
+            dev_precheck._ci_workflow(not_a_workflow)
+        assert "does not parse as a workflow" in str(caught.value)
+
+    def test_a_real_workflow_parses(self):
+        # Control case, passing on both trees: the refusals above are about
+        # broken input, not about the reader rejecting everything.
+        import delfin.dev_precheck as dev_precheck
+
+        assert "jobs" in dev_precheck._ci_workflow()
 
 
 class TestTheRuffSelectionComesFromCI:

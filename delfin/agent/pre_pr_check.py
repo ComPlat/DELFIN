@@ -348,12 +348,28 @@ def _mentions_file(root: ast.AST) -> bool:
                for n in ast.walk(root))
 
 
-def _area_of(node: ast.AST, env: dict[str, str]) -> str | None:
+def _up(path: str, levels: int) -> str:
+    """``path`` with ``levels`` trailing components removed (the tree root
+    is ``""``, and going above it stays ``""`` -- outside the tree is not
+    an area the selection reasons about)."""
+    parts = path.strip("/").split("/") if path.strip("/") else []
+    kept = parts[:max(len(parts) - levels, 0)]
+    return "/".join(kept)
+
+
+def _area_of(node: ast.AST, env: dict[str, str],
+             self_path: str = "") -> str | None:
     """The repo-relative path an expression denotes, or None when unknown.
 
-    Only path arithmetic is followed: ``Path(__file__)...parents[N]`` (the
-    checkout root, ``""``), ``/ "lit"``, ``joinpath("lit")``, ``.parent``,
-    ``.resolve()``, and a module-level name bound to one of those. Any other
+    Only path arithmetic is followed: ``Path(__file__)`` (the test's own
+    ``self_path``), ``/ "lit"``, ``joinpath("lit")``, ``resolve()``, and
+    ``.parent`` / ``.parents[N]`` as REAL directory arithmetic -- ``.parent``
+    removes one component and ``.parents[N]`` removes ``N + 1``. Collapsing
+    every one of them to the tree root (what this did before) lost the
+    ``tests/`` prefix: ``FIXTURES = Path(__file__).parent / "fixtures"``
+    became ``fixtures`` and the fixture-host guard stopped being selected for
+    a fixture change (measured 2026-12-07, test_gh1_guard_selection). A
+    module-level name bound to one of those resolves too. Any other
     expression is unknown -- and unknown must stay unknown, because guessing
     is how a comment-only mention became a selection (73e6aaa6).
     """
@@ -362,38 +378,56 @@ def _area_of(node: ast.AST, env: dict[str, str]) -> str | None:
     if isinstance(node, ast.Call):
         name = _call_name(node)
         if name == "joinpath":
-            receiver = _area_of(node.func.value, env)
+            receiver = _area_of(node.func.value, env, self_path)
             if receiver is None:
                 return None
             parts = [receiver] + [
                 arg.value for arg in node.args
                 if isinstance(arg, ast.Constant) and isinstance(arg.value, str)
             ]
-            return "/".join(part for part in parts if part)
+            return "/".join(part.strip("/") for part in parts if part)
         if name in ("resolve", "absolute", "expanduser"):
-            return _area_of(node.func.value, env)
+            return _area_of(node.func.value, env, self_path)
         if name == "Path" and _mentions_file(node):
-            return ""
+            return self_path.strip("/")
         return None
     if isinstance(node, ast.Attribute):
-        return _area_of(node.value, env) if node.attr in (
-            "parent", "parents") else None
+        base = _area_of(node.value, env, self_path)
+        if base is None:
+            return None
+        if node.attr == "parent":
+            return _up(base, 1)
+        if node.attr == "parents":
+            return base        # a bare .parents; [N] is the Subscript below
+        return None
     if isinstance(node, ast.Subscript):
-        return _area_of(node.value, env)
+        base = _area_of(node.value, env, self_path)
+        if base is None:
+            return None
+        index = node.slice
+        if isinstance(index, ast.Constant) and isinstance(index.value, int):
+            # Path("tests/test_x.py").parents[1] is the tree root: a file path
+            # is one component deeper than the directory it sits in.
+            return _up(base, index.value + 1)
+        return None
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
-        base = _area_of(node.left, env)
+        base = _area_of(node.left, env, self_path)
         if base is None:
             return None
         if isinstance(node.right, ast.Constant) and isinstance(
                 node.right.value, str):
-            return (base + "/" + node.right.value).strip("/")
+            return "/".join(part for part in (
+                base.strip("/"), node.right.value.strip("/")) if part)
         return None
     return None
 
 
-def _scan_areas(source: str) -> frozenset[str]:
+def _scan_areas(source: str, self_path: str = "") -> frozenset[str]:
     """The tree areas a test's own AST scans, as ``"delfin/"``, ``"tests/"``.
 
+    ``self_path`` is where this source lives in the tree; ``Path(__file__)``
+    resolves to it, so ``.parent``/``.parents[N]`` move up from there. With
+    no ``self_path`` the source is taken to sit at the tree root.
     A test SCANS an area when its code enumerates it: a ``glob``/``rglob``/
     ``walk`` whose receiver -- or whose walk argument -- is a path built from
     ``__file__``. A source that only MENTIONS an area in a comment or a
@@ -425,7 +459,7 @@ def _scan_areas(source: str) -> frozenset[str]:
         for node in tree.body:
             if not isinstance(node, ast.Assign):
                 continue
-            area = _area_of(node.value, env)
+            area = _area_of(node.value, env, self_path)
             if area is None:
                 continue
             for target in node.targets:
@@ -446,7 +480,8 @@ def _scan_areas(source: str) -> frozenset[str]:
             continue
         receiver = (node.func.value
                     if isinstance(node.func, ast.Attribute) else None)
-        base = _area_of(receiver, env) if receiver is not None else None
+        base = (_area_of(receiver, env, self_path)
+                if receiver is not None else None)
         if base is None:
             for arg in node.args:      # os.walk("tests") and its kin
                 if isinstance(arg, ast.Constant) and isinstance(
@@ -486,7 +521,7 @@ def _guard_area(source: str, rel: str, guard_path: str = "") -> str:
     if re.search(r"[\"']ls-files[\"']", source) and re.search(
             r"subprocess|run\(", source):
         return WHOLE_TREE
-    areas = _scan_areas(source)
+    areas = _scan_areas(source, rel)
     if WHOLE_TREE in areas:
         return WHOLE_TREE
     if len(areas) == 1:
