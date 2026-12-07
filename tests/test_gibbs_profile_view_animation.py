@@ -20,26 +20,30 @@ MODE = (1.0, 0.0, 0.0,   # C moves +x
         0.0, 0.0, 0.0)   # H does not move
 
 
+def _frames(out):
+    """Split multi-frame XYZ with the real parser the viewer uses."""
+    from delfin.dashboard.molecule_viewer import parse_xyz_frames
+    return parse_xyz_frames(out)
+
+
 def test_frames_exist_and_count():
     out = imag_mode_frames(XYZ, MODE, amplitude=0.3, frames=20)
-    blocks = out.strip().split('\n\n')
+    blocks = _frames(out)
     assert len(blocks) == 20, len(blocks)
 
 
 def test_largest_atom_moves_amplitude_at_peak():
     out = imag_mode_frames(XYZ, MODE, amplitude=0.3, frames=20)
+    comment, block, n_atoms = _frames(out)[5]
     # The sine peak is frame 5 (quarter period): C must be 0.3 A from origin.
-    block = out.strip().split('\n\n')[5]
-    line = block.strip().splitlines()[2]
-    cx = float(line.split()[1])
+    cx = float(block.splitlines()[0].split()[1])
     assert abs(cx - 0.3) < 1e-3, cx
 
 
 def test_stationary_atoms_do_not_move():
     out = imag_mode_frames(XYZ, MODE, amplitude=0.3, frames=4)
-    block = out.strip().split('\n\n')[2]
-    lines = block.strip().splitlines()
-    oy = float(lines[3].split()[2])
+    comment, block, n_atoms = _frames(out)[2]
+    oy = float(block.splitlines()[1].split()[2])
     assert oy == 0.0, oy
 
 
