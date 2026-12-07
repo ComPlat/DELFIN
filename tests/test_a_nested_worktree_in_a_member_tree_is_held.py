@@ -62,6 +62,14 @@ if "NESTDIR" in words:
     # status`` stays as blind to it as it was to the worktree leftovers.
     d = ".nested-%s" % words["NESTDIR"]
     os.makedirs(os.path.join(d, ".git", "objects"), exist_ok=True)
+if "DEEPNEST" in words:
+    # One level further down than the other cases: a member that clones
+    # into a subdirectory of its own tree rather than into the root. The
+    # depth walk has to reach it, not stop at the first level.
+    # ``.nested-inner`` matches the fixture's ``.nested-*/`` rule (which
+    # git applies at any depth), so the premise holds: git stays blind.
+    os.makedirs(os.path.join("work", ".nested-inner", ".git", "objects"),
+                exist_ok=True)
 if "PLAINDIR" in words:
     # The control: an ordinary directory is not a repository.
     os.makedirs(".plaindir", exist_ok=True)
@@ -245,6 +253,31 @@ def test_an_ordinary_directory_is_not_a_nested_tree(waves):
     guard.tick()
     assert (wave.run_dir("r5") / "p5-a1.final").exists(), \
         "a clean member was not marked final"
+
+
+def test_a_nested_repository_one_level_down_is_reported_too(waves):
+    """A repository nested inside a subdirectory, not at the root.
+
+    The other cases all nest at the first level, so a walk that stopped
+    after one level passes them and misses the ordinary way a member
+    leaves a tree behind: ``mkdir work && git clone ... work/inner``. The
+    depth bound is a bound, not a single level.
+    """
+    _start("r6", [_task("p6-a1", "PRMD=1 DEEPNEST=1")], waves["repo"])
+    a = _wait_ended("r6", "p6-a1")
+    wt = Path(a["worktree"])
+    assert (wt / "work" / ".nested-inner" / ".git").is_dir(), "the stand-in made no repository"
+    status = subprocess.run(["git", "status", "--porcelain"], cwd=wt,
+                            capture_output=True, text=True, check=True).stdout
+    assert "work" not in status, status
+
+    assert stages.nested_repo_roots(wt) == ["work/.nested-inner"], \
+        stages.nested_repo_roots(wt)
+    assert "work/.nested-inner/" in stages.uncommitted(wt), stages.uncommitted(wt)
+
+    guard.tick()
+    assert not (wave.run_dir("r6") / "p6-a1.final").exists(), \
+        "a member that left a nested repository was marked final"
 
 
 def test_the_members_own_git_directory_is_not_a_nested_tree(waves):
