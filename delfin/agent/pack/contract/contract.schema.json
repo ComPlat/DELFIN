@@ -1,0 +1,253 @@
+{
+  "contract_version": 1,
+  "loader_patterns": {
+    "role_bool_false_words": [
+      "",
+      "0",
+      "false",
+      "no",
+      "off"
+    ],
+    "role_bool_true_words": [
+      "1",
+      "on",
+      "true",
+      "yes"
+    ],
+    "role_id": "^[a-z][a-z0-9_-]{0,63}$",
+    "role_tool_group_key": "tool_group",
+    "skill_name": "^[A-Za-z][A-Za-z0-9_\\-]{0,63}$",
+    "slash_command_name": "^[a-zA-Z][a-zA-Z0-9_\\-]{0,40}$"
+  },
+  "schemas": {
+    "hooks": {
+      "properties": {
+        "hooks": {
+          "properties": {
+            "event": {
+              "enum": [
+                "PreToolUse",
+                "PostToolUse",
+                "UserPromptSubmit",
+                "Stop"
+              ],
+              "type": "string"
+            },
+            "hooks": {
+              "items": {
+                "properties": {
+                  "command": {
+                    "type": "string"
+                  },
+                  "env": {
+                    "type": [
+                      "object",
+                      "array"
+                    ]
+                  },
+                  "timeout": {
+                    "type": "number"
+                  },
+                  "type": {
+                    "enum": [
+                      "command"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "command"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "matcher": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "hooks"
+      ],
+      "type": "object"
+    },
+    "mcp_servers": {
+      "properties": {
+        "servers": {
+          "properties": {
+            "args": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "command": {
+              "type": "string"
+            },
+            "enabled": {
+              "type": "boolean"
+            },
+            "env": {
+              "type": [
+                "object",
+                "array"
+              ]
+            },
+            "headers": {
+              "type": "object"
+            },
+            "read_roots": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "roots": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": {
+              "enum": [
+                "http",
+                "sse",
+                "streamable-http"
+              ],
+              "type": "string"
+            },
+            "url": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "servers"
+      ],
+      "type": "object"
+    },
+    "pack_manifest": {
+      "properties": {
+        "agents": {
+          "items": {
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "prompt_file": {
+                "type": "string"
+              },
+              "purpose": {
+                "type": "string"
+              },
+              "writes_production_code": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "id",
+              "prompt_file"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "pack_name": {
+          "type": "string"
+        },
+        "purpose": {
+          "type": "string"
+        },
+        "routing": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "shared_context": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "version": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "pack_name",
+        "version"
+      ],
+      "type": "object"
+    },
+    "role_spec_frontmatter": {
+      "properties": {
+        "description": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "memory_domain": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "scope_lock": {
+          "type": "string"
+        },
+        "tool_group": {
+          "type": "string"
+        },
+        "tools": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "skill_frontmatter": {
+      "properties": {
+        "description": {
+          "type": "string"
+        },
+        "domains": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "description"
+      ],
+      "type": "object"
+    },
+    "slash_command_frontmatter": {
+      "properties": {
+        "argument-hint": {
+          "type": "string"
+        },
+        "argument_hint": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  }
+}

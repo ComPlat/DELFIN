@@ -165,7 +165,11 @@ def _looks_like_the_service(pid: int) -> bool:
         try:
             cmdline = Path(f"/proc/{pid}/cmdline").read_bytes()
         except OSError:
-            return False
+            # The service protects itself; where /proc is mounted
+            # hidepid=invisible that hides it, and what it registered
+            # about itself is the answer left.
+            from .. import process_guard
+            return process_guard.hidden_record(pid, "agent service") is not None
         return b"delfin.agent.service.supervisor" in cmdline
     import subprocess
     try:

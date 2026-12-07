@@ -588,8 +588,8 @@ independent second pair of eyes. Pick the narrowest preset that fits;
 
 | `subagent_type` | For |
 |---|---|
-| `chemistry-reviewer` | Read-only audit of a chemistry input and its method. |
-| `chemotion-eln` | Reads and writes a Chemotion ELN through its REST API. |
+| `chemistry-reviewer` | Use when the request asks whether a calculation was set up … |
+| `chemotion-eln` | Reads or drafts an ELN sample, its analysis and a reaction. |
 | `code-reviewer` | Read-only reviewer that audits a diff or file against … |
 | `data-extractor` | Use to turn finished jobs into numbers. |
 | `explore` | Locates code: where X is defined, callers of Y, how Z works. |

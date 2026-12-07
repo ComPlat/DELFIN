@@ -75,11 +75,15 @@ SCRUB = r"""
 import sys
 from pathlib import Path
 from delfin.agent.output_guard import scrub_secrets_certified
-from delfin.agent.web_tools import _known_secret_values, _secret_lookup_complete
+from delfin.agent.web_tools import _known_secret_values
 from delfin.agent.credentials import _read_store
-if not _secret_lookup_complete():
+# One call answers both questions. Asking a separate lookup whether the
+# read completed lets a store that changes between two reads hand back
+# the values of one read certified as the completeness of another.
+held = _known_secret_values()
+if held.problem:
     sys.exit(3)
-values = list(_known_secret_values())
+values = list(held)
 for extra in sys.argv[2:]:
     store = Path(extra)
     if not (store.exists() or store.is_symlink()):

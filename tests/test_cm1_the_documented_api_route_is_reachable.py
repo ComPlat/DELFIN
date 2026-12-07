@@ -113,10 +113,11 @@ def test_a_generated_stub_reaches_a_tool_through_the_real_route(tmp_path):
             [sys.executable, "-m", "delfin.agent.code_mode", "stub"],
             capture_output=True, text=True, timeout=120,
             cwd=base,
-            env=dict(os.environ, **child_env(tmp_path),
-                     PYTHONPATH=os.path.dirname(
-                         os.path.dirname(os.path.dirname(
-                             os.path.abspath(code_mode.__file__))), )))
+            # child_env carries the suite's own PYTHONPATH when one is set;
+            # a keyword beside it raised "multiple values" (2026-12-06).
+            env={**os.environ, **child_env(tmp_path),
+                 "PYTHONPATH": os.path.dirname(os.path.dirname(os.path.dirname(
+                     os.path.abspath(code_mode.__file__))))})
         assert written.returncode == 0, written.stderr
         with open(stub_path, "w") as fh:
             fh.write(written.stdout)
@@ -154,10 +155,11 @@ def test_a_stub_without_the_env_var_refuses_instead_of_pretending(tmp_path):
         written = subprocess.run(
             [sys.executable, "-m", "delfin.agent.code_mode", "stub"],
             capture_output=True, text=True, timeout=120, cwd=base,
-            env=dict(os.environ, **child_env(tmp_path),
-                     PYTHONPATH=os.path.dirname(
-                         os.path.dirname(os.path.dirname(
-                             os.path.abspath(code_mode.__file__))), )))
+            # child_env carries the suite's own PYTHONPATH when one is set;
+            # a keyword beside it raised "multiple values" (2026-12-06).
+            env={**os.environ, **child_env(tmp_path),
+                 "PYTHONPATH": os.path.dirname(os.path.dirname(os.path.dirname(
+                     os.path.abspath(code_mode.__file__))))})
         assert written.returncode == 0, written.stderr
         with open(stub_path, "w") as fh:
             fh.write(written.stdout)

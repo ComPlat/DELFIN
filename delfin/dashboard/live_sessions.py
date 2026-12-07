@@ -398,6 +398,16 @@ class Transcript:
         #: rendering the events itself. "" for a session a worker runs.
         self.chat_html = ""
         self.chat_v = 0
+        #: The line the hosting tab's own working indicator is on: the words,
+        #: the variant (gated / queued / stale), its slow-phase hint and its
+        #: phase. Said by the tab (the ``activity`` event), kept in the
+        #: summary too, and drawn with the tab's own markup
+        #: (tab_mirror.working_line_html) so the two lines are identical.
+        #: Empty when no turn runs -- which is how the line is cleared.
+        self.activity = ""
+        self.activity_mode = ""
+        self.activity_hint = ""
+        self.activity_phase = ""
         #: Live events that came before the attach's answer was loaded: the
         #: reader thread hands them over while the attaching thread is still
         #: waking up. Applied after the replay (durable ones once, by seq).
@@ -436,6 +446,7 @@ class Transcript:
                             if a.get("requestId")}
             if attached.get("summary"):
                 self.summary = dict(attached["summary"])
+                self._summary_activity()
             early, self._early = self._early or [], None
             for event in early:
                 self._apply(event, replay=False)
@@ -453,6 +464,22 @@ class Transcript:
             if changed:
                 self.version += 1
             return changed
+
+    def _summary_activity(self) -> None:
+        """Take the working line from the summary an attach or a broadcast
+        carried.
+
+        A window that attaches in the middle of a turn has no ``activity``
+        event to wait for: the summary is where the tab's line is kept, so
+        without this the second window shows an idle session until the next
+        tool starts.
+        """
+        line = str(self.summary.get("activity") or "")
+        self.activity = line
+        self.activity_mode = str(self.summary.get("activityMode") or "")
+        self.activity_hint = str(self.summary.get("activityHint") or "")
+        if not line:
+            self.activity_phase = ""
 
     def _entry(self, role: str, text: str, **extra: Any) -> dict:
         entry = {"role": role, "text": text, **extra}
@@ -503,6 +530,14 @@ class Transcript:
         if kind == "session.summary":
             self.summary = dict(event.get("summary") or {})
             self.state = str(self.summary.get("state") or self.state)
+            self._summary_activity()
+            return True
+        if kind == "activity":
+            # The hosting tab's own working line, as it draws it.
+            self.activity = str(event.get("line") or "")
+            self.activity_mode = str(event.get("mode") or "")
+            self.activity_hint = str(event.get("hint") or "")
+            self.activity_phase = str(event.get("phase") or "")
             return True
         if kind == "session.state":
             self.state = str(event.get("state") or self.state)

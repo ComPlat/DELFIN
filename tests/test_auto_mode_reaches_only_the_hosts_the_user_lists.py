@@ -104,7 +104,7 @@ def test_the_managed_policy_restricts_it_further(policy):
     policy.write_text(json.dumps({"auto_ssh_hosts_max": ["*.scc.kit.edu"]}))
     os.chmod(policy, 0o644)
     MP.clear_cache()
-    hosts = ag.allowed_ssh_hosts({"agent": {"auto_ssh_hosts": HOSTS}})
+    hosts = ag.read_ssh_hosts({"agent": {"auto_ssh_hosts": HOSTS}})[0]
     assert hosts == ["uc3.scc.kit.edu"]
     assert not MP.load().errors
 
@@ -113,19 +113,20 @@ def test_an_empty_ceiling_allows_no_host(policy):
     policy.write_text(json.dumps({"auto_ssh_hosts_max": []}))
     os.chmod(policy, 0o644)
     MP.clear_cache()
-    assert ag.allowed_ssh_hosts({"agent": {"auto_ssh_hosts": HOSTS}}) == []
+    assert ag.read_ssh_hosts({"agent": {"auto_ssh_hosts": HOSTS}})[0] == []
 
 
 def test_without_a_policy_the_users_list_holds(policy):
-    assert ag.allowed_ssh_hosts({"agent": {"auto_ssh_hosts": HOSTS}}) == HOSTS
-    assert ag.allowed_ssh_hosts({"agent": {"auto_ssh_hosts": "login1"}}) == []
-    assert ag.allowed_ssh_hosts({}) == []
+    assert ag.read_ssh_hosts({"agent": {"auto_ssh_hosts": HOSTS}})[0] == HOSTS
+    assert ag.read_ssh_hosts({"agent": {"auto_ssh_hosts": "login1"}})[0] == []
+    assert ag.read_ssh_hosts({})[0] == []
 
 
 def test_the_controller_passes_the_list_to_the_veto(tmp_path, monkeypatch):
     from types import SimpleNamespace
     from delfin.agent import auto_mode
-    monkeypatch.setattr(ag, "allowed_ssh_hosts", lambda settings=None: ["login1"])
+    monkeypatch.setattr(ag, "read_ssh_hosts",
+                        lambda settings=None: (["login1"], ""))
     ctl = auto_mode.AutoController(tmp_path, notify=lambda *a: None,
                                    settings={"idle_seconds": 0})
     eng = SimpleNamespace(kit_permissions=SimpleNamespace(mode="default",

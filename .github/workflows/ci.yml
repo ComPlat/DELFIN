@@ -226,6 +226,19 @@ jobs:
         with:
           sparse-checkout: .github/ci
           persist-credentials: false
+          # The whole history without file contents: the pull request's
+          # commits are read below, and their messages are all it needs.
+          fetch-depth: 0
+          filter: blob:none
+
+      - name: The pull request carries no agent trailer and no personal path
+        # Part of the required check, so it holds for every pull request.
+        # The description reaches the script through the environment only:
+        # it is anyone's text, never a part of a command line.
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: python3 .github/ci/pr_hygiene.py --range "HEAD^1..HEAD^2"
 
       - name: Fetch the shard reports
         if: ${{ !cancelled() }}

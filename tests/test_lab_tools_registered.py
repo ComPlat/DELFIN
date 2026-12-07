@@ -31,6 +31,8 @@ LAB_TOOLS = {"lab_devices", "lab_read", "lab_set", "lab_plan_check",
 def test_the_six_tools_are_in_the_catalogue():
     """Six: `lab_run` joined them when the self-driving-lab loop got an
     agent-facing entrance (a plan is judged, then run by the coordinator).
+    The run's ELN UPLOAD is not a lab tool for this count -- it is registered
+    as ``eln_upload_run`` on the ops server, in the ELN family.
 
     The exact-set assertion is the one that matters here: a name added to
     `TOOL_NAMES` without a catalogue schema, or the other way round, is a

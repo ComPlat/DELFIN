@@ -260,12 +260,21 @@ def test_the_envelope_limits_stay_settings(host):
     assert guard.outside_envelope().startswith("load 400")
 
 
-def test_two_ticks_outside_the_envelope_stop_everything(host):
+def test_two_ticks_outside_the_envelope_stop_everything(host, monkeypatch):
     """The duty end to end: a busy host (load 400) stops nothing; past the stop
     line no member stops on the first tick outside, the second one stops them
     and writes the hold flag."""
     M.h_start("r1", [_task("a", "sleep:30")], str(host["repo"]))
     host["alive"].add(wave.load_state("r1")["agents"]["a"]["pid"])
+    # The load is the swarm's own: its members used nine tenths of the busy
+    # CPU between the ticks (a load stop weighs whose load it is).
+    used = {"busy": 0}
+
+    def readings(trees):
+        used["busy"] += 1000
+        return used["busy"], {k: used["busy"] * 9 // 10 for k in trees}
+
+    monkeypatch.setattr(guard, "cpu_readings", readings)
     host["host"]["load1"] = 400.0
     assert guard.tick()["stopped"] is None
     assert guard.tick()["stopped"] is None
@@ -274,7 +283,7 @@ def test_two_ticks_outside_the_envelope_stop_everything(host):
     out = guard.tick()["stopped"]
     assert out["stopped"] == {"r1": ["a"]}
     assert (host["root"] / "EMERGENCY_STOPPED").exists()
-    assert guard.clear_stop() is True
+    assert guard.clear_stop()["cleared"] is True
 
 
 def test_an_in_envelope_host_is_not_stopped(host):
@@ -617,7 +626,12 @@ def test_a_foreign_runs_live_member_is_still_called_silent(host):
     wave.run_dir(run).mkdir(parents=True)
     (wave.run_dir(run) / "tasks.json").write_text(json.dumps([_task("a")]))
     log = wave.run_dir(run) / "a.log"
-    log.write_text("")
+    # A log that STOPPED GROWING, as the docstring says: it has content (the
+    # agent's own start-up notice, then its session line) and then went quiet.
+    # An empty log is a member still in its start-up, which ``find_stalls``
+    # reports as ``starting``/``start-hung`` -- a separate kind, with its own
+    # budget (``stall_start_min``), measured 2026-12-04.
+    log.write_text('{"type": "session", "session_id": "s-foreign"}\n')
     stamp = time.time() - 2 * 3600
     os.utime(log, (stamp, stamp))
     _agent_entry(run, "a", log, started=stamp)     # started long ago too

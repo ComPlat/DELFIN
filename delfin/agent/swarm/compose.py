@@ -206,13 +206,57 @@ names either.""",
 describes work: it has no commits, so there is nothing to merge. Find the \
 branch its report actually measured, or record that the package is empty and \
 say so.""",
+    # G-K: the five classes behind most failed deep reviews on 2026-12-05
+    # (20 reviews of swarm pull requests). They bind every stage that writes
+    # code, and the reviewers check the bundle against them.
+    "G": """THE HARNESS MEASURES; YOU NEVER CERTIFY YOURSELF. No result, \
+score, coverage, gate record or grade that decides landing may come from a \
+file you write or from your own process or container: the harness measures \
+it outside your cage, for the commit it measured. Name in scratch/PR.md every \
+change to test configuration (conftest.py at any depth, pytest.ini, \
+setup.cfg, tox.ini, the pytest section of pyproject.toml). A gate that read \
+the member's own result file was passed with an empty findings list, and a \
+grader in the agent's container was fooled by a planted conftest.""",
+    "H": """ENFORCE AT THE LAYER THAT RUNS. A refusal that matches command \
+text is a convenience, never the control: the control is the cage, the \
+mount, the harness step or the API boundary every spelling passes through. \
+A text rule against `git worktree prune` was passed by an alias, `bash -c`, \
+`env`, a shell variable and Python's subprocess -- twelve spellings.""",
+    "I": """FAIL CLOSED. A guard, gate or scan that cannot run, times out, \
+hits a size or token cap, or raises, refuses and says why; it never returns \
+an empty answer, passes, or reports clean. `except Exception: return ""` in \
+a guard let tool arguments, a redaction and a security-posture check through \
+unread.""",
+    "J": """A TEST PROVES THE CHANGE OR IT IS NOT A TEST. Every new test is \
+RED on the base for the reason it states (run it there and say so in \
+scratch/PR.md -- a copy of the base is `mkdir -p /tmp/<you>-base && git \
+archive <base> | tar -x -C /tmp/<you>-base`; a second `git worktree add` is \
+refused in your cage); it drives the real component when the claim is about that \
+component (a fake that behaves unlike the adapter proves the fake); and it \
+passes on any machine: no live repository state, no host cage, network or \
+service, no skip that hides the claim. Seven pull requests in one day shipped \
+tests that were green on main or bound to the host.""",
+    "K": """SAY ONLY WHAT YOU MEASURED. "0 failures", "measured", "real \
+run" and "every ..." each need the command and its output in scratch/PR.md, \
+run on the finished tree; a suite selection names every suite that imports \
+the changed modules and the repository's invariant suites. Five pull request \
+descriptions in one day claimed results nobody had run.""",
+    "L": """SEARCH BEFORE YOU BUILD. Before you write a function or class, \
+search delfin/ for one that already does it: `git grep -n -i -E \
+'<two words of what it does>' -- delfin` and the git verbs, flags or file \
+names its body would use. Extend what exists; never write a second copy. In \
+scratch/PR.md, under `## Prior art`, name each existing definition you found \
+and say why it is reused or why not. The land stage compares every definition \
+you add with main's and holds a close match the section does not name. The \
+commonest rework reason was a second, weaker copy: a cleanup that re-built \
+dashboard/branch_cleanup.py's delete without its undo log.""",
 }
 
 #: The keys of each stage's share of ``LANDING_RULES``.
 LANDER_RULES = tuple(LANDING_RULES)
 #: The fixer edits the bundle itself, so it carries the two rules that decide
 #: what a line of that bundle may look like -- not the merge rules.
-FIXER_RULES = ("B", "E")
+FIXER_RULES = ("B", "E", "G", "H", "I", "J", "K", "L")
 
 #: What a revision name may carry into a brief. The briefs are full of shell
 #: commands the members are told to run, and ``base`` is filled into them, so
@@ -225,6 +269,9 @@ _BASE_OK = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/~^-]*$")
 #: the branch someone else merges. Only the public-text rule is theirs: they
 #: merge nothing, and the other five would dilute their own package text.
 COMMIT_RULES = ("E",)
+#: What every stage that WRITES code carries, and every reviewer checks the
+#: bundle against: rules G-L.
+BUILD_RULES = ("G", "H", "I", "J", "K", "L")
 
 
 def _rules_text(keys, *, land_ref: str, base: str) -> str:
@@ -368,7 +415,7 @@ def compose(run: str, packages: list[dict], *, arms: list[dict], integrator: dic
                 tasks.append({"id": tid, "base": base, "seconds": 7200, "turns": 120, **m(spec),
                               "no_realrun": True,
                               "brief": f"PACKAGE {pid}: {title}\n\n{body}\n{ARM_NOTE}"
-                                       f"{_rules_text(COMMIT_RULES, land_ref=land_ref, base=base)}\n{rules}"})
+                                       f"{_rules_text(COMMIT_RULES + BUILD_RULES, land_ref=land_ref, base=base)}\n{rules}"})
         if "integrate" in stages:
             listing = "\n".join(f"  - {a}: branch {_branch_of(a)}, its scratch/ in scratch/arms/{a.split('/')[1]}/"
                                 for a in arm_ids) or "  (none: you work the package yourself)"
@@ -391,7 +438,11 @@ STEPS
    its report. Do not trust the report: re-run its new tests on {base}
    (red, for the reason they name) and on its branch (green). An arm may
    have ended unfinished or still run: read its branch as it stands and
-   say so.
+   say so. An arm that ended with work its worktree still carried and its
+   branch did not is held as dirty, and its files are named in
+   scratch/arms/<arm>/UNCOMMITTED.md: the work is in that arm's worktree,
+   uncommitted, and nothing lands unless you take it or say in scratch/PR.md
+   that you did not and why.
 3. Decide per item: take, combine (cherry-pick, resolve conflicts against
    {base}), or reject -- one table row each with the reason. Where arms
    solved the same thing, keep the better measured one, not the longer.
@@ -404,7 +455,7 @@ STEPS
 The package:
 {body}
 {real_runs}
-{_rules_text(COMMIT_RULES, land_ref=land_ref, base=base)}
+{_rules_text(COMMIT_RULES + BUILD_RULES, land_ref=land_ref, base=base)}
 {rules}"""}
             if arm_ids:
                 t.update(after=arm_ids, collect=arm_ids, after_min=min(quorum, len(arm_ids)),
@@ -423,6 +474,12 @@ scratch/arms/<pkg>-int/realrun/). Bundle what their reports say should land:
 
 1. Read every report. Skip a package whose first line says it should not
    land, and say so.
+1b. A package whose integrator or arm ended held as dirty carries
+   scratch/arms/<id>/UNCOMMITTED.md: that member's work is in its worktree,
+   uncommitted, and the file names it. It is not in the branch. Take it
+   (the member's branch, its worktree path in the wave status) or say in the
+   report that the package lands without it and why -- never that it was
+   silently lost.
 2. Merge the landing branches onto {base} one by one (git merge --no-ff),
    resolving conflicts three-way per hunk -- a merge hunk holds rows
    nobody touched, so neither union nor intersection is right. A package
@@ -430,12 +487,27 @@ scratch/arms/<pkg>-int/realrun/). Bundle what their reports say should land:
    (collected with its scratch/): take the arm branch it names, with the
    tests it lists, in place of the integrator's empty branch, and say in
    the report that the package landed from its arm.
-3. Run the land stage's TEST DUTY, not the full suite. The stage provides
-   it as code: `delfin-agent swarm wave land-test {run} zz-land` selects the
-   tests that CONSUME the bundle's change (mechanically from the diff),
-   runs them once on the bundle and once on {base} (the control), and
-   compares test by test -- a failure present on both sides is pre-existing,
-   not yours. Fix what is yours, record what was already red.
+3. ASK for the land stage's TEST DUTY; do not run tests yourself. Your sandbox
+   cannot build the cage the duty needs (a nested unprivileged namespace
+   refuses `--unshare-net`), so a lander that runs a hand-picked selection is
+   the lander that missed the failures CI then showed (2026-12-03, twice).
+   Write `{{"base": "{base}"}}` into scratch/landtest.json and end your turn.
+   The land stage runs, in its own process, caged (the same
+   `delfin-agent swarm wave land-test {run} zz-land` route a person uses):
+     - the tests that CONSUME the bundle's change, on the bundle MERGED WITH
+       CURRENT {base} and on {base} as the control (a stale base hid a report
+       that was red against current main);
+     - every test FUNCTION the bundle adds, on {base} with {base}'s product
+       code -- one that passes there measured nothing;
+     - one mutation at a time of the decisive lines the bundle changed, judged
+       by the tests it adds;
+     - one blank line at the top of every file it changes, to find a test that
+       pins line numbers.
+   You are resumed with its findings. Fix them, or -- for a finding that is not
+   a defect -- put a one-line reason in scratch/PR.md: an id that is green on
+   the base is allowed only with its reason, a surviving mutant only off a
+   security-relevant line. Then end your turn again; the duty re-runs on what
+   you leave, and the stage does not mark you final on a branch it refuses.
    The FULL test suite is CI's: it runs on the PR this branch becomes, and
    PR.md says so -- a lander that runs it itself spent hours of the wave's
    critical path re-running what CI runs anyway (measured on the w85
@@ -443,9 +515,9 @@ scratch/arms/<pkg>-int/realrun/). Bundle what their reports say should land:
 4. Ask for real runs (REAL RUNS below) that cover the wave's centre.
 5. When resumed: finish scratch/PR.md as the pull-request text -- title,
    one row per package (landed or not, commits, measured effect), the
-   test duty's numbers with their control, the real-runs table, and a line
-   saying the full suite is CI's. No account names, home paths, host names
-   or person names in it.
+   self-check's numbers with their control (scratch/landtest/result.json),
+   the real-runs table, and a line saying the full suite is CI's. No account
+   names, home paths, host names or person names in it.
 
 THE LANDING RULES -- each one is a landing that measured its absence:
 
@@ -477,6 +549,10 @@ the command): a `pytest` that does not exist on PATH is the WRONG INTERPRETER,
 not a red test. Say which interpreter you used.
 
 {text.format(base=base)}
+
+Check the bundle against these rules too; each breach is a finding:
+
+{_rules_text(BUILD_RULES, land_ref=land_ref, base=base)}
 
 Write scratch/REVIEW.md: first line "REVIEW {key}: <n> findings". Then one
 row per finding: severity (blocks / should fix / note), file:line, what is

@@ -307,7 +307,7 @@ def is_repository(path) -> bool:
     try:
         return Path(path).exists() and run(
             ["rev-parse", "--git-dir"], path, timeout=5).returncode == 0
-    except Exception:
+    except Exception:  # fail-closed: False is 'not a repository', which bench_ab refuses on
         return False
 
 
@@ -334,6 +334,6 @@ def is_checkout(path) -> bool:
             return (dot / "HEAD").exists()
         if dot.is_file():
             return dot.read_text(errors="replace").strip().startswith("gitdir:")
-    except Exception:
+    except Exception:  # fail-closed: an unreadable .git is not a checkout: the module's documented choice
         pass
     return False

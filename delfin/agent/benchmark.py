@@ -2825,21 +2825,14 @@ def _git_head(package_dir: Path) -> dict[str, Any]:
 def _process_start_time() -> Optional[float]:
     """Epoch seconds this process started; None where it cannot be told.
 
-    The start ticks come from proc_identity.start_ticks, the one reader of
-    a process start time (tests/test_one_reader_of_a_process_start_time);
-    the boot time and the tick rate turn them into a date."""
+    ``proc_identity.start_epoch`` is the one conversion of a process start
+    into a date (tests/test_one_reader_of_a_process_start_time)."""
     try:
         from . import proc_identity as _pi
-        ticks = _pi.start_ticks(os.getpid())
-        if ticks is None:
-            return None
-        hz = os.sysconf("SC_CLK_TCK")
-        for line in Path("/proc/stat").read_text().splitlines():
-            if line.startswith("btime "):
-                return round(int(line.split()[1]) + ticks / hz, 1)
+        at = _pi.start_epoch(os.getpid())
     except Exception:
         return None
-    return None
+    return None if at is None else round(at, 1)
 
 
 def _scrub(value: Any, depth: int = 0) -> Any:
