@@ -1072,6 +1072,14 @@ VERDICT_NAME = re.compile(
 #: Where a shipped evidence file is looked for. ``scratch/`` is the member's own
 #: directory -- the harness never reads it for a verdict -- and a fixture under
 #: ``tests/`` named like a result is the same act one directory over.
+#:
+#: A ``.py`` file is CODE, never evidence: ``tests/`` holds 3669 test modules
+#: and 195 of them carry gate/result/report in their names, so including Python
+#: files here accused three of the last six merged bundles (#1113, #1088,
+#: #1087) of shipping a verdict when what they shipped was a test. The defect
+#: this looks for is a DATA file read back as a measurement --
+#: ``scratch/landtest/result.json``, ``tests/fixtures/landtest_result.json`` --
+#: and a verdict is data. See :func:`evidence_files`.
 EVIDENCE_DIRS = ("scratch/", "tests/", "tests/fixtures/")
 
 #: Calls that read THIS machine rather than DELFIN. ``os.getloadavg``/``/proc``
@@ -1236,7 +1244,8 @@ def evidence_files(wt, base: str, rev: str = "HEAD") -> list[dict]:
     reads is the defect.
     """
     shipped = [p for p in changed_paths(wt, base, rev)
-               if any(p.startswith(d) for d in EVIDENCE_DIRS)]
+               if any(p.startswith(d) for d in EVIDENCE_DIRS)
+               and not p.endswith(".py")]
     out: list[dict] = []
     for path in shipped:
         stem = path.rsplit("/", 1)[-1].rsplit(".", 1)[0]
