@@ -8,6 +8,12 @@ Baseline: `f787aa3c1` (the commit `refs/remotes/origin/main` named when this
 work started; `git rev-parse HEAD origin/main` returned the same sha, so the
 package's "merge origin/main first" is met against that ref — `git fetch` is
 refused in the member cage, no DNS: `ssh: Could not resolve hostname github.com`).
+The measurements below are that commit's. The `file:line` pointers were
+re-checked afterwards against the tree this document lands on, because `main`
+moved in between (`landcheck.py` by +18 lines, `api_client.py` by +10 to +14),
+so a pointer in this document names its symbol and gives the line that symbol
+occupies on the landing tree. Line numbers are the weakest part of a citation;
+the symbol is the durable half.
 
 Method note that decided more than one verdict below: **the first probe of F7
 measured an installed DELFIN, not this worktree** (`delfin <- .../DELFIN_2/DELFIN/delfin/__init__.py`).
@@ -49,11 +55,11 @@ base; mutants of its decisive lines; and a blank-line drift check. Its
 
 **Code.**
 - `delfin/agent/swarm/land.py:land_check` — the one entry the CLI, the MCP tool
-  and the stage share (`land.py:1101`), delegating to `landcheck.run`.
-- `delfin/agent/swarm/landcheck.py:run` (`:1023`) — the four measurements, in
-  order; `cage.available is False` short-circuits to a refusal (`:1099-1106`).
-- `delfin/agent/swarm/landcheck.py:blocking_findings` (`:934`) — the verdict;
-  `result["ok"] = not blocking_findings(result)` (`:1145`).
+  and the stage share (`land.py:1112`), delegating to `landcheck.run`.
+- `delfin/agent/swarm/landcheck.py:run` (`:1041`) — the four measurements, in
+  order; `cage.available is False` short-circuits to a refusal (`:1117-1124`).
+- `delfin/agent/swarm/landcheck.py:blocking_findings` (`:952`) — the verdict;
+  `result["ok"] = not blocking_findings(result)` (`:1163`).
 - `delfin/agent/cli_swarm.py:_cmd_land_test` — the product verb
   (`swarm wave land-test`), recording `land_selfcheck` in the run's event log.
 - `land.INVARIANT_SUITES` (`land.py:482`) and `consuming_tests` (`:547`) — the
@@ -76,8 +82,8 @@ finding text is `the duty measured nothing: bubblewrap cannot build a namespace
 here (bwrap: loopback: Failed RTM_NEWADDR: Permission denied)`. It is red for
 the host, not the code: this container cannot build bwrap. `branch_cage.available()`
 returns `(False, 'bubblewrap cannot build a namespace here ...')`, so `run()`
-returns at the pre-flight (`:1098`) with that finding plus the P6 finding for
-the planted conftest. The product behaviour is correct and fails closed; the
+returns at the pre-flight (`delfin/agent/swarm/landcheck.py:1117`) with that
+finding plus the P6 finding for the planted conftest. The product behaviour is correct and fails closed; the
 test is bound to the host's ability to build a cage. Both arms recorded the
 same control, and the integrator reproduced it on `origin/main`.
 
@@ -94,7 +100,7 @@ cage was available": a duty result that reached no measurement at all, with
 input, precisely: a `result` dict with
 `{"merged": {}, "tests": [], "cage": {"available": True}, ...}` and nothing
 else returns `[]`, so `run` would set `ok = True`. In the product this shape is
-hard to reach (`run` returns early on a failed merge at `:1108`), so this is a
+hard to reach (`run` returns early on a failed merge at `:1126`), so this is a
 defence-in-depth gap in the verdict function rather than a reached bypass —
 but the function is exported and is the only thing that decides `ok`. Not
 fixed here: the package says fix nothing, and what a missing measurement means
@@ -151,10 +157,10 @@ either.
 - `delfin/agent/role_specs.py:admits` (`:256`) — the rule: a native name is
   admitted by its bare entry; `mcp__server__tool` by that exact pinned entry,
   or by the bare `tool` when `server` is in `TRUSTED_MCP_SERVERS`.
-- `delfin/agent/api_client.py:_tool_denied_for_role` (`:10001`) — **the layer
-  that runs**: deny-by-default, asking `admits` at `:10028`, reached from the
+- `delfin/agent/api_client.py:_tool_denied_for_role` (`:10011`) — **the layer
+  that runs**: deny-by-default, asking `admits` at `:10038`, reached from the
   tool dispatch, not from a text scan.
-- `delfin/agent/api_client.py:_role_allowlist` (`:8138`) — intersects the
+- `delfin/agent/api_client.py:_role_allowlist` (`:8128`) — intersects the
   role's fixed/preset list with the spec's `bare_names`.
 - `delfin/agent/subagents.py:_derive_perms()` (`:5031`) — intersects the
   preset's tools into `session_allowed_tools`, sets `write_allow_globs`, and
@@ -163,9 +169,9 @@ either.
 - `delfin/agent/subagents.py:_protected_write_prefixes()` (`:3405`) — takes
   the gate's own `_DEFAULT_PATH_PROTECTED_GLOBS`, so a preset cannot claim the
   safety frame.
-- `delfin/agent/api_client.py` — `_write_in_scope()` (`:15675`),
-  `_session_tool_refusal()` (`:10042`), `_gate_write_path()` (`:23270`),
-  `_gate_bash_write_targets()` (`:27348`).
+- `delfin/agent/api_client.py` — `_write_in_scope()` (`:15689`),
+  `_session_tool_refusal()` (`:10052`), `_gate_write_path()` (`:23284`),
+  `_gate_bash_write_targets()` (`:27362`).
 
 **Tests on main.** `tests/test_a_spec_locked_specialist_stays_in_its_folder.py`,
 `tests/test_a_shipped_specialist_resolves_as_a_role.py`,
@@ -349,7 +355,8 @@ C broken chain, read successfully  -> state degraded, missing_required [], refus
 ```
 
 A and B are the gap, and it is a fail-open in two places of `_audit_log()`
-(`:269`–`:280`): the size-cap branch and the `except Exception` around
+(`delfin/agent/security_posture.py:269`–`:280`): the size-cap branch and the
+`except Exception` around
 `verify()` both return `Layer(..., ACTIVE, ...)`. while the detail text says
 the chain *was not read*, `Layer.missing` is `state == UNAVAILABLE` (`:137`),
 so neither state reaches `missing_required` and neither can ever produce a
