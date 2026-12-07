@@ -226,10 +226,14 @@ def test_each_consumer_still_gets_its_own_field(swarm):  # noqa: F811
     """
     swarm["members"](run="r1", specs=[("m0", M_A), ("m1", M_A)], provider="p1")
     credit = getattr(autoscale, "member_index", None) or autoscale._member_index
-    # The credential projection: what ``_tally`` joins a refusal on.
-    assert credit()[("r1", "m0")] == {"provider": "p1", "key": ""}
+    # The credential projection: what ``_tally`` joins a refusal on. The
+    # integrated reader carries provider, key AND model in one join (cfg-a2's
+    # parity test asks for all three), so the projection is read per field.
+    assert credit()[("r1", "m0")]["provider"] == "p1"
+    assert credit()[("r1", "m0")]["key"] == ""
     # The model projection: what ``measure`` resolves a record's model from.
-    assert capacity._index()[("r1", "m1")] == {"provider": "p1", "model": M_A}
+    assert capacity._index()[("r1", "m1")]["model"] == M_A
+    assert capacity._index()[("r1", "m1")]["provider"] == "p1"
 
 def test_an_unreadable_join_costs_a_decision_and_not_the_tick(swarm):  # noqa: F811
     """CONTROL: green on the base and on the branch.
