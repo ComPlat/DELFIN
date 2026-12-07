@@ -1,10 +1,18 @@
 """Developer CLI (``delfin-dev``): maintenance helpers for DELFIN itself.
 
-Currently one subcommand group:
+Subcommand groups:
 
 - ``fixtures`` -- the private fixture store for real ORCA output,
   delegated to :mod:`delfin.fixtures_store` (LICENSE_GUARD.md, rule
   family 3).
+- ``precheck`` -- the project-wide pins a pull request would trip in CI,
+  delegated to :mod:`delfin.dev_precheck`.
+- ``map`` -- the read-only structural map of the agent core and the
+  generated tables of ``docs/ARCHITECTURE_CORE.md``, delegated to
+  :mod:`delfin.agent.dev_map`.
+- ``imports`` -- the import-time module graph of ``delfin/``, its cycles
+  and the cycle ratchet they are pinned against, delegated to
+  :mod:`delfin.agent.import_map_cli`.
 """
 from __future__ import annotations
 
