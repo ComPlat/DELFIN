@@ -126,6 +126,24 @@ PROVIDER_NAMES: tuple[str, ...] = (
 #: ``model.startswith("kit.")``.
 _PREFIX_METHODS = frozenset({"startswith", "endswith"})
 
+#: The separator inside a cluster's identity, in ONE place.
+#:
+#: A cluster's identity is its member set, and three things have to name that
+#: set the same way: ``Cluster.key`` (which the fixture and the allowlist
+#: record), the fixture row's text (``render``/``parse``) and anything that
+#: reads a key's members back (``_members``, used by ``_nearly_the_same``).
+#: They used three different separators -- ``" + "``, ``"|"`` and ``"|"`` --
+#: and the consequences were measured, not theorised: ``_members(key)``
+#: returned the whole key as one member, so a cluster that lost a copy was
+#: reported as NEW plus GONE instead of CHANGED, and an allowlist row written
+#: in the documented ``<a>|<b>`` shape matched nothing and made ``compare``
+#: raise "stale" for every row.
+#:
+#: ``"|"`` is the choice because it is what the fixture and the allowlist
+#: syntax already document and what every recorded row holds; changing the key
+#: to ``" + "`` would have rewritten 182 recorded rows for no gain.
+KEY_SEPARATOR = "|"
+
 #: The credential-name pattern is credflow's, not a second copy of it: the
 #: duplicate that used to live here matched anywhere in the name, so
 #: ``MY_SECRETS_DIR`` was a credential and ``DELFIN_RUN_TOKEN`` was one for the
@@ -311,7 +329,7 @@ class Cluster:
         Anchored by qualified NAME and never by position, because a line
         number is wrong the moment anyone inserts a line above it.
         """
-        return " + ".join(sorted(self.members))
+        return KEY_SEPARATOR.join(sorted(self.members))
 
 
 @dataclass(frozen=True)
@@ -463,7 +481,7 @@ class Difference:
 
 def _members(key: str) -> frozenset[str]:
     """The member names of a rendered cluster key."""
-    return frozenset(m for m in key.split("|") if m)
+    return frozenset(m for m in key.split(KEY_SEPARATOR) if m)
 
 
 def _member_path(member: str) -> str:
@@ -1262,7 +1280,7 @@ def render(cens: Census) -> str:
     for cluster in sorted(cens.clusters.values(),
                           key=lambda c: (-c.size, -len(c.members), c.key)):
         lines.append(f"clone-size\t{cluster.size}\t"
-                     + "|".join(sorted(cluster.members)))
+                     + KEY_SEPARATOR.join(sorted(cluster.members)))
     for family in sorted(cens.families.values(), key=lambda f: f.name):
         for name in family.members:
             lines.append(f"family\t{family.name}\t{name}")
@@ -1287,7 +1305,7 @@ def parse(text: str) -> Census:
                 size = int(value)
             except ValueError as exc:
                 raise CensusError(f"clone row has no size in {line!r}") from exc
-            members = tuple(sorted(m for m in name.split("|") if m))
+            members = tuple(sorted(m for m in name.split(KEY_SEPARATOR) if m))
             if len(members) < 2:
                 raise CensusError(
                     "a clone cluster needs two members to be duplication; "

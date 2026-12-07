@@ -544,6 +544,59 @@ def test_a_member_whose_evidence_is_only_in_a_docstring_is_not_a_member(tmp_path
         f"{found}")
 
 
+def test_a_shrunk_cluster_is_reported_as_changed_not_as_new_plus_gone():
+    """A cluster that lost one copy is ONE story, not a new defect and a stale row.
+
+    ``describe`` has a ``CHANGED`` branch for exactly this, and it never fired:
+    ``Cluster.key`` joined the members with ``" + "`` while ``_members`` split
+    on ``"|"``, so ``_members(key)`` returned the WHOLE key as one member. Two
+    member sets could then never intersect, ``_nearly_the_same`` always
+    answered None, and a two-of-three cluster was reported as ``NEW`` plus
+    ``GONE`` -- two instructions for one event, one of which tells the
+    maintainer to delete a fixture row that has simply changed.
+
+    Failing input: three members shrink to two, sharing both survivors.
+    """
+    was = Cluster(("delfin/a.py::f", "delfin/b.py::g", "delfin/c.py::h"), 300, False)
+    now = Cluster(("delfin/a.py::f", "delfin/b.py::g"), 300, False)
+    diff = compare(Census(clusters={now.key: now}),
+                   Census(clusters={was.key: was}))
+    text = diff.describe()
+    assert "CHANGED clone cluster" in text, (
+        "a cluster that lost one member was not reported as CHANGED:\n" + text)
+    assert "GONE clone cluster" not in text, (
+        "the same event was also reported as a stale row, which asks for a "
+        "fixture row to be deleted for a cluster that still exists:\n" + text)
+    assert "NEW clone cluster" not in text, (
+        "the surviving cluster was ALSO reported as a brand-new defect, so one "
+        "event reads as two findings:\n" + text)
+
+
+def test_an_allowlist_row_in_the_fixture_format_is_accepted():
+    """The allowlist and the fixture name a cluster the same way.
+
+    ``load_accepted_clusters`` documents its rows as ``<a>|<b>`` and
+    ``load_accepted_clusters`` matches them against ``Cluster.key``, which
+    joined with ``" + "``. Every allowlist row was therefore "stale" and
+    ``compare`` raised, so the reviewed door was unusable: the only way left to
+    accept a cluster was ``--write``, which re-records the whole fixture.
+
+    Failing input: an allowlist row written in the documented ``a|b`` shape for
+    a cluster that IS in the census.
+    """
+    cluster = Cluster(("delfin/a.py::f", "delfin/b.py::g"), 300, True)
+    recorded = Census(clusters={cluster.key: cluster})
+    # What a maintainer writes, following the documented format.
+    row = "delfin/a.py::f|delfin/b.py::g"
+    diff = compare(Census(), recorded, {row: "both copies are the compiler shim"})
+    assert diff.allowed, (
+        "an allowlist row in the documented format matched no cluster, so the "
+        f"reviewed door cannot be used; key was {cluster.key!r}")
+    assert "ALLOWED clone cluster" in diff.describe()
+    # And the report is a pass, not a finding: that is what "accepted" means.
+    assert not diff, diff.describe()
+
+
 def test_a_merged_cluster_reddens_the_ratchet_until_its_row_goes(recorded):
     """The other direction: a stale row is a failure, not a free pass.
 
