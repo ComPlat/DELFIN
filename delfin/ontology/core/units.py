@@ -1,89 +1,102 @@
 """Unit codes, exact conversion factors and dimension checks for quantities.
 
-A quantity without a unit is not a result, and two numbers in different
-units are not comparable -- DELFIN has shipped both defects (an E_ST in eV
-beside one in cm^-1, a potential in V beside a free energy in Eh). So a
+A quantity without a unit is not a result, and two numbers in different units
+are not comparable -- DELFIN has shipped both defects (an E_ST in eV beside one
+in another unit, a potential in V beside a free energy). So a
 :class:`~delfin.ontology.core.quantity.Quantity` carries a UNIT CODE and the
 conversion happens in exactly one place.
 
-One implementation, and this module is the second half of it
-============================================================
-``delfin/lab/units.py`` already implements the mechanism: a closed table, a
-``canonical`` spelling function, ``convert``, ``convert_delta`` and
-``UnitError`` on anything unknown. That table is the LAB SAFETY KERNEL's and
-its closure is a safety property (a setpoint unit it does not know must be
-refused, never guessed), so this module does NOT widen it and does NOT
-re-implement it: every code the lab table knows -- ``V``, ``mV``, ``s``, ``K``,
-``Hz``, ``%`` -- is resolved by calling the lab table, and
-:func:`convert` / :func:`convert_delta` / :func:`canonical` here are thin
-dispatchers that hand such a code straight to the lab implementation. A
-caller that catches ``UnitError`` catches both, because it is the same class,
-imported rather than copied.
+This table is the MECHANISM; a domain brings its vocabulary
+=========================================================
+The codes registered here are the SI bases and derived units every science
+shares: ``J``, ``J/mol`` (a dimension of its own: "1 Eh of one molecule" and
+"2625.5 kJ/mol of a mole of them" are different statements), ``m``, ``nm``,
+``s``, ``s-1``, ``K``, ``mol``, ``kg``, ``g``, ``Pa``, ``V``, ``A``, ``W``,
+``Hz``, ``C``, ``C m`` and ``1``.
 
-What is added here is only what the lab table does not have and chemistry
-needs: an energy scale in Hartree and eV, a molar energy, a wavenumber, a
-wavelength, a rate constant and a dipole moment. Each factor is derived here
-from a CODATA 2018 constant and stated with its derivation instead of copied
-from a consumer. ``tests/test_ontology_units_are_codata_exact.py``
-recomputes every one of them from the constants below and checks that the
-household values DELFIN already ships (627.5094740631 kcal/mol per Hartree in
-``api.py``, 219474.63 cm-1 in ``esd_input_generator.py``) agree to the
-precision those callers state.
+Nothing else belongs here. A domain declares its own vocabulary with
+:func:`register_unit` -- also what
+:meth:`delfin.ontology.core.registry.Registry.register_unit` calls, so the two
+cannot disagree (there is one table). The chemistry pack registers the codes a
+chemist writes in :mod:`delfin.ontology.domains.chemistry.units`; a materials
+pack its own. A core holding any of those would have to change when the next
+domain arrived, so it holds none, and
+``tests/test_the_ontology_core_names_no_domain_vocabulary.py`` reads this
+module's source to check it.
 
-Codes are UCUM (Unified Code for Units of Measure) where UCUM defines one,
-because that is the standard the draft names (E4) and because a code is what
-round-trips through JSON unchanged. UCUM writes a unit it does not define in
-square brackets, which is why the Hartree is ``[Eh]``: the brackets are the
-code, not decoration. A dimension name is shared with the lab table where the
-dimension is shared (``frequency`` for Hz and s-1), so that a rate constant
-and a frequency are comparable within one dimension and cross-dimension
-conversions stay refused.
+A dimension has ONE designated base, and registration enforces it
+===============================================================
+A dimension's base is the unit its others are stated against (``J`` for
+energy). A second BASE would make the reference point depend on registration
+order; a unit of a dimension with no base yet is refused, naming the base to
+register first. Factor 1 alone does not make a base: ``Hz`` and ``s-1`` are
+both 1/s and both legitimate.
 
-The electrode a potential was measured against is NOT part of a unit code --
-"If V vs SHE" cannot be allowed to look like a different unit from "V vs
-Fc/Fc+". The reference electrode is a field on the property.
+Codes are UCUM where UCUM defines one (the standard the draft names, E4), and
+UCUM writes a unit it does not define in square brackets -- the brackets are
+the code, not decoration.
+
+What this table does NOT do
+==========================
+``delfin/lab/units.py`` is a second table of the same shape, deliberately not
+merged: it is the LAB SAFETY KERNEL's, its closure is a safety property, and
+its ``au`` means an arbitrary detector reading where a result's ``au`` means
+atomic units. The two share the exception class (imported, so one ``except``
+catches both) and nothing else. Merging them, and the ~40 places in ``delfin/``
+carrying their own factors, is a separate migration proven on the archive.
+
+The electrode a potential was measured against is NOT part of a unit code; it
+is a field on the property.
 """
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
-from delfin.lab import units as _lab
 from delfin.lab.units import UnitError
 
 #: CODATA 2018 constants. The electron charge, Planck constant, Boltzmann
 #: constant and Avogadro constant are exact by the 2019 SI redefinition; c is
-#: exact by definition. Every factor below is built from these alone.
+#: exact by definition.
 ELEMENTARY_CHARGE_C = 1.602176634e-19
 PLANCK_J_S = 6.62607015e-34
 SPEED_OF_LIGHT_M_S = 299792458.0
 AVOGADRO_PER_MOL = 6.02214076e23
 BOHR_RADIUS_M = 5.29177210903e-11
-#: The Hartree energy, CODATA 2018.
-HARTREE_J = 4.3597447222071e-18
-#: 1 Eh in eV, CODATA 2018 -- kept to cross-check the derivation, not to
-#: build a factor from (a factor built from a factor hides an error twice).
-HARTREE_EV = 27.211386245988
 #: Thermochemical calorie, exact by definition: 4.184 J.
 CALORIE_J = 4.184
-#: 1 cm-1 in J: h * c * (100 m^-1).
-WAVENUMBER_J = PLANCK_J_S * SPEED_OF_LIGHT_M_S * 100.0
 
 
 @dataclass(frozen=True)
 class UnitDef:
-    """One unit code: its dimension and its factor to the dimension's base.
+    """One unit: its code, its dimension, and how to reach the base.
 
-    ``factor`` converts a VALUE: ``base = value * factor + offset``. A
-    temperate scale is the only dimension here with an offset, and it lives
-    in the lab table; an energy DIFFERENCE must go through
-    :func:`convert_delta`, which ignores an offset.
+    ``factor`` and ``offset`` follow the usual affine form,
+    ``base = value * factor + offset``, so a temperature scale can be stated
+    the same way as a length. An energy difference and a temperature interval
+    have no offset and go through :func:`convert_delta`, which ignores it.
+
+    ``base`` marks the one unit of a dimension that the others are stated
+    against. It must be factor 1 with no offset, and exactly one unit of a
+    dimension carries it -- but a unit may have factor 1 without being the
+    base, because UCUM really does define several equal units in one
+    dimension (``Hz`` and ``s-1`` are both 1/s, and both are 1.0). Refusing
+    those would refuse a correct declaration; refusing a second BASE would
+    make the dimension's reference point depend on registration order.
+
+    ``vocabulary`` names where the code comes from, so a reader knows where to
+    look it up. ``derivation`` says how the factor was obtained; it is printed
+    by the docs and is the statement a reviewer checks.
     """
 
     code: str
     dimension: str
     factor: float
     offset: float = 0.0
+    #: The dimension's reference unit: factor 1, no offset, exactly one per
+    #: dimension, declared before the units derived from it.
+    base: bool = False
     #: The vocabulary the code is taken from, so a reader knows where to look
     #: the code up.
     vocabulary: str = "UCUM"
@@ -91,89 +104,178 @@ class UnitDef:
     derivation: str = ""
 
 
-#: The codes this table OWNS. Everything else is the lab table's.
-_OWN: dict[str, UnitDef] = {u.code: u for u in (
-    # ---- energy (base: J per mole) ----------------------------------------
-    # Every one of these is a MOLAR energy, which is what a chemistry number
-    # is in practice: ORCA prints a molecular energy in Eh, E_ST is quoted in
-    # eV, a barrier in kcal/mol, a mode in cm-1, and chemists move between
-    # them by N_A and h*c without ceremony. DELFIN already ships that
-    # convention (``api.py:2815`` HARTREE_TO_KCAL = 627.5094740631, and
-    # ``esd_input_generator.py:24`` HARTREE_TO_CM1), so the ontology encodes
-    # the convention the product uses instead of refusing the conversions
-    # every result needs. The bridge is exact and stated per unit:
-    #
-    #   1 Eh  = 2625.4996394799 kJ/mol = 627.5094740631 kcal/mol
-    #         = 27.211386245988 eV    = 219474.6313632 cm-1
-    #
-    # A per-particle energy is NOT accepted silently: dividing by N_A is the
-    # caller's explicit act, because "1 Eh" of a single molecule and
-    # "2625.5 kJ/mol" of a mole of them are different statements even though
-    # the number is the same.
-    UnitDef("[Eh]", "energy", HARTREE_J * AVOGADRO_PER_MOL,
-            derivation="Hartree energy (CODATA 2018) times N_A"),
-    UnitDef("eV", "energy", ELEMENTARY_CHARGE_C * AVOGADRO_PER_MOL,
-            derivation="e * 1 V times N_A; e exact by the 2019 SI"),
-    UnitDef("kJ/mol", "energy", 1000.0, derivation="kJ per mole"),
-    UnitDef("kcal/mol", "energy", CALORIE_J * 1000.0,
-            derivation="thermochemical cal = 4.184 J (exact), per mole"),
-    UnitDef("cm-1", "energy", WAVENUMBER_J * AVOGADRO_PER_MOL,
-            derivation="h * c * (100 m^-1) times N_A"),
-    # ---- length (base: m) -------------------------------------------------
-    UnitDef("nm", "length", 1e-9, derivation="SI prefix n on m"),
-    UnitDef("Ang", "length", 1e-10, derivation="Angstrom = 1e-10 m"),
-    # ---- rate (base: s^-1) ------------------------------------------------
-    # A rate CONSTANT k (s^-1) is not a frequency. Both are s^-1, so both
-    # carry the lab table's dimension name; the property kind says which one
-    # is meant. Converting a rate to a frequency would be the mistake, so no
-    # code here invites it.
-    UnitDef("s-1", "frequency", 1.0, derivation="base"),
-    # ---- dimensionless (base: 1, UCUM's own code for unity) ---------------
-    # A pKa, a count of imaginary modes and a Boltzmann weight are all UCUM
-    # "1". One dimension is the UCUM answer, and the KNOWN LIMIT is stated
-    # rather than papered over with a made-up code: a count and a fraction are
-    # then comparable, so a rule that must not confuse them ("exactly one
-    # imaginary mode" against "0.5 of the tests passed") compares property
-    # KINDS, not dimensions. ``%`` stays the lab table's, factor 1.0 on the
-    # percent base, so 0.5 "%" is half a percent and 50.0 "%" is half.
-    UnitDef("1", "dimensionless", 1.0,
-            derivation="unity; UCUM's code for a dimensionless quantity"),
-    # ---- electric dipole moment (base: C m) -------------------------------
-    # 1 D = 1e-18 statC cm. One statC = 1/(2.99792458e9) C = 3.335640952e-10 C,
-    # so 1 D = 1e-18 * 3.335640952e-10 C * 1e-2 m = 3.335640952e-30 C m --
-    # the textbook value, and 1e-21/c with c in m/s reproduces it exactly
-    # (checked numerically; 1e-20/c is ten times too large, a factor this
-    # module got wrong before it was measured).
-    UnitDef("D", "electric_dipole_moment", 1e-21 / SPEED_OF_LIGHT_M_S,
-            derivation="Debye = 1e-18 statC cm = 3.335640952e-30 C m "
-                       "= 1e-21 / c, c in m/s"),
-)}
+#: Every registered unit, keyed by canonical code.
+_TABLE: dict[str, UnitDef] = {}
+
+#: The factor-1 base of each dimension, by dimension name.
+_BASE: dict[str, str] = {}
+
+
+def register_unit(unit: UnitDef) -> UnitDef:
+    """Register ``unit``; a duplicate code or a second base is refused.
+
+    Refused, with what to do about it:
+
+    * a code that is already registered -- two definitions of one code make
+      every conversion depend on registration order;
+    * a non-positive or non-finite factor -- a unit that cannot reach its base
+      is not a unit;
+    * a second factor-1 unit in a dimension that already has a base -- the
+      reason is in this module's docstring;
+    * a unit of a dimension with no base yet -- register the base first.
+    """
+    code = unit.code.strip() if isinstance(unit.code, str) else ""
+    if not code:
+        raise UnitError("a unit definition needs a non-empty code")
+    if code in _TABLE:
+        raise UnitError(
+            f"the unit code {code!r} is already registered "
+            f"({_TABLE[code].dimension}); a domain that needs a different "
+            "unit declares a different code")
+    if not isinstance(unit.factor, (int, float)) or not math.isfinite(unit.factor) \
+            or unit.factor <= 0:
+        raise UnitError(
+            f"the unit {code!r} needs a positive, finite factor, got "
+            f"{unit.factor!r}")
+    if unit.base and (unit.factor != 1.0 or unit.offset != 0.0):
+        raise UnitError(
+            f"{code!r} declares itself the base of {unit.dimension!r} but has "
+            f"factor {unit.factor!r} and offset {unit.offset!r}; a base is the "
+            "unit the others are stated against and must be factor 1, "
+            "offset 0")
+    known_base = _BASE.get(unit.dimension)
+    if unit.base and known_base is not None:
+        raise UnitError(
+            f"the dimension {unit.dimension!r} already has the base unit "
+            f"{known_base!r}; a second base would make the reference point "
+            "depend on registration order")
+    if not unit.base and known_base is None:
+        raise UnitError(
+            f"the dimension {unit.dimension!r} has no base unit yet; register "
+            f"the base of {unit.dimension!r} before {code!r}")
+    if unit.base:
+        _BASE[unit.dimension] = code
+    _TABLE[code] = UnitDef(
+        code, unit.dimension, float(unit.factor), float(unit.offset),
+        unit.base, unit.vocabulary, unit.derivation)
+    return _TABLE[code]
+
 
 #: Spellings, mapped to the canonical code. Small and unambiguous on purpose:
-#: a spelling that could mean two different units is refused, not guessed
-#: (the lab table's rule, same reason).
+#: a spelling that could mean two different units is refused, not guessed.
+#:
+#: Two spellings are deliberately ABSENT although a caller will try them:
+#: ``au`` / ``a.u.`` (atomic units in a result, an arbitrary detector reading
+#: in the lab kernel -- so it means two things and is refused) and the bare
+#: spelling of a molar energy (no way to tell it from a per-particle one, and
+#: guessing is how a factor of N_A gets lost). Spell the full code.
 _ALIASES: dict[str, str] = {
-    "hartree": "[Eh]", "hartrees": "[Eh]", "eh": "[Eh]",
-    "a.u.": "[Eh]", "au": "[Eh]",          # ORCA prints energies in "Eh"
-    "ev": "eV",
-    "kj/mol": "kJ/mol", "kJ mol-1": "kJ/mol", "kjmol-1": "kJ/mol",
-    "kcal mol-1": "kcal/mol", "kcal/mol-1": "kcal/mol", "kcal": "kcal/mol",
-    "cm^-1": "cm-1", "cm**-1": "cm-1", "cm\u207b\u00b9": "cm-1",
-    "1/cm": "cm-1", "wavenumber": "cm-1",
+    "joule": "J", "joules": "J",
+    "j/mol": "J/mol", "j mol-1": "J/mol",
+    "meter": "m", "metre": "m", "meters": "m", "metres": "m",
     "nanometer": "nm", "nanometre": "nm",
-    "angstrom": "Ang", "angstroem": "Ang", "\u00c5": "Ang",
+    "second": "s", "seconds": "s",
     "s^-1": "s-1", "s**-1": "s-1", "1/s": "s-1", "per second": "s-1",
-    "debye": "D",
+    "hertz": "Hz",
+    "kelvin": "K",
+    "mole": "mol", "moles": "mol",
+    "kilogram": "kg", "gram": "g", "grams": "g",
+    "pascal": "Pa",
+    "volt": "V", "volts": "V",
+    "ampere": "A", "amp": "A",
+    "watt": "W",
+    "unity": "1", "dimensionless": "1",
 }
 
 
-def _lab_owns(code: str) -> bool:
-    """Whether ``code`` is a code of the lab table (and so its implementation)."""
-    try:
-        _lab.canonical(code)
-    except _lab.UnitError:
-        return False
-    return True
+def register_alias(spelling: str, code: str) -> None:
+    """Register ``spelling`` as another way of writing the registered ``code``.
+
+    A domain's spelling rule is the domain's: a code the pack registered is one
+    only the pack knows how else to write. Refused when the canonical ``code``
+    is not registered (an alias to nothing resolves to nothing), or when the
+    spelling is already a registered code or alias (two meanings for one
+    spelling is the ambiguity this whole module refuses to guess at).
+    """
+    s = spelling.strip().lower() if isinstance(spelling, str) else ""
+    if not s:
+        raise UnitError("an alias needs a non-empty spelling")
+    if code not in _TABLE:
+        raise UnitError(
+            f"cannot alias {spelling!r} to {code!r}: no such registered unit")
+    if s in _TABLE or s in _ALIASES:
+        raise UnitError(
+            f"the spelling {spelling!r} already names a unit; one spelling, "
+            "one meaning")
+    _ALIASES[s] = code
+
+
+def _register_all() -> None:
+    """Register the SI bases and derived units this module owns.
+
+    Called once at import. It is a function and not a module-level literal so
+    that :func:`register_unit` stays the only way into the table -- a second
+    way in would be a second set of rules about duplicates and bases.
+    """
+    for unit in (
+        # ---- dimensionless (base: unity) ---------------------------------
+        # A fraction, a count and a Boltzmann weight are all
+        # UCUM "1". One dimension is the UCUM answer, and the KNOWN LIMIT is
+        # stated rather than papered over with a made-up code: a count and a
+        # fraction are then comparable, so a rule that must not confuse them
+        # ("exactly one imaginary mode" against "0.5 of the tests passed")
+        # compares property KINDS, not dimensions.
+        UnitDef("1", "dimensionless", 1.0, base=True,
+                derivation="unity; UCUM's code for a dimensionless quantity"),
+        # ---- energy (base: J) ---------------------------------------------
+        UnitDef("J", "energy", 1.0, base=True,
+                derivation="the SI unit of energy"),
+        # ---- molar energy (base: J/mol) -----------------------------------
+        # A dimension of its own, not an energy: see this module's docstring.
+        UnitDef("J/mol", "molar_energy", 1.0, base=True,
+                derivation="the SI unit of energy per amount of substance"),
+        # ---- length (base: m) ---------------------------------------------
+        UnitDef("m", "length", 1.0, base=True,
+                derivation="the SI unit of length"),
+        UnitDef("nm", "length", 1e-9, derivation="SI prefix n on m"),
+        # ---- time (base: s) and rate (base: s^-1) --------------------------
+        UnitDef("s", "time", 1.0, base=True,
+                derivation="the SI unit of time"),
+        # A rate CONSTANT k (s^-1) is not a frequency. Both are s^-1, so both
+        # carry one dimension name; the property kind says which one is meant.
+        # Converting a rate to a frequency would be the mistake, so no second
+        # dimension is invented to invite it. Hz is 1/s exactly, so it is an
+        # equal unit of the same dimension and not a second base.
+        UnitDef("s-1", "frequency", 1.0, base=True,
+                derivation="base; a rate constant or a frequency"),
+        UnitDef("Hz", "frequency", 1.0, derivation="1/s, the SI derived unit"),
+        # ---- remaining SI bases and derived units -------------------------
+        UnitDef("K", "temperature", 1.0, base=True,
+                derivation="the SI unit of temperature"),
+        UnitDef("mol", "amount", 1.0, base=True,
+                derivation="the SI unit of amount"),
+        UnitDef("kg", "mass", 1.0, base=True,
+                derivation="the SI unit of mass"),
+        UnitDef("g", "mass", 1e-3, derivation="SI prefix m on kg"),
+        UnitDef("Pa", "pressure", 1.0, base=True,
+                derivation="N/m^2, the SI derived unit"),
+        UnitDef("V", "voltage", 1.0, base=True,
+                derivation="J/C, the SI derived unit"),
+        UnitDef("A", "current", 1.0, base=True,
+                derivation="the SI unit of current"),
+        UnitDef("W", "power", 1.0, base=True,
+                derivation="J/s, the SI derived unit"),
+        UnitDef("C", "charge", 1.0, base=True,
+                derivation="the SI unit of charge, A s"),
+        # 1 C m: the SI product the dipole-moment dimension is based on. A
+        # domain's own dipole unit is its code, registered by the domain.
+        UnitDef("C m", "electric_dipole_moment", 1.0, base=True,
+                derivation="coulomb metre, the SI product of charge and length"),
+    ):
+        register_unit(unit)
+
+
+_register_all()
 
 
 def canonical(code: object) -> str:
@@ -181,35 +283,27 @@ def canonical(code: object) -> str:
 
     A missing, empty, non-string or unknown code is refused -- never
     defaulted, because a quantity whose unit was assumed is a wrong number
-    that reads as a right one. Codes of the lab table resolve through
-    ``delfin.lab.units.canonical``; the rest through this table.
+    that reads as a right one.
     """
     if code is None or (isinstance(code, str) and not code.strip()):
         raise UnitError("no unit code given; a quantity without a unit is refused")
     if not isinstance(code, str):
         raise UnitError(f"a unit code must be a string, got {type(code).__name__}")
     s = code.strip()
-    if s in _OWN:
+    if s in _TABLE:
         return s
     alias = _ALIASES.get(s, _ALIASES.get(s.lower(), ""))
-    if alias:
+    if alias and alias in _TABLE:
         return alias
-    if _lab_owns(s):
-        return _lab.canonical(s)
     raise UnitError(
-        f"unknown unit code {s!r}; known here: {', '.join(sorted(_OWN))}; "
-        f"known to the lab table: {', '.join(sorted(_lab.known()))}")
+        f"unknown unit code {s!r}; registered: {', '.join(sorted(_TABLE))}. "
+        "A domain registers its own codes with "
+        "Registry.register_unit / units.register_unit")
 
 
 def definition(code: object) -> UnitDef:
-    """The :class:`UnitDef` for ``code``, owned here or adapted from the lab table."""
-    c = canonical(code)
-    if c in _OWN:
-        return _OWN[c]
-    lab = _lab._TABLE[c]                     # the lab table's own definition
-    return UnitDef(c, lab.dimension, lab.factor, lab.offset,
-                   vocabulary="delfin.lab.units",
-                   derivation="the lab safety kernel's table")
+    """The :class:`UnitDef` for ``code``."""
+    return _TABLE[canonical(code)]
 
 
 def dimension(code: object) -> str:
@@ -225,19 +319,15 @@ def convertible(a: object, b: object) -> bool:
 def convert(value: float, from_unit: object, to_unit: object) -> float:
     """``value`` given in ``from_unit`` expressed in ``to_unit``.
 
-    Hands the call to ``delfin.lab.units.convert`` when the lab table owns
-    both codes, so its implementation stays the only one; refuses a
-    cross-dimension conversion instead of returning a number, because a
-    potential in V "converted" to an energy in Eh is the defect this exists
-    to stop.
+    Refuses a cross-dimension conversion instead of returning a number,
+    because a potential in V "converted" to an energy in Eh is the defect this
+    exists to stop.
     """
     a, b = definition(from_unit), definition(to_unit)
     if a.dimension != b.dimension:
         raise UnitError(
             f"{a.code} is a {a.dimension}, {b.code} is a {b.dimension}; "
             "they do not convert")
-    if a.vocabulary == "delfin.lab.units" and b.vocabulary == "delfin.lab.units":
-        return _lab.convert(value, a.code, b.code)
     base = float(value) * a.factor + a.offset
     return (base - b.offset) / b.factor
 
@@ -246,24 +336,24 @@ def convert_delta(delta: float, from_unit: object, to_unit: object) -> float:
     """A DIFFERENCE in ``from_unit`` expressed in ``to_unit`` (no offset).
 
     An energy difference and a temperature interval are differences: a
-    scale's offset does not apply. Delegated to
-    ``delfin.lab.units.convert_delta`` when the lab table owns both codes --
-    that function is the implementation, this name only extends its reach to
-    the codes above.
+    scale's offset does not apply.
     """
     a, b = definition(from_unit), definition(to_unit)
     if a.dimension != b.dimension:
         raise UnitError(f"{a.code} and {b.code} do not convert")
-    if a.vocabulary == "delfin.lab.units" and b.vocabulary == "delfin.lab.units":
-        return _lab.convert_delta(delta, a.code, b.code)
     return float(delta) * a.factor / b.factor
 
 
 def known() -> frozenset[str]:
-    """Every canonical code, this table's and the lab table's."""
-    return frozenset(_OWN) | _lab.known()
+    """Every registered canonical code."""
+    return frozenset(_TABLE)
 
 
-def own_table() -> dict[str, UnitDef]:
-    """A copy of the codes this module adds, keyed by canonical code."""
-    return dict(_OWN)
+def table() -> dict[str, UnitDef]:
+    """A copy of every registered unit, keyed by canonical code.
+
+    A copy, so that a caller iterating it cannot change the table it is
+    iterating; registration goes through :func:`register_unit`.
+    """
+    return dict(_TABLE)
+

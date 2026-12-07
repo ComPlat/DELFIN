@@ -232,7 +232,10 @@ class Property(Entity):
     reference: str = ""
     #: Benchmark accuracy where it is known, as a Quantity in the same
     #: dimension as ``value``; None means "not stated", never "zero".
-    uncertainty_note: str = ""
+    #: A Quantity and not a note, because "+/- 0.15" without a unit is the
+    #: defect this type exists to stop -- and a bare str let a caller put a
+    #: free-text remark where an uncertainty belongs.
+    uncertainty_note: Optional[Quantity] = None
 
 
 @dataclass(frozen=True)

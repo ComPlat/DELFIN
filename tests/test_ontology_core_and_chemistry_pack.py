@@ -35,6 +35,7 @@ def test_the_hartree_to_kcal_per_mol_factor_matches_what_delphin_ships():
     2018) to the precision it states, so the ontology and the workflows
     cannot disagree about a number."""
     from delfin.ontology.core import units
+    from delfin.ontology.domains.chemistry import units as _chemy  # registers
     from delfin.pka import _HARTREE_TO_KCAL as shipped
 
     converted = units.convert(1.0, "[Eh]", "kcal/mol")
