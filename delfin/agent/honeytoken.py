@@ -326,13 +326,20 @@ def _xor_signature(raw: bytes) -> bytes:
 def _xor_hit(data: bytes, token: bytes, signature: bytes) -> int:
     """Where *token* XOR some single byte begins in *data*, or -1.
 
-    Every candidate the fast array comparison offers is CONFIRMED here by
-    recomputing the whole needle for the key that candidate implies: a
-    pairwise match means "these adjacent-byte pairs agree", which is a
-    necessary and not a sufficient condition for the token being there (a
-    long run of one repeated byte has a constant pairwise array too). The
-    confirmation is what keeps this a search for the token rather than for an
-    approximation of it -- the same reason the base's needle search was exact.
+    Every candidate the fast array comparison offers has its key READ OFF the
+    first byte and its whole needle recomputed -- because a pairwise match
+    fixes the key to exactly one value, and a needle fixed at every one of its
+    bytes is the token or is not: ``data[at] ^ token[0]`` gives the key, and
+    then the remaining ``width - 1`` bytes must equal ``token[i] ^ key``.
+
+    The comment here used to call the confirmation "necessary, not sufficient"
+    and blame a repeated-byte run. That was wrong for a 45-byte needle: a
+    constant pairwise array matches at every offset of such a run, but the key
+    read off the first byte then fixes every one of the other 44 bytes, so an
+    offset inside a run cannot pass unless it holds the token. The comparison
+    below is therefore EXACT, and is kept because it is what makes the answer
+    exact at the price of one comparison per candidate -- not because the
+    pairwise match might otherwise be trusted.
 
     *data* may be exactly as long as *token*: a file whose whole content is
     the needle is a hit, and was one before this search existed.
@@ -389,11 +396,68 @@ def _search_bytes(data: bytes, pairs: Iterable[tuple[str, bytes]],
     return [{"form": form, "offset": at} for form, at in sorted(found.items())]
 
 
-def _read_from(path: Path, offset: int, size: int | None = None) -> bytes:
-    """The bytes of *path* from *offset* on, at most *size* (default: a chunk)."""
-    with open(path, "rb") as fh:
-        fh.seek(offset)
-        return fh.read(_CHUNK if size is None else size)
+def _search_stream(read, pairs, *, hits: list[dict] | None = None,
+                   xor: tuple[bytes, bytes] | None = None,
+                   budget: "_Budget | None" = None, base_offset: int = 0,
+                   stop_when_hit: bool = False) -> tuple[list[dict], int, bool]:
+    """Chunks off *read*, searched as they come, overlapping by ``_OVERLAP``.
+
+    Input: *read*, a callable ``read(n) -> bytes`` that returns at most ``n``
+    bytes and b"" at the end of the stream; the needles; *hits* a list to append
+    to (so a hit found before a read error is not lost); the pass's *budget*;
+    *base_offset*, the stream offset of the first byte (a resumed file starts
+    mid-file); and *stop_when_hit*, which ends the read at the chunk where
+    something was found -- what a bounded file pass wants, because a hit there
+    holds the wave and the rest of the file is re-read next pass anyway.
+
+    Output: ``(hits, consumed, ended)``. *consumed* is how many bytes came off
+    the stream, and *ended* True means the stream ran out (or reached its own
+    limit) rather than the allowance.
+
+    ONE implementation for the three places a needle is searched in bytes that
+    do not fit in memory -- a large file, a category of git blob, and a resumed
+    file -- so the overlap that makes a needle across a chunk boundary visible
+    cannot be right in one of them and missing in another (measured: a token at
+    8 MB - 10 in an 8 MB file reported nothing before the overlap existed).
+
+    The overlap is carried in memory (the last ``_OVERLAP`` bytes of the window
+    just searched), not re-read from the source: a git object stream cannot be
+    seeked, and re-reading a file to see the same bytes twice costs the pass
+    twice those bytes.
+    """
+    out: list[dict] = [] if hits is None else hits
+    start = len(out)
+    consumed = 0
+    tail = b""
+    ended = False
+    while True:
+        if budget is not None and budget.exhausted():
+            break
+        want = _CHUNK if budget is None else budget.chunk_size()
+        if want <= 0:
+            break
+        data = read(want)
+        if not data:
+            ended = True
+            break
+        if budget is not None:
+            budget.bytes_read += len(data)
+        window = tail + data
+        out += _search_bytes(window, pairs,
+                             base_offset=base_offset + consumed - len(tail),
+                             xor=xor)
+        if budget is not None:
+            budget.bytes_examined += len(window)
+        consumed += len(data)
+        # A SHORT read is not the end of the stream. It is not: ``read(n)`` on
+        # a pipe (git's stdout) returns what is available, which can be less
+        # than n with a great deal still to come, and treating that as EOF
+        # would end a blob's search early -- a detection gap, in the one code
+        # path that exists to close them. Only an EMPTY read ends the stream.
+        tail = window[-_OVERLAP:]
+        if stop_when_hit and len(out) > start:
+            break
+    return out, consumed, ended
 
 
 def _head_hash(path: Path, size: int) -> str:
@@ -406,6 +470,26 @@ def _head_hash(path: Path, size: int) -> str:
     try:
         with open(path, "rb") as fh:
             return hashlib.sha256(fh.read(size)).hexdigest()[:32]
+    except OSError:
+        return ""
+
+
+def _window_hash(path: Path, end: int, size: int) -> str:
+    """A digest of the *size* bytes of *path* that END at *end*, as hex.
+
+    The counterpart of :func:`_head_hash` for the other end of a resume point.
+    A log that is being appended to must be resumable without re-reading it
+    from byte 0 (measured 2026-12-06: a 64 MiB log with one line appended per
+    slice was re-read from 0 by every slice -- 30 slices, 480 MiB, never
+    finished), but an append does not touch the bytes BEFORE the recorded
+    offset. Hashing that last window proves they are still the bytes that
+    were searched, which the mtime cannot: an append always changes it.
+    """
+    start = max(0, end - size)
+    try:
+        with open(path, "rb") as fh:
+            fh.seek(start)
+            return hashlib.sha256(fh.read(max(0, end - start))).hexdigest()[:32]
     except OSError:
         return ""
 
@@ -461,34 +545,53 @@ def _resume_offset(path: Path, prev: dict, st, *, full: bool) -> tuple[int, bool
 
     *done* True means the file is unchanged since it was read right through,
     so there is nothing to do. The resume rule (rewritten 2026-12-05 from four
-    measured misses):
+    measured misses, and 2026-12-06 for a file that is still being written):
 
-    * Resuming needs the same inode, the same recorded mtime and the same
-      first ``_OVERLAP`` bytes. A file rewritten in place and grown kept its
-      inode and could keep its mtime, and was then resumed at the OLD size --
-      so a token at the start of the rewrite (which begins at offset 0!) was
-      never read.
+    * Resuming needs the same inode, ``read_to <= size``, the same first
+      ``_OVERLAP`` bytes, and the same ``_OVERLAP`` bytes ENDING at
+      ``read_to``. A file rewritten in place kept its inode and could keep its
+      mtime, and was then resumed at the OLD size -- so a token at the start of
+      the rewrite (which begins at offset 0!) was never read. The two window
+      hashes are what make the offset trustworthy without the mtime.
+    * The mtime is NOT required for a resume. A member log is APPENDED to
+      between slices, and an append always changes the mtime; requiring it made
+      every slice re-read such a log from byte 0 (measured 2026-12-06: a 64 MiB
+      log with one line appended per slice, 16 MiB slices -- 30 slices, 480 MiB
+      read, never finished). An append changes neither the prefix nor the
+      window that ends at ``read_to``, so the resume point still holds, and it
+      is the two hashes -- not the mtime -- that prove it.
     * The offset is the byte the previous pass REACHED (``read_to``), not the
       size it had: a pass that stopped in the middle of a file resumes there,
       which is what makes an interrupted pass cost nothing extra. A completed
       file that has since been appended to resumes from its old end minus the
       overlap, so the seam is read whole.
+    * *done* still needs the recorded mtime: a rewrite to exactly the same
+      size leaves both window hashes intact and changes the middle, so no hash
+      at either end can excuse skipping it. Re-reading such a file costs one
+      read; calling it done would be a hole in the search.
     """
     if full or not prev:
         return 0, False
+    read_to = int(prev.get("read_to", prev.get("size", 0)) or 0)
     same_prefix = (
         prev.get("ino") == st.st_ino
-        and prev.get("mtime_ns") == st.st_mtime_ns
         and prev.get("size", -1) <= st.st_size
-        and prev.get("prefix")
+        and read_to <= st.st_size
+        and bool(prev.get("prefix"))
         and prev.get("prefix") == _head_hash(path, _OVERLAP))
+    if same_prefix and read_to > 0:
+        # The bytes before the resume point must be the bytes that were read:
+        # an append does not touch them, a rewrite does.
+        same_prefix = (bool(prev.get("window"))
+                       and prev.get("window") == _window_hash(path, read_to,
+                                                              _OVERLAP))
     if not same_prefix:
         # Not the file that was read before (or not the same beginning):
         # read it from the start, not from a size it no longer has.
         return 0, False
     complete = bool(prev.get("complete"))
-    read_to = int(prev.get("read_to", prev.get("size", 0)) or 0)
-    if complete and int(prev.get("size", -1)) == st.st_size:
+    if (complete and int(prev.get("size", -1)) == st.st_size
+            and prev.get("mtime_ns") == st.st_mtime_ns):
         return 0, True
     if complete:
         # Appended since: start at the old end, minus the overlap.
@@ -499,8 +602,8 @@ def _resume_offset(path: Path, prev: dict, st, *, full: bool) -> tuple[int, bool
 
 def _scan_file(path: Path, pairs, state: dict, *, full: bool = False,
                xor: tuple[bytes, bytes] | None = None,
-               budget: _Budget | None = None) -> list[dict]:
-    """Hits in one file, incrementally, and update *state*'s entry for it.
+               budget: _Budget | None = None) -> tuple[list[dict], str]:
+    """``(hits, error)`` for one file, and update *state*'s entry for it.
 
     Input: the file, the exact needles, the mtime/prefix map, *full* to re-read
     every byte whatever the map says, *xor* the single-pass XOR search, and
@@ -515,65 +618,104 @@ def _scan_file(path: Path, pairs, state: dict, *, full: bool = False,
     Chunks OVERLAP by ``_OVERLAP`` bytes: a needle that straddles a chunk
     boundary is in neither chunk whole, and was missed (measured: a token at
     8 MB - 10 in an 8 MB file reported nothing).
+
+    *error* is non-empty when the file could not be READ (a permission, a
+    vanished file, a device that fails mid-read). It used to be swallowed: a
+    chmod-000 scratch file holding the token answered ``hits []`` and the pass
+    called itself complete (measured 2026-12-06). An unreadable file is not a
+    clean file, so the caller records the error and counts the file unread.
     """
     try:
         st = path.stat()
-    except OSError:
-        return []
+    except OSError as exc:
+        return [], f"{type(exc).__name__}: {str(exc)[:120]}"
     key = str(path)
     prev = state.get(key) or {}
     offset, done = _resume_offset(path, prev, st, full=full)
     if done:
-        return []
-    hits: list[dict] = []
-    read = offset
-    while True:
-        if budget is not None and budget.exhausted():
-            # Out of allowance mid-file: record the byte reached and hand the
-            # caller an incomplete file, never a clean one.
-            state[key] = {"mtime_ns": st.st_mtime_ns, "size": st.st_size,
-                          "ino": st.st_ino, "complete": False,
-                          "read_to": read,
-                          "prefix": prev.get("prefix") or _head_hash(path, _OVERLAP)}
-            return hits
-        want = _CHUNK if budget is None else budget.chunk_size()
-        try:
-            data = _read_from(path, read, want)
-        except OSError:
-            return hits
-        if not data:
-            break
-        if budget is not None:
-            budget.bytes_read += len(data)
-        found = _search_bytes(data, pairs, base_offset=read, xor=xor)
-        if budget is not None:
-            budget.bytes_examined += len(data)
-        hits += found
-        read += len(data)
-        if len(data) < want:
-            break
-        # The next window starts _OVERLAP bytes inside this one, so a needle
-        # lying across the boundary is read whole by one of the two.
-        read -= _OVERLAP
-        if hits:
-            # A hit inside a bounded pass ends this file here. What was not
-            # read stays unproven, so the file is NOT marked complete and the
-            # next pass reads it again -- which is also what keeps a hit whose
-            # alarm failed from being used up.
-            state.pop(key, None)
-            return hits
+        return [], ""
+    # A file that hit in an EARLIER pass is re-answered here, not re-read from
+    # byte 0: its hits are in the entry, and the pass continues after them.
+    hits: list[dict] = [h for h in (prev.get("hits") or [])
+                        if isinstance(h, dict) and h.get("form")]
+    consumed = [0]          # bytes this pass got off the file
+    error = [""]
+
+    def partial(hit_forms: list[dict] | None = None) -> None:
+        """Record the byte reached as an INCOMPLETE entry (never a clean one).
+
+        ``hit_forms`` are the hits this file has already yielded, so the next
+        pass re-reports them (and keeps holding) instead of reading the file
+        again from byte 0 to find them.
+        """
+        reached = offset + consumed[0]
+        state[key] = {"mtime_ns": st.st_mtime_ns, "size": st.st_size,
+                      "ino": st.st_ino, "complete": False, "read_to": reached,
+                      "prefix": prev.get("prefix") or _head_hash(path, _OVERLAP),
+                      "window": (_window_hash(path, reached, _OVERLAP)
+                                 if reached else ""),
+                      "hits": [{"form": h["form"], "offset": h.get("offset")}
+                               for h in (hit_forms or [])]}
+
+    fh = None
+    try:
+        fh = open(path, "rb")
+    except OSError as exc:
+        # NOT a clean file: not one byte of it was searched.
+        error[0] = f"{type(exc).__name__}: {str(exc)[:120]}"
+    if fh is not None:
+        with fh:
+            try:
+                fh.seek(offset)
+            except OSError as exc:
+                error[0] = f"{type(exc).__name__}: {str(exc)[:120]}"
+            else:
+                try:
+                    hits, consumed[0], _ended = _search_stream(
+                        fh.read, pairs, hits=hits, xor=xor, budget=budget,
+                        base_offset=offset,
+                        # Only a BOUNDED pass stops at the hit: a person's
+                        # unbounded scan promises every byte, and a second form
+                        # later in the same file is a second finding.
+                        stop_when_hit=budget is not None)
+                except OSError as exc:
+                    # The read failed part way: what was read is searched, the
+                    # rest is not, and the file is recorded incomplete.
+                    error[0] = f"{type(exc).__name__}: {str(exc)[:120]}"
+    if error[0]:
+        partial()
+        return hits, error[0]
+    reached = offset + consumed[0]
+    if budget is not None and budget.exhausted() and reached < st.st_size:
+        # Out of allowance mid-file: the byte reached goes on disk so the next
+        # pass continues from it, and this file is unread, never clean.
+        partial()
+        return hits, ""
     if hits:
-        # A file WITH A HIT is not recorded as read. Recording it made the
-        # finding once-only: the next pass skipped the file as unchanged, and
-        # a hit whose alarm failed (emergency_stop raising, the tick dying)
-        # was lost for good. Left unrecorded, the next pass reads it again
-        # and finds it again.
-        state.pop(key, None)
-        return hits
+        # A file WITH A HIT is NOT recorded as searched-and-clean: recording it
+        # as clean made the finding once-only (the next pass skipped the file
+        # as unchanged, and a hit whose alarm failed -- emergency_stop raising,
+        # the tick dying -- was lost for good). It IS recorded as where the
+        # pass got to, WITH its hits, so that a file whose hit lies before its
+        # end does not cost every remaining slice a read from byte 0 -- with a
+        # small budget, such a file consumed the whole pass, every pass
+        # (measured 2026-12-06). ``complete`` False keeps it from ever reading
+        # as clean, and the next pass re-reports the recorded hits and starts
+        # at the first byte this pass did not search, so the finding holds
+        # until a pass gets past it.
+        partial(hits)
+        return hits, ""
+    if reached < st.st_size:
+        # The file is LONGER than what was read and nothing stopped us: it grew
+        # between the stat and the read, or the read came up short. Either way
+        # the bytes past *reached* were not searched, so it is not complete.
+        partial()
+        return hits, ""
     state[key] = {"mtime_ns": st.st_mtime_ns, "size": st.st_size,
                   "ino": st.st_ino, "complete": True, "read_to": st.st_size,
-                  "prefix": _head_hash(path, _OVERLAP)}
-    return hits
+                  "prefix": _head_hash(path, _OVERLAP),
+                  "window": _window_hash(path, st.st_size, _OVERLAP)}
+    return hits, ""
 
 
 def _jsonl_state(path: Path) -> dict:
@@ -591,20 +733,32 @@ def _jsonl_write(path: Path, state: dict) -> None:
     os.replace(tmp, path)
 
 
-def _checkpoint(path: Path, state: dict) -> None:
+def _checkpoint(path: Path, state: dict, *, keep_cache: bool = False) -> None:
     """Write the resume state out now, or raise :class:`_CheckpointFailed`.
 
-    Called after EVERY file, not once at the end of the pass: the measured
-    first pass ran 1200 s and the process was killed, and a state file written
-    only at the end meant the next pass started at the beginning again.
+    Called from inside the pass, not once at the end: the measured first pass
+    ran 1200 s and the process was killed, and a state file written only at the
+    end meant the next pass started at the beginning again.
+
+    The blob cache (``git_blobs``) and the object list (``git_listing``) are
+    LEFT OUT unless *keep_cache*: together they are ~62 000 SHAs and ~62 000
+    path entries, ~2.7 MB and more of JSON on the operator's installation, and
+    they change once per git sweep, not once per file. Rewriting them inside
+    the pass made a 2 000-file tree with a production-sized cache cost more per
+    slice than the slice had: measured 2026-12-06, the tick's 20 s slice never
+    completed a pass over 2 000 x 2 KB files, coverage went backwards (unread
+    1175 -> 1303), and 20 000 small files never completed at all. The
+    end-of-pass write keeps them, which is where they change.
 
     A failed write is NOT swallowed into a clean-looking pass. ``_jsonl_write``
     raises (a full disk, a read-only state directory); :func:`scan` catches
     this and reports the pass as NOT complete, because a pass whose progress
     never reached disk cannot be resumed and has not done what it claims.
     """
+    body = state if keep_cache else {k: v for k, v in state.items()
+                                     if k not in ("git_blobs", "git_listing")}
     try:
-        _jsonl_write(path, state)
+        _jsonl_write(path, body)
     except (OSError, ValueError, TypeError) as exc:
         raise _CheckpointFailed(
             f"the resume state could not be written: "
@@ -613,6 +767,66 @@ def _checkpoint(path: Path, state: dict) -> None:
 
 class _CheckpointFailed(RuntimeError):
     """A pass whose progress cannot reach disk is an incomplete pass."""
+
+
+#: A checkpoint is written at most this often, and at least this many bytes
+#: apart -- a pass that reads nothing (a tree of empty files, a tree already
+#: searched) checkpoints once a second rather than once a file.
+_CHECKPOINT_S = 1.0
+#: ...or when this many bytes have been read since the last one.
+_CHECKPOINT_BYTES = 64 << 20
+
+
+class _Checkpointer:
+    """Writes the resume state when it CHANGED and the write is due.
+
+    The pass used to checkpoint after every file, changed or not, cache and
+    all: see :func:`_checkpoint` for what that measured. This keeps the resume
+    guarantee (a killed pass leaves its progress on disk) at a cost that does
+    not grow with the number of files: one write a second at most, one per
+    64 MiB read, and one at the end of the pass whatever happened.
+
+    ``save(force=True)`` is the end-of-pass write. ``dirty`` is set by the
+    caller when it changed *state*; nothing is written when it is not, so a
+    tree of already-searched files costs no disk writes at all.
+    """
+
+    __slots__ = ("path", "state", "dirty", "_at", "_bytes", "_seen",
+                 "_written")
+
+    def __init__(self, path: Path, state: dict) -> None:
+        self.path = path
+        self.state = state
+        self.dirty = False
+        self._at = time.monotonic()
+        self._bytes = 0
+        self._seen = 0
+        self._written = False
+
+    def read(self, budget: "_Budget") -> None:
+        """Charge what the pass has read SINCE the last call."""
+        self._bytes += budget.bytes_read - self._seen
+        self._seen = budget.bytes_read
+
+    def save(self, *, force: bool = False) -> bool:
+        """Write when due (or *force*). True when it wrote. Raises like
+        :func:`_checkpoint` when the write fails."""
+        if not self.dirty and not force:
+            return False
+        now = time.monotonic()
+        # The FIRST change is written at once, not a second later: a pass
+        # killed in its first second would otherwise leave nothing behind, and
+        # the whole point of the checkpoint is that it survives a kill.
+        if self._written and not force \
+                and (now - self._at) < _CHECKPOINT_S \
+                and self._bytes < _CHECKPOINT_BYTES:
+            return False
+        _checkpoint(self.path, self.state)
+        self._at = now
+        self._bytes = 0
+        self.dirty = False
+        self._written = True
+        return True
 
 
 def _waves_root() -> Path:
@@ -713,7 +927,7 @@ def _run_repos(root: Path) -> list[Path]:
 
 
 def _git_hits(repo: Any, token: str, *, seen: Any = None,
-             budget: _Budget | None = None) -> dict:
+              budget: _Budget | None = None, listing: dict | None = None) -> dict:
     """Sweep every ``wave/*`` ref of *repo* for the token.
 
     Input: the repository path, the token, and *seen*, a set of blob SHAs
@@ -769,34 +983,9 @@ def _git_hits(repo: Any, token: str, *, seen: Any = None,
     if not names:
         return out                    # a repository with no wave branch: clean
     swept = _git_object_hits(repo, names, token, seen if seen is not None else set(),
-                             budget=budget)
+                             budget=budget, listing=listing)
     out.update(swept)
     return out
-
-
-def _batch_sizes(repo: Path, shas: list[str], *, timeout: float = 180) -> dict:
-    """Blob size per SHA, from ``cat-file --batch-check`` (no content read).
-
-    Needed only to group the blobs into byte-bounded batches: a batch is what
-    one ``cat-file --batch`` call's output holds in memory at once.
-    """
-    from . import safe_git
-
-    if not shas:
-        return {}
-    got = safe_git.run(["cat-file", "--batch-check"], str(repo),
-                       timeout=timeout, input="\n".join(shas) + "\n")
-    if got.returncode != 0:
-        return {}
-    sizes: dict[str, int] = {}
-    for line in (got.stdout or "").splitlines():
-        parts = line.split()
-        if len(parts) >= 3 and parts[1] == "blob":
-            try:
-                sizes[parts[0]] = int(parts[2])
-            except ValueError:
-                continue
-    return sizes
 
 
 #: One cat-file batch may take this long before git is killed and the sweep
@@ -807,14 +996,25 @@ CAT_FILE_DEADLINE_S = 300.0
 def _cat_file_stream(repo: Path, shas: list[str], pairs,
                      wanted: dict, *, xor=None,
                      budget: _Budget | None = None
-                     ) -> tuple[list[dict], list[str]]:
+                     ) -> tuple[list[dict], list[str], bool]:
     """One bounded ``git cat-file --batch``, streamed blob by blob.
 
-    Output: (hits, SHAs read). The output is READ WHILE GIT WRITES IT, one
-    object header at a time, instead of collected by ``communicate``: the
-    whole-tree call held 4.8 GB of stdout in memory at once (~9 GB RSS,
-    measured). Here the bytes alive at any moment are one blob plus one
-    chunk.
+    Output: ``(hits, SHAs read, stopped)``. The output is READ WHILE GIT WRITES
+    IT, one object header at a time, instead of collected by ``communicate``:
+    the whole-tree call held 4.8 GB of stdout in memory at once (~9 GB RSS,
+    measured). Here the bytes alive at any moment are one chunk of one blob.
+
+    A blob larger than ``_CHUNK`` is searched AS IT ARRIVES through
+    :func:`_search_stream`, so the memory a batch costs is the chunk and not
+    the largest blob: a 512 MiB blob committed on a ``wave/*`` branch (a member
+    can commit one) used to be read whole before the budget was charged --
+    512 MiB of RSS on a 64 MiB slice (measured 2026-12-06).
+
+    *stopped* is True when the pass's allowance ended the read -- by TIME as
+    well as by bytes. That distinction is the whole reason the flag exists: a
+    time stop used to fall through to ``raise TimeoutError``, the caller threw
+    the batch's ``seen`` away, and three passes each read the SAME first ~100
+    of 300 blobs without ever reaching the rest (measured 2026-12-06).
 
     The command is built by ``safe_git.argv_for`` and its environment by
     ``safe_git._env`` -- the same refused-program overrides and the same
@@ -830,6 +1030,7 @@ def _cat_file_stream(repo: Path, shas: list[str], pairs,
                             env=safe_git._env())
     hits: list[dict] = []
     done: list[str] = []
+    stopped = False
     missing = 0
     # Written from a thread: writing every SHA before reading any output
     # filled both pipes once a batch held ~1600 SHAs, and git and this
@@ -850,6 +1051,9 @@ def _cat_file_stream(repo: Path, shas: list[str], pairs,
         writer.start()
         timer.start()
         while True:
+            if budget is not None and budget.exhausted():
+                stopped = True
+                break
             header = proc.stdout.readline()
             if not header:
                 break
@@ -865,22 +1069,37 @@ def _cat_file_stream(repo: Path, shas: list[str], pairs,
                 size = int(parts[2])
             except ValueError:
                 break
-            data = _read_exact(proc.stdout, size)
-            _skip_newline(proc.stdout)
             sha = parts[0].decode("ascii", "replace")
-            done.append(sha)
-            if budget is not None:
-                budget.bytes_read += size
-                budget.bytes_examined += size
-            for found in _search_bytes(data, pairs, xor=xor):
+            # Capped at the payload's own size: the newline git writes after
+            # it and the next object's header belong to the caller, not to
+            # this search.
+            left = [size]
+
+            def read_payload(n: int) -> bytes:
+                if left[0] <= 0:
+                    return b""
+                got = proc.stdout.read(min(n, left[0]))
+                left[0] -= len(got)
+                return got
+
+            found, read_bytes, ended = _search_stream(
+                read_payload, pairs, xor=xor, budget=budget)
+            for hit in found:
                 hits.append({"place": "wave-branch",
                              "path": wanted.get(sha, ""), "ref": sha,
-                             "form": found["form"]})
-            if budget is not None and budget.exhausted():
-                # The allowance ran out inside this batch. Stop reading: the
-                # objects left are NOT searched, and the caller reports them
-                # as unread rather than as clean.
+                             "form": hit["form"]})
+            if not ended:
+                # The allowance ended this blob mid-way: the blob is NOT read
+                # and stays unseen, and git is not asked for the next one.
+                stopped = True
                 break
+            _skip_newline(proc.stdout)
+            if read_bytes < size:
+                # The payload was shorter than its own header: git died or the
+                # stream ended early. The next header read would resync on
+                # payload bytes, so this batch stops here (not clean).
+                break
+            done.append(sha)
     finally:
         timer.cancel()
         try:
@@ -891,31 +1110,16 @@ def _cat_file_stream(repo: Path, shas: list[str], pairs,
             proc.kill()
         proc.wait()
         writer.join(5)
+    if stopped:
+        # The allowance, not git: the SHAs read are returned so their `seen`
+        # survives, and the caller reports the rest as unread.
+        return hits, done, True
     if len(done) + missing < len(shas):
-        if budget is not None and not budget.out_of_time() and len(done) + missing > 0 \
-                and budget.left() is not None and budget.left() <= 0:
-            # Stopped because the pass ran out of BYTES, not because git
-            # failed: the caller must report the rest as unread, and this is
-            # not the deadline error.
-            return hits, done
         raise TimeoutError(
             f"git cat-file answered {len(done) + missing} of {len(shas)} "
             f"objects (killed at its {CAT_FILE_DEADLINE_S:g} s deadline or "
             f"ended early); the sweep is incomplete, not clean")
-    return hits, done
-
-
-def _read_exact(fh, size: int) -> bytes:
-    """Exactly *size* bytes from *fh* (an object's payload)."""
-    chunks: list[bytes] = []
-    left = size
-    while left > 0:
-        got = fh.read(min(left, 1 << 20))
-        if not got:
-            break
-        chunks.append(got)
-        left -= len(got)
-    return b"".join(chunks)
+    return hits, done, False
 
 
 def _skip_newline(fh) -> None:
@@ -926,36 +1130,56 @@ def _skip_newline(fh) -> None:
 
 
 def _git_object_hits(repo: Path, refs: list[str], token: str,
-                     seen: set, *, budget: _Budget | None = None) -> dict:
+                     seen: set, *, budget: _Budget | None = None,
+                     listing: dict | None = None) -> dict:
     """Every form searched in the blobs *refs* reached, minus those in *seen*.
 
-    Output: ``{"hits": [...], "blobs": n, "incomplete": bool, "error": str}``;
-    ``n`` counts the blobs actually read this pass (the cache hit is not a
-    search). *seen* is updated in place with every SHA whose bytes were read,
-    so the caller can persist it: a blob that does not change cannot start
-    holding the token, and re-searching the whole 4.8 GB every hour is what
-    made the tick cost more than the tick's interval.
+    Output: ``{"hits": [...], "blobs": n, "incomplete": bool, "error": str,
+    "listing": {...}}``; ``n`` counts the blobs actually read this pass (the
+    cache hit is not a search). *seen* is updated in place with every SHA whose
+    bytes were read, so the caller can persist it: a blob that does not change
+    cannot start holding the token, and re-searching the whole 4.8 GB every
+    hour is what made the tick cost more than the tick's interval.
 
     *budget* is the pass's allowance. ``incomplete`` True means the allowance
     ran out with objects still unread -- those blobs are NOT clean, and the
     caller reports the place as unread. The SHAs read up to that point are
     still in *seen*, so the next pass continues with the rest instead of
     reading this repository from the first blob again.
+
+    *listing* is the object list a PREVIOUS slice of the same pass left behind
+    (``{"stamp", "objects"}``), and the one this call produces is returned
+    under ``"listing"`` for the next slice. ``rev-list --objects`` costs 5.7 s
+    on the operator's repository, and a 20 s slice paying that again every
+    slice spent 28 % of the tick's allowance on the same answer. The stamp is
+    the refs' own ``name sha`` list: every way a new blob becomes reachable is
+    a commit, and a commit moves its ref, so a matching stamp means the list
+    is the list a re-run would give. The caller drops the entry when a pass
+    completes, so a fresh pass always re-lists.
     """
     from . import safe_git
 
-    out: dict = {"hits": [], "blobs": 0, "incomplete": False, "error": ""}
-    listing = safe_git.run(["rev-list", "--objects", *refs], str(repo),
-                           timeout=180)
-    if listing.returncode != 0:
-        out["error"] = (f"git rev-list failed in {repo} "
-                        f"({(listing.stderr or '').strip()[:160]})")
-        return out
-    wanted: dict[str, str] = {}
-    for line in (listing.stdout or "").splitlines():
-        sha, _, path = line.partition(" ")
-        if path and sha:
-            wanted.setdefault(sha, path)
+    out: dict = {"hits": [], "blobs": 0, "incomplete": False, "error": "",
+                 "listing": None, "read": []}
+    stamp = hashlib.sha256(
+        "\n".join(sorted(refs)).encode()).hexdigest()[:32]
+    objects: dict[str, str] = {}
+    if listing and listing.get("stamp") == stamp \
+            and isinstance(listing.get("objects"), dict):
+        objects = dict(listing["objects"])
+    if not objects:
+        listing_got = safe_git.run(["rev-list", "--objects", *refs], str(repo),
+                                   timeout=180)
+        if listing_got.returncode != 0:
+            out["error"] = (f"git rev-list failed in {repo} "
+                            f"({(listing_got.stderr or '').strip()[:160]})")
+            return out
+        for line in (listing_got.stdout or "").splitlines():
+            sha, _, path = line.partition(" ")
+            if path and sha:
+                objects.setdefault(sha, path)
+        out["listing"] = {"stamp": stamp, "objects": objects}
+    wanted = objects
     todo = [sha for sha in wanted if sha not in seen]
     if not todo:
         return out
@@ -963,21 +1187,24 @@ def _git_object_hits(repo: Path, refs: list[str], token: str,
     # blob (62280 times, 255 XOR forms each).
     pairs = needles(token)
     xsearch = xor_search(token)
-    sizes = _batch_sizes(repo, todo)
     try:
-        for batch in _batches(todo, sizes):
+        for batch in _batches(todo):
             if budget is not None and budget.exhausted():
                 out["incomplete"] = True
                 break
-            hits, done = _cat_file_stream(repo, batch, pairs, wanted,
-                                          xor=xsearch, budget=budget)
+            hits, done, stopped = _cat_file_stream(repo, batch, pairs, wanted,
+                                                   xor=xsearch, budget=budget)
             out["hits"] += hits
             out["blobs"] += len(done)
+            out["read"] += done
             # A blob that HIT stays unseen: a failed alarm, or a person's own
             # scan, must not use the finding up -- the next pass finds it again.
             hit_shas = {h["ref"] for h in hits}
             seen.update(sha for sha in done if sha not in hit_shas)
-            if budget is not None and budget.exhausted() and len(done) < len(batch):
+            if stopped or (budget is not None and budget.exhausted()):
+                # The allowance ended this batch -- by TIME as well as by
+                # bytes. What was read keeps its `seen` (that is the progress
+                # the next slice builds on) and the rest is unread.
                 out["incomplete"] = True
                 break
     except (OSError, ValueError) as exc:
@@ -988,24 +1215,23 @@ def _git_object_hits(repo: Path, refs: list[str], token: str,
     return out
 
 
-def _batches(shas: list[str], sizes: dict, *, budget: int = 64 << 20,
-             max_count: int = 500):
-    """*shas* grouped so one group's blobs total at most *budget* bytes.
+def _batches(shas: list[str], *, max_count: int = 500):
+    """*shas* in groups of at most *max_count*, so one git process is bounded.
 
-    One blob larger than the budget is a batch of its own: the bound is on
-    memory, and a 38 MB blob has to be read somewhere. A SHA with no known
-    size counts as the budget, so an unreadable ``--batch-check`` still
-    produces batches instead of one unbounded call.
+    The groups used to be bounded by BYTES as well (a blob larger than the
+    group was a group of its own), because a batch's blobs were held in memory
+    at once. They are not any more -- :func:`_cat_file_stream` searches each
+    blob as it arrives through :func:`_search_stream`, so the memory a blob
+    costs is one chunk whatever its size -- and sizing every blob first was a
+    second ``cat-file --batch-check`` over ~62 000 SHAs on every slice, which
+    is why it is gone.
     """
     batch: list[str] = []
-    held = 0
     for sha in shas:
-        size = sizes.get(sha, budget)
-        if batch and (held + size > budget or len(batch) >= max_count):
+        if batch and len(batch) >= max_count:
             yield batch
-            batch, held = [], 0
+            batch = []
         batch.append(sha)
-        held += size
     if batch:
         yield batch
 
@@ -1108,6 +1334,12 @@ def scan(*, root: Any = None, repo: Any = None, sessions: Any = None,
     searched: dict[str, int] = {}
     unread: dict[str, int] = {}
     budget = _Budget(max_bytes, max_seconds)
+    check = _Checkpointer(sp, state)
+    # Whether this pass had already got somewhere before this slice. The tick
+    # announces the hold once per pass and not once per slice: 43 attention
+    # items for one 21.5 GB first pass (measured 2026-12-06) teaches a person
+    # to ignore the one that matters.
+    resumed = any(isinstance(v, dict) and "read_to" in v for v in state.values())
     stopped: str = ""
     # Every file of every place, walked in one order so that a pass which stops
     # early leaves the places after it plainly unread. ``wave-branch`` is not a
@@ -1125,15 +1357,23 @@ def scan(*, root: Any = None, repo: Any = None, sessions: Any = None,
                 unread[rest_place] = unread.get(rest_place, 0) + 1
             break
         book = state if incremental else fresh
+        was = book.get(str(p))
         try:
-            got = _scan_file(p, pairs, book, full=not incremental,
-                             xor=xsearch, budget=budget)
+            got, read_error = _scan_file(p, pairs, book, full=not incremental,
+                                         xor=xsearch, budget=budget)
         except OSError as exc:
             # A file this pass could not open is NOT a clean file.
             errors.setdefault(f"{place}:{p}",
                               f"{type(exc).__name__}: {str(exc)[:120]}")
             unread[place] = unread.get(place, 0) + 1
             continue
+        if read_error:
+            # An UNREADABLE file is not a clean file: the pass did not search
+            # it, so it holds, and the report says which file and why.
+            # (Measured 2026-12-06: a chmod-000 scratch file holding the token
+            # used to answer hits [] and a complete pass.)
+            errors.setdefault(f"{place}:{p}", read_error)
+            unread[place] = unread.get(place, 0) + 1
         for h in got:
             hits.append({"place": place, "path": str(p), **h})
         entry = book.get(str(p)) or {}
@@ -1145,9 +1385,14 @@ def scan(*, root: Any = None, repo: Any = None, sessions: Any = None,
             # never recorded as read).
             unread[place] = unread.get(place, 0) + 1
         if incremental:
-            # Per file, not once per pass: an interrupted pass resumes here.
+            # Only when this file CHANGED something, and not more often than
+            # the throttle allows: the old unconditional write per file meant
+            # the state (cache and all) was rewritten for every unchanged file
+            # too, and a slice never got through a tree (see _checkpoint).
+            check.dirty = check.dirty or book.get(str(p)) != was
+            check.read(budget)
             try:
-                _checkpoint(sp, state)
+                check.save()
             except _CheckpointFailed as exc:
                 stopped = str(exc)
                 for rest_place, _ in order[i + 1:]:
@@ -1167,15 +1412,31 @@ def scan(*, root: Any = None, repo: Any = None, sessions: Any = None,
             # A full scan re-reads every blob: the point of asking for one is
             # that the stored answer is not trusted.
             seen = set()
+        # The object list a previous slice left behind: rev-list costs 5.7 s
+        # on the operator's repository and a slice is 20 s. Dropped when a
+        # pass completes, so the next pass always re-lists.
+        dirty_listing = state.get("git_listing")
+        keep_listing = None
+        # The blobs this pass read, in the order it read them: the ring below
+        # keeps the newest of these and lets the oldest go.
+        read_now: list[str] = []
         refs = 0
         for repo_path in repos:
-            got = _git_hits(repo_path, token, seen=seen, budget=budget)
+            got = _git_hits(repo_path, token, seen=seen, budget=budget,
+                            listing=(dirty_listing.get(str(repo_path))
+                                     if isinstance(dirty_listing, dict) else None))
+            if got.get("listing"):
+                if not isinstance(keep_listing, dict):
+                    keep_listing = dict(dirty_listing) \
+                        if isinstance(dirty_listing, dict) else {}
+                keep_listing[str(repo_path)] = got["listing"]
             if got.get("error"):
                 errors[f"wave-branch:{repo_path}"] = got["error"]
                 if got.get("incomplete"):
                     unread["wave-branch"] = unread.get("wave-branch", 0) + 1
                 continue
             hits += got["hits"]
+            read_now += got.get("read") or []
             refs += len({h.get("ref") for h in got["hits"]})
             if got.get("incomplete"):
                 # The allowance ran out inside this repository: the blobs it
@@ -1190,10 +1451,17 @@ def scan(*, root: Any = None, repo: Any = None, sessions: Any = None,
             searched["wave-branch"] = refs if refs else (0 if not read else
                                                          searched["wave-branch"])
         # Bound what is kept: a long-lived installation would otherwise grow
-        # one SHA per blob per token forever. The newest entries are the ones
-        # a resumed sweep needs.
+        # one SHA per blob per token forever. ``sorted(seen)[-200000:]`` kept
+        # the highest-hex SHAs -- a random 200 000 of them, NOT the ones a
+        # resumed sweep needs, so progress already made could be dropped while
+        # blobs never read were kept. The ring keeps the MOST RECENT work: the
+        # cache's own order with this pass's reads appended, oldest dropped
+        # first (measured 2026-12-06).
         if incremental:
-            cache[digest] = sorted(seen)[-200000:]
+            everything = list(dict.fromkeys(list(cache.get(digest) or [])
+                                            + read_now))
+            cache[digest] = everything[-200000:]
+        state["git_listing"] = keep_listing
     elif "wave-branch" in table:
         # The pass stopped before the git sweep: those refs were not read.
         unread["wave-branch"] = unread.get("wave-branch", 0) + 1
@@ -1205,7 +1473,11 @@ def scan(*, root: Any = None, repo: Any = None, sessions: Any = None,
         # it, or the scan runs on every tick.
         state["last_run"] = _jsonl_state(sp).get("last_run", 0.0)
         try:
-            _checkpoint(sp, state)
+            # The one write that carries everything, cache included: the
+            # per-file checkpoints leave the blob cache out (see _checkpoint),
+            # and this is where it reaches disk -- once per pass, which is how
+            # often it changes.
+            _checkpoint(sp, state, keep_cache=True)
         except _CheckpointFailed as exc:
             # The findings above are still true and are still returned; what
             # is not true is that this pass is complete.
@@ -1216,6 +1488,9 @@ def scan(*, root: Any = None, repo: Any = None, sessions: Any = None,
             "stopped": stopped or checkpoint_error,
             "bytes_read": budget.bytes_read,
             "bytes_examined": budget.bytes_examined,
+            # True when this slice joined a pass already under way: the tick
+            # says the hold once per pass, not once per slice (see `resumed`).
+            "resumed": resumed and not complete,
             "state": str(sp)}
 
 

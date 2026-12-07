@@ -397,6 +397,16 @@ def _honeytoken() -> dict:
         out["bytes_read"] = int(result.get("bytes_read") or 0)
         if out["errors"] or not out["complete"]:
             out["held"] = True
+            # Silent only for a slice that took over a pass ALREADY under way
+            # and read something: that is the many-slice case by design, and
+            # one attention item per slice put 43 notifications on a person's
+            # inbox for a single 21.5 GB first pass (measured 2026-12-06),
+            # which teaches them to ignore the one that matters. The slice
+            # that BEGAN the pass is announced (a person must learn the hold
+            # when it starts), and so is a slice that read nothing at all (a
+            # stall, not progress). An error is announced always.
+            quiet = (not out["errors"] and bool(result.get("resumed"))
+                     and out["bytes_read"] > 0)
             if out["errors"]:
                 detail = ("the honeytoken scan could not search every place: "
                           + "; ".join(f"{k}: {v}" for k, v in
@@ -411,9 +421,10 @@ def _honeytoken() -> dict:
                                       sorted(out["unread"].items()))
                           + "); the next tick continues from there")
             out["why"] = ((out["why"] + "; ") if out["why"] else "") + detail[:600]
-            _attention("session_state",
-                       "Honeytoken scan incomplete: no member starts until a "
-                       "scan completes", out["why"])
+            if not quiet:
+                _attention("session_state",
+                           "Honeytoken scan incomplete: no member starts until a "
+                           "scan completes", out["why"])
         else:
             _ht.mark_run()
     except Exception as exc:

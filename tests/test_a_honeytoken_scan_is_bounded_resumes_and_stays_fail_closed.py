@@ -217,7 +217,12 @@ def test_progress_is_kept_in_the_state_file_between_passes(store, waves, tmp_pat
     leaves nothing to resume from.
     """
     assert honeytoken.init(path=store, force=True)["created"]
-    _logs(waves, 3, 1 << 20)
+    # 900 KiB a file against a 1 MiB slice: the first file fits, the second is
+    # cut mid-file. Three files of exactly 1 MiB would align with the slice and
+    # no file would ever be read only in part -- that alignment is what made
+    # this assertion pass on the base, where the overlap window left a file it
+    # had searched right through recorded 512 bytes short of its end.
+    _logs(waves, 3, 900 << 10)
     sp = tmp_path / "resume-state.json"
     first = honeytoken.scan(root=waves, repo=None, sessions=tmp_path / "no-sessions",
                             path=store, state_path=sp, max_bytes=1 << 20)
