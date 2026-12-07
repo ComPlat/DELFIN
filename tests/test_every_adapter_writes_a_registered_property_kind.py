@@ -23,14 +23,20 @@ import ast
 import inspect
 from pathlib import Path
 
-from delfin.ontology.domains.chemistry import PROPERTY_KINDS, adapters
-
 
 def _adapter_sources():
+    """The adapter module's source file, imported here so this file COLLECTS
+    on the base: a module-level import of it aborts pytest with exit 4 before
+    any test is a case, and a named test then has no verdict at all --
+    measured on this bundle's land check."""
+    from delfin.ontology.domains.chemistry import adapters
+
     return Path(inspect.getsourcefile(adapters))
 
 
 def _registered() -> set[str]:
+    from delfin.ontology.domains.chemistry import PROPERTY_KINDS
+
     return {kind.name for kind in PROPERTY_KINDS}
 
 

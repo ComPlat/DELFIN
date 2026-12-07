@@ -32,8 +32,6 @@ from __future__ import annotations
 
 import pytest
 
-from delfin.ontology.core import units
-
 #: CODATA 2018, as the published conversions (not derived here from the
 #: module's constants: a factor checked against its own inputs proves only
 #: that the multiplication was done twice).
@@ -55,6 +53,8 @@ _DEBYE_TO_C_M = 3.335640952e-30
 )
 def test_one_hartree_converts_to_the_published_value(to_unit, expected, tolerance):
     """Each energy conversion is recomputed against CODATA, not the table."""
+    from delfin.ontology.core import units
+
     got = units.convert(1.0, "[Eh]", to_unit)
     assert abs(got - expected) < tolerance, (got, expected)
 
@@ -63,6 +63,8 @@ def test_the_debye_is_the_textbook_value():
     """1 D = 1e-18 statC cm = 3.335640952e-30 C m. The module's own comment
     records that ``1e-20/c`` was ten times too large here before it was
     measured, so this is the check that caught it."""
+    from delfin.ontology.core import units
+
     got = units.convert(1.0, "D", "C m") if "C m" in units.known() else None
     if got is None:
         # The table states no "C m"; compare the definition's factor instead.
@@ -73,12 +75,16 @@ def test_the_debye_is_the_textbook_value():
 
 
 def test_the_two_lengths_are_the_si_prefix_and_the_angstrom():
+    from delfin.ontology.core import units
+
     assert units.convert(1.0, "nm", "Ang") == pytest.approx(10.0)
     assert units.convert(1.0, "Ang", "nm") == pytest.approx(0.1)
 
 
 def test_an_energy_is_not_convertible_to_a_length():
     """The dimension check is what makes the conversions above meaningful."""
+    from delfin.ontology.core import units
+
     with pytest.raises(units.UnitError):
         units.convert(1.0, "[Eh]", "nm")
 
