@@ -81,17 +81,18 @@ def energetic_span(profile: Profile, pathway) -> Span:
     with an energy, or fewer than two states with energies: there is no span
     of nothing, and a made-up zero would be quoted as a measured barrier.
     """
-    states = profile.route.pathways if isinstance(pathway, str) else (pathway,)
-    chosen = None
-    for candidate in profile.route.pathways:
-        if isinstance(pathway, str) and candidate.label == pathway:
-            chosen = candidate
-        elif not isinstance(pathway, str):
-            chosen = pathway
-    if isinstance(pathway, str) and chosen is None:
-        raise GibbsProfileError(
-            f"true route has no pathway {pathway!r}; it has "
-            f"{', '.join(p.label for p in profile.route.pathways)}")
+    # A pathway object or its label; the object is used as given, so a caller
+    # that built one (the dashboard, a test) does not have to put it on the
+    # route first.
+    if isinstance(pathway, str):
+        chosen = next((candidate for candidate in profile.route.pathways
+                       if candidate.label == pathway), None)
+        if chosen is None:
+            raise GibbsProfileError(
+                f"the route has no pathway {pathway!r}; it has "
+                f"{', '.join(p.label for p in profile.route.pathways)}")
+    else:
+        chosen = pathway
     states_on = _pathway_states(profile, chosen)
     computed = [(name, dg, kind) for name, dg, kind in states_on
                 if dg is not None]
@@ -182,7 +183,6 @@ def _branch_points(profile: Profile) -> Dict[str, List[str]]:
     lines have in common: comparing two saddles that are reached from
     different intermediates compares two different reactions.
     """
-    values = _energies(profile)
     saddles = {point.state for point in profile.points
                if point.kind is Kind.TS and point.dg_kcal is not None}
     groups: Dict[Tuple[str, ...], List[str]] = {}
@@ -263,7 +263,6 @@ def analyse(profile: Profile) -> Profile:
     warnings: List[str] = list(profile.warnings)
     for pathway in profile.route.pathways:
         computed = [profile.point(name) for name in pathway.states]
-        priced = [point for point in computed if point.dg_kcal is not None]
         humps = [point.state for point in computed
                  if point.kind is Kind.TS and point.dg_kcal is None]
         if humps:
