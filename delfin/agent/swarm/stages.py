@@ -1282,17 +1282,18 @@ def _land_test_gate(run: str, tid: str, wt: Path, task: dict, *,
     got = _measured(run, tid)
     if got is not None and str(got.get("head") or "") == _head_of(wt):
         # Measured for THIS head: serve it ONCE. Serving the same record every
-        # tick would resume the lander for ever on one unchanged result.
-        key = hashlib.sha256(
-            (str(got.get("head") or "") + "\n"
-             + "\n".join(map(str, got.get("findings") or []))).encode()
-        ).hexdigest()[:16]
-        served = d / f"{tid}.landtest_served"
-        seen = served.read_text().split() if served.exists() else []
-        if key in seen:
+        # tick would resume the lander for ever on one unchanged result. An
+        # unserved record is served even when main has moved since: the
+        # lander hears every result before a new one is measured.
+        row = _serve_once(run, tid, wt, got)
+        if row is not None:
+            return row
+        if not _remeasure_due(run, tid, wt, got):
             return None
-        served.write_text(" ".join(seen[-10:] + [key]) + "\n")
-        return _land_test_served(run, tid, wt)
+        # Re-measured on the new main; counted per HEAD.
+        log = d / f"{tid}.landtest_remeasured"
+        done = log.read_text().split() if log.exists() else []
+        log.write_text(" ".join(done[-20:] + [str(got.get("head") or "")]) + "\n")
     # A request that IS there and cannot be read is a person's problem: refuse
     # loudly (fail closed) instead of measuring a bundle whose request nobody
     # could parse. An absent request is NOT an error -- P3: for a lander the
@@ -1317,18 +1318,9 @@ def _land_test_gate(run: str, tid: str, wt: Path, task: dict, *,
     # making the lander wait a whole tick for a result already on disk.
     got = _measured(run, tid)
     if got is not None and str(got.get("head") or "") == _head_of(wt):
-        d = wave.run_dir(run)
-        key = hashlib.sha256(
-            (str(got.get("head") or "") + "\n"
-             + "\n".join(map(str, got.get("findings") or []))).encode()
-        ).hexdigest()[:16]
-        served = d / f"{tid}.landtest_served"
-        seen = served.read_text().split() if served.exists() else []
-        if key not in seen:
-            served.write_text(" ".join(seen[-10:] + [key]) + "\n")
-            served_row = _land_test_served(run, tid, wt)
-            if served_row is not None:
-                return served_row
+        served_row = _serve_once(run, tid, wt, got)
+        if served_row is not None:
+            return served_row
     return row
 
 
@@ -1510,8 +1502,131 @@ def _land_test_wanted(run: str, tid: str, wt: Path) -> bool:
     # P4: a commit AFTER a clean result is a HEAD nobody measured. Deliberately
     # NOT "when the result has findings": a measured refusal was already served
     # to the lander, and re-running the duty on the same HEAD would just report
-    # the same findings again (the hold counts identical results instead).
-    return str(got.get("head") or "") != head
+    # the same findings again (the hold counts identical results instead) --
+    # UNLESS main moved since: then the same HEAD meets another main.
+    return str(got.get("head") or "") != head or _remeasure_due(run, tid, wt, got)
+
+
+def _served_key(got: dict) -> str:
+    """The identity of one served result: its HEAD and its findings.
+
+    Not its base: the same findings measured again on a newer main tell the
+    lander nothing new, and with the base in the key a held lander was
+    resumed again on every merge with the findings it was held on (review
+    of #1107)."""
+    return hashlib.sha256(
+        (str(got.get("head") or "") + "\n"
+         + "\n".join(map(str, got.get("findings") or []))).encode()
+    ).hexdigest()[:16]
+
+
+def _serve_once(run: str, tid: str, wt: Path, got: dict) -> dict | None:
+    """Serve ``got`` if the lander has not heard it; ``None`` when it has.
+
+    Recorded as served only once it REACHED the lander: a resume that found
+    no room is served again next tick, not counted as heard and then
+    re-measured over (review of #1107)."""
+    served = wave.run_dir(run) / f"{tid}.landtest_served"
+    if _served_key(got) in (served.read_text().split() if served.exists() else []):
+        return None
+    row = _land_test_served(run, tid, wt)
+    if not (row and row.get("did") == "land-test resume wait"):
+        _note_served(run, tid, got)
+    return row or {"id": tid, "did": "land-test served", "why": "nothing to resume"}
+
+
+def _note_served(run: str, tid: str, got: dict) -> bool:
+    """Record that the lander heard ``got``; False when it already had.
+
+    The one record of "served" for both paths a result reaches a lander by
+    (the gate's serve and the hold's resume with findings): a re-measure on a
+    new main waits until the current result was served by either.
+    """
+    served = wave.run_dir(run) / f"{tid}.landtest_served"
+    seen = served.read_text().split() if served.exists() else []
+    key = _served_key(got)
+    if key in seen:
+        return False
+    served.write_text(" ".join(seen[-10:] + [key]) + "\n")
+    return True
+
+
+def _main_can_change(got: dict) -> bool:
+    """Whether a new main could change this held result.
+
+    A failure only the merge shows, a conflict, a stale base or a run that
+    gave no verdict for a reason other than its budget: each is about (this
+    HEAD, that main). What the bundle's
+    own diff decides -- shipped test configuration, a removed invariant suite,
+    a branch that changes nothing, a run that ran out of budget -- a new main
+    cannot clear, and re-running it would spend a duty of up to hours on
+    every merge (review of #1107).
+    """
+    if got.get("config_files") or got.get("removed_invariants"):
+        return False
+    if got.get("truncated") or got.get("skipped_steps"):
+        return False               # out of budget: a new main will not fix it
+    merged = got.get("merged") or {}
+    if merged and (not merged.get("ok") or merged.get("conflicts")):
+        return True
+    if (merged.get("refreshed") or {}).get("ok") is False:
+        return True
+    # A failure only the merge shows is about main. A test that is green on
+    # the base ("not red") rarely turns red on a newer main, so it is not
+    # re-measured: an hour of duty per merge for a near-certain repeat.
+    if got.get("own"):
+        return True
+    said = str(got.get("not_measured") or "")
+    return bool(said) and "did not finish within" not in said \
+        and "changes nothing beyond its base" not in said
+
+
+def _duties_in_flight(run: str) -> int:
+    """Land duties running now, in every run of this swarm."""
+    root = wave.run_dir(run).parent
+    return sum(1 for f in root.glob("*/*.landtest_running") if _in_flight_pid(f))
+
+
+def _remeasure_due(run: str, tid: str, wt: Path, got: dict) -> bool:
+    """Whether a SERVED, held result is measured again because main moved.
+
+    A result with findings is a verdict on this HEAD against that main; after
+    #1093 fixed the self-check, 29 landers stayed held on their old records
+    until an operator moved them aside (2026-12-07). The gate asks this only
+    after the result was served (:func:`_note_served` comes first there): a
+    record finished while main moved on is heard before anything is measured
+    again, or a new duty starts on every tick (review of #1107: 6 ticks, 6
+    duties, 0 resumes). Re-measured when ALL of:
+
+    * a new main could change it (:func:`_main_can_change`);
+    * the operator repository's base is no longer the record's ``base_sha``
+      (as of the last fetch: every duty's ``refresh_base`` fetches; with no
+      duty running a move is not seen, which is the safe direction);
+    * this HEAD was re-measured fewer than ``MAX_RESUMES`` times;
+    * fewer than ``land_check_max_parallel`` duties run in the swarm (8), so
+      one merge does not start a duty for every held lander at once.
+    """
+    if not got.get("findings") or not _main_can_change(got):
+        return False
+    d = wave.run_dir(run)
+    was = str(got.get("base_sha") or "")
+    try:
+        base = landcheck.check_base(str(got.get("base") or "origin/main"))
+        now = landcheck.base_commit(landcheck.operator_repo(run, wt), base)
+    except (ValueError, RuntimeError, OSError):
+        return False
+    if not (was and now and now != was):
+        return False
+    head = str(got.get("head") or "")
+    log = d / f"{tid}.landtest_remeasured"
+    if (log.read_text().split() if log.exists() else []).count(head) >= MAX_RESUMES:
+        return False
+    from . import land
+    try:
+        cap = int(land._swarm_settings().get("land_check_max_parallel") or 8)
+    except (TypeError, ValueError):
+        cap = 8
+    return _duties_in_flight(run) < max(1, cap)
 
 
 def _self_check_hold(run: str, tid: str, wt: Path) -> dict | None:
@@ -1559,11 +1674,15 @@ def _self_check_hold(run: str, tid: str, wt: Path) -> dict | None:
         return {"id": tid, "did": "self-check missing", "why": why}
     seen_p = d / f"{tid}.landtest_seen"
     seen = seen_p.read_text().split() if seen_p.exists() else []
+    # Findings only, not the base: identical findings on a main that moved
+    # still count toward the hold (with the base in the key, every merge reset
+    # it -- 16 resumes in 16 ticks, review of #1107).
     key = hashlib.sha256("\n".join(findings).encode()).hexdigest()[:16]
     seen.append(key)
     seen_p.write_text(" ".join(seen[-10:]) + "\n")
     n = seen.count(key)
     if n > MAX_RESUMES:
+        _note_served(run, tid, got or {})
         wave.record(run, "land_selfcheck_held", tid, findings=len(findings))
         return {"id": tid, "did": "held on its self-check",
                 "why": (f"the same {len(findings)} finding(s) {n}x; a person "
@@ -1575,6 +1694,7 @@ def _self_check_hold(run: str, tid: str, wt: Path) -> dict | None:
     except wave.WaitTimeout:
         return {"id": tid, "did": "self-check resume wait",
                 "why": "no room; the find held next pass"}
+    _note_served(run, tid, got or {})
     return {"id": tid, "did": "self-check again",
             "why": f"{len(findings)} finding(s) on the branch it leaves, "
                    f"resumed (attempt {n} of {MAX_RESUMES + 1})"}
