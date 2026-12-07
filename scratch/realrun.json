@@ -1,4 +1,10 @@
-{"probes": [{"name": "stall-per-member",
-             "prompt": "Run `delfin-agent swarm wave capacity` in this repo and print its decision row for model-a-1: the ledger has one member whose request was cut twice before the first byte (attempt 1/7 and 2/7), 6 live members, cap 16. Say whether stalls counts 1 or 2, whether the action is hold or down, and quote the row. Then say what the cap would be if the two lines counted separately.",
-             "workspace": "repo",
-             "turns": 30}]}
+{"probes": [
+  {"name": "cap-counts-members",
+   "prompt": "In this repository, run: python -m pytest -q -p no:randomly tests/test_the_cap_counts_the_stalls_a_member_retried_through.py --no-header -x --tb=short\n\nReport, quoting the output: (1) the last summary line (how many passed or failed); (2) if a test named test_one_member_whose_request_was_cut_twice_counts_once fails, the assertion line and the dict the assertion printed, quoting the values of stalls, action and cap; (3) if it passes, say so plainly and say which count the test asserts for a single member whose request was cut twice. Do not edit any file. Finish with one sentence: does one member whose request was cut twice, with six members live and a cap of 16, lower the cap or hold it?",
+   "workspace": "repo",
+   "turns": 30},
+  {"name": "stop-window",
+   "prompt": "In this repository, run: python -m pytest -q -p no:randomly tests/test_a_stop_is_not_a_capacity_measurement.py --no-header -x --tb=short\n\nReport, quoting the output: (1) the last summary line (how many passed or failed); (2) if the test test_the_interval_a_stop_hid_is_not_judged_afterwards fails, quote the assertion line and the dict it printed; (3) if it passes, say so plainly. Then answer from what you read: after an emergency stop is lifted, is the time during which the stop was in force counted as stalls in the next decision, or is the next window started at the moment the stop began? Do not edit any file.",
+   "workspace": "repo",
+   "turns": 30}
+]}
