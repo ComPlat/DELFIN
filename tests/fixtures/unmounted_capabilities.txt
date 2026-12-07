@@ -335,4 +335,16 @@ test-only	validate_relspin	delfin/tools/adapters/orca_relspin_opi.py:220
 # nothing to reset, because the memory only outlives a single search when the
 # process is long-lived. The suite needs it so a pause recorded by one test
 # does not silence the next one.
-test-only	forget_stackexchange_pause	delfin/agent/search_sources.py:916
+test-only	forget_stackexchange_pause	delfin/agent/search_sources.py:1140
+
+# names_private_material is a TEST ORACLE, measured 2026-12-07 (wave w197).
+# It answers "does this text still carry something that belongs to one person"
+# from the same tables public_query redacts with, so a test can assert the
+# property on public_query's output without restating the regexes and drifting
+# from them. The product cannot hold a source to it: by the time a query leaves
+# a source it has already been through public_query, so a product caller could
+# only ask the question public_query just answered -- a second decision that
+# could disagree with the first, which is what this wave removed. Kept rather
+# than deleted because deleting it would leave the test asserting the same
+# four shapes with four hand-copied patterns.
+test-only	names_private_material	delfin/agent/search_sources.py:408
