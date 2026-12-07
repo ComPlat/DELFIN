@@ -85,6 +85,22 @@ def _sprawl(*args, cwd):
     return dev_cli.main(["sprawl", *args])
 
 
+def _run_sprawl(*args, cwd):
+    """The same command in a CHILD process, for the cases about the real binary.
+
+    The child inherits this process's environment, so the ``HOME`` the planted
+    fixture redirected follows it: a test that ran ``--apply`` here would
+    otherwise append to the developer's own undo log.
+    """
+    return subprocess.run(
+        [os.sys.executable, "-c",
+         "import sys; from delfin import dev_cli; "
+         "sys.exit(dev_cli.main(['sprawl', *sys.argv[1:]]))",
+         *[str(a) for a in args]],
+        cwd=str(cwd), capture_output=True, text=True,
+        env={**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1])})
+
+
 def _advance_origin(repo) -> None:
     """Move ``refs/remotes/origin/main`` to the current ``main``.
 
@@ -98,12 +114,18 @@ def _advance_origin(repo) -> None:
 
 
 @pytest.fixture
-def planted(tmp_path):
+def planted(tmp_path, monkeypatch):
     """A repository with one instance of every shape the report classifies.
 
     Returns the paths, so a test can assert on the repository rather than on
     the report's own prose.
+
+    ``HOME`` is redirected first: ``--apply`` writes the undo log to
+    ``~/.delfin/branch_cleanup.jsonl``, and a test that does not move the home
+    writes into the developer's own record of what was deleted.
     """
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    (tmp_path / "home").mkdir()
     repo = tmp_path / "repo"
     repo.mkdir()
     _git(repo, "init", "-q", "-b", "main", ".")
@@ -218,11 +240,20 @@ def test_a_locked_worktree_is_kept_because_a_person_said_so(planted, tmp_path):
 
 
 def test_a_worktree_on_an_unmerged_branch_is_kept(planted, tmp_path):
+    """Kept, and the reason names a merge -- not idle time.
+
+    ``branch_cleanup`` reaches "not merged" by handing the row to its idle
+    rule, so the sentence a person reads is "no change for N days". The reason
+    this report must give is that no merge saves the row: idle time is exactly
+    what this command refuses to accept on its own (see the offer rule in
+    ``report``), so printing it as the reason would tell a reader the wrong
+    thing about why the row stays.
+    """
     data = _report_json(planted, tmp_path)
     row = next(r for r in data["worktrees"]
                if r["path"] == str(planted["unmerged_wt"]))
     assert row["removable"] is False
-    assert "not in origin/main" in row["why"], row["why"]
+    assert "saved by a merge" in row["why"], row["why"]
 
 
 def test_a_vanished_directory_is_offered_whatever_its_age(planted, tmp_path):
@@ -290,15 +321,184 @@ def test_the_report_removes_nothing(planted, tmp_path):
         assert planted[name].exists(), name
 
 
-def test_nothing_outside_the_repository_is_touched(planted, tmp_path):
-    """The invariant the package is held to: no removal outside the fixture."""
+def test_a_worktree_that_moved_after_the_plan_is_refused(planted, tmp_path):
+    """The plan is a reading; the worktree may move under it.
+
+    FALSIFIED by a re-check that compares the sha only for detached worktrees,
+    or that asks "is its branch still merged?" instead of "is it the commit I
+    planned?". Measured on the untouched tree: a worktree switched to ANOTHER
+    merged branch is removed, the branch it originally held stays, and the
+    branch it now holds is deleted although no plan row named it -- so the
+    removal both destroys an unplanned holding and loses the planned one.
+
+    The re-check that catches this lives in ``branch_cleanup.delete``
+    (``"it moved since the listing"``, compared for every worktree row), which
+    sprawl calls instead of carrying a second copy.
+    """
+    plan_path = tmp_path / "plan.json"
+    _sprawl("--repo", str(planted["repo"]), "--plan", str(plan_path),
+            cwd=str(tmp_path))
+    plan = json.loads(plan_path.read_text())
+    target = planted["merged_wt"]
+    assert str(target) in {r.get("path") for r in plan["removable"]
+                           if r["kind"] == "worktree"}
+
+    repo = planted["repo"]
+    _git(repo, "branch", "feat-other-merged", "origin/main")
+    _git(target, "checkout", "-q", "feat-other-merged")
+
+    rc = _sprawl("--apply", str(plan_path), cwd=str(tmp_path))
+    assert rc == 1, "apply did not report the refusal"
+    assert target.exists(), "a worktree that moved after the plan was removed"
+    branches = set(_git(repo, "for-each-ref", "--format=%(refname:short)",
+                        "refs/heads").split())
+    assert "feat-merged" in branches, (
+        "the branch the plan named went, while the worktree that held it "
+        "was left on another branch")
+    assert "feat-other-merged" in branches, (
+        "a branch no plan row named was deleted with the worktree")
+
+
+def test_the_undo_log_carries_every_sprawl_removal(planted, tmp_path):
+    """A removal a person cannot restore is not cleanup, it is loss.
+
+    FALSIFIED by an apply that removes and does not log: ``branch_cleanup``'s
+    undo log is the record, and its absence means the removal has no command
+    that brings it back.
+    """
+    plan_path = tmp_path / "plan.json"
+    _sprawl("--repo", str(planted["repo"]), "--plan", str(plan_path),
+            cwd=str(tmp_path))
+    plan = json.loads(plan_path.read_text())
+    planned = {(r["kind"], r.get("path") or r["name"]) for r in plan["removable"]}
+
+    rc = _sprawl("--apply", str(plan_path), cwd=str(tmp_path))
+    assert rc == 0
+
+    log = Path(os.environ["HOME"]) / ".delfin" / "branch_cleanup.jsonl"
+    rows = [json.loads(line) for line in log.read_text().splitlines() if line]
+    logged = {(r["kind"], r["name"]) for r in rows}
+    assert planned <= logged, (
+        f"removed without an undo record: {sorted(planned - logged)}")
+    for row in rows:
+        assert row["sha"] and row["undo"], row
+
+
+def test_the_detached_reason_is_decided_by_the_base_not_by_a_branch(planted):
+    """A detached worktree whose commit IS in the base says so.
+
+    FALSIFIED by choosing the text from ``branch in merged``: a detached
+    worktree has no branch, so the row read "origin/main does not contain" for
+    a commit ``origin/main`` does contain -- the opposite of the truth, on the
+    row a person is asked to trust.
+    """
+    repo = planted["repo"]
+    detached = planted["repo"].parent / "wt-detached"
+    _git(repo, "worktree", "add", "-q", "--detach", str(detached), "origin/main")
+
+    plan_path = planted["repo"].parent / "plan-detached.json"
+    _sprawl("--repo", str(repo), "--plan", str(plan_path),
+            cwd=str(planted["repo"].parent))
+    plan = json.loads(plan_path.read_text())
+    row = next(r for r in plan["worktrees"] if r["path"] == str(detached))
+    assert "does not contain" not in row["why"], row["why"]
+    assert row["merged"] is True, row["why"]
+
+
+def test_a_merged_branch_behind_an_offered_worktree_is_planned_too(planted,
+                                                                   tmp_path):
+    """Item 5: the branch goes in the same plan, not never.
+
+    FALSIFIED by appending "its worktree is offered first" to the *reasons*
+    the branch is kept: the branch can then never be offered, so after
+    ``--apply`` the worktree is gone and the branch it held stays for ever --
+    and the holder logic apply needs is dead code.
+    """
+    plan_path = tmp_path / "plan.json"
+    _sprawl("--repo", str(planted["repo"]), "--plan", str(plan_path),
+            cwd=str(tmp_path))
+    plan = json.loads(plan_path.read_text())
+    offered_branches = {r["name"] for r in plan["removable"]
+                        if r["kind"] == "branch"}
+    offered_wts = {r["path"] for r in plan["removable"] if r["kind"] == "worktree"}
+
+    assert str(planted["merged_wt"]) in offered_wts
+    assert "feat-merged" in offered_branches, (
+        "the merged branch behind an offered worktree was never planned: "
+        f"{ {r['name']: r['why'] for r in plan['kept']}.get('feat-merged')!r}")
+    branch_row = next(r for r in plan["removable"]
+                      if r["kind"] == "branch" and r["name"] == "feat-merged")
+    assert branch_row.get("after") == str(planted["merged_wt"]), branch_row
+
+    rc = _sprawl("--apply", str(plan_path), cwd=str(tmp_path))
+    assert rc == 0
+    branches = set(_git(planted["repo"], "for-each-ref",
+                        "--format=%(refname:short)", "refs/heads").split())
+    assert "feat-merged" not in branches, (
+        "apply removed the worktree and left the branch it held")
+    assert not planted["merged_wt"].exists()
+
+
+def test_nothing_outside_the_repository_is_removed(planted, tmp_path):
+    """The invariant the package is held to, on the cases that reach removal.
+
+    The draft's version asserted that a directory no plan ever named survived
+    -- true of any implementation, including one that removes everything else.
+    These four cases each put a decision in front of the removal:
+
+    * an ignored file inside a planned-looking worktree (item 1);
+    * a lost worktree that appears AFTER the report, removed alongside the
+      rows the plan did name (2: a repository-wide prune would take it);
+    * a plan file edited by hand to name a path outside the repository (9);
+    * a directory outside the repository that no plan names at all -- the
+      control, green on both trees.
+    """
     outside = tmp_path / "not-a-worktree"
     outside.mkdir()
     (outside / "keep.txt").write_text("mine\n")
-    plan = tmp_path / "plan.json"
-    _sprawl("--repo", str(planted["repo"]), "--plan", str(plan), cwd=str(tmp_path))
-    _sprawl("--apply", str(plan), cwd=str(tmp_path))
-    assert (outside / "keep.txt").read_text() == "mine\n"
+
+    # (a) an ignored file survives, and the row is refused
+    ignored_wt = tmp_path / "wt-ignored"
+    _git(planted["repo"], "worktree", "add", "-q", str(ignored_wt),
+         "-b", "feat-ignored")
+    _commit(ignored_wt, "ignored-row.txt")
+    _git(planted["repo"], "merge", "-q", "--no-ff", "-m", "merge feat-ignored",
+         "feat-ignored")
+    _advance_origin(planted["repo"])
+    (ignored_wt / "results").mkdir()
+    (ignored_wt / "results" / "energy.out").write_text("-76.0\n")
+    exclude = Path(_git(ignored_wt, "rev-parse", "--git-path", "info/exclude"))
+    exclude.write_text("results/\n")
+
+    plan_path = tmp_path / "plan.json"
+    _sprawl("--repo", str(planted["repo"]), "--plan", str(plan_path),
+            cwd=str(tmp_path))
+    plan = json.loads(plan_path.read_text())
+    offered = {r.get("path") for r in plan["removable"] if r["kind"] == "worktree"}
+    assert str(ignored_wt) not in offered
+
+    # (b) a lost worktree that comes into being AFTER the report. It is a row
+    #     the plan cannot name -- and a repository-wide prune would take it.
+    unplanned = tmp_path / "wt-unplanned"
+    _git(planted["repo"], "worktree", "add", "-q", "--detach", str(unplanned),
+         "origin/main")
+    shutil.rmtree(unplanned)
+
+    # (c) a plan file with a row appended by hand
+    plan["removable"].append({"kind": "worktree", "name": str(outside),
+                              "path": str(outside), "branch": "", "sha": "",
+                              "prunable": False})
+    plan_path.write_text(json.dumps(plan))
+
+    rc = _sprawl("--apply", str(plan_path), cwd=str(tmp_path))
+    assert rc == 1, "a plan row outside the repository was not refused"
+    assert (outside / "keep.txt").read_text() == "mine\n", (
+        "a path no plan may name was removed")
+    assert (ignored_wt / "results" / "energy.out").exists(), (
+        "the ignored file was deleted with its worktree")
+    assert str(unplanned) in _git(planted["repo"], "worktree", "list",
+                                  "--porcelain"), (
+        "a lost worktree the plan never named was pruned")
 
 
 # ---------------------------------------------------------------------------
@@ -343,13 +543,7 @@ def test_apply_refuses_a_worktree_that_became_dirty(planted, tmp_path):
     target = planted["merged_wt"]
     (target / "typed-after-the-report.txt").write_text("work\n")
 
-    out = subprocess.run(
-        [os.sys.executable, "-c",
-         "import sys; from delfin import dev_cli; "
-         "sys.exit(dev_cli.main(['sprawl', '--apply', sys.argv[1]]))",
-         str(plan_path)],
-        cwd=str(tmp_path), capture_output=True, text=True, env={
-            **_ENV, "PYTHONPATH": str(Path(__file__).resolve().parents[1])})
+    out = _run_sprawl("--apply", plan_path, cwd=str(tmp_path))
     assert out.returncode == 1, out.stdout + out.stderr
     assert target.exists(), "a worktree that gained uncommitted work was removed"
     assert "uncommitted" in out.stdout, out.stdout
@@ -362,15 +556,9 @@ def test_apply_refuses_a_branch_that_moved(planted, tmp_path):
     _commit(planted["repo"], "moved.txt")
     _git(planted["repo"], "branch", "-f", "feat-bare", "HEAD")
 
-    out = subprocess.run(
-        [os.sys.executable, "-c",
-         "import sys; from delfin import dev_cli; "
-         "sys.exit(dev_cli.main(['sprawl', '--apply', sys.argv[1]]))",
-         str(plan_path)],
-        cwd=str(tmp_path), capture_output=True, text=True, env={
-            **_ENV, "PYTHONPATH": str(Path(__file__).resolve().parents[1])})
+    out = _run_sprawl("--apply", plan_path, cwd=str(tmp_path))
     assert out.returncode == 1, out.stdout + out.stderr
-    assert "moved since the report" in out.stdout, out.stdout
+    assert "moved since the listing" in out.stdout, out.stdout
     assert "feat-bare" in _git(planted["repo"], "for-each-ref",
                                "--format=%(refname:short)", "refs/heads")
 
@@ -384,13 +572,7 @@ def test_apply_reads_the_plan_it_is_given_and_nothing_else(tmp_path):
     """
     bad = tmp_path / "not-a-plan.json"
     bad.write_text('{"hello": "world"}\n')
-    out = subprocess.run(
-        [os.sys.executable, "-c",
-         "import sys; from delfin import dev_cli; "
-         "sys.exit(dev_cli.main(['sprawl', '--apply', sys.argv[1]]))",
-         str(bad)],
-        cwd=str(tmp_path), capture_output=True, text=True, env={
-            **_ENV, "PYTHONPATH": str(Path(__file__).resolve().parents[1])})
+    out = _run_sprawl("--apply", bad, cwd=str(tmp_path))
     assert out.returncode == 2, out.stdout + out.stderr
     assert "not a sprawl plan" in out.stderr, out.stderr
 
@@ -402,13 +584,7 @@ def test_the_control_a_repository_with_no_sprawl_says_so(tmp_path):
     repo.mkdir()
     _git(repo, "init", "-q", "-b", "main", ".")
     _commit(repo, "only.txt")
-    out = subprocess.run(
-        [os.sys.executable, "-c",
-         "import sys; from delfin import dev_cli; "
-         "sys.exit(dev_cli.main(['sprawl', '--repo', sys.argv[1]]))",
-         str(repo)],
-        cwd=str(tmp_path), capture_output=True, text=True, env={
-            **_ENV, "PYTHONPATH": str(Path(__file__).resolve().parents[1])})
+    out = _run_sprawl("--repo", repo, cwd=str(tmp_path))
     assert out.returncode == 0, out.stderr
     assert "no worktrees and no branches" in out.stdout, out.stdout
 
