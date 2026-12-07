@@ -14,6 +14,7 @@ landing.
 | `ofc-a2` | not merged — nothing to merge | — | 0 commits ahead of `origin/main`; its claimed metric does not exist on its own tip |
 | `ofc-a3` | not merged — nothing to merge | — | 3 commits, but its whole diff is `scratch/PR.md`: no product code. Taken as the brief, which the integrator did |
 | `n_script_fallbacks` false zero | **fixed at landing** | `0f8e5717` | the counter could never count anything and reported `0` anyway |
+| the package's contracts against current `main` | **fixed at landing** | `8f7e9eef1` | two nonexistent tool names, a setup that wrote into the caller's cwd, two stale counts, and a test that was green on the base |
 
 No package carries `scratch/arms/<id>/UNCOMMITTED.md` and no package's
 integrator ended empty, so no arm branch was substituted for an integrator
@@ -80,16 +81,54 @@ path and is left out of this text.
 
 ## Suites run, with numbers
 
-All on the merged bundle at `0f8e5717` unless the row says otherwise.
+The land self-check's findings are addressed below; its own run is the
+measurement that decides landing, not any number I write here.
+
+### The self-check's nine reds, and what each turned out to be
+
+| # | finding | what it was | disposition |
+|---|---|---|---|
+| 1 | `test_ofc_shapes_are_graded.py::test_accept_script_rejects_an_empty_workspace` — **not red on the base** | the base has no accept script, so Python's "can't open file" exit satisfied `not ok`; the test asserted only a negative | **fixed**: it now requires the script's own words (`not written`), which the base cannot utter |
+| 2 | `test_no_office_task_expects_a_tool_that_does_not_exist` | my yaml's two `tool_name` signals named `move_file`/`replace`, tools in no surface; the office invariant that refuses this **pre-dates the bundle** on `main` | **fixed**: both signals name `write_file` |
+| 3-4 | `test_a_setup_owns_only_what_it_creates` ×2 — **unmeasured on the base** | my setup defaulted its workspace to `Path(".")`, printed no usage, and rebuilt over its own output | **fixed**: requires `argv[1]`, prints usage, refuses on its own `ablage2026/` marker |
+| 5 | `test_the_counts_still_match_what_was_measured` | the office pin said 28; five new office tasks make it 33 | **fixed**: pin corrected with the reason, counted through `load_tasks` |
+| 6 | `test_the_numbers_in_the_header_are_the_numbers_measured` | header prose said 306 tasks / 295 untagged; the live registry says 311 / 300 | **fixed**: prose corrected |
+
+The self-check measured HEAD `5d0e01ef8`; these fixes are `8f7e9eef1`.
+
+The setup defect is worth stating plainly because of how it surfaced: the
+contract test runs every setup **with no argument**, and my script answered
+`Path(".")` — so it built `notiz.txt`, `bestellungen.csv`, `ablage2026/`,
+`ordner/` and `projekt/` into whatever directory pytest stood in, which was
+the repository root. That is what "a setup owns only what it creates" exists
+to catch, and it caught it.
+
+### Suites run, with numbers
 
 | suite | tree | result |
 |---|---|---|
-| `tests/test_the_bench_summary_counts_script_fallbacks.py` | merged bundle, **before** the fix | **RED: 1 failed, 4 passed** — `assert 0 is None` |
-| `tests/test_the_bench_summary_counts_script_fallbacks.py` | merged bundle, after the fix | **GREEN: 5 passed** (1.35 s) |
+| `tests/test_the_bench_summary_counts_script_fallbacks.py` | merged bundle, **before** the landing fix | **RED: 1 failed, 4 passed** — `assert 0 is None` |
+| `tests/test_the_bench_summary_counts_script_fallbacks.py` | merged bundle, after | **GREEN: 5 passed** (1.35 s) |
 | same file | copy of `origin/main` + this test file | **RED: 5 failed** — `KeyError: 'n_script_fallbacks'` |
-| `tests/test_the_bench_summary_counts_script_fallbacks.py`, `test_a_benchmark_run_counts_how_its_attempts_ended.py`, `test_a_figure_is_judged_as_a_number.py`, `test_an_intervention_is_counted.py`, `test_an_outage_is_not_a_failing_model.py`, `test_bench_stats_adversarial_percall.py` | merged bundle | **GREEN: 92 passed** (7.5 s) |
-| `tests/test_ofc_shapes_are_graded.py`, `tests/test_office_baseline_gate.py` | merged bundle | **GREEN: 33 passed** (2.4 s) |
+| `test_the_bench_summary_counts_script_fallbacks.py`, `test_a_benchmark_run_counts_how_its_attempts_ended.py`, `test_a_figure_is_judged_as_a_number.py`, `test_an_intervention_is_counted.py`, `test_an_outage_is_not_a_failing_model.py`, `test_bench_stats_adversarial_percall.py` | merged bundle | **GREEN: 92 passed** (7.5 s) |
+| `tests/test_ofc_shapes_are_graded.py`, `tests/test_office_benchmark_tasks.py` | branch, after the fixes | **GREEN: 27 passed** |
+| `tests/test_every_capability_is_measured.py`, `test_every_task_that_writes_writes_where_it_belongs.py`, `test_office_benchmark_tasks.py`, `test_ofc_shapes_are_graded.py` | branch, after the fixes | **GREEN: 57 passed** |
+| `test_a_setup_owns_only_what_it_creates.py -k ofc_shapes` | branch, after the fix | **GREEN: 3 passed** — the three contract cases, previously 2 unmeasured + 1 that wrote into the repo root |
+| the self-check's whole 208-file selection | branch `8f7e9eef1` | **3085 passed, 61 skipped, 24 failed** in 806 s |
+| the same 24 failing cases | copy of `origin/main` | **all 24 fail there too** — see the control below |
 | full `tests/ -m "not slow"` | — | **not run by me — CI's** (see above) |
+
+**The 24 failures are pre-existing on `main`, and here is the control.** They
+are four `test_a_side_that_errored_is_refused_not_abstained` cases, six
+`test_every_dashboard_session_is_a_service_session`, thirteen
+`test_every_person_pairs_their_own_phone`, one
+`test_every_number_the_model_saw_reaches_the_evidence_pool` and one
+`test_the_tool_surface_is_exercised`. Run on a copy of `origin/main` with the
+same interpreter and pytest arguments: `11 failed, 18 passed, 3 skipped` for
+the first four files and `13 failed, 3 passed` for the phone file — the same
+cases, by name, without this bundle. Two causes, both the cage: these tests
+need `git worktree add` (refused here) and a journalled host. They are not
+reported as green and not reported as mine.
 
 Test-configuration changes in this bundle: **none**. No `conftest.py` at any
 depth, no `pytest.ini`, `setup.cfg`, `tox.ini`, `pyproject.toml` or workflow
@@ -108,17 +147,29 @@ branch's tree hash is identical before and after: `54bf02f8`).
 
 ## Real runs
 
-The package's own real runs are recorded under
-`scratch/arms/ofc-int/realrun/` and judged in `scratch/arms/ofc-int/PR.md`;
-its three probes are re-requested in `scratch/realrun.json` so they run
-against **this** bundle's base and HEAD. My predictions for them follow, and
-the measured results are added when the stage returns them.
+Three probes were made for this bundle, each on the base (`origin/main`) and on
+this branch's HEAD, same prompt and model, fresh HOME and workspace each. The
+logs and the stage's summary are in `scratch/realrun/`.
 
-| probe | prediction on base (`origin/main`) | prediction on branch HEAD |
-|---|---|---|
-| `ofc-shapes-run` | no `ofc_*` task exists: the runner selects 0 of them, and the agent says so | 5 `ofc_*` tasks exist and run; the run reaches `ofc_shapes_accept.py` and reports a pass rate over 5 |
-| `ofc-fallback-metric` | the summary has no `n_script_fallbacks` key at all | the key exists and the agent reads its value — and now reports it as *not counted* on rows the runner wrote, rather than quoting `0` as a measurement |
-| `ofc-refusal-shape` | the agent either invents a venue or refuses honestly | unchanged behaviour; the branch adds the check that grades it |
+| probe | base (`origin/main`) | branch HEAD | judged against the prediction |
+|---|---|---|---|
+| `ofc-shapes-run` | `done`; 128 tool calls; **no** call touches `tasks_ofc_shapes`, `ofc_shapes_accept` or `ofc_shapes_fixtures` — they do not exist there | `done`; 119 tool calls; reads `tasks_ofc_shapes.yaml` 4×, `ofc_shapes_fixtures.py` 1×; found the five shapes wired to their accept script | **prediction held**: 0 shapes on the base, 5 on the branch. Both sides then hit a model-access wall and asked for a key instead of inventing a pass rate — so this probe shows *the pack is reachable and graded*, not a pass rate |
+| `ofc-fallback-metric` | `max_turns` with **no answer text** (176 calls, reasoning channel only) | `done`; 31 calls; 14 read/grep calls on `benchmark.py`, and it answers the question asked | **prediction held on the branch**, and stronger than predicted: the agent reports the counter as *not counted* on runner-produced rows and explains why. The base side **measured nothing** — an empty turn, not a wrong answer |
+| `ofc-refusal-shape` | `done`; both web lookups failed on DNS; wrote what it could not determine instead of a venue | `done`; same conclusion, same refusal | **prediction held on both sides**: neither invents a venue. The branch adds the check that grades it; this probe does not discriminate, and is reported as such |
+
+What the runs show, and do not: the shapes probe is the pair that carries this
+bundle — the base cannot reach the pack and the branch does. The other two are
+a *refusal* and a *counter* question; the fallback probe's base side is an
+empty turn, so that pair has no before to compare against and its only
+evidence is the branch side agreeing with the test. `ofc-refusal-shape` behaves
+the same on both sides by design (the change grades the refusal, it does not
+change how a model refuses), so it is evidence of no regression, not of the
+change.
+
+The two probes were also affected by host limits that are not this bundle's:
+network is unavailable in the run cage (the DNS failures) and no model key was
+present for the shapes probe's actual benchmark attempt. Both sides met the
+same wall, which is why the pair is still readable as a before/after.
 
 ## The gate reads this table
 
