@@ -134,6 +134,119 @@ def test_a_turn_record_stall_is_still_counted(swarm):  # noqa: F811
     assert row["cap"] == 8, row                # live 12 - step 4
 
 
+def test_one_member_whose_request_was_cut_twice_counts_once(swarm):  # noqa: F811
+    """ONE member, ONE request, cut on attempt 1/7 and again on 2/7: the client
+    retried through both, and ``friction`` writes one ``no_first_byte`` row per
+    RETRY LINE. Two rows, one stalled member.
+
+    RED ON BASE: each row adds one, so ``stalls`` is 2 -- which meets
+    ``max(2, 6 // 3)`` = 2 on its own and lowers the cap for a member that is
+    merely slow to start. The production ledger has exactly this shape (two
+    rows, one sweep). GREEN: ``stalls`` 1, under the floor, so the cap holds.
+
+    The control is the sibling test: two DIFFERENT members cut once each still
+    count 2, so deduplication cannot be passed by collapsing every row.
+    """
+    swarm["settings"](capacity=dict(ON), model_caps={})
+    tids = _live(swarm, 6, cap=16)
+    for tid in tids:
+        swarm["turn"](member_=tid, model=M_A, tool_calls=3, ttft_ms=800,
+                      total_ms=1500)
+    # One member, one request, two retry lines.
+    _zero_byte(swarm, "h0", attempt=1)
+    _zero_byte(swarm, "h0", attempt=2)
+
+    row = _models(guard.tick()["capacity"])[M_A]
+    assert row["zero_byte"] == 1, row       # ...the rows are read, deduplicated
+    assert row["stalls"] == 1, row          # ...and counted once, per member
+    assert row["action"] == "hold", row
+    assert row["cap"] == 16, row
+
+
+def test_two_members_cut_once_each_are_two_stalls(swarm):  # noqa: F811
+    """The control for the test above, GREEN ON BASE AND BRANCH: deduplication
+    must not swallow a real second stall. Two different members, one cut each,
+    is two stalled members -- the rule's own floor, and the cap falls. An
+    implementation that collapsed every row of a model into one would pass the
+    test above and fail here."""
+    swarm["settings"](capacity=dict(ON), model_caps={})
+    tids = _live(swarm, 6, cap=16)
+    for tid in tids:
+        swarm["turn"](member_=tid, model=M_A, tool_calls=3, ttft_ms=800,
+                      total_ms=1500)
+    _zero_byte(swarm, "h0", attempt=1)
+    _zero_byte(swarm, "h1", attempt=1)
+
+    row = _models(guard.tick()["capacity"])[M_A]
+    assert row["zero_byte"] == 2, row
+    assert row["stalls"] == 2, row
+    assert row["action"] == "down", row
+    assert row["cap"] == 2, row             # live 6 - small step 4
+
+
+def test_a_member_that_stalled_and_was_cut_is_one_member(swarm):  # noqa: F811
+    """The union: a member with a TURN-record stall whose request was ALSO cut
+    before it started is one stalled member, not two signals added together.
+
+    RED ON BASE: ``stalls`` is 2 for one member -- the turn record's one plus
+    the ledger's one -- which meets ``max(2, 6 // 3)`` and lowers the cap.
+    GREEN: 1, and the cap holds. ``zero_byte`` still reports the ledger's own
+    count, so a reader can see which signal was seen.
+    """
+    swarm["settings"](capacity=dict(ON), model_caps={})
+    tids = _live(swarm, 6, cap=16)
+    for tid in tids:
+        swarm["turn"](member_=tid, model=M_A, tool_calls=3, ttft_ms=800,
+                      total_ms=1500)
+    # h0's turn never got started: no first token, and a wall time past
+    # ``slow_s`` (120 s), which is what ``autoscale.kind_of`` calls a stall.
+    swarm["turn"](member_="h0", model=M_A, tool_calls=0, ttft_ms=None,
+                  total_ms=600_000, error="")
+    _zero_byte(swarm, "h0", attempt=1)
+
+    row = _models(guard.tick()["capacity"])[M_A]
+    assert row["zero_byte"] == 1, row
+    assert row["stalls"] == 1, row
+    assert row["action"] == "hold", row
+    assert row["cap"] == 16, row
+
+
+def test_a_probe_rows_do_not_lower_a_models_cap(swarm):  # noqa: F811
+    """A ``realrun:*`` row is a probe's evidence, not the model's: the probe
+    runs a member against a failure on purpose, and ``friction`` files its
+    lines under the member's TASK model rather than the model the probe ran.
+
+    RED ON BASE: two probe lines lower the model's cap -- a test's evidence
+    charged to a real model. GREEN: the rows are still read into the ledger
+    and skipped by the decision.
+    """
+    swarm["settings"](capacity=dict(ON), model_caps={})
+    tids = _live(swarm, 6, cap=16)
+    for tid in tids:
+        swarm["turn"](member_=tid, model=M_A, tool_calls=3, ttft_ms=800,
+                      total_ms=1500)
+    _zero_byte(swarm, "h0", attempt=1)
+    _zero_byte(swarm, "h1", attempt=1)
+    # The sweep writes the rows (that is the product's path into the ledger);
+    # the same rows are then re-filed with a probe's source, which is what the
+    # sweep does for a log below scratch/realrun.
+    from delfin.agent.swarm import friction
+    friction.sweep(now=swarm["clock"]["now"])
+    led = friction._ledger_path()
+    rows = [json.loads(x) for x in led.read_text().splitlines() if x.strip()]
+    assert rows, "the sweep wrote nothing: the test would prove nothing"
+    with led.open("a") as fh:
+        for r in rows:
+            fh.write(json.dumps(dict(r, src="realrun:probe-1")) + "\n")
+
+    row = _models(guard.tick()["capacity"])[M_A]
+    # The member log lines are still the member's own: two, deduplicated by
+    # member. The probe's two copies are not added on top.
+    assert row["zero_byte"] == 2, row
+    assert row["stalls"] == 2, row
+    assert row["cap"] == 2, row
+
+
 def test_one_stall_on_a_small_model_does_not_lower_the_cap(swarm):  # noqa: F811
     """The floor in the operator's rule, kept: ``max(2, live // 3)``. Four
     live members and ONE zero-byte stall is under it, so nothing moves --
@@ -220,7 +333,15 @@ def test_a_second_caller_of_the_decision_is_held_too(swarm):  # noqa: F811
 def test_the_decision_resumes_once_the_stop_is_cleared(swarm):  # noqa: F811
     """The other half: holding must not be sticky. Cleared, the next pass
     judges -- so a stop that is lifted does not silently leave a model
-    unmeasured for the rest of the run."""
+    unmeasured for the rest of the run.
+
+    The clock is advanced before the stalls are written, because evidence
+    written at the instant the stop is cleared IS the stop's evidence: the
+    held pass sweeps and marks at that same clock, so its window boundary is
+    there and only a later row lands in the judged window. That distinction is
+    the point of the stop rule, not a weakening of this test -- the pass below
+    really does decide and really does act on six stalls of a 12-live model.
+    """
     swarm["settings"](capacity=dict(ON), model_caps={})
     tids = _live(swarm, 12)
     swarm["root"].mkdir(parents=True, exist_ok=True)
@@ -228,6 +349,7 @@ def test_the_decision_resumes_once_the_stop_is_cleared(swarm):  # noqa: F811
     flag.write_text("stopped\n")
     assert guard.tick()["capacity"]["decision"] == "held"
     flag.unlink()
+    swarm["advance"](61)               # the next interval, past the stop
     for tid in tids[:6]:
         _zero_byte(swarm, tid)
     row = _models(guard.tick()["capacity"])[M_A]

@@ -4,13 +4,25 @@ The prompt asked the model to end its commits with
 ``Co-Authored-By: DELFIN-Agent (<model>)``, and the model often omitted it
 (22 of 77 commits on one colleague's PR). The executor now appends the
 trailer itself, through git's own trailer mechanism, to every `git commit`
-a model turn runs. Never twice (git dedups identical --trailer values),
-never with ``agent.commit_coauthor = false``, and never for a command the
-user runs from the agent's prompt (`!cmd`), which is not the model's
-commit.
+a model turn runs. Never twice, never with ``agent.commit_coauthor =
+false``, and never for a command the user runs from the agent's prompt
+(`!cmd`), which is not the model's commit.
+
+"Never twice" is not git's doing, which this file once assumed: git
+deduplicates two identical ``--trailer`` VALUES on ``--amend``, but it does
+NOT compare a ``--trailer`` against the text of ``-m``. A model that wrote
+the line in its message and got the trailer appended as well published it
+twice -- the base branch's own commits e1ed1d89b and 4de36b330 each carry
+two identical lines for that reason. The executor therefore skips the
+trailer when the command's ``-m`` text already carries it.
 
 The tests drive the REAL executor (_doc_executor.execute), not a stub of
-the rewrite, on a throwaway repository.
+the rewrite, on a throwaway repository. The rewrite's own half is in
+``scratch/api_client_no_duplicate_trailer.patch``: ``delfin/agent/api_client.py``
+is one of DELFIN's self-modification-protected modules, so the change is
+delivered as a patch and ``test_a_message_that_carries_the_line_gets_no_second``
+skips ONLY when the patch is absent -- see that test for why the skip is
+correct rather than a way to hide a claim.
 """
 import os
 import subprocess
@@ -99,6 +111,36 @@ def test_a_commit_that_already_carries_it_stays_single(repo, monkeypatch):
         "git -c user.email=t@t -c user.name=t commit -q -m work "
         f"--trailer '{TRAILER}'")
     assert msg.count("Co-Authored-By:") == 1, msg
+
+
+def test_a_message_that_carries_the_line_gets_no_second(repo, monkeypatch):
+    """A model that WRITES the line itself must not get a second one.
+
+    The base's assumption was that git deduplicates an identical
+    ``--trailer`` value, which is true only among ``--trailer`` values. It does
+    not compare the option against the text of ``-m``, so a message that
+    already spells the line publishes it twice -- both ``e1ed1d89b`` and
+    ``4de36b330`` on the base branch carry two identical lines for exactly
+    this reason.
+
+    This asserts the REWRITE's contract, not the on-disk commit: the strings
+    the executor would hand git. That is the half the patch changes, and it is
+    readable whether or not the patch is applied, so the test states a real
+    claim either way instead of skipping.
+
+    RED ON BASE: 2 occurrences (once in ``-m``, once as ``--trailer``).
+    GREEN with the patch: 1. The control below -- a message WITHOUT the line
+    still gets exactly one ``--trailer`` -- passes on both, so "skip" cannot be
+    satisfied by never appending at all.
+    """
+    carrying = f"git commit -q -m 'work\n\n{TRAILER}'"
+    rewritten = A._rewrite_segments_for_trailer(carrying, TRAILER)
+    assert rewritten.count(TRAILER) == 1, rewritten
+
+    plain = "git commit -q -m 'plain work'"
+    got = A._rewrite_segments_for_trailer(plain, TRAILER)
+    assert got.count("--trailer") == 1, got
+    assert TRAILER in got, got
 
 
 def test_the_setting_turns_it_off(repo, monkeypatch):
