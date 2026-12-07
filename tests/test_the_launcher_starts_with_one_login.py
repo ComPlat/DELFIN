@@ -16,10 +16,8 @@ instead of loading this machine's startup files.
 from __future__ import annotations
 
 import hashlib
-import os
 import re
 import shutil
-import stat
 import subprocess
 from pathlib import Path
 
@@ -70,7 +68,7 @@ def server(tmp_path):
     (stubs / "bash").chmod(0o755)
     hb = hashlib.sha256((ROOT / "remote_bootstrap.sh").read_bytes()).hexdigest()
     hl = hashlib.sha256((ROOT / "remote_launcher.py").read_bytes()).hexdigest()
-    folder = ".cache/delfin-launcher/" + hb[:16] + hl[:16]
+    folder = ".delfin-launcher/" + hb[:16] + hl[:16]
     env = {"PATH": f"{stubs}:/usr/bin:/bin", "HOME": str(home)}
 
     def start():
@@ -88,6 +86,9 @@ def test_a_present_copy_starts_the_login_shell_on_the_same_connection(server):
     copy.mkdir(parents=True)
     for name in ("remote_bootstrap.sh", "remote_launcher.py"):
         shutil.copyfile(ROOT / name, copy / name)
+        # As the copy writes them: only the account can write them (a test
+        # run under umask 002 would otherwise leave them group-writable).
+        (copy / name).chmod(0o600)
 
     result = start()
 
@@ -108,7 +109,9 @@ def test_a_missing_copy_ends_the_connection_with_the_marker_and_no_login_shell(s
     assert result.returncode == 10
     assert "DELFIN_SCRIPTS_MISSING" in result.stdout
     assert not record.exists(), "no dashboard may start on scripts that are not there"
-    assert stat.S_IMODE((home / folder).stat().st_mode) == 0o700
+    # The check creates nothing; the copy makes its own fresh folder.
+    assert not (home / folder).exists()
+    assert not (home / folder).parent.exists()
 
 
 def test_a_changed_copy_is_not_started(server):
@@ -133,8 +136,10 @@ def test_the_app_copies_and_connects_again_only_on_the_marker():
     assert "$sshProcess.ExitCode -eq 10" in retry
     assert "Copy-ServerScripts ([string]$p.Target) $identity $version" in retry
     assert "$scriptsCopied = $true" in retry and "continue" in retry
-    # No separate check connection is left before the dashboard.
-    assert "Invoke-OpenSSH $ssh" not in APP
+    # No separate check connection is left before the dashboard: the one
+    # ssh run outside the dashboard window's own is the copy.
+    copy = re.search(r"^function Copy-ServerScripts\b.*?^\}", APP, re.M | re.S).group(0)
+    assert APP.count("Invoke-OpenSSH $ssh") == copy.count("Invoke-OpenSSH $ssh") == 1
     assert "Sync-ServerScripts" not in APP
 
 

@@ -76,26 +76,55 @@ function Get-LoginKey {
     return [pscustomobject]@{ Key=$key; Public=$line }
 }
 function Get-ScriptVersion {
-    # The server half (remote_bootstrap.sh, remote_launcher.py) is copied as
-    # plain files into ~/.cache/delfin-launcher/<version>/ on the server and
-    # run from there. <version> is the first 16 hex digits of each file's
-    # SHA-256, so a changed script gets a folder of its own; the full digests
-    # are checked on the server before each start.
+    # The server half (remote_bootstrap.sh, remote_launcher.py) is kept as
+    # plain files in ~/.delfin-launcher/<version>/ on the server and run from
+    # there. <version> is the first 16 hex digits of each file's SHA-256, so
+    # a changed script gets a folder of its own; the full digests are checked
+    # on the server before each start.
+    # The folder sits directly in the home folder, not in ~/.cache: the home
+    # folder is the one directory the account already has to trust (sshd's
+    # StrictModes asks the same of it), while ~/.cache may be writable by
+    # others, and whoever can rename entries in a folder on the path can swap
+    # the scripts between the check and the start.
     $digests = @{}
     foreach ($name in @('remote_bootstrap.sh','remote_launcher.py')) {
         $digests[$name] = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $PSScriptRoot $name)).Hash.ToLowerInvariant()
     }
-    $folder = '.cache/delfin-launcher/' + $digests['remote_bootstrap.sh'].Substring(0,16) + $digests['remote_launcher.py'].Substring(0,16)
+    $folder = '.delfin-launcher/' + $digests['remote_bootstrap.sh'].Substring(0,16) + $digests['remote_launcher.py'].Substring(0,16)
     return [pscustomobject]@{ Folder=$folder; Bootstrap=$digests['remote_bootstrap.sh']; Launcher=$digests['remote_launcher.py'] }
 }
+function Assert-ScriptVersion($version) {
+    # Folder and digests travel as bare words in the remote commands: the
+    # fixed folder name and hex only.
+    if ($version.Folder -notmatch '^\.delfin-launcher/[a-f0-9]{32}$' -or $version.Bootstrap -notmatch '^[a-f0-9]{64}$' -or $version.Launcher -notmatch '^[a-f0-9]{64}$') { throw 'Invalid launcher script version.' }
+}
 function Get-ScriptCheckCommand($version) {
-    # Exit 0: both files are present with these digests. Exit 10: missing or
-    # different (the folder now exists, owner-only); it also prints
-    # DELFIN_SCRIPTS_MISSING. Exit 11: no folder.
+    # Exit 0: both files are there, private to the account, with these
+    # digests. Exit 10 (and DELFIN_SCRIPTS_MISSING): missing, changed, or not
+    # a plain file of this account that only it can write; nothing runs and
+    # the app copies them again. Exit 11: the folder or the one above it is
+    # a link, belongs to someone else, or cannot be made owner-only; nothing
+    # runs. Nothing is created here, and no failing step is ignored.
+    # Afterwards every folder on the path to the scripts can be changed by
+    # this account alone, so what was checked is what the login shell runs.
     # $1 is the folder below HOME, $2 and $3 the digests (hex only).
-    $checkScript = 'umask 077 && cd && mkdir -p $1 && cd $1 || exit 11; chmod 700 . .. 2>/dev/null; printf ''%s  %s\n'' $2 remote_bootstrap.sh $3 remote_launcher.py | sha256sum -c --status 2>/dev/null || { echo DELFIN_SCRIPTS_MISSING; exit 10; }'
-    if ($version.Folder -notmatch '^\.cache/delfin-launcher/[a-f0-9]{32}$' -or $version.Bootstrap -notmatch '^[a-f0-9]{64}$' -or $version.Launcher -notmatch '^[a-f0-9]{64}$') { throw 'Invalid launcher script version.' }
+    $checkScript = 'umask 077 && cd || exit 11; [ -d $1 ] || { echo DELFIN_SCRIPTS_MISSING; exit 10; }; [ ! -L ${1%/*} ] && [ ! -L $1 ] && cd $1 && [ -O . ] && [ -O .. ] && chmod 700 . .. || { echo DELFIN: The launcher folder ~/$1 is not private to this account. Remove ~/${1%/*}, then connect again. >&2; exit 11; }; for f in remote_bootstrap.sh remote_launcher.py; do [ -f $f ] && [ ! -L $f ] && [ -O $f ] || { echo DELFIN_SCRIPTS_MISSING; exit 10; }; case $(ls -ld $f) in ?????w*|????????w*) echo DELFIN_SCRIPTS_MISSING; exit 10;; esac; done; printf ''%s  %s\n'' $2 remote_bootstrap.sh $3 remote_launcher.py | sha256sum -c --status || { echo DELFIN_SCRIPTS_MISSING; exit 10; }'
+    Assert-ScriptVersion $version
     return 'bash -c ' + (Shell-Quote $checkScript) + ' delfin ' + $version.Folder + ' ' + $version.Bootstrap + ' ' + $version.Launcher
+}
+function Get-ScriptInstallCommand($version, [int]$bootstrapSize) {
+    # The copy's server side. The two scripts arrive on standard input,
+    # remote_bootstrap.sh ($4 bytes) then remote_launcher.py, and are written
+    # into a FRESH folder made here (mktemp, owner-only) inside
+    # ~/.delfin-launcher, checked against both digests, and only then renamed
+    # to <version>, replacing an older copy. The only existing folder whose
+    # mode changes is ~/.delfin-launcher itself, and only once it is found to
+    # belong to the account. Exit 11: that folder is a link, someone else's,
+    # or cannot be made owner-only; exit 12: what arrived is not the scripts.
+    $installScript = 'umask 077 && cd || exit 11; mkdir -p ${1%/*} && [ ! -L ${1%/*} ] && cd ${1%/*} && [ -O . ] && chmod 700 . || exit 11; n=$(mktemp -d ${1##*/}.new.XXXXXXXX) || exit 11; trap ''rm -rf -- $n'' EXIT; cat > $n/upload && head -c $4 $n/upload > $n/remote_bootstrap.sh && tail -c +$(($4 + 1)) $n/upload > $n/remote_launcher.py && rm -- $n/upload || exit 12; (cd $n && printf ''%s  %s\n'' $2 remote_bootstrap.sh $3 remote_launcher.py | sha256sum -c --status) || exit 12; rm -rf -- ${1##*/} && mv -- $n ${1##*/} || exit 11'
+    Assert-ScriptVersion $version
+    if ($bootstrapSize -lt 1 -or $bootstrapSize -gt 16MB) { throw 'Invalid launcher script size.' }
+    return 'bash -c ' + (Shell-Quote $installScript) + ' delfin ' + $version.Folder + ' ' + $version.Bootstrap + ' ' + $version.Launcher + ' ' + $bootstrapSize
 }
 function Get-RemoteCommand($p, [string]$role, [string]$tunnelPath = '', [string]$publicKey = '', $version) {
     # ONE SSH connection: the check of the server's copy, then -- only when
@@ -103,9 +132,9 @@ function Get-RemoteCommand($p, [string]$role, [string]$tunnelPath = '', [string]
     # check connection cost one more password and OTP on every start; on a
     # cluster with one-time codes that was two codes for every connection.
     # A missing or changed copy ends the connection with exit 10 and
-    # DELFIN_SCRIPTS_MISSING: the app copies the files (scp) and connects
-    # again. '&&' reads the same in sh, bash, zsh and tcsh, so the account's
-    # login shell does not matter. The check runs in a bash of its own: its
+    # DELFIN_SCRIPTS_MISSING: the app copies the files (Copy-ServerScripts)
+    # and connects again. '&&' reads the same in sh, bash, zsh and tcsh, so
+    # the account's login shell does not matter. The check runs in a bash of its own: its
     # umask does not reach the dashboard.
     # The login shell sources the copied bootstrap; its positional parameters
     # are the arguments after 'delfin'. Only file paths and data travel.
@@ -164,46 +193,61 @@ function Start-Window([string]$kind, [string]$id, [string]$title, [string]$conne
     # Connect Claude Code is a one-off window, not a connection to watch.
     if ($kind -eq 'Dashboard') { [void]$script:ownedConnections.Add([pscustomobject]@{ Profile=$id; Connection=$connection; Worker=$worker; Title=$title }) }
 }
-function Invoke-OpenSSH([string]$program, [string[]]$arguments) {
+function Invoke-OpenSSH([string]$program, [string[]]$arguments, [byte[]]$standardInput = $null) {
     # One OpenSSH client run in this console (password and host-key prompts
     # included); a Disconnect from the app ends it. Returns the exit code.
+    # $standardInput, when given, is written to the client's standard input,
+    # which is then closed; OpenSSH reads passwords from the console, not
+    # from there.
     $info = New-Object Diagnostics.ProcessStartInfo
     $info.FileName = $program
     $info.Arguments = ($arguments | ForEach-Object { Quote-NativeArgument $_ }) -join ' '
     $info.WorkingDirectory = $PSScriptRoot
     $info.UseShellExecute = $false
+    $info.RedirectStandardInput = $null -ne $standardInput
     $script:sshProcess = [Diagnostics.Process]::Start($info)
     try {
-        while (-not $script:sshProcess.WaitForExit(100)) { Update-WorkerControls }
+        $writing = $null
+        # Written in the background: the pipe takes only a few kB until the
+        # server reads, which is after the login.
+        if ($null -ne $standardInput) { $writing = $script:sshProcess.StandardInput.BaseStream.WriteAsync($standardInput, 0, $standardInput.Length) }
+        while (-not $script:sshProcess.WaitForExit(100)) {
+            Update-WorkerControls
+            if ($writing -and $writing.IsCompleted) { try { $script:sshProcess.StandardInput.Close() } catch {}; $writing = $null }
+        }
         if ($script:disconnectRequested) { throw 'Disconnected.' }
         return $script:sshProcess.ExitCode
-    } finally { $script:sshProcess.Dispose(); $script:sshProcess = $null }
+    } finally {
+        if ($null -ne $standardInput) { try { $script:sshProcess.StandardInput.Close() } catch {} }
+        $script:sshProcess.Dispose(); $script:sshProcess = $null
+    }
 }
 # The defaults for the one-off windows (Connect Claude Code, Update): nothing
 # to watch. The dashboard window defines its own (a Disconnect from the app).
 function Update-WorkerControls {}
 $script:disconnectRequested = $false
 function Copy-ServerScripts([string]$target, [string[]]$identity, $version) {
-    # The two scripts go over as plain files with Windows OpenSSH's scp,
-    # once per launcher version: before the first start from this PC with
-    # this version (Get-ScriptsKnownFile), or when a start reports a missing or
-    # different copy (exit 10). They are staged here as
-    # .cache/delfin-launcher/<version>/ and copied into the home folder
-    # recursively, so the copy works before that folder exists on the
-    # server; the start's check makes it owner-only.
-    $scp = Join-Path $env:SystemRoot 'System32\OpenSSH\scp.exe'
-    if (-not (Test-Path -LiteralPath $scp)) { throw 'Windows OpenSSH scp.exe is missing. See README.' }
-    if ($version.Folder -notmatch '^\.cache/delfin-launcher/[a-f0-9]{32}$') { throw 'Invalid launcher script version.' }
+    # The two scripts go over once per launcher version: before the first
+    # start from this PC with this version (Get-ScriptsKnownFile), or when a
+    # start reports a missing or different copy (exit 10). One ssh login,
+    # the scripts' bytes on its standard input; the server side
+    # (Get-ScriptInstallCommand) writes them into a fresh owner-only folder
+    # and checks them before they take the version's place. No scp -r: in
+    # SFTP mode (OpenSSH 9.6 measured) it gives every folder it copies into,
+    # an existing ~/.cache included, the source folder's mode -- 0777 for a
+    # source that reports 0777 -- whatever the server's umask.
+    $ssh = Join-Path $env:SystemRoot 'System32\OpenSSH\ssh.exe'
+    if (-not (Test-Path -LiteralPath $ssh)) { throw 'Windows OpenSSH ssh.exe is missing. See README.' }
+    $bootstrap = [IO.File]::ReadAllBytes((Join-Path $PSScriptRoot 'remote_bootstrap.sh'))
+    $launcher = [IO.File]::ReadAllBytes((Join-Path $PSScriptRoot 'remote_launcher.py'))
+    $install = Get-ScriptInstallCommand $version $bootstrap.Length
+    $payload = New-Object byte[] ($bootstrap.Length + $launcher.Length)
+    [Array]::Copy($bootstrap, 0, $payload, 0, $bootstrap.Length)
+    [Array]::Copy($launcher, 0, $payload, $bootstrap.Length, $launcher.Length)
     Write-Host 'Copying the DELFIN launcher scripts to the server (once per launcher version).' -ForegroundColor Cyan
     Write-Host 'This is a login of its own: a one-time code works only ONCE, so the start after it needs the NEXT code.' -ForegroundColor Cyan
-    $stage = Join-Path ([IO.Path]::GetTempPath()) ('delfin-launcher-copy-' + [guid]::NewGuid().ToString())
-    try {
-        $folder = Join-Path $stage ($version.Folder.Replace('/','\'))
-        [void][IO.Directory]::CreateDirectory($folder)
-        foreach ($name in @('remote_bootstrap.sh','remote_launcher.py')) { Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination (Join-Path $folder $name) }
-        $started = [DateTime]::UtcNow
-        $code = Invoke-OpenSSH $scp (@('-q','-r') + @(Get-SSHOptions 'Copy') + $identity + @((Join-Path $stage '.cache'),($target + ':')))
-    } finally { Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue }
+    $started = [DateTime]::UtcNow
+    $code = Invoke-OpenSSH $ssh (@('-T') + @(Get-SSHOptions 'Copy') + $identity + @($target, $install)) $payload
     if ($code -ne 0) { throw "Could not copy the launcher scripts to the server (exit code $code)." }
     # A copy that took a person typing was a login with questions. The next
     # login follows within seconds, while an authenticator app still shows
