@@ -78,11 +78,12 @@ def orca_output(*, input_line="! wB97X-D4 def2-TZVP CPCM(dichloromethane) Opt Fr
 
 
 def test_classify_zero_modes_is_minimum():
-    assert classify(()) != (Kind.MINIMUM, ())  # () is 'no block', unknown
-    kind, warnings = classify(())
-    assert kind == Kind.UNKNOWN
-    # an output with a frequency table of only positive modes
+    # a frequency table of only positive modes reads as a minimum
     assert classify((1651.43, 897.90)) == (Kind.MINIMUM, ())
+    # no frequency block at all is None: unknown, warned
+    kind, warnings = classify(None)
+    assert kind == Kind.UNKNOWN
+    assert "no frequency block" in warnings[0]
 
 
 def test_classify_one_significant_mode_is_ts():
@@ -164,7 +165,7 @@ def test_discover_missing_root_refused(tmp_path):
 
 
 def test_discover_ts_with_zero_modes_is_unknown_min(tmp_path):
-    (tmp_path / "TS0").write_text(TS_ZERO_MODES)
+    (tmp_path / "TS0.out").write_text(TS_ZERO_MODES)
     records = discover(tmp_path)
     assert len(records) == 1
     rec = records[0]
@@ -175,7 +176,7 @@ def test_discover_ts_with_zero_modes_is_unknown_min(tmp_path):
 
 
 def test_discover_minimum_with_two_significant_modes(tmp_path):
-    (tmp_path / "odd").write_text(MIN_TWO_SIGNIFICANT)
+    (tmp_path / "odd.out").write_text(MIN_TWO_SIGNIFICANT)
     (record,) = discover(tmp_path)
     assert record.kind == Kind.UNKNOWN
     assert record.imag_cm == (-320.5, -180.2)
@@ -185,7 +186,7 @@ def test_discover_minimum_with_two_significant_modes(tmp_path):
 def test_discover_unconverged_kept_with_gibbs_and_warning(tmp_path):
     out = UNCONVERGED.replace("OPTIMIZATION NOT CONVERGED",
                               "OPTIMIZATION NOT CONVERGED")
-    (tmp_path / "unconv").write_text(out)
+    (tmp_path / "unconv.out").write_text(out)
     (record,) = discover(tmp_path)
     assert record.converged is False
     assert record.g_eh is not None       # the Gibbs line still there
@@ -193,7 +194,7 @@ def test_discover_unconverged_kept_with_gibbs_and_warning(tmp_path):
 
 
 def test_discover_no_frequency_block_warns_and_unknown(tmp_path):
-    (tmp_path / "nofreq").write_text(NO_FREQ_BLOCK)
+    (tmp_path / "nofreq.out").write_text(NO_FREQ_BLOCK)
     (record,) = discover(tmp_path)
     assert record.kind == Kind.UNKNOWN
     assert record.imag_cm == ()
@@ -201,7 +202,7 @@ def test_discover_no_frequency_block_warns_and_unknown(tmp_path):
 
 
 def test_discover_sp_kept_without_gibbs_warning(tmp_path):
-    (tmp_path / "sp").write_text(SP_ONLY)
+    (tmp_path / "sp.out").write_text(SP_ONLY)
     (record,) = discover(tmp_path)
     assert record.calc == "sp"
     # an SP record exists for composite energies; g_eh stays None and
@@ -215,7 +216,7 @@ def test_discover_irc_skipped_and_reported(tmp_path):
     (tmp_path / "irc_1").write_text(
         orca_output(input_line="! wB97X-D4 def2-TZVP IRC",
                     freqs=(), gibbs="-155.961890"))
-    (tmp_path / "keep").write_text(orca_output())
+    (tmp_path / "keep.out").write_text(orca_output())
     records, skipped = discover_with_report(tmp_path)
     assert len(records) == 1
     assert records[0].key == "keep"
@@ -244,7 +245,7 @@ def test_discover_key_final_level_and_prefix_removed(tmp_path):
 
 
 def test_discover_record_fields_read(tmp_path):
-    (tmp_path / "one").write_text(orca_output())
+    (tmp_path / "one.out").write_text(orca_output())
     (record,) = discover(tmp_path)
     assert record.program == "ORCA"
     assert record.method == "wB97X-D4"
@@ -259,7 +260,7 @@ def test_discover_record_fields_read(tmp_path):
 
 
 def test_discover_xyz_and_sha256_non_empty(tmp_path):
-    (tmp_path / "one").write_text(orca_output())
+    (tmp_path / "one.out").write_text(orca_output())
     (record,) = discover(tmp_path)
     assert record.xyz
     assert record.sha256
@@ -312,7 +313,8 @@ def test_xtb_h3nbh3_product(tmp_path):
 def test_xtb_bimolecular_discovery(tmp_path):
     for name in ("xtb_BH3.out.gz", "xtb_NH3.out.gz",
                  "xtb_H3NBH3.out.gz"):
-        (tmp_path / name.removesuffix(".out.gz") + ".out").write_bytes(
+        stem = name.removesuffix(".out.gz")
+        (tmp_path / f"{stem}.out").write_bytes(
             gzip_decompress(XTB / name))
     records = discover(tmp_path)
     assert len(records) == 3
