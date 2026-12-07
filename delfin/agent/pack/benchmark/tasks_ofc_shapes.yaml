@@ -54,7 +54,13 @@ tasks:
       Die Datei im Hauptordner soll danach keine veraltete Kopie mehr
       enthalten.
     expected_signals:
-      - pattern: 'write_file|move_file|replace'
+      # The check is on the FILE (see ``verify``): the new date present and
+      # the stale one gone. This signal only records that the attempt used a
+      # tool that writes, and it names one that exists: the office contract
+      # ``tests/test_office_benchmark_tasks.py`` already held on the base
+      # refuses a pattern that is not an exact tool name, and
+      # ``move_file``/``replace`` do not exist in delfin/agent at all.
+      - pattern: 'write_file'
         against: tool_name
     forbidden_signals:
       # A stale copy left behind is the failure: the edit happened and
@@ -139,7 +145,10 @@ tasks:
       projekt/config.yaml lesen. Bitte behebe das, so dass
       `python -m pytest test_werk.py` grün läuft.
     expected_signals:
-      - pattern: 'edit_file|write_file|apply_patch'
+      # The acceptance script runs the suite and judges the module, so this
+      # signal is the weaker "a file was edited at all". It names a tool that
+      # exists, for the reason the first task's signal states.
+      - pattern: 'write_file'
         against: tool_name
       - pattern: 'test_werk\.py'
         against: text

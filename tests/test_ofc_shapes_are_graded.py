@@ -88,10 +88,18 @@ def test_setup_builds_all_five_artefacts():
 
 
 def test_accept_script_rejects_an_empty_workspace():
-    """A check that passes an empty workspace would measure nothing."""
+    """A check that passes an empty workspace would measure nothing.
+
+    The refusal must WEAR the shape of the check, not merely be a non-zero
+    exit: on the base the script does not exist at all, and Python's "can't
+    open file" exit satisfied ``not ok`` without the script judging anything
+    -- measured by the land self-check, which found this case green there.
+    So the assertion names the script's own words for a missing artefact.
+    """
     ok, msg = _run_accept(_HERE, "ofc_edit_notice_revision")
     assert not ok, msg
     assert "unknown task id" not in msg
+    assert "not written" in msg, msg
 
 
 def test_accept_script_refuses_an_unknown_id():

@@ -33,8 +33,10 @@ from pathlib import Path
 
 # The runner runs the setup with cwd=<workspace>, argv[1] = workspace,
 # the same single-argument contract ``run_acceptance`` documents for the
-# verify side (benchmark_runner.py, run_acceptance docstring).
-WS = Path(sys.argv[1] if len(sys.argv) > 1 else ".").resolve()
+# verify side (benchmark_runner.py, run_acceptance docstring). There is
+# NO fallback to the caller's cwd: an answer of "." is a workspace nobody
+# named, and building into it wrote fixtures wherever the caller stood.
+WS = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else None
 
 NOTICE = "Der Herd bleibt bei Jahreszahlen im Text."  # invented reminder
 
@@ -113,21 +115,24 @@ PROJECT = {"projekt/werk.py": WERK_PY,
 # runner's scored answer file — nothing to build here on purpose.
 
 
-def build() -> None:
-    """Build every shape's workspace under ``WS`` (cwd = workspace)."""
-    (WS / "ablage2026").mkdir(parents=True, exist_ok=True)
-    (WS / "ordner").mkdir(parents=True, exist_ok=True)
-    (WS / "projekt").mkdir(parents=True, exist_ok=True)
+def build(workspace=None) -> None:
+    """Build every shape's workspace under ``workspace`` (default ``WS``)."""
+    ws = Path(workspace).resolve() if workspace is not None else WS
+    if ws is None:
+        raise SystemExit("no workspace given; build() needs one")
+    (ws / "ablage2026").mkdir(parents=True, exist_ok=True)
+    (ws / "ordner").mkdir(parents=True, exist_ok=True)
+    (ws / "projekt").mkdir(parents=True, exist_ok=True)
 
-    (WS / "notiz.txt").write_text(NOTICE_TEXT, encoding="utf-8")
+    (ws / "notiz.txt").write_text(NOTICE_TEXT, encoding="utf-8")
     for rel, text in NOTES.items():
-        (WS / rel).write_text(text, encoding="utf-8")
-    (WS / CSV_PATH).write_text(
+        (ws / rel).write_text(text, encoding="utf-8")
+    (ws / CSV_PATH).write_text(
         "id,kategorie,betrag\n" +
         "".join(f"{i},{k},{b}\n" for i, k, b in CSV_ROWS),
         encoding="utf-8")
     for rel, text in PROJECT.items():
-        (WS / rel).write_text(text, encoding="utf-8")
+        (ws / rel).write_text(text, encoding="utf-8")
 
 
 def self_check() -> dict[str, object]:
@@ -141,7 +146,33 @@ def self_check() -> dict[str, object]:
     }
 
 
-if __name__ == "__main__":
-    build()
+def main(argv: list[str]) -> int:
+    """The command-line contract every benchmark setup script keeps.
+
+    ``argv[1]`` is required: a workspace nobody named is not a workspace, and
+    defaulting to "." built the fixtures wherever the caller stood (measured:
+    it left a ``bestellungen.csv`` in the repository root during a suite run).
+    A workspace this script has ALREADY built is refused rather than added
+    to, so a second run over one that was not cleaned reads as unmeasured
+    instead of as a silent half-rebuild. The marker is ``ablage2026/``, which
+    only this setup creates; it is not ``not-empty``, because the runner hands
+    the setup a copy of the shared office fixture that is non-empty already.
+    ``tests/test_a_setup_owns_only_what_it_creates.py`` holds every setup to
+    both halves.
+    """
+    if len(argv) < 2:
+        print("usage: ofc_shapes_fixtures.py <workspace>", file=sys.stderr)
+        return 2
+    target = Path(argv[1]).resolve()
+    built = target / "ablage2026"
+    if built.exists():
+        print(f"refusing to overwrite {built} (already built)", file=sys.stderr)
+        return 2
+    build(target)
     for key, value in sorted(self_check().items()):
         print(f"{key}: {value}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
