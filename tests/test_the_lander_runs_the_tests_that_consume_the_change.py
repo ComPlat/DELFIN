@@ -49,6 +49,18 @@ _ALWAYS_RED = "def test_pre_existing():\n    assert False, 'red on the base too'
 #: walk of ``test*`` defs did, and the node id it emitted aborted the run.
 _WITH_FIXTURE = (
     "\n\n@pytest.fixture\ndef tests_only_tree():\n    return {}\n")
+#: The same name as a member of a ``Test*`` class. pytest does not collect it
+#: either, but the walker has a SECOND branch for class bodies, and a guard
+#: only on the module-level branch leaves this one emitting the same
+#: unresolvable id -- measured: the class-branch mutant alone survived.
+_WITH_CLASS_FIXTURE = (
+    "\n\nclass TestGroup:\n"
+    "    @pytest.fixture\n"
+    "    def tests_only_tree(self):\n"
+    "        return {}\n"
+    "\n"
+    "    def test_inside_the_class(self):\n"
+    "        assert 1 + 1 == 2\n")
 
 
 def _git(*args, cwd):
@@ -489,3 +501,27 @@ def test_a_fixture_is_not_counted_as_an_added_test(member_wt):
     got = lc.added_tests(wt, "refs/remotes/origin/main")
     assert "tests/test_added.py::tests_only_tree" not in got, got
     assert "tests/test_added.py::test_the_change" in got, got
+
+
+def test_a_fixture_inside_a_test_class_is_not_counted_either(member_wt):
+    """The walker has a second branch for class bodies; a guard on one is not a guard.
+
+    INPUT THAT FAILS IT: a new suite carrying ``TestGroup`` with a
+    ``@pytest.fixture`` called ``tests_only_tree`` and one real test method.
+    ``added_tests`` walks class bodies through its own condition, so a fixture
+    guard applied only to the module-level branch still emits
+    ``tests/test_added.py::TestGroup::tests_only_tree`` -- an id pytest cannot
+    resolve, which aborts the whole selection with exit 4. Measured on this
+    branch: negating the class-branch guard alone left this behaviour unchanged
+    until this test existed.
+    """
+    from delfin.agent.swarm import landcheck as lc
+
+    wt = member_wt["wt"]
+    (wt / "tests" / "test_added.py").write_text(_NEW_TEST + _WITH_CLASS_FIXTURE)
+    _git("add", "-A", cwd=wt)
+    _git("commit", "-qm", "add a class-nested fixture", cwd=wt)
+
+    got = lc.added_tests(wt, "refs/remotes/origin/main")
+    assert "tests/test_added.py::TestGroup::tests_only_tree" not in got, got
+    assert "tests/test_added.py::TestGroup::test_inside_the_class" in got, got
