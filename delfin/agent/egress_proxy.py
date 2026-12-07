@@ -761,9 +761,16 @@ class EgressProxy:
     # -- decisions ----------------------------------------------------------
     @staticmethod
     def _rule_verdict(host: str, perms) -> Optional[tuple]:
-        """``(verdict, rule text)`` from a ``web_fetch(domain:...)``
-        permission rule, or None. Uses ``permission_rules`` when present;
-        without it there are no rules to apply."""
+        """``(verdict, rule text, error)`` from a ``web_fetch(domain:...)``
+        permission rule, or None; ``error`` is "" for a rule that was read.
+        Uses ``permission_rules`` when present; without the module there
+        are no rules to apply.
+
+        A rule that cannot be read is answered ``("deny", "", <error
+        type>)``, not None: returning None here means "no rule named this
+        host", and the caller would then treat a host a user rule may have
+        denied as merely unknown and offer it as a question. None is
+        reserved for the two cases where the absence is the truth."""
         try:
             from . import permission_rules as pr
         except ImportError:
@@ -774,12 +781,12 @@ class EgressProxy:
             args = {"url": f"https://{host}/"}
             hit = pr.friction(rs, "web_fetch", args, ws)
             if hit:
-                return hit[0], str(getattr(hit[1], "text", hit[1]))
+                return hit[0], str(getattr(hit[1], "text", hit[1])), ""
             rule = pr.allows(rs, "tool", "web_fetch", args, ws)
             if rule is not None:
-                return "allow", str(getattr(rule, "text", rule))
-        except Exception:
-            return None
+                return "allow", str(getattr(rule, "text", rule)), ""
+        except Exception as exc:                   # noqa: BLE001
+            return "deny", "", type(exc).__name__
         return None
 
     def known(self, host: str, perms=None) -> bool:
@@ -891,12 +898,18 @@ class EgressProxy:
         # The administrator's ceiling comes before every user rule, known
         # host and question: outside it nothing reaches the host. An
         # unreadable trusted policy is handled (closed) by managed_policy;
-        # an error here keeps main's previous answer.
+        # a ceiling that cannot be evaluated at all is refused here rather
+        # than assumed to hold -- a ceiling nobody could read is not a
+        # ceiling that admitted the host.
         try:
             from . import managed_policy as _mp
             within = _mp.domain_within_max(host)
-        except Exception:
-            within = True
+        except Exception as exc:
+            return "deny", (
+                f"blocked by DELFIN's egress proxy: whether {host} is within "
+                "the administrator's managed policy could not be checked "
+                f"({type(exc).__name__}); ask the administrator to check "
+                "network.allowed_domains_max"), False
         if not within:
             return "deny", (
                 f"blocked by DELFIN's egress proxy: {host} is outside the "
@@ -904,6 +917,10 @@ class EgressProxy:
                 "(network.allowed_domains_max); no user setting adds it"), False
         method = (method or "").upper()
         rule = self._rule_verdict(host, perms)
+        if rule and rule[0] == "deny" and rule[2]:
+            return "deny", ("blocked by DELFIN's egress proxy: the permission "
+                            f"rules could not be read ({rule[2]}), so a rule "
+                            f"that denies {host} cannot be ruled out"), False
         if rule and rule[0] == "deny":
             return "deny", (f"blocked by DELFIN's egress proxy: the permission "
                             f"rule {rule[1]} denies {host}"), False

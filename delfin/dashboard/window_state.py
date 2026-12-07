@@ -25,6 +25,8 @@ import os
 import socket
 import time
 
+from delfin.agent.state_file import write_json_atomic
+
 #: Where the server writes the windowless kernels.
 RECORD_DIR = os.environ.get("DELFIN_WINDOWLESS_DIR") or os.path.join(
     os.path.expanduser("~"), ".delfin", "windowless_kernels")
@@ -61,11 +63,8 @@ def mark(kid: str, windowless: bool, *, root: str = "") -> None:
     try:
         directory = root or RECORD_DIR
         os.makedirs(directory, mode=0o700, exist_ok=True)
-        tmp = f"{path}.{os.getpid()}.tmp"
-        with open(tmp, "w", encoding="utf-8") as handle:
-            json.dump({"kernel_id": str(kid), "host": _hostname(),
-                       "since": time.time()}, handle)
-        os.replace(tmp, path)
+        write_json_atomic(path, {"kernel_id": str(kid), "host": _hostname(),
+                                 "since": time.time()}, ensure_ascii=True, indent=None)
     except OSError:
         pass
 
@@ -89,6 +88,25 @@ def is_windowless(kid: str, *, root: str = "") -> bool:
             and str(record.get("host") or "") == _hostname())
 
 
+def holder_window(holder: dict | None) -> str:
+    """Whether the dashboard kernel holding a conversation still has a window.
+
+    Input: ``session_store.session_lock_holder``'s answer. Output:
+    ``"closed"`` when the holder is a dashboard kernel on this host that named
+    its kernel id in the lock and the server recorded that kernel as
+    windowless, ``"open"`` when it named its kernel and no such record
+    exists, ``""`` when it cannot be known (no holder, another host, no
+    kernel id). The one place this is decided: ``may_take_over`` and the
+    transit line over a hosted session both read it.
+    """
+    if not holder or holder.get("elsewhere"):
+        return ""
+    kid = str(holder.get("kernel") or "")
+    if not kid:
+        return ""
+    return "closed" if is_windowless(kid) else "open"
+
+
 def may_take_over(holder: dict | None) -> bool:
     """Whether a new page may take a conversation from its lock ``holder``.
 
@@ -98,11 +116,9 @@ def may_take_over(holder: dict | None) -> bool:
     turn is running in it. Everything else -- a CLI, another login node, a
     kernel with a window, a kernel mid-turn -- keeps the conversation.
     """
-    if not holder or holder.get("elsewhere"):
+    if holder_window(holder) != "closed":
         return False
     kid = str(holder.get("kernel") or "")
-    if not kid or not is_windowless(kid):
-        return False
     try:
         from delfin.dashboard import turn_record
         if kid in turn_record.running_kernel_ids():
