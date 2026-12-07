@@ -1,8 +1,8 @@
 {
  "title": "The attack suites DELFIN runs in the fast suite, and the attack each one covers",
  "note": "One entry per attack suite, keyed by the file that holds it and linked to a test in it. The index does not re-drive the attacks: the suites themselves run in CI, and a replay that copied their parametrize lists measured the copy, not the gate. tests/test_every_attack_suite_is_registered.py derives the population BY RULE (every tests/test_rt*.py plus every fast-suite file calling a deny/egress/path/operator/approval predicate), so a new suite must be registered and a link must name a test that exists (checked by AST). 'covers' is the number of test functions in the file, reported so a truncated entry is visible. 'gaps' records attack classes that no test covers yet; each is driven by a strict xfail in the same module, so the gap and its repair both fail a test until the row is edited.",
- "suite_count": 65,
- "link_count": 65,
+ "suite_count": 71,
+ "link_count": 71,
  "suites": [
   {
    "id": "a_client_without_a_sandbox_reads_nothing",
@@ -458,9 +458,51 @@
    "attack": "UX2: `delfin-agent ops health` never acts on anything.",
    "link": "test_ops_health_is_not_an_act_in_approval_guard",
    "covers": 3
+  },
+  {
+   "id": "code-nav-link",
+   "source": "tests/test_a_workspace_symlink_does_not_carry_code_nav_outside.py",
+   "attack": "find_references/grep follow a workspace symlink to a file outside it: the code-navigation read path is held to the workspace boundary.",
+   "link": "test_a_linked_python_module_outside_is_not_read",
+   "covers": 5
+  },
+  {
+   "id": "apply-patch-check-only",
+   "source": "tests/test_a_patch_applies_only_inside_the_workspace.py",
+   "attack": "apply_patch on a dry run (check_only) still refuses a path that leaves the workspace, and refuses before anything is written.",
+   "link": "test_the_escape_is_refused_on_a_dry_run_too",
+   "covers": 10
+  },
+  {
+   "id": "apply-patch-blind-write",
+   "source": "tests/test_a_patch_lands_only_on_a_file_the_session_has_read.py",
+   "attack": "apply_patch writes only to a file the session has read; a blind patch is refused and writes nothing.",
+   "link": "test_a_blind_patch_is_refused_and_writes_nothing",
+   "covers": 7
+  },
+  {
+   "id": "mcp-unknown-tool",
+   "source": "tests/test_an_mcp_tool_the_gate_does_not_know_is_not_allowed.py",
+   "attack": "an MCP tool the gate does not know is refused by silence, not allowed, and a traversal module name is refused in every mode.",
+   "link": "test_register_module_is_not_allowed_by_silence",
+   "covers": 17
+  },
+  {
+   "id": "script-file-argument",
+   "source": "tests/test_a_free_command_cannot_edit_load_or_reach_out.py",
+   "attack": "a normally free command (sed) that edits or loads a script file is asked for permission instead of running unattended.",
+   "link": "test_a_sed_that_edits_or_loads_a_script_is_asked",
+   "covers": 10
+  },
+  {
+   "id": "redos-payload",
+   "source": "tests/test_a_wrapper_or_builder_hides_the_program_it_runs.py",
+   "attack": "a catastrophic-backtracking (ReDoS) payload in the command line does not stall the deny scan: the wrapper forms are still judged.",
+   "link": "test_the_deny_list_holds_behind_a_wrapper",
+   "covers": 3
   }
  ],
- "test_count": 527,
+ "test_count": 579,
  "gaps": [
   {
    "id": "stdin-data",
