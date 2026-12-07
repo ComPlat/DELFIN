@@ -83,15 +83,27 @@ def _markers_in(path: Path) -> set[str]:
         return set()
     tree = ast.parse(text)
     aliases = _pytest_aliases(tree)
+    # ``from pytest import mark [as m]`` binds ``mark`` itself.
+    marks = {a.asname or a.name for n in ast.walk(tree)
+             if isinstance(n, ast.ImportFrom) and n.module == "pytest"
+             for a in n.names if a.name == "mark"}
     found: set[str] = set()
     for node in ast.walk(tree):
-        if not (isinstance(node, ast.Attribute)
-                and isinstance(node.value, ast.Attribute)
-                and node.value.attr == "mark"
-                and isinstance(node.value.value, ast.Name)
-                and node.value.value.id in aliases):
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "add_marker" and node.args
+                and isinstance(node.args[0], ast.Constant)
+                and isinstance(node.args[0].value, str)):
+            found.add(node.args[0].value)        # item.add_marker("slow")
             continue
-        found.add(node.attr)
+        if not isinstance(node, ast.Attribute):
+            continue
+        via_pytest = (isinstance(node.value, ast.Attribute)
+                      and node.value.attr == "mark"
+                      and isinstance(node.value.value, ast.Name)
+                      and node.value.value.id in aliases)
+        via_mark = isinstance(node.value, ast.Name) and node.value.id in marks
+        if via_pytest or via_mark:
+            found.add(node.attr)
     return found
 
 
@@ -203,13 +215,31 @@ def test_no_documented_marker_is_unknown_to_the_suite():
     This is what keeps the table from describing a marker that was removed,
     which reads as current guidance and is not.
     """
-    known = _used_markers() | _registered_markers() | _NOT_DELFINS
+    known = _used_markers() | _registered_markers()
     stale = _documented_markers() - known
     assert not stale, (
         f"{sorted(stale)} is listed in tests/TAXONOMY.md but no test uses it "
         "and tests/conftest.py does not register it; remove the row or the "
         "drift it describes"
     )
+
+
+def test_every_delfin_marker_in_use_is_registered():
+    """A marker used in tests/ that conftest does not register only warns
+    (no --strict-markers here), so a typo or a removed registration ran green
+    (review of #1104)."""
+    unregistered = _used_markers() - _NOT_DELFINS - _registered_markers()
+    assert not unregistered, (
+        f"{sorted(unregistered)} is used in tests/ but tests/conftest.py does "
+        "not register it")
+
+
+def test_every_registered_marker_is_used():
+    """A registration nothing applies describes a marker that is gone."""
+    unused = _registered_markers() - _used_markers()
+    assert not unused, (
+        f"{sorted(unused)} is registered in tests/conftest.py but no test or "
+        "hook applies it")
 
 
 def test_a_marker_nobody_documented_is_reported(tmp_path, monkeypatch):

@@ -22,9 +22,6 @@ block, so the surrounding prose may change freely; the rows may not.
 | `parametrize` | Standard pytest: one test, several inputs. | Anything with more than two near-identical cases; the failure names the parameter. | pytest. |
 | `usefixtures` | Standard pytest: use a fixture without consuming its value. | A fixture that must run (a guard, a cleanup) whose return value the test ignores. | pytest. |
 | `timeout` | pytest-timeout: a per-test deadline in seconds. | A test that can wait on something with no timeout of its own, so a hang becomes a named failure instead of a killed run. | pytest-timeout. |
-| `filterwarnings` | Standard pytest: a warning filter for one test. | When a specific warning is expected and the rest must stay visible. | pytest. |
-| `no_cover` | pytest-cov: exclude this test from coverage. | A test that runs DELFIN in a subprocess, where in-process coverage cannot see it. | pytest-cov. |
-| `anyio` | Standard plugin: run the coroutine test on an async backend. | Async code under test. | anyio. |
 <!-- markers:end -->
 
 ## The four concerns the row above cannot carry alone
