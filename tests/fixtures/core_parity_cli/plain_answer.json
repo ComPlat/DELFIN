@@ -73,8 +73,8 @@
       "role": "assistant"
     }
   ],
-  "system_prompt_chars": 48300,
-  "system_prompt_sha256": "e32e60936af5ae77b6c7b71f2a562d9c0d3b873c15a68b469392b5f59a8dd1dd",
+  "system_prompt_chars": 48313,
+  "system_prompt_sha256": "2af57e986c10ec8d167c868ba51f66c2b9b05e5ac40bbbe4595e5e6b239be86e",
   "tool_calls": [],
   "tool_surfaces": {
     "09f2ded5db388616cf201d47d8ecb23b65401b149dc9451c15ee472099105ccd": [
