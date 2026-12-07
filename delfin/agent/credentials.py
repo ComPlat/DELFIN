@@ -879,12 +879,16 @@ def held_secret_values_complete(
             # Asked once per process; a name that gave nothing then is not
             # a fresh unknown now.
             continue
-        _KR_TRIED.add(name)
         try:
             value = _kr_get(name)
         except Exception:
+            # NOT marked as tried: a read that raised is asked again next
+            # time, and incomplete again until it answers. Marked before the
+            # read, a failure was reported once and every later check of the
+            # process read as complete without the value (review of #1091).
             complete = False
             continue
+        _KR_TRIED.add(name)
         if value:
             out.append(value)
     return out, complete
