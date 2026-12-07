@@ -232,10 +232,6 @@ _KINDS = {
     "classifier_allow":  ("✅", "Action classifier allowed an unasked command (no isolation)"),
     "classifier_error":  ("⚠️", "Action classifier gave no verdict"),
     "classifier_held":   ("⏸️", "Held: watcher could not judge, nobody to ask"),
-    # One outage of the watcher, by shape (timeout, latched, 429, empty). The
-    # counts live on the session and are read by ``watcher_status_line``: an
-    # action held for an outage must not read as a refusal (S8).
-    "classifier_outage": ("⚠️", "Action watcher outage (counted per session)"),
     # Bypass with no classifier at all: a publish/upload/drop held.
     "classifier_absent_hold": ("⏸️", "Held: no action classifier in this bypass session"),
     # Off the auto-allow list, no isolation layer, nobody to ask.
