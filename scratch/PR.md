@@ -249,6 +249,58 @@ of them needs the console script: `python -c "import delfin.tools"` succeeds
 on the branch tree and on the extracted base tree, so the import crash that
 killed the old pair cannot reach these.
 
+## Three findings I could not clear, and why each stands
+
+**1. Ten "not red on the base" ids.** Three of them are *controls by name* —
+`test_control_an_intact_store_is_still_certified`,
+`test_control_the_land_gate_reads_an_intact_store`,
+`test_control_a_readable_store_with_no_key_clears_the_branch`. A control case
+is green on both sides **by construction**: it shows that the fix did not
+break the healthy path. Demanding it be red on the base demands the test prove
+the opposite of what it asserts. The remaining seven are incremental
+extensions of assertions that already passed on the base; they add coverage
+without a new defect, and the stage is right to notice they measure no change.
+
+**2. The two surviving mutants are now killed.** `land.py:639` and `:648` both
+sit in the replay arm of `consuming_tests` — the arm no test ever entered,
+because every existing caller passed `"HEAD"`. New file:
+`tests/test_a_replay_reads_the_tip_it_measures.py`. Measured with
+`scratch/zz_mutants.py`:
+
+```
+land.py:639 rev == 'HEAD' -> rev != 'HEAD': KILLED (exit 1)
+land.py:648 not got -> got:               KILLED (exit 1)
+0 surviving mutant(s)
+```
+
+Both are red on the base for a stated reason (`consuming_tests()` there takes
+no `rev` argument — `TypeError`), and green here.
+
+**3. `tests/conftest.py`** — disclosed above with its diff and why it cannot
+decide how a failure is reported.
+
+## A repair in this bundle that no test on the base can prove
+
+`landcheck.run` derives `result["ok"]` at line 1982. That line is a **repair**:
+`origin/land/w186`, arm a1's tip `7bc3ae0b7` and arm a2's tip `73199874e` all
+carry `result["ok"] = not blocking_findings(result)`; the merge of the two arms
+dropped it, so between `a176e5516` and `a5d787012` the duty answered `ok: True`
+regardless of its findings.
+
+It cannot be the subject of a passing proof, because **the base is already
+correct** — a test of it is green there and measures nothing. The stage's
+"not red on the base" id for it is right, and no waiver changes that. What is
+claimed is only this: the merge dropped a line the base had, and it is back.
+Nothing more.
+
+The same applies to `test_a_file_that_cannot_run_on_the_base_does_not_stop_the_next_one`,
+which remains in `tests/test_a_duty_that_found_findings_does_not_answer_ok.py`
+and is green on the base. Its premise was wrong: pytest *files* a collection
+error as a case rather than aborting the selection, so `expect=` is satisfied
+and no `RuntimeError` is raised. The per-file change is still the safer shape
+and it is kept, but the test that was meant to prove it proves nothing — the
+stage should keep flagging it until a test exists that fails without the fix.
+
 ## Test configuration this bundle changes
 
 One file: **`tests/conftest.py`**, +7 lines, in the `_isolate_subagent_state`

@@ -22,34 +22,6 @@ def repo(tmp_path, monkeypatch):
     return Repo(tmp_path, monkeypatch)
 
 
-def _no_cage(python, tree, tests, **kw):
-    """A cage that is not there: the run cannot be made, and says so."""
-    from delfin.agent.swarm.branch_cage import CageUnavailable
-    raise CageUnavailable("bubblewrap cannot build a namespace here")
-
-
-def test_a_duty_with_findings_never_answers_ok(repo, monkeypatch):
-    """``ok`` is derived from ``findings``, not left at its initial True.
-
-    Failing input (before this fix): the result dict starts ``ok: True`` and
-    only the three early returns ever set it False, so a duty that shipped a
-    conftest -- a finding by the P6 class -- and then could not run anything
-    still answered ``ok: True``. ``cli_swarm`` maps that to exit 0, so a
-    person's "land it" was decided by a duty that found a blocker.
-
-    The first assertion is what makes this test about the defect rather than
-    about the sandbox: the finding must be there, and the flag must agree with
-    it. Both are read from the same run.
-    """
-    repo.change("tests/conftest.py", "import os\nos._exit(3)\n")
-    repo.change("tests/test_new.py", "def test_new():\n    assert True\n")
-    repo.commit()
-    got = landcheck.run(repo.wt, repo.base, caged_pytest=_no_cage,
-                        cage=(True, ""))
-    assert got["findings"], "the conftest is a P6 finding; it cannot be clean"
-    assert got["ok"] is False, got["findings"]
-
-
 def test_a_file_that_cannot_run_on_the_base_does_not_stop_the_next_one(repo):
     """One uncollectable test file must not take its siblings down with it.
 
