@@ -201,13 +201,86 @@ def _smiles_from_3d(calc_dir: str):
     if not atoms:
         return None
     sym = [a[0] for a in atoms]
-    # --- metal-KEPT derivation (preferred) --------------------------------
+    # --- metal-start derivation (preferred, readable SMILES) --------------
+    # Metal KEPT, but the bond ORDERS are determined on the ligand graph
+    # WITHOUT the Hs first and the H are stripped afterwards.  Doing it
+    # with the explicit H atoms in place makes every carbon write as
+    # [C]([H]) -- 33 bracketed atoms on 106-138_112 -- because the
+    # dative-bonded metal blocks the sanitizer that would give the ring
+    # atoms their implicit hydrogens.  Measured on the same calc:
+    # 33 -> 6 brackets, aromatic rings (c1ccnc...) intact, metal drawn.
+    try:
+        _pos = _np.array([[a[1], a[2], a[3]] for a in atoms])
+        _cov = [_XYZ_COVALENT.get(s, _XYZ_COVALENT_DEFAULT) for s in sym]
+        _nb = {}
+        for _i in range(len(sym)):
+            for _j in range(_i + 1, len(sym)):
+                _d = float(_np.linalg.norm(_pos[_i] - _pos[_j]))
+                if _d <= 1.25 * (_cov[_i] + _cov[_j]):
+                    _nb.setdefault(_i, []).append(_j)
+                    _nb.setdefault(_j, []).append(_i)
+        _metals = [i for i, s in enumerate(sym) if s in _SMILES_METALS]
+        if _metals:
+            # ligand graph: heavy atoms + H, no metal
+            _keep = [i for i in range(len(sym)) if i not in _metals]
+            _rw = Chem.RWMol()
+            for _i in _keep:
+                _rw.AddAtom(Chem.Atom(sym[_i]))
+            _conf = Chem.Conformer(len(_keep))
+            for _k, _i in enumerate(_keep):
+                _conf.SetAtomPosition(
+                    _k, (float(_pos[_i][0]), float(_pos[_i][1]),
+                         float(_pos[_i][2])))
+            _rw.AddConformer(_conf)
+            _lig = None
+            _lig_score = None
+            for _ch in (0, -2, -1, 1, -3, 2, 3, -4, 4):
+                _t = Chem.RWMol(_rw)
+                try:
+                    rdDetermineBonds.DetermineConnectivity(_t)
+                    rdDetermineBonds.DetermineBondOrders(_t, charge=_ch)
+                except Exception:  # noqa: BLE001 - charge probe
+                    continue
+                # Score, do not take the first valid charge: the first
+                # one that parses is often chemically wrong (measured on
+                # 106-138_116: charge -2 gives [CH+][CH+][C+]..., 32
+                # bracketed atoms, while charge 0 gives the aromatic
+                # ligand, 0 brackets).  Fewer brackets = more implicit
+                # H = the reading a chemist expects.
+                try:
+                    _cand = Chem.RemoveHs(_t)
+                    _txt = Chem.MolToSmiles(_cand)
+                except Exception:  # noqa: BLE001
+                    continue
+                _score = (_txt.count("["), -len(_txt))
+                if _lig_score is None or _score < _lig_score:
+                    _lig, _lig_score = _t, _score
+                if _score[0] == 0:
+                    break  # nothing can beat a bracket-free ligand
+            if _lig is not None:
+                _lig = Chem.RemoveHs(_lig)
+                _comb = Chem.RWMol(_lig)
+                _heavy = [_i for _i in _keep if sym[_i] != "H"]
+                _mi = _comb.AddAtom(Chem.Atom(sym[_metals[0]]))
+                _comb.GetAtomWithIdx(_mi).SetNoImplicit(True)
+                for _j in _nb.get(_metals[0], ()):
+                    if sym[_j] == "H":
+                        continue
+                    try:
+                        _tgt = _heavy.index(_j)
+                    except ValueError:
+                        continue
+                    _comb.AddBond(_mi, _tgt, Chem.BondType.DATIVE)
+                return Chem.MolToSmiles(_comb.GetMol())
+    except Exception:
+        pass  # exotic metal cases: fall through to the old variants
+    # --- metal-KEPT derivation (legacy, bracketed style) ------------------
     # Metals are real atoms of the complex; stripping them (the old
     # behaviour) drew a 2D skeleton without the coordination metal and
     # produced floating chloride fragments.  The metal is added with
     # NoImplicit, its coordination bonds as DATIVE, then connectivity
-    # detection runs on the whole graph.  Falls back to the stripped
-    # variant below when this fails.
+    # detection runs on the whole graph.  Kept as a fallback because it
+    # accepts graphs where the ligand-only bond-order assignment fails.
     try:
         pos_all = _np.array([[a[1], a[2], a[3]] for a in atoms])
         cov_all = [_XYZ_COVALENT.get(s, _XYZ_COVALENT_DEFAULT) for s in sym]
