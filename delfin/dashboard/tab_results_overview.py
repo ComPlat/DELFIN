@@ -256,6 +256,16 @@ class ResultsOverviewPanel:
             description="Append SMILES + coordinates page",
             indent=False,
         )
+        # Which stages' SMILES/coordinates the exports carry: the
+        # initial structure (S0) plus any redox stage at least one
+        # selected calculation actually has.  Empty selection = all.
+        self._stage_select = widgets.SelectMultiple(
+            options=("initial", "ox_step_1", "red_step_1",
+                     "red_step_2", "red_step_3"),
+            value=("initial", "ox_step_1", "red_step_1"),
+            description="Show stages",
+            layout=widgets.Layout(width="260px", height="110px"),
+        )
         self._show_h.observe(self._on_png_opts_change, names="value")
         self._latex_btn = widgets.Button(description="LaTeX \u2192 PDF")
         # Gallery controls: relative scan only, size in percent of the
@@ -343,6 +353,7 @@ class ResultsOverviewPanel:
             self._show_3d_opt,
             self._show_h,
             self._show_details,
+            self._stage_select,
             self._pngs,
             self._export_buffer,
             self._buffer_box,
@@ -350,6 +361,37 @@ class ResultsOverviewPanel:
         self.widget.add_class("ro-tab-root")
 
     # -- helpers ------------------------------------------------------------
+
+    def _stage_wanted(self, stage_label) -> bool:
+        """Is this stage column ("SMILES <stage>") ticked for export?
+
+        The "Show stages" selector governs CSV, XLSX and LaTeX alike;
+        an empty selection means every stage (no filtering).
+        """
+        sel = getattr(self, "_stage_select", None)
+        if sel is None or not sel.value:
+            return True
+        stage = stage_label[len("SMILES "):] if stage_label.startswith(
+            "SMILES ") else stage_label
+        return stage in sel.value or stage_label in sel.value
+
+    def _stage_geometries(self, calc_path):
+        """state_geometries filtered by the "Show stages" selector.
+
+        "initial" keeps S0; an empty selection keeps everything.
+        """
+        sel = getattr(self, "_stage_select", None)
+        wanted = None if (sel is None or not sel.value) else set(sel.value)
+        out = []
+        for state in state_geometries(calc_path):
+            stage = state["stage"]
+            if wanted is None:
+                out.append(state)
+            elif "initial" in wanted and stage == "S0":
+                out.append(state)
+            elif stage in wanted:
+                out.append(state)
+        return out
 
     @staticmethod
     def _resolve_roots(ctx: Any) -> List[str]:
@@ -586,7 +628,8 @@ class ResultsOverviewPanel:
         assert self._table is not None
         buf = _io.StringIO()
         w = _csv.writer(buf, delimiter=";")
-        stages = _redox_stage_columns(self._table["rows"])
+        stages = [s for s in _redox_stage_columns(self._table["rows"])
+                  if self._stage_wanted(s)]
         # Stage SMILES sit directly behind the initial SMILES text column
         # ("SMILES"), not at the end of the metric block.
         w.writerow(["Calculation", "SMILES"] + stages
@@ -622,7 +665,8 @@ class ResultsOverviewPanel:
             header.append("Structure 3D")
         if want_o3d:
             header.append("3D view (optimized, viewer style)")
-        stages = _redox_stage_columns(self._table["rows"])
+        stages = [s for s in _redox_stage_columns(self._table["rows"])
+                  if self._stage_wanted(s)]
         if want_2d:
             header.append("SMILES")
             # The stage SMILES belong to the initial SMILES: keep them
@@ -1148,7 +1192,9 @@ class ResultsOverviewPanel:
                     lines.append(latex_smiles_block(
                         smiles, self._tex_escape))
                 coords = coordinates_page_lines(row["path"])
-                if coords:
+                if coords and (not getattr(self, "_stage_select", None)
+                               or not self._stage_select.value
+                               or "initial" in self._stage_select.value):
                     lines.append(r"\textbf{Initial coordinates (initial.xyz):}\\")
                     lines.append(r"\begin{verbatim}")
                     lines.extend(coords)
@@ -1156,8 +1202,9 @@ class ResultsOverviewPanel:
                 # Every redox stage with its own geometry and SMILES:
                 # DELFIN writes ox_step_1 / red_step_1..3 as ORCA inputs,
                 # and a published figure set needs the structure of each
-                # state, not only of S0.
-                for state in state_geometries(row["path"]):
+                # state, not only of S0.  The "Show stages" selector
+                # decides which of them appear.
+                for state in self._stage_geometries(row["path"]):
                     stage = state["stage"]
                     if stage == "S0":
                         continue  # already printed above
