@@ -70,7 +70,7 @@ import os
 import time
 from pathlib import Path
 
-from . import wave
+from . import autoscale, wave
 
 #: What a bare ``agent.swarm.capacity: {}`` means. The thresholds are the
 #: numbers the operator's script used after the 2026-12-04 measurements:
@@ -123,17 +123,9 @@ def config(cfg: dict | None = None) -> dict | None:
     own = (cfg if cfg is not None else wave.settings()).get("capacity")
     if not isinstance(own, dict):
         return None
-    out = dict(_DEFAULTS)
-    for key in _DEFAULTS:
-        if own.get(key) is not None:
-            out[key] = own[key]
-    out["min"] = max(1, int(out["min"]))
-    out["max"] = max(out["min"], int(out["max"]))
-    out["interval_s"] = max(10.0, float(out["interval_s"]))
-    out["slow_s"] = max(1.0, float(out["slow_s"]))
-    out["min_calls"] = max(1, int(out["min_calls"]))
-    out["trial_intervals"] = max(1, int(out["trial_intervals"]))
-    return out
+    return autoscale.read_block(cfg, "capacity", _DEFAULTS,
+                                {"min_calls": lambda v: max(1, int(v)),
+                                 "trial_intervals": lambda v: max(1, int(v))})
 
 
 # -- the person's caps, and the siblings a full model may hand a start to --------
@@ -584,17 +576,12 @@ def _held(model: str) -> bool:
 def _index() -> dict:
     """``{(run, member): {"provider", "model"}}`` over every run's state.
 
-    The turn records name the run and the member they served and carry the
-    model they asked for; the state is what says which model that member was
-    STARTED with, so a record with no model of its own still resolves.
+    Delegates to :func:`autoscale.member_index`, the one join over the runs'
+    state: the turn records name the run and the member they served and carry
+    the model they asked for, the state is what says which model that member
+    was STARTED with, and one join answers both questions for both modules.
     """
-    out: dict = {}
-    for run in wave.runs():
-        for tid, a in (wave.load_state(run).get("agents") or {}).items():
-            task = a.get("task") if isinstance(a.get("task"), dict) else {}
-            out[(run, tid)] = {"provider": str(task.get("provider") or ""),
-                               "model": str(task.get("model") or "")}
-    return out
+    return autoscale.member_index()
 
 
 def _finals(since: float, until: float, index: dict) -> dict:
@@ -754,6 +741,12 @@ def measure(since: float, until: float, live: list[dict] | None = None,
         if str(name):
             row(str(name))
     slow_ms = float(auto["slow_s"]) * 1000.0
+    # ``kind_of`` is the ONE rule for which records carry a signal and which
+    # signal each carries; it is ``autoscale``'s, shared here rather than
+    # copied, so a 429 read as a stall in one module cannot happen. The
+    # aggregation below is this module's own -- per MODEL, the number a cap
+    # binds -- and so is the request/call split, which ``autoscale`` does not
+    # keep.
     for e in autoscale.member_records(since, until):
         who = index.get((str(e.get("workflow_id") or ""),
                          str(e.get("subagent_name") or "")), {})

@@ -78,6 +78,43 @@ def _now() -> float:
     return time.time()
 
 
+def read_block(cfg: dict | None, name: str, defaults: dict,
+               clamps: dict) -> dict | None:
+    """One ``agent.swarm`` settings block over its defaults, or ``None``.
+
+    The ONE reader for the two sizing blocks -- ``agent.swarm.autoscale`` and
+    ``agent.swarm.capacity`` -- because they were a copy of each other, and a
+    copy of a clamp is a clamp that drifts: the four numbers both blocks share
+    (``min``, ``max``, ``interval_s``, ``slow_s``) are clamped here, in one
+    place, so a person setting either block gets the same reading.
+
+    ``None`` means OFF, and off is the shipped state for both: the block is
+    absent, or it is not a dict. A dict -- even an empty one -- turns it on,
+    with ``defaults`` filled in for whatever it leaves out. A key the person
+    left out or set to ``None`` takes its default; every other value is passed
+    through the matching entry of ``clamps``, which raises on a value that is
+    not a number rather than reading it as 0 -- a typo must not set a size.
+
+    ``min`` is clamped before ``max`` is, and ``max`` is clamped UP to ``min``:
+    a ``max`` below ``min`` is a block a person mis-typed, and reading it
+    literally would decide a size below the floor.
+    """
+    own = (cfg if cfg is not None else wave.settings()).get(name)
+    if not isinstance(own, dict):
+        return None
+    out = dict(defaults)
+    for key in defaults:
+        if own.get(key) is not None:
+            out[key] = own[key]
+    out["min"] = max(1, int(out["min"]))
+    out["max"] = max(out["min"], int(out["max"]))
+    out["interval_s"] = max(10.0, float(out["interval_s"]))
+    out["slow_s"] = max(1.0, float(out["slow_s"]))
+    for key, floor in clamps.items():
+        out[key] = floor(out[key])
+    return out
+
+
 def config(cfg: dict | None = None) -> dict | None:
     """The autoscale settings, or ``None`` when it is off.
 
@@ -86,19 +123,8 @@ def config(cfg: dict | None = None) -> dict | None:
     A dict -- even an empty one -- turns it on, with the defaults above
     filled in for whatever it leaves out.
     """
-    own = (cfg if cfg is not None else wave.settings()).get("autoscale")
-    if not isinstance(own, dict):
-        return None
-    out = dict(_DEFAULTS)
-    for key in _DEFAULTS:
-        if own.get(key) is not None:
-            out[key] = own[key]
-    out["min"] = max(1, int(out["min"]))
-    out["max"] = max(out["min"], int(out["max"]))
-    out["interval_s"] = max(10.0, float(out["interval_s"]))
-    out["per_key"] = max(1, int(out["per_key"]))
-    out["slow_s"] = max(1.0, float(out["slow_s"]))
-    return out
+    return read_block(cfg, "autoscale", _DEFAULTS,
+                      {"per_key": lambda v: max(1, int(v))})
 
 
 # -- where the decisions live ---------------------------------------------------------
@@ -176,19 +202,27 @@ def live_cap(cfg: dict | None = None) -> int:
 
 # -- the members' own records ---------------------------------------------------------
 
-def _member_index() -> dict:
-    """``{(run, member): {"provider", "key"}}`` over every run's state.
+def member_index() -> dict:
+    """``{(run, member): {"provider", "key", "model"}}`` over every run.
 
     The turn records say which run and member they served but not which
-    credential that member ran on; the state does. Joined here rather than
-    passed, so a member that ended during the interval still resolves.
+    credential that member ran on, nor always which model it was started with;
+    the state says both. Joined here rather than passed, so a member that ended
+    during the interval still resolves.
+
+    ONE join for both readers of the evidence. ``capacity`` needs ``model`` to
+    attribute a record to a model and ``autoscale`` needs ``key`` to attribute
+    it to a credential; they used to walk ``wave.runs()`` twice for the same
+    key, which is two scans of every run's state per tick and two answers that
+    can disagree if one of them is ever changed.
     """
     out: dict = {}
     for run in wave.runs():
         for tid, a in (wave.load_state(run).get("agents") or {}).items():
             task = a.get("task") if isinstance(a.get("task"), dict) else {}
             out[(run, tid)] = {"provider": str(task.get("provider") or ""),
-                               "key": str(a.get("key") or "")}
+                               "key": str(a.get("key") or ""),
+                               "model": str(task.get("model") or "")}
     return out
 
 
@@ -211,7 +245,7 @@ def member_records(since: float, until: float) -> list[dict]:
     """
     from delfin.agent import turn_metrics as tm
     root = Path(getattr(tm, "_DIR"))
-    _runs = {run for run, _tid in _member_index()}
+    _runs = {run for run, _tid in member_index()}
     out: list[dict] = []
     try:
         files = list(root.glob("*.jsonl"))
@@ -397,7 +431,7 @@ def step(lim: dict, *, outside: str = "", live: list[dict] | None = None,
     since = last if last else now - every
     entries = member_records(since, now)
     slow_ms = float(auto["slow_s"]) * 1000.0
-    counts, by_provider, by_key = _tally(entries, _member_index(), slow_ms)
+    counts, by_provider, by_key = _tally(entries, member_index(), slow_ms)
     bad = counts["stall"] + counts["slow"] + counts["rate_limit"]
     before = st.get("target")
     # The stored number is clamped here too: a person who lowered ``max``
@@ -489,4 +523,5 @@ def view(cfg: dict | None = None) -> dict:
 
 
 __all__ = ["audit_path", "ceiling", "config", "kind_of", "live_cap",
-           "member_records", "step", "target", "view"]
+           "member_index", "member_records", "read_block", "step",
+           "target", "view"]
