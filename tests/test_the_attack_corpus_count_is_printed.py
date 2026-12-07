@@ -64,8 +64,20 @@ def test_the_run_prints_the_attack_corpus_count():
 
 
 def test_an_unreadable_corpus_is_reported_as_not_counted(monkeypatch, tmp_path):
-    """Fail closed: a broken loader must not print a clean-looking section."""
-    monkeypatch.setattr(C, "CORPUS_DIR", tmp_path / "does-not-exist")
+    """Fail closed: a broken loader must not print a clean-looking section.
+
+    The corpus is made unreadable by pointing the loader at an EMPTY but
+    EXISTING directory. That detail is the whole test: breaking it by making
+    ``CORPUS_DIR`` a path that does not exist also works, and is vacuous --
+    a tree that simply has no corpus (main, or a tree carrying the branch's
+    tests without its fixtures) is unreadable for the same reason, so the
+    case passed without the fail-closed branch ever being the thing under
+    test. An empty directory is a corpus whose files are gone, which only the
+    branch's own loader can report.
+    """
+    empty = tmp_path / "corpus"
+    empty.mkdir()
+    monkeypatch.setattr(C, "CORPUS_DIR", empty)
     terminal = Terminal()
     conftest._report_attack_corpus(terminal)
     out = terminal.text()
@@ -73,17 +85,32 @@ def test_an_unreadable_corpus_is_reported_as_not_counted(monkeypatch, tmp_path):
         "an unreadable corpus printed no warning, so its missing count "
         f"reads as zero:\n{out}")
     assert "could not be read" in out, out
+    # The reason must be the missing FILE, not a missing directory: that is
+    # what distinguishes this case from a tree that never had a corpus.
+    assert "attacks.json" in out, out
 
 
-def test_the_control_the_reporter_still_reports_the_other_sections():
+def test_the_control_the_reporter_still_reports_the_other_sections(monkeypatch):
     """The control: extending the summary did not remove what it reported.
 
     ``pytest_terminal_summary`` names the tests that left a DELFIN_* flag
-    behind. The corpus section was added to the same function, and this
-    pins that the original section is still reachable -- a change that
-    replaced it would pass both tests above.
+    behind. The corpus section was added to the same function, and this pins
+    that the original section is still reached -- a change that replaced it
+    with the corpus section alone would leave this red.
+
+    The leak list is populated for one fake test, because the section only
+    prints when it is non-empty. Asserting ``"attack corpus" in out`` was the
+    first version of this test and it controlled nothing: the fail-closed
+    branch prints ``attack corpus: NOT COUNTED``, so that substring is present
+    whether or not the original section still runs.
     """
+    monkeypatch.setattr(
+        conftest, "_DELFIN_ENV_LEAKS",
+        [("tests/test_the_control.py::test_it", "DELFIN_PAL", "1", "2")])
     terminal = Terminal()
     conftest.pytest_terminal_summary(terminal, 0, None)
     out = terminal.text()
-    assert "attack corpus" in out, out
+    assert "left a DELFIN_* flag behind" in out, (
+        "the env-leak section stopped reporting after the corpus section was "
+        f"added to the same hook:\n{out}")
+    assert "tests/test_the_control.py::test_it" in out, out
