@@ -317,7 +317,7 @@ def test_xtb_h3nbh3_product(tmp_path):
 def test_xtb_bimolecular_discovery(tmp_path):
     for name in ("xtb_BH3.out.gz", "xtb_NH3.out.gz",
                  "xtb_H3NBH3.out.gz"):
-        stem = name.removesuffix(".out.gz")
+        stem = name.removesuffix(".out.gz").replace("xtb_", "")
         (tmp_path / f"{stem}.out").write_bytes(
             gzip_decompress(XTB / name))
     records = discover(tmp_path)

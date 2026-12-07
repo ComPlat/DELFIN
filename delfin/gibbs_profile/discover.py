@@ -370,11 +370,15 @@ def formula_of(counts, charge):
 
 
 def _key_of(rel: Path | str) -> str:
-    """``final/Opt_TS-2.out`` -> ``TS-2``: ``final/`` level and the
-    ``final_``/``Opt_``/``OptTS_`` prefixes removed, ``/``-separated."""
-    parts = list(Path(rel).with_suffix("").parts)
-    if parts and parts[-1] == "final":
-        parts = parts[:-1]
+    """``SM/final/Opt_indolizine.out`` -> ``SM/indolizine``.
+
+    ``final/`` directory levels and the ``final_``/``Opt_``/``OptTS_``
+    file prefixes are removed, ``/``-separated: a job output and the copy
+    in ``final/`` read as the same state, which is what the duplicate
+    rule needs.
+    """
+    parts = [p for p in Path(rel).with_suffix("").parts
+             if p != "final"]
     stem = parts[-1]
     for prefix in ("final_", "OptTS_", "Opt_"):
         if stem.startswith(prefix):
