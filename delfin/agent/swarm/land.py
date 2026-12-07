@@ -480,6 +480,8 @@ def _pytest_run(python: str, tree: Path, tests, *, env=None,
 #: older base may lack one); the list lives HERE, in the product, not in a
 #: brief a lander could skim past.
 INVARIANT_SUITES = (
+    "tests/test_no_silent_fail_open_in_a_security_module.py",  # fail-open handlers
+    "tests/test_a_test_is_bound_to_delfin_not_to_a_machine.py",  # host-bound tests
     "tests/test_the_unmounted_ledger_points_at_live_code.py",  # ledger anchors
     "tests/test_every_capability_has_a_caller.py",             # reachability
     "tests/test_no_personal_data_is_committed.py",             # personal data
