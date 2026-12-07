@@ -9,34 +9,36 @@
 ================================================================================
                                  INPUT FILE
 ================================================================================
-NAME = hydrogen.inp
-|  1> ! wB97X-D4 def2-SVP Opt Freq TightSCF CPCM(DCM)
-|  2> * xyz 0 2
-|  4> H 0.0 0.0 0.0
-|  5> *
+NAME = dihydrogen.inp
+|  1> ! wB97X-D4 def2-SVP Opt Freq TightSCF
+|  2> * xyz 0 1
+|  4> H -0.37 0.0 0.0
+|  5> H 0.37 0.0 0.0
+|  6> *
 
-                               *********************
+                               ************************
                                * GEOMETRY OPTIMIZATION *
-                               *********************
+                               ************************
                     **** THE OPTIMIZATION HAS CONVERGED ****
 
 --------------------------
 CARTESIAN COORDINATES (ANGSTROEM)
 --------------------------
-  H       0.000000000    0.000000000    0.000000000
+  H      -0.370000000    0.000000000    0.000000000
+  H       0.370000000    0.000000000    0.000000000
+
 Total Charge           Charge          ....    0
-Multiplicity          Mult            ....    2
+Multiplicity          Mult            ....    1
 
-Total Number of Atoms          ....    1
+Total Number of Atoms          ....    2
 
-FINAL SINGLE POINT ENERGY      -0.50000000
+FINAL SINGLE POINT ENERGY      -1.17000000
 
 ---------------------------
 VIBRATIONAL FREQUENCIES
 ---------------------------
 
 Scaling factor for frequencies =  1.000000000  (already applied!)
-
    0:       0.00 cm**-1
    1:       0.00 cm**-1
    2:       0.00 cm**-1
@@ -48,7 +50,7 @@ Scaling factor for frequencies =  1.000000000  (already applied!)
    8:      200.00 cm**-1
 
 Thermal Correction to Gibbs Free Energy       ....      0.012345
-Final Gibbs free energy         ...    -0.49000000 Eh
+Final Gibbs free energy         ...    -1.16000000 Eh
 
                               ****ORCA TERMINATED NORMALLY****
 TOTAL RUN TIME: 0 days 0 hours 0 minutes 12 seconds 345 msec
