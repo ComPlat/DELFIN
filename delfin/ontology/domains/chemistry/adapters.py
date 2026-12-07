@@ -105,7 +105,7 @@ def gibbs_property_from_energies(gibbs_eh: float, calc_label: str,
     return Property(
         id=f"property-{calc_label}-gibbs",
         label=f"{calc_label}-gibbs",
-        property_kind="Gibbs energy",
+        property_kind="gibbs_energy",
         value=quantity,
         of=of,
         generated_by=(calc_label,),
@@ -113,11 +113,11 @@ def gibbs_property_from_energies(gibbs_eh: float, calc_label: str,
 
 
 def calculation_property_from_esd_isc(isc_result, calc_id: str) -> Property:
-    """Build a Property from ``esd_results.ISCResult`` (k_ISC with its temperature).
+    """Build a Property from ``esd_results.ISCResult`` (k_isc with its temperature).
 
     ``ISCResult.rate`` is a rate in s^-1 at ``temperature`` in K
     (esd_results.py:96); ``delta_cm1`` is an energy splitting in cm^-1.
-    The adapter maps ``rate`` to the ``k_ISC`` property kind (E2's first
+    The adapter maps ``rate`` to the ``k_isc`` property kind (E2's first
     list) and refuses to guess an uncertainty the parsed class does not
     hold -- ``uncertainty`` stays ``None``, which is ``not stated``,
     never ``zero``.
@@ -134,7 +134,7 @@ def calculation_property_from_esd_isc(isc_result, calc_id: str) -> Property:
     return Property(
         id=f"property-{calc_id}-k-isc",
         label=f"{calc_id}-k-isc",
-        property_kind="k_ISC",
+        property_kind="k_isc",
         value=quantity,
         generated_by=(calc_id,),
     )

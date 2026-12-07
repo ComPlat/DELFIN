@@ -122,7 +122,7 @@ def test_adapter_maps_a_real_isc_rate_to_a_kisc_property():
                     soc=(None, None), fc_percent=None, ht_percent=None,
                     source=Path("esd.out"))
     prop = adapters.calculation_property_from_esd_isc(src, calc_id="c2")
-    assert prop.property_kind == "k_ISC"
+    assert prop.property_kind == "k_isc"
     # The registry normalises to the UCUM spelling ``s-1``
     # (delfin/ontology/core/units.py:130); ``s^-1`` is accepted as an alias.
     assert prop.value.unit == "s-1"
