@@ -35,6 +35,31 @@ from delfin.agent import web_tools as w
 
 _CHALLENGE = (b"<html>challenge</html>", "text/html", 202)
 
+
+def names_private_material(query: str):
+    """Why *query* still carries something that belongs to one person, or None.
+
+    A TEST ORACLE, moved here from ``search_sources`` (wave w227): it was
+    defined in the product and called by nothing there, so it was a second
+    decision about what is private that could disagree with ``public_query``.
+    It is rebuilt from the product's own tables -- the same patterns, asked
+    the same question -- so it still cannot drift from them, and the product
+    no longer carries a rule only its tests use.
+    """
+    for token in str(query or "").split():
+        core = token.strip(".,;:!?()[]{}\"'`")
+        if not core:
+            continue
+        if ss._ID_TOKEN.match(core) and not ss.is_science_word(core):
+            return f"an identifier-shaped token ({core[:40]!r})"
+        if (ss._URL_TOKEN.search(core) or ss._EMAIL_TOKEN.search(core)
+                or ss._PATH_TOKEN.search(core) or ss._PLAIN_PATH_RE.search(core)
+                or ss._FILE_NAME_RE.search(core)
+                or ss._HOST_TOKEN_RE.search(core)):
+            return f"an address, URL, path or host ({core[:40]!r})"
+    return None
+
+
 #: The question from the package, plus who and what it is about. Every one of
 #: these must be absent from every URL a public source receives.
 _PRIVATE_QUESTION = ("xtb failed with invalid geometry for compound DX-4471 "
@@ -224,7 +249,7 @@ def test_public_query_keeps_what_a_search_needs(text, must_keep):
 ])
 def test_public_query_drops_what_belongs_to_one_person(text):
     out = ss.public_query(text)
-    assert ss.names_private_material(out) is None, out
+    assert names_private_material(out) is None, out
     for fragment in ("DX-4471", "batch 7", "12-A", "4471", "/home/",
                      "example.org", "intranet.example"):
         assert fragment not in out, (fragment, out)

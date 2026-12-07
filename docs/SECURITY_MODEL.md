@@ -671,7 +671,7 @@ under either of them alone can listen on the host's interfaces.
 
   | Source | Receives |
   |---|---|
-  | GitHub repository search, Stack Exchange | only the words that name a language, a tool (`xtb`, `orca`, …) or an error; asked at all only for a question that names one |
+  | GitHub repository search, Stack Exchange | the same redacted question as every other source (a vocabulary-only query asked a repository search for `pandas` out of "pandas groupby sum returns wrong column"); asked at all only for a question that names a language, a tool or an error |
   | GitHub issue search | only the narrowed error text -- a quoted message, or at most six error words; never the question |
   | DuckDuckGo (HTML and Instant Answer), OpenAlex, Wikipedia (en/de), the keyed engines (Google CSE, Brave), the `ddgs` metasearch | the question with the shape of private text removed |
   | DELFIN's own manuals and documentation | nothing: the manuals' indexes are fetched *by the question*, and DELFIN's own docs are read from disk, never sent |
@@ -685,6 +685,27 @@ under either of them alone can listen on the host's interfaces.
   identified something -- the supplier or customer named after it (`… for
   compound DX-4471 from Novartis` loses `Novartis`). A question with none of
   those shapes is sent word for word.
+
+  The listed shapes are: an absolute, relative, `./` or `file://` path; a
+  token ending in a file extension (a run's `.inp`, a compound's
+  `.out`); a host name, an IP address or a compute-node name
+  (`hpc01.university.edu`, a dotted-quad address, `cluster-node07`); the account name
+  and home directory of the user this process runs as; a SMILES string the
+  question did not ask to search for. A method, basis set or material name
+  DELFIN knows (`wB97X-D3`, `def2-TZVP`, `UiO-66`) is never treated as an
+  identifier, whatever its shape -- a rework measured nine of fifteen realistic
+  questions losing their subject to a shape-only rule.
+
+  The person's own keyed engines (Google CSE, Brave) get the same redacted
+  text, not the question: a key buys a better index, not the right to see a
+  home path. There is no setting to turn that off, because the redaction is
+  what `public_query` returns and no source is asked with anything else.
+
+  Nothing public left: when the redaction empties a question, no source is
+  asked at all. A DOI goes to the DOI resolver (`source_apis.verify_doi`)
+  and a bare URL to `web_fetch`; anything else is answered with an error
+  saying nothing public was left to send. On the base an emptied query was
+  sent as `q=`/`search=`, which every index answers with arbitrary works.
 
   The bound, stated plainly: this is a redaction of *shapes*, and a name
   spelled as an ordinary word that is not introduced as a supplier still

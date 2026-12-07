@@ -48,6 +48,9 @@ import pytest
 from delfin.agent import search_sources as ss
 from delfin.agent import web_tools as w
 
+from test_a_public_source_receives_only_public_words import (
+    names_private_material)
+
 _CHALLENGE = (b"<html>challenge</html>", "text/html", 202)
 
 #: A question that names a tool AND a real error text, so it is a
@@ -224,7 +227,7 @@ def test_the_oracle_does_not_call_redacted_text_private(text):
     punctuation is reported as private material and the oracle's answer stops
     meaning what it says.
     """
-    assert ss.names_private_material(ss.public_query(text)) is None, text
+    assert names_private_material(ss.public_query(text)) is None, text
 
 
 def test_the_oracle_still_names_what_is_private():
@@ -236,4 +239,4 @@ def test_the_oracle_still_names_what_is_private():
     """
     for private in ("compound DX-4471", "/home/alice/run.py",
                     "alice.beispiel@example.org", "https://intranet.example/x"):
-        assert ss.names_private_material(private), private
+        assert names_private_material(private), private

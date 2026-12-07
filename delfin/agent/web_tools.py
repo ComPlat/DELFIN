@@ -1315,6 +1315,56 @@ def _merge_manuals(query: str, hits: list[dict], timeout_s: int) -> list[dict]:
 
 
 
+def _doi_answer(query: str, doi: str) -> dict:
+    """Answer a DOI question from the resolver instead of from a search.
+
+    ``source_apis.verify_doi`` is DELFIN's one DOI resolver (Crossref). A
+    DOI-shaped question gets that one document -- not a general index's guess
+    at what the words mean. Nothing is sent anywhere except the DOI itself,
+    which the person typed.
+    """
+    try:
+        from .source_apis import verify_doi
+        rec = verify_doi(doi)
+    except Exception as exc:  # the resolver failing is reported, never papered over
+        return {"query": query, "doi": doi, "results": [], "result_count": 0,
+                "error": f"the DOI resolver could not be reached: {exc}"}
+    status = str(rec.get("status") or "")
+    if status != "ok":
+        return {"query": query, "doi": doi, "source": "crossref",
+                "results": [], "result_count": 0,
+                "error": (f"the DOI {doi} could not be resolved "
+                          f"({status or 'no answer'}); no search source was "
+                          "asked, because none of the question is public "
+                          "text a general index could use.")}
+    title = str(rec.get("title") or doi)
+    venue = str(rec.get("journal") or "")
+    year = rec.get("year") or ""
+    snippet = ", ".join(x for x in (venue, str(year)) if x)
+    hit = {"title": title, "url": "https://doi.org/" + doi,
+           "snippet": snippet[:300], "source": "crossref"}
+    return {"query": query, "doi": doi, "source": "crossref",
+            "results": [hit], "result_count": 1}
+
+
+def _url_answer(query: str, url: str) -> dict:
+    """Answer a bare-URL question by fetching the page it names.
+
+    A URL is not a search term, and sending it as ``q=`` asks an index to
+    guess. The page itself is the answer, and ``web_fetch`` already owns the
+    egress decision, the private-address refusal and the payload check for
+    it -- so this routes there instead of opening a second HTTP path.
+    """
+    got = web_fetch(url)
+    if got.get("error"):
+        return {"query": query, "results": [], "result_count": 0,
+                "source": "fetch", "error": str(got["error"])}
+    snippet = " ".join(str(got.get("text") or "").split())[:300]
+    hit = {"title": url, "url": url, "snippet": snippet, "source": "fetch"}
+    return {"query": query, "source": "fetch", "results": [hit],
+            "result_count": 1}
+
+
 def _merged_manuals(query: str, hits: list[dict], timeout_s: int) -> dict:
     """The result fields a caller gets when the manual is merged in.
 
@@ -1361,6 +1411,38 @@ def web_search(query: str, *, max_results: int = 8,
     # and the cache key stay the question the person asked.
     from . import search_sources as _sources
     public = _sources.public_query(query)
+    # Nothing public survived redaction. A source asked with ``q=''`` answers
+    # EVERYTHING (measured 2026-12-07: ``q=`` and ``search=`` went to six
+    # hosts for "DX-4471", and OpenAlex's arbitrary first work came back as
+    # the answer). Two questions have a real answer instead:
+    #   * a DOI is a lookup, not a search -- the resolver knows that one
+    #     document, and asking it leaks nothing the person did not type;
+    #   * anything else has no public text left, and that is said plainly.
+    if not public.strip():
+        # A DOI is the one private-shaped token with a public answer. Asking
+        # the resolver tells nobody anything the person did not type, and it
+        # answers the actual question -- unlike the arbitrary first work an
+        # index returns for ``search=''``.
+        doi = _sources.doi_subject(query)
+        if doi:
+            return _doi_answer(query, doi)
+        # A bare URL has a source of its own too: the page it names.
+        bare = query.strip()
+        if bare.lower().startswith(("http://", "https://")):
+            return _url_answer(query, bare)
+        return {"query": query, "results": [], "result_count": 0,
+                "error": ("nothing public was left to send: every word of "
+                          "this question is a private shape (a path, a host, "
+                          "an identifier or a quotation), so no search source "
+                          "was asked. Ask with the scientific words -- the "
+                          "method, the material, the error message -- and "
+                          "leave out file names, host names and sample codes.")}
+    if _sources.is_doi_announcement(public):
+        # "doi 10.1021/…" keeps the word "doi": what survives is how a DOI is
+        # ANNOUNCED, not public text a general index could use.
+        doi = _sources.doi_subject(query)
+        if doi:
+            return _doi_answer(query, doi)
     keyed_hits, keyed_source, keyed_error = _keyed_search(public, max_results, timeout_s)
     if keyed_hits:
         return {"query": query, "results": keyed_hits, "source": keyed_source,
@@ -1576,6 +1658,12 @@ def web_search(query: str, *, max_results: int = 8,
 
     out = {"query": query, "results": hits, "result_count": len(hits),
            "source": source}
+    if public != " ".join(query.split()):
+        # The model is told what actually went out whenever that is not the
+        # question it wrote: on the base the result said nothing about it, and
+        # a caller reading only ``query`` would believe the whole question was
+        # searched (the fallback note said so in as many words).
+        out["sent_query"] = public
     note = ""
     if narrowed:
         # Why the web search had nothing to give, as it told us: a refusal
@@ -1584,13 +1672,21 @@ def web_search(query: str, *, max_results: int = 8,
             why = ("The full web search was not available (the search "
                    "engine refused automated requests)")
         elif _said_empty:
-            why = "The web search found nothing for the whole query"
+            why = ("The web search found nothing for the text that was sent"
+                   if public != " ".join(query.split())
+                   else "The web search found nothing for the whole query")
         elif status:
             why = "The web search's result page could not be read"
         else:
             why = "The web search returned no results"
         out["searched_for"] = narrowed
-        note = (f"Nothing matched the whole query; these results are for "
+        # The note says exactly what was searched. On the base it claimed the
+        # whole query had been, while ``public_query`` had already removed the
+        # private shapes from it -- so a model that wrote "the search found
+        # nothing about compound DX-4471" had been told something untrue.
+        subject = ("the whole query" if public == " ".join(query.split())
+                   else f"only the public part of the question ({public!r})")
+        note = (f"Nothing matched {subject}; these results are for "
                 f"{narrowed!r}. {why}, so these come from "
                 + {"openalex": "OpenAlex", "wikipedia": "Wikipedia"}.get(
                     source, "Wikipedia and OpenAlex") + ".")

@@ -243,14 +243,89 @@ def error_query(text: str) -> str:
     quoted message wins (it is what the person copied); otherwise the content
     words are narrowed to the ones that say what went wrong, capped so the
     query stays short enough for a search that ranks by relevance.
+
+    What it returns is REDACTED here, once, because this string is what every
+    narrowed source is asked (`github_issue_search`, Stack Exchange, the
+    metasearch) and the callers pass it straight on. Measured 2026-12-07: the
+    quoted message "invalid geometry in /home/alice/work/mol.xyz" reached both
+    Stack Exchange and GitHub's issue search with the path in it.
     """
     if not carries_error_text(text):
         return ""
     quoted = error_text(text)
     if quoted:
-        return quoted
+        return _drop_identity(quoted)
     words = [w for w in terms(text) if w in ERROR_WORDS or w in MESSAGE_WORDS]
-    return " ".join(words[:6])
+    return _drop_identity(" ".join(words[:6]))
+
+
+def _drop_identity(text: str) -> str:
+    """*text* with every shape ``_identity_hits`` names removed.
+
+    The second caller of that one decision, so the quoted error text and the
+    question cannot disagree about what a path or a host name is.
+    """
+    out = str(text or "")
+    for hit in sorted(_identity_hits(out), key=len, reverse=True):
+        out = out.replace(hit, " ")
+    return " ".join(out.split())
+
+
+def doi_in(text: str) -> str:
+    """The DOI a question is about, or "".
+
+    A DOI is the one private-shaped token with a public answer: it names a
+    published document, so resolving it tells no third party anything the
+    person did not type. ``source_apis`` already owns the definition of what
+    a DOI is (``_normalise_doi`` / ``_DOI_RE``) and the resolver that answers
+    it; this finds the bare form inside a sentence and hands it back
+    normalised, rather than restating the pattern.
+    """
+    try:
+        from .source_apis import _DOI_RE, _normalise_doi
+    except Exception:  # best-effort: no DOI route; the question is answered as "nothing to send"
+        return ""
+    for token in str(text or "").split():
+        candidate = _normalise_doi(token.strip(".,;:()[]<>\"'"))
+        if candidate and _DOI_RE.match(candidate):
+            return candidate
+    return ""
+
+
+def doi_subject(text: str) -> str:
+    """The DOI that IS the question, or "".
+
+    A DOI is resolved rather than searched only when nothing else in the
+    question is public text a general index could use: "doi 10.1021/…" and a
+    bare DOI qualify, and "the barrier height of 10.1021/…" does not, because
+    that sentence is asking about the document's content and deserves a
+    search of its own words. The residue is judged by ``public_query``
+    itself, so this cannot disagree with what would have been sent.
+    """
+    doi = doi_in(text)
+    if not doi:
+        return ""
+    rest = " ".join(str(text or "").replace(doi, " ").split())
+    residue = public_query(rest)
+    if residue and not is_doi_announcement(residue):
+        return ""
+    return doi
+
+
+#: The words that ANNOUNCE a DOI or wrap it in a URL, rather than saying
+#: anything a search engine could use. "doi 10.1021/…" keeps the first one.
+_DOI_ANNOUNCEMENT_RE = re.compile(r"^(?:doi|dx|https?|org)$", re.IGNORECASE)
+
+
+def is_doi_announcement(text: str) -> bool:
+    """Whether *text* is only how a DOI was announced, not question text.
+
+    True for ``"doi"``, ``"DOI"`` and an empty string. False as soon as one
+    real word survives, which is what keeps "the barrier height of 10.1021/…"
+    an ordinary question.
+    """
+    words = str(text or "").split()
+    return all(_DOI_ANNOUNCEMENT_RE.match(w) for w in words)
 
 
 # -- what a public source may receive ------------------------------------------
@@ -283,19 +358,66 @@ def error_query(text: str) -> str:
 #: person writes "compound DX-4471", "batch 7", "sample 12-A" this way.
 _ID_LABELS = frozenset("""
 batch charge compound compounds crystal crystals experiment job ligand ligands
-lot molecule molecules project run sample samples set series structure system
+lot molecule molecules project run sample samples series
 """.split())
 #: A token whose shape is an identifier and not a word: ``DX-4471``,
-#: ``DX4471``, ``AB_1234``, ``m1234``, ``7A3F-09``, ``2024-12-06``.
+#: ``DX4471``, ``AB_1234``, ``m1234``, ``7A3F-09``, ``2024-12-06``. The letter
+#: class is not ``[A-Za-z]``: an identifier written in another script
+#: (``ДХ-4471``) is the same identifier, and it travelled on the base because
+#: only ASCII was recognised (measured 2026-12-07).
 _ID_TOKEN = re.compile(
     r"^(?:"
-    r"[A-Za-z]{1,4}[-_]?\d{2,}[A-Za-z0-9_-]*"        # DX-4471, dx4471, ab_12
-    r"|\d{2,}[A-Za-z]{1,4}[-_]?\d*"                   # 12-A, 2024ab
+    r"[^\W\d_]{1,4}[-_]?\d{2,}[^\W_]*"                # DX-4471, dx4471, ДХ-4471
+    r"|\d{2,}[^\W\d_]{1,4}[-_]?\d*"                   # 12-A, 2024ab
     r"|\d{4}-\d{2}-\d{2}"                             # a date
     r")$")
 #: A path or a location on somebody's machine. Any token with a separator in
 #: it that survives ``terms`` is split there first, so this reads the raw text.
+#: ``_PLAIN_PATH_RE`` is the same idea for the shapes the base regex missed:
+#: a bare ``dir/file`` with no leading slash, ``./x`` and ``file:///…``
+#: (measured 2026-12-07: all three reached every general index).
 _PATH_TOKEN = re.compile(r"(?:^|[\s\"'(])(/|~[/\\]|[A-Za-z]:\\|\.\./)\S+")
+_PLAIN_PATH_RE = re.compile(
+    r"(?:^|[\s\"'(])"                       # start, or after a delimiter
+    r"(?:file://)?"
+    r"(?:\.{0,2}/|[A-Za-z0-9_.-]+/)"        # ./x, ../x, /x, dir/x
+    r"\S*")
+#: A token ending in a file extension is a name on somebody's disk, not a
+#: search word: ``run_DX4471_final.inp``, ``mycomplex_ru_secret.out``. The
+#: extension list is short and closed on purpose -- a general "anything.dot"
+#: would eat ``def2-TZVP`` style method names.
+_FILE_NAME_RE = re.compile(
+    r"\S+\.(?:inp|out|xyz|log|err|gbw|bas|pot|hess|engrad|pdb|mol2|sdf|"
+    r"csv|dat|json|yaml|yml|toml|sh|py|ipynb|txt|pdf|docx)\b",
+    re.IGNORECASE)
+#: A host name or an IP where the user's job ran: a dotted quad, a FULL dotted
+#: host name (``hpc01.university.edu``, not ``kit.edu`` out of the middle of
+#: it -- that left ``hpc01.`` behind), a ``<name>-node07`` machine, and
+#: a bare ``node07``.
+_HOST_TOKEN_RE = re.compile(
+    r"\b\d{1,3}(?:\.\d{1,3}){3}\b"                            # IPv4
+    r"|\b(?:[A-Za-z][A-Za-z0-9-]*\.)+(?:edu|com|org|net|de|uk|fr|ch|at|nl"
+    r"|eu|io|gov|info|biz|local|lan|internal)\b"              # an FQDN
+    r"|\b[A-Za-z][A-Za-z0-9]*(?:[-_.][A-Za-z0-9]+)*[-_.]"
+    r"(?:node|gpu|cpu|login)\d*\b"                            # cluster-node07
+    r"|\b(?:node|gpu|cpu|login)[-_.]?\d{2,}\b")               # node07
+#: A lab label written onto the identifier: ``batch7``, ``sample12``. The
+#: spaced form is handled by ``_ID_LABELS``; this is the same word without the
+#: space, which no separator rule can see.
+_LABEL_ID_RE = re.compile(
+    r"^(?:batch|sample|compound|project|run|job|lot|series|crystal|experiment"
+    r"|ligand|molecule|charge)\d+$", re.IGNORECASE)
+#: The first half of a SPACED identifier: ``DX`` in "DX 4471", and the same
+#: written in another script (Cyrillic capitals). A short code that is not a
+#: word: ASCII capitals, or letters outside ASCII at all, optionally with a
+#: trailing hyphen. Deliberately NOT "any two to six letters": that matched
+#: every ``vs``, ``for`` and ``of`` in a chemistry question and ate the word
+#: after it (measured 2026-12-07 on the second version of this pattern).
+_LABEL_CODE_RE = re.compile(r"^(?:[A-Z]{2,6}|[^\x00-\x7F]{2,6})-?$")
+#: A SMILES string: no spaces, at least six atom/ring characters, and at least
+#: one double (``=``) or triple (``#``) bond. The double-bond requirement is
+#: what keeps ``B3LYP-D3(BJ)`` out: a method name has parentheses but no bond.
+_SMILES_RE = re.compile(r"(?<![\w=#])[A-Za-z0-9@+\-\[\]()=#$]{6,}(?![\w=#])")
 _URL_TOKEN = re.compile(r"\bhttps?://\S+|\bwww\.\S+", re.IGNORECASE)
 _EMAIL_TOKEN = re.compile(r"\b[\w.+-]+@[\w-]+\.[\w.-]+\b")
 #: A preposition that says where a labelled thing CAME FROM. The word after it
@@ -306,6 +428,129 @@ _EMAIL_TOKEN = re.compile(r"\b[\w.+-]+@[\w-]+\.[\w.-]+\b")
 _NAMING_PREPOSITIONS = frozenset({
     "from", "of", "by", "bei", "von", "fuer", "for", "at",
 })
+
+
+# -- the science a question is about -------------------------------------------
+#
+# An identifier and a method name have the same SHAPE: ``DX-4471`` and
+# ``B97-3c`` are both letters, a separator and digits, and so are ``M06-2X``
+# and ``wB97X-D4``. Dropping by shape alone therefore deleted the subject of
+# nine of fifteen realistic questions (measured 2026-12-07:
+# "wB97X-D3 vs B3LYP for excited states" -> "vs B3LYP states",
+# "M06-2X for thermochemistry" -> "", "UiO-66 CO2 adsorption" ->
+# "CO2 adsorption").
+#
+# So a token that DELFIN itself knows as a functional, a basis set or a
+# material is never an identifier, whatever its shape. The first two come from
+# the tables the CONTROL validator already keeps -- reused rather than
+# restated, so a new functional is known here the day it is known there. The
+# normalisation is that module's own rule (``re.sub(r"[-_\s]", "", lower)``),
+# which is why ``M06-2X`` and ``M062X`` both resolve.
+_MATERIAL_NAMES = frozenset("""
+UiO-66 UiO-67 UiO-68 MIL-53 MIL-100 MIL-101 MIL-125 MIL-140 ZIF-8 ZIF-67
+HKUST-1 MOF-5 MOF-74 PCN-222 PCN-224 NU-1000 C60 C70 C84 graphene fullerene
+fullerenes nanotube porphyrin phthalocyanine MOF MOFs COF COFs
+""".split())
+
+
+def _normalise_vocab(name: str) -> str:
+    """The lookup key for a method name: lower case, separators removed."""
+    return re.sub(r"[-_\s]", "", str(name).lower())
+
+
+_VOCABULARY: Optional[frozenset[str]] = None
+
+
+def _science_vocabulary() -> frozenset[str]:
+    """Every functional, basis set and material name DELFIN knows, normalised.
+
+    Read once, lazily: ``control_validator`` is a configuration module and
+    importing it at this module's import time would put it in the path of
+    every search. ``except ImportError`` is not used -- a table that cannot be
+    read is a reason to say so, not to quietly drop the science the tables
+    exist to protect.
+    """
+    global _VOCABULARY
+    if _VOCABULARY is None:
+        from delfin.common import control_validator as _cv
+        names = set(_MATERIAL_NAMES)
+        names.update(_cv.ORCA_FUNCTIONALS)
+        names.update(_cv.ORCA_BASIS_SETS)
+        _VOCABULARY = frozenset(_normalise_vocab(n) for n in names)
+    return _VOCABULARY
+
+
+def is_science_word(token: str) -> bool:
+    """Whether *token* names a method, basis set or material DELFIN knows.
+
+    The one question that keeps an identifier-shaped method name from being
+    mistaken for a compound code.
+    """
+    core = str(token or "").strip("\"'`(),;:")
+    if not core:
+        return False
+    return _normalise_vocab(core) in _science_vocabulary()
+
+
+def _identity() -> dict:
+    """Home, account and machine name of the user this process runs as.
+
+    Delegated to ``api_client._identity_for_commit_texts`` rather than read
+    again here: the commit-text rule and this one must agree on who the user
+    is, and a second reader is a second answer. Empty on any failure -- an
+    unknown identity must not silence the search, and the shapes below still
+    apply without it.
+    """
+    try:
+        from .api_client import _identity_for_commit_texts
+        return dict(_identity_for_commit_texts())
+    except Exception:  # best-effort: the shape patterns below still redact; no identity is assumed
+        return {}
+
+
+def _identity_hits(text: str) -> list[str]:
+    """Every shape in *text* that belongs to one person or one machine.
+
+    The ONE place this is decided, for the question and for the quoted error
+    text alike. It reuses ``output_guard.home_paths_in`` for what that
+    function already knows (home paths, the account name, the host name) and
+    adds the shapes it does not: a bare ``dir/file``, ``./x``, ``file://``,
+    a file name with an extension, an FQDN/IP and a compute-node name.
+
+    Nothing that names a method, a basis set or a material is returned, so a
+    caller can drop every hit without losing the science of the question.
+    """
+    s = str(text or "")
+    if not s:
+        return []
+    who = _identity()
+    hits: list[str] = []
+    try:
+        from .output_guard import home_paths_in
+        hits.extend(home_paths_in(s, home=who.get("home", ""),
+                                  account=who.get("account", ""),
+                                  host=who.get("host", "")))
+    except Exception:  # best-effort: the shapes below still redact; the home-path pass is not the only one
+        pass
+    for pattern in (_PATH_TOKEN, _PLAIN_PATH_RE, _FILE_NAME_RE,
+                    _HOST_TOKEN_RE):
+        hits.extend(m.group(0).strip("\"'`()[],;")
+                    for m in pattern.finditer(s))
+    out: list[str] = []
+    for hit in hits:
+        hit = hit.strip()
+        if not hit or hit in out:
+            continue
+        if is_science_word(hit):
+            continue
+        out.append(hit)
+    # A SMILES is the user's geometry, not a search term -- unless they asked
+    # to search for it. A method name has a bond-free spelling (``B3LYP-D3(BJ)``
+    # carries no ``=``/``#``), which is what keeps it out of this pattern.
+    out.extend(m.group(0) for m in _SMILES_RE.finditer(s)
+               if any(c in m.group(0) for c in "=#")
+               and not is_science_word(m.group(0)))
+    return out
 
 
 def public_query(query: str, *, narrowed: Optional[str] = None,
@@ -343,12 +588,36 @@ def public_query(query: str, *, narrowed: Optional[str] = None,
     is not distinguishable from a word (see ``docs/SECURITY_MODEL.md``).
     """
     if host == "code":
+        # A code host is asked with the redacted question too, and not with a
+        # vocabulary alone: "pandas groupby sum returns wrong column" reached
+        # ``api.github.com/search/repositories`` as ``pandas`` (measured
+        # 2026-12-07), which ranks a library above the question. The gate that
+        # decides WHETHER to ask a code host stays where it is (the caller);
+        # what to ask it is the same decision as for every other source.
+        redacted = public_query(query)
+        if redacted:
+            return redacted
         words = [w for w in terms(query)
                  if w in CODE_WORDS or w in CODE_QUESTION_WORDS
                  or w in ERROR_WORDS or w in TOOL_WORDS]
         return " ".join(dict.fromkeys(words))
     if narrowed is not None:
-        return narrowed
+        # The caller narrowed to words the source has to answer. It is still
+        # redacted: the quoted message an error question narrows to can carry
+        # a path ("invalid geometry in /home/alice/work/mol.xyz"), and that
+        # text went to Stack Exchange and GitHub verbatim (measured 2026-12-07).
+        return _redact(narrowed)
+    return _redact(query)
+
+
+def _redact(query: str) -> str:
+    """*query* with the shape of private text removed, science kept.
+
+    The one redaction every public source's text goes through -- the question
+    and the narrowed error text alike. Split out of ``public_query`` so the
+    ``narrowed`` path could not stay unredacted (it did, and a path in a
+    quoted message travelled with it).
+    """
     text = " ".join(str(query or "").split())
     if not text:
         return ""
@@ -356,23 +625,53 @@ def public_query(query: str, *, narrowed: Optional[str] = None,
     # error message, and then it is what ``error_query`` returns above; a
     # quoted compound or project name does not leave at all.
     out = _QUOTED.sub(lambda m: (m.group(0) if error_words(m.group(1)) else ""), text)
+    # A URL first: it CONTAINS a path, so removing paths first cut a DOI
+    # resolver link (``doi.org`` plus the identifier) into "https:// /10.1021/…"
+    # and left the pieces in the query (measured 2026-12-07). Whole URLs,
+    # then the shapes.
     out = _URL_TOKEN.sub(" ", out)
     out = _EMAIL_TOKEN.sub(" ", out)
-    out = _PATH_TOKEN.sub(" ", out)
+    # Every path, host, file name and account name -- from the one function
+    # that decides that, so a shape added there is redacted here too.
+    out = _drop_identity(out)
+
     kept: list[str] = []
     dropped_label = False
     #: Whether the identifier this question names has been seen. The naming
-    #: preposition is only meaningful after it: "compound DX-4471 ... from
-    #: Novartis" names a customer, while "energy of caffeine" names a subject
-    #: and must keep its preposition.
+    #: preposition is only meaningful directly after it: "compound DX-4471 ...
+    #: from Novartis" names a customer, while "energy of caffeine" names a
+    #: subject and must keep its preposition.
     saw_identifier = False
     drop_name = False
-    for raw in out.split():
+    words = out.split()
+    skip_digits = False
+    for i, raw in enumerate(words):
         # Surrounding QUOTES only: a method name keeps its parentheses, so
         # "B3LYP-D3(BJ)" travels whole rather than as "B3LYP-D3(BJ".
         core = raw.strip("\"'`")
         low = core.lower()
         if not core:
+            continue
+        if skip_digits:
+            # The second half of a spaced identifier ("DX 4471", "ДХ-4471
+            # written as two tokens"): the number belongs to the code before
+            # it, whether or not it is hyphenated.
+            skip_digits = False
+            if core.strip("-").isdigit():
+                saw_identifier = True
+                continue
+        # A method, a basis set or a material is never an identifier, whatever
+        # its shape. Checked first, and it also clears a pending label so
+        # "compound B97-3c" does not eat the method name.
+        if is_science_word(core):
+            dropped_label = False
+            drop_name = False
+            saw_identifier = False
+            kept.append(core)
+            continue
+        # ``batch7`` / ``sample12``: the label and the number as one token.
+        if _LABEL_ID_RE.match(core):
+            saw_identifier = True
             continue
         if dropped_label and (low in _ID_LABELS or any(c.isdigit() for c in core)):
             # "batch 7", "sample 12-A", "compound DX-4471": the token after
@@ -380,10 +679,34 @@ def public_query(query: str, *, narrowed: Optional[str] = None,
             dropped_label = False
             saw_identifier = True
             continue
+        if dropped_label:
+            # A label followed by a NAME rather than a number: "project
+            # Falcon", "ligand bipy". The word names the thing the label
+            # introduces, and it is spelled as an ordinary word -- so no
+            # pattern sees it, but the position does. Measured 2026-12-07:
+            # "project Falcon geometry failed" reached DuckDuckGo, OpenAlex
+            # and both Wikipedias with "Falcon" in it.
+            dropped_label = False
+            saw_identifier = True
+            continue
+        # ``DX 4471``: a short capitalised or non-Latin code, and the NUMBER
+        # that follows it as the next token. Both halves are required, or
+        # ``ORCA TDDFT nroots`` would look like a code followed by a word and
+        # lose ``ORCA`` (measured 2026-12-07, caught by the existing control
+        # that a tool name survives).
+        if (_LABEL_CODE_RE.match(core) and i + 1 < len(words)
+                and words[i + 1].strip("\"'`").strip("-").isdigit()):
+            saw_identifier = True
+            skip_digits = True
+            continue
         dropped_label = low in _ID_LABELS
         if _ID_TOKEN.match(core):
             saw_identifier = True
             continue
+        # The naming preposition only ever took the word directly after the
+        # identifier. On the base it also fired on a later word: "BP86 vs PBE0
+        # for spin states of iron" lost "spin" because "BP86" looked like an
+        # identifier and "for" looked like the preposition after it.
         if saw_identifier and low in _NAMING_PREPOSITIONS:
             drop_name = True
             continue
@@ -395,8 +718,10 @@ def public_query(query: str, *, narrowed: Optional[str] = None,
             # batch 7" becomes "failed invalid geometry compound batch", which
             # is the search a general index needs and names nobody.
             drop_name = False
+            saw_identifier = False
             continue
         drop_name = False
+        saw_identifier = False
         kept.append(core)
     if not kept:
         # Nothing survives redaction. An empty ``q`` finds everything, so a
@@ -405,25 +730,12 @@ def public_query(query: str, *, narrowed: Optional[str] = None,
     return " ".join(kept)
 
 
-def names_private_material(query: str) -> Optional[str]:
-    """Why *query* still carries something that belongs to one person, or None.
-
-    The check the tests and a future caller hold a source to: a word this
-    function names must not appear in any URL a public source receives. It is
-    derived from the same tables as ``public_query`` so the two cannot say
-    different things.
-    """
-    for token in str(query or "").split():
-        core = token.strip(".,;:!?()[]{}\"'`")
-        if not core:
-            continue
-        if _ID_TOKEN.match(core):
-            return f"an identifier-shaped token ({core[:40]!r})"
-        if _URL_TOKEN.search(core) or _EMAIL_TOKEN.search(core):
-            return f"an address or URL ({core[:40]!r})"
-        if _PATH_TOKEN.search(core):
-            return f"a path ({core[:40]!r})"
-    return None
+#: REMOVED 2026-12-07 (wave w227): ``names_private_material`` lived here as a
+#: TEST ORACLE and was called by nothing in the product -- a second decision
+#: about what is private, able to disagree with ``public_query``'s. It now
+#: lives in ``tests/test_a_public_source_receives_only_public_words.py``, built
+#: from the same tables, which is where an oracle belongs. The ledger row in
+#: ``tests/fixtures/unmounted_capabilities.txt`` went with it.
 
 
 
