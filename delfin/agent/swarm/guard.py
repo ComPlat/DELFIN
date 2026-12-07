@@ -589,6 +589,12 @@ def _tick(start_tasks: bool) -> dict:
         for run in wave.runs():
             did["runs"][run] = {"events": wave.observe(run)}
         did["held"] = flag.read_text().strip()
+        # Said, not left blank: a pass that judged nothing on purpose has to
+        # be distinguishable from one with nothing to judge. The rule itself
+        # is ``capacity.held`` -- the same one ``decide`` refuses on -- so the
+        # tick's answer and the decision's cannot disagree about whether this
+        # swarm is stopped.
+        did["capacity"] = _capacity_it(members=[], outside="")
         return did
     why = outside_envelope()
     members = wave.live_members()
