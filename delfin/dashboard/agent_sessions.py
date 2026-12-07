@@ -77,6 +77,7 @@ def login_node_refusal(open_here: int, *, kind: Optional[str] = None,
     if on_host is None:
         try:
             import socket
+
             from delfin.agent import session_presence
             me = socket.gethostname().split(".")[0]
             on_host = sum(1 for r in session_presence.open_sessions()
@@ -1584,7 +1585,9 @@ def _folders_like(typed: str) -> list[str]:
 
 #: The sidecar a session worktree carries (delfin.agent.session_worktree,
 #: which makes the tree; read below by read_worktree_sidecar).
-from delfin.agent.session_worktree import WORKTREE_SIDECAR as _WORKTREE_SIDECAR  # noqa: E402
+from delfin.agent.session_worktree import (
+    WORKTREE_SIDECAR as _WORKTREE_SIDECAR,  # noqa: E402
+)
 
 
 def _write_worktree_sidecar(info) -> None:
@@ -2615,7 +2618,7 @@ class RunningPanel:
         for sid in [s for s in self._rows if s not in seen_ids]:
             row = self._rows.pop(sid, None)
             for widgets_of in (self.buttons, self.stops, self.confirms,
-                               self.confirm_yes, self.confirm_no):
+                                 self.confirm_yes, self.confirm_no):
                 widgets_of.pop(sid, None)
             # The row is the panel's own: nobody else hands it out, so it is
             # closed here, where it is forgotten.
@@ -3043,6 +3046,7 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
             # closes; off, it ends with its last one. Said over the host
             # link, so this dashboard's own connection does not hold it.
             import time as _time
+
             from delfin.dashboard import kept_agent_sessions as K
             rec["kept"] = on
             rec["keep_sent"] = (on, _time.monotonic() + 5.0)
@@ -3541,6 +3545,7 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
         if via is None:
             return False
         import time as _time
+
         from delfin.dashboard import live_sessions as LS
         live["retry_at"] = _time.monotonic() + _RECONNECT_S
         try:
@@ -3846,6 +3851,7 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
         True: let go and saved; False: not saved in time (said); None: the
         service refused the stop (said)."""
         import time as _time
+
         from delfin.dashboard import live_sessions as LS
         client = live["client"]
         try:
@@ -4178,6 +4184,7 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
         ordinary not-running row when it turns out to be nowhere, or open in
         a dashboard that is still open."""
         import time as _time
+
         from delfin.dashboard import kept_agent_sessions as _K
         from delfin.dashboard import live_sessions as LS
         sid = rec["session_id"]
@@ -4280,6 +4287,7 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
         loaded from its record once it ended where it ran (not kept). Until
         then its line says what happens (_transit_line)."""
         import time as _time
+
         from delfin.dashboard import kept_agent_sessions as _K
         from delfin.dashboard import live_sessions as LS
         for rec in [r for r in sessions if r.get("live") and r.get("into_chat")]:
@@ -5118,6 +5126,9 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
             workdir_box.value = path
         finally:
             view["browser_sets"] = False
+        # No suggestion list is cleared here: a click on a row keeps the
+        # list above it, so the second click of a double-click lands on
+        # the row the first one did.
         _mark_selected()
 
     def _choose_row(button, path: str) -> None:
@@ -5192,6 +5203,8 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
             c.on_click(lambda _b, _p=where: _browse(_p))
             bar.append(c)
         folder_up.disabled = shown["up"] is None
+        # The crumbs are built for this bar alone; folder_go is on the page
+        # either way and is kept by the swap.
         replace_children(folder_bar, tuple(bar) + (folder_go,))
         reveal = ""
         if came_from and came_from.startswith(shown["path"].rstrip(os.sep) + os.sep):
