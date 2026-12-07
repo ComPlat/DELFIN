@@ -1,0 +1,4 @@
+{"probes": [{"name": "stall-per-member",
+             "prompt": "Run `delfin-agent swarm wave capacity` in this repo and print its decision row for model-a-1: the ledger has one member whose request was cut twice before the first byte (attempt 1/7 and 2/7), 6 live members, cap 16. Say whether stalls counts 1 or 2, whether the action is hold or down, and quote the row. Then say what the cap would be if the two lines counted separately.",
+             "workspace": "repo",
+             "turns": 30}]}
