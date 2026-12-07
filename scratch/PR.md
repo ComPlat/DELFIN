@@ -1,4 +1,4 @@
-# cst integration: a stall counts once per member, and a stop is never measured afterwards — SHOULD LAND (one patch still needs applying by a person)
+# cst integration: a stall counts once per member, and a stop is never measured afterwards — SHOULD LAND on the suite evidence; the real-run probe did NOT confirm it (both sides recorded errors, below) — that result is stated, not hidden
 
 Integrator run for package cst (rework of draft PR #1101). Base: `origin/land/w204`
 = `f67621580`, merged with origin/main, untouched at control time. Branch:
@@ -208,3 +208,34 @@ control output for the failed invariant suites (batch A + B above).
 
 Base for all control runs: `f67621580` (`origin/land/w204`, tree
 clean, no uncommitted edits — the untouched tree of step 1).
+
+## Real-run judgment (resumed turn, runs made outside the cage)
+
+Prediction written before the runs (above): base says stalls 2 / down,
+branch says stalls 1 / hold. **Neither side reached the row — the probe
+pair is a refusal, not a confirmation and not a contradiction.**
+
+| probe / side | stop | calls | what actually happened |
+|---|---|---|---|
+| stall-per-member / base | timeout (run budget 110%) | 19 | The `delfin-agent` launcher resolved to a mismatched checkout (`/tmp/delfin-realrun-code-…/base`) and raised `ModuleNotFoundError: delfin.tools`; no CLI row captured. The model then derived the row by reading `measure()`/`decide()` in `delfin/agent/swarm/capacity.py` directly — directionally the predicted base answer (stalls 2), but its own `[verify]` caveat marks the figures unsupported |
+| stall-per-member / branch | done | 2 | The product entry point `delfin-agent swarm wave capacity` was refused by the bash gate (`mode=default`, not on the auto-allow list); the model declined to guess the row and did not route around the refusal — it asked for the permission instead. No row |
+
+What the pair shows: the change was NOT reached through the product on
+either side, so the prediction stays unconfirmed — an instrument result
+(environent/permission), not a package defect. Two defects the runs did
+show, both outside this branch's diff:
+
+1. **Launcher checkout mismatch (base side):** the installed
+   `delfin-agent` executes code from a `/tmp` copy that lacks
+   `delfin.tools`. Fix is in the runner's launcher resolution, not in
+   this package. I did not fix it: it is not in the files this package
+   names (rule 15), and any fix would itself be untested by a real run.
+2. **Probe permission (branch side):** the gate refused
+   `delfin-agent swarm wave capacity` for a probe running under a fresh
+   HOME. so the entry point could not execute. Fix belongs to the real-run
+   harness (pre-grant the pattern for probe turns), again outside this
+   branch.
+
+No code change was made for these, so none carries a false green: the
+branch's commits are unchanged, and the suite evidence for the package
+is untouched by this turn.
