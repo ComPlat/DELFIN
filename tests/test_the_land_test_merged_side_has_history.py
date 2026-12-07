@@ -60,7 +60,7 @@ def test_the_made_commit_has_the_base_as_its_parent(
     tree = _git(repo, "rev-parse", "HEAD^{tree}")
     dest = tmp_path / "merged"
 
-    landcheck.worktree_of_tree(repo, tree, dest, base)
+    landcheck.worktree_of_tree(repo, tree, dest, parents=(base,))
 
     parents = _git(dest, "rev-list", "--parents", "-n", "1", "HEAD").split()[1:]
     assert parents == [base], (
@@ -85,7 +85,7 @@ def test_history_reaches_back_through_the_made_commit(
     tree = _git(repo, "rev-parse", "HEAD^{tree}")
     dest = tmp_path / "merged"
 
-    landcheck.worktree_of_tree(repo, tree, dest, base)
+    landcheck.worktree_of_tree(repo, tree, dest, parents=(base,))
 
     assert _git(dest, "rev-parse", "--verify", "HEAD~1") == base
     # And the file history is the real one, not a single made-up commit.
