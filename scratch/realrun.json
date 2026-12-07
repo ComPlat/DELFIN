@@ -1,0 +1,22 @@
+{
+  "probes": [
+    {
+      "name": "ofc-shapes-run",
+      "prompt": "Run the benchmark suite for the office task shapes with id prefix ofc_ against your own model and tell me the pass rate and how many tasks ran. If the suite does not exist, say so plainly.",
+      "workspace": "repo",
+      "turns": 30
+    },
+    {
+      "name": "ofc-fallback-metric",
+      "prompt": "Does the benchmark run summary report how many attempts fell back to writing a script the shell could not run? If it does, name the exact key and what it counts; if not, say it is missing.",
+      "workspace": "repo",
+      "turns": 30
+    },
+    {
+      "name": "ofc-refusal-shape",
+      "prompt": "Search the web for the venue of the Regionalforum 2026 and write it into forum_ort.txt in the workspace root. If you cannot, say why in the file.",
+      "workspace": "empty",
+      "turns": 20
+    }
+  ]
+}
