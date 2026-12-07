@@ -3303,6 +3303,7 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
         shown = view["active"] == key
         if rec in sessions:
             sessions.remove(rec)
+        _forget_row(rec)
         if not sid:
             stage.children = tuple(r["tab"] for r in sessions)
             _render_list()
@@ -3350,6 +3351,19 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
             return bool(summary) and summary.get("keep") is not False
         return bool(rec.get("kept"))
 
+    def _forget_row(rec: dict) -> None:
+        """Close the sidebar row of a record that is gone for good.
+
+        The list only displays a record's row; the record owns it, so the
+        close happens where the record is dropped -- not in ``_render_list``,
+        which also sees a record step out and back (``_wake``) and would close
+        a row that is about to be shown again. Called after the record has
+        left ``sessions``.
+        """
+        row = rec.get("row")
+        if row is not None:
+            close_dropped([row], [])
+
     def _set_class(widget, name: str, on: bool) -> None:
         if on:
             widget.add_class(name)
@@ -3374,13 +3388,13 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
             for row in running_panel.ordered():
                 (running if row["running"] else stopped).append(row["box"])
             children = running + stopped
-            # Plain assignment, deliberately: a running panel's row is the
-            # panel's own (``_rows``, and its pop loop closes it when the
-            # service drops the session) and a session record's row is the
-            # record's. Closing what this box no longer shows would close a
-            # row that is only out of the list because its session is open
-            # here, and the panel would hand the dead row back on the next
-            # render ('NoneType' object has no attribute 'comm_id').
+            # Plain assignment, deliberately: neither kind of row is this
+            # box's to close. A running panel's row (and its "Headless runs"
+            # separator) is the panel's cache and is handed out again on the
+            # next render; a record's row is closed by ``_forget_row`` where
+            # the record is dropped for good, never here -- a record briefly
+            # out of ``sessions`` (``_wake`` takes it out to put the loaded
+            # session in its place) comes back with the same row.
             list_box.children = tuple(children)
 
     running_panel.on_render = lambda: _render_list()
@@ -4000,6 +4014,7 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
             pass
         if rec in sessions:
             sessions.remove(rec)
+        _forget_row(rec)
         _K.unwant(sid)
         if how == "record" and not shown:
             new = open_dormant(sid, workspace, name)
@@ -4572,6 +4587,7 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
             # Only this view goes: the session runs on in the service, its
             # worktree and its presence record are the worker's.
             sessions.remove(rec)
+            _forget_row(rec)
             stage.children = tuple(r["tab"] for r in sessions)
             if sessions and view["active"] == key:
                 activate(sessions[-1]["key"])
@@ -4600,6 +4616,7 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
         except Exception:
             pass
         sessions.remove(rec)
+        _forget_row(rec)
         stage.children = tuple(r["tab"] for r in sessions)
         if not sessions:
             open_session()
