@@ -19,9 +19,27 @@ from delfin.gibbs_profile.types import GibbsProfileError
 
 
 def _stub_neighbours(monkeypatch):
+    """Each neighbour module is stubbed with the names cli.py imports, so
+    the CLI's own contract (exit codes, printed refusals) is what runs."""
+    def _discover(root):
+        return ()
+
+    def _build(route, records, allow_missing=False):
+                                    raise GibbsProfileError("stubbed refusal")
+
     for name in ("discover", "route_io", "energies", "analysis"):
-        monkeypatch.setitem(sys.modules, "delfin.gibbs_profile." + name,
-                                types.ModuleType(name))
+        mod = types.ModuleType(name)
+        if name == "discover":
+                                                mod.discover_records = _discover
+        elif name == "energies":
+                                        mod.build_profile = _build
+        elif name == "route_io":
+            mod.load_route = lambda path: None
+            mod.dump_route = lambda route, path: path
+            mod.propose_route = lambda records, root, title="": None
+        elif name == "analysis":
+            mod.analyse = lambda profile: profile
+        monkeypatch.setitem(sys.modules, "delfin.gibbs_profile." + name, mod)
 
 
 def test_check_exits_1_when_route_refuses(tmp_path, monkeypatch, capsys):
