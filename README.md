@@ -757,6 +757,7 @@ delfin/
   xtb_crest.py             # xTB / GOAT / CREST / ALPB solvation workflows
   imag.py, cli_imag.py     # imaginary-frequency elimination
   co2/                     # CO2 coordinator
+  gibbs_profile/           # Gibbs free-energy profile from finished outputs (dG, span, selectivity)
 
   # ── Structure generation ──
   manta/                   # the coordination-structure engine (~120 modules)
