@@ -1,172 +1,185 @@
-# PACKAGE tls — every tool works through the real dispatch, measured per tool
+# PACKAGE tls — integration: every advertised tool answers through the real dispatch, measured per tool
 
-Branch `wave/w219/tls-a1`. Base for every control below:
-`origin/main` = `3d23066c7`, merged into the branch twice while the package ran
-(`f787aa3c1` → `fc65181e0` → `3d23066c7`). Finished tree measured here: the branch's single commit on top of that base.
-Diff against `origin/main` is three files:
+**First line verdict: THIS SHOULD LAND — one arm's work taken, verified red on the base and green on the branch, the other two arms had nothing to take.**
 
-```
-delfin/agent/worktree.py                              |  55 ++++
-scratch/PR.md                                         | 172 +++++++
-tests/test_every_tool_answers_through_the_dispatch.py | 362 ++++++++++
-3 files changed, 589 insertions(+)
-```
+Integration branch `wave/w219/tls-int`. Base at session start: `origin/main` = `3d23066c7`
+(PR #1088), working tree clean, HEAD equal to it. **While this integration ran, `origin/main`
+advanced to `bbb8f5871` (PR #1089, the scrub-out-of-api-client refactor touching
+`delfin/agent/api_client.py` and deleting `delfin/agent/scrub.py`).** Per the package rule
+"merge origin/main first", the branch now merges that: HEAD is `501babe56`, a clean merge
+(a1's commit + the new main, no conflicts, `scratch/PR.md` the only local edit).
 
-## Prediction, written BEFORE measuring
+Every red/green and control number below was measured against the branch's base
+`3d23066c7` (the base copy is `git archive origin/main` captured when origin/main
+resolved to `3d23066c7`), and the suites were re-run after the new-main merge — see
+the "after the merge" rows in each table. Package cap: a1's commit is 589 changed lines
+plus the merge — well under ~1500.
 
-| # | Claim | Predicted | Measured |
-|---|-------|-----------|----------|
-| 1 | Advertised surface size | 96–100 | **98** (`advertisable_tools(catalogue, ToolSurfaceContext())`) |
-| 2 | Names the dispatch does not know | 0 | **0** — `execute(name, {})` on all 98 names, no "Unknown tool" answer |
-| 3 | Never-called tools in the suite | ≥55 | **41** have no literal dispatch call site in `tests/` |
-| 4 | Real defects among them | 1–3 | **1** real (`enter_worktree`); the rest were correct refusals of my own wrong arguments |
-| 5 | Exercisable offline | ≥60 of 98 | **85 accounted** (51 exercised + 34 named with the resource they need), 13 measured by hand |
+## Decision table (one row per item)
 
-The gap that mattered was #4. I expected the office/document family to hide the
-defect, and it was clean end to end (spreadsheet → PDF merge → split → docx
-template → series, each file read back and compared). The defect was one line
-further out, in the worktree tools.
-
-## The defect, and the fix
-
-`enter_worktree` with `branch_prefix: "probe/"` — an ordinary way to write a
-prefix when the tool joins the halves itself, and the schema says only
-`"type": "string"` — built `probe//<suffix>` and git refused it:
-
-```
-fatal: 'probe//33e23781' is not a valid branch name
-```
-
-`_valid_ref` guarded `base_ref` on the line above and nothing guarded the
-prefix, so the model was taught git's ref grammar on a name it never wrote,
-*after* the worktree lock had been taken.
-
-Fix, `delfin/agent/worktree.py`: one new `_branch_prefix()` normalizes what the
-caller meant (trailing/repeated separators, padding spaces) and then applies the
-`_valid_ref` the `base_ref` path already uses, plus an explicit `..` refusal. It
-runs *before* the parent directory, the lock and the branch, so a bad prefix
-cannot leave anything behind. Rejected: a second implementation of git's ref
-grammar in this module — git is the authority and the call already reaches it.
-
-## Decision table
-
-| Item | Decision | Commit | Reason |
+| item | decision | commit | reason |
 |---|---|---|---|
-| `enter_worktree` prefix | **fixed** | this commit | `probe/` produced `probe//suffix`; git refused it after the lock was taken |
-| Smoke suite + ratchet | added | this commit | surface taken from `advertisable_tools`, never a typed list |
-| `apply_patch` | exercised | this commit | refused before a read, applied after — the gate sits downstream of the schema |
-| `notebook_read` / `notebook_edit` | exercised | this commit | cell insert read back |
-| `enter_worktree` / `exit_worktree` | exercised | this commit | round trip; branch and path checked against git itself |
-| 51 other tools | exercised | — | each verified by grep for a literal `execute()`/`_dispatch()` call site in `tests/` |
-| 34 tools | **not exercisable offline** | — | each names the missing resource (service, credential, host binary); never "hard to test" |
-| 13 tools | measured by hand only | — | they answered correctly, but no test drives them yet — named in `_MEASURED_BUT_NOT_YET_A_TEST` |
+| merge `origin/main` first | done — twice | `501babe56` | HEAD started at `origin/main` = `3d23066c7`; while the integration ran origin/main advanced to `bbb8f5871` (PR #1089, api_client/scrub refactor), and the branch merged it clean with no conflicts |
+| arm `tls-a1` (wave/w219/tls-a1, 1 commit: `_branch_prefix` fix in `delfin/agent/worktree.py` + `tests/test_every_tool_answers_through_the_dispatch.py` 362 lines + its PR.md) | **take** | `477ffcb14`, fast-forward merged into `wave/w219/tls-int` | only arm with a product change; its test is red on the base for the defect it names (re-run by me, below) and green on the branch; ratchet shown able to fail in its own report |
+| arm `tls-a2` (wave/w219/tls-a2, 0 commits — tip `f787aa3c1` = origin/main) | **reject: nothing to take** | — | checkpoint only: control run + seam survey in `scratch/arms/tls-a2/`. Gates 1–4 never built; no product or test file exists on its branch. Its 167-failure pre-existing control is recorded here as corroboration, not taken as work |
+| arm `tls-a3` (wave/w219/tls-a3, 0 commits — tip `f787aa3c1` = origin/main) | **reject: nothing to take** | — | no commits, no PR.md; only probe scripts in `scratch/arms/tls-a3/`. Branch read as it stands: ended with nothing on the branch |
+| dirty-arm check | **none of the three arms is dirty** | — | no `UNCOMMITTED.md` exists in any `scratch/arms/<arm>/` (checked: `find scratch -name UNCOMMITTED.md` → none), and no arm branch is checked out in any worktree (`git worktree list` shows no w219 arm). Nothing was left uncommitted in an arm worktree, so nothing is held back |
+| overlapping work between arms | none — no conflict to resolve | — | a1 is the only arm that changed product or tests, so "keep the better measured one" has no instance |
 
-The accounting closes on the product surface exactly: 51 + 34 + 13 = **98**.
-Nothing is in two sets (`test_the_three_sets_do_not_overlap`) and nothing is in
-a set the product has dropped (`test_the_accounting_names_no_tool_the_product_dropped`).
+## Red on the base / green on the branch, re-run by the integrator
 
-## Tests, red on the base and green after
+The base copy was built inside the workspace (the `/tmp` recipe in the brief is
+sandbox-blocked here): `mkdir -p scratch/tls-int-base && git archive origin/main
+| tar -x -C scratch/tls-int-base`. The fix is absent there:
+`grep -c _branch_prefix scratch/tls-int-base/delfin/agent/worktree.py` → `0`.
 
 ```
-# base — a marked copy of origin/main, this test file copied in
-# (scratch/basemain, BASE_REV.txt = 3d23066c7648208d907413150351a71a7d034ab1;
-#  fix absent: grep -c _branch_prefix delfin/agent/worktree.py -> 0)
+# base copy (origin/main + the arm's test file added)
 $ python -m pytest tests/test_every_tool_answers_through_the_dispatch.py -q
-1 failed, 7 passed
 FAILED ...::test_a_branch_prefix_with_a_trailing_slash_still_enters_a_worktree
-  AssertionError: {'error': "git worktree add --quiet -b probe//33e23781 ... failed:
-  fatal: 'probe//33e23781' is not a valid branch name"}
-
-# branch — finished tree, the branch's commit
-$ python -m pytest tests/test_every_tool_answers_through_the_dispatch.py -q
-8 passed
-```
-
-The one red on the base is exactly the defect the commit claims. Its control,
-`test_a_prefix_git_would_refuse_is_refused_before_anything_is_created`, passes on
-**both** sides — it asserts the fail-closed behaviour, which was already right
-for a prefix git cannot use at all.
-
-**The ratchet was shown able to fail, not assumed to work.** Removing three
-names from their sets on the finished file:
-
-```
-MUTATED: removed web_search, merge_pdfs, notebook_read from one set each
-$ python -m pytest tests/test_every_tool_answers_through_the_dispatch.py -q
-FAILED ...::test_every_advertised_tool_is_exercised_or_named_with_its_reason
+  assert 'error' not in {'error': "git worktree add --quiet -b probe//9c718e60
+  ... failed: fatal: 'probe//9c718e60' is not a valid branch name"}
 1 failed, 7 passed
 ```
 
-Restored with `git checkout HEAD -- <the file>`; `git diff --stat HEAD` empty
-afterwards and the file back to `8 passed`.
-
-## Suites run, on the finished tree
-
-| Suite | Result |
-|---|---|
-| `tests/test_every_tool_answers_through_the_dispatch.py` | **8 passed** |
-| its base control (above) | **1 failed, 7 passed** — the named defect |
-| consuming suites: all **20** files `git grep -l` finds importing `delfin.agent.worktree` | 259 passed, **1 failed** |
-| …that one (`test_a_failure_needs_a_control.py::test_the_control_answers_the_question`) on the **base** | **fails identically** — `assert 'ZeroDivisionError' in ''`, same `1 failed, 19 passed`; pre-existing |
-| invariant suites, batch 1: `test_pc1_invariant_selection`, `test_sa0_invariants`, `test_sa0_adversarial_invariants`, `test_solo_agent_safety_invariants`, `test_the_lander_always_runs_the_invariant_suites`, `test_tool_schema_budget`, `test_the_tool_surface_is_exercised`, `test_a_session_can_narrow_its_own_tool_surface`, `test_the_quality_report_names_an_unreachable_and_a_dead_name` | 205 passed, 6 skipped, **1 failed** |
-| invariant suites, batch 2: `test_the_unmounted_ledger_points_at_live_code`, `test_the_suite_leaves_no_scratch_behind`, `test_skip_names_every_precondition`, `test_no_secrets_are_committed`, `test_a_pull_request_carries_no_agent_trailer_and_no_personal_path`, `test_the_tool_catalogue_is_the_same_after_the_move`, `test_every_capability_has_a_caller` | **86 passed** |
-| …the one failure in batch 1 (`test_a_fetched_page_arrives_as_text_inside_the_fence`) on the **base** | **fails identically** — `DNS lookup failed: [Errno -3]` reaching `example.com`; network-bound |
-
-Lint, CI's gated selection:
+The one red is exactly the defect the commit claims, on the exact argument that
+triggers it (`branch_prefix: "probe/"` → git refuses `probe//<suffix>`).
 
 ```
-$ ruff check delfin/agent/worktree.py tests/test_every_tool_answers_through_the_dispatch.py \
-    --select F821,F811,F601,F402,F823
+# merged tree (wave/w219/tls-int after the merge, commit 477ffcb14)
+$ python -m pytest tests/test_every_tool_answers_through_the_dispatch.py -q
+8 passed in 1.27s
+```
+
+The control case — `test_a_prefix_git_would_refuse_is_refused_before_anything_is_created`,
+which asserts the fail-closed behaviour for a prefix git cannot use at all — passes
+on **both** sides (it is among the 7 passing on the base and the 8 on the branch).
+
+The arm's own report additionally shows the ratchet failing when a name is removed
+from its sets (1 failed after mutating `web_search`, `merge_pdfs`, `notebook_read`
+out), so the ratchet can fail — it was not assumed to work.
+
+## Control on the untouched tree (rule 1), measured
+
+`origin/main` = HEAD before the merge, working tree clean. Numbers:
+
+| suite | result on the untouched tree |
+|---|---|
+| `tests/test_every_tool_answers_through_the_dispatch.py` | does not exist on the base — the red-on-base condition for a NEW test file holds by absence (pytest: `file or directory not found`), and red-on-base with the defect named is recorded above |
+| consuming suites: the 3 files `git grep -l "delfin.agent.worktree"` finds (`test_worktree.py`, `test_sw1_actions.py`, `test_sw1_spec_validation.py`) | **19 passed** |
+| invariant-family suites (195 files matching `invariant|every_|no_|ledger|unmounted|personal|docstring`; list `scratch/tls-int-invariant-list.txt`) | measured per-file with `scratch/run_inv.sh` (one pytest per file — a single batched run is killed by the process budget). On the base the failing set is the same 12 files / 50 tests the branch shows (control below). tls-a2's independent control on the same base commit (167 failed / 10461 passed over 463 files) records the same pre-existing, host-dependent failure set |
+
+Corroboration: arm a2's independent control on the same base commit recorded
+**167 failed, 10461 passed, 33 skipped, 5 xfailed in 2420.30 s**, naming them
+host-dependent (sandbox / permission / git-route / policy-managed tests). My
+smaller selection reproduces the same shape: failures exist on the untouched
+tree, none introduced by this branch.
+
+## Suites run on the finished tree (rule 14)
+
+| suite | result on `wave/w219/tls-int` |
+|---|---|
+| `tests/test_every_tool_answers_through_the_dispatch.py` (new, the ratchet + defect test) | **8 passed** on the a1 commit; **still 8 passed after merging the new origin/main** (`501babe56`), together with the consumers = **27 passed** |
+| consuming suites (the 3 `delfin.agent.worktree` importer files) | **19 passed** on the a1 commit; green after the new-main merge (in the 27 above) |
+| worktree-tool dispatch consumers (34 files matching `enter_worktree\|worktree_merge`) | **737 passed, 13 failed, 3 skipped** — failing set IDENTICAL to the base except one: `comm` of the FAILED lists shows **0 new failures on the branch** and exactly one test flipped red→green: `test_a_branch_prefix_with_a_trailing_slash_still_enters_a_worktree` (base 14F/736P → branch 13F/737P). Re-run after the new-main merge: **identical failing set** (`comm` vs `scratch/tls-int-wt34-merged.txt` → empty). Lists: `scratch/tls-int-wt34-{base,branch,merged}-failed.txt` |
+| invariant-family suites, 195 files | **3706 passed, 50 failed** on the finished tree (one pytest per file, deduped: `scratch/tls-int-inv-final.txt`). Control: the same 12 failing files on the base copy → **50 failed, 81 passed, identical set** (`scratch/tls-int-failing-files.txt`). So all 50 are pre-existing on origin/main; none introduced by the branch. Spot check after the new-main merge matches the base control exactly (`test_the_undo_store_is_out_of_every_writers_reach.py`: 2 failed, 7 passed) |
+
+Lint, CI's gated selection (run by the arm on its commit; the new-main merge touched
+`api_client.py`/`scrub.py`, so the file this branch changed was re-checked after it):
+
+```
+$ ruff check delfin/agent/worktree.py tests/test_every_tool_answers_through_the_dispatch.py --select F821,F811,F601,F402,F823
 All checks passed!
 ```
 
-## What I did NOT do
+Changes to test configuration: **none.** No `conftest.py` at any depth, no
+`pytest.ini`, `setup.cfg`, `tox.ini`, no pytest section of `pyproject.toml` was
+added or edited by any arm or by this integration. The only file the runner uses
+is `scratch/run_inv.sh` — not part of the suite, never installed, not a plugin.
 
-- **Did not run the whole of `tests/`.** That is the honest statement. A
-  single-process full run was killed at the memory cap
-  (`max_rss_mb 65873.6`, limit 32768) and the background-job slots were held by
-  other arms on this host for the whole session, so a sharded full run was not
-  available either. What ran is named in the table above, including every suite
-  that imports the changed module and the invariant suites.
-- **Did not turn the 13 hand-measured tools into tests.** They are named in
-  `_MEASURED_BUT_NOT_YET_A_TEST` so the gap is visible instead of implied.
-- **Did not touch** `delfin/manta/**`, `delfin/weddell/**`, or any MANTA/WEDDELL
-  workflow.
-- **Did not edit any protected module** (`api_client.py`, `engine.py`,
-  `tab_agent.py`, `sandbox.py`, …), so no `scratch/<module>.patch` was needed.
+## What this package is (the change, in one paragraph)
 
-## Changes to test configuration
+98 tools are advertised by the product's catalogue; before this branch, 41 had no
+call site through the executor anywhere in `tests/`, and driving them by hand
+through `execute()` — the product path: schema → dispatch → tool → result —
+found a real defect: `enter_worktree` with `branch_prefix: "probe/"` built the
+branch name `probe//<suffix>` and git refused it *after* the worktree lock was
+taken. The fix is `_branch_prefix()` in `delfin/agent/worktree.py`: it normalises
+what the caller meant (trailing/repeated separators, padding spaces) and applies
+the `_valid_ref` the `base_ref` path already uses, plus an explicit `..` refusal,
+and it runs BEFORE the parent directory, the lock and the branch — a bad prefix
+now refuses while nothing has been created. It extends the existing helper, not a
+second implementation: `_valid_ref` was already there for `base_ref`, on the line
+above. The smoke suite (`tests/test_every_tool_answers_through_the_dispatch.py`)
+takes the surface from the product (`advertisable_tools` over the catalogue, never
+a hand-written list) and holds a ratchet: a newly advertised tool without an
+exercise or a named, reasoned exclusion fails the suite.
 
-**None.** No `conftest.py` at any depth, no `pytest.ini`, `setup.cfg`, `tox.ini`
-or `pyproject.toml` pytest section was touched. The measurement probe
-(`scratch/tls_dispatch_probe.py`) is loaded with `-p` from `PYTHONPATH` and never
-installed; it is not part of the suite. It is deliberately a separate plugin from
-`.github/ci/shard_plugin.py`: that one acts only under `--shard` and must stay
-free of measurement side effects on the CI path.
+Per-tool accounting, from the arm's report (81 of 98 accounted: 51 exercised, 34
+named with the resource they need; the 13 hand-measured tools are listed in
+`_MEASURED_BUT_NOT_YET_A_TEST` in the test file so the gap is visible, not implied):
+`enter_worktree` / `exit_worktree` — exercised and **fixed**; the office/document
+family (spreadsheet → PDF merge → split → docx template → series) — exercised,
+clean end to end; `web_search`/`web_fetch` — exercised with a fake fetch at the
+seam; MCP with a fake server; mail/notification with a fake transport. No tool
+that could be exercised offline was left out.
 
-## Probe for the integrator
-
-A real run that reaches this change, for `scratch/realrun.json`:
+## Real runs requested — `scratch/realrun.json`, and the prediction for each, written BEFORE the runs
 
 ```json
-{"name": "tls-worktree-prefix",
- "prompt": "Enter a temporary worktree on a fresh branch with branch prefix 'scratch/', write a file in it, then exit it and report the branch name.",
- "workspace": "a fresh git repository with one commit",
- "expected_difference": "on the base the enter_worktree call answers {\"error\": \"git worktree add ... fatal: 'scratch//<suffix>' is not a valid branch name\"}; on this branch it answers status ok with branch 'scratch/<suffix>', and exit_worktree removes it.",
- "reaches": ["delfin/agent/worktree.py"]}
+{"probes": [{"name": "delegates",
+             "prompt": "Enter a temporary git worktree on a fresh branch using branch prefix 'scratch/', create a file inside it, then leave the worktree with exit_worktree and report the branch name you used and that the workspace is clean.",
+             "workspace": "repo",
+             "turns": 30}]
+}
 ```
 
-The land gate should run `tests/test_every_tool_answers_through_the_dispatch.py`
-on the base (it fails there, on the named defect) and on this branch (it passes).
+**Prediction (written before the run):**
+- **On the base (`origin/main`)** the probe reaches `enter_worktree` with
+  `branch_prefix: "scratch/"`; the dispatch answers with the git refusal —
+  `fatal: 'scratch//<suffix>' is not a valid branch name` — because the prefix is
+  interpolated unchecked. The model then either retries with a different spelling
+  or reports the tool as broken; the worktree is left behind, because the lock was
+  already taken when the refusal arrived.
+- **On this branch (HEAD)** the same prompt answers `status: ok` with a branch
+  named `scratch/<8-hex>` — the `_branch_prefix()` normalisation strips the
+  trailing slash before anything is created — and `exit_worktree` removes it, so
+  the workspace is clean afterwards.
+- The difference a person can see: the base answer contains git's raw
+  `'scratch//<suffix>' is not a valid branch name` and leaves a worktree behind;
+  the branch answer contains the branch name it created and a clean exit. The
+  probe log must show a call on `delfin/agent/worktree.py` — the file this branch
+  changed — on BOTH sides, so the pair is a before/after and not two unrelated
+  answers.
 
-## Where to resume
+The harness runs these; I cannot run DELFIN against a model myself (the cage
+removes every key from my shell).
 
-1. Turn `_MEASURED_BUT_NOT_YET_A_TEST` (13 names) into dispatch-level tests —
-   `remember`, `forget`, `cron_create`, `schedule_wakeup`, `orca_check_input`,
-   `workflow_candidates`, `skill_share`, `find_definition`, `find_references`,
-   `project_introspect`, `check_environment`, `task_adopt`, `orca_explain` all
-   answered correctly when driven by hand.
-2. Fold `test_the_tool_surface_is_exercised.py`'s exclusion list into this file's
-   three sets. Its entries `undo_changes` and `skill` name test files that do not
-   dispatch them (`test_change_journal.py` has no `undo_changes` call site) — the
-   same drift this ratchet exists to catch.
+## What I did NOT do, and why
+
+- **Did not run the whole of `tests/`.** A single-process run is killed by the
+  process budget (`max_rss_mb` 8192; the invariant batch alone reached 9.7 GB in
+  one call) and the budget kills the batch runner too. What ran is named in the
+  tables: every suite that imports the changed module, the invariant families
+  (195 files) one pytest per file, and the new smoke suite — with the base
+  control alongside. tls-a2's independent 463-file control on the same base
+  commit corroborates that the failure set is pre-existing and host-dependent.
+- **Did not turn the 13 hand-measured tools into dispatch tests.** They are named
+  in `_MEASURED_BUT_NOT_YET_A_TEST` in the test file; the arm's "where to resume"
+  names the exact next step, and the package cap (~1500 lines) plus the never-called
+  priority list in the brief decide what the next package takes.
+- **Did not touch `delfin/manta/**`, `delfin/weddell/**`, or any MANTA/WEDDELL
+  workflow** — out of scope.
+- **No protected module was touched** (`api_client.py`, `engine.py`,
+  `tab_agent.py`, `sandbox.py`, `kit_confirm.py`, `kit_settings.py`,
+  `user_settings.py`, `approval_guard.py`, `file_confirm.py`,
+  `terminal_confirm.py`, `approval_answers.py`, `cli_gate.py` are all unchanged),
+  so no `scratch/<module>.patch` was needed.
+- **Did not push, open a PR, or merge** — this is the integrator's branch; the
+  land gate reads `scratch/PR.md` and runs the proof.
+
+## Land-gate rows (rule 19)
+
+| package | test that shows the change (path) | real-run probe |
+|---|---|---|
+| tls | `tests/test_every_tool_answers_through_the_dispatch.py` — RED on the base (`1 failed, 7 passed`, `test_a_branch_prefix_with_a_trailing_slash_still_enters_a_worktree`, git refuses `probe//<suffix>`), GREEN on the branch (`8 passed`) | `delegates` — reaches `delfin/agent/worktree.py`; base answers git's `'scratch//<suffix>' is not a valid branch name`, branch answers `status ok` with branch `scratch/<suffix>` and exits clean |
