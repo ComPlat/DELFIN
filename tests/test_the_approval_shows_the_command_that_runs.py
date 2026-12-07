@@ -15,12 +15,18 @@ The approval text was built by putting the command string into a prompt with
   phrase and a long first line hid it completely.
 
 All three are fixed by one renderer, ``repl_render.render_run_command``, used
-at the choke points the surfaces already share: ``cli_approve.redact_preview``
-(terminal frame, dashboard card, turn outcome) and
-``approval_answers.preview_line`` (the approvals listing).
+at the choke point the terminal frame, the dashboard card and the turn outcome
+already share: ``cli_approve.redact_preview``. The listing surface
+(``approval_answers.preview_line``) is NOT covered here: its fix is
+``scratch/approval_answers.py.patch``, and that file is on the
+self-modification guard, so it is a person's patch and its tests ship beside
+it rather than in this file.
 
-Measured on the base: every case below was wrong in exactly the way its name
-says. The control cases pass on both trees.
+Measured on the base: every proof case below was wrong in exactly the way its
+name says, and the control cases pass on both trees -- they are marked as
+controls, with the mutation each one would catch named beside it. A control
+that could not fail (a bare substring test) was rewritten to fail when a line
+is folded.
 """
 
 from __future__ import annotations
@@ -95,19 +101,38 @@ def test_an_invisible_character_is_shown_as_its_escape(char, label):
 
 
 def test_a_second_line_is_still_its_own_line():
-    """The newline case was already safe here; it must stay safe."""
+    """A newline is a line break, not a space, in the body.
+
+    This case could not go wrong on the base -- the base kept the newline --
+    so it is a control, not the proof: it pins that the renderer which
+    escapes the other spellings did not start folding this one.
+    """
     shown = ca.redact_preview(_approval("true\n" + SECOND))
     assert shown.splitlines()[1] == SECOND, shown
 
 
 def test_the_frame_renders_every_line_it_was_given():
+    """Control: the frame shows two lines as two lines.
+
+    Deliberately not the proof of anything -- the frame already carried a
+    newline on the base. It is written to FAIL if a line is folded into the
+    one above it: a substring test (``SECOND in frame``) survives folding and
+    would pass against a renderer that joined the lines, which is how this
+    test used to be written.
+    """
     req = tc.ConfirmRequest(
         kind=tc.CONFIRM, tool="bash",
         preview=_approval("true\n" + SECOND),
         args={"command": "true\n" + SECOND})
     frame = tc.render_request(req, theme=rr.Theme(enabled=False))
-    assert SECOND in frame, frame
-    assert "true" in frame, frame
+
+    lines = [line for line in frame.splitlines()]
+    assert any(line.strip().endswith("true") for line in lines), (
+        "the first command is not alone on its line: " + repr(frame))
+    assert any(SECOND in line for line in lines), (
+        "the second line is not in the frame: " + repr(frame))
+    assert not any("true " + SECOND in line for line in lines), (
+        "the two lines were folded into one: " + repr(frame))
 
 
 def test_the_command_line_above_the_body_escapes_a_carriage_return():
@@ -129,17 +154,13 @@ def test_the_command_line_above_the_body_escapes_a_carriage_return():
 
 
 # -- the approvals listing (`delfin-agent approvals ls`) ---------------------
-
-def test_the_listing_does_not_fold_two_lines_into_one_phrase():
-    shown = aa.preview_line({"command": "true\n" + SECOND}, width=200)
-    assert SECOND in shown, (
-        "the second line is not in what the listing shows: " + repr(shown))
-
-
-def test_the_listing_shows_how_many_lines_there_are():
-    shown = aa.preview_line({"command": SPELLINGS["heredoc"]}, width=200)
-    assert "EOF" in shown, shown
-    assert "line two" in shown or "4 lines" in shown or "lines" in shown, shown
+#
+# NOT HERE. ``approval_answers.preview_line`` folds every line with
+# ``" ".join(split())``, so a second line becomes part of the first phrase.
+# Its fix is ``scratch/approval_answers.py.patch``: that file is on the
+# self-modification guard, so this stage cannot apply it. The two tests that
+# would prove it live beside the patch instead of here, because a test that
+# passes on both trees measures nothing and must not land as proof.
 
 
 # -- controls: nothing that was readable is made worse -----------------------
