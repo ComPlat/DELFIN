@@ -77,3 +77,29 @@ def test_a_key_that_looks_like_a_credential_is_not_named():
     line to tell a person the shape of what they are approving."""
     frame = _frame("bash", {"token": "x"}, "$ true")
     assert "token=" not in frame, frame
+
+
+def test_the_frame_escapes_a_blank_that_isprintable_passes():
+    """PROOF OF THIS BUNDLE, not a pin of older behaviour.
+
+    ``_inline_args`` renders through ``repl_render.visible_escapes``, which
+    this bundle changes: characters that ``str.isprintable()`` reports True
+    for (U+3164 HANGUL FILLER, a combining mark) and characters above the BMP
+    (U+1D173) now get an escape instead of arriving as themselves.
+
+    Red on the base for the stated reason: there the frame prints the filler
+    and the combining mark RAW, and spells the astral character ``\\u1d173``
+    -- a five-digit ``\\u`` that is not a valid escape, so a person reads a
+    spelling that no decoder would accept.
+    """
+    frame = _frame("bash", {"name": "exe\u3164png"}, "$ true")
+    assert "\\u3164" in frame, frame
+    assert "\u3164" not in frame, frame
+
+    combining = _frame("bash", {"name": "exe\u0301png"}, "$ true")
+    assert "\\u0301" in combining, combining
+    assert "\u0301" not in combining, combining
+
+    astral = _frame("bash", {"name": "exe\U0001d173png"}, "$ true")
+    assert "\\U0001d173" in astral, astral
+    assert "\\u1d173" not in astral, astral

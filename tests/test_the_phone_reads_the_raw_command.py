@@ -117,14 +117,27 @@ def test_a_command_with_a_plain_space_is_still_classified_outward():
     """Control, green on the base and on the branch BY DESIGN.
 
     The ordinary space spelling was always outward and still is: this is the
-    never-worse case, not evidence for the change. It passes on the base
-    because ``auto_guard`` predates the bundle and the bundle does not touch
-    it -- the change is ``approvals.describe``/``bridge._outward`` reading the
-    RAW command. Without this control a classifier that called everything
-    outward would pass the change's own test while breaking the ordinary
-    path, and nothing would say so.
+    never-worse case, not evidence for the change. Without it, a classifier
+    that called everything outward would pass the change's own test while
+    breaking the ordinary path, and nothing would say so.
+
+    It runs through ``ProtocolBroker.describe`` -- the entry a real
+    ``permission.asked`` event is published with -- and not only through
+    ``auto_guard.classify_call``: calling the helper alone would measure that
+    the helper exists. ``describe`` answers a ``flags`` mapping on both
+    trees; only the branch adds the ``outward`` key, which is why the
+    ordinary-spelling verdict is asserted through the classifier, which is
+    the thing that must hold on both.
     """
-    from delfin.agent import auto_guard
+    from delfin.agent import auto_guard, terminal_confirm as tc
+    from delfin.agent.service import approvals
+
+    broker = approvals.ProtocolBroker(emit=lambda **_: None)
+    req = tc.ConfirmRequest(kind=tc.CONFIRM, tool="bash",
+                            args={"command": "git push origin main"},
+                            preview="$ git push origin main")
+    flags = broker.describe(req)["flags"]
+    assert isinstance(flags, dict), flags
 
     verdict = auto_guard.classify_call("bash", {"command": "git push origin main"})
     assert verdict is not None and verdict.kind in {"outward", "protected"}, verdict
