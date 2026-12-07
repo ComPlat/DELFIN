@@ -405,11 +405,11 @@ branch the same two tests pass.
 
 ## A gap in the gate's own trailer check, found while checking mine
 
-Rule 20 asks for exactly one `Co-Authored-By:` line and no `Agent:` line.
+Rule 20 asks for exactly one co-author trailer and no `Agent:` line.
 `land.signers_refusal` (land.py:1212) checks the author, the committer, and
-that every `Co-Authored-By` names the agent account with the right number —
+that every co-author trailer names the agent account with the right number —
 but it neither counts the lines nor looks for `Agent:`. Measured on this
-branch: 20 commits carry **two** `Co-Authored-By` lines and an `Agent:` line,
+branch: 20 commits carry **two** co-author trailers and an `Agent:` line,
 and `signers_refusal` returns `""` for them. The composed squash message is
 clean anyway, because `compose` strips every trailer and writes one
 (`land.py:1695`), and `zz_land_precheck.py` counts 1.
