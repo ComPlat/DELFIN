@@ -201,6 +201,84 @@ def audit_path() -> Path:
     return wave.root() / "capacity.jsonl"
 
 
+def _stop_mark() -> Path:
+    """When the observed stop BEGAN, as one line of decimal seconds.
+
+    A stop is not measured, so the interval it covers must not be judged
+    afterwards either. The first pass that finds the flag writes its clock here
+    and later held passes leave it alone, so the mark names the start of the
+    stop rather than the last time someone looked. The first pass after the
+    flag is lifted starts its window at this mark instead of at the ``at`` the
+    last decision wrote -- otherwise it measures ``since=at`` across the whole
+    stop and charges the swarm for an outage it was told not to judge
+    (2026-12-07 review of #1101, F2).
+
+    A file of its own rather than a field in the state, because the state and
+    the audit row are what a stop leaves ABSOLUTELY untouched -- an existing
+    test pins both, and a stop that wrote the state would be a stop that
+    changed the caps' provenance.
+    """
+    return wave.root() / ".capacity.stopped"
+
+
+def _record_stop(now: float) -> None:
+    """Stamp the stop's evidence with the stop's OWN clock, once per stop.
+
+    ``friction.sweep`` stamps every row with the clock of the pass that reads
+    it, and only a judged pass sweeps. So a log line written DURING a stop is
+    first read by the pass that runs after the flag is lifted, and it lands in
+    that pass's window stamped with the post-clear clock -- no window start can
+    exclude it, because the row does not know when it was written (2026-12-07
+    review of #1101, F2). Sweeping here, at the held pass's own clock, is what
+    puts the stop's bytes in the stop's interval: the judged pass then finds
+    the cursor already past them, and its window -- which starts at the first
+    held pass's clock -- excludes every row the stop produced.
+
+    The mark is written ONCE, by the first held pass, and never moved: the
+    interval to skip is the one the stop started with, so a later held pass
+    must not push it forward past evidence it already swept.
+
+    Under the flag nothing is judged: this writes the ledger, the cursor and
+    the mark, never the state or the audit row, which an existing test pins.
+    A failure here is not raised over -- the pass holds either way -- and the
+    next held pass reads the same bytes again, so nothing is lost.
+    """
+    try:
+        from . import friction
+        friction.sweep(now=now)
+    except Exception:
+        pass
+    p = _stop_mark()
+    try:
+        if p.exists():
+            return
+        tmp = p.with_name(f"{p.name}.{os.getpid()}.tmp")
+        tmp.write_text(f"{float(now)!r}\n")
+        os.replace(tmp, p)
+    except OSError:
+        pass
+
+
+def _stop_since() -> float:
+    """The recorded stop boundary, or ``0.0`` when no stop has been seen."""
+    try:
+        return float(_stop_mark().read_text().strip() or 0)
+    except (OSError, ValueError):
+        return 0.0
+
+
+def _clear_stop_since() -> None:
+    """Drop the boundary: called when a judged pass started its window there.
+
+    Removed rather than consumed on read, so a window that was advanced once
+    cannot be advanced again by a second reader of the same stop.
+    """
+    try:
+        _stop_mark().unlink()
+    except OSError:
+        pass
+
+
 def _load() -> dict:
     """The state last written, or ``{}`` -- and a TORN file is not ``{}``.
 
@@ -646,7 +724,7 @@ def _finals(since: float, until: float, index: dict) -> dict:
 
 def _ledger_count(since: float, until: float, kind: str,
                   code: str | None = None) -> dict:
-    """Ledger rows of ``kind`` in ``(since, until]``, per model.
+    """Ledger rows of ``kind`` in ``(since, until]``, per model, counted ROW BY ROW.
 
     A row's ``t`` is the clock its sweep was given, so a row belongs to the
     interval that swept it. A row with no ``t`` was written before the ledger
@@ -658,37 +736,43 @@ def _ledger_count(since: float, until: float, kind: str,
     three old give-ups the first time the swarm went quiet (second review of
     #1059, F1).
 
+    Rows, not members, because ``retries`` is the DENOMINATOR of a refused
+    SHARE -- ``rate_limits / (requests + retries)`` -- and a member that
+    retried twice was asked twice, so the arithmetic needs each line. Stalls
+    are the other question (how many members stalled) and go through
+    :func:`_ledger_members`.
+
     Returns ``{model: n}``.
     """
-    return _ledger_rows(since, until, kind, code)[0]
+    return {model: len(rows)
+            for model, rows in _ledger_rows(since, until, kind, code).items()}
 
 
 def _ledger_rows(since: float, until: float, kind: str,
-                 code: str | None = None) -> tuple[dict, dict]:
-    """``({model: n}, {model: {code: n}})`` for the ledger's ``kind`` rows.
+                 code: str | None = None) -> dict:
+    """``{model: [(run, member), ...]}`` -- one entry PER LEDGER ROW.
 
-    The second table is the breakdown by the row's ``code`` -- the exception
-    the retry named, so a reader can tell a refused request from one the
-    endpoint cut before it started. Both windows, both rules: one reader, so
-    the total and its breakdown cannot drift apart.
+    The pair is kept on each entry (repeats included) so a caller can count
+    either the rows or the distinct members; :func:`_ledger_members` and
+    :func:`_ledger_count` are the two readings of this one walk, so they
+    cannot drift apart. ``realrun:*`` rows are left out: a real-run probe
+    provokes the failure it measures, and ``friction`` stamps its lines with
+    the member's TASK model rather than the model the probe ran, so counting
+    them would lower a real model's cap for a test's evidence.
     """
+    from . import friction
     try:
-        from . import friction
         rows = friction.read_ledger()
     except Exception:
-        return {}, {}
-
-    def want(r: dict) -> bool:
-        if str(r.get("kind") or "") != kind:
-            return False
-        if code is not None and str(r.get("code") or "") != code:
-            return False
-        return True
+        return {}
 
     out: dict = {}
-    by_code: dict = {}
     for r in rows:
-        if not want(r):
+        if str(r.get("kind") or "") != kind:
+            continue
+        if code is not None and str(r.get("code") or "") != code:
+            continue
+        if str(r.get("src") or "").startswith(friction._SRC_REALRUN):
             continue
         try:
             t = float(r.get("t"))
@@ -697,11 +781,25 @@ def _ledger_rows(since: float, until: float, kind: str,
         model = str(r.get("model") or "")
         if not model or not (since < t <= until):
             continue
-        out[model] = out.get(model, 0) + 1
-        bucket = by_code.setdefault(model, {})
-        name = str(r.get("code") or "")
-        bucket[name] = bucket.get(name, 0) + 1
-    return out, by_code
+        out.setdefault(model, []).append(
+            (str(r.get("run") or ""), str(r.get("id") or "")))
+    return out
+
+
+def _ledger_members(since: float, until: float, kind: str,
+                    code: str | None = None) -> dict:
+    """The DISTINCT ``(run, member)`` pairs behind the rows, per model.
+
+    ``{model: {(run, member), ...}}``. Distinct pairs, not rows, because one
+    request retried through a stall writes one ``no_first_byte`` row per RETRY
+    LINE: a member whose request was cut on attempt 1/7 and again on 2/7
+    produced two rows and ONE stalled member, and counting the rows made it
+    meet a rule of ``max(2, live // 3)`` on its own at ``live <= 8``
+    (2026-12-07 review of #1101, F1). The real ledger has this shape -- two
+    rows, one sweep.
+    """
+    return {model: set(entries)
+            for model, entries in _ledger_rows(since, until, kind, code).items()}
 
 
 
@@ -778,6 +876,10 @@ def measure(since: float, until: float, live: list[dict] | None = None,
         if str(name):
             row(str(name))
     slow_ms = float(auto["slow_s"]) * 1000.0
+    #: model -> the ``(run, member)`` pairs a turn record already called a
+    #: stall. The ledger's zero-byte rows are unioned with this below, so a
+    #: member that stalled AND whose request was cut is one stalled member.
+    stalled: dict = {}
     for e in autoscale.member_records(since, until):
         who = index.get((str(e.get("workflow_id") or ""),
                          str(e.get("subagent_name") or "")), {})
@@ -799,6 +901,9 @@ def measure(since: float, until: float, live: list[dict] | None = None,
         kind = autoscale.kind_of(e, slow_ms)
         if kind == "stall":
             r["stalls"] += 1
+            stalled.setdefault(model, set()).add(
+                (str(e.get("workflow_id") or ""),
+                 str(e.get("subagent_name") or "")))
         elif kind == "slow":
             r["slow"] += 1
         elif kind == "rate_limit":
@@ -816,10 +921,18 @@ def measure(since: float, until: float, live: list[dict] | None = None,
     # operator's own stall rule reading 0 on the very shape it was written
     # for. Counted as stalls AND named separately, so a reader can see which
     # signal moved the cap.
-    zero_by_model, _ = _ledger_rows(since, until, "no_first_byte")
-    for model, n in zero_by_model.items():
-        row(model)["zero_byte"] += n
-        row(model)["stalls"] += n
+    #
+    # Counted per MEMBER, unioned with the turn-record stalls above: the
+    # ledger writes one row per retry line, so a member whose request was cut
+    # twice is one stalled member, and a member that both stalled a turn and
+    # had a request cut is one member too. Counting rows made one request meet
+    # ``max(2, live // 3)`` on its own at ``live <= 8`` (2026-12-07 review of
+    # #1101, F1). ``zero_byte`` keeps the ledger's own count, so a reader can
+    # still see which signal moved the cap.
+    for model, who in _ledger_members(since, until, "no_first_byte").items():
+        fresh = who - stalled.get(model, set())
+        row(model)["zero_byte"] += len(who)
+        row(model)["stalls"] += len(fresh)
     for model, n in _finals(since, until, index).items():
         row(model)["finals"] += n
     for model, r in rows.items():
@@ -1006,6 +1119,9 @@ def decide(*, live: list[dict] | None = None, now: float | None = None,
         # Said even when nothing is judged on purpose: the same rule ``decide``
         # refuses on is the one the guard's tick holds, so the tick's answer and
         # the decision's cannot disagree about whether this swarm is stopped.
+        # The clock is remembered (in its own marker, never in the state) so
+        # the interval this stop covers is not judged once the flag is lifted.
+        _record_stop(_now() if now is None else float(now))
         return {"decision": "held", "why": stopped}
     now = _now() if now is None else float(now)
     every = float(auto["interval_s"])
@@ -1014,6 +1130,15 @@ def decide(*, live: list[dict] | None = None, now: float | None = None,
     if last and now - last < every:
         return {"decision": "waiting", "next_in_s": round(every - (now - last), 1)}
     since = last if last else now - every
+    # The stop's own interval is not measured. The first judged pass after the
+    # flag is lifted starts its window where the stop began, so the evidence
+    # the stop hid is neither charged to the swarm nor counted twice; the
+    # marker goes once a window has started on it. A boundary later than this
+    # pass's own clock (a clock that went backwards) is ignored rather than
+    # making the window empty in a way the next pass would read as quiet.
+    stop_since = _stop_since()
+    if since < stop_since <= now:
+        since = stop_since
     # The give-up and retry counts come from the friction ledger, and the sweep
     # is what fills it. Run it here, stamped with THIS decision's clock, so the
     # bytes a member wrote since the last decision are in the ledger THIS
@@ -1228,6 +1353,11 @@ def decide(*, live: list[dict] | None = None, now: float | None = None,
     if unknown:
         out["corrupt"] = True
     _save(out)
+    # The stop's boundary was used by this window, so it is spent: a later
+    # pass must not skip the same interval again, which would silently drop
+    # everything between this pass and the next one.
+    if stop_since and since == stop_since:
+        _clear_stop_since()
     return dict(row)
 
 

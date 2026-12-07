@@ -33,6 +33,30 @@ import pytest
 
 from delfin.agent.swarm import capacity, wave
 
+#: The full fixture (members, turn records, member logs, a test clock) the
+#: stop-interval tests need, plus the two helpers they share with it. Named
+#: ``rich_swarm`` so it cannot shadow the small local ``swarm`` fixture below.
+from test_swarm_capacity_holds_where_it_is_read import (  # noqa: E402,F401
+    M_A,
+    swarm as _rich_swarm_fixture,
+)
+from test_the_cap_counts_the_stalls_a_member_retried_through import (  # noqa: E402,F401
+    ON,
+    _models,
+    _zero_byte,
+)
+
+
+@pytest.fixture()
+def rich_swarm(request):
+    """The full fixture, delegated.
+
+    A thin fixture rather than an alias and a rebinding inside each test: the
+    alias form made every test's parameter shadow the import (F811), which is
+    exactly the kind of duplication that later reads as two fixtures.
+    """
+    return request.getfixturevalue("_rich_swarm_fixture")
+
 
 @pytest.fixture()
 def swarm(tmp_path, monkeypatch):
@@ -88,9 +112,85 @@ def test_a_stop_means_no_cap_is_decided_and_nothing_is_written(swarm):
     assert (swarm["root"] / ".capacity.json").read_text() == before
     assert not (swarm["root"] / "capacity.jsonl").exists(), \
         "a decision row was appended while the swarm was stopped"
-    # The clock the last real decision wrote is untouched, so the window this
-    # stop hid is still measured (up to one interval) after the flag is lifted.
+    # The clock the last real decision wrote is untouched, and that is exactly
+    # why the window cannot be left to it: the next judged pass would start at
+    # this `at` and measure across the WHOLE stop, charging the swarm for an
+    # outage it was told not to judge. `decide` therefore records the stop's
+    # own clock in `.capacity.stopped` and starts the next window there; see
+    # test_the_interval_a_stop_hid_is_not_judged_afterwards.
     assert json.loads(before)["at"] == (swarm["clock"]["now"] - 3600.0)
+
+
+def test_the_interval_a_stop_hid_is_not_judged_afterwards(rich_swarm):
+    """The stop's own evidence is never measured, not even on the first pass
+    after the flag is lifted.
+
+    The shape from the review: past the floor at 8 live, evidence that would
+    lower the cap arrives DURING the stop, an hour passes, a person clears the
+    flag. The base leaves the clock where the last real decision wrote it and
+    holds, so the next pass measures ``since=at`` across the whole stop and
+    charges the swarm for the outage -- cap 16 -> 8 on numbers the rule said
+    not to judge. GREEN: the held pass records the stop's own clock and the
+    next window starts there, so the stop's evidence is excluded.
+    """
+    swarm = rich_swarm
+    swarm["settings"](capacity=dict(ON), model_caps={})
+    tids = swarm["members"](specs=[(f"h{i}", M_A) for i in range(8)])
+    capacity._save({"at": swarm["clock"]["now"] - 61,
+                    "models": {M_A: {"cap": 16, "clean": 0}}})
+    for tid in tids:
+        swarm["turn"](member_=tid, model=M_A, tool_calls=3, ttft_ms=800,
+                      total_ms=1500)
+    _flag(swarm)
+
+    # Three members' requests are cut while the swarm is stopped: exactly the
+    # evidence that would meet max(2, 8 // 3) and lower the cap.
+    for tid in tids[:3]:
+        _zero_byte(swarm, tid)
+    held = capacity.decide()
+    assert held["decision"] == "held", held
+
+    swarm["advance"](3600)                 # the hour the outage lasted
+    (swarm["root"] / "EMERGENCY_STOPPED").unlink()
+
+    got = capacity.decide()
+    assert got["decision"] == "decide", got
+    row = _models(got)[M_A]
+    assert row["stalls"] == 0, row          # the stop's evidence, not counted
+    assert row["action"] == "hold", row
+    assert row["cap"] == 16, row            # ...and the cap did not move
+
+
+def test_the_next_window_after_a_stop_is_measured_normally(rich_swarm):
+    """The control, and it passes on BOTH trees: the boundary is spent by the
+    first judged pass, so evidence that arrives AFTER the stop is judged as
+    usual. Without this, "skip an interval" could be met by never measuring
+    again, which would silently pin every cap after one outage."""
+    swarm = rich_swarm
+    swarm["settings"](capacity=dict(ON), model_caps={})
+    tids = swarm["members"](specs=[(f"h{i}", M_A) for i in range(8)])
+    capacity._save({"at": swarm["clock"]["now"] - 61,
+                    "models": {M_A: {"cap": 16, "clean": 0}}})
+    for tid in tids:
+        swarm["turn"](member_=tid, model=M_A, tool_calls=3, ttft_ms=800,
+                      total_ms=1500)
+    _flag(swarm)
+    held = capacity.decide()
+    assert held["decision"] == "held", held
+    swarm["advance"](3600)
+    (swarm["root"] / "EMERGENCY_STOPPED").unlink()
+    first = capacity.decide()
+    assert _models(first)[M_A]["cap"] == 16, first
+
+    # A full interval later, three members stall: this window IS judged.
+    swarm["advance"](61)
+    for tid in tids[:3]:
+        _zero_byte(swarm, tid)
+    got = capacity.decide()
+    row = _models(got)[M_A]
+    assert row["stalls"] == 3, row
+    assert row["action"] == "down", row
+    assert row["cap"] == 4, row             # live 8 - step 4
 
 
 def test_the_evidence_that_would_lower_a_cap_is_not_read_during_a_stop(swarm):
