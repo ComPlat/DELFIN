@@ -139,6 +139,22 @@ def _hint_script_write() -> str:
             "change with edit_file so the write scope holds.")
 
 
+def _hint_second_tree() -> str:
+    """A member makes no second checkout inside its own worktree.
+
+    The route it is for (a base copy, a file at another commit) is available
+    without one, so the note names it: a refusal that names nothing is what
+    makes a model invent a way around. ``git worktree remove`` is not offered
+    -- a member removes nothing, and the whole point is that the tree was
+    never made here.
+    """
+    return ("Work in the one worktree you were started in. For a copy of the "
+            "base, `git archive <ref> | tar -x -C /tmp/<you>-base` reads only; "
+            "for a file at another commit, `git show <ref>:<path>`. A second "
+            "checkout inside your tree is work the stage cannot tell from "
+            "yours.")
+
+
 def _hint_repeat_refusal() -> str:
     return ("A refused action is not retried in another spelling; ask the "
             "user how to proceed instead.")
@@ -169,6 +185,14 @@ def suggest(command: str, reason: str = "") -> str:
     # never on the command's shape -- the shape only refines the checkout
     # case, after the pattern named checkout at all.
     pattern_text = pattern.lower()
+    # A member's own worktree is the only tree it works in: a second one is
+    # what w166 left behind, so the note names the sanctioned ways to a base
+    # copy and to a file at another commit. Checked before the generic
+    # checkout rule, which would send the member to `git checkout <ref> -- .`
+    # and overwrite its own tree.
+    if "worktree" in pattern_text or "clone" in pattern_text \
+            or "submodule" in pattern_text:
+        return _hint_second_tree()
     if "checkout" in pattern_text or "restore" in pattern_text:
         return _hint_checkout(cmd)
     if "amend" in pattern_text:

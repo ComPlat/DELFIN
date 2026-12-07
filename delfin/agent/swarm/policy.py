@@ -42,8 +42,19 @@ COMMON_DENY_PATTERNS: tuple[str, ...] = (
     r"\bos\.remove\(",
     r"\.unlink\(",
     r"\bshred\b",
-    # repository hygiene
+    # repository hygiene: a member works in the one worktree it was started in.
+    # A second tree inside it is what w166 left behind (``.worktree-a1``,
+    # ``.worktree-base``) -- files the stage cannot tell from work, and a
+    # checkout nobody asked for. `git worktree add` was already here; the
+    # shapes that make the same thing without touching the (read-only) shared
+    # ``worktrees`` directory are named beside it. `git clone` writes only
+    # inside the member's own tree, so the narrowed git MOUNT cannot refuse it
+    # (measured 2026-12-06); this list is the layer that does, and
+    # `stages.nested_repo_roots` still holds whatever gets through another way.
     r"git\s+worktree\s+add\b",
+    r"git\s+clone\b",
+    r"git\s+submodule\s+add\b",
+    r"git\s+init\b[^;|&]*(?:--bare|--separate-git-dir)\b",
     r"git\s+fetch\b",
     r"git\s+pull\b",
     # patch application writes files the write-scope check cannot see:
