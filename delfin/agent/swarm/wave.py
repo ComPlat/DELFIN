@@ -1462,9 +1462,8 @@ def _merged_task_list(d: Path, tasks: list[dict], agents: dict) -> list[dict]:
 
 
 def _write_task_list(d: Path, tasks: list[dict]) -> None:
-    tmp = d / "tasks.json.tmp"
-    tmp.write_text(json.dumps(tasks, indent=1))
-    os.replace(tmp, d / "tasks.json")
+    from ..state_file import write_json_atomic
+    write_json_atomic(d / "tasks.json", tasks, mode=0o644, indent=1)
 
 
 def start(run: str, tasks: list[dict], repo: str | Path, *, parallel: int | None = None,
