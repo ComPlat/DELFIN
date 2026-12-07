@@ -182,9 +182,9 @@ def test_the_fixer_gets_a_subset_and_says_which():
 # -- the rules are data ----------------------------------------------------------
 
 def test_the_rules_are_data_a_brief_can_pick_a_subset_from():
-    """Eleven rules, keyed, each naming what its absence cost. Fails if a rule
+    """Twelve rules, keyed, each naming what its absence cost. Fails if a rule
     is welded into the lander's prose (then the fixer cannot carry it)."""
-    keys = ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K"]
+    keys = ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L"]
     assert list(compose.LANDING_RULES) == keys
     assert tuple(compose.LANDER_RULES) == tuple(keys)
     for key, text in compose.LANDING_RULES.items():

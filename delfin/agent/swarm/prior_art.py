@@ -1,0 +1,198 @@
+"""Prior art: what a bundle builds that main may already have.
+
+The most frequent reason a swarm pull request went back for rework was a
+second, weaker copy of a mechanism main already had (a cleanup that re-built
+``dashboard/branch_cleanup.py`` without its undo log, a reachability ratchet
+that repeated a stricter test). A brief that says "search first" was not
+enough, so the land stage measures it: every function or class the bundle
+ADDS to ``delfin/`` is compared with every one main already has, and a close
+match must be named in ``scratch/PR.md`` under ``## Prior art`` with the
+reason it is not reused. The search is mechanical (names and the literals a
+body uses), never a model's judgement, so two runs on one branch agree.
+
+Signals, any one suffices, counting only RARE name parts and literals
+(:func:`rarity`; a part or literal most definitions use names no mechanism):
+
+* the NAME: two or more rare name parts shared and a Jaccard index of at
+  least 0.5;
+* the BODY: three or more rare string literals shared, at least a third of
+  the smaller set -- the git verbs, flags and file names a body hands on are what
+  two implementations of one mechanism have in common;
+* the same public name in another module whose body shares a rare literal.
+
+A definition the bundle deletes from main is not prior art for the one it
+adds with the same name: that is a move (the scrub split moved
+``_redact_tool_result`` out of ``api_client``), not a copy.
+"""
+
+from __future__ import annotations
+
+import ast
+import re
+
+#: Name parts that say nothing about what a function is for.
+_STOP = frozenset({
+    "a", "an", "the", "of", "to", "in", "on", "for", "by", "and", "or", "is",
+    "get", "set", "make", "do", "run", "one", "all", "new", "from", "with",
+    "as", "at", "it", "its", "be", "no", "not", "if", "test", "py", "self",
+})
+
+#: Names too generic for "the same name" to mean the same mechanism.
+_GENERIC = frozenset({
+    "main", "run", "load", "save", "read", "write", "parse", "build", "check",
+    "render", "apply", "report", "start", "stop", "close", "open", "reset",
+    "update", "result", "handle", "call", "configure_parser", "to_dict",
+    "from_dict", "as_dict", "available", "describe", "summary", "status",
+})
+
+_MIN_BODY_LINES = 4
+_SPLIT = re.compile(r"[A-Z]?[a-z0-9]+|[A-Z]+(?![a-z])")
+
+
+def name_parts(name: str) -> frozenset[str]:
+    """The meaningful lower-case parts of a snake_case or CamelCase name."""
+    return frozenset(p.lower() for p in _SPLIT.findall(name)
+                     if p.lower() not in _STOP and len(p) > 1)
+
+
+def _literals(node: ast.AST) -> frozenset[str]:
+    """The short string constants a body uses, its docstring excluded."""
+    body = getattr(node, "body", [])
+    skip = None
+    if body and isinstance(body[0], ast.Expr) and isinstance(
+            getattr(body[0], "value", None), ast.Constant):
+        skip = body[0].value
+    return frozenset(
+        n.value for n in ast.walk(node)
+        if isinstance(n, ast.Constant) and isinstance(n.value, str)
+        and n is not skip and 2 <= len(n.value) <= 40 and "\n" not in n.value)
+
+
+def definitions(path: str, source: str) -> dict[str, dict]:
+    """Every module-level function/class and method in ``source``, by qualname.
+
+    Output: ``{qualname: {"path", "line", "name", "parts", "literals", "lines"}}``.
+    A file that does not parse has no definitions (its own suites report it).
+    """
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError):
+        return {}
+    out: dict[str, dict] = {}
+
+    def add(node, prefix: str) -> None:
+        qual = f"{prefix}{node.name}"
+        out[qual] = {"path": path, "line": node.lineno, "name": node.name,
+                     "qualname": qual, "parts": name_parts(node.name),
+                     "literals": _literals(node),
+                     "lines": (node.end_lineno or node.lineno) - node.lineno + 1}
+
+    defs = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+    for node in getattr(tree, "body", []):
+        if isinstance(node, defs):
+            add(node, "")
+            if isinstance(node, ast.ClassDef):
+                for inner in node.body:
+                    if isinstance(inner, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        add(inner, f"{node.name}.")
+    return out
+
+
+def _jaccard(a: frozenset, b: frozenset) -> float:
+    return len(a & b) / len(a | b) if a | b else 0.0
+
+
+#: A name part or literal used by more definitions than this says nothing
+#: about which mechanism a definition is (``utf-8``, ``result``, ``off``):
+#: measured on main 2026-12-07, these made 27-60 candidates per merged bundle.
+RARE_PARTS = 25
+RARE_LITERALS = 12
+
+
+def rarity(existing: dict[str, dict]) -> tuple[dict, dict]:
+    """How many existing definitions use each name part and each literal."""
+    parts: dict[str, int] = {}
+    lits: dict[str, int] = {}
+    for d in existing.values():
+        for p in d["parts"]:
+            parts[p] = parts.get(p, 0) + 1
+        for x in d["literals"]:
+            lits[x] = lits.get(x, 0) + 1
+    return parts, lits
+
+
+def resemblance(new: dict, old: dict, df: tuple[dict, dict] = ({}, {})) -> str:
+    """Why ``new`` resembles ``old``, as a short clause, or ``""``.
+
+    Only RARE name parts and literals count (``df`` from :func:`rarity`): two
+    bodies that both decode ``utf-8`` are not one mechanism.
+    """
+    if new["name"].startswith("__") or old["name"].startswith("__"):
+        return ""
+    parts_df, lits_df = df
+    rare_p = lambda s: frozenset(x for x in s if parts_df.get(x, 0) <= RARE_PARTS)
+    rare_l = lambda s: frozenset(x for x in s if lits_df.get(x, 0) <= RARE_LITERALS)
+    a, b = rare_p(new["parts"]), rare_p(old["parts"])
+    shared = a & b
+    if len(shared) >= 2 and _jaccard(a, b) >= 0.5:
+        return "name shares " + ", ".join(sorted(shared))
+    la, lb = rare_l(new["literals"]), rare_l(old["literals"])
+    lits = la & lb
+    # Overlap with the SMALLER set, not Jaccard: a new function that does what
+    # an existing one does plus its own reporting has many literals of its own
+    # (sprawl.apply_plan against branch_cleanup.delete: 4 rare shared, Jaccard
+    # 0.1, overlap 0.4 -- the case this check exists for, #1090).
+    if len(lits) >= 3 and len(lits) / max(1, min(len(la), len(lb))) >= 0.34:
+        return "body uses " + ", ".join(repr(x) for x in sorted(lits)[:5])
+    # The same public name in another module, with a body that shares at
+    # least one rare literal: one mechanism under two addresses.
+    if new["name"] == old["name"] and not new["name"].startswith("_") \
+            and new["name"] not in _GENERIC and lits:
+        return "same name, body uses " + ", ".join(repr(x) for x in sorted(lits)[:3])
+    return ""
+
+
+def candidates(added: dict[str, dict], existing: dict[str, dict],
+               moved: frozenset[str] = frozenset(), *, per_def: int = 3) -> list[dict]:
+    """The existing definitions each added one resembles, closest first.
+
+    ``added`` and ``existing`` map ``"path::qualname"`` to :func:`definitions`
+    records; ``moved`` holds the keys of existing definitions the bundle
+    deletes (a move is not prior art). A definition shorter than
+    ``_MIN_BODY_LINES`` is too small to be a mechanism and is not compared.
+    """
+    out: list[dict] = []
+    df = rarity(existing)
+    for key, new in sorted(added.items()):
+        if new["lines"] < _MIN_BODY_LINES:
+            continue
+        hits = []
+        for okey, old in existing.items():
+            if okey in moved or old["path"] == new["path"] and old["qualname"] == new["qualname"]:
+                continue
+            if old["lines"] < _MIN_BODY_LINES:
+                continue
+            why = resemblance(new, old, df)
+            if why:
+                score = (len(new["parts"] & old["parts"])
+                         + len(new["literals"] & old["literals"]))
+                hits.append((-score, okey, why, old))
+        for _, okey, why, old in sorted(hits)[:per_def]:
+            out.append({"new": f"{new['path']}::{new['qualname']}",
+                        "existing": f"{old['path']}:{old['line']} {old['qualname']}",
+                        "existing_name": old["name"], "why": why})
+    return out
+
+
+_SECTION = re.compile(r"^#{1,6}\s*prior art\b", re.IGNORECASE | re.MULTILINE)
+
+
+def unexplained(found: list[dict], pr_text: str) -> list[dict]:
+    """The candidates ``scratch/PR.md`` does not name under ``## Prior art``.
+
+    A candidate counts as answered when the section exists and names the
+    existing definition (its name, which the reason then explains).
+    """
+    m = _SECTION.search(pr_text or "")
+    section = (pr_text or "")[m.end():] if m else ""
+    return [c for c in found if not m or c["existing_name"] not in section]
