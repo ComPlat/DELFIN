@@ -1203,14 +1203,52 @@ def _provider_keys_not_this_members(provider: str) -> set:
     return dropped
 
 
+def _branch_exists(repo: Path, branch: str) -> bool:
+    """Whether ``branch`` is already a ref in ``repo``."""
+    try:
+        return bool(_git(repo, "rev-parse", "--verify", "--quiet",
+                         f"refs/heads/{branch}^{{commit}}").strip())
+    except (subprocess.CalledProcessError, OSError):
+        return False
+
+
+def _worktree_back(repo: Path, wt: Path, branch: str, base: str) -> None:
+    """Put a member's worktree back at ``wt`` -- its directory or its
+    registration is gone, and the member's own branch may still be there.
+
+    Measured 2026-12-06: ``_launch`` added the worktree with ``-b`` whenever
+    the directory was missing, and the branch ``wave/<run>/<tid>`` outlives
+    the directory (git keeps the ref), so git refused with
+    "a branch named '...' already exists" (exit 255). A second case: git
+    keeps the registration of a worktree whose directory was deleted, and
+    refuses "is a missing but already registered worktree". Either one raised
+    ``CalledProcessError`` straight out of ``advance`` and out of
+    ``guard.tick``, so every later run of that pass got no stage at all.
+
+    So: drop a stale registration (``worktree prune``, the same call
+    ``landcheck.drop_worktree`` makes for exactly this leftover), then attach
+    the member's existing branch when it has one -- its commits are its work
+    and are not thrown away by starting the branch afresh -- else create it.
+    """
+    try:
+        _git(repo, "worktree", "prune")
+    except (subprocess.CalledProcessError, OSError):
+        pass
+    if _branch_exists(repo, branch):
+        _git(repo, "worktree", "add", "-q", str(wt), branch)
+    else:
+        _git(repo, "worktree", "add", "-q", "-b", branch, str(wt), base)
+
+
 def _launch(run: str, task: dict, repo: Path, session: str = "") -> dict:
     cfg = settings()
     tid = task["id"]
     d = run_dir(run)
     wt = d / tid
     branch = f"wave/{run}/{tid}"
+    base = str(task.get("base") or "origin/main")
     if not wt.exists():
-        _git(repo, "worktree", "add", "-q", "-b", branch, str(wt), str(task.get("base") or "origin/main"))
+        _worktree_back(repo, wt, branch, base)
     # A member commits; its push goes nowhere (the cage holds no credential
     # either): the orchestrator reviews the branch and pushes it.
     _git(repo, "config", "extensions.worktreeConfig", "true")
