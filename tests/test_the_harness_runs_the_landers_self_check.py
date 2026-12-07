@@ -889,6 +889,33 @@ def test_the_merged_worktree_carries_main_and_the_bundle_and_has_git(repo):
         branch_cage.remove_tree(dest)
 
 
+def test_the_merged_worktree_stands_on_main_and_the_bundle(repo):
+    """The merged commit has main and the bundle as parents, so a test that
+    reads the history sees the history the merge will have on main. As a root
+    commit it saw one commit, and a history sweep failed on the merged side
+    only: ``assert 1 >= 15``, 29 landers held in one night (2026-12-07)."""
+    repo.change("delfin/mod.py", "def decide(value):\n    return value + 1\n")
+    repo.commit()
+    repo.advance_main("delfin/from_main.py", "FROM_MAIN = 1\n")
+    merged = landcheck.merged_tree(repo.wt, repo.base)
+    head = land_mod.git(["rev-parse", "HEAD"], repo.wt).stdout.strip()
+    result = {"merged": merged, "base_sha": merged["base_sha"], "head": head}
+    import tempfile
+    dest = Path(tempfile.mkdtemp(prefix="delfin-lsc-test-")) / "wt"
+    try:
+        landcheck.worktree_of_tree(repo.wt, merged["tree"], dest,
+                                   landcheck._merged_parents(result))
+        parents = land_mod.git(["rev-list", "--parents", "-n", "1", "HEAD"],
+                               dest).stdout.split()[1:]
+        assert parents == [merged["base_sha"], head], parents
+        # main's history is reachable from the merged commit
+        log = land_mod.git(["log", "--format=%H"], dest).stdout.split()
+        assert merged["base_sha"] in log and head in log and len(log) > 2, log
+    finally:
+        landcheck.drop_worktree(repo.wt, dest)
+        branch_cage.remove_tree(dest)
+
+
 # -- the product keeps its promises ------------------------------------------
 
 
