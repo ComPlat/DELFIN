@@ -26,32 +26,16 @@ import subprocess
 import sys
 from pathlib import Path
 
-import pytest
-
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "tests"))
 
-
-def _sweep():
-    """The sweep module's guard helpers, looked up when a test runs, not at import.
-
-    Resolved late on purpose.  Imported at module level, this file would fail to
-    COLLECT against the base -- ``_history_gap`` is not there yet -- and every
-    function below would read as "not red on the base" because none of them ran
-    at all.  Looked up per test, each one runs and fails for its own reason.
-    Where the guard genuinely is absent the test says so plainly instead of
-    reporting a check it did not make.
-    """
-    module = pytest.importorskip(
-        "test_every_control_file_delfin_shipped_still_runs",
-        reason="the sweep module is not importable here")
-    missing = [name for name in ("_commits_in", "_history_gap", "_history_is_truncated")
-               if not hasattr(module, name)]
-    assert not missing, (
-        f"the sweep module has no {missing}: the guard that names a checkout whose "
-        "history is not the project's is absent, so a truncated checkout is swept "
-        "as if it held the project's history")
-    return module
+from test_every_control_file_delfin_shipped_still_runs import (  # noqa: E402
+    _commits_in,
+    _history_gap,
+    _history_is_truncated,
+    _templates,
+    _templates_from_history,
+)
 
 
 def _git(repo: Path, *args: str) -> None:
@@ -80,10 +64,9 @@ def test_one_parentless_commit_is_named_as_a_truncated_history(tmp_path):
     --count HEAD`` there is 1, and a sweep of it is not a sweep of the project.
     """
     repo = _a_repository(tmp_path, commits=1)
-    sweep = _sweep()
 
-    assert sweep._commits_in(repo) == 1
-    assert sweep._history_is_truncated(repo), (
+    assert _commits_in(repo) == 1
+    assert _history_is_truncated(repo), (
         "a single parentless commit was treated as the project's history, so "
         "the sweep's count assertion would report the checkout as a defect")
 
@@ -96,10 +79,9 @@ def test_a_repository_with_real_history_is_swept_not_skipped(tmp_path):
     sweep is BROKEN.  ``<= 1`` is what keeps the count assertion alive.
     """
     repo = _a_repository(tmp_path, commits=2)
-    sweep = _sweep()
 
-    assert sweep._commits_in(repo) == 2
-    assert not sweep._history_is_truncated(repo), (
+    assert _commits_in(repo) == 2
+    assert not _history_is_truncated(repo), (
         "a repository with two commits was called truncated, so a real sweep "
         "would be skipped and its count assertion would never run")
 
@@ -111,9 +93,8 @@ def test_a_directory_that_is_no_repository_is_not_measured(tmp_path):
     directory, so a checkout without history stays the case the sweep's
     existing skip names instead of becoming an error in a guard.
     """
-    sweep = _sweep()
-    assert sweep._commits_in(tmp_path) == 0
-    assert not sweep._history_is_truncated(tmp_path), (
+    assert _commits_in(tmp_path) == 0
+    assert not _history_is_truncated(tmp_path), (
         "a directory with no repository was called a truncated history, so an "
         "unreadable checkout would pass the sweep silently instead of skipping "
         "it explicitly")
@@ -132,11 +113,28 @@ def test_a_shallow_clone_is_named_shallow_not_parentless(tmp_path):
     clone = tmp_path / "shallow"
     subprocess.run(["git", "clone", "-q", "--depth", "1", f"file://{src}", str(clone)],
                    capture_output=True, text=True, timeout=180, check=True)
-    sweep = _sweep()
 
-    assert sweep._commits_in(clone) == 1, "the clone did not come out shallow"
-    assert sweep._history_gap(clone) == "shallow", (
+    assert _commits_in(clone) == 1, "the clone did not come out shallow"
+    assert _history_gap(clone) == "shallow", (
         "a shallow clone was not named shallow, so a person would be told their "
         "checkout was built by the gate when it was cloned with a depth")
-    assert sweep._history_is_truncated(clone)
+    assert _history_is_truncated(clone)
 
+
+def test_this_checkout_holds_the_project_history_ci_sweeps():
+    """This checkout is the shape CI runs (``fetch-depth: 0``), not the gate's.
+
+    The guard must not swallow the sweep here: this repository's history really
+    does hold at least as many templates as the fixtures, which is what the
+    count assertion is about.  When this fails the sweep read a history that is
+    not the project's -- the very condition the gate's checkout reports as
+    truncated.
+    """
+    assert not _history_is_truncated(REPO), (
+        "this checkout's own history was called truncated; the sweep would "
+        "then be skipped where CI runs it")
+
+    swept = _templates_from_history()
+    assert len(swept) >= len(_templates()), (
+        f"this checkout swept {len(swept)} templates against "
+        f"{len(_templates())} fixtures")
