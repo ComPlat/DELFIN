@@ -1241,7 +1241,17 @@ def product_untouched_tests(wt, base: str, rev: str = "HEAD") -> list[dict]:
       function a touched file already had (``api_client.py`` alone: 318);
     * a product file the bundle DELETES offers nothing and is skipped before
       it is read: reading it raised "cannot be read", which turned into an
-      unfixable NOT MEASURED on every bundle that removed a module.
+      unfixable NOT MEASURED on every bundle that removed a module;
+    * an added test that READS the tree (:func:`_walks_the_tree`) is not a
+      test of nothing: a repo-wide scanner or a subprocess that runs the
+      product consumes a change to the tree without importing its module;
+    * a test that drives a ``tests/`` HELPER which walks the tree or runs a
+      subprocess is a consumer too (``imported_test_helper_reads_the_tree``):
+      measured on #1113, which main landed, where an added test drives the
+      product through ``tests/injection_suite`` and no import names a module
+      the bundle changed. ``land.consuming_tests`` cannot answer this -- it
+      selects every ADDED test by construction, so using it here would waive
+      the whole class.
 
     The host-read half of this class is NOT here: it duplicated
     ``tests/test_a_test_is_bound_to_delfin_not_to_a_machine.py``, which pins
@@ -1289,6 +1299,11 @@ def product_untouched_tests(wt, base: str, rev: str = "HEAD") -> list[dict]:
             dotted.add(mod.rpartition(".")[2])     # land
     if not dotted:
         return []
+    # The harness's own answer to "does this test consume the change":
+    # ``land.consuming_tests`` selects by import, by dotted name and by the
+    # file's own text, and it already knows the spellings this check would
+    # otherwise be guessing at. A second, narrower answer beside it can only
+    # disagree, and did (a test driving the product through a helper module).
     out: list[dict] = []
     for path in added_or_changed_tests(wt, base, rev):
         if path not in _new_paths(wt, base, rev):
@@ -1311,10 +1326,91 @@ def product_untouched_tests(wt, base: str, rev: str = "HEAD") -> list[dict]:
                     reaches = True
                     break
         tests = [n for n in ast.walk(tree) if isinstance(n, _TEST_DEF)]
-        if not reaches and tests:
+        if (not reaches and tests and not _walks_the_tree(wt, path, rev)
+                and not imported_test_helper_reads_the_tree(wt, path, rev)):
             out.append({"file": path, "line": min(t.lineno for t in tests),
                         "kind": "no-caller", "detail": ", ".join(sorted(changed)[:3])})
     return out
+
+
+def _walks_the_tree(wt, path: str, rev: str) -> bool:
+    """Whether a test file READS the repository's own tree, not one module.
+
+    A repo-wide scanner -- ``rglob``/``iterdir``/``Path('delfin')``, or a
+    subprocess that runs the product -- consumes a bundle that changes the tree
+    without importing anything the bundle changed. Measured on #1113, which main
+    landed: three added tests were reported by this class and every one of them
+    is such a scanner (two walk ``delfin/`` and ``tests/``, one drives the REPL
+    in a child process). A class that holds a legitimate bundle is worse than
+    none, so the shape is recognised rather than accused.
+
+    A file that cannot be read answers True: the finding must not fire on a
+    question this cannot answer.
+    """
+    try:
+        data = _source(wt, path, rev).decode("utf-8", "surrogateescape")
+    except (RuntimeError, OSError):
+        return True
+    return bool(_TREE_READ.search(data))
+
+
+#: What reading the repository's own tree looks like from a test.
+_TREE_READ = re.compile(
+    r"\.rglob\(|\.glob\(|os\.walk\(|\.iterdir\(|\bgit\s+ls-files\b"
+    r"|\bsubprocess\.(?:run|call|check_output|Popen)\("
+    r"|\bfrom\s+delfin\.agent\s+import\s+repl\b")
+
+
+_HELPER_IMPORT = re.compile(r"tests\s+import\b|from\s+tests\.")
+
+#: What a test helper does when it CONSUMES the tree: walk it, or run the
+#: product in a subprocess. A test that imports such a helper measures the tree
+#: the bundle changed, though no import of its own names the changed module.
+_HELPER_CONSUMES = re.compile(
+    r"\.rglob\(|\.glob\(|os\.walk\(|\.iterdir\(|\bgit\s+ls-files\b"
+    r"|\bsubprocess\.(?:run|call|check_output|Popen)\(")
+
+
+def imported_test_helper_reads_the_tree(wt, path: str, rev: str = "HEAD") -> bool:
+    """Whether a test file imports a ``tests/`` helper that reads the tree.
+
+    Input: the worktree, the test's path, the tip. Output: True when the file
+    imports ``tests.<name>`` and that helper's own source walks the tree or
+    runs a subprocess -- the shape measured on #1113 (main landed it), whose
+    added test drives the product through ``tests/injection_suite``.
+
+    A helper that cannot be read answers False: this widens a selection, so a
+    tree it cannot see must not silently grow it. (The other direction -- the
+    finding fires -- is what a person then reads.)
+    """
+    try:
+        text = _source(wt, path, rev).decode("utf-8", "surrogateescape")
+    except (RuntimeError, OSError):
+        return False
+    names = {m.group(1) for m in re.finditer(
+        r"\btests\.([A-Za-z_][\w]*)\b", text)}
+    if not names:
+        return False
+    for name in names:
+        for rel in (f"tests/{name}.py", f"tests/{name}/__init__.py"):
+            try:
+                helper = _source(wt, rel, rev).decode("utf-8", "surrogateescape")
+            except (RuntimeError, OSError):
+                continue
+            if _HELPER_CONSUMES.search(helper):
+                return True
+            if name == "__init__":
+                continue
+            # A package: any module under it may be the one that reads.
+            for sub in ("runner", "child", "__main__"):
+                try:
+                    more = _source(wt, f"tests/{name}/{sub}.py", rev).decode(
+                        "utf-8", "surrogateescape")
+                except (RuntimeError, OSError):
+                    continue
+                if _HELPER_CONSUMES.search(more):
+                    return True
+    return False
 
 
 def evidence_files(wt, base: str, rev: str = "HEAD") -> list[dict]:

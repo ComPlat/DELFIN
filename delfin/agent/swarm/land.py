@@ -526,10 +526,13 @@ INVARIANT_SUITES = (
 ENUMERATOR_GLOB = "tests/test_every_*.py"
 
 
-def consuming_tests(wt: Path, base: str = "origin/main") -> tuple[list[str], str]:
+def consuming_tests(wt: Path, base: str = "origin/main",
+                    rev: str = "HEAD") -> tuple[list[str], str]:
     """The test files that CONSUME what the branch changed, mechanically.
 
-    Input: the member's worktree and its base. Output: ``(tests, why)``
+    Input: the member's worktree, its base, and the tip to measure (``rev``:
+    ``HEAD`` for the member's own worktree, another ref for a replay of a
+    landed branch). Output: ``(tests, why)``
     where ``tests`` are paths of ``tests/*.py`` relative to the worktree,
     sorted, and ``why`` is "" or one sentence saying what could not be read
     (then ``tests`` is empty, because a partial duty run would report green
@@ -556,7 +559,7 @@ def consuming_tests(wt: Path, base: str = "origin/main") -> tuple[list[str], str
     """
     import re
     from . import member_files
-    files = git(["diff", "--name-only", f"{base}...HEAD"], wt).stdout.split()
+    files = git(["diff", "--name-only", f"{base}...{rev}"], wt).stdout.split()
     if not files:
         return [], "the branch changes nothing beyond its base"
     changed_tests = sorted(f for f in files
@@ -564,7 +567,8 @@ def consuming_tests(wt: Path, base: str = "origin/main") -> tuple[list[str], str
     product = [f for f in files
                if not f.startswith("tests/") and f.endswith(".py")]
     try:
-        listing = git(["ls-files", "tests/"], wt).stdout.split()
+        listing = git(["ls-tree", "-r", "--name-only", rev, "tests/"],
+                      wt).stdout.split()
     except Exception as exc:
         return [], f"the branch's test files cannot be listed ({exc})"
     # Item 11: the invariant lists are taken from the BASE's listing, not the
@@ -632,8 +636,19 @@ def consuming_tests(wt: Path, base: str = "origin/main") -> tuple[list[str], str
             tests.add(t)
             continue
         try:
-            text = member_files.read_text(wt, t, limit=1 << 22)
-        except OSError as exc:
+            if rev == "HEAD":
+                text = member_files.read_text(wt, t, limit=1 << 22)
+            else:
+                # A replay measures another tip, so the TEXT has to come from
+                # that tip too -- reading the worktree's copy would mix two
+                # trees into one selection. Read through the one reader of a
+                # revision's files (`quality.rev_blobs`).
+                from delfin.agent.quality import rev_blobs
+                got = rev_blobs(wt, rev, lambda p: p == t)
+                if not got:
+                    continue
+                text = got[0][1].decode("utf-8", "replace")
+        except (OSError, ValueError) as exc:
             return [], f"{t} cannot be read to see what it consumes ({exc})"
         if want.search(text):
             tests.add(t)
