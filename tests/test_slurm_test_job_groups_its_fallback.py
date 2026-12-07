@@ -52,25 +52,27 @@ def _archive_line(script: str) -> str:
 
     Matched on the command, not on the phrase ``git archive``: the comment
     above it says the same words, and a matcher that takes the comment
-    measures the prose.
+    measures the prose. The line is anchored with ``git -C <repo>`` (no
+    ``cd`` into the repo, so no HOME path in the script).
     """
     for line in script.splitlines():
         if line.startswith("#"):
             continue
-        if "git archive --format=tar" in line and "cd " in line:
+        if "git -C" in line and "archive --format=tar" in line:
             return line
     raise AssertionError("no archive line in the rendered script")
 
 
 def _group_of(script: str) -> str:
-    """The brace-group body after ``cd <repo> &&``, ready to run.
+    """The brace-group body, ready to run.
 
-    Runs the archive commands in the test's own directory, so the ``cd``
-    target cannot be a repository that happens to exist on this host.
+    ``git -C`` takes the repository as an argument, so nothing here changes
+    directory into a repository that happens to exist on this host.
     """
     line = _archive_line(script)
-    assert "&& {" in line, f"no brace group in {line!r}"
-    return "{" + line.split("&& {", 1)[1]
+    assert line.lstrip().startswith("{"), f"no brace group in {line!r}"
+    assert line.rstrip().endswith("}"), f"brace group not closed: {line!r}"
+    return line.strip()
 
 
 def _run_probes(tmp_path, body: str) -> tuple[subprocess.CompletedProcess, str]:
@@ -150,12 +152,16 @@ def test_the_fallback_runs_when_the_first_archive_fails(tmp_path):
 def test_the_fallback_is_inside_the_group_not_beside_it():
     """The construction the shell-level tests depend on, named directly."""
     line = _archive_line(build_job("delfin", "main", ["tests/x.py"], "cpu", 10))
-    assert "&& {" in line, f"no brace group: {line!r}"
+    assert line.lstrip().startswith("{"), f"no brace group: {line!r}"
     assert line.rstrip().endswith("}"), f"group not closed: {line!r}"
-    # One entry into the repo. A second `cd <repo> &&` is the tell-tale of
-    # the sibling sequence, because that fallback re-entered the directory.
-    assert len(re.findall(r"\bcd\s+\S+\s*&&", line)) == 1, (
-        f"the fallback re-enters the repo -- the sibling-sequence shape: "
+    # One brace group around BOTH archives, anchored with `git -C`: a bare
+    # `A || B` (the sibling-sequence shape) or a `cd <repo> &&` into the
+    # repo each fail this -- the first loses the group, the second puts a
+    # HOME path into the script.
+    assert len(re.findall(r"\bgit\s+-C\s+\S+\s+archive", line)) == 2, (
+        f"expected exactly the two git -C archives of one group: {line!r}")
+    assert "cd " not in line, (
+        f"the archive line cd's into the repo -- a HOME path in the script: "
         f"{line!r}")
 
 
