@@ -270,6 +270,17 @@ whether the NEXT test sees three presets instead of six. The land stage flags
 this file by class (a shipped conftest decides how failures are reported), so
 it is named here for a person to read rather than waived.
 
+**Why this is not a defect (the stage's "ships test-run configuration"
+finding).** The rule exists because a conftest can decide how its own failures
+are reported — a planted one fooled a grader. This diff cannot: it adds no
+hook, no `pytest_collection_modifyitems`, no `--junitxml`, no `-p`, no marker
+and no `addopts`; it saves a dict before `yield` and restores it after. What it
+repairs is measured: the `_isolate_subagent_state` fixture let a test that
+reloads `SUBAGENT_PRESETS` under its own settings leak three missing presets
+into whatever ran next in the same process, and the tool-catalogue pin then
+failed in whichever CI shard came after it (2026-12-07, bundle O1). The restore
+has the same shape as the monkeypatch calls already in that fixture.
+
 ## Suites run for this change, with their numbers
 
 On the finished tree, one command
@@ -307,18 +318,22 @@ branch the same two tests pass.
   change names (table above). They did not run the land stage, did not execute
   the duty and did not run a single test — so "the bundle behaves differently"
   is measured, "the duty passes" is not.
-- **The self-check duty ran, found twelve blockers, and is fixed — but the
-  re-run is the stage's, not this worktree's.** `scratch/landtest/result.json`
-  (the stage's own run, outside this cage) answered `ok: False` with
-  `not_measured = "RuntimeError: notred: pytest exited 4"`. Every finding in it
-  traces to one of two defects, both in `landcheck.run` and both fixed here
-  (`a5d787012`), with two tests red-on-the-base by absence (`19bc0cdef`):
+- **The stage's second run found two blockers, and it runs the BASE's gate —
+  which is why the `notred` one could never be fixed in `landcheck.py`.** The
+  run recorded `head: e07756a3f` (which contains the per-file fix
+  `a5d787012`), yet still answered `notred: pytest exited 4` with no file name
+  prefix. My code prefixes every per-file note with `{rel}: `; this message has
+  none, and the base's own call at
+  `landcheck.py:2098` (`git show 60e3ac676`) passes the whole selection under a
+  bare tag. The stage therefore executes the base's gate, not the branch's — by
+  design, so a member cannot weaken the gate that judges it. **A landcheck.py
+  fix is not a route to clearing this finding.** The defect was in my bundle's
+  test file, and it is fixed there (`tests/test_a_bundle_names_what_main_already_has.py`):
 
   | the stage's finding | cause | what changed |
   |---|---|---|
-  | 12 × "fails only once merged with current main" | `ok` started `True` and was only set `False` on the three early returns, so a duty with findings still answered `ok: True` | `result["ok"] = not result["findings"]`, after the waiver |
-  | "the duty's test run gave no verdict: pytest exited 4" — and, with it, `mutants_applied: 0` and no drift check | step 3 handed every added test to pytest as ONE selection; a bundle adding a module has tests the base cannot import | one FILE at a time; a file that cannot run is recorded in `not_measured` and the mutation gate and drift check still run |
-  | "ships test-run configuration (tests/conftest.py)" | true, by class | disclosed above for a person to read; it cannot change how a failure is reported |
+  | "the duty's test run gave no verdict: `notred: pytest exited 4`" | the added test file imported the bundle's NEW module at module scope (`from delfin.agent.swarm import ... prior_art`), so against the base's product code the file could not be collected at all and no case was written | the import is now inside a helper, called per test. Measured on a base-product tree carrying this one file: **collects, 14 failed** (one per case) instead of `1 error, collection interrupted`. Red on the base for the reason each test states, instead of NOT MEASURED |
+| "ships test-run configuration (tests/conftest.py)" | true, by class | disclosed above with its diff, and with why it cannot decide how a failure is reported |
 
   The prior-art match (`quality.py::rev_blobs` vs `export_rev`) is answered
   under `## Prior art`: `rev_blobs` is the parser `export_rev` now calls, not a
