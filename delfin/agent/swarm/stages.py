@@ -1038,12 +1038,13 @@ def _land_test_gate(run: str, tid: str, wt: Path, task: dict, *,
             return {"id": tid, "did": "land-test failed",
                     "why": "the duty process ended without a result; it runs again"}
     got = _measured(run, tid)
-    if got is not None and str(got.get("head") or "") == _head_of(wt):
+    if got is not None and str(got.get("head") or "") == _head_of(wt) \
+            and not _base_moved(run, wt, got):
         # Measured for THIS head: serve it ONCE. Serving the same record every
         # tick would resume the lander for ever on one unchanged result.
         key = hashlib.sha256(
-            (str(got.get("head") or "") + "\n"
-             + "\n".join(map(str, got.get("findings") or []))).encode()
+            (str(got.get("head") or "") + "\n" + str(got.get("base_sha") or "")
+             + "\n" + "\n".join(map(str, got.get("findings") or []))).encode()
         ).hexdigest()[:16]
         served = d / f"{tid}.landtest_served"
         seen = served.read_text().split() if served.exists() else []
@@ -1077,8 +1078,8 @@ def _land_test_gate(run: str, tid: str, wt: Path, task: dict, *,
     if got is not None and str(got.get("head") or "") == _head_of(wt):
         d = wave.run_dir(run)
         key = hashlib.sha256(
-            (str(got.get("head") or "") + "\n"
-             + "\n".join(map(str, got.get("findings") or []))).encode()
+            (str(got.get("head") or "") + "\n" + str(got.get("base_sha") or "")
+             + "\n" + "\n".join(map(str, got.get("findings") or []))).encode()
         ).hexdigest()[:16]
         served = d / f"{tid}.landtest_served"
         seen = served.read_text().split() if served.exists() else []
@@ -1268,8 +1269,35 @@ def _land_test_wanted(run: str, tid: str, wt: Path) -> bool:
     # P4: a commit AFTER a clean result is a HEAD nobody measured. Deliberately
     # NOT "when the result has findings": a measured refusal was already served
     # to the lander, and re-running the duty on the same HEAD would just report
-    # the same findings again (the hold counts identical results instead).
-    return str(got.get("head") or "") != head
+    # the same findings again (the hold counts identical results instead) --
+    # UNLESS main moved since: then the same HEAD meets another main.
+    return str(got.get("head") or "") != head or _base_moved(run, wt, got)
+
+
+def _base_moved(run: str, wt: Path, got: dict) -> bool:
+    """Whether a HELD result was measured against a main that has moved since.
+
+    A result with findings is a verdict on (this HEAD, that main). Once main
+    moves -- a fix to the gate itself, or the code a finding was about -- the
+    same HEAD may pass, and serving the old record held 29 landers for a night
+    after the fix that answered their findings had landed (2026-12-07). A
+    clean result is not re-run: it goes final at once. The current main is the
+    operator repository's ref, which every duty's ``refresh_base`` fetches; a
+    base that does not resolve here is no evidence that it moved.
+    """
+    from . import land
+    if not got.get("findings"):
+        return False
+    was = str(got.get("base_sha") or "")
+    if not was:
+        return False
+    try:
+        base = landcheck.check_base(str(got.get("base") or "origin/main"))
+        now = land.git(["rev-parse", "--verify", "-q", f"{base}^{{commit}}"],
+                       landcheck.operator_repo(run, wt)).stdout.strip()
+    except (ValueError, RuntimeError, OSError):
+        return False
+    return bool(now) and now != was
 
 
 def _self_check_hold(run: str, tid: str, wt: Path) -> dict | None:
@@ -1317,7 +1345,10 @@ def _self_check_hold(run: str, tid: str, wt: Path) -> dict | None:
         return {"id": tid, "did": "self-check missing", "why": why}
     seen_p = d / f"{tid}.landtest_seen"
     seen = seen_p.read_text().split() if seen_p.exists() else []
-    key = hashlib.sha256("\n".join(findings).encode()).hexdigest()[:16]
+    # The base is part of the verdict: the same findings against a main that
+    # moved are a new result, not a repeat that counts toward the hold.
+    key = hashlib.sha256((str((got or {}).get("base_sha") or "") + "\n"
+                          + "\n".join(findings)).encode()).hexdigest()[:16]
     seen.append(key)
     seen_p.write_text(" ".join(seen[-10:]) + "\n")
     n = seen.count(key)

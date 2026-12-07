@@ -1042,3 +1042,40 @@ def test_the_duty_budget_is_a_setting_with_a_real_default(monkeypatch):
     for bad in (0, -5, "x", None):
         monkeypatch.setattr(land_mod, "_swarm_settings", lambda b=bad: {"land_check_budget_s": b})
         assert landcheck.configured_budget() == landcheck.BUDGET_S
+
+
+def test_p10_a_held_result_is_measured_again_once_main_moves(repo, seam):
+    """P10: a verdict is about (this HEAD, that main).
+
+    Failing input (base): a lander held on findings keeps being served its old
+    record as long as its HEAD does not change -- 29 landers stayed held for a
+    night after the fix that answered their findings had landed on main
+    (2026-12-07). After: once main moves, the same HEAD is measured again, on
+    the new main.
+    """
+    start, _resumed = seam
+    # The breaking bundle: its own test is red on it, a blocking finding.
+    repo.change("delfin/mod.py", BREAKING)
+    repo.change("tests/test_new.py", RED_TEST)
+    repo.commit()
+    member_files.write_text(repo.wt, landcheck.REQUEST_REL, "{}", make_dirs=True)
+    first = landcheck.run(repo.wt, repo.base)
+    landcheck.write_record(RUN, TID, first)
+    landcheck.write_result(repo.wt, first)
+    held = _record(repo)
+    assert held and held["findings"], "the setup needs a held result"
+    (repo.root / RUN / f"{TID}.realrun").write_text("0")
+
+    # CONTROL: main has not moved -- the same record is not measured again.
+    _advance(start)
+    assert _record(repo)["base_sha"] == held["base_sha"]
+
+    repo.advance_main("delfin/from_main.py", "FROM_MAIN = 1\n")
+    new_main = _git("rev-parse", "origin/main", cwd=repo.wt).stdout.strip()
+    assert new_main != held["base_sha"]
+    _advance(start)
+    again = _record(repo)
+    assert again["base_sha"] == new_main, (
+        "a held result was served again after main moved: "
+        f"{again['base_sha'][:12]} vs main {new_main[:12]}")
+    assert not _final(repo)
