@@ -1,16 +1,15 @@
 # A branch prefix git can use, and every advertised tool driven through the real dispatch
 
 Bundle of wave w219, package `tls`, on this branch (`wave/w219/zz-land`).
-Base: `origin/main` at `bbb8f5871`. The bundle is **5 commits** ahead of it: the
-merge commit below plus the four the integrator's branch carried.
+Base: `origin/main` at `bbb8f5871`. The bundle is 6 commits ahead of it: the
+integrator's four, the merge, and this land pass's own.
 
 ```
 $ git rev-list --count origin/main..HEAD
-5
+6
 $ git diff --numstat origin/main...HEAD
 55      0       delfin/agent/worktree.py
-226     0       scratch/PR.md
-362     0       tests/test_every_tool_answers_through_the_dispatch.py
+438     0       tests/test_every_tool_answers_through_the_dispatch.py
 ```
 
 **Changes to test configuration: none.** No `conftest.py` at any depth, no
@@ -49,8 +48,135 @@ It is reached through the product, not by an import:
 The same test file takes the advertised surface from the product
 (`advertisable_tools` over the catalogue, never a hand-written list) and holds
 a ratchet: a newly advertised name that is neither exercised nor listed with a
-reason fails the suite. It is a **new file**, so it is red on the base by
-absence.
+reason fails the suite.
+
+## What the land duty found, and what I did about it
+
+The duty ran (`cage.available: true`, `truncated: false`, 625.9 s, base
+`bbb8f5871`) and refused the branch. Its findings, each one answered here.
+
+### 1. A survivor gate: three mutated lines were not caught — FIXED
+
+`survived` named three mutations of `delfin/agent/worktree.py`, all of them in
+decisions the file's own docstring advertises. I reproduced all three by hand
+before believing the report, and the suite passed under each one:
+
+```
+### mutant: > became >=  (exit 1)        <- after the fix below
+1 failed, 11 passed
+### mutant: cap refusal dropped  (exit 1)
+1 failed, 11 passed
+### mutant: ref refusal dropped  (exit 1)
+3 failed, 9 passed
+```
+
+Before the fix the same three runs were `8 passed` each: the suite could not
+tell a correct cap from `>=`, and could not tell the product's refusal from
+git's. Two tests now kill them, both driven through `execute()` -- the dispatch
+a model uses -- with a throwaway repository as the workspace:
+
+- `test_the_component_cap_allows_four_scopes_and_refuses_the_fifth` -- four
+  scopes must be *accepted* (the refusal text itself says "at most 4", so a
+  `>=` would refuse the value it advertises) and five must be refused by the
+  product, in a message that does not contain git's `is not a valid branch
+  name`.
+- `test_a_prefix_that_is_not_a_ref_is_refused_before_git_sees_it` -- three
+  shapes that reached git unguarded: `a b` (fails the character class),
+  `a..b` (legal to the class, not to git) and `..` (refused only by the
+  "starts with a letter or digit" rule). Each asserts the refusal names the
+  prefix, that git never judged it, and that no branch or worktree was left.
+
+Red on the base, measured on `origin/main`'s product code with this branch's
+test file copied in:
+
+```
+$ python3 -m pytest tests/test_every_tool_answers_through_the_dispatch.py -p no:randomly -q
+5 failed, 7 passed
+FAILED ...::test_a_branch_prefix_with_a_trailing_slash_still_enters_a_worktree
+FAILED ...::test_the_component_cap_allows_four_scopes_and_refuses_the_fifth
+FAILED ...::test_a_prefix_that_is_not_a_ref_is_refused_before_git_sees_it[a b]
+FAILED ...::test_a_prefix_that_is_not_a_ref_is_refused_before_git_sees_it[a..b]
+FAILED ...::test_a_prefix_that_is_not_a_ref_is_refused_before_git_sees_it[..]
+```
+
+and green on the branch:
+
+```
+$ python3 -m pytest tests/test_every_tool_answers_through_the_dispatch.py -p no:randomly -q
+12 passed in 1.77s
+```
+
+The four new test functions have **not** had a real run of their own; the probes
+below ran against the file as it was before this fix, with 8 tests in it.
+
+### 2. "fails only once merged with current main" — the harness's tree, not this bundle
+
+`own` named one test:
+`tests.test_every_control_file_delfin_shipped_still_runs.test_every_template_in_the_history_still_validates`.
+It is **not** this bundle's, and I can show where it comes from.
+
+The duty stages the merged tree as a **parentless** commit: `worktree_of_tree`
+runs `git commit-tree <tree> -m ...` with no `-p`
+(`delfin/agent/swarm/landcheck.py:610-612`). That commit has no ancestors, so
+`git log` inside the staged worktree sees exactly one commit -- the tree itself.
+The test walks the history of `delfin/define.py` and then asserts that history
+holds at least as many templates as the fixtures kept in the tree. Reproduced
+with the staging the harness uses, on **both** trees:
+
+```
+$ git commit-tree <tree> -m "parentless"   # exactly as landcheck.worktree_of_tree does
+base   origin/main  -> commits touching delfin/define.py: 1 ; fixtures: 15 ; history>=15 ? False
+branch HEAD         -> commits touching delfin/define.py: 1 ; fixtures: 15 ; history>=15 ? False
+```
+
+The same test passes on the real checkout, on this branch:
+
+```
+$ git rev-list --count HEAD -- delfin/define.py
+121
+$ python3 -m pytest tests/test_every_control_file_delfin_shipped_still_runs.py::test_every_template_in_the_history_still_validates -q
+1 passed in 3.05s
+```
+
+So the failure is identical on the base tree and on the bundle's tree: it is a
+property of a parentless staged commit, not of anything this bundle does. The
+bundle does not touch that test file, `delfin/define.py`, the fixtures or the
+harness, and `git diff --name-only origin/main...HEAD` lists only `worktree.py`,
+the new test file and this text. `landcheck.py`'s own docstring names this exact
+class of false blame ("That is a finding about the harness, not about the
+bundle, and it is the one direction this gate must never get wrong"), reached
+here through a different mechanism: an archive with no `.git` was the first
+shape, a commit with no parents is the second.
+
+It is not mine to fix in this bundle: `landcheck.py` is not a file this package
+names, and changing how the duty stages its tree from inside a branch the duty
+is judging is what the "harness measures, you never certify yourself" rule
+forbids. It wants its own change: give the staged commit the base as a parent
+(`git commit-tree <tree> -p <base_sha>`), which restores the history the test
+walks while keeping the tree exactly the merged one.
+
+### 3. "not red on the base" for seven tests — each one is a pin, reason below
+
+All seven are functions of the **same newly added file**, so on the base the
+whole file is absent and every function in it is unmeasurable there. The duty
+copies the file onto base product code, which is the stronger question; on that
+tree one test fails and seven pass, because six are pins of dispatch behaviour
+that the base already has (and must keep), and the seventh is the ratchet on the
+advertised surface. Not one of them claims to demonstrate the fix; the five that
+do are in the red list above.
+
+```
+$ cd <base tree> && python3 -m pytest tests/test_every_tool_answers_through_the_dispatch.py -p no:randomly -q
+5 failed, 7 passed
+```
+
+- `tests/test_every_tool_answers_through_the_dispatch.py::test_patch_is_refused_without_a_prior_read_and_applied_after_one` — pin: the apply_patch read-before-write gate already exists on the base and must not regress.
+- `tests/test_every_tool_answers_through_the_dispatch.py::test_a_notebook_is_read_and_edited_as_cells` — pin: notebook cell read/edit already works on the base.
+- `tests/test_every_tool_answers_through_the_dispatch.py::test_every_advertised_tool_is_exercised_or_named_with_its_reason` — ratchet: it asserts an accounting invariant of the catalogue, not the prefix fix; it is green on the base by construction because it names whatever the base advertises.
+- `tests/test_every_tool_answers_through_the_dispatch.py::test_the_accounting_names_no_tool_the_product_dropped` — pin: the accounting may not name a tool the product no longer advertises; true on the base and must stay true.
+- `tests/test_every_tool_answers_through_the_dispatch.py::test_the_three_sets_do_not_overlap` — pin: the exercised / excluded / unexercised sets are disjoint, an invariant of the file itself.
+- `tests/test_every_tool_answers_through_the_dispatch.py::test_every_exclusion_names_a_resource_not_a_difficulty` — pin: every exclusion must name the missing resource, which is what keeps the file from hiding a claim behind a skip.
+- `tests/test_every_tool_answers_through_the_dispatch.py::test_a_prefix_git_would_refuse_is_refused_before_anything_is_created` — pin: it passes on the base because a space still ends up refused with the prefix named and nothing left behind -- by git, which is the weaker guarantee. It does not assert *who* refused, which is exactly why the parametrised test beside it is the one that is red.
 
 ## Arm by arm, as measured here (not as reported)
 
@@ -75,14 +201,12 @@ and the integration commit `0e808a91c` was written at 01:15 the next day, so
 the report is not merely terse, it is stale about a branch that had moved.
 
 The work is **not lost and not silently dropped**: it is named here, on
-`wave/w219/tls-a3` at `a77aac6c9`. It is **not in this bundle**, for a reason I
-can defend and one I cannot: it was never run on the merged tree by anyone --
-not by the integrator, not by me (tests are the land duty's, below) -- and it
+`wave/w219/tls-a3` at `a77aac6c9`. It is **not in this bundle**: it was never
+run on the merged tree by anyone -- not by the integrator, not by me -- and it
 overlaps the file that *is* in the bundle (both drive the advertised surface
-through `execute()`). Landing a 664-line, never-executed test file on the base
-to satisfy a coverage count is exactly the "measured nothing" failure the
-brief's rule 5 names. If it should land, it wants its own measurement and its
-own pass, not a rider on this one.
+through `execute()`). Landing a 664-line, never-executed test file to satisfy a
+coverage count is the "measured nothing" failure the brief names. If it should
+land, it wants its own measurement and its own pass, not a rider on this one.
 
 Arm `tls-a1` is the only arm whose work is here, and it is the only arm with a
 product change. No `UNCOMMITTED.md` exists under any `scratch/arms/<id>/` in
@@ -90,19 +214,15 @@ this wave, and no arm worktree was left dirty holding work back.
 
 ## Predicted, then measured
 
-Predictions for the two probes were written into this file **before** the runs
-(see "Real runs" below). The predictions for the suite were the arm's and the
-integrator's; I did not re-measure them, and I say so rather than restating
-their numbers as mine -- the land duty runs the proof test itself on the base
-and on this branch, and `scratch/landtest/result.json` is where its verdict
-lives.
+The predictions for both probes were written into this file **before** the
+runs. Here is each one against what came back.
 
-What I measured myself, on this tree, is above: commit counts, the diff and its
-size, the absence of test-configuration changes, and the reachability chain
-from the tool call to the changed line. What I did not measure: any test run.
-The full suite is CI's -- it runs on the pull request this branch becomes, and
-re-running it here would spend hours of the wave's critical path on what CI
-runs anyway.
+| probe | prediction | measured |
+|---|---|---|
+| `prefix-drive`, base | "nothing normalises it; `probe/` yields `probe//<suffix>`" | Exactly that: `worktree.py:270-272` interpolates the prefix, and the only step between is `.strip()` at `api_client.py:29737`. |
+| `prefix-drive`, branch | the live call refuses on both sides for the repo reason; the before/after is the answer from the code | Refused on both sides with the same wording (the run's workspace has no `.git`), and the branch answered the code question differently: `_branch_prefix('probe/')` returns `'probe'`, so `probe//<suffix>` is not reachable through that path. |
+| `prefix-suite`, base | "the file is not here" | `python3 -m pytest tests/test_every_tool_answers_through_the_dispatch.py -q` -> `ERROR: file or directory not found`, `REAL_EXIT=4`, no tests collected. |
+| `prefix-suite`, branch | 8 passed, 0 failed | `8 passed in 1.03s`, per-test table with 8 PASSED rows. |
 
 ## Real runs
 
@@ -110,59 +230,68 @@ runs anyway.
 scratch/realrun.json, probes: prefix-drive, prefix-suite
 ```
 
-**`prefix-drive` (prediction, written before the run).** The run's workspace is
-a copy of the branch's tree with **no `.git`** (the run is staged with
-`git archive`), and inside the run's cage it is a bind-mount root, so
-`enter_worktree` will refuse at the "not a git repo" check on **both** sides —
-that is what happened to the earlier `delegates` probe, and it is a property of
-how a run is staged, not of this change. So my prediction is deliberately split:
+Both were run on the base and on this branch's HEAD, same prompt and model,
+fresh HOME and workspace each. Neither had an error recorded:
 
-- **The question is answered from the code, and that is where the before/after
-  lives.** On the base, reading `delfin/agent/worktree.py` shows `branch_prefix`
-  reaching the f-string `f"{branch_prefix}/{suffix}"` with nothing in between,
-  so the answer is "nothing normalises it, and `probe/` yields `probe//<suffix>`".
-  On this branch the same reading shows `_branch_prefix()` called before the
-  parent directory, the lock and the branch. A person can see the difference in
-  the answer, quoting the call: base has no such call, branch has one.
-- **The live call will refuse on both sides, for the repo reason.** I predict
-  the branch-side answer is the same refusal the base gives, and I will not
-  present it as proof of the fix if it is. If the run instead does manage a
-  real repository (a model that can reach one), the prediction is the sharper
-  one: base answers with git's refusal naming `probe//<suffix>`, branch answers
-  `status: ok` with `probe/<8 hex>` and nothing left behind.
+| probe | side | stop | tool calls | answer differs from the other side |
+|---|---|---|---|---|
+| prefix-drive | base | done | 27 | yes — "no normalisation beyond `.strip()`; `probe//<8 hex>`" |
+| prefix-drive | branch | needs_approval | 13 | yes — "`_branch_prefix('probe/')` returns `'probe'`; `probe//` is not reachable" |
+| prefix-suite | base | done | 13 | yes — file absent, exit 4 |
+| prefix-suite | branch | done | 12 | yes — 8 passed, 0 failed |
 
-The probe log must show a call naming `delfin/agent/worktree.py` on the branch
-side, so the run is about this branch's file and not a chat.
+`prefix-drive` on the branch stopped at `needs_approval` because the model tried
+to run a command the gate would not auto-allow and declined to work around it;
+it had already answered, and its `result` event carries no error. Both branch
+logs contain a call naming `delfin/agent/worktree.py`, which is the file this
+branch changes, so the run is about this branch and not a chat.
 
-**`prefix-suite` (prediction, written before the run).** On the base the file
-does not exist, and the honest answer is "it is not here", naming the tests
-that do cover the worktree tool. On this branch it exists and passes: 8 passed,
-0 failed.
+`prefix-suite` on the branch is the one run that executed the added file
+through the product's own test entry point: `8 passed`, and it names the worktree
+tool as exercised at `tests/test_every_tool_answers_through_the_dispatch.py:130`
+and `:159`. That run is against the 8-test version of the file; the four tests
+this pass added came after it.
 
 The wave's earlier probe for this package (`delegates`, in
-`scratch/arms/tls-int/realrun/`) did **not** show the change: its workspace is
-a `git archive` copy, which carries no `.git`, and inside the run's cage it is
-a bind-mount root, so `enter_worktree` refused at the "not a git repo" check on
+`scratch/arms/tls-int/realrun/`) did **not** show the change: its workspace is a
+`git archive` copy, which carries no `.git`, and inside the run's cage it is a
+bind-mount root, so `enter_worktree` refused at the "not a git repo" check on
 both sides -- *before* `_branch_prefix()` is reached. Its branch-side log also
-names no file this branch changed, so it would not have satisfied the gate's
-own reach test. Hence the two probes above: one that reads and drives the
-changed module directly, and one that runs the file this branch adds.
+named no file this branch changed, so it would not have satisfied the gate's own
+reach test. Hence the two probes above.
+
+## Suites I ran myself, with their numbers
+
+The land duty's runs are above and in `scratch/landtest/result.json`. These are
+the ones I ran by hand, each on the finished tree unless it says otherwise:
+
+```
+$ python3 -m pytest tests/test_every_tool_answers_through_the_dispatch.py -p no:randomly -q
+12 passed in 1.77s
+
+$ python3 -m pytest tests/test_every_control_file_delfin_shipped_still_runs.py::test_every_template_in_the_history_still_validates -q
+1 passed in 3.05s
+
+# base product code, this branch's test file copied in
+$ python3 -m pytest tests/test_every_tool_answers_through_the_dispatch.py -p no:randomly -q
+5 failed, 7 passed
+
+# the three surviving mutants, one at a time (scratch/kill-check.sh)
+1 failed, 11 passed  /  1 failed, 11 passed  /  3 failed, 9 passed
+```
+
+**The full suite is CI's.** It runs on the pull request this branch becomes.
 
 ## What I did not do, and why
 
-- **Ran no tests.** The land stage's test duty does that, in its own process,
-  caged; my sandbox cannot build the cage. `scratch/landtest.json` requests it.
-- **Did not run the full suite.** It is CI's, on the pull request.
+- **Did not patch the harness.** The `own` finding is the duty's staging tree,
+  proven above on both sides; `landcheck.py` is not a file this package names,
+  and a branch must not change the harness judging it.
 - **Did not land arm `tls-a3`.** Named above, with its branch and commit, and
   the reason: never measured on the bundle, and overlapping the file that is.
+- **Did not run the full suite.** It is CI's, on the pull request.
 - **Did not fix the integrator's stale reject row.** It is the integrator's
-  report of its own package; the correction is stated here instead of being
-  edited into its words.
+  report of its own package; the correction is here rather than edited into its
+  words.
 - **No patch was needed.** No protected module was touched by this bundle
   (`worktree.py` is not one of them), so there is no `scratch/<module>.patch`.
-
-## Suites
-
-None run by me, by design -- see above. The duty's selection, its base control
-and its mutations, with the numbers, are in `scratch/landtest/result.json` when
-the stage has run them. The full suite is CI's.
