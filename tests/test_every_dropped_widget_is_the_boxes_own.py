@@ -90,7 +90,7 @@ def test_the_helper_still_closes_only_what_it_says():
     pytest.importorskip("ipywidgets")
     import ipywidgets as widgets
 
-    from delfin.dashboard.widget_lifecycle import close_dropped, _subtree
+    from delfin.dashboard.widget_lifecycle import _subtree, close_dropped
 
     label = widgets.HTML("x")
     row = widgets.HBox([label])
