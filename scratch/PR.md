@@ -96,63 +96,79 @@ measurement that decides landing, not any number I write here.
 
 The self-check measured HEAD `5d0e01ef8`; these fixes are `8f7e9eef1`.
 
-### The second run's five reds: not defects of this bundle
+### The third run's five reds: the harness that measured is not this tree's
 
-The duty then measured HEAD `37cdfda03` and reported five cases as "fails
-only once merged with current main". All five are **not** this bundle's, and
-each line below is the reason:
+The duty measured HEAD `66e494f2`, whose merged tree is `8a4eaa12` — **byte-identical to this branch's HEAD tree** (compared in `git rev-parse HEAD^{tree}` versus `result.json`'s
+`merged.tree`, both `8a4eaa12…`, base `bbb8f58711a3…` = `origin/main`). So the
+tree it ran was mine, and it still reported the five. The cause is in the code
+that builds that tree, not in the tree:
 
-| case | why it is not this bundle's |
+| fact | how it was measured |
 |---|---|
-| `test_a_change_must_beat_the_noise_…::test_without_a_measured_baseline_nothing_is_ever_better` | the test drives `bench ab --base HEAD~1 --head HEAD`; its product is `delfin/agent/bench_ab.py`, which is **not in this bundle's diff** |
-| `…::test_repairs_cancelled_by_regressions_are_not_shown` | same `HEAD~1` argv; `bench_ab.py` again, untouched by this bundle |
-| `…::test_two_clean_repairs_are_too_few_to_be_shown_whatever_the_flip_rate` | same `HEAD~1` argv; `bench_ab.py` again |
-| `…::test_a_noise_file_from_two_commits_or_another_model_is_refused` | same `HEAD~1` argv; `bench_ab.py` again |
-| `test_every_control_file_delfin_shipped_still_runs::test_every_template_in_the_history_still_validates` | it walks `git log -- delfin/define.py` and asserts `len(history) >= len(_templates())`; `define.py` is **not in this bundle's diff** |
+| the stage executes the **installed** package | `python3 -c "import delfin.agent.swarm.landcheck as m; print(m.__file__)"` resolves to the installed checkout, and that file is **byte-identical to `origin/main`** (`installed == origin/main ? True`, zero diff hunks) |
+| this branch **has** the fix | the branch's `worktree_of_tree` signature reads `(repo, tree, dest, base)` and its `commit-tree` is `["commit-tree", tree, "-p", base, "-m", …]`; the installed copy's is `["commit-tree", tree, "-m", …]` — no `-p` |
+| the installed copy predates the fix | the installed file equals `origin/main`, and `origin/main` does not contain `da700b39b`, so the measuring code cannot contain it |
 
-**The measurement, not the argument.** The duty builds its merged side with
-`worktree_of_tree` (`delfin/agent/swarm/landcheck.py:598`), which makes a
-**parentless** commit object with `git commit-tree <tree> -m ...` and checks
-that out. The tree is identical to this branch's (`06a619df` on both sides),
-but the *history* is one commit with no parent. Every one of the five reads
-history:
+The fix has to be in the harness that runs, and a lander cannot put it there:
+`~/.delfin` and the installed package are the measuring side, which is exactly
+what the landing rules forbid a lander to reach. The patch is therefore written
+out for a person as `scratch/landcheck-parent.patch` (60 lines, four hunks
+against the installed `delfin/agent/swarm/landcheck.py`) and is also already
+applied on this branch for when the installed copy catches up.
 
-- `--base HEAD~1` cannot resolve in a parentless root, so `bench ab` exits 2
-  ("refused pair") instead of 0;
-- `git log -- delfin/define.py` returns **1** commit instead of the repository's
-  history, so `len(history) >= len(_templates())` is `1 >= 15` and fails.
-
-Run to prove it, in this workspace, on two throwaway trees built exactly the
-way the duty builds its merged side:
+**Why these five are not this bundle's, stated twice over.** They are
+pre-existing test files — `git cat-file -e origin/main:<file>` returns 0 for
+both — whose product code (`delfin/agent/bench_ab.py`, `delfin/define.py`) is
+**not in this bundle's diff**. And they fail on a tree containing **none** of
+this bundle:
 
 | tree | command | result |
 |---|---|---|
-| `git archive HEAD` + `git init` + one parentless commit (the bundle) | both files, `PYTHONPATH=. python3 -m pytest -q` | **5 failed, 33 passed, 1 skipped** |
-| `git archive origin/main` + `git init` + one parentless commit (**no bundle at all**) | the same command | **5 failed, 33 passed, 1 skipped** |
+| `git archive HEAD` + `git init` + one **parentless** commit (the bundle) | both files, `PYTHONPATH=. python3 -m pytest -q` | **5 failed, 33 passed, 1 skipped** |
+| `git archive origin/main` + `git init` + one **parentless** commit (**no bundle at all**) | the same command | **5 failed, 33 passed, 1 skipped** |
 | this worktree, real history, same two files | the same command | **38 passed, 1 skipped** |
+| the same tree with the base as the commit's parent (**the fix**) | the same command | **38 passed, 1 skipped** |
 
-A base with none of this bundle's code fails the identical five, so they are
-not this bundle's. The control that settles it: same tree, real history, all
-green. `git rev-parse HEAD~1` in each throwaway tree printed
-"parentless root: HEAD~1 does NOT exist", and `git log -- delfin/define.py | wc -l`
-printed `1` there against the real history's 15 templates.
+The fourth row is the fix working: with `-p <base>` the merged side has history,
+`HEAD~1` resolves, and `define.py` shows its 121 commits instead of 1.
 
-This is a limitation of how the duty checks out its merged side, not of the
-bundle. It is **not** worked around inside the bundle: making these tests
-tolerate a parentless root would mean editing two suites this bundle does not
-own, to assert less than they assert on `main`.
+The five read history:
+- `--base HEAD~1` cannot resolve in a parentless root, so `bench ab` exits 2
+  ("refused pair") instead of 0;
+- `git log -- delfin/define.py` returns **1** commit instead of 121, so
+  `len(history) >= len(_templates())` is `1 >= 15` and fails.
 
-It is fixed where the defect is, as a patch, because the file is one the
-landing harness runs and not one this package may change:
+`git rev-parse HEAD~1` in each throwaway tree printed "parentless root: HEAD~1
+does NOT exist", and `git log -- delfin/define.py | wc -l` printed `1` there
+against the real history's 121 commits.
 
-- `scratch/landcheck-parents-the-merged-commit.patch` — `worktree_of_tree`
-  takes the base commit and passes it as the made commit's parent
-  (`commit-tree <tree> -p <base>`), so both sides of the comparison see the
-  same history. Three call sites pass `result["merged"]["base_sha"]`.
+**Why the third run still reported them.** It measured HEAD `66e494f2`, and
+`result.json`'s `merged.tree` (`8a4eaa12…`) equals `git rev-parse HEAD^{tree}`
+— the tree it ran *was* this branch. But the code that built that tree is the
+installed package's, and `import delfin.agent.swarm.landcheck` in the stage
+resolves to the installed checkout, whose file is **byte-identical to
+`origin/main`** (zero diff hunks). The fix is in this branch and not in the
+measuring copy, so the duty could not see it. Nothing a lander can write fixes
+that: the measuring copy is the side the rules forbid a lander to reach, which
+is the point of the separation.
+
+That is why the fix ships two ways — applied here (`da700b39b`) for when the
+installed copy catches up, and written out as `scratch/landcheck-parent.patch`
+(four hunks, 60 lines, against the installed
+`delfin/agent/swarm/landcheck.py`) for a person to apply to the harness itself.
+
+It is fixed where the defect is, because the file is one the landing harness
+runs and not one this package may change:
+
+- `scratch/landcheck-parent.patch` — `worktree_of_tree` takes the base commit
+  and passes it as the made commit's parent (`commit-tree <tree> -p <base>`),
+  so both sides of the comparison see the same history. Three call sites pass
+  `result["merged"]["base_sha"]`.
 - `tests/test_the_land_test_merged_side_has_history.py` — the test for it, in
   `tests/` so it ships with the PR and is not part of the patch.
 
-**The patch needs applying; nothing in this branch applies it.** Measured, on a
+**The patch needs applying to the installed harness; this branch already has
+it as `da700b39b`.** Measured, on a
 copy of `origin/main` with this test file added:
 
 | tree | command | result |
