@@ -1003,7 +1003,17 @@ def test_the_kept_structure_does_not_depend_on_how_hard_the_ramp_ends():
     # over six walks each, 240 settled apart 2 times, 260 and 280 four times,
     # and 300 three times, while 200 and 220 never did.  A sweep that includes
     # only ceilings which never flip would pass on the unfixed walk.
-    answers = {ceil: kept(ceil) for ceil in (240, 260, 280, 300)}
+    #
+    # The two most reliable of those are kept and the other two dropped, and
+    # the reason is wall clock rather than chemistry: each ceiling costs one
+    # ramp plus two settles, about 30 s on the machine this was measured on,
+    # and the mutation gate that judges this test gives each mutant 300 s.  At
+    # four ceilings the test alone takes 125 s of that (measured), so a mutant
+    # which defeats the settle -- exactly the kind this test exists to catch --
+    # cannot finish inside its window, and the duty reported "not measured"
+    # rather than a verdict.  Two ceilings cut the test to roughly half while
+    # keeping the pair that flipped most often on the unfixed walk.
+    answers = {ceil: kept(ceil) for ceil in (260, 280)}
 
     # One answer across the range, which is the point.
     distances = {round(d, 2) for d, _e in answers.values()}
