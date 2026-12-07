@@ -292,7 +292,11 @@ def _xtb_final_structure(text: str) -> str:
     at = text.find(" final structure:")
     if at < 0:
         return ""
-    lines = text[at:].splitlines()[1:]
+    lines = text[at:].splitlines()
+    # 'final structure:' framed by '================' rulers; the atom
+    # count is the first line that is a number.
+    while lines and not lines[0].strip().isdigit():
+        lines = lines[1:]
     if not lines:
         return ""
     try:
@@ -300,12 +304,18 @@ def _xtb_final_structure(text: str) -> str:
     except ValueError:
         return ""
     rows = []
-    for line in lines[1:1 + n]:
+    for line in lines[1:1 + n + 1]:
         cells = line.split()
+        # xtb prints its version line between the count and the atoms;
+        # a coordinate row is 'element x y z'.
         if len(cells) != 4:
-            break
+            continue
+        if not cells[0].isalpha():
+            continue
         rows.append((cells[0], float(cells[1]),
                      float(cells[2]), float(cells[3])))
+        if len(rows) == n:
+            break
     if len(rows) != n:
         return ""
     out = [str(n), "final structure read by delfin.gibbs_profile"]
