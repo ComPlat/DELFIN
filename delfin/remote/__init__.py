@@ -14,8 +14,19 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from typing import Optional
 
 __all__ = ["state_dirs"]
+
+#: The XDG roots appdirs reads, and where the same directory sits in a home
+#: that overrides nothing.  A redirected home maps a path under one of these
+#: onto the default place inside it, which is the only mapping that keeps the
+#: layout appdirs' rather than a second copy of it.  Only these two: they are
+#: the roots ctun's own paths are built from (``config_dir``, ``cache_dir``).
+_XDG_HOME_DEFAULTS = (
+    ("XDG_CONFIG_HOME", Path(".config")),
+    ("XDG_CACHE_HOME", Path(".cache")),
+)
 
 
 def _appdirs_home() -> Path:
@@ -39,7 +50,7 @@ def _appdirs_home() -> Path:
 
 
 def _reanchored(path: Path, home: Path, from_home: Path) -> Path:
-    """``path`` rebuilt under ``home`` when it was built under ``from_home``.
+    """``path`` rebuilt under ``home`` when it was built elsewhere.
 
     The identity for every process whose two homes agree, which is every
     real run: a person's ``Path.home()`` IS ``expanduser("~")``. Only a
@@ -47,14 +58,47 @@ def _reanchored(path: Path, home: Path, from_home: Path) -> Path:
     directories follow it without a second copy of ctun's layout -- the
     layout itself stays appdirs' and ctun's (``config_dir``, ``cache_dir``,
     the legacy author folder, WSL's paths).
+
+    Two anchors, because appdirs is steered by two. ``$HOME`` is the first.
+    The second is the XDG root the environment names: with
+    ``XDG_CONFIG_HOME`` set, appdirs builds ctun's config directory under
+    that root and not under ``$HOME`` at all, so a path there is inside
+    neither home and the first anchor has nothing to say about it. Those are
+    mapped onto where the same directory sits in a home that overrides
+    nothing (``$XDG_CONFIG_HOME`` -> ``~/.config``): the state follows the
+    home the process is using, which is the whole point, and the real user's
+    XDG directory is not created by a process that left that home behind.
     """
     if home == from_home:
         return path
     try:
-        rel = path.relative_to(from_home)
+        return home / path.relative_to(from_home)
     except ValueError:
-        return path  # an XDG root outside the home: nothing to re-anchor
-    return home / rel
+        pass
+    for name, sits_at in _XDG_HOME_DEFAULTS:
+        root = _xdg_root(name)
+        if root is None:
+            continue
+        try:
+            return home / sits_at / path.relative_to(root)
+        except ValueError:
+            continue
+    return path  # inside neither home and no XDG root: nothing to re-anchor
+
+
+def _xdg_root(name: str) -> Optional[Path]:
+    """The directory the environment names for *name*, or None if unset.
+
+    Read at CALL time, because the environment is how appdirs is steered and
+    a caller may change it between two questions.
+    """
+    value = os.environ.get(name, "").strip()
+    if not value:
+        return None
+    try:
+        return Path(value).expanduser()
+    except Exception:  # a value that is not a path: appdirs would fall back
+        return None
 
 
 def state_dirs() -> list[str]:
