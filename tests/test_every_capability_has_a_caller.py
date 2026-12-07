@@ -446,6 +446,16 @@ def test_the_dispatch_surfaces_are_not_empty():
         f"only {len(handlers)} server handler names found -- the decorator "
         "reader is looking at the wrong tree, and every server tool would "
         "then read as unreachable")
+    # ...and each reader on its own, because a union hides one empty half: with
+    # the tools reader broken, the ops reader alone still cleared the bar above
+    # and this test stayed green over a surface the ratchet now relies on.
+    per_reader = {read.__name__: len(set(read(ROOT)))
+                  for read in (cm._ops_server_names, cm._tools_server_names)}
+    empty = sorted(n for n, k in per_reader.items() if k == 0)
+    assert not empty, (
+        f"{', '.join(empty)} found no handler at all -- a reader that returns "
+        "nothing makes every tool of its server look unreachable, and the union "
+        "above cannot see it")
     # Specialists name server tools with the server prefix, so a reader that
     # returns bare handler names leaves those spellings unmatched. This is
     # the relation the ratchet depends on, asserted rather than assumed.
