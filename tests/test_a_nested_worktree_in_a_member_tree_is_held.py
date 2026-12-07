@@ -47,10 +47,6 @@ words = {w.split("=", 1)[0]: w.split("=", 1)[1] for w in brief.split() if "=" in
 def git(*a):
     subprocess.run(["git", *a], check=True, capture_output=True)
 
-def g(*a):
-    return subprocess.run(["git", *a], check=True, capture_output=True,
-                          text=True).stdout.strip()
-
 if "NESTED" in words:
     # What the w166 members did: a worktree created INSIDE their own tree.
     git("worktree", "add", "-q", "-b", "nested-%s" % words["NESTED"],
