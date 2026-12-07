@@ -165,6 +165,7 @@ class GibbsProfileTab:
             return
         self.route_path = None
         self.sync_yaml_box()
+        self.rebuild()
 
     def combine(self, name: str, fragment_keys: List[str],
                 kind: str = "minimum") -> None:
@@ -189,6 +190,7 @@ class GibbsProfileTab:
                            concentrations=route.concentrations,
                            close_cycle=route.close_cycle, schema=route.schema)
         self.sync_yaml_box()
+        self.rebuild()
 
     def rename(self, old: str, new: str) -> None:
         """Rename a state everywhere, including pathways."""
@@ -215,6 +217,7 @@ class GibbsProfileTab:
                            concentrations=route.concentrations,
                            close_cycle=route.close_cycle, schema=route.schema)
         self.sync_yaml_box()
+        self.rebuild()
 
     def set_settings(self, *, standard_state: str, units: str,
                      temperature_k: float, energy: str,
@@ -235,6 +238,7 @@ class GibbsProfileTab:
                            concentrations=concentrations,
                            close_cycle=close_cycle, schema=route.schema)
         self.sync_yaml_box()
+        self.rebuild()
 
     # --- gestures from the view: reorder, pathways, select -------------------
 
@@ -259,6 +263,7 @@ class GibbsProfileTab:
                            concentrations=route.concentrations,
                            close_cycle=route.close_cycle, schema=route.schema)
         self.sync_yaml_box()
+        self.rebuild()
 
     def set_pathways(self, pathways: Tuple[Pathway, ...]) -> None:
         route = self.route
@@ -275,6 +280,7 @@ class GibbsProfileTab:
                            concentrations=route.concentrations,
                            close_cycle=route.close_cycle, schema=route.schema)
         self.sync_yaml_box()
+        self.rebuild()
 
     # --- rebuild: every gesture ends here -----------------------------------
 
@@ -333,6 +339,7 @@ class GibbsProfileTab:
         self.route_path = Path(path)
         self.export_dir.value = str(self.route_path.parent)
         self.sync_yaml_box()
+        self.rebuild()
 
     def export(self) -> None:
         """``write_all`` next to the chosen route file -- never anywhere
