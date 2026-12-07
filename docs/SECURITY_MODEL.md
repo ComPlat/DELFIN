@@ -671,10 +671,28 @@ under either of them alone can listen on the host's interfaces.
 
   | Source | Receives |
   |---|---|
-  | GitHub repository search, Stack Exchange | the same redacted question as every other source (a vocabulary-only query asked a repository search for `pandas` out of "pandas groupby sum returns wrong column"); asked at all only for a question that names a language, a tool or an error |
-  | GitHub issue search | only the narrowed error text -- a quoted message, or at most six error words; never the question |
+  | Stack Exchange (Stack Overflow and the other SE sites) | the REDACTED ERROR TEXT when the question carries one -- a quoted message, or at most six error words -- and the redacted question otherwise. It is never asked the whole paste, and never asked at all when nothing public survives |
+  | GitHub issue search | only the redacted error text, and only for a question that names a program DELFIN drives; never the question |
+  | GitHub repository search | the redacted question, and only for a question that names a language, a tool or an error (a vocabulary-only query asked it for `pandas` out of "pandas groupby sum returns wrong column") |
   | DuckDuckGo (HTML and Instant Answer), OpenAlex, Wikipedia (en/de), the keyed engines (Google CSE, Brave), the `ddgs` metasearch | the question with the shape of private text removed |
+  | the DOI resolver (Crossref) | the DOI itself, which the person typed; reached instead of a search when the question is only a DOI |
   | DELFIN's own manuals and documentation | nothing: the manuals' indexes are fetched *by the question*, and DELFIN's own docs are read from disk, never sent |
+
+  Every one of those strings comes from the same function
+  (`search_sources.public_query`), including the narrowed error text, which is
+  passed through it as `narrowed=` rather than handed to a source directly.
+
+  **A URL is never fetched by a search.** A `web_search` whose query is only a
+  URL sends nothing and answers with the name of the gated tool; the page is
+  reached by `web_fetch`, which takes the egress host decision, the
+  private-address refusal and the payload check. Before this, the same URL was
+  refused as a `web_fetch` call and fetched as a `web_search` query in one
+  turn.
+
+  **A redaction that cannot run sends nothing.** If any step of the redaction
+  raises -- the identity lookup, the home-path pass, a shape scan -- the answer
+  says the redaction could not run and no source is asked. A guard that cannot
+  run is a refusal, not an empty answer and not a clean one.
 
   "The shape of private text" is removed, not "everything but a vocabulary":
   a general index given only tool and error words could not answer "Was ist
@@ -689,12 +707,17 @@ under either of them alone can listen on the host's interfaces.
   The listed shapes are: an absolute, relative, `./` or `file://` path; a
   token ending in a file extension (a run's `.inp`, a compound's
   `.out`); a host name, an IP address or a compute-node name
-  (`hpc01.university.edu`, a dotted-quad address, `cluster-node07`); the account name
+  (`hpc01.university.edu`, a dotted-quad or IPv6 address, `cluster-node07`); the account name
   and home directory of the user this process runs as; a SMILES string the
-  question did not ask to search for. A method, basis set or material name
-  DELFIN knows (`wB97X-D3`, `def2-TZVP`, `UiO-66`) is never treated as an
-  identifier, whatever its shape -- a rework measured nine of fifteen realistic
-  questions losing their subject to a shape-only rule.
+  question did not ask to search for, decided by RDKit rather than by the
+  presence of a `=`/`#`. A method, basis set or material name
+  DELFIN knows (`wB97X-D3`, `def2-TZVP`, `UiO-66`, `HSE06`, `MCM-41`) is never
+  treated as an identifier, whatever its shape -- a rework measured nine of
+  fifteen realistic questions losing their subject to a shape-only rule. An
+  ID shape is dropped only directly after a label word, so `HSE06`, `MCM-41`,
+  `SBA-15`, `MD17` and `S66` survive as the subject of their question; and a
+  label that is itself an ordinary noun (`run`, `sample`, `ligand`, `crystal`,
+  `molecules`) does not take the word after it.
 
   The person's own keyed engines (Google CSE, Brave) get the same redacted
   text, not the question: a key buys a better index, not the right to see a
@@ -702,10 +725,12 @@ under either of them alone can listen on the host's interfaces.
   what `public_query` returns and no source is asked with anything else.
 
   Nothing public left: when the redaction empties a question, no source is
-  asked at all. A DOI goes to the DOI resolver (`source_apis.verify_doi`)
-  and a bare URL to `web_fetch`; anything else is answered with an error
-  saying nothing public was left to send. On the base an emptied query was
-  sent as `q=`/`search=`, which every index answers with arbitrary works.
+  asked at all. A DOI goes to the DOI resolver (`source_apis.verify_doi`);
+  a bare URL is answered by naming `web_fetch` and sending nothing (it is not
+  a search term, and the gated tool is the one that may fetch it); anything
+  else is answered with an error saying nothing public was left to send. On
+  the base an emptied query was sent as `q=`/`search=`, which every index
+  answers with arbitrary works.
 
   The bound, stated plainly: this is a redaction of *shapes*, and a name
   spelled as an ordinary word that is not introduced as a supplier still
