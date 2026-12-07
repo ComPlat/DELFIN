@@ -91,8 +91,12 @@ if "SCRATCHREPO" in words:
     subprocess.run(["git", "clone", "-q", ".", os.path.join(d, "c")],
                    check=True, capture_output=True, env=env)
 if "SUBMODULE" in words:
-    # A COMMITTED submodule: a gitlink (mode 160000) and a `.git` file in
-    # the subdirectory. The member's own work, not a tree it smuggled in.
+    # A COMMITTED submodule: a gitlink (mode 160000), a `.git` file in the
+    # subdirectory, AND the `.gitmodules` entry that declares it. All three
+    # are what `git submodule add` writes. The entry is not decoration: git
+    # calls a path a submodule because `.gitmodules` declares it at that
+    # commit, and a gitlink without one is a repository `git add` swallowed
+    # -- a separate case, held on purpose.
     sub = "submod"
     os.makedirs(sub, exist_ok=True)
     subprocess.run(["git", "init", "-q"], cwd=sub, check=True,
@@ -108,6 +112,11 @@ if "SUBMODULE" in words:
                          capture_output=True, text=True, env=env).stdout.strip()
     subprocess.run(["git", "update-index", "--add", "--cacheinfo",
                     "160000,%s,submod" % sha], check=True,
+                   capture_output=True, env=env)
+    with open(".gitmodules", "w") as fh:
+        fh.write('[submodule "submod"]\n\tpath = submod\n'
+                 '\turl = https://example.invalid/s.git\n')
+    subprocess.run(["git", "add", ".gitmodules"], check=True,
                    capture_output=True, env=env)
     subprocess.run(["git", "commit", "-qm", "add the submodule"], check=True,
                    capture_output=True, env=env)
@@ -383,3 +392,4 @@ def test_an_unfinished_scan_is_held_and_never_reported_as_a_path():
     assert "too large" in note.lower() or "cannot" in note.lower(), note
     assert mark not in stages._listing([mark, "a.txt"])
     assert stages._listing([mark, "a.txt"]) != "(no file name could be read)"
+
