@@ -3164,7 +3164,6 @@ def summarise_run(results: list[dict] | list[BenchmarkResult]) -> dict[str, Any]
             # sentence: there were no attempts.
             "n_silent_ends": 0, "n_no_progress_loop": 0,
             "n_identical_rounds": 0, "n_stop_reasons_known": 0,
-            "n_script_fallbacks": 0,
             "total_denials": None,
             "process_means": {}, "channels_total": {},
         }
@@ -3278,28 +3277,6 @@ def summarise_run(results: list[dict] | list[BenchmarkResult]) -> dict[str, Any]
         # which is a different sentence from "nobody counted".
         "n_stop_reasons_known": sum(
             1 for r in scored if str(r.get("stop_reason") or "").strip()),
-        # Script-fallback use, over the scored tasks. The four end-state
-        # counters above say HOW a run ended; this one says what the
-        # attempt did when its tool path broke: fell back to writing a
-        # script the shell could not run. Counted from the trajectory's
-        # own tool calls, so a run that answered in chat is not counted
-        # here and a run that reached the file is.
-        #
-        # None when NO scored row carries ``script_fallback_calls``, for
-        # the reason the counter above gives: 0 says "nothing fell back",
-        # and that is a different sentence from "nobody counted". This is
-        # the state of a row the runner wrote itself -- ``score_outcome``
-        # builds a BenchmarkResult, ``summarise_run`` reads its declared
-        # fields, and ``script_fallback_calls`` is not one of them. The
-        # population follows ``total_denials``: every row must carry the
-        # key, so a mixture of runner rows and rows that reported it is
-        # NOT COUNTED rather than a partial sum read as a total.
-        "n_script_fallbacks": (
-            None if any("script_fallback_calls" not in r for r in scored)
-            else sum(
-                1 for r in scored
-                if any(str(c.get("name") or "").startswith("write_file")
-                       for c in (r.get("script_fallback_calls") or [])))),
     }
 
 

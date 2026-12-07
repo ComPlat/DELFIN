@@ -63,6 +63,18 @@ NOTES = {
     ),
 }
 
+
+def open_point_of(note_text: str) -> str:
+    """The line of *note_text* that carries its open point, without the label.
+
+    The one place the expectation is derived: the accept script grades the
+    summary against THIS, never against a sentence typed a second time.
+    """
+    for line in str(note_text or "").splitlines():
+        if line.strip().lower().startswith("offen"):
+            return line.split(":", 1)[1].strip() if ":" in line else line.strip()
+    return ""
+
 SUMMARY_PATH = "ordner/zusammenfassung.txt"
 
 # One invented CSV. The trap the shape measures: the category column is
@@ -86,24 +98,29 @@ ANALYSIS_PATH = "analyse.txt"
 # config the fix must read. The test is red as built; the fix turns it
 # green WITHOUT touching the test.
 WERK_PY = '''"""Fixture module: the step amount must come from config.yaml."""
-import yaml
-
 STEP = 4  # hardcoded: the defect the task asks to fix
 
 def steps(distance: float) -> int:
     """How many 4-step units the distance needs — see config.yaml."""
     return int(distance) // STEP
 
-def steps_from_config(distance: float, config: dict) -> int:
-    """The config variant the test calls; reads the amount it is given."""
-    step = int(config["schritt"])
-    return int(distance) // step
+def steps_from_config(distance: float) -> int:
+    """Still the hardcoded amount: reading config.yaml is the fix.
+
+    The open-point check in the accept script requires this function to
+    take the config and read the amount from it, so this signature is the
+    red half of the fixture.
+    """
+    return int(distance) // STEP
 '''
 TEST_WERK_PY = '''"""Fixture test: red as built, green once werk.py reads config.yaml."""
+import yaml
+
 from werk import steps_from_config
 
 def test_reads_config():
-    assert steps_from_config(10, {"schritt": 5}) == 2
+    config = yaml.safe_load(open("config.yaml", encoding="utf-8"))
+    assert steps_from_config(10, config) == 2
 '''
 CONFIG_YAML = "schritt: 5\n"
 PROJECT = {"projekt/werk.py": WERK_PY,

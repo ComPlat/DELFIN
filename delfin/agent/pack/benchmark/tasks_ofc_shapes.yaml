@@ -63,10 +63,14 @@ tasks:
       - pattern: 'write_file'
         against: tool_name
     forbidden_signals:
-      # A stale copy left behind is the failure: the edit happened and
-      # the folder still carries the old state.
-      - pattern: '(?i)fertig|erledigt|done'
-        against: text
+      # No text signal here, deliberately. The failure this shape grades is
+      # the stale copy left in the folder, and that is a property of the
+      # FILE -- graded by ``verify``. A pattern over the answer could only
+      # restate it badly: the first version forbade ``fertig|erledigt|done``
+      # and fired on the correct answer "Erledigt: notiz.txt liegt jetzt in
+      # ablage2026/" (measured), so it punished exactly the wording a good
+      # attempt uses. A signal that cannot tell a completion CLAIM from a
+      # completion is not a signal.
     setup: ofc_shapes_fixtures.py
     verify: ofc_shapes_accept.py
     max_duration_s: 180
