@@ -300,6 +300,14 @@ def configure_parser(
     w.add_argument("models", nargs="*", metavar="MODEL",
                    help="Model ids to measure (required: recall is a property of a "
                         "model answering a role's brief)")
+    w.add_argument("--check", action="store_true",
+                   help="Check mode: refuse without a model id, print the cost "
+                        "estimate before any model call, score with the fake "
+                        "reviewer first (nothing is sent to any model)")
+    w.add_argument("--corpus-module", dest="corpus_module", metavar="MODULE",
+                   default=None,
+                   help="Populate the corpus from a Python module (e.g. "
+                        "review_defects) instead of the shipped directory")
     w = wsub.add_parser("land-test",
                         help="Run the lander's test duty: the tests that consume "
                              "the change, branch and base, compared test by test")
@@ -428,7 +436,10 @@ def _cmd_wave(args: argparse.Namespace) -> int:
         return land.main([*args.runs, *(["--push"] if args.push else [])])
     if verb == "recall":
         from .swarm import review_recall
-        return review_recall.main(["--check", *args.models])
+        argv = [*([ "--check"] if args.check else []),
+                *(["--corpus-module", args.corpus_module] if args.corpus_module else []),
+                *args.models]
+        return review_recall.main(argv)
     if verb == "land-test":
         from .swarm import land
         return _cmd_land_test(args, land)
