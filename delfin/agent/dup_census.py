@@ -92,12 +92,28 @@ SIZE_FLOOR = 60
 #: 10 copies into one cluster instead of 45 pairwise findings.
 NEAR_RATIO = 0.90
 
-#: Directories whose copies are templated ON PURPOSE and are not findings.
-#: The benchmark accept modules must not import the product they grade, so the
-#: scaffolding they share with each other cannot be merged away; 13 of the 221
-#: clusters were exactly that. Named as a prefix rather than allowlisted cluster
-#: by cluster, because the next generated script would need a new row.
-EXCLUDED_PREFIXES: tuple[str, ...] = ("delfin/agent/pack/benchmark/",)
+#: Directory prefixes the census does not scan, and therefore cannot gate.
+#: Two different reasons are here, and each entry says which:
+#:
+#: * ``delfin/agent/pack/benchmark/`` -- the copies are templated ON PURPOSE.
+#:   The benchmark accept modules must not import the product they grade, so
+#:   the scaffolding they share with each other cannot be merged away; 13 of
+#:   the 221 clusters were exactly that.
+#: * ``delfin/manta/`` and ``delfin/weddell/`` -- frozen prototype code owned
+#:   by a different effort, whose merges this package's maintainers do not
+#:   decide. 53 of the 182 recorded clusters sat wholly inside ``delfin/manta/``
+#:   (measured), so a gate over them asked this package to schedule work on
+#:   another owner's paper code. ``delfin/weddell/`` is listed whether or not it
+#:   exists in a given tree: it is the same kind of tree, and a prefix that
+#:   matches nothing costs nothing.
+#:
+#: Named as a prefix rather than allowlisted cluster by cluster, because a
+#: generated script or a frozen module would each need a new row.
+EXCLUDED_PREFIXES: tuple[str, ...] = (
+    "delfin/agent/pack/benchmark/",
+    "delfin/manta/",
+    "delfin/weddell/",
+)
 
 #: Measured on this tree (1115 files, 22,090 units, benchmark tree excluded):
 #: 112 s end to end on a loaded 384-core host. Parsing and normalising is ~20 s;
@@ -1247,16 +1263,23 @@ _HEADER = """\
 #                                             groups read back as one.
 #   family       <family>  <name>            one row per MEMBER of a
 #                                             same-purpose mechanism family --
-#                                             different code, one job.
+#                                             different code, one job. REPORTED
+#                                             ONLY: a family is a guess from a
+#                                             predicate and does not fail CI.
 #   fork         <count>   <file>            branches on a provider name in
-#                                             that file.
+#                                             that file. REPORTED ONLY.
 #
-# THE NUMBER MAY ONLY GO DOWN. A new clone cluster, a new member of a
-# recorded family, and a risen fork count each fail the test, which names
-# what appeared. A cluster that is merged, a family member that is deleted
-# and a fork that is removed each have to REMOVE their rows, because a
-# fixture row that no longer matches is a stale entry that would let the
-# number drift back up.
+# THE GATED NUMBER MAY ONLY GO DOWN, and the gate is the clone clusters. A new
+# clone cluster fails the test, which names every member; a cluster that was
+# merged away has to remove its row, because a fixture row that no longer
+# matches is a stale entry that would let the number drift back up.
+#
+# Family members and fork counts are RECORDED AND PRINTED, and never fail the
+# test. Their predicates were measured to admit functions that are not the
+# mechanism they name, and swarm/prior_art.py already answers "is this the same
+# mechanism" from the body's rare literals, mechanically and across revisions.
+# A row a reviewer cannot defend is a row they silence, and every silenced row
+# weakens the real findings beside it.
 #
 # Deliberately NOT recorded: the provider-fork count of a file that has none,
 # and any cluster below {floor} normalised nodes. A two-line accessor built

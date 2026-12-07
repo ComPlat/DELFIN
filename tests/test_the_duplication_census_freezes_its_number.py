@@ -597,6 +597,50 @@ def test_an_allowlist_row_in_the_fixture_format_is_accepted():
     assert not diff, diff.describe()
 
 
+def test_a_frozen_subtree_is_not_censused_or_gated(tmp_path):
+    """``delfin/manta/`` and ``delfin/weddell/`` are another session's paper code.
+
+    Both trees are frozen prototype code owned outside this package, and a
+    clone census that gates them asks this package's maintainers to merge code
+    they do not own. Of the recorded fixture, 53 of 182 clusters sat wholly
+    inside ``delfin/manta/`` -- a third of the gated number, on a tree whose
+    merges are somebody else's decision.
+
+    So they are not SCANNED. A copy seeded under ``delfin/manta/`` must not
+    appear in the census at all, which is what makes the exclusion hold for a
+    copy added tomorrow as well as for the rows deleted today.
+
+    Failing input: two identical functions under ``delfin/manta/``. On the base
+    they are a cluster; here the walk never sees the file.
+    """
+    root = _tree(tmp_path, {
+        "delfin/agent/kept.py": "def kept():\n    return 1\n",
+        "delfin/manta/_one.py": _COPY.format(name="collect", limit=10, budget=100),
+        "delfin/manta/_two.py": _COPY.format(name="gather", limit=99, budget=7),
+        "delfin/weddell/_one.py": _COPY.format(name="collect", limit=10, budget=100),
+        "delfin/weddell/_two.py": _COPY.format(name="gather", limit=99, budget=7),
+    })
+    found = census(root)
+    assert not found.clusters, (
+        "a frozen subtree was censused and would be gated:\n"
+        f"{found.clusters}")
+    # One unit: the file outside the frozen subtrees. Not 5, which is what the
+    # walk would read if the exclusion were not applied.
+    assert found.units == 1, (
+        f"the walk read {found.units} units; only delfin/agent/kept.py should "
+        "have been read, the four frozen files should not")
+
+    # The control: the SAME two files one directory up ARE a cluster, so the
+    # exclusion is the reason and not a blind walk.
+    moved = _tree(tmp_path / "elsewhere", {
+        "delfin/one.py": _COPY.format(name="collect", limit=10, budget=100),
+        "delfin/two.py": _COPY.format(name="gather", limit=99, budget=7),
+    })
+    assert census(moved).clusters, (
+        "the same two functions outside the frozen subtree are not a cluster, "
+        "so this test would pass for a census that sees nothing at all")
+
+
 def test_a_merged_cluster_reddens_the_ratchet_until_its_row_goes(recorded):
     """The other direction: a stale row is a failure, not a free pass.
 
