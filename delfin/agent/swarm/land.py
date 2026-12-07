@@ -46,6 +46,12 @@ import time
 from pathlib import Path
 from typing import NamedTuple, Optional
 
+#: The ONE whole-tree guard derivation, imported rather than copied: the
+#: precheck and the lander answer "which tests scan the tree as a whole" from
+#: the same function. Read as a module, not ``from ... import name``, so a
+#: test that patches the derivation patches it for both callers.
+from delfin.agent import pre_pr_check as _whole_tree_guards
+
 HOME = Path.home()
 
 
@@ -467,27 +473,15 @@ def _pytest_run(python: str, tree: Path, tests, *, env=None,
     return True, said
 
 
-#: The repo-wide invariant suites: each reads the WHOLE tree and imports
-#: nothing from any changed module, so the diff-consumption scan below can
-#: never select one, however large the diff. Field case (PR #969,
-#: 2026-12-01): the new lander's targeted duty was green and CI then failed
-#: on tests/test_the_unmounted_ledger_points_at_live_code.py -- land.py had
-#: grown by 187 lines and a ledger row in
-#: tests/fixtures/unmounted_capabilities.txt still named the old line. A
-#: consumer search cannot find that suite (it imports nothing of land.py),
-#: so the lander runs these always, on top of whatever the diff selects.
-#: Only the ones the branch's own tree holds are added (an archived or
-#: older base may lack one); the list lives HERE, in the product, not in a
-#: brief a lander could skim past.
-INVARIANT_SUITES = (
-    "tests/test_the_unmounted_ledger_points_at_live_code.py",  # ledger anchors
-    "tests/test_every_capability_has_a_caller.py",             # reachability
-    "tests/test_no_personal_data_is_committed.py",             # personal data
-    "tests/test_tool_schema_budget.py",                        # schema budget
-    "tests/test_the_tool_surface_is_exercised.py",             # tool inventory
-    "tests/test_every_file_has_a_licence_by_reuse.py",         # licence guard
-    "tests/test_license_guard.py",
-)
+#: The repo-wide invariant suites, as a NAME SET only: the derivation is
+#: :func:`delfin.agent.pre_pr_check.whole_tree_guard_tests`, and this module
+#: re-exports the same tuple so a reader of the lander finds the floor where
+#: the lander runs it. There is deliberately no second selection here -- a
+#: hand list was measured incomplete (PR #969: ``land.py`` grew by 187 lines,
+#: a ledger row in ``tests/fixtures/unmounted_capabilities.txt`` still named
+#: the old line, and the lander stayed green while CI went red on
+#: ``tests/test_the_unmounted_ledger_points_at_live_code.py``).
+INVARIANT_SUITES = _whole_tree_guards.INVARIANT_SUITES
 
 
 #: The repo's ENUMERATOR convention, selected mechanically from the branch's
@@ -574,9 +568,13 @@ def consuming_tests(wt: Path, base: str = "origin/main") -> tuple[list[str], str
         base_listing = listing
     invariants = set(INVARIANT_SUITES) | set(listing) | set(base_listing)
     # What the needle scan below CANNOT find: the repo-wide invariants, and
-    # the enumerators that count the tree. Both are added here,
-    # existence-guarded on the branch's own listing (an older base may lack
-    # one, and a name in a constant is not a file in this worktree).
+    # the enumerators that count the tree. BOTH come from the one derivation,
+    # :func:`delfin.agent.pre_pr_check.whole_tree_guard_tests`, the same
+    # function ``delfin-dev precheck`` runs -- a second selection here was
+    # measured weaker (its 7 names + one glob left 208 scanners out; see the
+    # note on ``INVARIANT_SUITES``). Only the files the branch's tree HAS are
+    # added (an older base may lack a suite, and a name in a constant is not a
+    # file in this worktree).
     import fnmatch
     # The RULE comes from the base's listing (item 11): a suite main has is one
     # the branch is measured on, even if the branch would rather not list it.
@@ -584,10 +582,13 @@ def consuming_tests(wt: Path, base: str = "origin/main") -> tuple[list[str], str
     # file makes pytest abort the whole selection ("file not found"), which is
     # why the removal is a finding of its own (landcheck.removed_invariants)
     # rather than a path handed to a run that cannot collect it.
+    derived = _whole_tree_guards.whole_tree_guard_tests(
+        str(wt), listing=listing, read=lambda rel: member_files.read_text(
+            wt, rel, limit=1 << 22))
     wanted = set(INVARIANT_SUITES) | {t for t in invariants
                                       if fnmatch.fnmatchcase(t, ENUMERATOR_GLOB)
                                       and t.endswith(".py")}
-    tests = {t for t in wanted if t in listing}
+    tests = {t for t in wanted if t in listing} | set(derived)
     needles: list[str] = []
     for f in product:
         p = Path(f)

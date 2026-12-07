@@ -6,22 +6,32 @@ that from one command, on the current tree. It READS CI's definitions
 instead of copying them -- a list in this file that duplicates a list in
 ``.github/workflows/ci.yml`` is the drift this module exists to remove:
 
-- the fast suite's shard command and shard count, and the ruff selection,
-  are read out of ``ci.yml``;
-- the shard plan (which test file runs in which shard) is CI's own
-  ``.github/ci/ci_shards.plan()`` over ``test-durations.json``;
-- the repo-wide invariant set is DERIVED by AST, not listed by hand:
-  every test that enumerates ``tests/`` or ``delfin/`` (see
-  :func:`delfin.agent.pre_pr_check._scan_areas`), which is the set whose
-  hand-written form was measured incomplete (a bundle shipped without
-  ``tests/test_a_child_process_writes_into_no_real_home.py``);
+  - the fast suite's shard command, its shard count, its ``PYTEST_ADDOPTS``
+    and its ``PYTHONPATH``, and the ruff selection, are read out of
+    ``ci.yml``; ``--shard N`` runs CI's own command with CI's own
+    environment, so the pytest plugin (``.github/ci/shard_plugin.py``) -- not
+    a file list built here -- decides which test files shard N runs,
+    test-order leaks between files included;
+  - the shard plan (which test file runs in which shard) is CI's own
+    ``.github/ci/ci_shards.plan()`` over ``test-durations.json``, and the
+    report the plugin writes is checked with ``ci_shards.verify``;
+  - the repo-wide invariant set comes from the ONE derivation,
+    :func:`delfin.agent.pre_pr_check.whole_tree_guard_tests` -- the same
+    function the swarm lander's test duty calls, so the two cannot select
+    different sets;
+  - every job in ``ci.yml`` is either run here or named: the ones this
+    machine cannot run (another interpreter, a container runtime, a
+    toolchain, the reference environment) are reported with their name, and
+    a diff that touches the tests such a job gates is refused with that name
+    rather than covered by silence;
 - collection is run twice in separate processes and the node ids diffed:
   the shard identity check, which fails when a parametrized test id
   carries a wall clock (gzip header time) and the shards then collect
   different suites;
 - a WARNING list for the CodeQL ``py/clear-text-logging`` shape (a text
   built from a call whose name says secret/token/password/credential,
-  reaching ``print``/a log/``json.dumps``), which is a stand-in and so
+  reaching a ``print``, a log record or a JSON document -- an attribute call
+  such as ``log.info(get_token())`` included), which is a stand-in and so
   never fails the run.
 
 Plus the changed-file pin mapping and the TUI protocol regeneration that
@@ -29,14 +39,23 @@ were already here.
 """
 from __future__ import annotations
 
+import argparse
 import ast
 import json
+import os
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
+
+#: The ONE whole-tree guard derivation, imported rather than copied: the
+#: precheck and the swarm lander read the same function, so the two cannot
+#: select different sets. Read as a module so a test that patches the
+#: derivation patches it for both callers.
+from delfin.agent import pre_pr_check as _whole_tree_guards
 
 #: Files the TUI protocol pin watches. When one changes, precheck
 #: regenerates the TypeScript from the Python definition and compares.
@@ -294,12 +313,27 @@ def ci_shard_count(workflow: dict | None = None) -> int:
 
 def ci_fast_suite_command(workflow: dict | None = None) -> str:
     """The command CI runs for one shard of the fast suite."""
+    return _ci_pytest_step(workflow)["run"].strip()
+
+
+def _ci_pytest_step(workflow: dict | None = None) -> dict:
+    """The one ``test-shard`` step that runs pytest, as a step mapping.
+
+    The command AND its environment are read from this step, so ``--shard``
+    reproduces CI's invocation from one place. A shard that ran the command
+    but not the ``PYTEST_ADDOPTS`` that loads the plugin would run a
+    different file set under the same name -- measured 2026-12-07 on the
+    pre-fix tree: shard 1 selected 592 files locally against CI's 398, with
+    151 in common.
+    """
     job = (workflow or _ci_workflow()).get("jobs", {}).get("test-shard") or {}
-    for command in _run_commands(job):
-        if command.split()[0].endswith("pytest"):
-            return command
+    for step in job.get("steps") or []:
+        run = step.get("run") if isinstance(step, dict) else None
+        if isinstance(run, str) and run.strip() and \
+                run.strip().split()[0].endswith("pytest"):
+            return step
     raise SystemExit(
-        "ci.yml's test-shard job runs no pytest command; refusing to guess "
+        "ci.yml's test-shard job runs no pytest step; refusing to guess "
         "what the fast suite is")
 
 
@@ -321,10 +355,16 @@ def _workflow_argv(command: str) -> list[str]:
 
 
 def ci_ruff_argv(workflow: dict | None = None) -> list[str]:
-    """CI's ruff invocation, as argv (the ``ruff`` head included)."""
+    """CI's ruff invocation, as argv (the ``ruff`` head included).
+
+    Split with :func:`_workflow_argv`, the same shell-quoting split the
+    fast-suite command uses: a ``str.split()`` here would break on any quoted
+    value CI's lint line grows, silently handing ruff a selection that is not
+    the one the workflow spells.
+    """
     job = (workflow or _ci_workflow()).get("jobs", {}).get("lint") or {}
     for command in _run_commands(job):
-        argv = command.split()
+        argv = _workflow_argv(command)
         if argv and argv[0].endswith("ruff"):
             return argv
     raise SystemExit(
@@ -332,12 +372,12 @@ def ci_ruff_argv(workflow: dict | None = None) -> list[str]:
         "gated selection")
 
 
-def ci_shard_plan(files: set[str], shards: int) -> dict[str, int]:
-    """CI's own file -> shard assignment for ``files``.
+def _ci_shards_module():
+    """``.github/ci/ci_shards.py`` loaded by path.
 
-    ``.github/ci/ci_shards.py`` is loaded by path: it is CI's module, not a
-    package, and it must not be imported into the product's namespace as if
-    it were one.
+    It is CI's module, not a package, and it must not be imported into the
+    product's namespace as if it were one. One loader, so the plan and the
+    report verification below read the same code CI does.
     """
     import importlib.util
 
@@ -347,78 +387,133 @@ def ci_shard_plan(files: set[str], shards: int) -> dict[str, int]:
         raise SystemExit(f"cannot load CI's shard plan from {path}")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    return module
+
+
+def _ci_durations(module):
     try:
-        durations = module.load_durations()
+        return module.load_durations()
     except (OSError, KeyError, ValueError) as exc:
         raise SystemExit(
             f"cannot read CI's test-durations.json ({exc}); the shard plan "
             "cannot be computed locally")
-    return module.plan(files, durations, shards)
 
 
-#: Where pytest is told to collect. One directory, so the list is the
-#: repository's suite and not whatever a shell glob expands to.
-_TEST_ROOT = REPO / "tests"
+def ci_shard_plan(files: set[str], shards: int) -> dict[str, int]:
+    """CI's own file -> shard assignment for ``files``.
+
+    ``--shard`` no longer builds the file list from this (CI's plugin does the
+    selecting); this stays because it is how the local selection can be
+    compared with CI's plan -- the check that the plugin, and not a glob of
+    ours, decided what ran.
+    """
+    module = _ci_shards_module()
+    return module.plan(files, _ci_durations(module), shards)
+
+
+def ci_shard_environment(shard: int, shards: int, report_dir: Path,
+                         workflow: dict | None = None) -> dict[str, str]:
+    """The environment CI runs shard ``shard`` of ``shards`` with.
+
+    Read from the workflow's pytest step (:func:`_ci_pytest_step`), with the
+    two matrix values CI substitutes for: ``--shard=K/N`` and the report
+    directory. ``PYTHONPATH`` gains the repository's ``.github/ci``, which is
+    where ``-p shard_plugin`` is found -- CI puts it there through
+    ``${{ github.workspace }}/.github/ci``.
+
+    This is the whole difference between a shard and the suite: a run with
+    CI's command but none of this environment runs EVERY file, under the name
+    of one shard (measured 2026-12-07 on the pre-fix tree: 592 files selected
+    for shard 1 against CI's 398, 151 in common).
+    """
+    import os
+
+    step = _ci_pytest_step(workflow)
+    env = {k: str(v) for k, v in (step.get("env") or {}).items()}
+
+    def substituted(value: str) -> str:
+        # CI's own expressions, substituted; anything left is a value this
+        # check cannot interpret, and guessing it would run a different shard
+        # than the one asked for.
+        return (value.replace("${{ matrix.shard }}", str(shard))
+                     .replace("${{ strategy.job-total }}", str(shards))
+                     .replace("${{ github.workspace }}", str(REPO)))
+
+    env = {k: substituted(v) for k, v in env.items()}
+    addopts = env.get("PYTEST_ADDOPTS", "")
+    if "--shard" not in addopts:
+        raise SystemExit(
+            "ci.yml's fast-suite step carries no --shard in PYTEST_ADDOPTS; "
+            "refusing to run a shard by a mechanism CI does not use")
+    leftover = [v for v in env.values() if "${{" in v]
+    if leftover:
+        raise SystemExit(
+            f"ci.yml's fast-suite step carries {leftover[0]!r}, which this "
+            "check cannot substitute; refusing to run a shard CI would not")
+    # CI writes the report into the workspace root; here it goes where the
+    # caller asked. The option is named in CI's own string, so the rewrite is
+    # of the value only.
+    words = []
+    for word in env["PYTEST_ADDOPTS"].split():
+        words.append(f"--shard-report={report_dir}" if word.startswith(
+            "--shard-report=") else word)
+    env["PYTEST_ADDOPTS"] = " ".join(words)
+    # ``-p shard_plugin`` is found on PYTHONPATH; CI names the directory, and
+    # it is added again only if CI's own line does not already carry it.
+    pythonpath = [p for p in env.get("PYTHONPATH", "").split(os.pathsep) if p]
+    ci_dir = str(REPO / ".github" / "ci")
+    if ci_dir not in {str(Path(p).resolve()) for p in pythonpath}:
+        pythonpath.append(ci_dir)
+    env["PYTHONPATH"] = os.pathsep.join(pythonpath)
+    return env
+
 
 #: The repository's naming convention for a whole-tree guard: a module whose
 #: name carries one of these is in the invariant set even when it reads the
-#: tree through a helper the AST rule cannot follow (measured: 150 of the
-#: named guards have no inline glob).
-_NAMED_INVARIANT_PATTERNS = (
-    "invariant", "every_", "no_", "ledger", "unmounted", "personal",
-    "docstring",
-)
+#: tree through a helper the AST rule cannot follow (measured 2026-12-06: 150
+#: of the named guards have no inline glob). Re-exported from the one
+#: derivation so there is no second copy of the tuple.
+_NAMED_INVARIANT_PATTERNS = _whole_tree_guards.INVARIANT_NAME_PATTERNS
 
 
 def derived_invariant_tests() -> list[str]:
-    """The repo-wide invariant suites, DERIVED from the tests' own AST.
+    """The repo-wide invariant suites -- the ONE derivation, called here.
 
-    An invariant suite is one that does not test a module -- it scans the
-    tree, so any change can break it while no import and no diff line names
-    it. The question "does this test scan ``tests/`` or ``delfin/``?" is
-    answered by :func:`delfin.agent.pre_pr_check._scan_areas`, the same
-    single place the selection uses, so there is one derivation and not two.
+    An invariant suite is one that does not test a module: it scans the tree,
+    so any change can break it while no import and no diff line names it. The
+    question is answered by
+    :func:`delfin.agent.pre_pr_check.whole_tree_guard_tests`, which unions the
+    AST rule, the repository's naming convention and the hand-kept floor.
+    This function exists as the precheck's reading of that answer (the
+    repository root, ``SystemExit`` on an unreadable tree); the swarm lander
+    reads the same function for its own worktree, so the two select the same
+    set and neither can drift from the other.
 
-    The derivation is a UNION of two rules, because neither alone is the set
-    (measured 2026-12-06, wave w203/lci-a3): the AST rule names the modules
-    that scan the tree from their own source; the repository's naming
-    convention (``invariant``, ``every_``, ``no_``, ``ledger``, ``unmounted``,
-    ``personal``, ``docstring``) adds the guards that read the tree through a
-    helper, which no AST of the caller can see -- 150 of the named guards had
-    no inline glob. Both halves answer the same question "does this test
-    guard the tree as a whole", so they extend this one derivation instead
-    of a second implementation.
-
-    Why derived and not listed (measured 2026-12-06): the hand list in
-    ``delfin.agent.swarm.land.INVARIANT_SUITES`` holds 7 names and the
-    ``test_every_*`` glob adds the enumerators; 53 more tests scan the tree
-    in shapes neither names, and
+    Why derived and not listed (measured 2026-12-06): the hand list of 7
+    names plus the ``test_every_*`` glob leaves 208 scanners out, and
     ``tests/test_a_child_process_writes_into_no_real_home.py`` -- the
     invariant a bundle shipped without running -- is one of them.
 
     Empty is an ERROR, never a clean scan: a derivation that finds nothing
     has read nothing, and reporting "0 invariants" as a pass would be the
     silent-empty-answer failure this check exists to prevent.
-    """
-    from delfin.agent.pre_pr_check import _scan_areas
 
-    found: list[str] = []
-    for path in sorted(_TEST_ROOT.glob("*.py")):
-        try:
-            source = path.read_text(encoding="utf-8")
-        except OSError as exc:
-            raise SystemExit(f"cannot read {path} ({exc}); the invariant "
-                             "derivation cannot run and must not report "
-                             "clean")
-        rel = path.relative_to(REPO).as_posix()
-        selected = _scan_areas(source, rel) or any(
-            pat in path.name for pat in _NAMED_INVARIANT_PATTERNS)
-        if selected:
-            found.append(rel)
+    Measured 2026-12-07 on this tree: 3,708 tracked ``tests/*.py`` files, 252
+    selected (the AST rule and the convention together selected 249; the
+    floor adds the three suites neither rule sees).
+    """
+    try:
+        found = _whole_tree_guards.whole_tree_guard_tests(str(REPO))
+    except RuntimeError as exc:
+        raise SystemExit(f"{exc} (the invariant derivation cannot run and "
+                         "must not report clean)")
     if not found:
+        # This repository has 255 of them; zero means the derivation read the
+        # wrong tree, and running nothing as "no invariants" is the silent
+        # empty answer this check exists to prevent.
         raise SystemExit(
-            "the invariant derivation selected no test at all, which means "
-            "it read nothing; refusing to report a clean scan")
+            f"the invariant derivation selected no test under {REPO}, which "
+            "means it read the wrong tree; refusing to report a clean scan")
     return found
 
 
@@ -495,6 +590,29 @@ _LOG_SINKS = frozenset({
 })
 
 
+def _secret_call_names(node: ast.AST) -> list[str]:
+    """Secret-named calls whose value reaches ``node``, innermost sink first.
+
+    The descent stops at a nested LOG SINK: for
+    ``print(json.dumps(read_token()))`` the value is already in a string at
+    ``dumps``, and that call is reported on its own pass, so ``print`` must
+    not report the same site again (measured 2026-12-07: reporting the
+    nested call from both passes said one site was two).
+    """
+    found: list[str] = []
+    if isinstance(node, ast.Call):
+        # The argument itself may BE the call: ``print(get_token())``.
+        name = (getattr(node.func, "attr", None)
+                or getattr(node.func, "id", None) or "")
+        if name in _LOG_SINKS:
+            return found            # reported by its own pass, not here
+        if name and _SECRET_NAME.search(name):
+            found.append(name)
+    for child in ast.iter_child_nodes(node):
+        found.extend(_secret_call_names(child))
+    return found
+
+
 def clear_text_logging_warnings(root: Path | None = None) -> list[str]:
     """``path:line: what`` for each suspected clear-text secret log.
 
@@ -512,7 +630,14 @@ def clear_text_logging_warnings(root: Path | None = None) -> list[str]:
     warnings: list[str] = []
     for path in sorted(base.rglob("*.py")):
         rel = path.relative_to(base).as_posix()
-        if rel.startswith(("tests/", "env/", "literature/")):
+        # Copies of a tree this check does not own: ``tests/`` is the suite,
+        # ``env/`` and ``literature/`` are data, and ``scratch/`` and the
+        # hidden dot-directories hold review copies of other trees (measured
+        # 2026-12-07: 4 of the 10 warnings came from ``scratch/base-pck`` and
+        # ``.delfin-trash``). A copy is reported against the file it copies.
+        if rel.startswith(("tests/", "env/", "literature/")) or any(
+                part.startswith(".") for part in rel.split("/")[:-1]) or \
+                rel.startswith("scratch/"):
             continue
         try:
             tree = ast.parse(path.read_text(encoding="utf-8",
@@ -522,23 +647,241 @@ def clear_text_logging_warnings(root: Path | None = None) -> list[str]:
         for node in ast.walk(tree):
             if not isinstance(node, ast.Call):
                 continue
-            if getattr(node.func, "attr", None) or getattr(
-                    node.func, "id", None) not in _LOG_SINKS:
-                continue
-            sink = getattr(node.func, "attr", None) or node.func.id
+            # The sink is the last name of the call: ``print``, or the method
+            # of ``log.info(...)``/``logger.warning(...)``/``json.dumps(...)``.
+            # Reading only a bare name dropped every attribute call, so
+            # ``log.info(get_token())`` was never flagged (measured
+            # 2026-12-07; the sites visible on this tree are attribute-free,
+            # so the miss had been invisible).
+            sink = getattr(node.func, "attr", None) or getattr(
+                node.func, "id", None) or ""
             if sink not in _LOG_SINKS:
                 continue
             for argument in node.args:
-                for inner in ast.walk(argument):
-                    if not isinstance(inner, ast.Call):
-                        continue
-                    name = (getattr(inner.func, "attr", None)
-                            or getattr(inner.func, "id", None) or "")
-                    if name and _SECRET_NAME.search(name):
-                        warnings.append(
-                            f"{rel}:{node.lineno}: {sink}() carries the "
-                            f"result of {name}() in clear text")
+                for name in _secret_call_names(argument):
+                    warnings.append(
+                        f"{rel}:{node.lineno}: {sink}() carries the "
+                        f"result of {name}() in clear text")
     return warnings
+
+
+def _ci_python_versions(workflow: dict | None = None) -> dict[str, str]:
+    """The Python version each CI job sets up, as ``job -> version``."""
+    jobs = (workflow or _ci_workflow()).get("jobs") or {}
+    out: dict[str, str] = {}
+    for key, job in jobs.items():
+        for step in (job or {}).get("steps") or []:
+            uses = str((step or {}).get("uses") or "")
+            if "setup-python" not in uses:
+                continue
+            version = str(((step or {}).get("with") or {})
+                          .get("python-version") or "")
+            if version:
+                out[key] = version
+    return out
+
+
+def interpreter_refusal(workflow: dict | None = None,
+                        version: tuple[int, int] | None = None) -> str:
+    """``""`` when this interpreter is CI's, else why the run is refused.
+
+    CI's required check (``test``) is only reached when every shard ran, and
+    the shards run one interpreter: the version the ``test-shard`` job sets
+    up. A local run on another version measures a different environment --
+    the package admits two (``pyproject.toml``), production runs one -- so a
+    green run there would be read as a pass for a check it never touched.
+    The version is read from the workflow, not from a constant here.
+    """
+    wanted = _ci_python_versions(workflow).get("test-shard", "")
+    if not wanted:
+        raise SystemExit(
+            "ci.yml's test-shard job names no Python version; refusing to "
+            "guess which interpreter CI's required check runs on")
+    have = version or sys.version_info[:2]
+    if f"{have[0]}.{have[1]}" != wanted:
+        return (f"this precheck runs on Python {have[0]}.{have[1]} and CI's "
+                f"test-shard job runs {wanted}; a suite result here is not a "
+                f"result for CI -- rerun with --python pointing at a {wanted} "
+                "interpreter, or expect the shard's verdict to differ")
+    return ""
+
+
+# ---------------------------------------------------------------------------
+# Every CI job: run here, or refused by name.
+
+
+#: The CI jobs this command reproduces, and the check that reproduces each:
+#: the job key in ``ci.yml`` -> the ``precheck`` step that runs it. A job that
+#: is here is measured by a local run; a job that is not must be refused by
+#: name (:func:`uncovered_ci_jobs`), never passed over in silence.
+COVERED_CI_JOBS = {
+    "test": "the shard reports + the pull request's hygiene",
+    "test-shard": "--shard N, with CI's own plugin and environment",
+    "lint": "ruff with CI's own selection",
+}
+
+
+def _job_runs_on_nightly(job: dict) -> bool:
+    """True when the job's ``if:`` makes it a scheduled/dispatch-only job.
+
+    A nightly job is not a check a pull request has to pass, so a precheck
+    that does not run it is not covering less than CI does. Read from the
+    workflow's own ``if:``, so a job that stops being nightly stops being
+    skipped here the same day.
+    """
+    condition = str(job.get("if") or "")
+    return "schedule" in condition or "workflow_dispatch" in condition
+
+
+def _gated_test_files(job: dict) -> set[str]:
+    """The ``tests/...`` paths a job's pytest command names, globs expanded.
+
+    CI runs these through a shell, which expands a family such as
+    ``tests/test_opi_*.py`` before pytest sees it; an unexpanded glob is not a
+    path and would never match a diff. The trees are expanded the same way --
+    against the working tree, as the shell does -- rather than from a git
+    listing, so this stays a pure reading of the workflow.
+    """
+    import glob
+    import shlex
+
+    found: set[str] = set()
+    for command in _run_commands(job):
+        for word in shlex.split(command):
+            if not word.startswith("tests/"):
+                continue
+            if any(c in word for c in "*?["):
+                found |= {Path(p).relative_to(REPO).as_posix()
+                          for p in glob.glob(str(REPO / word))}
+            else:
+                found.add(word)
+    return found
+
+
+def uncovered_ci_jobs(changed: list[str], workflow: dict | None = None
+                      ) -> list[str]:
+    """The CI jobs this command cannot reproduce, as ``job: why`` lines.
+
+    Three outcomes per job, and no fourth:
+
+    * it is in :data:`COVERED_CI_JOBS` -- ``precheck`` runs it;
+    * it is nightly-only (``if:`` names ``schedule``/``workflow_dispatch``),
+      which no pull request has to pass -- reported, not required;
+    * otherwise it is a job this machine cannot stand up (a container
+      runtime, the ``[orca]`` extra on another interpreter, the conda
+      toolchains, the pinned reference environment). It is reported with its
+      name, and it becomes a FAILURE when the diff touches a test the job
+      names: that is the case where a green local run would be read as
+      coverage the run never had.
+
+    An empty result means every job was accounted for.
+    """
+    jobs = (workflow or _ci_workflow()).get("jobs") or {}
+    out: list[str] = []
+    for key, job in jobs.items():
+        if key in COVERED_CI_JOBS:
+            continue
+        if _job_runs_on_nightly(job or {}):
+            continue
+        gated = _gated_test_files(job or {})
+        touched = sorted(t for t in gated if t in set(changed))
+        name = (job or {}).get("name") or key
+        if touched:
+            out.append(
+                f"{key} ({name}): this diff changes a test that job gates "
+                f"({touched[0]}), and this command cannot run that job")
+    return out
+
+
+def _ci_jobs_not_run_here(workflow: dict | None = None) -> list[str]:
+    """Every CI job this command does not run, one line each, for the report."""
+    wf = workflow or _ci_workflow()
+    versions = _ci_python_versions(wf)
+    out: list[str] = []
+    for key, job in (wf.get("jobs") or {}).items():
+        if key in COVERED_CI_JOBS:
+            continue
+        name = (job or {}).get("name") or key
+        python = f" on Python {versions[key]}" if key in versions else ""
+        if _job_runs_on_nightly(job or {}):
+            out.append(f"{key} ({name}): nightly only, no pull request runs it")
+        else:
+            out.append(f"{key} ({name}){python}: not run here (needs this "
+                       "job's own environment); refused if the diff reaches "
+                       "a test it gates")
+    return out
+
+
+def _run_ci_shard(shard: int, exe: str, report_dir: Path,
+                  failures: list[str]) -> bool:
+    """Run shard ``shard`` the way CI does; True when the report verified.
+
+    The command, the environment and the selector all come from the workflow:
+    CI's pytest line, CI's ``PYTEST_ADDOPTS`` with the matrix values
+    substituted, ``.github/ci`` on ``PYTHONPATH`` for ``-p shard_plugin``.
+    The plugin then deselects every file outside the shard at collection
+    time, so the files that DO run are CI's choice and the leaks between them
+    are the leaks CI has.
+
+    After the run, the report the plugin wrote is checked with CI's own
+    ``ci_shards.verify`` -- one readable report, a plan that is the same in
+    every shard, and no test selected that did not finish. A run whose report
+    cannot be verified is a FAILURE, never a pass: the plugin writes
+    ``meta.json`` only at session end, so a killed run leaves nothing to
+    verify and says so.
+    """
+    shards = ci_shard_count()
+    if not 1 <= shard <= shards:
+        raise SystemExit(
+            f"--shard {shard} is outside 1..{shards}, the count ci.yml names")
+    command = ci_fast_suite_command()
+    argv = _workflow_argv(command)
+    if argv[0].endswith("pytest"):
+        argv = [exe, "-m", *argv]
+    env = {**os.environ, **ci_shard_environment(shard, shards, report_dir)}
+    print(f"shard {shard}/{shards}: $ {' '.join(argv)}")
+    print(f"  PYTEST_ADDOPTS={env['PYTEST_ADDOPTS']}")
+    run = subprocess.run(argv, cwd=REPO, env=env)
+    if run.returncode != 0:
+        failures.append(f"shard {shard} of the fast suite")
+    module = _ci_shards_module()
+    problems, _summary = module.verify(report_dir, shards)
+    if problems:
+        print(f"the shard's report does not verify: {problems[0]}",
+              file=sys.stderr)
+        failures.append(f"shard {shard} report")
+        return False
+    selected = report_dir / "selected.txt"
+    if not selected.is_file():
+        print(f"the shard wrote no {selected}; refusing to report a shard "
+              "that selected nothing", file=sys.stderr)
+        failures.append(f"shard {shard} report")
+        return False
+    print(f"shard {shard}/{shards}: "
+          f"{len(selected.read_text(encoding='utf-8').splitlines())} tests "
+          "selected by CI's own plugin, report verified by ci_shards.verify")
+    return True
+
+
+def _run_pr_hygiene(diff: str, failures: list[str]) -> None:
+    """CI's ``pr_hygiene.py`` over this diff.
+
+    CI runs it on the pull request's commits with the description in
+    ``PR_BODY``; locally the same script runs over ``--diff``, and the
+    description is the caller's environment if it set one. Its exit status is
+    the verdict, exactly as in CI: this reads the script's own answer rather
+    than re-implementing its rules, so a rule added there is enforced here the
+    same day.
+    """
+    script = REPO / ".github" / "ci" / "pr_hygiene.py"
+    run = subprocess.run(
+        [sys.executable, str(script), "--range", diff], cwd=REPO,
+        capture_output=True, text=True,
+        env={k: v for k, v in os.environ.items() if k == "PR_BODY"})
+    sys.stdout.write(run.stdout)
+    sys.stderr.write(run.stderr)
+    if run.returncode != 0:
+        failures.append("pull request hygiene (CI's pr_hygiene.py)")
 
 
 # ---------------------------------------------------------------------------
@@ -587,8 +930,9 @@ def _precheck_parser() -> "argparse.ArgumentParser":
     )
     parser.add_argument(
         "--skip-invariants", action="store_true",
-        help="skip the derived invariant suites (they are ~60 files and a "
-             "minute; CI runs them on every push)",
+        help="skip the derived invariant suites (256 files, measured on "
+             "2026-12-07 -- the run prints the current count; CI runs them "
+             "on every push)",
     )
     parser.add_argument(
         "--skip-collection", action="store_true",
@@ -621,6 +965,13 @@ def precheck(argv: list[str]) -> int:
     failures: list[str] = []
     exe = args.python or sys.executable
 
+    # (0) Which interpreter. CI's required check runs one version, and the
+    # result of a run on another is not a result for that check.
+    refusal = interpreter_refusal()
+    if refusal:
+        print(f"interpreter: {refusal}", file=sys.stderr)
+        failures.append("interpreter")
+
     # (1) The repo-wide invariant suites, derived rather than listed. These
     # are the tests a diff can break without naming: they scan the tree.
     if not args.skip_invariants:
@@ -645,29 +996,23 @@ def precheck(argv: list[str]) -> int:
         else:
             print("collection is identical in two separate processes")
 
-    # (3) One shard of CI's fast suite, planned by CI's own code.
+    # (3) One shard of CI's fast suite -- CI's own mechanism, not a file list
+    # of ours: CI's command, CI's environment, CI's plugin deciding which
+    # files run. A file list built here was measured wrong twice (the
+    # ``tests/*.py`` glob misses ``tests/agent_dryrun/`` and carries 16
+    # helpers; shard 1 overlapped CI's in 151 of 592 files).
     if args.shard is not None:
-        shards = ci_shard_count()
-        if not 1 <= args.shard <= shards:
-            raise SystemExit(
-                f"--shard {args.shard} is outside 1..{shards}, the count "
-                "ci.yml names")
-        files = {p.relative_to(REPO).as_posix()
-                 for p in _TEST_ROOT.glob("*.py")}
-        assignment = ci_shard_plan(files, shards)
-        mine = sorted(f for f in files
-                      if assignment.get(f, 0) == args.shard)
-        if not mine:
-            raise SystemExit(
-                f"CI's plan assigns no file to shard {args.shard}; refusing "
-                "to report an empty shard as a pass")
-        print(f"shard {args.shard}/{shards}: {len(mine)} files "
-              "(CI's own ci_shards.plan)")
-        run = subprocess.run(
-            [exe, "-m", "pytest", "-q", "-p", "no:cacheprovider",
-             "-m", "not slow", *mine], cwd=REPO)
-        if run.returncode != 0:
-            failures.append(f"shard {args.shard} of the fast suite")
+        report_dir = Path(tempfile.mkdtemp(prefix="delfin-precheck-shard-"))
+        if _run_ci_shard(args.shard, exe, report_dir, failures):
+            # CI's ``test`` job runs this beside the shards, so a verified
+            # shard is where the local run reaches it too.
+            _run_pr_hygiene(args.diff, failures)
+
+    for line in _ci_jobs_not_run_here():
+        print(f"ci job not run here: {line}")
+    for line in uncovered_ci_jobs(changed):
+        print(f"ci job NOT COVERED: {line}", file=sys.stderr)
+        failures.append(f"CI job this command cannot run: {line.split(' ')[0]}")
 
     if pins:
         pytest = [exe, "-m", "pytest", "-q", *sorted(pins)]

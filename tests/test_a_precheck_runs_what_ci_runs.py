@@ -422,8 +422,9 @@ class TestTheNamingConventionIsInTheOneDerivation:
                   "def test_nothing():\n"
                   '    assert "delfin/" == "delfin/"\n')
         assert _scan_areas(source) == frozenset()
-        assert "test_a_mention_only.py" not in \
-            [p for p in str(dev_precheck._TEST_ROOT.glob("*.py"))]
+        # The control on the other side: a test file that DOES exist is
+        # selected, so "not selected" above is a decision, not an empty scan.
+        assert "tests/_package_ast.py" in dev_precheck.derived_invariant_tests()
 
 
 class TestTheWorkflowCommandIsSplitLikeTheShellDoes:

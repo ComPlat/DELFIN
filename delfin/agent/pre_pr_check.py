@@ -252,6 +252,113 @@ def _iter_test_files(worktree: str) -> list[str]:
     return [line for line in listing.splitlines() if line.endswith(".py")]
 
 
+#: The repository's naming convention for a whole-tree guard: a module whose
+#: name carries one of these is a whole-tree guard even when it reads the tree
+#: through a helper, which no AST of its own source can follow. Measured
+#: 2026-12-06: 150 of the named guards have no inline glob, so the AST rule
+#: alone leaves them out.
+INVARIANT_NAME_PATTERNS = (
+    "invariant", "every_", "no_", "ledger", "unmounted", "personal",
+    "docstring",
+)
+
+#: The repo-wide invariant suites a diff can break but no import can select:
+#: each one reads the WHOLE tree and imports nothing from any changed module.
+#: Field case (PR #969, 2026-12-01): a branch grew ``swarm/land.py`` by 187
+#: lines, a row of ``tests/fixtures/unmounted_capabilities.txt`` still anchored
+#: a definition at the old line, and CI -- not the lander -- found that
+#: ``tests/test_the_unmounted_ledger_points_at_live_code.py`` went red. These
+#: are a FLOOR under :func:`whole_tree_guard_tests`, not a second selection:
+#: the derivation misses them (the ledger row test imports no module of the
+#: change, and ``test_tool_schema_budget.py`` reads the catalogue through a
+#: helper), so they are unioned into the one derivation rather than kept as a
+#: list somewhere else.
+INVARIANT_SUITES = (
+    "tests/test_the_unmounted_ledger_points_at_live_code.py",  # ledger anchors
+    "tests/test_every_capability_has_a_caller.py",             # reachability
+    "tests/test_no_personal_data_is_committed.py",             # personal data
+    "tests/test_tool_schema_budget.py",                        # schema budget
+    "tests/test_the_tool_surface_is_exercised.py",             # tool inventory
+    "tests/test_every_file_has_a_licence_by_reuse.py",         # licence guard
+    "tests/test_license_guard.py",
+)
+
+
+def whole_tree_guard_tests(worktree: str = ".", *,
+                           listing: list[str] | None = None,
+                           read=None) -> list[str]:
+    """The test files that guard the tree as a whole, DERIVED from the tree.
+
+    One derivation, one place. Three rules answer the same question -- "does
+    this test go red for a change it does not import, because it reads the
+    tree itself?" -- and none of them is the set on its own:
+
+    * the AST rule (:func:`_scan_areas`): the file's own source globs or
+      enumerates ``tests/``, ``delfin/`` or the whole tracked tree;
+    * the repository's naming convention (:data:`INVARIANT_NAME_PATTERNS`):
+      the file is named for the job, which is how the guards that read the
+      tree through a helper are recognisable -- 150 of them have no inline
+      glob (measured 2026-12-06);
+    * :data:`INVARIANT_SUITES`: the hand-kept floor of suites neither of the
+      other two rules can see.
+
+    Only files the tree HAS are returned: a name in a constant is not a file,
+    and pytest aborts a whole selection on one missing path.
+
+    ``listing`` and ``read`` let a caller that must not shell out on the tree
+    (the swarm harness reads a member's worktree through
+    :mod:`delfin.agent.swarm.member_files`, never through a link) supply the
+    file list and the reader. With neither, the tree is listed with
+    ``git ls-files`` and read with :func:`open`.
+
+    An EMPTY LIST IS A REAL ANSWER for a tree of plain tests (a planted
+    fixture, a worktree of three modules): it says the tree has no whole-tree
+    guard, which a caller may report as zero. What is refused, above, is a
+    derivation that READ NOTHING -- no listing, or a file it could not read --
+    because that answer would be "0 invariants" bought by not looking. A
+    caller that runs the repository's own invariants adds the stricter rule
+    where it applies (``dev_precheck.derived_invariant_tests``).
+
+    Measured on 2026-12-07 over this tree: 3,708 tracked ``tests/*.py`` files,
+    252 selected.
+    """
+    from pathlib import Path
+
+    root = Path(worktree)
+    names = list(listing) if listing is not None else _iter_test_files(worktree)
+    # A caller's listing is the whole tracked ``tests/`` tree (fixtures, data
+    # files, ``.inp`` inputs); only Python modules can carry a guard. Filtering
+    # here rather than at each caller is the difference between one derivation
+    # and two -- and an unfiltered listing made the lander's reading select a
+    # fixture input by name (measured 2026-12-07).
+    names = [n for n in names if n.endswith(".py")]
+    if not names:
+        raise RuntimeError(
+            f"{worktree} lists no test file; the whole-tree guard derivation "
+            "read nothing and cannot report a clean scan")
+    has = set(names)
+
+    def text_of(rel: str) -> str:
+        if read is not None:
+            return read(rel)
+        return (root / rel).read_text(encoding="utf-8", errors="replace")
+
+    found: list[str] = []
+    for rel in names:
+        try:
+            source = text_of(rel)
+        except OSError as exc:
+            raise RuntimeError(
+                f"cannot read {rel} ({exc}); the whole-tree guard derivation "
+                "cannot run and must not report clean")
+        base = rel.rsplit("/", 1)[-1]
+        if (_scan_areas(source, rel) or base in INVARIANT_SUITES
+                or any(pat in base for pat in INVARIANT_NAME_PATTERNS)):
+            found.append(rel)
+    return sorted(set(found) | {t for t in INVARIANT_SUITES
+                                if t in has or (root / t).is_file()})
+
+
 def private_strings(diff_text: str) -> list[str]:
     """Credential-shaped strings in a diff, reusing the shipped checks.
 
