@@ -100,6 +100,18 @@ def main(argv=None) -> int:
     report = _report(graph)
 
     if args.write_fixture:
+        # The ratchet only shrinks: a write that would ADD a cycle is refused
+        # (a --write-fixture after planting cycles used to make --check pass).
+        try:
+            allowed = import_map.read_fixture(repo)
+        except OSError:
+            allowed = set()
+        grown = set(graph.cycles()) - allowed
+        if grown:
+            print(f"delfin-dev imports: refusing to add {len(grown)} cycle(s) "
+                  f"to {import_map.FIXTURE_REL}: {sorted(grown)[:3]}",
+                  file=sys.stderr)
+            return 1
         target = os.path.join(repo, import_map.FIXTURE_REL)
         os.makedirs(os.path.dirname(target), exist_ok=True)
         with open(target, "w", encoding="utf-8") as fh:

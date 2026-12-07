@@ -56,6 +56,12 @@ except ImportError:  # a tree without the module: every test below must FAIL
 ROOT = Path(__file__).resolve().parents[1]
 
 
+@pytest.fixture(scope="module")
+def real_graph():
+    """The graph of the real package, built once (about 17 s each before)."""
+    return import_map.ImportGraph(str(ROOT))
+
+
 # --------------------------------------------------------------------------
 # a tree to plant cycles in
 # --------------------------------------------------------------------------
@@ -201,7 +207,7 @@ def test_comments_and_blank_lines_in_the_fixture_are_ignored():
 # the real tree
 # --------------------------------------------------------------------------
 
-def test_no_import_time_cycle_touches_api_client():
+def test_no_import_time_cycle_touches_api_client(real_graph):
     """The split's binding rule, measured on the tree as it stands.
 
     ``delfin/agent/api_client.py`` is the module being extracted from. A new
@@ -209,7 +215,7 @@ def test_no_import_time_cycle_touches_api_client():
     exactly the cycle this package exists to prevent, so this fails on the
     commit that introduces it rather than after the split has landed.
     """
-    graph = import_map.ImportGraph(str(ROOT))
+    graph = real_graph
     touching = graph.cycles_involving(import_map.API_CLIENT)
     assert touching == [], (
         "an import-time cycle now contains "
@@ -218,9 +224,9 @@ def test_no_import_time_cycle_touches_api_client():
         "defer the import or invert the direction.")
 
 
-def test_the_measured_cycle_set_matches_the_fixture():
+def test_the_measured_cycle_set_matches_the_fixture(real_graph):
     """The ratchet itself, on the real package."""
-    graph = import_map.ImportGraph(str(ROOT))
+    graph = real_graph
     allowed = import_map.read_fixture(str(ROOT))
     verdict = import_map.ratchet_report(graph, allowed)
     assert not verdict["new"], (
@@ -229,3 +235,41 @@ def test_the_measured_cycle_set_matches_the_fixture():
     assert not verdict["stale"], (
         f"{import_map.FIXTURE_REL} lists cycle(s) that no longer exist: "
         f"{verdict['stale']} -- remove them, the ratchet only shrinks")
+
+
+
+def test_the_package_has_no_import_time_cycle_and_keeps_none(real_graph):
+    """The fixture is empty, so the ratchet's floor is zero: a fixture
+    rewritten with --write-fixture after planting a cycle cannot make the
+    tree pass (review of #1110)."""
+    assert import_map.read_fixture(str(ROOT)) == set()
+    assert real_graph.cycles() == []
+
+
+def test_an_import_in_a_class_body_is_import_time(tmp_path):
+    """A class body runs when the module is imported: a cycle through it
+    raises 'partially initialized module' and is a cycle."""
+    _write(tmp_path, "delfin/__init__.py", "")
+    _write(tmp_path, "delfin/alpha.py", "from . import beta\n")
+    _write(tmp_path, "delfin/beta.py",
+           "class Holder:\n    from . import alpha\n")
+    assert import_map.ImportGraph(str(tmp_path)).cycles() == [
+        ("delfin.alpha", "delfin.beta")]
+
+
+def test_a_cycle_inside_manta_is_not_gated(tmp_path):
+    """delfin/manta is another session's frozen code: not this ratchet's."""
+    _planted_package(tmp_path, cycle=False)
+    _write(tmp_path, "delfin/manta/__init__.py", "")
+    _write(tmp_path, "delfin/manta/x.py", "from . import y\n")
+    _write(tmp_path, "delfin/manta/y.py", "from . import x\n")
+    assert import_map.ImportGraph(str(tmp_path)).cycles() == []
+
+
+def test_write_fixture_refuses_to_add_a_cycle(tmp_path, capsys):
+    from delfin.agent import import_map_cli
+    _planted_package(tmp_path, cycle=True)
+    _write(tmp_path, import_map.FIXTURE_REL, "")
+    code = import_map_cli.main(["--repo", str(tmp_path), "--write-fixture"])
+    assert code != 0, capsys.readouterr()
+    assert import_map.read_fixture(str(tmp_path)) == set()

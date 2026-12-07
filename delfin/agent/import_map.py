@@ -47,6 +47,11 @@ from delfin.agent import dev_map
 #: folding the suite in would let a test helper force the fixture to grow.
 PACKAGE = "delfin"
 
+#: Packages under ``PACKAGE`` the ratchet does not gate: ``delfin.manta`` is
+#: frozen paper code another session owns; a cycle there is reported by that
+#: session's own checks, not held here.
+EXCLUDED = ("delfin.manta",)
+
 #: Repo-relative path of the ratchet fixture.
 FIXTURE_REL = "tests/fixtures/import_time_cycles.txt"
 
@@ -65,6 +70,8 @@ def _parse_tree(repo: str, package: str) -> dict:
     scanned: dict[str, dev_map.ModuleMap] = {}
     errors: list[str] = []
     for rel, mm, err in dev_map._scan_tree(repo, [package]):
+        if rel.replace("/", ".").startswith(tuple(e + "." for e in EXCLUDED)):
+            continue
         if err is not None:
             errors.append(f"{rel}: {err}")
         else:
@@ -119,9 +126,9 @@ class ImportGraph:
       parent package first. That effect is real, but it is not a consumer:
       counting it gives ``delfin.agent`` a fan-in of 94, which describes
       ``__init__.py``'s parent role rather than anyone importing it. Measured
-      on this tree: 335 of 1,825 import-time edges (18%) are parent links,
-      and dropping them changes **zero** cycle (an import-time cycle is 0
-      either way, and so is the all-edge cycle count at 8) -- so the filter
+      on this tree (2026-12-07): about 230 of 1,826 raw import-time edges
+      are parent links, 1,596 remain, and dropping them changes **zero**
+      cycle (0 import-time cycles either way; 6 all-edge cycles) -- so the filter
       de-noises fan-in without hiding a cycle, which is the only way it is
       allowed to exist here. ``raw_edges_import_time`` keeps the unfiltered
       graph so that claim stays checkable instead of being taken on trust.
