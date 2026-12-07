@@ -200,12 +200,25 @@ def test_a_url_that_can_be_fetched_is_answered_with_its_page(monkeypatch):
 
 # -- 3. what a redacted search actually sent ----------------------------------
 
-def test_a_redacted_search_reports_what_went_out(monkeypatch):
-    """RED on the base: ``sent_query`` does not exist, and the result carried
-    only the person's own question, so a caller reading ``query`` believed the
-    whole question had been searched. RED on the branch *without* its
-    ``public != " ".join(query.split())`` guard: the reduced text is known
-    but never reported."""
+def test_a_redacted_search_reports_what_went_out_and_silence_when_nothing_did(
+        monkeypatch):
+    """One reduction, and what it reports in both of its states.
+
+    RED on the base, for the first case: ``sent_query`` does not exist there, so
+    a caller reading only ``query`` believed the whole question had been
+    searched. RED on the branch *without* its
+    ``public != " ".join(query.split())`` guard: the reduced text is known and
+    never reported.
+
+    The second case is the branch-side guard, not a red-on-base claim:
+    ``sent_query`` is never set on the base at all, so "absent when nothing was
+    removed" is true there for the wrong reason and measures nothing on its own.
+    It is here to keep the branch from *always* setting the field, which is the
+    defect the empty-query package's own reasoning warns about -- a caller told
+    a second text exists when it does not. Both cases share one instrument
+    state, so the pair is meaningful and neither can pass by the field being
+    unknown.
+    """
     def fetch(url, timeout_s, want_status=False, headers=None):
         if "duckduckgo.com/html" in url:
             return (_DDG_HIT, "text/html", 200)
@@ -213,28 +226,62 @@ def test_a_redacted_search_reports_what_went_out(monkeypatch):
 
     _record(monkeypatch, fetch)
 
+    # -- nothing removed: no second text exists, so none is reported ----------
+    plain = "iron spin states in thiourea"
+    _sent, payload = _ask({"query": plain, "max_results": 3})
+    assert "sent_query" not in payload, payload
+    assert payload.get("query") == plain, payload
+
+    # -- a path removed: it is gone from the wire, kept in the answer, reported -
     question = "how to fix the xtb error in /scratch/run_aa12"
     sent, payload = _ask({"query": question, "max_results": 3})
 
-    # The path is gone from what a host was told ...
     asked = " ".join(u for u in sent)
     assert "run_aa12" not in asked, f"the path was sent: {sent}"
-    # ... while the caller's own question is kept as it was written ...
     assert payload.get("query") == question, payload
-    # ... and the reduced text is reported, not left to be guessed.
     assert payload.get("sent_query") == "how to fix the xtb error in", payload
 
 
-def test_an_unredacted_search_reports_no_sent_query(monkeypatch):
-    """The control: nothing was removed, so there is no second text to report."""
+# -- 4. a code host is told the redacted question, not the question -----------
+
+_CHALLENGE = (b"<html><body>Unfortunately, bots use DuckDuckGo too.</body></html>",
+              "text/html", 200)
+
+
+def test_a_code_host_is_asked_the_redacted_question_not_a_vocabulary(monkeypatch):
+    """RED on the base: a code host was asked with a vocabulary alone --
+    ``api.github.com/search/repositories`` received ``q=pandas`` out of "pandas
+    groupby sum returns wrong column", which ranks a library above the question
+    (``docs/SECURITY_MODEL.md`` states this row; measured 2026-12-07). The
+    bundle asks it with the same redacted question every other source gets.
+
+    It is also the test that kills the ``negate_condition`` mutant of
+    ``search_sources.py:598`` (``if redacted:`` -> ``if not (redacted):``):
+    under that mutant the code host falls through to the vocabulary branch and
+    ``q`` is a bare word again, which this asserts it is not.
+
+    The engine is made to answer with its bot challenge, because the code host
+    is only reached through ``_gather_and_rank``, which ``web_search`` calls
+    when the first engine produced no hits.
+    """
+    asked: list[str] = []
+
     def fetch(url, timeout_s, want_status=False, headers=None):
+        asked.append(url)
         if "duckduckgo.com/html" in url:
-            return (_DDG_HIT, "text/html", 200)
-        raise TimeoutError("no recorded answer for " + url)
+            return _CHALLENGE
+        if "api.github.com" in url:
+            return (b'{"items": []}', "application/json", 200)
+        return (b"{}", "application/json", 200)
 
-    _record(monkeypatch, fetch)
+    monkeypatch.setattr(w, "_fetch_bytes", fetch)
+    monkeypatch.setattr(w, "_fetch_index", lambda url, t: fetch(url, t)[:2])
 
-    _sent, payload = _ask({"query": "iron spin states in thiourea", "max_results": 3})
+    w.web_search("pandas groupby sum returns wrong column")
 
-    assert "sent_query" not in payload, payload
-    assert payload.get("query") == "iron spin states in thiourea", payload
+    repos = [u for u in asked if "search/repositories" in u]
+    assert repos, f"the code host was never asked: {asked}"
+    url = repos[0]
+    assert "wrong" in url and "column" in url, (
+        f"the code host was asked a vocabulary, not the question: {url}")
+    assert "groupby" in url, url
