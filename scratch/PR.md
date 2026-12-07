@@ -284,13 +284,14 @@ has the same shape as the monkeypatch calls already in that fixture.
 ## Suites run for this change, with their numbers
 
 On the finished tree, one command
-(`python3 -m pytest -q -p no:cacheprovider <the six files>`) →
-**104 passed, 1 failed in 50.76s**. The files are every suite that imports the
+(`python3 -m pytest -q -p no:cacheprovider <the seven files>`) →
+**129 passed, 1 failed in 64.62s**. The files are every suite that imports the
 modules this bundle changed, plus the invariant suites that scan the whole
 tree:
 
 ```
 tests/test_a_bundle_names_what_main_already_has.py          (the Rule-L battery)
+tests/test_the_harness_runs_the_landers_self_check.py
 tests/test_the_land_gate_cannot_be_final_without_a_clean_result.py
 tests/test_a_duty_that_found_findings_does_not_answer_ok.py  (added here)
 tests/test_the_review_classes_hold_no_legitimate_bundle.py
