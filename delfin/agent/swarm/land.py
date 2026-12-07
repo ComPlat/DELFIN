@@ -602,8 +602,8 @@ def consuming_tests(wt: Path, base: str = "origin/main") -> tuple[list[str], str
         rel = f[len("delfin/"):] if f.startswith("delfin/") else f
         # A NESTED module ("agent/swarm/land") trims to a path fragment no prose
         # carries. A TOP-LEVEL one ("cli.py") trims to the bare word "cli":
-        # measured on this tree, 1789 of 3696 test modules contain it, so a
-        # bundle touching delfin/cli.py selected 1808 files and the duty ran out
+        # measured on this tree, 1790 of 3697 test modules contain it, so a
+        # bundle touching delfin/cli.py selected 1830 files and the duty ran out
         # of budget without measuring ("NOT measured, not green"). That is the
         # loose form the note above says was removed -- it was removed for
         # nested modules only, and the w85 diff had no top-level one. A
