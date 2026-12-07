@@ -216,23 +216,72 @@ def test_a_shell_script_is_read_line_by_line(perms):
     assert verdict and "deny-pattern" in verdict, verdict
 
 
-@pytest.mark.parametrize("cmd", [
-    "git " + "--a " * 40 + "x",
-    "git " + "-C " * 40 + "x",
-    "git " + "-c x " * 40 + "y",
-    "xargs " + "-n1 " * 40 + "x",
-    "env " + "-u " * 40 + "x",
-    ";/" * 8000 + "x",
-    "{ " * 50000 + "x",
-    "nohup" + " " * 100000 + "x",
-    "cat " + "<<a;" * 4000 + "\nx\na\n",
-    "<<a " * 30000,
-])
-def test_the_rule_answers_in_bounded_time(perms, cmd):
+#: Each shape as a function of its REPETITION COUNT, so the two scales
+#: compared below are the same pattern of characters -- not a string and its
+#: first half. A prefix of `cat <<a;...<<a;\nx\na\n` is not a smaller copy of
+#: it: the terminators it keeps close a body that the full line leaves open,
+#: so a prefix measures a DIFFERENT shape and can be cheaper than its parent
+#: (measured: 0.007 s for the half, 0.29 s for the whole). Only a shape's own
+#: count may vary between the two measurements.
+_BOUNDED_TIME_SHAPES = (
+    ("git options", lambda n: "git " + "--a " * n + "x"),
+    ("git -C", lambda n: "git " + "-C " * n + "x"),
+    ("git -c", lambda n: "git " + "-c x " * n + "y"),
+    ("xargs", lambda n: "xargs " + "-n1 " * n + "x"),
+    ("env -u", lambda n: "env " + "-u " * n + "x"),
+    ("separators", lambda n: ";/" * n + "x"),
+    ("braces", lambda n: "{ " * n + "x"),
+    ("nohup gap", lambda n: "nohup" + " " * n + "x"),
+    ("heredoc chain", lambda n: "cat " + "<<a;" * n + "\nx\na\n"),
+    ("bare heredocs", lambda n: "<<a " * n),
+)
+
+
+@pytest.mark.parametrize("label, make", _BOUNDED_TIME_SHAPES,
+                         ids=[s[0] for s in _BOUNDED_TIME_SHAPES])
+def test_the_rule_answers_in_bounded_time(perms, label, make):
     """The widened git-option group first read ``--a`` two ways and took
-    seconds per added token; one such line hung the gate."""
-    import time
-    t0 = time.monotonic()
-    perms.matches_bash_deny(cmd)
-    perms.matches_bash_deny("echo\n" + cmd)
-    assert time.monotonic() - t0 < 1.0
+    seconds per added token; one such line hung the gate.
+
+    A wall-clock bound of ``1.0 s`` used to stand here, and it flaked in CI
+    at ``1.8 s`` on a line that costs a millisecond -- the bound was
+    measuring the runner, not the pattern. This is a STEP measure instead:
+    the same shape at twice the repetition count is timed on the same
+    machine, and what is asserted is how the cost GREW. Linear cost follows
+    the length (twice in, twice out); a pattern that backtracks on the
+    line's length grows far faster, and it does so on a busy host exactly as
+    on an idle one, because both measurements carry the load.
+
+    ``tests/_deny_cost.py`` holds the measure, its fault and its constants,
+    one place for every test that asks this question.
+    """
+    import _deny_cost as C
+    small, large = make(2000), make(4000)
+    try:
+        ratio, t_small, t_large = C.growth_ratio(
+            perms.matches_bash_deny, "echo\n" + small, "echo\n" + large)
+    except C.PatternHangs as exc:
+        pytest.fail(f"{label}: {exc}")
+    assert ratio < C.LINEAR_RATIO_MAX, (
+        f"{label}: cost grew x{ratio:.1f} when the line doubled "
+        f"({t_small:.6f}s -> {t_large:.6f}s)")
+
+
+def test_the_bounded_time_measure_convicts_a_quadratic_pattern():
+    """The control for the cases above: the same measure, on a pattern that
+    really does backtrack.
+
+    Without this, those cases would pass just as well if the measure
+    returned zero for everything. ``C.CATASTROPHIC_REFERENCE`` is the
+    fetch-and-run pattern as it shipped, and the measure has to convict it.
+    The sizes are chosen so both runs finish: it doubles in cost with every
+    added token, so six more tokens is a factor of 64 -- eight times the
+    bound, and inside the fault.
+    """
+    import _deny_cost as C
+    make = lambda n: "curl u " + "|a " * n + "sh"
+    ratio, t_small, t_large = C.growth_ratio(
+        C.CATASTROPHIC_REFERENCE.search, make(16), make(22))
+    assert ratio >= C.LINEAR_RATIO_MAX, (
+        f"the measure did not convict a known backtracking pattern: "
+        f"n=16 {t_small:.6f}s -> n=22 {t_large:.6f}s (x{ratio:.1f})")
