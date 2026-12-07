@@ -20,7 +20,7 @@ from pathlib import Path
 
 import pytest
 
-from delfin.agent.swarm import stages
+from delfin.agent.swarm import member_files, stages
 
 #: git with an identity of its own: the suite must not read (or need) the
 #: machine's git config, and a host without one must still pass.
@@ -131,6 +131,32 @@ def test_the_trees_own_git_is_not_a_second_repository(tree):
     assert (tree / ".git").is_dir()
     assert stages.nested_repo_roots(tree) == []
     assert stages.uncommitted(tree) == []
+
+
+def test_list_entries_names_what_is_at_each_name(tree):
+    """``list_entries`` answers NAME AND TYPE together, and the type is what
+    the walk branches on: a regular file, a directory, and a link are told
+    apart, and a link is never followed.
+
+    The pit: a caller that asks this for an ordinary file must get ``file``
+    back. A classification that drops ``file`` (and says ``other``) leaves
+    today's two consumers working -- neither asks for a file -- while the
+    documented answer silently stops being true, so the bare-shape test that
+    asks ``HEAD`` about a FILE would pass for the wrong reason tomorrow.
+    """
+    (tree / "d1").mkdir()
+    (tree / "d1" / "note.txt").write_text("work\n")
+    os.symlink("a.txt", tree / "link.txt")
+
+    kinds = dict(member_files.list_entries(tree, "."))
+
+    assert kinds["a.txt"] == "file"
+    assert kinds["d1"] == "dir"
+    assert kinds["link.txt"] == "link"
+    # A link is reported, never followed: pointing it at a directory does not
+    # turn it into a directory.
+    os.symlink("d1", tree / "link_dir")
+    assert dict(member_files.list_entries(tree, "."))["link_dir"] == "link"
 
 
 def test_an_ordinary_directory_is_not_a_second_repository(tree):

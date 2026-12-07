@@ -452,13 +452,20 @@ and end again; a worktree that cannot be checked is held, not passed.
 """
 
 
-def _nested_roots(paths: list[str]) -> list[str]:
-    """The paths among ``paths`` that are a nested repository, told apart by
-    the trailing ``/`` :func:`uncommitted` gives them.
+def _paths_git_names_as_trees(paths: list[str]) -> list[str]:
+    """The paths among ``paths`` that git writes with a trailing ``/``, i.e.
+    the ones :func:`uncommitted` marked as a whole directory rather than a
+    changed file -- an empty directory, a directory of untracked files, or a
+    nested repository.
 
     It is the one mark that says which of two different acts the note has to
     ask for, so it is added in one place (``uncommitted``) and read in one
     (here) rather than each caller guessing from a name.
+
+    Named for the mark it reads, not for the repository: a trailing slash is
+    git's own spelling of "this entry is a directory", so it is NOT the same
+    question as :func:`nested_repo_roots` (which walks the tree and asks what
+    is AT each name) and must not read as if it were.
     """
     return [p for p in paths if p.endswith("/")]
 
@@ -471,7 +478,7 @@ def _dirty_note(paths: list[str]) -> str:
     unclearable for a nested tree, so the two are said separately, in the
     same resume.
     """
-    trees = _nested_roots(paths)
+    trees = _paths_git_names_as_trees(paths)
     rest = [p for p in paths if p not in trees]
     incomplete = _NESTED_BUDGET_MARK in paths
     rest = [p for p in rest if p != _NESTED_BUDGET_MARK]
@@ -500,7 +507,7 @@ def _dirty(run: str, tid: str, paths: list[str], wt: Path) -> dict:
     """
     _mark(run, tid, "dirty", "\n".join(paths) + "\n")
     wave.record(run, "member_dirty", tid, files=paths[:50], n=len(paths))
-    trees = _nested_roots(paths)
+    trees = _paths_git_names_as_trees(paths)
     rest = [p for p in paths if p not in trees]
     body = ("# Uncommitted work\n\n"
             f"This member ended twice with work its worktree still carried and its\n"
