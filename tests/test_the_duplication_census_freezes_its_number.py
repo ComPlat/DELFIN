@@ -408,6 +408,55 @@ def test_a_new_family_member_reddens_the_ratchet(tmp_path):
                for m in diff.families_appeared), diff.describe()
 
 
+def test_a_member_whose_evidence_is_only_in_a_docstring_is_not_a_member(tmp_path):
+    """A docstring saying ``<<EOF`` is prose, not a heredoc reader.
+
+    ``facts_of`` walked the whole ``def`` node, so every string constant in the
+    function counted as evidence -- including the docstring and any bare string
+    statement inside the body. The census then listed 9 of its 30
+    ``heredoc_scan`` members on prose alone, itself among them (``_body``
+    documents the ``<<EOF`` it strips).
+
+    Each function below has a real top-level loop, so the ONLY evidence in
+    doubt is the ``<<`` literal: it appears in the docstring and nowhere in the
+    body. The two readers at the end keep the ``<<`` in the body, which is the
+    control -- the filter must not empty the family, only drop the prose.
+    """
+    root = tmp_path / "docstrings"
+    (root / "delfin").mkdir(parents=True, exist_ok=True)
+    prose = '''
+        def {name}(text):
+            """Consume to the terminator of a <<EOF heredoc."""
+            for piece in text.split():
+                text = text.replace(piece, "")
+            return text
+    '''
+    for name in ("heredoc_end", "heredoc_tail"):
+        (root / "delfin" / f"{name}.py").write_text(
+            textwrap.dedent(prose.format(name=name)), encoding="utf-8")
+    quiet = census(root)
+    assert not quiet.families.get("heredoc_scan"), (
+        "a docstring alone made a heredoc scanner: "
+        f"{quiet.families.get('heredoc_scan')}")
+
+    # The control: the same loop, with the ``<<`` actually in the body.
+    for name in ("heredoc_reader", "heredoc_consumer"):
+        (root / "delfin" / f"{name}.py").write_text(textwrap.dedent(f'''
+            def {name}(text):
+                """Walk the text looking for a heredoc opener."""
+                for piece in text.split():
+                    if "<<EOF" == piece:
+                        return piece
+                return ""
+        '''), encoding="utf-8")
+    loud = census(root)
+    found = sorted(loud.families["heredoc_scan"].members)
+    assert [m.rsplit("::", 1)[-1] for m in found] == [
+        "heredoc_consumer", "heredoc_reader"], (
+        "the family should hold exactly the two readers, prose dropped: "
+        f"{found}")
+
+
 def test_a_merged_cluster_reddens_the_ratchet_until_its_row_goes(recorded):
     """The other direction: a stale row is a failure, not a free pass.
 

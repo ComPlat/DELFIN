@@ -64,6 +64,7 @@ future slowdown shows up as a number rather than as a slow suite.
 from __future__ import annotations
 
 import ast
+import copy as copy_module
 import difflib
 import hashlib
 import re
@@ -168,6 +169,11 @@ def _body(fn: ast.AST) -> list[ast.stmt]:
     Removing only the first one left an inner docstring free to admit a
     member: 8 of the 29 ``heredoc_scan`` members were in that family because
     a docstring inside them said ``<<EOF``.
+
+    NESTED docstrings are stripped too (:func:`_strip_docstrings`). This walk
+    used to remove the leading one only, which left an inner def's prose free
+    to satisfy a predicate asked of the OUTER function: 9 of the 30
+    ``heredoc_scan`` members were in the family on a docstring alone.
     """
     out: list[ast.stmt] = []
     for stmt in list(getattr(fn, "body", []) or []):
@@ -176,6 +182,41 @@ def _body(fn: ast.AST) -> list[ast.stmt]:
             continue
         out.append(stmt)
     return out
+
+
+def _strip_docstrings(node: ast.AST) -> ast.AST:
+    """*node* with every bare-string statement removed, however deep.
+
+    A docstring is an ``Expr`` holding a string constant, and it is prose
+    wherever it sits: at the top of a function, at the top of a nested def, in
+    an ``if`` branch. The family predicates ask what a function DOES, so prose
+    must not be able to answer. Applied to a COPY for :func:`facts_of`; the
+    compared token sequence (:func:`_normalise`) already skips docstrings
+    through :func:`_body` and is deliberately not changed here, because the
+    recorded clone census was measured with that rule.
+
+    One predicate exception: a bare string that is the WHOLE body of a
+    function is still that function's docstring by Python's own rule, and is
+    removed like any other.
+    """
+    copy = copy_module.deepcopy(node)
+
+    def prune(holder: ast.AST) -> None:
+        for field_name, value in ast.iter_fields(holder):
+            if not isinstance(value, list):
+                continue
+            kept = [item for item in value
+                    if not (isinstance(item, ast.Expr)
+                            and isinstance(item.value, ast.Constant)
+                            and isinstance(item.value.value, str)
+                            and isinstance(item, ast.stmt))]
+            setattr(holder, field_name, kept)
+            for item in kept:
+                if isinstance(item, ast.AST):
+                    prune(item)
+
+    prune(copy)
+    return copy
 
 
 def _normalise(nodes: Iterable[ast.AST]) -> list[str]:
@@ -758,7 +799,14 @@ class Facts:
 
 
 def facts_of(fn: ast.AST) -> Facts:
-    """One walk of *fn*'s own body, recording every family's evidence."""
+    """One walk of *fn*'s own body, recording every family's evidence.
+
+    The walk starts in :func:`_body`, so the function's own docstrings are
+    prose and not evidence. It used to start at *fn* itself, which made every
+    string constant in the ``def`` -- the docstring included -- count as
+    evidence, and put 9 of 30 ``heredoc_scan`` members in that family on a
+    docstring alone.
+    """
     calls: set[str] = set()
     strings: list[str] = []
     chars: set[str] = set()
@@ -799,7 +847,12 @@ def facts_of(fn: ast.AST) -> Facts:
                         loop_chars.add(inner.value)
             walk(child)
 
-    walk(fn)
+    # The stripped node, not ``fn`` itself: same walk as before, over a copy
+    # whose docstrings are gone. Walking the body STATEMENTS instead would
+    # start below the top-level ``for``/``while`` and stop counting it
+    # (measured: ``loops`` read 0 for a function whose only statement was a
+    # loop), which is a different question than the one asked here.
+    walk(_strip_docstrings(fn))
     return Facts(frozenset(calls), tuple(strings), frozenset(chars),
                  frozenset(loop_chars), frozenset(env_credentials), loops,
                  assigns_in_loop)
