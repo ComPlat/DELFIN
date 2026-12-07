@@ -31,6 +31,7 @@ import hashlib
 import logging
 import os
 import re
+from dataclasses import replace as _replace
 from pathlib import Path
 from typing import Sequence
 
@@ -110,7 +111,9 @@ def classify(imag_cm: Sequence[float]) -> tuple[Kind, tuple[str, ...]]:
         return Kind.UNKNOWN, ("no frequency block: character unknown",)
     if not imag_cm:
         return Kind.MINIMUM, ()
-    significant = [nu for nu in imag_cm if abs(nu) >= SMALL_IMAG_CM]
+    # a mode is significant when it is imaginary (negative) and larger
+    # than SMALL_IMAG_CM: a real saddle signature, not a soft rotation.
+    significant = [nu for nu in imag_cm if nu <= -SMALL_IMAG_CM]
     if not significant:
         small = ", ".join(f"{nu:.0f} cm^-1" for nu in imag_cm)
         warnings = (
@@ -584,10 +587,12 @@ def discover(root, *, include=None, exclude=DEFAULT_EXCLUDE) -> list[SpeciesReco
             fp = _fingerprint_of(record)
             earlier = seen.get(fp)
             if earlier is not None:
-                record.duplicate_of = earlier.key
-                record.warnings = tuple(record.warnings) + (
-                    f"duplicate of {earlier.key}: same structure, later file",
-                )
+                record = _replace(
+                    record,
+                    duplicate_of=earlier.key,
+                    warnings=tuple(record.warnings) + (
+                        f"duplicate of {earlier.key}: same structure, later file",
+                    ))
             else:
                 seen[fp] = record
             records.append(record)
