@@ -1044,17 +1044,8 @@ def test_the_duty_budget_is_a_setting_with_a_real_default(monkeypatch):
         assert landcheck.configured_budget() == landcheck.BUDGET_S
 
 
-def test_p10_a_held_result_is_measured_again_once_main_moves(repo, seam):
-    """P10: a verdict is about (this HEAD, that main).
-
-    Failing input (base): a lander held on findings keeps being served its old
-    record as long as its HEAD does not change -- 29 landers stayed held for a
-    night after the fix that answered their findings had landed on main
-    (2026-12-07). After: once main moves, the same HEAD is measured again, on
-    the new main.
-    """
-    start, _resumed = seam
-    # The breaking bundle: its own test is red on it, a blocking finding.
+def _held_bundle(repo):
+    """A breaking bundle with a recorded, held result for its HEAD."""
     repo.change("delfin/mod.py", BREAKING)
     repo.change("tests/test_new.py", RED_TEST)
     repo.commit()
@@ -1065,17 +1056,91 @@ def test_p10_a_held_result_is_measured_again_once_main_moves(repo, seam):
     held = _record(repo)
     assert held and held["findings"], "the setup needs a held result"
     (repo.root / RUN / f"{TID}.realrun").write_text("0")
+    return held
 
-    # CONTROL: main has not moved -- the same record is not measured again.
-    _advance(start)
-    assert _record(repo)["base_sha"] == held["base_sha"]
+
+def _counting(start):
+    calls = []
+
+    def counted(run, tid, wt, base):
+        calls.append(tid)
+        return start(run, tid, wt, base)
+    return counted, calls
+
+
+def test_p10_a_held_result_is_measured_again_once_main_moves(repo, seam):
+    """P10: a verdict is about (this HEAD, that main).
+
+    Failing input (base): a lander held on findings keeps being served its old
+    record as long as its HEAD does not change -- 29 landers stayed held for a
+    night after the fix that answered their findings had landed on main
+    (2026-12-07). After: once main moves, the same HEAD is measured again, on
+    the new main.
+    """
+    start, _resumed = seam
+    counted, calls = _counting(start)
+    held = _held_bundle(repo)
+    # CONTROL: main has not moved -- the record is served, no duty starts.
+    _advance(counted)
+    _advance(counted)
+    assert calls == [], f"a duty started while main stood still: {calls}"
 
     repo.advance_main("delfin/from_main.py", "FROM_MAIN = 1\n")
     new_main = _git("rev-parse", "origin/main", cwd=repo.wt).stdout.strip()
     assert new_main != held["base_sha"]
-    _advance(start)
+    _advance(counted)
     again = _record(repo)
+    assert calls == [TID], calls
     assert again["base_sha"] == new_main, (
         "a held result was served again after main moved: "
         f"{again['base_sha'][:12]} vs main {new_main[:12]}")
     assert not _final(repo)
+
+
+def test_p11_a_result_finished_while_main_moved_is_served_first(repo, seam):
+    """A record measured against a main that has moved since is SERVED before
+    anything is re-measured: otherwise every tick starts a duty and the
+    lander never hears a result (review of #1107: 6 ticks, 6 duties, 0
+    resumes)."""
+    start, resumed = seam
+    counted, calls = _counting(start)
+    _held_bundle(repo)
+    repo.advance_main("delfin/from_main.py", "FROM_MAIN = 1\n")
+    _advance(counted)
+    assert calls == [], f"an unserved result was re-measured: {calls}"
+    assert resumed, "the lander never heard its result"
+
+
+def test_p12_re_measures_per_head_are_bounded(repo, seam):
+    """Main moving on every tick re-measures one HEAD at most MAX_RESUMES
+    times; with the base in the hold key, every merge reset the hold (16
+    resumes in 16 ticks, review of #1107)."""
+    start, _resumed = seam
+    counted, calls = _counting(start)
+    _held_bundle(repo)
+    for i in range(stages.MAX_RESUMES + 3):
+        _advance(counted)                      # serve
+        repo.advance_main("delfin/from_main.py", f"FROM_MAIN = {i}\n")
+        _advance(counted)                      # re-measure (or not)
+    assert len(calls) <= stages.MAX_RESUMES, calls
+
+
+def test_p13_what_main_cannot_change_is_not_re_measured(repo, seam):
+    """A bundle that ships its own test configuration is held for its own
+    diff; a new main cannot clear that, so no duty is spent on it."""
+    start, _resumed = seam
+    counted, calls = _counting(start)
+    repo.change("delfin/mod.py", BREAKING)
+    repo.change("tests/test_new.py", RED_TEST)
+    repo.change("pytest.ini", "[pytest]\naddopts = -q\n")
+    repo.commit()
+    member_files.write_text(repo.wt, landcheck.REQUEST_REL, "{}", make_dirs=True)
+    first = landcheck.run(repo.wt, repo.base)
+    assert first.get("config_files"), first.get("config_files")
+    landcheck.write_record(RUN, TID, first)
+    landcheck.write_result(repo.wt, first)
+    (repo.root / RUN / f"{TID}.realrun").write_text("0")
+    _advance(counted)
+    repo.advance_main("delfin/from_main.py", "FROM_MAIN = 1\n")
+    _advance(counted)
+    assert calls == [], calls

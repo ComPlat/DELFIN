@@ -480,8 +480,7 @@ def refresh_base(repo, base: str = "origin/main", *, timeout: int = 120) -> dict
            "sha": "", "why": ""}
 
     def resolve() -> str:
-        got = _operator_git(["rev-parse", "--verify", "-q", f"{base}^{{commit}}"], repo)
-        return (got.stdout or "").strip() if got.returncode == 0 else ""
+        return base_commit(repo, base)
 
     out["before"] = resolve()
     remote, _, branch = base.partition("/")
@@ -504,6 +503,16 @@ def refresh_base(repo, base: str = "origin/main", *, timeout: int = 120) -> dict
     if not out["ok"]:
         out["why"] = f"{remote} answered but {base} still does not resolve"
     return out
+
+
+def base_commit(repo, base: str) -> str:
+    """The commit ``base`` names in the operator's repository, or ``""``.
+
+    As of the last fetch -- nothing is fetched here. Through
+    :func:`_operator_git`, so no worktree's configuration decides it.
+    """
+    got = _operator_git(["rev-parse", "--verify", "-q", f"{base}^{{commit}}"], repo)
+    return (got.stdout or "").strip() if got.returncode == 0 else ""
 
 
 def merged_tree(wt, base: str = "origin/main", rev: str = "HEAD", *,
