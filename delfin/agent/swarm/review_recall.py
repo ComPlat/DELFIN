@@ -192,6 +192,19 @@ def decide(role: str, rows: list[dict]) -> dict:
     ok = sum(r["ok"] for r in answered)
     lower = bounds["positives"]["lower"]
     need = min_scored()
+    # NOTHING ANSWERED IS NOT A RECALL. A dead endpoint, a timeout or a
+    # reply without a verdict object leaves every item unusable; there is no
+    # "lower" bound to print (the bounds call returns None with nothing
+    # scored) and computing one from an empty population would be a crash,
+    # and reporting 0.0 would be a measurement that never happened. The run
+    # refuses instead: exit 2, the reason printed, nothing recorded as a
+    # pass -- fail closed, at the layer that runs.
+    if not answered:
+        return {"role": role, "scored": 0, "ok": 0, "bounds": bounds,
+                "meets": False,
+                "reason": f"no answered item(s) for {role}: nothing was "
+                          f"measured, so there is no recall to report "
+                          f"(0 of {len(rows)} usable)"}
     # A MISS is reported first, and is a finding about the reviewer: it holds
     # whatever the sample size, and naming the sample size instead would blame
     # the instrument for something the reviewer did. Measured by scoring the
