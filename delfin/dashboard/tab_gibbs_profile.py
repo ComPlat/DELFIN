@@ -384,11 +384,18 @@ class GibbsProfileTab:
         buffer = io.StringIO()
         try:
             dump_route(self.route, buffer)
-            self.yaml_box.value = buffer.getvalue()
+            # The observer fires on ANY change of .value, including this
+            # one -- a programmatic sync must not re-enter as if the
+            # person had edited the box.  Hold the value we wrote and
+            # let the observer skip it.
+            self._yaml_from_python = buffer.getvalue()
+            self.yaml_box.value = self._yaml_from_python
         except GibbsProfileError as exc:
             self.show_error(f"YAML refused: {exc}")
 
     def _on_yaml_edit(self, change: Any) -> None:
+        if change.get("new") == getattr(self, "_yaml_from_python", None):
+            return               # our own sync, not a person's edit
         load_route = _call(_ROUTE, "load_route")
         try:
             self.route = load_route(change["new"])

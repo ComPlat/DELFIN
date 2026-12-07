@@ -92,7 +92,7 @@ def test_find_reads_the_outputs_once_per_find(tmp_path, monkeypatch):
         calls.append(folder)
         return records
 
-    monkeypatch.setattr(tab_mod, "_DISCOVER", "under_test.discover")
+    monkeypatch.setattr(tab_mod, "_DISCOVER", "under_test")
 
     import sys, types
     stub = types.ModuleType("under_test")
