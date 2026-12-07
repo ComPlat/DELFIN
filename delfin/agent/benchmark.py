@@ -3164,6 +3164,7 @@ def summarise_run(results: list[dict] | list[BenchmarkResult]) -> dict[str, Any]
             # sentence: there were no attempts.
             "n_silent_ends": 0, "n_no_progress_loop": 0,
             "n_identical_rounds": 0, "n_stop_reasons_known": 0,
+            "n_script_fallbacks": 0,
             "total_denials": None,
             "process_means": {}, "channels_total": {},
         }
@@ -3277,6 +3278,18 @@ def summarise_run(results: list[dict] | list[BenchmarkResult]) -> dict[str, Any]
         # which is a different sentence from "nobody counted".
         "n_stop_reasons_known": sum(
             1 for r in scored if str(r.get("stop_reason") or "").strip()),
+        # Script-fallback use, over the scored tasks. The four end-state
+        # counters above say HOW a run ended; this one says what the
+        # attempt did when its tool path broke: fell back to writing a
+        # script the shell could not run — the office failure measured in
+        # the O1 sessions (243 failed turns, empty turns among them,
+        # ending in "a correct script the shell could not run"). Counted
+        # from the trajectory's own tool calls, so a run that answered in
+        # chat is not counted here and a run that reached the file is.
+        "n_script_fallbacks": sum(
+            1 for r in scored
+            if any(str(c.get("name") or "").startswith("write_file")
+                   for c in (r.get("script_fallback_calls") or []))),
     }
 
 
