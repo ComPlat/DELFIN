@@ -105,6 +105,20 @@ def redact_args(args: dict) -> str:
         return repr(safe)
 
 
+def redact_masking(text: str) -> str:
+    """The line with credentials masked, and NOTHING escaped.
+
+    The masking-only twin of ``redact_preview``: ``redact`` run per line,
+    no ``render_run_command``. ``editable_command`` compares this against
+    the command to decide whether it may be edited -- the rendered text
+    escapes an invisible character to its spelling, so a comparison
+    against the rendered text answers "masked" for any command that
+    carries a tab, a carriage return or an invisible character, and the
+    dialog would refuse to edit a command the masking never masked.
+    """
+    return "\n".join(redact(line) for line in text.splitlines())
+
+
 def redact_preview(preview: str) -> str:
     """The approval body as the person must see it, then credential lines masked.
 
