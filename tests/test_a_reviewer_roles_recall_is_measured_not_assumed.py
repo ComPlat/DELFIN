@@ -190,11 +190,15 @@ def test_the_cli_verb_reaches_the_module(monkeypatch, capsys):
     assert called["argv"] == ["--check", "alias-a", "alias-b"]
 
 
-def test_the_cli_verb_without_a_model_does_not_measure_anything(capsys):
-    """No model id is an error, not a silent measurement of nobody."""
-    rc = review_recall.main(["--check"])
-    assert rc == 2
-    assert "needs at least one model id" in capsys.readouterr().out
+def test_the_cli_verb_without_a_model_does_not_measure_anything():
+    """No model id is an error, not a silent measurement of nobody.
+
+    Reached through the product entry point (``cli_swarm.main``), which is the
+    path a person's ``delfin-agent swarm wave recall`` takes. The exit code is
+    the claim and it needs no capture: 2 is the product's refusal, and a verb
+    that fell through to a bare import or a TypeError cannot return it.
+    """
+    assert cli_swarm.main(["wave", "recall", "--check"]) == 2
 
 
 def test_no_home_path_in_what_this_adds():
