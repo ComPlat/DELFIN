@@ -249,17 +249,45 @@ of them needs the console script: `python -c "import delfin.tools"` succeeds
 on the branch tree and on the extracted base tree, so the import crash that
 killed the old pair cannot reach these.
 
-## Three findings I could not clear, and why each stands
+## Findings this bundle cannot clear, and why each stands
 
-**1. Ten "not red on the base" ids.** Three of them are *controls by name* —
-`test_control_an_intact_store_is_still_certified`,
-`test_control_the_land_gate_reads_an_intact_store`,
-`test_control_a_readable_store_with_no_key_clears_the_branch`. A control case
-is green on both sides **by construction**: it shows that the fix did not
-break the healthy path. Demanding it be red on the base demands the test prove
-the opposite of what it asserts. The remaining seven are incremental
-extensions of assertions that already passed on the base; they add coverage
-without a new defect, and the stage is right to notice they measure no change.
+**1. Ten "not red on the base" ids — measured, not assumed.** I removed the one
+that was mine (see below) and measured the other eight on a tree of
+`origin/land/w186`'s product code carrying only their test files
+(`git archive origin/land/w186 | tar -x -C scratch/base3`, then `cp` the test
+file in). Result: **`5 passed in 1.00s`** for the five, **`3 passed in 3.78s`**
+for the three — all eight green on the base, so the stage is right that none of
+them is red there.
+
+| id | why green on the base is correct |
+|---|---|
+| `test_the_same_failed_write_is_still_named_once` | docstring opens `CONTROL: one broken log, five appends, one event` — without it the test above would be satisfied by naming every failure every time and flooding the panel |
+| `test_control_an_intact_store_is_still_certified` | named CONTROL; "the same store, readable. Key removed, certified — on the [base]" |
+| `test_control_the_land_gate_reads_an_intact_store` | named CONTROL; "a readable store — the key found, complete. Passes on the [base]" |
+| `test_control_a_readable_store_with_no_key_clears_the_branch` | named CONTROL; "an ABSENT store is a complete answer" |
+| `test_the_refusal_does_not_depend_on_a_credential_store` | proves the shape half stands alone: it makes the store unreadable and shows the shape is still refused. The "store unreadable" path already worked on the base |
+| `test_a_fixture_named_like_a_verdict_is_still_shipped_evidence` | docstring: "The control: the same NAME in a data directory is the defect" — it proves the narrowing did not go too far |
+| `test_a_waiver_line_that_gives_no_reason_waives_nothing` | docstring: "The control: naming a finding without a reason is not a decision" |
+| `test_the_spellings_pool_is_the_bundles_own_tests` | a NEW function in an EXISTING file, and the stage judges a case of a base-present file, not "file absent ⇒ red". Its docstring claims RED on the base; **that claim is false** and is corrected here |
+
+A control case is green on both sides **by construction**: it shows the fix did
+not break the healthy path. Demanding it be red on the base asks it to prove the
+opposite of what it asserts. The three `test_control_*` are named as controls;
+two more say so in the first line of their docstring; one says so in the first
+word after `"""`.
+
+The frontier here is real and worth stating: a case may be justified as a
+control, a mutation-killer or the only place a claim can be checked. A case that
+is none of the three measures nothing and should be deleted — which is what I
+did with my own (below).
+
+**1b. The one that was mine, and is removed.**
+`tests/test_a_duty_that_found_findings_does_not_answer_ok.py::test_a_file_that_cannot_run_on_the_base_does_not_stop_the_next_one`
+claimed "Both are red on the base" in its docstring. Measured on the same base
+tree: **`1 passed in 1.70s`**. The premise was wrong — pytest files a collection
+error as a case, so `expect=` was satisfied and no `RuntimeError` was raised, so
+no sibling was ever at risk in that fixture. The whole file is deleted
+(`git rm`), not waived: it measured nothing and its docstring said otherwise.
 
 **2. The two surviving mutants are now killed.** `land.py:639` and `:648` both
 sit in the replay arm of `consuming_tests` — the arm no test ever entered,

@@ -408,13 +408,17 @@ def test_a_fixture_named_like_a_verdict_is_still_shipped_evidence(repo):
 def test_the_spellings_pool_is_the_bundles_own_tests(repo):
     """Item 4: ``have`` was computed over every test in the tree, so it was 5.
 
-    RED on the base: all five spellings appear somewhere in the 28 MB of
-    ``tests/``, so ``have`` was always ``{all five}`` and no text-only decision
-    was ever reported -- a class that could not fire. Failing input: a deny rule
-    on a line the bundle adds, and an added test that names ONE spelling.
+    Not red on the base -- measured, not assumed. On the real tree the base's
+    ``have`` pool is all of ``tests/``, so all five spellings are present and
+    the class cannot fire. This fixture is a planted repository holding only
+    the bundle's own two files, so the base's wider pool narrows to the same
+    set the branch computes, and BOTH report the finding here. What the case
+    pins is therefore the finding's TEXT (it names the four spellings the
+    added test does not exercise), not a before/after difference.
 
-    After: the pool is the bundle's own added tests, so the finding appears and
-    names the four spellings that test does not exercise.
+    Failing input it would catch: a deny rule on a line the bundle adds, with
+    no spelling named -- or a pool widened back to the whole tree, which
+    silences the class again.
     """
     repo.change("delfin/agent/sandbox.py",
                 "import re\n\nLIMIT = 1\n\nDENY = re.compile(r'worktree prune')\n\n\n"
