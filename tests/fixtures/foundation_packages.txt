@@ -1,0 +1,27 @@
+# Packages built as a FOUNDATION step: present, tested, and deliberately not
+# reached by the running product yet.
+#
+# Written and read by
+# tests/test_the_foundation_ledger_records_the_ontology_as_step_one.py, which
+# refuses a row that names a package that is not in the tree, a proof test
+# that does not exist, or a package that has since been MOUNTED in the product
+# (at which point the row is stale and belongs in the step that mounted it).
+#
+# This is the counterpart of tests/fixtures/unmounted_capabilities.txt, which
+# records INDIVIDUAL callables under delfin/agent/. A foundation package is a
+# different thing: a whole layer built ahead of its mount point, with a stated
+# plan (see the package's docstring) and a stated reason for not being wired
+# yet. Without a record here it would be an unreached mechanism that no check
+# names, which is the defect shape the capability census exists to catch.
+#
+# Columns: package <TAB> foundation step <TAB> proof test
+#
+# delfin/ontology -- step 1 of 4 (docs/ONTOLOGY.md): the typed data model and
+# the read-only adapters from DELFIN's own result types. Steps 2-4 are the
+# consistency rules wired into the result gate, the specialist frame's use of
+# it, and the export. Nothing under delfin/ outside the package imports it,
+# and no workflow result changes because it exists -- mounting a half-built
+# check layer in the path of published numbers is worse than an unmounted one.
+# The proof of its claim (that a second science plugs into the core without a
+# line changing in core) is the toy materials pack in the named test.
+delfin/ontology	1	tests/test_the_ontology_core_admits_a_second_domain.py

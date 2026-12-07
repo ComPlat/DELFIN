@@ -9,9 +9,8 @@ the unit would have to be invented.
 Uncertainty is a separate axis from precision. ORCA prints a number to eight
 decimals; that says nothing about how far it is from the truth. A prediction
 whose accuracy against a benchmark is unknown states ``uncertainty=None``,
-which :func:`~delfin.ontology.core.rules.rule_uncertainty_is_stated` reports as
-a warning -- the draft's requirement that a prediction states its
-uncertainty.
+which the domain's uncertainty rule reports as a warning -- the draft's
+requirement that a prediction states its uncertainty.
 """
 
 from __future__ import annotations
@@ -36,7 +35,7 @@ class Quantity:
     rather than passing ``0.0``, which would claim certainty.
 
     ``conditions`` holds what the value depends on and is not part of it: the
-    temperature a Gibbs energy was computed at, the solvent model, the
+    temperature a free energy was computed at, the solvent model, the
     reference electrode of a potential. Free-form on purpose -- the core
     cannot know which conditions a domain has -- but every entry is a string
     key to a JSON-serialisable value so that it round-trips.
@@ -93,6 +92,13 @@ class Quantity:
 
         The tolerance is a Quantity, not a bare float: "within 0.1" is
         meaningless without saying 0.1 of what, and that has been the bug.
+
+        ``other`` is converted into THIS quantity's unit BEFORE the
+        subtraction. Subtracting two numbers that are stated on different
+        scales and converting the difference afterwards is a wrong answer that
+        reads as a right one: 1 Eh and 27.211386245988 eV are the same energy,
+        and the difference of the two raw numbers is -26.2, which no tolerance
+        in eV forgives. Measured on this module before this line existed.
         """
         if not self.compatible_with(other):
             raise units.UnitError(
@@ -102,9 +108,10 @@ class Quantity:
             raise units.UnitError(
                 f"the tolerance is in {tolerance.unit} and the quantity in "
                 f"{self.unit}; a tolerance needs the quantity's dimension")
-        delta = abs(units.convert_delta(other.value - self.value,
-                                        self.unit, tolerance.unit))
-        return delta <= abs(tolerance.value)
+        other_value = units.convert(other.value, other.unit, self.unit)
+        delta = abs(other_value - self.value)
+        return delta <= abs(units.convert(tolerance.value, tolerance.unit,
+                                          self.unit))
 
     # -- JSON ---------------------------------------------------------------
 
@@ -128,20 +135,30 @@ class Quantity:
         )
 
 
-#: The JSON Schema of :class:`Quantity`, kept beside it so the generated schema
-#: of every class that has a Quantity field is right without repeating it.
-QUANTITY_SCHEMA: dict[str, Any] = {
-    "type": "object",
-    "required": ["value", "unit"],
-    "properties": {
-        "value": {"type": "number"},
-        "unit": {
-            "type": "string",
-            "enum": sorted(units.known()),
-            "description": "a UCUM code from delfin/ontology/core/units.py",
+def quantity_schema() -> dict[str, Any]:
+    """The JSON Schema of :class:`Quantity`, built from the unit registry NOW.
+
+    A function, not a module-level constant, because the ``unit`` enum has to
+    follow the registry: a constant computed at import time froze the list to
+    whatever a domain had registered before ``quantity`` happened to be
+    imported, so a materials pack importing the core first got a schema whose
+    enum refused a unit registered later -- a schema that validated the wrong
+    thing, silently.
+    Called per schema derivation, it describes the table as it is.
+    """
+    return {
+        "type": "object",
+        "required": ["value", "unit"],
+        "properties": {
+            "value": {"type": "number"},
+            "unit": {
+                "type": "string",
+                "enum": sorted(units.known()),
+                "description": "a registered UCUM code; a domain adds its own "
+                               "with Registry.register_unit",
+            },
+            "uncertainty": {"type": "number"},
+            "conditions": {"type": "object"},
         },
-        "uncertainty": {"type": "number"},
-        "conditions": {"type": "object"},
-    },
-    "additionalProperties": False,
-}
+        "additionalProperties": False,
+    }

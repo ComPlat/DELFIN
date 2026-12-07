@@ -133,9 +133,11 @@ class Program(Entity):
     """The software that did the work: name, version, build.
 
     A version is required in spirit but not in type: an empty ``version`` is
-    what :func:`~delfin.ontology.domains.chemistry.rules.rule_program_has_version`
-    warns about, so that a run recorded before the version was captured reads
-    as a warning and not as a Program that had no version.
+    a warning a rule reports, so that a run recorded before the version was
+    captured reads as a warning and not as a Program that had no version.
+    No such rule is registered yet -- the two this pack registers are in
+    :mod:`delfin.ontology.domains.chemistry.rules`, and this sentence names
+    none of them.
     """
 
     kind: str = "Program"
@@ -150,9 +152,9 @@ class Method(Entity):
 
     ``solvent_model`` and ``solvent`` are separate fields on purpose: "CPCM"
     with no solvent and "gas phase" are different methods, and a method that
-    names a solvation model but no solvent is the inconsistency
-    :func:`~delfin.ontology.domains.chemistry.rules.rule_solvent_is_named`
-    reports.
+    names a solvation model but no solvent is an inconsistency no rule
+    currently reports (the two registered rules are in
+    :mod:`delfin.ontology.domains.chemistry.rules`).
 
     ``composite`` names a composite scheme ("PBE0-D4/def2-TZVP//def2-SVP" as
     a single declaration) where the run uses one, so that a derived quantity
@@ -232,7 +234,10 @@ class Property(Entity):
     reference: str = ""
     #: Benchmark accuracy where it is known, as a Quantity in the same
     #: dimension as ``value``; None means "not stated", never "zero".
-    uncertainty_note: str = ""
+    #: A Quantity and not a note, because "+/- 0.15" without a unit is the
+    #: defect this type exists to stop -- and a bare str let a caller put a
+    #: free-text remark where an uncertainty belongs.
+    uncertainty_note: Optional[Quantity] = None
 
 
 @dataclass(frozen=True)
@@ -242,10 +247,9 @@ class Spectrum(Entity):
     ``lines`` is a tuple of (position, intensity) Quantities. ``broadening``
     is a Quantity in ``cm-1`` or ``nm`` (a FWHM) and is REQUIRED to be present
     for a spectrum meant to be compared with experiment -- the draft's rule.
-    An empty ``broadening`` here is what
-    :func:`~delfin.ontology.domains.chemistry.rules.rule_spectrum_names_broadening`
-    warns about, rather than a construction error, because a stick spectrum
-    is a legitimate object.
+    An empty ``broadening`` is a warning a rule could report rather than a
+    construction error, because a stick spectrum is a legitimate object. No
+    such rule is registered yet.
     """
 
     kind: str = "Spectrum"

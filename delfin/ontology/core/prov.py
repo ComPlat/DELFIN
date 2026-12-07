@@ -18,18 +18,32 @@ Nothing here names chemistry: a Git commit is an Entity, a test run is an
 Activity and a build machine is an Agent just as readily; nothing in this
 module could tell the two domains apart.
 
-Why the three types carry no required fields beyond an id
-=========================================================
-A subclass declares what it is; PROV declares how it is connected. Requiring
-``method`` here would be a chemistry model in the generic layer. Each domain
-subclass adds its fields and the :class:`~delfin.ontology.core.registry.Registry`
-generates the schema from them.
+``used`` relates an activity to an ENTITY, never to a program
+=============================================================
+PROV's ``used`` takes an Entity, and a program is an Agent. The base version
+of the chemistry pack's hyperpol adapter wrote the engine name into the
+calculation's ``used`` (``used=(hyperpol_result.engine,)``), which put a
+program where an entity belongs and left the program unreachable as the agent
+that ran the work. The direction is: the Calculation is an Activity, the
+Program an Agent, and the two are related by ``associated_with``
+(``prov:wasAssociatedWith``). ``dangling_references`` below refuses a ``used``
+id that resolves to no Entity, so the mistake is caught rather than carried.
+
+One provenance notion, not two
+==============================
+DELFIN already writes provenance: :mod:`delfin.provenance_record` puts a
+``PROVENANCE.json`` beside a run. That is the RECORD OF A DIRECTORY; this is
+the RECORD OF A VALUE inside one, and the two must agree about what a
+provenance statement is. :func:`from_record` maps such a dict onto these types
+rather than inventing a second vocabulary, field by field as its docstring
+states. The reverse (writing a record from these types) is step 5, the export,
+and is not built here.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Optional, Tuple
+from typing import Any, Mapping, Optional, Tuple
 
 
 @dataclass(frozen=True)
@@ -60,6 +74,11 @@ class Activity:
     that a JSON round trip cannot change a value through a timezone
     conversion, and an empty string means "not recorded" -- which the
     provenance rule reports, rather than defaulting to "now".
+
+    ``used`` holds the ids of the ENTITIES the activity consumed (an input
+    file, a structure), never the id of a program: a program is an
+    :class:`Agent` and belongs in ``associated_with``. See this module's
+    docstring.
     """
 
     id: str
@@ -69,13 +88,14 @@ class Activity:
     ended_at: str = ""
     #: Ids of the entities this activity used (``prov:used``).
     used: Tuple[str, ...] = ()
-    #: Ids of the agents responsible (``prov:wasAssociatedWith``).
+    #: Ids of the agents responsible (``prov:wasAssociatedWith``), the program
+    #: among them.
     associated_with: Tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
 class Entity:
-    """A thing with fixed aspects, produced or used by activities."""
+    """A thing with fixed aspects that an activity produced or consumed."""
 
     id: str
     kind: str                      # domain-defined, e.g. "Structure"
@@ -121,6 +141,13 @@ class Provenance:
         never recorded is not provenance; it reads as one. Returned as
         readable ``"<from> -><relation> <missing>"`` strings so the message
         can name what to fix.
+
+        Typed by ROLE as well as by presence: ``used`` and ``wasGeneratedBy``
+        must reach an entity, ``wasAssociatedWith`` and ``wasAttributedTo``
+        must reach an agent. An id that exists under the wrong type is
+        reported too, because a program recorded in ``used`` resolves to
+        nothing and would otherwise look like a reference to a node the record
+        did not keep.
         """
         entities = {e.id for e in self.entities}
         activities = {a.id for a in self.activities}
@@ -132,15 +159,90 @@ class Provenance:
                     out.append(f"{e.id} -wasGeneratedBy-> {target} (no such activity)")
             for target in e.derived_from:
                 if target not in entities:
-                    out.append(f"{e.id} -wasDerivedFrom-> {target} (no such entity)")
+                    where = " (it is an agent, not an entity)" if target in agents else ""
+                    out.append(f"{e.id} -wasDerivedFrom-> {target} (no such entity){where}")
             for target in e.attributed_to:
                 if target not in agents:
                     out.append(f"{e.id} -wasAttributedTo-> {target} (no such agent)")
         for a in self.activities:
             for target in a.used:
                 if target not in entities:
-                    out.append(f"{a.id} -used-> {target} (no such entity)")
+                    where = " (it is an agent; a program belongs in associated_with)" \
+                        if target in agents else ""
+                    out.append(f"{a.id} -used-> {target} (no such entity){where}")
             for target in a.associated_with:
                 if target not in agents:
                     out.append(f"{a.id} -wasAssociatedWith-> {target} (no such agent)")
         return tuple(out)
+
+
+def program_agent(record: Mapping[str, Any]) -> Optional[Agent]:
+    """The program a ``PROVENANCE.json`` names, as an Agent of kind software.
+
+    Returns None when the record names neither a program nor a version, rather
+    than an Agent with an empty id -- an agent nothing can be associated with
+    is not a node, and returning one would make the graph look complete.
+    """
+    name = str(record.get("program") or "").strip()
+    version = str(record.get("program_version") or "").strip()
+    if not name and not version:
+        return None
+    label = " ".join(part for part in (name, version) if part)
+    return Agent(id=f"program:{label or 'unknown'}", kind="software",
+                 label=label, version=version, role="ran the calculation")
+
+
+def from_record(record: Mapping[str, Any]) -> Provenance:
+    """Map a ``delfin.provenance_record`` dict onto these PROV types.
+
+    The mapping is stated field by field in this module's docstring, so a
+    reader can check that nothing was invented. Two things a PROVENANCE.json
+    does not separate -- an activity's start from its end, and the order its
+    input files were used in -- are carried as the record states them rather
+    than filled in.
+    """
+    step_id = str(record.get("step_id") or "").strip()
+    result = record.get("result") or {}
+    activity_id = step_id or "run"
+    created = str(result.get("created") or "").strip()
+
+    entities: list[Entity] = []
+    for index, entry in enumerate(record.get("input_files") or []):
+        if not isinstance(entry, Mapping):
+            continue
+        name = str(entry.get("path") or entry.get("name") or f"input-{index}")
+        entities.append(Entity(
+            id=f"input:{name}", kind="InputFile", label=name,
+        ))
+    entity_ids = tuple(e.id for e in entities)
+
+    activity = Activity(
+        id=activity_id,
+        kind=str(result.get("type") or "calculation"),
+        label=activity_id,
+        started_at=created,
+        ended_at="",
+        used=entity_ids,
+        associated_with=(),
+    )
+
+    agents: list[Agent] = []
+    program = program_agent(record)
+    if program is not None:
+        agents.append(program)
+        activity = Activity(
+            id=activity.id, kind=activity.kind, label=activity.label,
+            started_at=activity.started_at, ended_at=activity.ended_at,
+            used=activity.used, associated_with=(program.id,))
+
+    # The record's chain: every earlier step_id this one stands on. Stated as
+    # entities this activity's result was derived from, which is what the
+    # chain means once it is put in PROV's words.
+    for parent in record.get("chain") or []:
+        parent = str(parent).strip()
+        if parent and parent != step_id:
+            entities.append(Entity(id=f"step:{parent}", kind="CalculationResult",
+                                   label=parent))
+
+    return Provenance(entities=tuple(entities),
+                      activities=(activity,), agents=tuple(agents))

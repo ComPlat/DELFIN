@@ -64,6 +64,8 @@ def test_one_hartree_converts_to_the_published_value(to_unit, expected, toleranc
     """Each energy conversion is recomputed against CODATA, not the table."""
     from delfin.ontology.core import units
 
+    from delfin.ontology.domains.chemistry import units as chemy_units  # registers
+
     got = units.convert(1.0, "[Eh]", to_unit)
     assert abs(got - expected) < tolerance, (got, expected)
 
@@ -73,6 +75,8 @@ def test_the_debye_is_the_textbook_value():
     records that ``1e-20/c`` was ten times too large here before it was
     measured, so this is the check that caught it."""
     from delfin.ontology.core import units
+
+    from delfin.ontology.domains.chemistry import units as chemy_units  # registers
 
     got = units.convert(1.0, "D", "C m") if "C m" in units.known() else None
     if got is None:
@@ -86,6 +90,8 @@ def test_the_debye_is_the_textbook_value():
 def test_the_two_lengths_are_the_si_prefix_and_the_angstrom():
     from delfin.ontology.core import units
 
+    from delfin.ontology.domains.chemistry import units as chemy_units  # registers
+
     assert units.convert(1.0, "nm", "Ang") == pytest.approx(10.0)
     assert units.convert(1.0, "Ang", "nm") == pytest.approx(0.1)
 
@@ -93,6 +99,8 @@ def test_the_two_lengths_are_the_si_prefix_and_the_angstrom():
 def test_an_energy_is_not_convertible_to_a_length():
     """The dimension check is what makes the conversions above meaningful."""
     from delfin.ontology.core import units
+
+    from delfin.ontology.domains.chemistry import units as chemy_units  # registers
 
     with pytest.raises(units.UnitError):
         units.convert(1.0, "[Eh]", "nm")
