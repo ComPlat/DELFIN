@@ -1179,9 +1179,14 @@ def _gather_and_rank(query: str, max_results: int, timeout_s: int):
         local = _ss.local_docs_search(query, max_results)
         if local:
             always.append(("docs:delfin", local))
-    extra = {"openalex": lambda t: _openalex_search(query, max_results, timeout_s),
+    # The two indexes are general sources, so they are told what
+    # ``public_query`` allows and not the question: they were among the five
+    # that received a compound name and a batch number whole (2026-12-06).
+    # The local documentation above is read from disk and is not narrowed.
+    public = _ss.public_query(query)
+    extra = {"openalex": lambda t: _openalex_search(public, max_results, timeout_s),
              "wikipedia": lambda t: [{**h, "source": "wikipedia"} for h in
-                                     _wikipedia_search(query, max_results, timeout_s)]}
+                                     _wikipedia_search(public, max_results, timeout_s)]}
     found = _ss.gather(query, fetch, lambda: _request_timeout(timeout_s),
                        max_results, extra=extra, always=always)
     papers = found.pop("openalex", [])
@@ -1330,7 +1335,15 @@ def web_search(query: str, *, max_results: int = 8,
             return {**copy.deepcopy(hit[1]), "cached": True}
         if hit:
             del _QUERY_CACHE[key]
-    keyed_hits, keyed_source, keyed_error = _keyed_search(query, max_results, timeout_s)
+    # What the general engines may be told: the question with the shape of
+    # private text removed (``search_sources.public_query``). One decision,
+    # taken once, used by every source in this chain -- DuckDuckGo below,
+    # OpenAlex and Wikipedia in the fallbacks, the keyed engines, and the
+    # sources ``search_sources.gather`` starts. The result the caller holds
+    # and the cache key stay the question the person asked.
+    from . import search_sources as _sources
+    public = _sources.public_query(query)
+    keyed_hits, keyed_source, keyed_error = _keyed_search(public, max_results, timeout_s)
     if keyed_hits:
         return {"query": query, "results": keyed_hits, "source": keyed_source,
                 # A keyed engine answers from the whole web; when the question
@@ -1346,7 +1359,7 @@ def web_search(query: str, *, max_results: int = 8,
     # engine needs no apology.
     keyed_note = (f" The configured search engine was tried first and "
                   f"failed: {keyed_error}." if keyed_error else "")
-    encoded = urllib.parse.urlencode({"q": query})
+    encoded = urllib.parse.urlencode({"q": public})
     url = f"https://duckduckgo.com/html/?{encoded}"
     err = _check_url(url)
     if err:
@@ -1444,7 +1457,7 @@ def web_search(query: str, *, max_results: int = 8,
     narrowed = ""
     whole = None
     if not hits:
-        ia = _ddg_instant_answer(query, timeout_s)
+        ia = _ddg_instant_answer(public, timeout_s)
         if ia:
             hits = ia[:max_results]
             source = "duckduckgo-instant-answer"
@@ -1478,12 +1491,12 @@ def web_search(query: str, *, max_results: int = 8,
         # Then its leading terms are tried, and the result says so. Every
         # request draws on the search's one time limit (_request_timeout):
         # once it is spent, no index is asked again.
-        for attempt in [query, *_narrower(query)]:
+        for attempt in [public, *_narrower(public)]:
             # Both indexes, articles first: OpenAlex alone answers an
             # everyday question with whatever papers share a word ("Was ist
             # eine Glovebox" -> two syntheses, Pi 2026-12-04), Wikipedia
             # alone has no papers for a scientific one.
-            if attempt == query and whole is not None:
+            if attempt == public and whole is not None:
                 papers, articles = whole          # asked already, at once
             else:
                 papers = _openalex_search(attempt, max_results, timeout_s)

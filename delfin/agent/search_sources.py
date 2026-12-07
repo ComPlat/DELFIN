@@ -253,6 +253,179 @@ def error_query(text: str) -> str:
     return " ".join(words[:6])
 
 
+# -- what a public source may receive ------------------------------------------
+#
+# ``web_search`` asks nine third parties, and until now each of them decided on
+# its own what part of the question to carry. The issue search was narrowed to
+# an error text; the repository search, DuckDuckGo, Wikipedia and OpenAlex were
+# handed the question verbatim. Measured 2026-12-06 (second review of #1070),
+# with every socket replaced by a recording fake:
+#
+#   "xtb failed with invalid geometry for compound DX-4471 from Novartis
+#    batch 7"
+#
+# left for ``api.github.com/search/repositories``, ``duckduckgo.com``,
+# ``api.duckduckgo.com``, ``en/de.wikipedia.org`` and ``api.openalex.org``
+# with the compound name, the customer name and the batch number in it. Only
+# Stack Exchange and the issue search got ``failed invalid``.
+#
+# So there is ONE function that decides, and every source calls it
+# (``public_query``). It is a redaction, not an allow-list, and the difference
+# is deliberate: "Was ist eine Glovebox" and "Chemotion ELN elektronisches
+# Laborbuch" carry no tool and no error word, and an allow-list would send an
+# empty query to every general index -- two tests pin that those questions
+# still get answers. What is removed is the SHAPE of private text instead: a
+# compound/batch/sample identifier, an ID-like number, a path, an e-mail, a URL,
+# and any quotation that is not an error message (a quoted compound or project
+# name is the person's own text and is never forwarded on its own).
+
+#: Words that make the token AFTER them an identifier rather than a word: a
+#: person writes "compound DX-4471", "batch 7", "sample 12-A" this way.
+_ID_LABELS = frozenset("""
+batch charge compound compounds crystal crystals experiment job ligand ligands
+lot molecule molecules project run sample samples set series structure system
+""".split())
+#: A token whose shape is an identifier and not a word: ``DX-4471``,
+#: ``DX4471``, ``AB_1234``, ``m1234``, ``7A3F-09``, ``2024-12-06``.
+_ID_TOKEN = re.compile(
+    r"^(?:"
+    r"[A-Za-z]{1,4}[-_]?\d{2,}[A-Za-z0-9_-]*"        # DX-4471, dx4471, ab_12
+    r"|\d{2,}[A-Za-z]{1,4}[-_]?\d*"                   # 12-A, 2024ab
+    r"|\d{4}-\d{2}-\d{2}"                             # a date
+    r")$")
+#: A path or a location on somebody's machine. Any token with a separator in
+#: it that survives ``terms`` is split there first, so this reads the raw text.
+_PATH_TOKEN = re.compile(r"(?:^|[\s\"'(])(/|~[/\\]|[A-Za-z]:\\|\.\./)\S+")
+_URL_TOKEN = re.compile(r"\bhttps?://\S+|\bwww\.\S+", re.IGNORECASE)
+_EMAIL_TOKEN = re.compile(r"\b[\w.+-]+@[\w-]+\.[\w.-]+\b")
+#: A preposition that says where a labelled thing CAME FROM. The word after it
+#: is a customer, a supplier or a site name -- spelled as an ordinary word, so
+#: no list of identifiers can see it ("for compound DX-4471 from Novartis").
+#: Only used where a label word has just been seen AND a digit-bearing token
+#: before it, so an ordinary "energy of caffeine" keeps its preposition.
+_NAMING_PREPOSITIONS = frozenset({
+    "from", "of", "by", "bei", "von", "fuer", "for", "at",
+})
+
+
+def public_query(query: str, *, narrowed: Optional[str] = None,
+                 host: str = "") -> str:
+    """What a public search source may receive for *query*.
+
+    Two decisions live here because they are one question -- what may this
+    source be told -- and splitting them sent the whole question to a code
+    host for a year:
+
+    * ``host="code"`` is a source with a vocabulary (GitHub's repository
+      search, Stack Overflow): it is asked with the words that name a
+      language, a tool or an error, and with nothing else. That is an
+      allow-list, and it is safe HERE because the question already had to
+      name one of those words to be asked at all.
+    * every other source is a general index that answers an everyday
+      question, which carries no such word, so an allow-list would leave it
+      with an empty query. It gets the question redacted (below) instead.
+
+    *narrowed* is the query the caller has already decided on -- ``error_query``
+    for a program's own tracker, or the colon/flag form a lookup site expects.
+    When it is given it is returned as it stands, for all but the code host:
+    the caller narrowed to words the source has to answer, and re-redacting
+    would remove the very error words the query exists for.
+
+    The redaction keeps the words a search engine needs -- the tool, the error
+    words, the subject -- and drops the shape of what belongs to one person:
+    an identifier after a label, a token shaped like an ID, a path, an e-mail,
+    a URL, and a quotation that is not an error message. Nothing is invented:
+    a question with nothing private in it comes back word for word, which is
+    what keeps "Was ist eine Glovebox" and every topical question working.
+
+    This bounds what an unattended request carries; it is not a proof that a
+    public engine learns nothing, and a proper noun spelled as an ordinary word
+    is not distinguishable from a word (see ``docs/SECURITY_MODEL.md``).
+    """
+    if host == "code":
+        words = [w for w in terms(query)
+                 if w in CODE_WORDS or w in CODE_QUESTION_WORDS
+                 or w in ERROR_WORDS or w in TOOL_WORDS]
+        return " ".join(dict.fromkeys(words))
+    if narrowed is not None:
+        return narrowed
+    text = " ".join(str(query or "").split())
+    if not text:
+        return ""
+    # A quotation is the person's own text. It travels only when it IS the
+    # error message, and then it is what ``error_query`` returns above; a
+    # quoted compound or project name does not leave at all.
+    out = _QUOTED.sub(lambda m: (m.group(0) if error_words(m.group(1)) else ""), text)
+    out = _URL_TOKEN.sub(" ", out)
+    out = _EMAIL_TOKEN.sub(" ", out)
+    out = _PATH_TOKEN.sub(" ", out)
+    kept: list[str] = []
+    dropped_label = False
+    #: Whether the identifier this question names has been seen. The naming
+    #: preposition is only meaningful after it: "compound DX-4471 ... from
+    #: Novartis" names a customer, while "energy of caffeine" names a subject
+    #: and must keep its preposition.
+    saw_identifier = False
+    drop_name = False
+    for raw in out.split():
+        # Surrounding QUOTES only: a method name keeps its parentheses, so
+        # "B3LYP-D3(BJ)" travels whole rather than as "B3LYP-D3(BJ".
+        core = raw.strip("\"'`")
+        low = core.lower()
+        if not core:
+            continue
+        if dropped_label and (low in _ID_LABELS or any(c.isdigit() for c in core)):
+            # "batch 7", "sample 12-A", "compound DX-4471": the token after
+            # the label is the identifier, whatever its width.
+            dropped_label = False
+            saw_identifier = True
+            continue
+        dropped_label = low in _ID_LABELS
+        if _ID_TOKEN.match(core):
+            saw_identifier = True
+            continue
+        if saw_identifier and low in _NAMING_PREPOSITIONS:
+            drop_name = True
+            continue
+        if drop_name and not any(c.isdigit() for c in core):
+            # The name of whoever supplied the identified thing. A customer,
+            # supplier or site name is spelled as an ordinary word, so no
+            # vocabulary reaches it -- this position is the only signal there
+            # is. Measured 2026-12-06: "for compound DX-4471 from Novartis
+            # batch 7" becomes "failed invalid geometry compound batch", which
+            # is the search a general index needs and names nobody.
+            drop_name = False
+            continue
+        drop_name = False
+        kept.append(core)
+    if not kept:
+        # Nothing survives redaction. An empty ``q`` finds everything, so a
+        # source is not asked at all rather than asked nothing.
+        return ""
+    return " ".join(kept)
+
+
+def names_private_material(query: str) -> Optional[str]:
+    """Why *query* still carries something that belongs to one person, or None.
+
+    The check the tests and a future caller hold a source to: a word this
+    function names must not appear in any URL a public source receives. It is
+    derived from the same tables as ``public_query`` so the two cannot say
+    different things.
+    """
+    for token in str(query or "").split():
+        core = token.strip(".,;:!?()[]{}\"'`")
+        if not core:
+            continue
+        if _ID_TOKEN.match(core):
+            return f"an identifier-shaped token ({core[:40]!r})"
+        if _URL_TOKEN.search(core) or _EMAIL_TOKEN.search(core):
+            return f"an address or URL ({core[:40]!r})"
+        if _PATH_TOKEN.search(core):
+            return f"a path ({core[:40]!r})"
+    return None
+
+
 
 #: What a Sphinx index's HTML pages are served as, and where the manual's own
 #: searchable text is. CREST's documentation is a Jekyll site running
@@ -463,6 +636,12 @@ _INDEX_LOCK = threading.Lock()
 # The cap on a manual's search index lives in web_tools, which downloads it
 # (``_fetch_index``): one number, read by the reader and by the parser, so a
 # body can never be fetched under one limit and accepted under another.
+
+#: Every word that names a program DELFIN drives, derived from ``DOCS`` so a
+#: new manual in that table is also a word here. It is the vocabulary a code
+#: host is asked with: ``xtb`` has to survive the narrowing, and it is in no
+#: list of languages and no list of error words.
+TOOL_WORDS = frozenset(w for _label, _base, keys in DOCS for w in keys)
 
 
 def search_hosts() -> tuple[str, ...]:
@@ -1157,7 +1336,7 @@ def gather(query: str, fetch: Callable, timeout_for: Callable[[], Optional[float
     # narrow to, so a caller can still choose the question itself; GitHub's
     # issue search treats that "" as "do not ask me at all".
     asked = error_query(query)
-    narrowed = asked or query
+    narrowed = asked or public_query(query)
     # The general programming places (Stack Overflow; GitHub below) only for
     # a question that reads like code or an error message: any other
     # question -- a compound, a person's plan -- would reach two more third
@@ -1168,7 +1347,11 @@ def gather(query: str, fetch: Callable, timeout_for: Callable[[], Optional[float
             # Never an empty query: a site asked only because the question
             # reads like code is asked with the question when no error text
             # was found ("why is my ORCA job not starting" used to leave the
-            # error narrowing to word "not", and to send nothing).
+            # error narrowing to word "not", and to send nothing). What it is
+            # asked is ``public_query``'s answer, so the compound name and the
+            # batch number in that question do not travel either.
+            if not narrowed:
+                continue
             jobs[f"stackexchange:{site}"] = (lambda t, site=site, q=narrowed:
                                              stackexchange_search(q, site, fetch, t))
     # GitHub's repository search is asked only for a question that names a
@@ -1176,8 +1359,14 @@ def gather(query: str, fetch: Callable, timeout_for: Callable[[], Optional[float
     # private compound name in front of a code host that had nothing to say
     # about it (measured 2026-12-05: 10 requests to 8 hosts for one question,
     # GitHub one of them whether or not the question was about code).
-    if code:
-        jobs["github"] = lambda t: github_search(query, fetch, t)
+    #
+    # It is asked with ``public_query``'s words, not with the question: this
+    # was the last source given the whole text, so "xtb failed with invalid
+    # geometry for compound DX-4471 from Novartis batch 7" reached
+    # ``api.github.com/search/repositories`` verbatim (measured 2026-12-06).
+    for_host = public_query(query, host="code")
+    if code and for_host:
+        jobs["github"] = lambda t: github_search(for_host, fetch, t)
     # Its ISSUE search answers a different question -- a program's own error
     # message -- so it needs BOTH a program named in the question and a real
     # error text to narrow to, and it is sent nothing but that narrowed text.
@@ -1188,7 +1377,11 @@ def gather(query: str, fetch: Callable, timeout_for: Callable[[], Optional[float
     # ``api.github.com/search/issues`` verbatim).
     if asked and (qterms & {w for _, _, keys in DOCS for w in keys}):
         jobs["github:issues"] = lambda t: github_issue_search(asked, fetch, t)
-    jobs["web"] = lambda t: metasearch(query, t, max_results)
+    # The metasearch walks third-party engines turned off unless the person
+    # asked for them by name; when it does run it is a general index, so it is
+    # told the redacted question and not the person's own text.
+    if narrowed:
+        jobs["web"] = lambda t: metasearch(narrowed, t, max_results)
     # Hits already found by the caller (DELFIN's own documentation, read from
     # disk) are returned under their own key whatever the network does.
     for label, hits in (always or []):
