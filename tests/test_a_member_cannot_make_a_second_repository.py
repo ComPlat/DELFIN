@@ -201,6 +201,16 @@ def test_a_git_alias_on_the_command_line_is_read_as_the_subcommand_it_runs():
     pattern = r"^\s*git\s"
     note = refusal_hints.suggest("git -c alias.c=clone c a b", pattern)
     assert "one worktree you were started in" in note, note
+    # The compact spelling of the same option, and a global option that carries
+    # a value: `-C .` must not be read as the option's absence, nor its value
+    # as the subcommand. Both run `clone`, so both make a tree.
+    for cmd in ("git -calias.c=clone c a b", "git -C . -c alias.c=clone c a b"):
+        assert "one worktree you were started in" in refusal_hints.suggest(
+            cmd, pattern), cmd
+    # The control: an alias whose body is NOT a second-tree subcommand is not
+    # told it made a tree, so the assertion above is about what runs.
+    assert "one worktree you were started in" not in refusal_hints.suggest(
+        "git -c alias.s=status s", pattern)
 
 
 def test_the_real_cage_still_refuses_a_worktree_and_a_person_keeps_theirs(
