@@ -1,0 +1,167 @@
+# ChemDarwin — the foundation
+
+ChemDarwin is being driven forward by a colleague's own swarm. This
+foundation is what they extend: clear seams, small stable interfaces,
+documented contracts and a conformance suite. No feature depth beyond what a
+first end-to-end run needs.
+
+There are **two packages**, and a contributor needs both:
+
+| Package | What it is | Entry point |
+|---|---|---|
+| `delfin/chemdarwin/` | the search: `Candidate`, `Operator`, `Oracle`, `Selector`, `Run`, the registries, the run record | `delfin chemdarwin run` |
+| `delfin/agent/chemdarwin/` | the measurement seams: `oracle.py` (`XtbOracle`, one geometry measured with xTB) and `benchmark.py` (search strategies at equal budget) | `delfin-agent chemdarwin {oracle,bench}` |
+
+The bridge between the two is `XtbGapOracle`, which lives in the search
+package (`delfin/chemdarwin/oracles.py`) and calls into `XtbOracle` — see "An
+xTB oracle, end to end" below.
+
+## The one working path
+
+```
+delfin chemdarwin run --oracle qed --budget 12 --seed 3 --out DIR
+```
+
+Runs a seeded graph GA over the registered operators with one oracle, and
+writes `DIR/run.json` — the whole run, including every oracle call with its
+provenance. The record is deterministic: same seed, same bytes.
+
+There is exactly one entry point per verb, and it is the `delfin` console
+script: `run` lives there, while `delfin-agent chemdarwin` carries `oracle`
+and `bench`. A verb offered on both would be two dispatch paths to keep in
+step, so it is not.
+
+### What this path does and does not search
+
+Two operators ship (`mutation:oh_to_nh2` and `crossover:biaryl`), and from
+the four seeds the run route passes they reach **nine** distinct molecules in
+total. Nine is therefore the most a run of this foundation can spend, at any
+budget: `--budget 100000` stops when the operators run out, not when the
+budget does. The record says which happened — `stopped` is
+`budget_exhausted` or `no_valid_offspring` — so a saturated run is not read
+as a broken one.
+
+An empty generation is retried up to `RunConfig.breed_retries` (3) times with
+parents re-selected each round before the run calls itself stuck. A retry
+costs no oracle calls; the budget is spent only on scored candidates.
+
+## Interfaces
+
+Everything a contributor extends is one of five seams, all in
+`delfin/chemdarwin/types.py`:
+
+| Seam | Contract |
+|---|---|
+| `Candidate` | canonical SMILES + provenance tuple; the cache key |
+| `Operator` | `apply(parents, rng)` → valid candidates or a reason; never raises for a bad molecule |
+| `Oracle` | `score(candidate)` → float, or `OracleFailure`; never a number for a failure |
+| `Selector` | `select(scored, n, rng)` → at most n parents, drawn from the run's RNG |
+| `Run` | owns the RNG, budget and record; the only place loop decisions are made |
+
+The budget, the cache and the failure rule are implemented **once**, in
+`BudgetedOracle` (`oracles.py`), which the run wraps around whatever oracle
+it was given. A contributed oracle writes only `score` and inherits the
+guarantees.
+
+## An xTB oracle, end to end
+
+`XtbGapOracle` (`delfin/chemdarwin/oracles.py`) is the worked example of that
+sentence, and the glue between the two packages:
+
+1. canonicalise the candidate and embed it to a 3D xyz with RDKit, under the
+   `work_root` it was constructed with (**required** — no cwd default, so a
+   caller cannot scatter a run into whatever directory it is in);
+2. hand the file to `XtbOracle.measure` (`delfin/agent/chemdarwin/oracle.py`);
+3. map the three-outcome answer onto the GA's contract: SUCCESS is the
+   number, SKIPPED and FAILED are both `OracleFailure`, because a candidate
+   that was not measured must never be scored.
+
+`XtbOracle.measure` answers SKIPPED when there is nothing to measure with:
+no `xtb_sp` building block registered, no `xtb` on `PATH`, or the runner's
+own "binary not found" wording. On a node without xTB, `delfin-agent
+chemdarwin oracle` therefore exits **3**, not 1 — "this machine cannot
+measure" is not "this candidate is bad".
+
+Because it is registered like any other oracle, the run wraps it in
+`BudgetedOracle` and it inherits the budget and the cache unchanged; a
+repeated candidate costs no measurement. What it does **not** do: search
+conformers. One embedded conformer is enough for the foundation, and a
+contributed oracle deciding otherwise is that oracle's decision.
+
+The xTB launch behind `delfin-agent chemdarwin oracle` goes through
+`calc_policy.judge_command` first, like any other calculation the agent
+starts. A verdict that does not admit it refuses before xTB runs.
+
+## Extension points
+
+One registry each (`registry.py`); a new operator, oracle or selector is one
+decorated class. Every registry iterates in **sorted name order** — a seeded
+run must not depend on import order.
+
+- `register_operator` — a mutation (one parent) or a crossover (two).
+  Subclass `ReactionSmartsOperator`, name the reaction, done.
+- `register_oracle` — a scoring function. Two RDKit descriptors ship plus
+  `XtbGapOracle`, which is the xTB rung; a DFT oracle registers the same way
+  and inherits the budget, the cache and the failure handling.
+- `register_selector` — which scored candidates become the next generation's
+  parents.
+- Benchmarks: PMO (10k cap) and Tartarus are the planned external
+  benchmarks. They are **not built yet**; they will register as oracles or as
+  standalone scoring steps once a protocol exists.
+
+Duplicate registry names are refused rather than silently replaced: two
+operators with one name would make a run record ambiguous. The registries
+also check themselves over `registry.check_registrations`, which `run.py`
+calls once its registering imports are done.
+
+## The contribution workflow, for a swarm
+
+Adding a piece is: one class, one decorator, the conformance suite, no
+edits to `run.py`.
+
+1. **Write the class** in `operators.py`, `oracles.py` or `selectors.py`,
+   with a `name` that is unique in its registry.
+2. **Decorate it** with the matching `register_*`.
+3. **Run the conformance suite**, `pytest tests/test_chemdarwin_conformance.py`.
+   It is parametrised over the registries, so the new piece is tested without
+   editing the suite. It asserts offspring validity, determinism under a
+   seed, that the budget is never exceeded, that a repeat is a cache hit, and
+   that a failure is a failure and never a number.
+4. **Respect the budget discipline**: an oracle writes `score` and nothing
+   else. Do not count, cache or rate-limit inside it — `BudgetedOracle` does
+   all three, once, for every oracle alike.
+5. **Say where it writes.** An oracle that runs a binary takes its destination
+   as an argument and refuses without one; see `XtbGapOracle.work_root`.
+
+A new piece must not make `delfin/chemdarwin` import `delfin/dashboard`.
+
+## The next operator to lift
+
+`delfin/dashboard/tab_chemdarwin.py` contains metal-aware fragment work
+(`mutate_complex_ligands`) and is the obvious source of the next operator.
+It is **not** moved or wired up here: this package does not import the
+dashboard and the dashboard does not import this package. Lifting one
+function into a registered operator is the first contribution a swarm makes.
+
+## What is deliberately NOT built
+
+- No fragmentation/cut operators: a reaction that returns two fragments does
+  not map one parent onto one offspring (see `operators.py`'s docstring).
+- No DFT oracle: the seam is `register_oracle`, and `XtbGapOracle` is the
+  pattern to follow.
+- No PMO/Tartarus adapters.
+- No dashboard integration: ChemDarwin's drawing pieces live in
+  `delfin/dashboard` and are a separate workstream. This package never
+  imports them and they do not import it.
+
+## Conformance
+
+`tests/test_chemdarwin_conformance.py` is the suite a contributed operator or
+oracle must pass: offspring validity, determinism under a seed, budget never
+exceeded, cache hit on repeats, failure handling and the run-record schema —
+parametrised over the registries.
+
+Defaults in `run.py` (tournament size, population, seeds) are this package's
+own, chosen to be readable and deterministic. They are not from the paper
+(Jensen, *Chem. Sci.* 2019, **10**, 3567): the paper's tuned constants were
+not readable this session, and no number is passed off as the paper's.

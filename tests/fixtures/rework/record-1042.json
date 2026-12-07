@@ -1,0 +1,15 @@
+{
+ "meta": {"source": "the operator's recipe as PACKAGE ar states it (w150/w151/w152/w161, owner-agreed 2026-11-30); transcribed, not copied -- no stored tasks.json was readable"},
+ "run": "rework-1042",
+ "pr": 1042,
+ "branch": "wave/w163/ar-a1",
+ "base": "origin/wave/w163/ar-a1",
+ "priority": 12,
+ "verdicts": ["MERGE AFTER SMALL FIXES", "REWORK"],
+ "findings": [
+  {"id": "f1", "severity": "blocks", "verdict": "REWORK", "file": "delfin/agent/swarm/guard.py", "line": 404, "failure": "the tick never looks at a review verdict, so rework is composed by hand", "fix": "a tick hook keyed on the record, idempotent"},
+  {"id": "f2", "severity": "should fix", "verdict": "REWORK", "file": "delfin/agent/swarm/guard.py", "line": 412, "failure": "a verdict recorded twice starts two waves", "fix": "read the attempt count before starting"},
+  {"id": "f3", "severity": "should fix", "verdict": "REWORK", "file": "delfin/agent/cli_swarm.py", "line": 295, "failure": "no rework verb: the operator assembles the wave by hand", "fix": "a rework verb with --record and --dry-run"},
+  {"id": "f4", "severity": "note", "verdict": "MERGE AFTER SMALL FIXES", "file": "delfin/agent/swarm/rework.py", "line": 1, "failure": "the recipe lives in the operator's head", "fix": "the recipe as code, models from the measured roster"}
+ ]
+}

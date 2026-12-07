@@ -100,9 +100,6 @@ _LOG_LOCK = threading.Lock()
 #: ``prev`` of the first line of a log that continues nothing.
 GENESIS = "0" * 64
 _NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
-# Set after the first failed write of this process: one event, not one
-# per record (a full disk would otherwise flood the panel).
-_WRITE_FAILURE_NOTED = False
 
 
 def _default_log_path() -> Path:
@@ -226,12 +223,27 @@ def _write_anchor(path: Path, last: str, size: int) -> bool:
         "size": int(size), "mac": tag})
 
 
-def _read_anchor(path: Path) -> Optional[dict]:
+def _read_anchor(path: Path) -> "tuple[Optional[dict], str]":
+    """The store's anchor record for ``path``, and why it could not be
+    read ("" when it could, never a raise).
+
+    The two are separate answers: ``(None, "")`` is "this log carries no
+    anchor" -- a legacy log, or one written before the store had a key --
+    and ``(None, "<why>")`` is "the tamper check could not run": the
+    record exists but is unreadable, damaged or not private
+    (``read_record(strict=True)``), or the store raised. Returning only
+    None made them one answer, and ``verify`` then reported a log as
+    intact because the store that could have shown it was cut could not
+    be read.
+    """
+    from .state_file import StateFileUnreadable
     try:
         from . import trust_store
-        return trust_store.read_record(_anchor_name(path))
-    except Exception:
-        return None
+        return trust_store.read_record(_anchor_name(path), strict=True), ""
+    except StateFileUnreadable as exc:
+        return None, str(exc)     # the record path and the reason, no data
+    except Exception as exc:
+        return None, type(exc).__name__
 
 
 def _sign_line(line: str, key: Optional[bytes]) -> str:
@@ -247,7 +259,7 @@ def _audit_key() -> Optional[bytes]:
     try:
         from . import trust_store
         return trust_store.derived_key(_PURPOSE)
-    except Exception:
+    except Exception:  # fail-closed: None leaves the line unsigned, and verify then reports 'the account key is not available here: the signatures were not checked'
         return None
 
 
@@ -275,7 +287,7 @@ def _rotate_if_needed(path: Path, now: datetime) -> Optional[str]:
         first_ts = datetime.fromisoformat(first["ts"].rstrip("Z"))
         first_ts = first_ts.replace(tzinfo=timezone.utc)
         last = _last_line(fd, size)
-    except Exception:
+    except Exception:  # best-effort: an unreadable header means 'do not rotate', so the log keeps growing; no record is dropped
         return None  # Corrupt header — leave it alone, append still works.
     finally:
         os.close(fd)
@@ -343,7 +355,7 @@ def _append_chained(path: Path, enriched: dict, now: datetime) -> str:
             try:
                 _write_anchor(path, _line_hash(line.encode("utf-8")),
                               size + len(data))
-            except Exception:
+            except Exception:  # best-effort: the record itself is written, with its head file and signature; only the trust store's copy of its end marker is lost
                 pass
         finally:
             os.close(fd)
@@ -362,18 +374,24 @@ def _note_event(kind: str, detail: str) -> None:
     try:
         from . import security_events
         security_events.record(kind, "audit", detail[:300], blocked=True)
-    except Exception:
+    except Exception:  # best-effort: a notification of a chain break that is already detected and already carried in the returned record
         pass
 
 
 def _note_write_failure(path: Path, exc: BaseException) -> None:
-    global _WRITE_FAILURE_NOTED
-    if _WRITE_FAILURE_NOTED:
-        return
-    _WRITE_FAILURE_NOTED = True
-    _note_event("audit_write_failed",
-                f"{path}: {type(exc).__name__}: {exc}. Records of this "
-                "process are not in the audit log until it can be written.")
+    """Name a log this process cannot write -- once per (path, error type).
+
+    The once-flag this module kept (``_WRITE_FAILURE_NOTED``) was a
+    process-global boolean BESIDE ``security_events.record_once``, which
+    exists for exactly this. Keyless, it suppressed every failure after the
+    first: a second log that could not be written raised no event at all, so
+    the panel showed one broken destination where there were two
+    (tests/test_hsr_a_failed_write_is_noted_per_kind.py). The key names the
+    log and the error type, as ``record_once``'s does.
+    """
+    _note_once((str(path), type(exc).__name__),
+               f"{path}: {type(exc).__name__}: {exc}. Records of this "
+               "process are not in the audit log until it can be written.")
 
 
 def append(
@@ -391,8 +409,8 @@ def append(
     their value. The record becomes the next link of the hash chain
     (``prev``; see the module docstring). A failure never blocks or
     breaks the tool path it observes, and is not silent either: the
-    first one of a process records a blocked ``audit_write_failed``
-    security event.
+    first one per log and error type records a blocked
+    ``audit_write_failed`` security event.
     """
     path = Path(log_path or _default_log_path())
     now = _now()
@@ -415,10 +433,37 @@ def append(
         _note_write_failure(path, exc)
     # The administrator's destination (managed_policy ``audit_log``), in
     # addition to the user's own log; never rotated here.
+    # Under a managed policy this destination IS the control: an
+    # administrator asked for these records where they can read them, and
+    # a silent skip left the action unrecorded at the one place that was
+    # configured to record it. Named, not raised -- the tool path is not
+    # blocked by a log -- never the record itself, and once per
+    # (destination, error type): a broken destination fails on every
+    # append.
     try:
         from .managed_policy import append_audit_line
-        append_audit_line(line)
-    except Exception:
+        failed = append_audit_line(line) or []
+    except Exception as exc:
+        _note_once(("", type(exc).__name__),
+                   "the managed audit destinations could not be listed "
+                   f"({type(exc).__name__}). Records are not at the "
+                   "administrator's destination.")
+        failed = []
+    for dest, error in failed:
+        _note_once((str(dest), error),
+                   f"managed audit destination {dest}: {error}. Records "
+                   "are not at the administrator's destination until it "
+                   "can be written.")
+
+
+def _note_once(key: tuple, detail: str) -> None:
+    """``_note_event("audit_write_failed", ...)`` once per ``key``."""
+    try:
+        from . import security_events
+        security_events.record_once(("audit_log",) + tuple(key),
+                                    "audit_write_failed", "audit",
+                                    detail[:300], blocked=True)
+    except Exception:  # best-effort: a notification of a failed write; the action it records has already been taken
         pass
 
 
@@ -596,7 +641,15 @@ def _scan(log_path: Optional[Path] = None) -> tuple[list[dict], dict]:
         problem(len(lines), "head", "the log does not end where the last "
                 f"write left it ({head.get('size')} bytes then, {len(data)} "
                 "now): lines were cut off, or written outside DELFIN")
-    anchor = _read_anchor(path)
+    anchor, anchor_error = _read_anchor(path)
+    if anchor_error:
+        # The one check that shows a cut tail with an old head file put
+        # back. It cannot run, so the log is not intact -- it is
+        # unchecked, and the report names the error that stopped it.
+        problem(len(lines), "anchor",
+                "the live trust store's anchor could not be read "
+                f"({anchor_error}): whether the log was cut cannot be "
+                "checked")
     if anchor is not None:
         a_last, a_size = anchor.get("last"), anchor.get("size")
         signed = (key is None or hmac.compare_digest(
@@ -617,7 +670,7 @@ def _scan(log_path: Optional[Path] = None) -> tuple[list[dict], dict]:
                     f"trust store's anchor says ({a_size} bytes then, "
                     f"{len(data)} now): it was rewritten, cut or extended "
                     "by a process without the account key")
-    elif rep["keyed"] and _is_active_log(path):
+    elif not anchor_error and rep["keyed"] and _is_active_log(path):
         rep["notes"].append("the trust store holds no anchor for this log: "
                             "a cut tail with an earlier head file put back "
                             "is not shown")
@@ -652,7 +705,7 @@ def _just_grew(end_marker: dict, data: bytes) -> bool:
         return False
     try:
         rec = json.loads(body.split(b"\n", 1)[0].decode("utf-8"))
-    except Exception:
+    except Exception:  # fail-closed: False means 'not the benign in-flight grow', which the caller reports as a head finding
         return False
     return isinstance(rec, dict) and str(rec.get("prev") or "") == last
 
@@ -851,7 +904,7 @@ def latest_rotated_log(path: Path) -> Optional[Path]:
     """The most recent ``audit-YYYY-Www.log`` beside ``path``, if any."""
     try:
         rotated = sorted(path.parent.glob("audit-*.log"))
-    except Exception:
+    except Exception:  # best-effort: the caller then reads the active log alone and says which span it read
         return None
     return rotated[-1] if rotated else None
 
@@ -919,7 +972,7 @@ def _same_dir(a: str, b: str) -> bool:
     try:
         return os.path.normcase(os.path.realpath(os.path.expanduser(a))) == \
             os.path.normcase(os.path.realpath(os.path.expanduser(b)))
-    except Exception:
+    except Exception:  # fail-closed: False excludes the record from the report: it is not claimed as this workspace's change
         return False
 
 
@@ -940,7 +993,7 @@ def _under_workspace(target: str, workspace: str) -> bool:
         return True
     except ValueError:
         return False
-    except Exception:
+    except Exception:  # fail-closed: it only filters absolute strays, so including an unresolvable path over-reports a change rather than letting an action through
         return True
 
 
@@ -968,7 +1021,7 @@ def _journal_paths(
             if p:
                 out.add(_norm_path(p))
         return out
-    except Exception:
+    except Exception:  # fail-closed: None is 'not knowable', which the report renders as an unknown, not as a promise of restore
         return None
 
 
@@ -1363,5 +1416,5 @@ def render_step(record: dict) -> str:
             return f"{ts} {session} DENIED {tool}: {what}\n         └─ {reason}"
         mark = "!" if decision == "error" else " "
         return f"{ts} {session} {mark}      {tool}: {what}"
-    except Exception:
+    except Exception:  # best-effort: one record renders as no line; the count line above still counts it
         return ""

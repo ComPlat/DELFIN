@@ -36,13 +36,16 @@ def test_the_commands_are_the_ones_a_typed_line_would_run(tmp_path, monkeypatch)
     _write(ws / ".delfin" / "commands" / "help.md", "---\ndescription: mine\n---\nx\n")
     _write(ws / ".delfin" / "skills" / "crest-scan" / "SKILL.md",
            "---\nname: crest-scan\ndescription: Conformer search with CREST\n---\n# CREST\n")
-    # A repository's skills load only under workspace trust: granted the
-    # way /trust grant skills does, in the store the worker reads (its
-    # scratch state, DELFIN_SCRATCH_STATE from conftest.child_env).
+    # A repository's commands and skills load only under workspace trust:
+    # granted the way /trust grant commands / grant skills do, in the store
+    # the worker reads (its scratch state, DELFIN_SCRATCH_STATE from
+    # conftest.child_env). A project command that takes a builtin's name is
+    # still refused -- /help below is the REPL's.
     from delfin.agent import workspace_trust as WT
     monkeypatch.setattr(WT, "_trust_store_path", lambda: (
         tmp_path / "child_scratch" / ".delfin" / "trusted_workspaces.json"))
-    WT.trust_workspace(ws, [WT.KIND_SKILLS], actor=WT.ACTOR_USER)
+    WT.trust_workspace(ws, [WT.KIND_COMMANDS, WT.KIND_SKILLS],
+                       actor=WT.ACTOR_USER)
     monkeypatch.undo()
     with WorkerClient(tmp_path) as w:
         commands = w.request("session.commands")["commands"]

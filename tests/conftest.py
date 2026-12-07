@@ -624,6 +624,22 @@ def _the_suite_opens_no_browser():
 
 
 @pytest.fixture(autouse=True)
+def _each_test_starts_with_a_cold_query_cache():
+    """web_search's query cache is module state: without a reset the
+    answer one test records is served to every later test that asks the
+    same query, and a suite then measured a hit that belonged to another
+    test's mock."""
+    try:
+        from delfin.agent import web_tools as _w
+    except Exception:
+        yield
+        return
+    _w._QUERY_CACHE.clear()
+    yield
+    _w._QUERY_CACHE.clear()
+
+
+@pytest.fixture(autouse=True)
 def _each_test_starts_as_a_headless_process():
     """The endpoint gate's session kind is a process-wide flag that an
     attended session start sets (endpoint_gate.set_process_interactive).
@@ -1237,7 +1253,28 @@ def _isolate_subagent_state(tmp_path, monkeypatch):
     # would otherwise announce itself in a real session.
     monkeypatch.setattr(sa, "_PENDING_DIR",
                         tmp_path / "subagent_pending")
+    # The preset registry is module state: a test that reloads it under a
+    # settings file of its own (packs switched off) left the next test with
+    # three fewer specialists, and the tool catalogue pin failed in whichever
+    # CI shard ran after it (2026-12-07, bundle O1). Put back what was there.
+    before = dict(sa.SUBAGENT_PRESETS)
     yield
+    # The catalogue's subagent enum must follow too: a test that put the
+    # registry back with a bare clear()/update() left the enum with its
+    # fixture preset (two tokens over the schema budget, 2026-12-07).
+    if sa.SUBAGENT_PRESETS != before or _subagent_enum() != list(before):
+        sa._install_registry(before)
+
+
+def _subagent_enum() -> list:
+    """The ``subagent_type`` enum the tool catalogue offers right now."""
+    from delfin.agent.tool_catalog import _DOC_TOOLS_OPENAI
+    for tool in _DOC_TOOLS_OPENAI:
+        fn = tool.get("function") or {}
+        if fn.get("name") == "subagent":
+            props = (fn.get("parameters") or {}).get("properties") or {}
+            return list((props.get("subagent_type") or {}).get("enum") or [])
+    return []
 
 
 @pytest.fixture(autouse=True)
@@ -1402,6 +1439,28 @@ def _the_test_run_stays_debuggable(monkeypatch):
     A test building the agent tab or running the chat command would do that
     to pytest itself; the guard's own tests turn it on in a child."""
     monkeypatch.setenv("DELFIN_PROCESS_GUARD", "off")
+
+
+@pytest.fixture(autouse=True)
+def _the_test_run_is_nobody_s_unattended_run(monkeypatch):
+    """A test run must not inherit the markers of the process that started it.
+
+    ``swarm/wave.py:_launch`` sets ``DELFIN_SWARM_RUN``/``DELFIN_AGENT_LABEL``
+    on a member and ``remote_gate.start_task`` sets ``DELFIN_REMOTE_CLIENT``
+    on a door task. Those say "nobody is at this terminal", and
+    ``security_posture`` -- correctly -- refuses an unattended start that
+    asks for bypassPermissions on a host with no filesystem cage, and counts
+    an unattended run's failure to write its audit log.
+
+    Measured: with the whole suite run inside a swarm member, an existing
+    test that starts a headless bypass run on a simulated cageless host got
+    exit 2 instead of 0. The product was right and the test was reading the
+    harness. A test that wants those markers sets them itself; its
+    ``setenv`` runs after this fixture's ``delenv`` and wins.
+    """
+    for var in ("DELFIN_SWARM_RUN", "DELFIN_AGENT_LABEL",
+                "DELFIN_REMOTE_CLIENT"):
+        monkeypatch.delenv(var, raising=False)
 
 
 @pytest.fixture(autouse=True)
@@ -2262,3 +2321,11 @@ def offered_tool_names(tools) -> list:
                 names.extend(w.strip().rstrip(".")
                              for w in line.split(",") if w.strip())
     return names
+
+
+@pytest.fixture(autouse=True)
+def _no_live_web_metasearch(monkeypatch):
+    """The web metasearch (ddgs, the optional ``web`` extra) reaches the
+    large search engines directly, not through a patchable fetch. No test
+    may: it is switched off by its setting, which imports nothing."""
+    monkeypatch.setenv("DELFIN_WEB_METASEARCH", "off")
