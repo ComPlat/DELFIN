@@ -99,8 +99,15 @@ def _flag(swarm) -> None:
 
 def test_a_stop_means_no_cap_is_decided_and_nothing_is_written(swarm):
     """Under the flag the decision refuses and leaves the state and the audit
-    file exactly as they were. On the base the flag is ignored: the decision is
-    taken, the clock advances and one audit row is appended."""
+    file exactly as they were.
+
+    PIN, GREEN ON BASE AND BRANCH: the base's ``capacity.held()`` already
+    refuses the decision, so this case holds the behaviour the change must not
+    lose rather than showing the change. Measured on an untouched base copy with
+    this file: it passes there (4 passed, with the three others below). What the
+    base does NOT do is bound the next window to the stop -- that is the claim,
+    and it is
+    ``test_the_interval_a_stop_hid_is_not_judged_afterwards`` that shows it."""
     _seed_cap(swarm, "m-a", 40)
     before = (swarm["root"] / ".capacity.json").read_text()
     _flag(swarm)
@@ -164,8 +171,9 @@ def test_the_interval_a_stop_hid_is_not_judged_afterwards(rich_swarm):
 def test_the_next_window_after_a_stop_is_measured_normally(rich_swarm):
     """The control, and it passes on BOTH trees: the boundary is spent by the
     first judged pass, so evidence that arrives AFTER the stop is judged as
-    usual. Without this, "skip an interval" could be met by never measuring
-    again, which would silently pin every cap after one outage."""
+    usual. PIN, not a claim: it passes on an untouched base copy with this file
+    (measured: 4 passed there). Without this, "skip an interval" could be met by
+    never measuring again, which would silently pin every cap after one outage."""
     swarm = rich_swarm
     swarm["settings"](capacity=dict(ON), model_caps={})
     tids = swarm["members"](specs=[(f"h{i}", M_A) for i in range(8)])

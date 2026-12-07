@@ -168,7 +168,8 @@ def test_two_members_cut_once_each_are_two_stalls(swarm):  # noqa: F811
     must not swallow a real second stall. Two different members, one cut each,
     is two stalled members -- the rule's own floor, and the cap falls. An
     implementation that collapsed every row of a model into one would pass the
-    test above and fail here."""
+    test above and fail here. PIN, not a claim: measured 4 passed on an
+    untouched base copy with this file."""
     swarm["settings"](capacity=dict(ON), model_caps={})
     tids = _live(swarm, 6, cap=16)
     for tid in tids:
@@ -333,7 +334,9 @@ def test_a_second_caller_of_the_decision_is_held_too(swarm):  # noqa: F811
 def test_the_decision_resumes_once_the_stop_is_cleared(swarm):  # noqa: F811
     """The other half: holding must not be sticky. Cleared, the next pass
     judges -- so a stop that is lifted does not silently leave a model
-    unmeasured for the rest of the run.
+    unmeasured for the rest of the run. PIN, not a claim: the base already
+    resumes once the flag is gone, measured 4 passed on an untouched base copy
+    with this file.
 
     The clock is advanced before the stalls are written, because evidence
     written at the instant the stop is cleared IS the stop's evidence: the

@@ -78,7 +78,9 @@ def test_one_member_whose_request_was_cut_twice_counts_once(swarm):  # noqa: F81
 def test_two_members_cut_once_each_are_two_stalls(swarm):  # noqa: F811
     """The control, GREEN ON BASE AND BRANCH: deduplication must not swallow a
     real second stall. Two different members, one cut each, is two stalled
-    members -- the rule's own floor -- and the cap falls.
+    members -- the rule's own floor -- and the cap falls. PIN, not a claim: it
+    passes on an untouched base copy with this file (measured: 1 failed, 1
+    passed there, and the failure is the claim above).
 
     An implementation that collapsed every row of a model into one would pass
     the test above and fail here, so this case is what makes that one a claim
