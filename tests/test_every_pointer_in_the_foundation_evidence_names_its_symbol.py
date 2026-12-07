@@ -1,7 +1,8 @@
 """Every code pointer in the foundation evidence names a symbol, not a line.
 
-``docs/FOUNDATION_EVIDENCE.md`` records what four foundation claims rest on and
-points at the code for each. It first wrote those pointers as ``file:line``, and
+``test-evidence/the-foundation-claims.md`` records what four foundation claims
+rest on and points at the code for each. It first wrote those pointers as
+``file:line``, and
 the lines rotted: the document's measurements were made against one commit and
 ``main`` moved afterwards — the scrub refactor shortened ``api_client.py`` by 191
 lines and ``landcheck.py`` gained 18 — so twelve of its pointers came to land on
@@ -33,7 +34,7 @@ import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-DOC = ROOT / "docs" / "FOUNDATION_EVIDENCE.md"
+DOC = ROOT / "test-evidence" / "the-foundation-claims.md"
 
 #: ``path.py:symbol`` — the pointer shape the document is required to use.
 SYMBOL_POINTER = re.compile(
@@ -43,9 +44,28 @@ SYMBOL_POINTER = re.compile(
 #: ``(`:123`)`` — the semi-relative line pointer the document used to carry.
 LINE_POINTER = re.compile(r":(?P<line>\d+)(?:-\d+)?")
 
+#: A fenced block, with or without a language tag, up to its closing fence.
+_UNFENCED = re.compile(r"^```.*?^```[^\n]*$", re.DOTALL | re.MULTILINE)
+
 
 def _document() -> str:
-    return DOC.read_text(encoding="utf-8")
+    """The document, with fenced blocks removed.
+
+    A citation is prose. Code and probe output inside a ``` fence is not a
+    citation, and reading it as one mistakes a Python format spec for a line
+    number: ``f"{tag:34}"`` and ``detail[:60]`` matched as pointers ``:34`` and
+    ``:60``, and a document that inlines its probes -- which this one must, its
+    probes live in a gitignored directory -- could not pass at all. The fence
+    is also the one place a ``file.py:symbol`` string is *output*, not a claim
+    about where a symbol lives, so excluding it from both checks is right for
+    both.
+
+    Applied to the whole document, not to one test: the two checks ask about
+    the same text, and a filter in one of them would leave the other reading
+    code as prose.
+    """
+    text = DOC.read_text(encoding="utf-8")
+    return _UNFENCED.sub("", text)
 
 
 def _source(relpath: str) -> list[str] | None:
