@@ -1,0 +1,203 @@
+"""Rule L: a bundle that adds what main already has says so, or it does not land.
+
+The commonest rework reason for swarm pull requests was a second, weaker copy
+of an existing mechanism (#1090 re-built ``dashboard/branch_cleanup.py``'s
+delete without its undo log). The land duty now compares every definition a
+bundle adds with main's (:mod:`delfin.agent.swarm.prior_art`) and holds a close
+match that ``scratch/PR.md`` does not name under ``## Prior art``.
+
+Each test drives the duty itself (``landcheck.run``) on a planted repository
+with real pytest, as the other self-check tests do. On the base the duty has no
+such measurement, so every "holds" assertion below is red there.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from delfin.agent.swarm import landcheck, member_files, prior_art
+from test_the_harness_runs_the_landers_self_check import Repo, _real_pytest
+
+#: A deleter on main: the literals are the git verbs and messages two
+#: implementations of one mechanism share.
+_MAIN_DELETE = '''
+def delete(repo, rows):
+    """Remove the worktrees and branches in ``rows``."""
+    for row in rows:
+        if row["kind"] == "worktree":
+            r = git(["worktree", "remove", row["path"]], repo)
+            if r.returncode:
+                raise RuntimeError("git worktree remove failed")
+        else:
+            git(["branch", "-D", row["name"]], repo)
+    git(["worktree", "prune", "--expire=now"], repo)
+'''
+
+#: The bundle's copy: same verbs, its own reporting around them.
+_BUNDLE_APPLY = '''
+def apply_plan(repo, plan):
+    """Carry out a saved plan and say what was removed."""
+    removed = []
+    for row in plan:
+        if row["kind"] == "worktree":
+            r = git(["worktree", "remove", row["path"]], repo)
+            if r.returncode:
+                raise RuntimeError("git worktree remove failed")
+            removed.append(row["path"])
+        else:
+            git(["branch", "-D", row["name"]], repo)
+            removed.append(row["name"])
+    git(["worktree", "prune", "--expire=now"], repo)
+    print("removed:", ", ".join(removed), "of the plan file", "sprawl-plan.json")
+    return removed
+'''
+
+
+@pytest.fixture
+def repo(tmp_path, monkeypatch):
+    return Repo(tmp_path, monkeypatch)
+
+
+def _duty(repo):
+    return landcheck.run(repo.wt, repo.base, caged_pytest=_real_pytest,
+                         cage=(True, ""))
+
+
+def _bundle_with_a_copy(repo):
+    repo.advance_main("delfin/cleanup.py", "def git(*a):\n    pass\n" + _MAIN_DELETE)
+    repo.change("delfin/sprawl.py", "def git(*a):\n    pass\n" + _BUNDLE_APPLY)
+    repo.change("tests/test_sprawl.py",
+                "import delfin.sprawl as s\n\n\ndef test_it_imports():\n"
+                "    assert s.apply_plan\n")
+    repo.commit()
+
+
+def test_a_copy_of_a_main_mechanism_holds_the_landing(repo):
+    """Red on the base: there the duty has no prior-art measurement and the
+    findings never name ``delete``."""
+    _bundle_with_a_copy(repo)
+    result = _duty(repo)
+    hits = [f for f in result["findings"] if f.startswith("possible duplicate")]
+    assert hits, result["findings"]
+    assert any("sprawl.py::apply_plan" in f and "delete" in f for f in hits), hits
+    assert not result["ok"]
+
+
+def test_naming_it_under_prior_art_answers_it(repo):
+    """The control: the same bundle with a PR.md that names ``delete`` and says
+    why is not held for it."""
+    _bundle_with_a_copy(repo)
+    member_files.write_text(repo.wt, "scratch/PR.md",
+                            "# sprawl\n\n## Prior art\n"
+                            "- cleanup.delete: reused for removal; apply_plan only "
+                            "adds the per-repository plan file.\n", make_dirs=True)
+    result = _duty(repo)
+    assert result["prior_art"], "the candidate must still be recorded"
+    assert not [f for f in result["findings"] if f.startswith("possible duplicate")], \
+        result["findings"]
+
+
+_FOUND = [{"new": "delfin/sprawl.py::apply_plan", "existing": "delfin/cleanup.py:3 delete",
+           "existing_name": "delete", "why": "body uses ..."}]
+
+
+@pytest.mark.parametrize("text", [
+    "## Prior art\n- nothing similar exists\n",
+    "delete is mentioned, but in no section\n",
+    # the section ends at the next heading: a later mention answers nothing
+    "## Prior art\nNone found.\n\n## Tests\nthe undeleted branch stays; delete it\n",
+    # a word that merely contains the name is not the name
+    "## Prior art\n- nothing; branches are not deleted here\n",
+    # a heading inside a code fence is not a heading
+    "```\n## Prior art\n- delete\n```\n",
+], ids=["no-name", "no-section", "later-section", "substring", "fenced"])
+def test_a_section_that_does_not_name_it_does_not_answer_it(text):
+    assert prior_art.unexplained(_FOUND, text) == _FOUND
+
+
+@pytest.mark.parametrize("text", [
+    "## Prior art\n- delete: reused for removal\n",
+    "# PR\n\n### Prior art\n- `delete` (cleanup.py): reused\n\n### Tests\nok\n",
+], ids=["plain", "nested-level"])
+def test_naming_it_in_the_section_answers_it(text):
+    assert prior_art.unexplained(_FOUND, text) == []
+
+
+def test_a_rename_in_place_is_not_a_copy(repo):
+    """Renaming ``delete`` to ``remove_rows`` in one module leaves no copy
+    behind: the deleted definition is not prior art (review of #1094)."""
+    repo.change("delfin/cleanup.py", "def git(*a):\n    pass\n" + _MAIN_DELETE)
+    repo.commit()
+    base = land_git_head(repo)
+    repo.change("delfin/cleanup.py", "def git(*a):\n    pass\n"
+                + _MAIN_DELETE.replace("def delete", "def remove_rows"))
+    repo.commit()
+    assert landcheck.prior_art(repo.wt, base) == []
+
+
+def test_a_path_git_would_quote_is_still_searched(repo):
+    """``git diff --name-only`` without ``-z`` quotes a non-ASCII path, and a
+    copy in ``delfin/spräwl.py`` was never compared (review of #1094)."""
+    repo.change("delfin/cleanup.py", "def git(*a):\n    pass\n" + _MAIN_DELETE)
+    repo.commit()
+    base = land_git_head(repo)
+    repo.change("delfin/spräwl.py", "def git(*a):\n    pass\n" + _BUNDLE_APPLY)
+    repo.commit()
+    found = landcheck.prior_art(repo.wt, base)
+    assert any("spräwl.py::apply_plan" in c["new"] for c in found), found
+
+
+def land_git_head(repo) -> str:
+    from delfin.agent.swarm import land as land_mod
+    return land_mod.git(["rev-parse", "HEAD"], repo.wt).stdout.strip()
+
+
+def test_a_moved_definition_is_not_its_own_prior_art(repo):
+    """The scrub split moved ``_redact_tool_result`` out of ``api_client``: a
+    name that leaves one module and arrives in another is a move."""
+    body = _MAIN_DELETE.replace("def delete", "def remove_rows")
+    repo.advance_main("delfin/old_home.py", "def git(*a):\n    pass\n" + body)
+    repo.change("delfin/old_home.py", "def git(*a):\n    pass\n")
+    repo.change("delfin/new_home.py", "def git(*a):\n    pass\n" + body)
+    repo.commit()
+    # The measurement itself (the duty would stop earlier on the add/add
+    # conflict this planted history makes in old_home.py).
+    found = landcheck.prior_art(repo.wt, repo.base)
+    assert not [c for c in found if "remove_rows" in c["new"]], found
+    # The control: the same body arriving WITHOUT leaving is a candidate.
+    repo.change("delfin/old_home.py", "def git(*a):\n    pass\n" + body)
+    repo.commit()
+    found = landcheck.prior_art(repo.wt, repo.base)
+    assert [c for c in found if "remove_rows" in c["new"]], found
+
+
+def test_only_rare_literals_count():
+    """Two bodies that both decode ``utf-8`` are not one mechanism: a literal
+    most definitions use is not evidence (27-60 candidates per merged bundle
+    before this, measured on main 2026-12-07)."""
+    def d(name, lits, path):
+        return {"path": path, "line": 1, "name": name, "qualname": name,
+                "parts": prior_art.name_parts(name), "literals": frozenset(lits),
+                "lines": 10}
+    common = ["utf-8", "replace", "strict"]
+    existing = {f"delfin/m{i}.py::f{i}": d(f"f{i}", common, f"delfin/m{i}.py")
+                for i in range(prior_art.RARE_LITERALS + 1)}
+    added = {"delfin/n.py::g": d("g", common, "delfin/n.py")}
+    assert prior_art.candidates(added, existing) == []
+    existing["delfin/x.py::h"] = d("h", ["--expire=now", "-D", "prune"], "delfin/x.py")
+    added["delfin/n.py::k"] = d("k", ["--expire=now", "-D", "prune", "x1", "x2"], "delfin/n.py")
+    got = prior_art.candidates(added, existing)
+    assert [c["existing_name"] for c in got] == ["h"], got
+
+
+def test_a_search_that_cannot_run_is_a_finding(repo, monkeypatch):
+    """Fail closed: a prior-art search that raised is NOT 'nothing resembles it'."""
+    _bundle_with_a_copy(repo)
+
+    def broken(*a, **k):
+        raise RuntimeError("ls-tree failed")
+    monkeypatch.setattr(landcheck, "prior_art", broken)
+    result = _duty(repo)
+    assert any("prior-art search could not run" in f for f in result["findings"]), \
+        result["findings"]
+    assert not result["ok"]

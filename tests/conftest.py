@@ -1253,7 +1253,14 @@ def _isolate_subagent_state(tmp_path, monkeypatch):
     # would otherwise announce itself in a real session.
     monkeypatch.setattr(sa, "_PENDING_DIR",
                         tmp_path / "subagent_pending")
+    # The preset registry is module state: a test that reloads it under a
+    # settings file of its own (packs switched off) left the next test with
+    # three fewer specialists, and the tool catalogue pin failed in whichever
+    # CI shard ran after it (2026-12-07, bundle O1). Put back what was there.
+    before = dict(sa.SUBAGENT_PRESETS)
     yield
+    if sa.SUBAGENT_PRESETS != before:
+        sa._install_registry(before)
 
 
 @pytest.fixture(autouse=True)
