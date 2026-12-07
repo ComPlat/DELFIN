@@ -32,7 +32,12 @@ from pathlib import Path
 
 import pytest
 
-from delfin.agent import provider_table
+#: The table is imported INSIDE each test that needs it, never at module scope.
+#: A module-level import makes this file uncollectable on a tree that does not
+#: have the module yet, and pytest then exits 4 ("found no collectors") instead
+#: of reporting the per-test red that proves the change. Importing in the test
+#: body keeps the file collectable there and every assertion failing for its own
+#: stated reason.
 
 #: The repository root, from this file: tests/ sits directly under it.
 ROOT = Path(__file__).resolve().parent.parent
@@ -167,7 +172,7 @@ def test_the_key_map_answers_for_every_spelling_the_product_passes():
     (client, engine, distiller) and ``api`` (agent tab menu) for ONE provider.
     Before the table, the agent tab's map answered for ``api`` only.
     """
-    from delfin.agent import doctor, job_monitor
+    from delfin.agent import doctor, job_monitor, provider_table
     for spelling in ("claude", "anthropic", "api"):
         assert provider_table.key_names()[spelling] == "ANTHROPIC_API_KEY", (
             f"the key map does not answer for {spelling!r}")
@@ -184,6 +189,8 @@ def test_a_new_provider_is_one_data_entry(monkeypatch):
     every property any list derives, so a list that is *not* derived from the
     table is the one that fails here.
     """
+    from delfin.agent import provider_table
+
     fake = provider_table.ProviderRecord(
         id="fakevendor",
         label="Fake Vendor",
@@ -218,6 +225,8 @@ def test_a_new_provider_is_one_data_entry(monkeypatch):
 
 
 def _assert_the_fake_reaches_every_list() -> None:
+    from delfin.agent import provider_table
+
     # Every derived list answers, through the table's own functions.
     assert "fakevendor" in provider_table.gated_providers()
     assert "fakevendor" in provider_table.usage_reporting_providers()
@@ -281,12 +290,16 @@ def test_the_record_refuses_a_misspelled_field():
     it return an empty tuple and every caller would see a product with no
     providers, which is exactly the silent failure this module removes.
     """
+    from delfin.agent import provider_table
+
     with pytest.raises(AttributeError):
         provider_table.ids_with("gateed")
 
 
 def test_the_record_is_frozen():
     """The table is data: a caller must not be able to edit it in place."""
+    from delfin.agent import provider_table
+
     record = provider_table.PROVIDERS["kit"]
     with pytest.raises(dataclasses.FrozenInstanceError):
         record.gated = False  # type: ignore[misc]
