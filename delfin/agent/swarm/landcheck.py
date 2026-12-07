@@ -245,7 +245,14 @@ def changed_paths(wt, base: str, rev: str = "HEAD") -> list[str]:
     ref for a replay of a landed branch (which is how the real branches the deep
     review refused are measured without checking them out).
     """
-    return sorted(_git(["diff", "--name-only", f"{base}...{rev}"], wt).stdout.split())
+    # ``-z``: a path with a space, a tab or a non-ASCII letter (which git
+    # quotes otherwise) is still one path. A diff git refused is not "the
+    # bundle changes nothing": every selection built on it would be empty.
+    got = _git(["diff", "--name-only", "-z", f"{base}...{rev}"], wt)
+    if got.returncode != 0:
+        raise RuntimeError(f"git diff {base}...{rev} failed: "
+                           f"{(got.stderr or '')[-200:]!r}")
+    return sorted(p for p in (got.stdout or "").split("\0") if p)
 
 
 def product_files(wt, base: str, rev: str = "HEAD") -> list[str]:
@@ -257,36 +264,15 @@ def product_files(wt, base: str, rev: str = "HEAD") -> list[str]:
 def _sources_at(wt, rev: str, paths=None) -> dict[str, str]:
     """``{path: source}`` of the product ``.py`` files under ``delfin/`` at ``rev``.
 
-    One ``ls-tree`` and one ``cat-file --batch`` for the whole package (about a
-    thousand files): a ``git show`` per file cost a subprocess each. ``paths``
-    narrows the set; a path that does not exist at ``rev`` is simply absent.
+    Read through :func:`delfin.agent.quality.rev_blobs`, the one reader of a
+    revision's files. ``paths`` narrows the set; a path that does not exist at
+    ``rev`` is simply absent.
     """
-    from delfin.agent import safe_git
-    listed = _git(["ls-tree", "-r", "-z", rev, "--", "delfin"], wt)
-    if listed.returncode != 0:
-        raise RuntimeError(f"ls-tree {rev} failed: {(listed.stderr or '')[-200:]!r}")
+    from delfin.agent.quality import rev_blobs
     want = None if paths is None else set(paths)
-    blobs: list[tuple[str, str]] = []
-    for row in (listed.stdout or "").split("\0"):
-        meta, _, path = row.partition("\t")
-        parts = meta.split()
-        if len(parts) == 3 and parts[1] == "blob" and path.endswith(".py") \
-                and "/tests/" not in path and (want is None or path in want):
-            blobs.append((parts[2], path))
-    if not blobs:
-        return {}
-    got = safe_git.run(["cat-file", "--batch"], str(wt), text=False, timeout=300,
-                       input="".join(f"{sha}\n" for sha, _ in blobs).encode())
-    if got.returncode != 0:
-        raise RuntimeError(f"cat-file failed: {(got.stderr or b'')[-200:]!r}")
-    out: dict[str, str] = {}
-    data, at = got.stdout, 0
-    for _, path in blobs:
-        head_end = data.index(b"\n", at)
-        size = int(data[at:head_end].split()[2])
-        out[path] = data[head_end + 1:head_end + 1 + size].decode("utf-8", "replace")
-        at = head_end + 1 + size + 1
-    return out
+    keep = lambda p: (p.startswith("delfin/") and p.endswith(".py")
+                      and "/tests/" not in p and (want is None or p in want))
+    return {p: data.decode("utf-8", "replace") for p, data in rev_blobs(wt, rev, keep)}
 
 
 def prior_art(wt, base: str, rev: str = "HEAD") -> list[dict]:
@@ -312,10 +298,10 @@ def prior_art(wt, base: str, rev: str = "HEAD") -> list[dict]:
         was = pa.definitions(path, before.get(path, ""))
         added.update({f"{path}::{q}": d for q, d in now.items() if q not in was})
         gone.update(f"{path}::{q}" for q in was if q not in now)
-    # A name that leaves one module and arrives in another moved.
-    arriving = {d["name"] for d in added.values()}
-    moved = frozenset(k for k in gone if existing[k]["name"] in arriving)
-    return pa.candidates(added, existing, moved)
+    # A definition the bundle deletes is not one it could have reused: a
+    # name that leaves one module and arrives in another moved, and one
+    # renamed in place was renamed.
+    return pa.candidates(added, existing, frozenset(gone))
 
 
 def added_or_changed_tests(wt, base: str, rev: str = "HEAD") -> list[str]:
@@ -1106,8 +1092,6 @@ def blocking_findings(result: dict) -> list[str]:
         out.append(f"stale base: {refreshed.get('why') or refreshed.get('ref') or 'the base'} -- "
                    f"the bundle was compared against a ref as of the last fetch, "
                    f"not against current main")
-    # Item 11: an invariant suite the bundle DELETES is measured by nothing --
-    # the selection is existence-guarded, so a removal would silently drop it.
     # Rule L: a close match on main the PR does not answer is a possible
     # second copy of a mechanism -- the commonest rework reason (2026-12-07).
     for c in result.get("prior_art_unexplained") or []:
@@ -1117,6 +1101,8 @@ def blocking_findings(result: dict) -> list[str]:
     if result.get("prior_art_error"):
         out.append(f"the prior-art search could not run: {result['prior_art_error']} "
                    f"-- NOT measured, not 'nothing resembles it'")
+    # Item 11: an invariant suite the bundle DELETES is measured by nothing --
+    # the selection is existence-guarded, so a removal would silently drop it.
     for path in result.get("removed_invariants") or []:
         out.append(f"the bundle removes a repo-wide invariant suite: {path} "
                    f"(a removal is a person's decision, not a passing run)")

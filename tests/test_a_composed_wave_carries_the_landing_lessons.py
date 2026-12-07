@@ -55,10 +55,11 @@ def test_the_lander_builds_on_its_own_branch_and_names_it():
     assert "second branch" in brief.lower(), "rule A is missing: the bundle goes on THIS branch"
 
 
-#: The five classes behind most failed deep reviews on 2026-12-05.
+#: The five classes behind most failed deep reviews on 2026-12-05, and
+#: rule L (2026-12-07): the commonest rework reason, a second copy.
 _BUILD_HEADINGS = ("THE HARNESS MEASURES", "ENFORCE AT THE LAYER THAT RUNS",
                    "FAIL CLOSED", "A TEST PROVES THE CHANGE",
-                   "SAY ONLY WHAT YOU MEASURED")
+                   "SAY ONLY WHAT YOU MEASURED", "SEARCH BEFORE YOU BUILD")
 
 
 def test_every_stage_that_writes_code_and_every_reviewer_carries_the_build_rules():

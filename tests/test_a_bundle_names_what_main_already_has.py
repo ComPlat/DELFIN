@@ -97,12 +97,59 @@ def test_naming_it_under_prior_art_answers_it(repo):
         result["findings"]
 
 
-def test_a_section_that_names_something_else_does_not_answer_it():
-    found = [{"new": "delfin/sprawl.py::apply_plan", "existing": "delfin/cleanup.py:3 delete",
-              "existing_name": "delete", "why": "body uses ..."}]
-    assert prior_art.unexplained(found, "## Prior art\n- nothing similar exists\n") == found
-    assert prior_art.unexplained(found, "delete is mentioned, but in no section\n") == found
-    assert prior_art.unexplained(found, "## Prior art\n- delete: reused\n") == []
+_FOUND = [{"new": "delfin/sprawl.py::apply_plan", "existing": "delfin/cleanup.py:3 delete",
+           "existing_name": "delete", "why": "body uses ..."}]
+
+
+@pytest.mark.parametrize("text", [
+    "## Prior art\n- nothing similar exists\n",
+    "delete is mentioned, but in no section\n",
+    # the section ends at the next heading: a later mention answers nothing
+    "## Prior art\nNone found.\n\n## Tests\nthe undeleted branch stays; delete it\n",
+    # a word that merely contains the name is not the name
+    "## Prior art\n- nothing; branches are not deleted here\n",
+    # a heading inside a code fence is not a heading
+    "```\n## Prior art\n- delete\n```\n",
+], ids=["no-name", "no-section", "later-section", "substring", "fenced"])
+def test_a_section_that_does_not_name_it_does_not_answer_it(text):
+    assert prior_art.unexplained(_FOUND, text) == _FOUND
+
+
+@pytest.mark.parametrize("text", [
+    "## Prior art\n- delete: reused for removal\n",
+    "# PR\n\n### Prior art\n- `delete` (cleanup.py): reused\n\n### Tests\nok\n",
+], ids=["plain", "nested-level"])
+def test_naming_it_in_the_section_answers_it(text):
+    assert prior_art.unexplained(_FOUND, text) == []
+
+
+def test_a_rename_in_place_is_not_a_copy(repo):
+    """Renaming ``delete`` to ``remove_rows`` in one module leaves no copy
+    behind: the deleted definition is not prior art (review of #1094)."""
+    repo.change("delfin/cleanup.py", "def git(*a):\n    pass\n" + _MAIN_DELETE)
+    repo.commit()
+    base = land_git_head(repo)
+    repo.change("delfin/cleanup.py", "def git(*a):\n    pass\n"
+                + _MAIN_DELETE.replace("def delete", "def remove_rows"))
+    repo.commit()
+    assert landcheck.prior_art(repo.wt, base) == []
+
+
+def test_a_path_git_would_quote_is_still_searched(repo):
+    """``git diff --name-only`` without ``-z`` quotes a non-ASCII path, and a
+    copy in ``delfin/spräwl.py`` was never compared (review of #1094)."""
+    repo.change("delfin/cleanup.py", "def git(*a):\n    pass\n" + _MAIN_DELETE)
+    repo.commit()
+    base = land_git_head(repo)
+    repo.change("delfin/spräwl.py", "def git(*a):\n    pass\n" + _BUNDLE_APPLY)
+    repo.commit()
+    found = landcheck.prior_art(repo.wt, base)
+    assert any("spräwl.py::apply_plan" in c["new"] for c in found), found
+
+
+def land_git_head(repo) -> str:
+    from delfin.agent.swarm import land as land_mod
+    return land_mod.git(["rev-parse", "HEAD"], repo.wt).stdout.strip()
 
 
 def test_a_moved_definition_is_not_its_own_prior_art(repo):

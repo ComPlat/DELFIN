@@ -21,14 +21,22 @@ Signals, any one suffices, counting only RARE name parts and literals
 * the same public name in another module whose body shares a rare literal.
 
 A definition the bundle deletes from main is not prior art for the one it
-adds with the same name: that is a move (the scrub split moved
-``_redact_tool_result`` out of ``api_client``), not a copy.
+adds: that is a move (the scrub split moved ``_redact_tool_result`` out of
+``api_client``) or a rename, not a copy.
+
+Prior art of this module: ``delfin.agent.exists_first`` asks the same
+question while a session writes, over the workspace's top-level functions
+(``git grep``); this one asks it at the land stage over two git revisions,
+methods included, and adds the body-literal signal. Its name splitter is
+``exists_first.words``; its revision reader is ``quality.rev_blobs``.
 """
 
 from __future__ import annotations
 
 import ast
 import re
+
+from delfin.agent.exists_first import words
 
 #: Name parts that say nothing about what a function is for.
 _STOP = frozenset({
@@ -43,16 +51,18 @@ _GENERIC = frozenset({
     "render", "apply", "report", "start", "stop", "close", "open", "reset",
     "update", "result", "handle", "call", "configure_parser", "to_dict",
     "from_dict", "as_dict", "available", "describe", "summary", "status",
+    # measured as noise on merged bundles (review of #1094): same name, one
+    # shared literal, different jobs
+    "build_parser", "format_report", "load_record",
 })
 
 _MIN_BODY_LINES = 4
-_SPLIT = re.compile(r"[A-Z]?[a-z0-9]+|[A-Z]+(?![a-z])")
 
 
 def name_parts(name: str) -> frozenset[str]:
-    """The meaningful lower-case parts of a snake_case or CamelCase name."""
-    return frozenset(p.lower() for p in _SPLIT.findall(name)
-                     if p.lower() not in _STOP and len(p) > 1)
+    """The meaningful parts of a name: ``exists_first.words`` (the one
+    identifier splitter), without the words that name no purpose."""
+    return frozenset(w for w in words(name) if w not in _STOP and len(w) > 1)
 
 
 def _literals(node: ast.AST) -> frozenset[str]:
@@ -184,15 +194,38 @@ def candidates(added: dict[str, dict], existing: dict[str, dict],
     return out
 
 
-_SECTION = re.compile(r"^#{1,6}\s*prior art\b", re.IGNORECASE | re.MULTILINE)
+_HEADING = re.compile(r"^(#{1,6})\s*(.*?)\s*$")
+_FENCE = re.compile(r"^\s*(```|~~~)")
+
+
+def prior_art_section(pr_text: str) -> str:
+    """The text under the ``## Prior art`` heading, up to the next heading of
+    the same or a higher level; ``""`` when there is none.
+
+    A heading inside a code fence is not a heading. A mention of a name
+    under ``## Tests`` answers nothing about prior art (review of #1094).
+    """
+    level, body, fenced = 0, [], False
+    for line in (pr_text or "").splitlines():
+        if _FENCE.match(line):
+            fenced = not fenced
+        head = None if fenced else _HEADING.match(line)
+        if level:
+            if head and len(head.group(1)) <= level:
+                break
+            body.append(line)
+        elif head and head.group(2).lower().startswith("prior art"):
+            level = len(head.group(1))
+    return "\n".join(body)
 
 
 def unexplained(found: list[dict], pr_text: str) -> list[dict]:
     """The candidates ``scratch/PR.md`` does not name under ``## Prior art``.
 
-    A candidate counts as answered when the section exists and names the
-    existing definition (its name, which the reason then explains).
+    A candidate counts as answered when its section names the existing
+    definition as a whole word (``delete``, not ``deleted``); the reason next
+    to it is the reviewer's to judge.
     """
-    m = _SECTION.search(pr_text or "")
-    section = (pr_text or "")[m.end():] if m else ""
-    return [c for c in found if not m or c["existing_name"] not in section]
+    section = prior_art_section(pr_text)
+    return [c for c in found
+            if not re.search(rf"(?<!\w){re.escape(c['existing_name'])}(?!\w)", section)]
