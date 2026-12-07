@@ -234,6 +234,89 @@ def is_regular(worktree, rel) -> bool:
         return False
 
 
+def entry_kind(worktree, rel) -> str:
+    """What is AT ``rel`` below ``worktree``, whatever its type: ``"file"``,
+    ``"dir"``, ``"link"``, or ``""`` for nothing there (or a path the harness
+    will not walk -- a link on the way to it, a component that is not a
+    directory).
+
+    ``lstat``, not ``stat``: a symbolic link is reported as a link, never
+    followed. This is the question ``nested_repo_roots`` has to ask of a
+    ``.git`` entry, because git itself accepts every one of these shapes --
+    a ``.git`` directory, the ``gitdir:`` file a linked worktree and a
+    submodule write, and a ``.git`` SYMLINK (``GIT_DIR=meta git init`` makes
+    one, and a bare clone may be reached through one). Asking ``is_regular``
+    answered only the file shape and asking ``list_dirs`` only the real
+    directory shape, so the other two were invisible. ``is_checkout``
+    (``safe_git``) is the opposite question -- "does git work HERE" -- and
+    does not answer this one: it reads ``path/.git`` itself and would report
+    the root of the walk, not the entries below it. Measured 2026-12-07:
+    ``is_checkout`` answers True for a clone and False for a BARE repository
+    and for an empty ``.git``, which is the guard every other reader of a
+    checkout already uses (``rework``, ``forge_watch``, ``knowledge_share``,
+    ``shared_checkout``, ``build_up_complex``, the dashboard). It is left
+    unchanged; what a member's tree needs in addition is the TYPE of the
+    entry, which is what this function answers.
+
+    Prior art reused rather than reinvented: ``member_files`` (this module)
+    for every read below the worktree root -- link-refusing, ``O_NOFOLLOW``;
+    ``safe_git.is_checkout`` for "does git work here" where a boolean will
+    do; ``wave._git`` for the gitlink query in
+    ``stages._committed_gitlinks``. The one thing new is the ``lstat`` type
+    read, because no existing helper answered "what is AT this name, whatever
+    its type".
+    """
+    try:
+        with _Walk(worktree, rel) as w:
+            st = os.lstat(w.name, dir_fd=w.dir_fd)
+    except OSError:
+        return ""
+    if stat.S_ISLNK(st.st_mode):
+        return "link"
+    if stat.S_ISDIR(st.st_mode):
+        return "dir"
+    if stat.S_ISREG(st.st_mode):
+        return "file"
+    return "other"
+
+
+def list_entries(worktree, rel_dir) -> list[tuple[str, str]]:
+    """Every entry directly in ``rel_dir`` below ``worktree`` as
+    ``(relative path, kind)``, where kind is what :func:`entry_kind` answers;
+    sorted by path. A link is reported as a link and never followed, so a
+    directory link is not walked into. Nothing for an absent or refused
+    directory.
+
+    The walk of a member's tree needs one call per directory that answers
+    names AND types together: ``list_dirs`` drops a file and a link, and
+    asking ``entry_kind`` for every name it did return still leaves a bare
+    repository (which has no ``.git`` at all) and a ``.git`` symlink
+    unreadable from one call.
+    """
+    try:
+        parts = _parts(rel_dir)
+        with _Walk(worktree, str(PurePosixPath(*parts, "x")) if parts else "x") as w:
+            dfd = os.dup(w.dir_fd)
+            try:
+                out = []
+                for n in sorted(os.listdir(dfd)):
+                    st = os.lstat(n, dir_fd=dfd)
+                    if stat.S_ISLNK(st.st_mode):
+                        kind = "link"
+                    elif stat.S_ISDIR(st.st_mode):
+                        kind = "dir"
+                    elif stat.S_ISREG(st.st_mode):
+                        kind = "file"
+                    else:
+                        kind = "other"
+                    out.append((str(PurePosixPath(*parts, n)), kind))
+                return out
+            finally:
+                os.close(dfd)
+    except OSError:
+        return []
+
+
 def mkdir(worktree, rel) -> None:
     """Make the directory ``rel`` below ``worktree`` (parents too), each
     component a real directory. An existing link or file in its place
