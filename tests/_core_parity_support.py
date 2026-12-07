@@ -652,15 +652,75 @@ def fixture_path(name: str) -> Path:
     return FIXTURES / f"{name}.json"
 
 
+#: Where each DISTINCT tool surface is stored once, named by its own digest.
+#: The same 28-schema block is what six of the nine CLI scenarios send, so the
+#: snapshot carries the digest and the block lives here -- the same rule the
+#: system prompt already follows (``PROMPT_FIXTURE``). A change to a schema
+#: still moves the digest in every snapshot that sent it, which is what the
+#: deferred-tool join is measured by.
+SURFACE_DIR = FIXTURES / "tool_surfaces"
+
+
+def _surface_path(digest: str) -> Path:
+    return SURFACE_DIR / f"{digest}.json"
+
+
 def load_fixture(name: str) -> dict:
-    return json.loads(fixture_path(name).read_text(encoding="utf-8"))
+    """One recorded snapshot, with its tool surfaces expanded from disk.
+
+    The stored form keeps each distinct surface once (``SURFACE_DIR``), so a
+    snapshot's ``tool_surfaces`` maps a digest to the FILE it is in rather than
+    to 29 kB of repeated schema. Expansion happens here, so every comparison
+    and every test sees exactly the document it saw when surfaces were inline.
+    """
+    doc = json.loads(fixture_path(name).read_text(encoding="utf-8"))
+    doc["tool_surfaces"] = _expand_surfaces(doc.get("tool_surfaces") or {})
+    return doc
+
+
+def _expand_surfaces(stored: dict) -> dict:
+    out: dict = {}
+    for digest, value in stored.items():
+        if value == _SURFACE_ON_DISK:
+            path = _surface_path(digest)
+            if not path.exists():
+                raise FileNotFoundError(
+                    f"the snapshot names tool surface {digest}, but {path} is "
+                    f"not there; re-record with DELFIN_UPDATE_GOLDEN=1")
+            out[digest] = json.loads(path.read_text(encoding="utf-8"))
+        else:
+            out[digest] = value
+    return out
 
 
 def write_fixture(name: str, doc: dict) -> None:
+    """Record one snapshot, storing each distinct tool surface once.
+
+    The document's ``tool_surfaces`` is replaced by ``digest -> marker`` and
+    the payload written to ``SURFACE_DIR/<digest>.json``. A digest whose file
+    already holds the same bytes is left alone, so re-recording is idempotent.
+    """
     FIXTURES.mkdir(parents=True, exist_ok=True)
+    doc = dict(doc)
+    stored: dict = {}
+    for digest, value in (doc.get("tool_surfaces") or {}).items():
+        payload = json.dumps(value, indent=2, sort_keys=True,
+                             ensure_ascii=False) + "\n"
+        path = _surface_path(digest)
+        SURFACE_DIR.mkdir(parents=True, exist_ok=True)
+        if not path.exists() or path.read_text(encoding="utf-8") != payload:
+            path.write_text(payload, encoding="utf-8")
+        stored[digest] = _SURFACE_ON_DISK
+    doc["tool_surfaces"] = stored
     fixture_path(name).write_text(
         json.dumps(doc, indent=2, sort_keys=True, ensure_ascii=False) + "\n",
         encoding="utf-8")
+
+
+#: What a snapshot stores in place of a tool surface it does not inline. A
+#: string, not a path or a hash, so a reviewer reads it as a pointer and no
+#: digest is confused with content.
+_SURFACE_ON_DISK = "<tool-surface: tool_surfaces/<digest>.json>"
 
 
 #: The one system prompt every scenario sends. It is stored ONCE, as text,
