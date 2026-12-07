@@ -52,7 +52,6 @@ clone-size	831	delfin/hyperpol.py::run_cli|delfin/tadf_xtb.py::run_cli
 clone-size	515	delfin/dashboard/tab_calculations_browser.py::create_tab.calc_on_upload_bridge_seq|delfin/dashboard/tab_calculations_browser.py::create_tab.calc_on_upload_trigger_click
 clone-size	403	delfin/dashboard/tab_calculations_browser.py::create_tab._rebuild_table_col_rows|delfin/dashboard/tab_remote_archive.py::create_tab._rebuild_table_col_rows
 clone-size	391	delfin/dashboard/tab_calculations_browser.py::create_tab._extract_values|delfin/dashboard/tab_remote_archive.py::create_tab._extract_values
-clone-size	336	delfin/dashboard/tab_calculations_browser.py::create_tab._calc_render_transfer_jobs|delfin/dashboard/tab_remote_archive.py::create_tab._render_transfer_jobs
 clone-size	330	delfin/agent/api_client.py::_DocToolExecutor._execute_fill_docx_template|delfin/agent/api_client.py::_DocToolExecutor._execute_fill_pdf_form
 clone-size	300	delfin/cluster_bench/tool_workers/mace_convert.py::_free_valence_for_anchor|delfin/common/external_builders.py::_mace_ring_anchor
 clone-size	291	delfin/workflows/engine/classic.py::execute_classic_workflows|delfin/workflows/engine/classic.py::execute_manually_workflows
