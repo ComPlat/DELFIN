@@ -68,7 +68,8 @@ def orca_output(*, input_line="! wB97X-D4 def2-TZVP CPCM(dichloromethane) Opt Fr
     if modes_block:
         lines.append("NORMAL MODES")
         lines.extend(modes_block)
-    lines.append(f"Final Gibbs free energy        {gibbs} Eh")
+    if gibbs is not None:
+        lines.append(f"Final Gibbs free energy        {gibbs} Eh")
     lines.append(f"FINAL SINGLE POINT ENERGY      {spe} Eh")
     if terminated:
         lines.append("ORCA TERMINATED NORMALLY")
@@ -108,11 +109,9 @@ def test_classify_small_mode_on_a_minimum_warns_not_saddles():
 
 
 def test_classify_no_frequency_block_is_unknown():
-    kind, warnings = classify(())
+    kind, warnings = classify(None)
     assert kind == Kind.UNKNOWN
     assert "no frequency block" in warnings[0]
-    # the empty tuple above carries no modes; classify sees it the same
-    # way an output without a frequency block arrives.
 
 
 def test_classify_small_below_threshold_only_warns():
@@ -156,7 +155,7 @@ NO_FREQ_BLOCK = orca_output(
 
 SP_ONLY = orca_output(
     input_line="! wB97X-D4 def2-TZVP SP",
-    freqs=(), gibbs="-155.961890")
+    freqs=(), gibbs=None)
 
 
 def test_discover_missing_root_refused(tmp_path):
@@ -224,8 +223,10 @@ def test_discover_irc_skipped_and_reported(tmp_path):
 
 
 def test_discover_duplicate_in_final_marked(tmp_path):
-    (tmp_path / "SM/indolizine.out").write_text(orca_output())
-    final = tmp_path / "SM/final"
+    sm = tmp_path / "SM"
+    sm.mkdir()
+    (sm / "indolizine.out").write_text(orca_output())
+    final = sm / "final"
     final.mkdir()
     (final / "final_indolizine.out").write_text(orca_output())
     records = discover(tmp_path)
@@ -238,7 +239,9 @@ def test_discover_duplicate_in_final_marked(tmp_path):
 
 
 def test_discover_key_final_level_and_prefix_removed(tmp_path):
-    (tmp_path / "SM/final/Opt_indolizine.out").write_text(orca_output())
+    sm_final = tmp_path / "SM" / "final"
+    sm_final.mkdir(parents=True)
+    (sm_final / "Opt_indolizine.out").write_text(orca_output())
     (record,) = discover(tmp_path)
     # 'final/' level and the Opt_ prefix removed: 'SM/indolizine'
     assert record.key == "SM/indolizine"
@@ -252,7 +255,8 @@ def test_discover_record_fields_read(tmp_path):
     assert record.basis == "def2-TZVP"
     assert record.solvation == "CPCM(dichloromethane)"
     assert record.g_eh == pytest.approx(-155.961890)
-    assert record.formula == "N1 H3"
+    # Hill order without carbon: alphabetical, H3 N1 (energy_profile.formula)
+    assert record.formula == "H3 N1"
     assert record.charge == 0
     assert record.xyz.startswith("4")
     assert len(record.sha256) == 64
