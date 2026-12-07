@@ -595,7 +595,7 @@ def worktree_of_ref(repo, ref: str, dest) -> None:
                            f"{(r.stderr or '')[-200:]!r}")
 
 
-def worktree_of_tree(repo, tree: str, dest, parent: str = "") -> None:
+def worktree_of_tree(repo, tree: str, dest, parents=()) -> None:
     """The MERGED tree as a real worktree: a commit object, then a checkout.
 
     ``git merge-tree --write-tree`` produces a tree, and a worktree is checked
@@ -603,26 +603,28 @@ def worktree_of_tree(repo, tree: str, dest, parent: str = "") -> None:
     branch, no reflog entry that a person reads); it exists so both sides of the
     comparison are trees a test can call git in.
 
-    ``parent`` is the commit the merged tree stands on (the base that was
-    merged in). It matters: a parentless commit has no HISTORY, so a test that
-    reads one -- ``git log -- delfin/define.py`` in
-    ``test_every_template_in_the_history_still_validates`` -- saw a single
-    commit here and the repository's full 121 on the base side, and the
-    difference was reported as a failure only the bundle has. Measured on the
-    w210 bundle 2026-12-07: parentless -> 1 commit, the test failed; with
-    ``-p <base>`` -> 121 commits, it passed.
+    ``parents`` (main's commit and the bundle's HEAD) make it the merge commit
+    the bundle becomes on main, history included. Without them the commit was
+    a root: a test that reads the history saw one commit, failed on the merged
+    side only, and held 29 landers in one night (2026-12-07).
     """
     from delfin.agent import safe_git
     ident = {"GIT_AUTHOR_NAME": "delfin land-test", "GIT_AUTHOR_EMAIL": "land-test@invalid",
              "GIT_COMMITTER_NAME": "delfin land-test",
              "GIT_COMMITTER_EMAIL": "land-test@invalid"}
-    onto = ["-p", parent] if parent else []
-    made = safe_git.run(["commit-tree", tree, *onto, "-m",
+    linked = [arg for sha in parents if sha for arg in ("-p", sha)]
+    made = safe_git.run(["commit-tree", tree, *linked, "-m",
                          "the bundle merged with current main (land-test)"],
                         repo, timeout=120, env=ident)
     if made.returncode != 0:
         raise RuntimeError(f"git commit-tree failed: {(made.stderr or '')[-200:]!r}")
     worktree_of_ref(repo, made.stdout.strip(), dest)
+
+
+def _merged_parents(result: dict) -> tuple:
+    """Main's commit and the bundle's HEAD: the parents of the merged tree."""
+    return ((result.get("merged") or {}).get("base_sha") or result.get("base_sha") or "",
+            result.get("head") or "")
 
 
 def drop_worktree(repo, dest) -> None:
@@ -1472,8 +1474,7 @@ def _measure(wt, base: str, result: dict, *, timeout: int, cap: float,
     merged_home = Path(tempfile.mkdtemp(prefix="delfin-lsc-merged-"))
     merged_dir = merged_home / "wt"
     dirs.append(str(merged_home))
-    worktree_of_tree(Path(wt), result["merged"]["tree"], merged_dir,
-                     parent=result["merged"]["base_sha"])
+    worktree_of_tree(Path(wt), result["merged"]["tree"], merged_dir, _merged_parents(result))
     if left() <= 0:
         _skip(result, "the merged tree against current main")
         raise RuntimeError("no budget for the merged run")
@@ -1629,8 +1630,7 @@ def _mutate(wt, base: str, result: dict, chosen: list[dict],
     tree_home = Path(tempfile.mkdtemp(prefix="delfin-lsc-mutants-"))
     tree = tree_home / "wt"
     dirs.append(str(tree_home))
-    worktree_of_tree(Path(wt), result["merged"]["tree"], tree,
-                     parent=result["merged"]["base_sha"])
+    worktree_of_tree(Path(wt), result["merged"]["tree"], tree, _merged_parents(result))
     for mutation in chosen:
         if left() <= 0:
             result["truncated"] = True
@@ -1669,8 +1669,7 @@ def _drift(wt, base: str, result: dict, pytest_dir, dirs: list[str], left) -> No
     tree_home = Path(tempfile.mkdtemp(prefix="delfin-lsc-drift-"))
     tree = tree_home / "wt"
     dirs.append(str(tree_home))
-    worktree_of_tree(Path(wt), result["merged"]["tree"], tree,
-                     parent=result["merged"]["base_sha"])
+    worktree_of_tree(Path(wt), result["merged"]["tree"], tree, _merged_parents(result))
     for path in drift_files(Path(wt), base):
         if left() <= 0:
             result["truncated"] = True
