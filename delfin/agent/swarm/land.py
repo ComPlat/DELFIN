@@ -600,9 +600,21 @@ def consuming_tests(wt: Path, base: str = "origin/main") -> tuple[list[str], str
         # unrelated suites -- on the w85 diff the loose form selected 110
         # of 575 files, the suite by another name.
         rel = f[len("delfin/"):] if f.startswith("delfin/") else f
-        needles.append(re.escape(rel[:-3]))                 # agent/swarm/land
         parts = [x for x in p.with_suffix("").parts
                  if x not in ("delfin", "__init__")]
+        if len(parts) == 1:
+            # A TOP-LEVEL module has no package path, so ``rel[:-3]`` would be
+            # the bare stem -- exactly the prose spelling rejected above.
+            # Measured on the w199 bundle: ``delfin/review.py`` alone selected
+            # 789 of the 991 files the duty chose ("review" is a word in 783
+            # unrelated suites) and the merged run spent its whole cap without
+            # a verdict. The import spellings below carry such a module.
+            needles.append(
+                rf"\bfrom\s+delfin\.{re.escape(stem)}\s+import\b")
+            needles.append(
+                rf"\bfrom\s+delfin\s+import\s+[^#\n]*\b{re.escape(stem)}\b")
+        else:
+            needles.append(re.escape(rel[:-3]))             # agent/swarm/land
         for i in range(len(parts) - 1):
             needles.append(re.escape(".".join(parts[i:])))  # swarm.land
         parent = ".".join(parts[:-1])
