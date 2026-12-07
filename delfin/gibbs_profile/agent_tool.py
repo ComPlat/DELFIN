@@ -56,9 +56,15 @@ def _fmt_dg(profile) -> List[str]:
             out.append(f"{point.state}: {point.dg_kcal:.2f} {unit} ({standard})")
     return out
 
+_load_route = None
+_with = None
+
 def run_tool(args: Dict[str, Any], *, workspace: Path) -> Dict[str, Any]:
     """Dispatch gibbs_profile tool calls; refusals come back as {"ok": False}."""
-    from delfin.gibbs_profile.cli import _load_route, _with
+    if _load_route is None:
+        import delfin.gibbs_profile.cli as _cli_mod
+        globals()["_load_route"] = _cli_mod._load_route
+        globals()["_with"] = _cli_mod._with
     action = str(args.get("action") or "")
     workspace = Path(workspace)
     try:
