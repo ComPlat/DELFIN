@@ -154,9 +154,60 @@ _UNANSWERED_STOPS = ("empty", "max_tokens")
 _SCRATCH_DIR = "scratch"
 
 
+#: How deep the nested-repository scan below looks, and how many roots it
+#: names before it stops. A member's own tree is the scale (a checkout, not a
+#: filesystem): ``git worktree add`` and ``git clone`` both write their
+#: ``.git`` within a level or two of where they were pointed. The cap keeps a
+#: pathological tree -- a test that nests directories until the walk itself
+#: becomes the problem, which ``realrun`` and ``land`` both met -- from
+#: turning a stage tick into a walk of the disk.
+_NESTED_DEPTH = 4
+_NESTED_LIMIT = 50
+
+
+def nested_repo_roots(wt) -> list[str]:
+    """The directories BELOW the root of ``wt`` that are themselves a git
+    repository: another worktree, a clone, a nested repository.
+
+    The member's own ``.git`` is the root and is not one of these; a link is
+    never followed (``member_files``' rule for every harness read of a member
+    tree); a path that cannot be read is skipped, not raised.
+
+    Why this is not ``git status``'s job: ``git status --porcelain`` reports a
+    nested worktree as ``?? .worktree-a1/`` only while nothing ignores that
+    name. Measured on a throwaway repository (2026-12-06): with the tree
+    ignored, ``git status`` is EMPTY while the worktree is on disk and
+    registered. The w166 leftovers were that shape in exactly that kind of
+    repository, so the trees left behind by accident were invisible to the
+    check meant to catch them. The file is the evidence, not the status line.
+    """
+    from . import member_files
+
+    out: list[str] = []
+    try:
+        frontier = [(rel, 1) for rel in member_files.list_dirs(wt, ".")]
+        while frontier and len(out) < _NESTED_LIMIT:
+            rel, level = frontier.pop(0)
+            # A linked worktree or a submodule writes a ``.git`` FILE; a clone
+            # or a nested repository writes a ``.git`` DIRECTORY, which
+            # ``list_dirs`` reports only when it is a real directory and not a
+            # link (its ``O_NOFOLLOW`` read).
+            git = f"{rel}/.git"
+            if member_files.is_regular(wt, git) or ".git" in member_files.list_dirs(wt, rel):
+                out.append(rel)
+                continue                   # not walked into: it is another tree
+            if level < _NESTED_DEPTH:
+                frontier += [(child, level + 1)
+                             for child in member_files.list_dirs(wt, rel)]
+    except OSError:
+        return out
+    return sorted(dict.fromkeys(out))
+
+
 def uncommitted(wt) -> list[str]:
     """The tracked changes and untracked files in a member's worktree that
-    git would commit, ``scratch/`` and everything git ignores excluded.
+    git would commit, ``scratch/`` and everything git ignores excluded, PLUS
+    any repository nested inside the tree (``nested_repo_roots``).
 
     Read with the harness's own git (``wave._git`` -> ``safe_git``), never
     by running anything of the branch's: a member's worktree is the member's
@@ -167,6 +218,11 @@ def uncommitted(wt) -> list[str]:
     A rename names its destination (``R  old -> new``): the destination is
     the path the commit would carry.
 
+    The ignore that makes the first call cheap is also what hides a nested
+    worktree whose name the repository ignores, so the trees are named from
+    the disk as well. That is not a second copy of git's answer: git is not
+    asked, and the one thing it cannot see is what this adds.
+
     The two-letter status code is sliced off only where it IS a code: a
     caller that strips git's output drops the leading space of an ordinary
     `` M path`` line, and slicing three characters from the stripped line
@@ -174,15 +230,17 @@ def uncommitted(wt) -> list[str]:
     on this repository). So the code is read as ``XY`` and the path starts
     after it, whatever whitespace the transport left.
 
-    Empty on a git that fails, the same way ``wave.status`` reads a failed
-    ``git status`` as no answer rather than as "dirty": a check that cannot
-    read the worktree must not hold a member on the strength of its own
-    error.
+    A nested tree is reported even when the git call fails: it is read from
+    the disk, and a member must not be held as clean because git could not be
+    asked. Empty only when both find nothing, and ``wave.status``'s reading of
+    a failed ``git status`` as no answer rather than "dirty" is unchanged for
+    the paths git alone would have listed.
     """
+    nested = [f"{rel}/" for rel in nested_repo_roots(wt)]
     try:
         out = wave._git(Path(wt), "status", "--porcelain", cwd=Path(wt))
     except (subprocess.CalledProcessError, OSError):
-        return []
+        return sorted(dict.fromkeys(nested))
     paths: list[str] = []
     for line in out.splitlines():
         if len(line) < 3:
@@ -196,7 +254,7 @@ def uncommitted(wt) -> list[str]:
         if path == _SCRATCH_DIR or path.startswith(_SCRATCH_DIR + "/"):
             continue
         paths.append(path)
-    return sorted(dict.fromkeys(paths))
+    return sorted(dict.fromkeys(paths + nested))
 
 
 #: How many paths a note or a marker names before it says "and N more". A
