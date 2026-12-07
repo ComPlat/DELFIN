@@ -26,7 +26,7 @@ from typing import Any, Callable, Optional
 import ipywidgets as widgets
 
 from delfin.dashboard import agent_window as _agent_window
-from delfin.dashboard.widget_lifecycle import replace_children
+from delfin.dashboard.widget_lifecycle import close_dropped, replace_children
 
 _OPEN_SESSIONS_PATH = Path.home() / ".delfin" / "agent_open_sessions.json"
 # Each open session is a full agent tab with its own engine and timers.
@@ -77,6 +77,7 @@ def login_node_refusal(open_here: int, *, kind: Optional[str] = None,
     if on_host is None:
         try:
             import socket
+
             from delfin.agent import session_presence
             me = socket.gethostname().split(".")[0]
             on_host = sum(1 for r in session_presence.open_sessions()
@@ -1584,7 +1585,9 @@ def _folders_like(typed: str) -> list[str]:
 
 #: The sidecar a session worktree carries (delfin.agent.session_worktree,
 #: which makes the tree; read below by read_worktree_sidecar).
-from delfin.agent.session_worktree import WORKTREE_SIDECAR as _WORKTREE_SIDECAR  # noqa: E402
+from delfin.agent.session_worktree import (
+    WORKTREE_SIDECAR as _WORKTREE_SIDECAR,  # noqa: E402
+)
 
 
 def _write_worktree_sidecar(info) -> None:
@@ -2613,11 +2616,21 @@ class RunningPanel:
         self._ordered = ordered
         seen_ids = {r["sessionId"] for r in rows}
         for sid in [s for s in self._rows if s not in seen_ids]:
-            self._rows.pop(sid, None)
+            row = self._rows.pop(sid, None)
             for widgets_of in (self.buttons, self.stops, self.confirms, self.confirm_yes,
                                self.confirm_no):
                 widgets_of.pop(sid, None)
-        replace_children(self.list_box, children)
+            if row is not None:
+                # The panel owns these rows: the session list only ever shows
+                # them (it drops the open session's row from its own list), so
+                # closing a row that left the service is the panel's job and
+                # nothing else's -- closing it from the list would kill a row
+                # the panel still caches.
+                close_dropped([row["box"]], ())
+        # Plain assignment: the rows in here are cached in ``_rows`` and also
+        # shown by the session list, so this container must not close what it
+        # does not show right now.
+        self.list_box.children = tuple(children)
         self.empty.layout.display = "none" if rows else ""
         count = f"{needs} need{'s' * (needs == 1)} you" if needs else ""
         if self.count.value != count:
@@ -3034,6 +3047,7 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
             # closes; off, it ends with its last one. Said over the host
             # link, so this dashboard's own connection does not hold it.
             import time as _time
+
             from delfin.dashboard import kept_agent_sessions as K
             rec["kept"] = on
             rec["keep_sent"] = (on, _time.monotonic() + 5.0)
@@ -3365,7 +3379,12 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
             for row in running_panel.ordered():
                 (running if row["running"] else stopped).append(row["box"])
             children = running + stopped
-            replace_children(list_box, children)
+            # Plain assignment: these rows are owned by the records that
+            # opened them and by RunningPanel's own cache; a session open
+            # here is left out of ``ordered()`` but its row is still the
+            # one the panel shows again when the tab closes, so this list
+            # must not close what it does not show right now.
+            list_box.children = tuple(children)
 
     running_panel.on_render = lambda: _render_list()
 
@@ -3511,6 +3530,7 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
         if via is None:
             return False
         import time as _time
+
         from delfin.dashboard import live_sessions as LS
         live["retry_at"] = _time.monotonic() + _RECONNECT_S
         try:
@@ -3816,6 +3836,7 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
         True: let go and saved; False: not saved in time (said); None: the
         service refused the stop (said)."""
         import time as _time
+
         from delfin.dashboard import live_sessions as LS
         client = live["client"]
         try:
@@ -4147,6 +4168,7 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
         ordinary not-running row when it turns out to be nowhere, or open in
         a dashboard that is still open."""
         import time as _time
+
         from delfin.dashboard import kept_agent_sessions as _K
         from delfin.dashboard import live_sessions as LS
         sid = rec["session_id"]
@@ -4249,6 +4271,7 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
         loaded from its record once it ended where it ran (not kept). Until
         then its line says what happens (_transit_line)."""
         import time as _time
+
         from delfin.dashboard import kept_agent_sessions as _K
         from delfin.dashboard import live_sessions as LS
         for rec in [r for r in sessions if r.get("live") and r.get("into_chat")]:

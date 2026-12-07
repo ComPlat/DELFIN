@@ -15,7 +15,7 @@ sent again when a page reopens the session (widget_state_wait).
 
 from __future__ import annotations
 
-from typing import Iterable, Iterator
+from collections.abc import Iterable, Iterator
 
 
 def _subtree(widget) -> Iterator:

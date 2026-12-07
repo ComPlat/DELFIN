@@ -21,6 +21,7 @@ import ipywidgets as widgets
 from . import text_view as _text_view
 from . import upload_limits as _upload_limits
 from .select_state import replace_options as _replace_options
+from .widget_lifecycle import replace_children
 
 
 def _spawn(fn) -> None:
@@ -1341,12 +1342,10 @@ def create_tab(ctx):
             row = widgets.HBox([info, add], layout=widgets.Layout(width='100%', gap='8px'))
             row.add_class('lit-hit-row')
             rows.append(row)
-        old_rows = lit_q_results.children
-        lit_q_results.children = tuple(rows)
-        for old in old_rows:            # no widget leak across searches
-            for child in old.children:
-                child.close()
-            old.close()
+        # The rows of the previous search are the ones this rebuild drops;
+        # they were built for this list alone, so they are closed with their
+        # Layout and Style rather than left in the kernel (widget_lifecycle).
+        replace_children(lit_q_results, rows)
 
     def run_search(_change=None) -> None:
         query = (lit_q.value or '').strip()

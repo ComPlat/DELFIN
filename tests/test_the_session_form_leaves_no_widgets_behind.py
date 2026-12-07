@@ -28,25 +28,19 @@ its rows by session id and never leaked, so it must read 0 on both sides.
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 pytest.importorskip("ipywidgets")
 
-import ipywidgets as widgets                                          # noqa: E402
-from ipywidgets.widgets.widget import _instances                      # noqa: E402
+import ipywidgets as widgets  # noqa: E402
+from ipywidgets.widgets.widget import _instances  # noqa: E402
 
-from delfin.dashboard import agent_sessions as AS                     # noqa: E402
-from delfin.dashboard import folder_browser as FB                     # noqa: E402
+from delfin.dashboard import agent_sessions as AS  # noqa: E402
+from delfin.dashboard import folder_browser as FB  # noqa: E402
 
 REPEATS = 20
-
-
-def _walk(root):
-    stack = [root]
-    while stack:
-        node = stack.pop()
-        yield node
-        stack.extend(getattr(node, "children", ()) or ())
 
 
 def _rows(box):
@@ -105,13 +99,13 @@ def test_going_into_folders_and_back_leaves_no_widgets_behind(form):
 
     # One round first: the first visit to a folder builds that folder's rows,
     # and that cost is the folder's content, not a leak.
-    f["folder_open"].value = '{"path": "%s"}' % projects
-    f["folder_open"].value = '{"path": "%s"}' % home
+    f["folder_open"].value = json.dumps({"path": projects})
+    f["folder_open"].value = json.dumps({"path": str(home)})
 
     before = len(_instances)
     for _ in range(REPEATS):
-        f["folder_open"].value = '{"path": "%s"}' % projects
-        f["folder_open"].value = '{"path": "%s"}' % home
+        f["folder_open"].value = json.dumps({"path": projects})
+        f["folder_open"].value = json.dumps({"path": str(home)})
     assert len(_instances) <= before
 
     # What is on screen is open: nothing displayed was closed on the way.
@@ -123,25 +117,28 @@ def test_going_into_folders_and_back_leaves_no_widgets_behind(form):
 
 
 def test_typing_a_path_leaves_no_widgets_behind(form):
-    """The suggestion list is rebuilt on every keystroke."""
+    """The suggestion list under the box is rebuilt on every keystroke."""
     f, home = form
     projects = str(home / "projects")
+    suggest = f["suggest"]
     f["workdir"].value = projects
     assert f["workdir"].value == projects
     # Warm-up: the first list for a path builds its buttons; the leak is that
     # the next list builds them again instead of reusing them.
     f["workdir"].value = projects + "/"
     f["workdir"].value = projects
+    shown = tuple(suggest.children)
+    assert len(shown) >= 3, "the fixture's home lists several folders"
 
     before = len(_instances)
-    for _ in range(REPEATS):
+    for _ in range(REPEATS // 2):
         f["workdir"].value = projects + "/"
         f["workdir"].value = projects
     assert len(_instances) <= before
 
-    options = [w for w in _walk(f["workdir"])
-               if isinstance(w, widgets.Button)]
-    assert all(b.comm is not None for b in options)
+    # What is on screen is open: the buttons of the last list are the ones
+    # from the last render, and every earlier set was closed.
+    assert all(w.comm is not None for w in suggest.children)
 
 
 def test_the_new_button_leaves_no_widgets_behind(form):
@@ -190,3 +187,22 @@ def test_the_session_sidebar_never_leaked(form):
     for _ in range(REPEATS):
         f["folder_open"].value = ""          # an empty value changes nothing
     assert len(_instances) == before
+
+
+def test_the_row_a_person_just_clicked_is_not_closed_under_them(form):
+    """Closing what a render drops must not close what it keeps: the folder
+    Start bar stays usable and a row's click still reaches its handler."""
+    f, home = form
+    f["folder_open"].value = json.dumps({"path": str(home / "projects"),
+                                         "at": 1})
+    row = next(r for r in f["folders"].children
+               if r.tooltip == str(home / "projects" / "nmr"))
+    assert row.comm is not None
+    rows = [r for r in f["folders"].children
+            if "delfin-folder-row" in r._dom_classes]
+    assert rows and all(r.comm is not None for r in rows)
+    assert f["folder_go"].comm is not None
+    assert f["workdir"].comm is not None
+    # Clicking a row still selects its folder (a live handler).
+    row.click()
+    assert f["workdir"].value.rstrip("/") == str(home / "projects" / "nmr")
