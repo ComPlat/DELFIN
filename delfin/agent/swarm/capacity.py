@@ -587,14 +587,14 @@ def _index() -> dict:
     The turn records name the run and the member they served and carry the
     model they asked for; the state is what says which model that member was
     STARTED with, so a record with no model of its own still resolves.
+
+    Delegates to :func:`autoscale.member_index` -- the one reader of this join.
+    This module used to walk ``wave.runs()`` / ``wave.load_state`` on its own,
+    so a tick with both settings on resolved the join four times (measured
+    2026-12-06) instead of once; see ``autoscale.member_index``.
     """
-    out: dict = {}
-    for run in wave.runs():
-        for tid, a in (wave.load_state(run).get("agents") or {}).items():
-            task = a.get("task") if isinstance(a.get("task"), dict) else {}
-            out[(run, tid)] = {"provider": str(task.get("provider") or ""),
-                               "model": str(task.get("model") or "")}
-    return out
+    from . import autoscale
+    return autoscale.member_index(("provider", "model"))
 
 
 def _finals(since: float, until: float, index: dict) -> dict:
@@ -696,7 +696,7 @@ def score(r: dict) -> float:
 
 
 def measure(since: float, until: float, live: list[dict] | None = None,
-            cfg: dict | None = None) -> dict:
+            cfg: dict | None = None, index: dict | None = None) -> dict:
     """``{model: {...}}``: what every model's members measured in the window.
 
     TWO kinds of record are written per member, and they answer different
@@ -732,7 +732,7 @@ def measure(since: float, until: float, live: list[dict] | None = None,
     cfg = cfg if cfg is not None else wave.settings()
     auto = config(cfg) or dict(_DEFAULTS)
     live = wave.live_members() if live is None else list(live)
-    index = _index()
+    index = _index() if index is None else index
     rows: dict = {}
 
     def row(model: str) -> dict:
@@ -755,8 +755,7 @@ def measure(since: float, until: float, live: list[dict] | None = None,
             row(str(name))
     slow_ms = float(auto["slow_s"]) * 1000.0
     for e in autoscale.member_records(since, until):
-        who = index.get((str(e.get("workflow_id") or ""),
-                         str(e.get("subagent_name") or "")), {})
+        who = autoscale.member_of(e, index)
         model = str(e.get("model") or who.get("model") or "")
         if not model:
             continue
@@ -912,7 +911,7 @@ def _binding(r: dict, cap: int) -> bool:
 
 
 def decide(*, live: list[dict] | None = None, now: float | None = None,
-           cfg: dict | None = None) -> dict:
+           cfg: dict | None = None, index: dict | None = None) -> dict:
     """One pass: measure every model, then lower, raise or hold each.
 
     Called once per tick by the guard, next to the swarm-wide decision and
@@ -947,7 +946,7 @@ def decide(*, live: list[dict] | None = None, now: float | None = None,
     except Exception:
         pass
     live = wave.live_members() if live is None else list(live)
-    rows = measure(since, now, live, cfg)
+    rows = measure(since, now, live, cfg, index)
     lo, top = int(auto["min"]), int(auto["max"])
     models = st.get("models") if isinstance(st.get("models"), dict) else {}
     # A state that was unreadable and could not be rebuilt is UNKNOWN: every

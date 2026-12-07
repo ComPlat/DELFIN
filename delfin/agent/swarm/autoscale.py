@@ -176,19 +176,31 @@ def live_cap(cfg: dict | None = None) -> int:
 
 # -- the members' own records ---------------------------------------------------------
 
-def _member_index() -> dict:
-    """``{(run, member): {"provider", "key"}}`` over every run's state.
+def member_index(fields: tuple[str, ...] = ("provider", "key")) -> dict:
+    """``{(run, member): {field: value}}`` over every run's state, read once.
 
     The turn records say which run and member they served but not which
-    credential that member ran on; the state does. Joined here rather than
-    passed, so a member that ended during the interval still resolves.
+    credential or model that member ran on; the state does. Joined here rather
+    than passed, so a member that ended during the interval still resolves.
+
+    ``provider`` and ``model`` are what the member's TASK was started with;
+    ``key`` is the credential its agent record was assigned (``wave._state``
+    writes it beside ``pid``, not inside ``task``). Each field is read from the
+    record that owns it: projecting every field from ``task`` silently blanked
+    the credential and emptied ``by_key`` (measured 2026-12-06).
+
+    ONE reader for every consumer: ``_tally`` needs the credential a refusal
+    charged, ``capacity.measure`` needs the model a member was STARTED with, and
+    both used to walk ``wave.runs()`` and ``wave.load_state`` themselves. On a
+    tick that had both settings on, that join was resolved four times (measured
+    2026-12-06); one walk hands the same dict to both decisions.
     """
     out: dict = {}
     for run in wave.runs():
         for tid, a in (wave.load_state(run).get("agents") or {}).items():
             task = a.get("task") if isinstance(a.get("task"), dict) else {}
-            out[(run, tid)] = {"provider": str(task.get("provider") or ""),
-                               "key": str(a.get("key") or "")}
+            out[(run, tid)] = {
+                f: str((a if f == "key" else task).get(f) or "") for f in fields}
     return out
 
 
@@ -211,7 +223,12 @@ def member_records(since: float, until: float) -> list[dict]:
     """
     from delfin.agent import turn_metrics as tm
     root = Path(getattr(tm, "_DIR"))
-    _runs = {run for run, _tid in _member_index()}
+    # The run NAMES, not the members: ``wave.runs()`` reads a directory listing,
+    # while ``member_index()`` reads every run's state.json for fields this
+    # filter does not use. Asking for the index here cost one state read per run
+    # on a tick that then asked for the index again (measured, 2026-12-06: 14
+    # reads per run where 9 are the tick's own).
+    _runs = set(wave.runs())
     out: list[dict] = []
     try:
         files = list(root.glob("*.jsonl"))
@@ -299,6 +316,17 @@ def kind_of(entry: dict, slow_ms: float) -> str:
     return "slow" if ttft_ms >= slow_ms else ""
 
 
+def member_of(entry: dict, index: dict) -> dict:
+    """``index`` entry for the member one record was written by, or ``{}``.
+
+    The join key ``(workflow_id, subagent_name)`` was spelled out in both
+    ``_tally`` and ``capacity.measure``; the record's own fields win over the
+    state's, so a member that ended during the interval still resolves.
+    """
+    return index.get((str(entry.get("workflow_id") or ""),
+                      str(entry.get("subagent_name") or "")), {})
+
+
 def _tally(entries: list[dict], index: dict, slow_ms: float) -> tuple[dict, dict, dict]:
     """Count the three signals overall, per provider and per key."""
     counts = {"stall": 0, "slow": 0, "rate_limit": 0}
@@ -309,8 +337,7 @@ def _tally(entries: list[dict], index: dict, slow_ms: float) -> tuple[dict, dict
         if not kind:
             continue
         counts[kind] += 1
-        who = index.get((str(e.get("workflow_id") or ""),
-                         str(e.get("subagent_name") or "")), {})
+        who = member_of(e, index)
         provider = str(e.get("provider") or who.get("provider") or "unknown")
         key = str(who.get("key") or "")
         for bucket, name in ((by_provider, provider), (by_key, key)):
@@ -370,13 +397,17 @@ def _step_size(n: int) -> int:
 
 
 def step(lim: dict, *, outside: str = "", live: list[dict] | None = None,
-         host: tuple | None = None, now: float | None = None) -> dict:
+         host: tuple | None = None, now: float | None = None,
+         index: dict | None = None) -> dict:
     """One decision, at most every ``interval_s``; the tick's call.
 
     ``lim`` is the guard's limits (its envelope is the ceiling here too),
     ``outside`` what ``guard.outside_envelope()`` answered this tick, and
     ``live``/``host`` the member list and host readings it already took, so
     the decision and the guard read the same numbers in the same pass.
+    ``index`` is the member join this tick already resolved, when the guard
+    passes the same one to the per-model decision beside this one -- two
+    consumers, one walk of every run's state.
     """
     cfg = wave.settings()
     auto = config(cfg)
@@ -397,7 +428,8 @@ def step(lim: dict, *, outside: str = "", live: list[dict] | None = None,
     since = last if last else now - every
     entries = member_records(since, now)
     slow_ms = float(auto["slow_s"]) * 1000.0
-    counts, by_provider, by_key = _tally(entries, _member_index(), slow_ms)
+    counts, by_provider, by_key = _tally(
+        entries, member_index() if index is None else index, slow_ms)
     bad = counts["stall"] + counts["slow"] + counts["rate_limit"]
     before = st.get("target")
     # The stored number is clamped here too: a person who lowered ``max``
@@ -489,4 +521,5 @@ def view(cfg: dict | None = None) -> dict:
 
 
 __all__ = ["audit_path", "ceiling", "config", "kind_of", "live_cap",
-           "member_records", "step", "target", "view"]
+           "member_index", "member_of", "member_records", "step", "target",
+           "view"]
