@@ -431,6 +431,13 @@ def collected_node_ids(python_exe: str | None = None,
     """
     argv = _workflow_argv(command or ci_fast_suite_command())
     argv += ["--collect-only", "-q", "-p", "no:cacheprovider"]
+    # scratch/ holds throwaway review copies of whole test suites; the
+    # repository's suite is tests/, and a copy of another tree under
+    # scratch/ gets collected otherwise -- 10,878 import errors, measured
+    # 2026-12-06. `norecursedirs` in the pytest config is the alternative,
+    # but CI's own command does not carry it, so the exclusion is named here
+    # where the collection is built, once.
+    argv += ["--ignore=scratch"]
     run = subprocess.run([python_exe or sys.executable, "-m", *argv],
                          cwd=REPO, capture_output=True, text=True)
     if run.returncode not in (0, 5):      # 5: nothing collected

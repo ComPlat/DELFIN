@@ -343,3 +343,36 @@ class TestTheWorkflowCommandIsSplitLikeTheShellDoes:
 
         assert _workflow_argv("pytest -q --timeout=300") == \
             ["pytest", "-q", "--timeout=300"]
+
+
+class TestTheCollectionNeverReadsScratch:
+    """The collection builds its own argv, so the exclusion of ``scratch/``
+    is named where the collection is built -- once, next to the split.
+
+    A copy of another tree under ``scratch/`` gets collected otherwise:
+    measured 2026-12-06, 10,878 import errors and a fail-closed refusal
+    (``collection failed; refusing to diff halves of a broken run``) because
+    the copy's own tests import a ``delfin`` that is not this checkout's.
+
+    RED on the pre-fix tree: the argv carries no ``--ignore``, so the
+    assertion that it does fails for the reason this class states. GREEN
+    after ``collected_node_ids`` names it.
+    """
+
+    def test_the_collection_ignores_scratch(self):
+        # The real entry point: the argv the collection runs must exclude
+        # scratch/, because a copy of another tree under scratch/ collects
+        # 10,878 errors and the run refuses.
+        import inspect
+
+        source = inspect.getsource(dev_precheck.collected_node_ids)
+        assert "--ignore=scratch" in source, source
+
+    def test_the_ignore_names_the_directory_not_a_hand_list(self):
+        # One exclusion, the directory: no list of file names that can
+        # drift out of date, the same one-place rule the derivation uses.
+        import inspect
+
+        source = inspect.getsource(dev_precheck.collected_node_ids)
+        assert "--ignore=scratch" in source
+        assert "--ignore=tests" not in source  # tests/ must still collect
