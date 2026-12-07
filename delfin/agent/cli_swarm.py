@@ -482,6 +482,13 @@ def _cmd_wave(args: argparse.Namespace) -> int:
         return 0
     if verb == "land-pcov":
         return _cmd_land_pcov(args)
+    if verb == "review-recall":
+        # The a1 verb was removed: it called review_recall.run/decision, a
+        # second scorer API this module no longer carries. The `recall` verb
+        # drives the one scorer that landed (review_recall.main --check).
+        print("review-recall was removed; use: delfin-agent swarm wave recall --check [MODEL ...]",
+              file=sys.stderr)
+        return 2
     if verb == "start":
         try:
             tasks = json.loads(Path(args.tasks).read_text())

@@ -372,10 +372,11 @@ def reviewer_brief(key: str, *, run: str, land_ref: str, base: str) -> str:
     text to a model answering a corpus case, so what it measures is the
     instruction the wave actually issues and not a description of it.
 
-    ``key`` selects the reviewer's focus from :data:`REVIEW_FOCUS`; ``base`` is
-    the branch the bundle is reviewed against and the only thing filled into
-    that focus text. A key the wave does not run is a :class:`wave.WaveError`,
-    so a measurement cannot silently score a role that does not exist.
+    ``key`` selects the reviewer's focus from :data:`REVIEW_FOCUS`; ``base``
+    is the branch the bundle is reviewed against and the only thing filled
+    into that focus text. A key the wave does not run is a
+    :class:`wave.WaveError`, so a measurement cannot silently score a role
+    that does not exist.
     """
     text = REVIEW_FOCUS.get(key)
     if text is None:
@@ -570,7 +571,7 @@ THE LANDING RULES -- each one is a landing that measured its absence:
                           **m(reviewer), "after": [f"{land_ref}.final"],
                           "collect": [land_ref, *finals],
                           "no_realrun": True, "land": "none",
-                          "brief": reviewer_brief(key, run=run, land_ref=land_ref, base=base)})
+                        "brief": reviewer_brief(key, run=run, land_ref=land_ref, base=base)})
     if "fix" in stages and revs:
         tasks.append({"id": "zz-fix", "base": f"wave/{land_ref}", "seconds": 14400, "turns": 200,
                       **m(fixer), "after": revs, "collect": [land_ref] + revs,

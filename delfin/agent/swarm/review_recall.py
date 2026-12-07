@@ -293,8 +293,8 @@ def main(argv=None, out=print) -> int:
     """
     argv = list(sys.argv[1:] if argv is None else argv)
     if "--check" not in argv:
-        out("usage: --check [--corpus DIR] [MODEL ...]  measure each "
-            "reviewer role's recall")
+        out("usage: --check [--corpus DIR] [--corpus-module NAME] [MODEL ...]  "
+            "measure each reviewer role's recall")
         return 2
     # --corpus DIR points at an external corpus (scratch/extract_corpus.py
     # --write); its cases go through the SAME measure() path as the shipped
@@ -309,6 +309,37 @@ def main(argv=None, out=print) -> int:
             cases = load_corpus(argv[i + 1])
         except (OSError, ValueError, KeyError) as exc:
             out(f"--corpus refused: {exc}")
+            return 2
+        argv = argv[:i] + argv[i + 2:]
+    if "--corpus-module" in argv:
+        # The stored 21-defect corpus (delfin/agent/swarm/review_defects.py,
+        # from the 2026-12-06 deep reviews). Each item's diff is materialised
+        # from git (base..commit) into a temp file so it reaches the SAME
+        # measure() path as a --corpus directory -- one scorer, every corpus.
+        i = argv.index("--corpus-module")
+        if i + 1 >= len(argv):
+            out("--corpus-module needs a module name")
+            return 2
+        try:
+            import subprocess
+            import tempfile
+            from pathlib import Path
+
+            from . import review_defects as corpus_mod
+            tmpdir = tempfile.mkdtemp(prefix="rcal-corpus-")
+            cases = []
+            for d in corpus_mod.defects():
+                diff = subprocess.run(
+                    ["git", "diff", d["base"], d["commit"]],
+                    capture_output=True, text=True, check=True).stdout
+                path = Path(tmpdir) / f"{d['id']}.diff"
+                path.write_text(diff)
+                cases.append({"id": d["id"], "diff": str(path.resolve()),
+                              "base_sha": d["base"], "expect": "refuse",
+                              "expect_files": list(d["files"]),
+                              "expect_claim": list(d["mechanisms"])})
+        except (ImportError, KeyError, ValueError) as exc:
+            out(f"--corpus-module refused: {exc}")
             return 2
         argv = argv[:i] + argv[i + 2:]
     models = [a for a in argv[argv.index("--check") + 1:] if not a.startswith("-")]
