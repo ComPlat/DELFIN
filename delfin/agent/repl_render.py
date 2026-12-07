@@ -172,22 +172,26 @@ def strip_control(text: str) -> str:
 
 # Characters that occupy no width but still steer what is read: the
 # bidirectional overrides and isolates (an RLO reorders the line it is in, so
-# `\u202egnp.exe` shows as `exe.png`), the joiners and the invisible
-# operators, and the BOM. `str.isprintable()` says False for most of these,
-# but not for the ones that matter most -- U+202E reports True -- so they are
-# named, and each one is shown as its own escape.
+# `\u202egnp.exe` shows as `exe.png`), the joiners, the invisible operators,
+# the fillers and blanks a script can hide in, and the combining marks.
+# `str.isprintable()` says False for every entry here -- measured, each one --
+# which is why each is named: the filter below would otherwise pass it as
+# visible. The characters `isprintable()` passes and still occupy no width
+# (U+3164, U+115F, U+2800, and the Mn combining marks, e.g. U+0301) are
+# named here too, so the escape decides, not the platform's printing filter.
 _INVISIBLE = {
-    0x00AD: r"\u00AD", 0x061C: r"\u061C", 0x180E: r"\u180E",
-    0x200B: r"\u200B", 0x200C: r"\u200C", 0x200D: r"\u200D",
-    0x200E: r"\u200E", 0x200F: r"\u200F", 0x202A: r"\u202A",
-    0x202B: r"\u202B", 0x202C: r"\u202C", 0x202D: r"\u202D",
-    0x202E: r"\u202E", 0x2066: r"\u2066", 0x2067: r"\u2067",
-    0x2068: r"\u2068", 0x2069: r"\u2069", 0xFEFF: r"\uFEFF",
+    0x00AD: r"\u00AD", 0x034F: r"\u034F", 0x061C: r"\u061C", 0x115F: r"\u115F",
+    0x17B4: r"\u17B4", 0x180E: r"\u180E", 0x200B: r"\u200B", 0x200C: r"\u200C",
+    0x200D: r"\u200D", 0x200E: r"\u200E", 0x200F: r"\u200F", 0x202A: r"\u202A",
+    0x202B: r"\u202B", 0x202C: r"\u202C", 0x202D: r"\u202D", 0x202E: r"\u202E",
+    0x2060: r"\u2060", 0x2066: r"\u2066", 0x2067: r"\u2067", 0x2068: r"\u2068",
+    0x2069: r"\u2069", 0x2800: r"\u2800", 0x3164: r"\u3164", 0xFEFF: r"\uFEFF",
 }
 #: ``\t`` and ``\r`` are C0 and no wider than a space, so the generic branch
 #: below would show them as ``\x09`` / ``\x0d``; the short spellings are what
-#: a person recognises in a command.
-_SHOWN_CONTROLS = {"\t": r"\t", "\r": r"\r", "\n": r"\n"}
+#: a person recognises in a command. "\n" is absent: a line break is handled
+#: before this table is consulted, so an entry here could never be reached.
+_SHOWN_CONTROLS = {"\t": r"\t", "\r": r"\r"}
 
 
 def visible_escapes(text: str) -> str:
@@ -200,20 +204,34 @@ def visible_escapes(text: str) -> str:
     the bidirectional overrides each become a backslash escape
     (``\\x1b[2K``, ``\\t``, ``\\u200D``, ``\\u202E``) and nothing is deleted.
     Spaces stay spaces: they are what makes a command readable.
+
+    The backslash itself is escaped first, so the spelling of an escape
+    never reads as the escape: ``a`` + backslash + ``t`` shows ``a\\\\t``,
+    and a TAB shows ``a\\t`` -- one spelling per character, and a person
+    can tell a filename that carries the two characters ``\\t`` from one
+    that carries a TAB.
     """
     out: list[str] = []
+    import unicodedata
     for ch in str(text or ""):
         code = ord(ch)
         if ch in ("\n",):
             out.append(ch)                     # a line break is a line break
+        elif ch == "\\":
+            out.append("\\\\")                  # the spelling of an escape
         elif ch in _SHOWN_CONTROLS:
             out.append(_SHOWN_CONTROLS[ch])
         elif code in _INVISIBLE:
             out.append(_INVISIBLE[code])
+        elif unicodedata.category(ch) == "Mn":
+            # a combining mark: occupies no width, steers what is read.
+            out.append(f"\\u{code:04x}")
         elif ch == " " or ch.isprintable():
             out.append(ch)
         elif code < 0x100:
             out.append(f"\\x{code:02x}")
+        elif code > 0xFFFF:
+            out.append(f"\\U{code:08x}")
         else:
             out.append(f"\\u{code:04x}")
     return "".join(out)
@@ -240,12 +258,10 @@ def render_run_command(command: str) -> str:
     word cannot be lost to an ellipsis.
 
     Output: the command text, ``$ `` never included -- each surface prefixes
-    what it shows. Empty input is ``""``.
+    what it shows. Empty input is ``""`` -- ``visible_escapes("")`` already
+    answers ``""``, so there is no separate empty-guard here to maintain.
     """
-    text = str(command or "")
-    if not text:
-        return ""
-    return visible_escapes(text)
+    return visible_escapes(str(command or ""))
 
 
 def truncate_middle(text: str, width: int) -> str:

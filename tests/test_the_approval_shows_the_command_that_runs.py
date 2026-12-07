@@ -6,9 +6,9 @@ The approval text was built by putting the command string into a prompt with
 * a carriage return and an ANSI sequence were STRIPPED
   (``repl_render.strip_control``), so ``true`` + CR + a second command showed
   as ``truegit stash pop`` -- one line, and the second command invisible;
-* a zero-width joiner, a zero-width space and a right-to-left override pass
-  ``isprintable()`` and survived unchanged, so a name could read differently
-  from the one that runs;
+* a zero-width joiner, a zero-width space and a right-to-left override are
+  each escaped (``isprintable()`` says False for every one -- measured), so
+  a name can no longer read differently from the one that runs;
 * ``approval_answers.preview_line`` -- what ``delfin-agent approvals ls``
   shows -- took the command's FIRST word group only and collapsed every line
   with ``" ".join(split())``, so a second line became part of the first
