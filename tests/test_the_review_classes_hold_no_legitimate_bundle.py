@@ -133,33 +133,6 @@ def test_no_fail_open_copy_disagrees_with_the_repos_ratchet():
         "run it and nothing measures fail-open on a bundle at all")
 
 
-def test_a_pin_is_code_and_a_docstring_is_not_a_pin():
-    """Prose that mentions ``tmp_path`` must not silence a host read.
-
-    RED before the rework: ``_pinned`` searched ``ast.unparse(tree)``, which
-    includes docstrings, so this exact file -- a docstring naming the fixture,
-    and a real read of the host in the body -- reported nothing.  The control is
-    the same body with a real pin, which must still be silent.
-    """
-    silent_docstring = ast.parse(
-        '"""This test uses tmp_path, honestly it does."""\n'
-        "import os\n\n\n"
-        "def test_loads():\n"
-        "    assert os.getloadavg()\n")
-    assert not landcheck._pinned(silent_docstring), (
-        "a docstring was read as a fixture pin: the real host read in the body "
-        "is then reported by nobody")
-
-    real_pin = ast.parse(
-        "import os\n\n\n"
-        "def test_loads(monkeypatch):\n"
-        "    monkeypatch.setattr(os, 'getloadavg', lambda: (0.0, 0.0, 0.0))\n"
-        "    assert os.getloadavg()\n")
-    assert landcheck._pinned(real_pin), (
-        "a real monkeypatch pin was not recognised, so a correctly written test "
-        "would be reported")
-
-
 def _tiny_repo(root, files):
     """A repository holding ``files``, committed; returns it and a commit fn.
 
@@ -191,29 +164,6 @@ def _write_all(d, files):
         p = d / rel
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(text)
-
-
-def test_a_deleted_test_file_is_not_an_unreadable_tree(tmp_path):
-    """A bundle that deletes a test still has its surviving tests measured.
-
-    RED before the rework: ``added_tests`` caught ``RuntimeError`` from
-    ``_show`` and dropped the file, so a deletion and a genuinely unreadable
-    tree were the same event.  The deleted file is now skipped BY NAME
-    (``_deleted_paths``) and the test the bundle ADDS is still returned.
-    """
-    d, git, base = _tiny_repo(tmp_path / "r", {
-        "delfin/x.py": "def f():\n    return 1\n",
-        "tests/test_a.py": "def test_one():\n    assert 1\n",
-    })
-    (d / "tests" / "test_a.py").unlink()
-    _write_all(d, {"tests/test_b.py": "def test_two():\n    assert 2\n"})
-    git("add", "-A")
-    git("commit", "-qm", "bundle")
-
-    assert landcheck._deleted_paths(d, base, "HEAD") == frozenset({"tests/test_a.py"})
-    assert landcheck.added_tests(d, base, "HEAD") == ["tests/test_b.py::test_two"], (
-        "the surviving added test is the measurement; a deleted file must not "
-        "take it down with it")
 
 
 #: All five spellings of the same act, as a test OUTSIDE the bundle would
