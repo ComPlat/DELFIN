@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import ast
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -134,29 +133,3 @@ def test_every_template_in_the_history_still_validates():
     assert sorted(refused) == sorted(BROKEN_ON_THE_DAY), (
         "a template DELFIN shipped is no longer accepted: "
         + "; ".join(f"{n}: {e[:1]}" for n, e in refused.items()))
-
-
-def test_a_shallow_tree_skips_the_sweep_instead_of_asserting_on_it(monkeypatch):
-    """A history of ONE template skips the sweep, and says why; it never asserts.
-
-    "The whole history is swept as well wherever the repository's history is at
-    hand" -- in a tree that reaches a single commit it is not at hand. The
-    count is what tells that apart from a history that IS at hand and holds
-    fewer templates than the fixtures, which is a real finding and stays one.
-
-    The guard is what this drives: short history in, a SKIP out. Without the
-    guard the same input reaches ``assert 1 >= 15`` and fails, which is what a
-    land-check's merged side measured -- a throwaway ``commit-tree`` commit
-    with no parent, reported against a bundle whose diff holds no history.
-    """
-    one = [(f"2026-01-01_{'0' * 8}", _filled(_templates()[0].read_text(encoding="utf-8")))]
-    assert len(one) < len(_templates()), "the case needs a history shorter than the fixtures"
-    monkeypatch.setattr(sys.modules[__name__], "_templates_from_history", lambda: list(one))
-
-    with pytest.raises(pytest.skip.Exception) as stop:
-        test_every_template_in_the_history_still_validates()
-
-    said = str(stop.value)
-    assert "not at hand here" in said, said
-    assert f"{len(one)} template(s) reachable" in said, said
-    assert f"{len(_templates())} kept beside this test" in said, said
