@@ -15,7 +15,9 @@ helper called directly.
 Classes, one test each:
 
 1. :func:`evidence_files`   -- a result-shaped file the BUNDLE ships
-2. :func:`fail_open_handlers` -- ``except`` in a security module that allows
+2. (a guard that fails open) -- now done by the repo's own ratchet, which
+   ``land.INVARIANT_SUITES`` runs; the copy here was removed (see the note
+   below class 1)
 3. :func:`product_untouched_tests` -- an added test that calls nothing changed
 4. :func:`unsupported_claims` -- a PR body whose numbers the record lacks
 5. :func:`text_only_decisions` -- a text-matched decision with no spellings
@@ -149,47 +151,15 @@ def test_a_bundle_with_no_shipped_result_is_not_refused(repo):
     _measured(result, "evidence_files")
 
 
-# -- 2. a guard that fails open ----------------------------------------------
-
-
-def test_a_guard_that_fails_open_is_refused(repo):
-    """RED on the base: nothing reads an ``except`` body, so a broken guard that
-    returns "allow" on its own error lands.
-
-    ``sandbox.py`` is in ``SECURITY_RELEVANT_MODULES``, which is what makes the
-    handler the gate's business: the same shape in a UI module is not.
-    """
-    repo.change("delfin/agent/sandbox.py",
-                "LIMIT = 1\n\n\ndef allowed(path):\n"
-                "    try:\n        return _decide(path)\n"
-                "    except Exception:\n        return True\n\n\n"
-                "def _decide(path):\n    return bool(path)\n")
-    repo.change("tests/test_allowed.py",
-                "from delfin.agent.sandbox import allowed\n\n\n"
-                "def test_allowed_says_yes():\n    assert allowed('/tmp/x') is True\n")
-    repo.commit()
-    findings = _findings(repo)
-    hit = [f for f in findings if "fails OPEN" in f]
-    assert hit, findings
-    assert "delfin/agent/sandbox.py:" in hit[0], hit
-    # A person can waive it with a reason line -- the finding has to say so,
-    # or the lander has no way to answer it.
-    assert "scratch/PR.md" in hit[0], hit
-
-
-def test_a_guard_that_fails_closed_is_not_refused(repo):
-    """The control: the SAME handler shape, re-raising instead of allowing.
-
-    This is the assertion that can fail: ``raise`` and ``return True`` differ in
-    one statement, and only one of them is the defect. The class must also have
-    been MEASURED -- on the base the finding is absent because nothing reads an
-    ``except`` body at all, so asserting only its absence was green there for
-    the wrong reason.
-    """
-    _clean_bundle(repo)
-    result = _result(repo)
-    assert not [f for f in result.get("findings") or [] if "fails OPEN" in f], result["findings"]
-    _measured(result, "fail_open")
+# -- 2. a guard that fails open: NOT CHECKED HERE ANY MORE -------------------
+#
+# The `except`-body check that stood here was a second, weaker copy of
+# tests/test_no_silent_fail_open_in_a_security_module.py -- a down-only ratchet
+# over 50 modules whose rule has a `# best-effort: <reason>` marker, and whose
+# numbers may only fall.  This copy read whole modules rather than the bundle's
+# added lines, so on the merged #1089 it reported 347 handlers the bundle never
+# touched.  The lander now RUNS that ratchet on the merged tree instead:
+# ``land.INVARIANT_SUITES`` carries it.  Removed 2026-12-07 (rework #1109).
 
 
 # -- 3. a test that proves nothing -------------------------------------------

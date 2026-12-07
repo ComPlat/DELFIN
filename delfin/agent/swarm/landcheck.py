@@ -1074,117 +1074,6 @@ VERDICT_NAME = re.compile(
 #: ``tests/`` named like a result is the same act one directory over.
 EVIDENCE_DIRS = ("scratch/", "tests/", "tests/fixtures/")
 
-#: The value an ``except`` handler returns when it fails OPEN: the caller sees
-#: "allowed", "nothing to report", "no findings". ``pass`` alone is not on this
-#: list; a handler whose body is only ``pass`` fails open just as hard, and it
-#: is caught by :func:`_handler_falls_through` instead.
-_ALLOW_SHAPED: tuple = (True, "", None, "allow", "allowed", "ok", "pass")
-
-
-def _drops_to_allow(node, depth: int = 0) -> bool:
-    """Whether ``node``'s own body hands an allow-shaped value back to its caller.
-
-    Recursive over ``if``/``else`` and ``try``/``finally`` so that the three
-    ordinary ways of writing the bug are all seen: ``return True``,
-    ``return "" if ... else False``, and ``try: ... finally: return None``.
-    A ``raise`` is the opposite -- it fails closed -- and is not followed.
-    """
-    if depth > 8 or node is None:
-        return False
-    if isinstance(node, ast.Return):
-        return isinstance(node.value, ast.Constant) and node.value.value in _ALLOW_SHAPED
-    for field in ("body", "orelse", "finalbody"):
-        for child in getattr(node, field, None) or []:
-            if _drops_to_allow(child, depth + 1):
-                return True
-    if isinstance(node, ast.If):
-        return _drops_to_allow(node.test, depth + 1)
-    return False
-
-
-def _handler_falls_through(handler, func) -> bool:
-    """Whether an ``except`` handler leaves the function on its normal path.
-
-    An ``except`` whose body is only ``pass`` (or only a logging call) does not
-    decide anything: the function keeps going and whatever the next statement
-    allows is now an ALLOW decided by an error. A handler that ends in
-    ``raise`` -- bare or re-raised -- fails closed and is what the security
-    modules are supposed to do.
-    """
-    body = list(handler.body)
-    # A handler that ends the call -- ``return``, ``raise``, ``break``,
-    # ``continue`` -- does not reach the code after it, so nothing later in the
-    # function is allowed BY THE ERROR. (Measured on the three real landers: a
-    # first version treated every such handler as a fall-through and reported
-    # 97 and 32 findings, nearly all of them ``return (None, 'reason')`` -- the
-    # fail-CLOSED shape, named as the defect. A check that cries wolf on the
-    # correct pattern is worse than no check: nobody reads 97 findings.)
-    if body and isinstance(body[-1], (ast.Return, ast.Raise, ast.Break,
-                                      ast.Continue)):
-        return False
-    for stmt in body:
-        if isinstance(stmt, (ast.Pass, ast.Expr)):
-            # ``pass`` or a note (log/print): no decision, the function goes on.
-            continue
-        # Anything else is a real statement: it either decides inside the
-        # handler or ends it, and neither is the fall-through this looks for.
-        return False
-    # ``pass`` everywhere, or notes only: the function continues past the
-    # handler. Narrow handlers (``except OSError``) are let through here and
-    # caught by the caller's bare-handler rule only when they allow too.
-    return True
-
-
-def fail_open_handlers(wt, base: str, rev: str = "HEAD") -> list[dict]:
-    """Class 2: ``except`` handlers in changed security-relevant modules.
-
-    Input: the worktree, its base, the bundle's tip. Output: one dict per
-    handler that fails OPEN -- ``{file, line, kind, handler}``, ``kind`` "allow"
-    for a body that returns an allow-shaped value and "pass" for one that
-    leaves the function on its normal path (``pass``, a log line, or a
-    ``return`` of nothing at all in a function whose next statement allows).
-
-    Only modules in :data:`SECURITY_RELEVANT_MODULES` are read: in a UI module a
-    ``return ""`` on a failed decode is not a decision, and reporting it would
-    bury the ones that are.
-
-    AST, not grep: the text ``except Exception:`` appears in this module and in
-    a dozen correct ones, and the question is only ever what the body does.
-    A file that cannot be parsed RAISES (``SyntaxError``) -- an unreadable
-    security module is not a module that passed.
-    """
-    out: list[dict] = []
-    for path in product_files(wt, base, rev):
-        if not _security_relevant(path):
-            continue
-        data = _source(wt, path, rev)
-        try:
-            tree = ast.parse(data.decode("utf-8", "surrogateescape"), filename=path)
-        except SyntaxError as exc:
-            raise RuntimeError(f"{path} cannot be parsed to look for a fail-open "
-                               f"handler ({exc})")
-        for func in ast.walk(tree):
-            if not isinstance(func, _TEST_DEF + (ast.Lambda,)):
-                continue
-            handlers = [n for n in ast.walk(func) if isinstance(n, ast.ExceptHandler)]
-            for h in handlers:
-                if _drops_to_allow(h):
-                    out.append({"file": path, "line": h.lineno, "kind": "allow",
-                                "handler": _handler_text(h)})
-                elif _handler_falls_through(h, func):
-                    out.append({"file": path, "line": h.lineno, "kind": "pass",
-                                "handler": _handler_text(h)})
-    return sorted(out, key=lambda d: (d["file"], d["line"], d["kind"]))
-
-
-def _handler_text(handler) -> str:
-    """The handler's source, one line, for a person to read in the finding."""
-    try:
-        return ast.unparse(handler)[:160]
-    except Exception:
-        return f"except at line {handler.lineno}"
-
-
 #: Calls that read THIS machine rather than DELFIN. ``os.getloadavg``/``/proc``
 #: are the load of the host the test runs on; a bare ``socket`` connection
 #: reaches a service; ``Path.home()`` is one developer's disk. A test may use
@@ -1582,11 +1471,6 @@ def blocking_findings(result: dict) -> list[str]:
         out.append(f"the bundle ships its own evidence ({f['file']}): "
                    + (f"read by {f['detail']}" if f.get("detail")
                       else "a result-shaped file the bundle writes, not the harness"))
-    for f in result.get("fail_open") or []:
-        out.append(f"a guard fails OPEN: {f['file']}:{f['line']} "
-                   f"({f['kind']}) {f.get('handler', '')} -- an error there "
-                   f"allows what the guard exists to refuse; a person may waive "
-                   f"it with a reason line in scratch/PR.md")
     for f in result.get("untouched_tests") or []:
         if f["kind"] == "machine":
             out.append(f"{f['file']}:{f['line']} reads the live machine with no "
@@ -1712,7 +1596,7 @@ def run(wt, base: str = "origin/main", *, run: str = "", tid: str = "",
                     "head": _head(wt), "config_files": config_paths(wt, at),
                     "removed_invariants": removed_invariants(wt, at),
                     "duty_failures": 0,
-                    "evidence_files": [], "fail_open": [],
+                    "evidence_files": [],
                     "untouched_tests": [], "claims": [], "text_only": [],
                     "classes_not_measured": []}
     # The five review classes, measured HERE -- before the cage is consulted and
@@ -1722,7 +1606,6 @@ def run(wt, base: str = "origin/main", *, run: str = "", tid: str = "",
     # Each is fail-closed: a check that raises becomes ``classes_not_measured``,
     # which ``blocking_findings`` reports as NOT MEASURED, never as clean.
     for key, fn in (("evidence_files", lambda: evidence_files(wt, at)),
-                    ("fail_open", lambda: fail_open_handlers(wt, at)),
                     ("untouched_tests", lambda: product_untouched_tests(wt, at)),
                     ("text_only", lambda: text_only_decisions(wt, at))):
         try:
