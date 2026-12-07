@@ -145,24 +145,32 @@ def test_provider_name_comparisons_do_not_grow():
     assert sites, "the census found no provider comparison at all -- it broke"
 
 
-@pytest.mark.parametrize("module_name, attribute, expected", [
-    ("delfin.agent.boundaries", "GATED_PROVIDERS",
-     ("kit", "openai", "ollama")),
-    ("delfin.agent.response_cache", "LITELLM_PROVIDERS", ("kit", "blablador")),
-    ("delfin.agent.model_routing", "_PROVIDER_TIERS",
-     ("kit", "openai", "claude", "ollama")),
-    ("delfin.agent.model_setup", "KEYED_PROVIDERS",
-     (("KIT_TOOLBOX_API_KEY", "kit", "KIT Toolbox"),
-      ("OPENAI_API_KEY", "openai", "OpenAI"),
-      ("ANTHROPIC_API_KEY", "claude", "API"))),
-])
-def test_every_derived_list_agrees_with_the_table(module_name, attribute,
-                                                  expected):
-    """Each list a caller imports is the table's answer, in table order."""
+def test_every_derived_list_agrees_with_the_table():
+    """Each list a caller imports is the table's answer, in table order.
+
+    One function over every case rather than ``parametrize``: the land duty
+    derives added-test node ids from the ``def`` line (``landcheck.py:389``),
+    so a parametrized test yields an id with no ``[...]`` and matches no
+    collector -- "1 test(s) of the selection have no case in the report". A
+    plain loop keeps every case and stays one collectable id.
+    """
     import importlib
-    module = importlib.import_module(module_name)
-    derived = getattr(module, attribute)
-    assert tuple(derived) == expected
+    cases = [
+        ("delfin.agent.boundaries", "GATED_PROVIDERS",
+         ("kit", "openai", "ollama")),
+        ("delfin.agent.response_cache", "LITELLM_PROVIDERS",
+         ("kit", "blablador")),
+        ("delfin.agent.model_routing", "_PROVIDER_TIERS",
+         ("kit", "openai", "claude", "ollama")),
+        ("delfin.agent.model_setup", "KEYED_PROVIDERS",
+         (("KIT_TOOLBOX_API_KEY", "kit", "KIT Toolbox"),
+          ("OPENAI_API_KEY", "openai", "OpenAI"),
+          ("ANTHROPIC_API_KEY", "claude", "API"))),
+    ]
+    for module_name, attribute, expected in cases:
+        module = importlib.import_module(module_name)
+        derived = getattr(module, attribute)
+        assert tuple(derived) == expected, f"{module_name}.{attribute}"
 
 
 def test_the_key_map_answers_for_every_spelling_the_product_passes():
