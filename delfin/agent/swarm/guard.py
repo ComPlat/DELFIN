@@ -1266,7 +1266,14 @@ def remove_entry(sched=None) -> bool:
 UNIT = "delfin-wave-tick.service"
 
 
-def loop(every_s: float = 60, *, ticks: int = 0, sleep=time.sleep, log=print) -> int:
+def _say(line: str) -> None:
+    """One tick line, flushed: the loop's output is mostly read through a
+    pipe (``| tee``) or a log file, where print's block buffer held an hour
+    of lines and a live tick looked hung (field case 2026-12-07)."""
+    print(line, flush=True)
+
+
+def loop(every_s: float = 60, *, ticks: int = 0, sleep=time.sleep, log=_say) -> int:
     """Tick every ``every_s`` seconds, one line per tick; ``ticks`` > 0 ends
     after that many. A tick that raises is logged and the next one runs: the
     loop is the part that must not end. Returns the number of ticks run."""
