@@ -519,3 +519,78 @@ def test_a_corpus_module_whose_commit_is_missing_refuses(tmp_path):
                                    "probe_missing_commit", "m"]) == 2
     finally:
         del sys.modules["probe_missing_commit"]
+
+
+def test_a_run_limited_to_fewer_roles_costs_fewer_calls():
+    """``n_roles`` narrows the briefs BEFORE the cost is counted.
+
+    The input that fails without it: three diffs against four briefs is
+    ``3 x 4 x REVIEW_ATTEMPTS`` calls; limited to one role it is ``3 x 1 x
+    REVIEW_ATTEMPTS``.  A version that counted the briefs but sliced a copy
+    after the multiplication would report the four-role price for a one-role
+    run, which is the number a person decides against before paying.
+    """
+    diffs, briefs = ["d" * 100] * 3, ["b" * 50] * 4
+    one = review_recall.cost_estimate(diffs, briefs, n_roles=1)
+    all_ = review_recall.cost_estimate(diffs, briefs)
+    assert one["calls"] == 3 * 1 * land.REVIEW_ATTEMPTS
+    assert all_["calls"] == 3 * 4 * land.REVIEW_ATTEMPTS
+    assert one["calls"] < all_["calls"]
+    # And the prompt counted with it: one brief, not four.
+    from delfin.agent import prompt_loader
+    want = (sum(prompt_loader.estimate_tokens(d) for d in diffs) * 1
+            + prompt_loader.estimate_tokens(briefs[0]) * len(diffs))
+    assert one["prompt_tokens_total"] == want
+
+
+def test_a_corpus_module_with_no_name_reads_the_shipped_one():
+    """``--corpus-module`` followed by no NAME (or by another option) defaults.
+
+    Measured contract, three inputs: bare at the end of argv, followed by
+    another option, and followed by a plain word.  The first two load the
+    shipped ``review_defects`` (20 defects, 6 sound controls); the third takes
+    the plain word AS the module name, which is what ``--corpus-module NAME``
+    means and why a missing NAME must not read past the end of argv.
+
+    Fails without the bounds check: a version that took ``argv[i + 1]``
+    unconditionally raises ``IndexError`` on the bare form instead of loading
+    the default -- and IndexError is not a refusal a script can read.
+    """
+    for argv in (["--check", "--corpus-module"],
+                 ["--check", "--corpus-module", "--corpus"]):
+        lines = []
+        assert review_recall.main(argv, out=lines.append) == 2
+        assert any("review_defects: 26 case(s)" in line for line in lines), lines
+
+    # A plain word IS the module name, so an unknown one is refused by name.
+    lines = []
+    assert review_recall.main(["--check", "--corpus-module", "NO_S_MODULE"],
+                              out=lines.append) == 2
+    assert any("NO_S_MODULE" in line for line in lines), lines
+
+
+def test_a_corpus_module_that_lists_nothing_refuses_rather_than_scoring_zero():
+    """An empty population is a refusal, not a perfect score.
+
+    The input: a module whose ``defects()`` and ``controls()`` are both empty.
+    A version that dropped the raise would yield ``[]``, and every role would
+    then be scored 0/0 -- which ``decide`` reads as "nothing was missed", the
+    fail-open shape this module exists to avoid.
+    """
+    import sys
+    import types
+
+    empty = types.ModuleType("probe_empty_corpus")
+    empty.defects = lambda: []
+    empty.controls = lambda: []
+    empty.unresolved = lambda repo=None: []
+    sys.modules["probe_empty_corpus"] = empty
+    try:
+        with pytest.raises(ValueError) as err:
+            with review_recall.module_corpus("probe_empty_corpus"):
+                pass
+        assert "measures nothing" in str(err.value)
+        assert review_recall.main(["--check", "--corpus-module",
+                                   "probe_empty_corpus", "m"]) == 2
+    finally:
+        del sys.modules["probe_empty_corpus"]

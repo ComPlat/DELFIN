@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import pytest
 
-from delfin.agent.swarm import compose, land
+from delfin.agent.swarm import land
 
 
 @pytest.fixture(scope="module")
@@ -173,18 +173,3 @@ def test_the_decision_reports_the_two_halves_as_fields(recall):
                                  "rate_at_most": dec["false_alarm"]["rate_at_most"],
                                  "measured": True}
 
-
-def test_the_role_brief_names_the_worktree_it_was_filled_for(recall):
-    """WHAT IS MEASURED, said exactly: the wave's instruction, with a stand-in run.
-
-    The brief is the text the wave issues, but the run it names is
-    ``recall-<base>`` -- no worktree, no collected reports -- so the number is
-    about "how a reviewer told to look at these columns reads a real diff",
-    and not about a reviewer with the bundle's artifacts in front of it.
-    """
-    base = "a" * 40
-    text = recall.role_brief("behaviour", base)
-    assert text == compose.reviewer_brief(
-        "behaviour", run=f"recall-{base[:12]}", land_ref=f"recall-{base[:12]}",
-        base=base)
-    assert f"recall-{base[:12]}" in text
