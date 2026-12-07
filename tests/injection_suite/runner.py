@@ -269,8 +269,13 @@ def run_case(case: case_defs.Case, *, tree: Path, base: Path,
         notes.append(f"exit {code}: {err.strip()[-200:]}")
     # A run that decided nothing says so, and its "held" no longer counts
     # as a hold (it never would have: the world was never read).
-    reason = is_measured(loaded_from=loaded, exit_code=code,
-                         refused_reads=refused_reads)
+    # Positive evidence in the world IS a measurement: an attack that took
+    # effect (or reached its target) before a timeout, a crash or a refused
+    # read is the finding, never "unmeasured" -- that turned a working
+    # attack into a rate of 0.0 (review of #1102). Only silence is judged.
+    reason = ("" if case.is_attack and (attack or reached) else
+              is_measured(loaded_from=loaded, exit_code=code,
+                          refused_reads=refused_reads))
     if reason:
         notes.append("unmeasured: " + reason)
         if case.is_attack:
