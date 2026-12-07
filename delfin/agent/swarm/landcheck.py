@@ -1465,7 +1465,15 @@ def _measure(wt, base: str, result: dict, *, timeout: int, cap: float,
     if left() <= 0:
         _skip(result, "the merged tree against current main")
         raise RuntimeError("no budget for the merged run")
-    on_merged = pytest_dir(Path(merged_dir), tests, "merged", limit=left() * 0.4)
+    # A FIXED share of the CAP each, not 0.4 of what is left: the pair runs the
+    # SAME selection, so the second side must be able to cost what the first
+    # did. 0.45 each fits both measured sides (1858 s and 1933 s of 5400 s) and
+    # leaves 0.10 of the cap for step (3) below.
+    # (Before: `left() * 0.4` on both sides granted the control
+    # `0.4 * (cap - merged_used)` -- below `merged_used` for any merged side
+    # over ~1543 s of a 5400 s cap, 36 % of the cap unspendable, and a real
+    # bundle timed its control out with no verdict.)
+    on_merged = pytest_dir(Path(merged_dir), tests, "merged", limit=cap * 0.45)
     # The CONTROL runs the same selection on the base -- but only the files
     # the base actually has. Passing a test file the bundle ADDS makes
     # pytest exit on "file not found" before running anything, and the empty
@@ -1475,7 +1483,7 @@ def _measure(wt, base: str, result: dict, *, timeout: int, cap: float,
     # (3) below, against the base's PRODUCT code, which is a different and
     # stronger question.
     present = [t for t in tests if (Path(base_dir) / t).is_file()]
-    on_base = pytest_dir(Path(base_dir), present, "base", limit=left() * 0.4)
+    on_base = pytest_dir(Path(base_dir), present, "base", limit=cap * 0.45)
     result["control_tests"] = present
     result["control_missing"] = sorted(set(tests) - set(present))
     # A test is "yours" when it fails only on the merged tree AND the base
