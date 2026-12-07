@@ -136,6 +136,7 @@ Every mechanism the arms reached for already existed; found by
 | `landcheck.refresh_base` + `check_base` + `operator_repo` | **yes**, wrapped once as `resolve_base` | both duties share one validation; no new git call, no new ref grammar |
 | `land._realrun_rows` (via `proof_refusal`/`_probe_reached`) | **yes, by NOT duplicating** | the real-run half of `unsupported_claims` names the gate's own recorded rows; `proof_refusal` stays the only reader of a package's probe proof |
 | `member_files.read_text`, `quality.rev_blobs`, `land._is_test_module` | **yes** | the added-lines walk, the replayed-tip read, and evidence-file recognition all extend what exists |
+| `quality.export_rev` (:310) vs the new `quality.rev_blobs` (:342) | **not a copy** — the opposite direction | the duty flagged these as similar because both use `ls-tree --full-tree -z` and the `100644`/`100755` modes. `rev_blobs` is the PARSER, not a second writer: it takes one revision and returns `(path, bytes)` pairs, and `export_rev` was refactored to call it (`for rel, data in rev_blobs(repo, rev)` at :331). One `ls-tree` and one `cat-file` serve both, which is the deduplication, not a duplication. Nothing in `rev_blobs` writes a file, resolves a destination or guards a path leaving `dest` — all of that stayed in `export_rev`. |
 | `land.proof_refusal` | **no** | it answers a different question (did this package's own test run red on the base), not a class finding |
 
 The land stage compares every definition this PR adds with main's: the two
@@ -248,6 +249,57 @@ of them needs the console script: `python -c "import delfin.tools"` succeeds
 on the branch tree and on the extracted base tree, so the import crash that
 killed the old pair cannot reach these.
 
+## Test configuration this bundle changes
+
+One file: **`tests/conftest.py`**, +7 lines, in the `_isolate_subagent_state`
+autouse fixture — the only test-configuration file the diff touches (no
+`pytest.ini`, `.pytest.ini`, `.pytest.toml`, `tests/pytest.toml`, `setup.cfg`,
+`tox.ini`, or `[tool.pytest]` section of `pyproject.toml`).
+
+```diff
++    before = dict(sa.SUBAGENT_PRESETS)
+     yield
++    if sa.SUBAGENT_PRESETS != before:
++        sa._install_registry(before)
+```
+
+What it does: restores the subagent preset registry after a test that reloads
+it. It adds no hook, no `pytest_collection_modifyitems`, no report rewriting,
+no `-p`, and no marker — it cannot change how a failure is reported, only
+whether the NEXT test sees three presets instead of six. The land stage flags
+this file by class (a shipped conftest decides how failures are reported), so
+it is named here for a person to read rather than waived.
+
+## Suites run for this change, with their numbers
+
+On the finished tree, one command
+(`python3 -m pytest -q -p no:cacheprovider <the six files>`) →
+**104 passed, 1 failed in 50.76s**. The files are every suite that imports the
+modules this bundle changed, plus the invariant suites that scan the whole
+tree:
+
+```
+tests/test_a_bundle_names_what_main_already_has.py          (the Rule-L battery)
+tests/test_the_land_gate_cannot_be_final_without_a_clean_result.py
+tests/test_a_duty_that_found_findings_does_not_answer_ok.py  (added here)
+tests/test_the_review_classes_hold_no_legitimate_bundle.py
+tests/test_the_unmounted_ledger_points_at_live_code.py
+tests/test_no_personal_data_is_committed.py
+```
+
+The one failure is
+`test_a_run_that_stops_before_its_report_is_a_finding_not_a_crash`, and it is
+**pre-existing, not a regression**: run alone on the untouched base
+(`scratch/base-tree`) it fails the same way, with the same message. The cause
+is the sandbox, not the code — the test needs the cage, and bubblewrap cannot
+build a namespace here (`bwrap: ... Failed RTM_NEWADDR: Permission denied`).
+It will run where the cage exists, which is the stage and CI.
+
+The two tests this lander added are **red on the base by absence**: run
+against `scratch/base-tree`, pytest answers `file or directory not found` for
+`tests/test_a_duty_that_found_findings_does_not_answer_ok.py`, and on this
+branch the same two tests pass.
+
 ## What this branch has NOT proven
 
 - **The real runs show the change in a reading, not in an end-to-end duty.**
@@ -255,11 +307,30 @@ killed the old pair cannot reach these.
   change names (table above). They did not run the land stage, did not execute
   the duty and did not run a single test — so "the bundle behaves differently"
   is measured, "the duty passes" is not.
-- **The self-check duty has not run against this bundle yet.**
-  `scratch/landtest.json` now holds `{"base": "origin/land/w186"}`; the land
-  stage runs it caged, outside this process, on the bundle merged with the
-  current base and on the base as control. What is reported here is only what
-  this worktree measured itself.
+- **The self-check duty ran, found twelve blockers, and is fixed — but the
+  re-run is the stage's, not this worktree's.** `scratch/landtest/result.json`
+  (the stage's own run, outside this cage) answered `ok: False` with
+  `not_measured = "RuntimeError: notred: pytest exited 4"`. Every finding in it
+  traces to one of two defects, both in `landcheck.run` and both fixed here
+  (`a5d787012`), with two tests red-on-the-base by absence (`19bc0cdef`):
+
+  | the stage's finding | cause | what changed |
+  |---|---|---|
+  | 12 × "fails only once merged with current main" | `ok` started `True` and was only set `False` on the three early returns, so a duty with findings still answered `ok: True` | `result["ok"] = not result["findings"]`, after the waiver |
+  | "the duty's test run gave no verdict: pytest exited 4" — and, with it, `mutants_applied: 0` and no drift check | step 3 handed every added test to pytest as ONE selection; a bundle adding a module has tests the base cannot import | one FILE at a time; a file that cannot run is recorded in `not_measured` and the mutation gate and drift check still run |
+  | "ships test-run configuration (tests/conftest.py)" | true, by class | disclosed above for a person to read; it cannot change how a failure is reported |
+
+  The prior-art match (`quality.py::rev_blobs` vs `export_rev`) is answered
+  under `## Prior art`: `rev_blobs` is the parser `export_rev` now calls, not a
+  second writer.
+
+  **Not verified here:** whether the stage now passes. That run is the stage's
+  and its result is the record a person reads — this worktree can only show
+  that its own two suites are green and that the defects were real.
+  `test_a_run_that_stops_before_its_report_is_a_finding_not_a_crash` still
+  fails HERE because this sandbox cannot build the cage; it fails identically
+  on the untouched base (`scratch/base-tree`), so it is pre-existing and not a
+  regression of this bundle.
 - **The full suite is CI's.** `pytest -q -m "not slow"` did not run as one
   process here (the memory budget and one interpreter abort, above). The PR
   this branch becomes is where CI runs it.
