@@ -735,7 +735,11 @@ def test_the_app_builds_the_remote_command_from_plain_file_paths():
     assert "return $check + ' && ' + 'bash -ilc '" in body
     copy = re.search(r'^function Copy-ServerScripts\b.*?^\}', app, re.M | re.S).group(0)
     assert "'System32\\OpenSSH\\scp.exe'" in copy
-    assert "@('remote_bootstrap.sh','remote_launcher.py',($target + ':' + $version.Folder + '/'))" in copy
+    # Staged as .cache/delfin-launcher/<version>/ and copied recursively
+    # into the home folder, so it works before the folder exists there.
+    assert "@('-q','-r') + @(Get-SSHOptions 'Copy') + $identity + @((Join-Path $stage '.cache'),($target + ':'))" in copy
+    assert "foreach ($name in @('remote_bootstrap.sh','remote_launcher.py'))" in copy
+    assert "Remove-Item -LiteralPath $stage -Recurse -Force" in copy
     # The copy carries the same OpenSSH protections and the login key.
     assert "(Get-SSHOptions 'Copy') + $identity" in copy
     server = (_ROOT / 'remote_bootstrap.sh').read_text()

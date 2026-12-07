@@ -16,9 +16,12 @@ All app text, terminal messages and instructions are in English.
 1. One Windows OpenSSH connection checks the launcher's two server scripts
    (`remote_bootstrap.sh`, `remote_launcher.py`) in
    `~/.cache/delfin-launcher/<version>/` on the server and, when they are
-   there, runs the dashboard from them on that same connection. Only when they
-   are missing or differ (once per launcher version) does Windows `scp` copy
-   them there as plain files, and the dashboard connection opens once more.
+   there, runs the dashboard from them on that same connection. The first
+   start of a launcher version from this PC copies them first with Windows
+   `scp` as plain files (its own login), then starts; once the browser opens,
+   the PC notes that the server has them and later starts skip the copy. If a
+   start still finds them missing or changed, the app copies and connects once
+   more.
    Enter your password and OTP when the server requests them. The app does
    not store credentials or bypass MFA.
 2. DELFIN and its environment are discovered automatically. A verified existing
@@ -34,10 +37,11 @@ With **Remember login** (on by default) only the first connection to a server
 asks for the password; later connections log in with the remembered key.
 Without a key (first login, Remember login off, or a server that also requires
 a password/OTP for keys, such as a cluster with one-time codes), OpenSSH asks
-once per start. Only after a launcher update, when the server scripts are
-copied, does one start ask three times: the dashboard connection that finds
-no copy, the copy, and the dashboard connection again. The server can still request multiple
-authentication factors, retries or jump-host logins.
+once per start. Only the first start of a launcher version from this PC asks
+twice: the copy of the server scripts, then the dashboard connection. A
+one-time code works only once, so the second question needs the NEXT code.
+The SSH window comes to the front for these questions. The server can still
+request multiple authentication factors, retries or jump-host logins.
 Closing the browser does not close SSH or stop the dashboard.
 
 ## App, dashboard terminal and browser

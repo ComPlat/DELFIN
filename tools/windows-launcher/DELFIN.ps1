@@ -93,7 +93,7 @@ function Get-ScriptCheckCommand($version) {
     # different (the folder now exists, owner-only); it also prints
     # DELFIN_SCRIPTS_MISSING. Exit 11: no folder.
     # $1 is the folder below HOME, $2 and $3 the digests (hex only).
-    $checkScript = 'umask 077 && cd && mkdir -p $1 && cd $1 || exit 11; printf ''%s  %s\n'' $2 remote_bootstrap.sh $3 remote_launcher.py | sha256sum -c --status 2>/dev/null || { echo DELFIN_SCRIPTS_MISSING; exit 10; }'
+    $checkScript = 'umask 077 && cd && mkdir -p $1 && cd $1 || exit 11; chmod 700 . .. 2>/dev/null; printf ''%s  %s\n'' $2 remote_bootstrap.sh $3 remote_launcher.py | sha256sum -c --status 2>/dev/null || { echo DELFIN_SCRIPTS_MISSING; exit 10; }'
     if ($version.Folder -notmatch '^\.cache/delfin-launcher/[a-f0-9]{32}$' -or $version.Bootstrap -notmatch '^[a-f0-9]{64}$' -or $version.Launcher -notmatch '^[a-f0-9]{64}$') { throw 'Invalid launcher script version.' }
     return 'bash -c ' + (Shell-Quote $checkScript) + ' delfin ' + $version.Folder + ' ' + $version.Bootstrap + ' ' + $version.Launcher
 }
@@ -184,15 +184,33 @@ function Invoke-OpenSSH([string]$program, [string[]]$arguments) {
 function Update-WorkerControls {}
 $script:disconnectRequested = $false
 function Copy-ServerScripts([string]$target, [string[]]$identity, $version) {
-    # The start reported a missing or different copy (exit 10): the two
-    # scripts go over as plain files with Windows OpenSSH's scp, once per
-    # launcher version.
+    # The two scripts go over as plain files with Windows OpenSSH's scp,
+    # once per launcher version: before the first start from this PC with
+    # this version (Get-ScriptsKnownFile), or when a start reports a missing or
+    # different copy (exit 10). They are staged here as
+    # .cache/delfin-launcher/<version>/ and copied into the home folder
+    # recursively, so the copy works before that folder exists on the
+    # server; the start's check makes it owner-only.
     $scp = Join-Path $env:SystemRoot 'System32\OpenSSH\scp.exe'
     if (-not (Test-Path -LiteralPath $scp)) { throw 'Windows OpenSSH scp.exe is missing. See README.' }
-    Write-Host 'Copying the DELFIN launcher scripts to the server (once per launcher version).'
-    Write-Host 'Without a remembered login, OpenSSH asks for the password and OTP again for this copy.'
-    $code = Invoke-OpenSSH $scp (@('-q') + @(Get-SSHOptions 'Copy') + $identity + @('remote_bootstrap.sh','remote_launcher.py',($target + ':' + $version.Folder + '/')))
+    if ($version.Folder -notmatch '^\.cache/delfin-launcher/[a-f0-9]{32}$') { throw 'Invalid launcher script version.' }
+    Write-Host 'Copying the DELFIN launcher scripts to the server (once per launcher version).' -ForegroundColor Cyan
+    Write-Host 'This is a login of its own: a one-time code works only ONCE, so the start after it needs the NEXT code.' -ForegroundColor Cyan
+    $stage = Join-Path ([IO.Path]::GetTempPath()) ('delfin-launcher-copy-' + [guid]::NewGuid().ToString())
+    try {
+        $folder = Join-Path $stage ($version.Folder.Replace('/','\'))
+        [void][IO.Directory]::CreateDirectory($folder)
+        foreach ($name in @('remote_bootstrap.sh','remote_launcher.py')) { Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination (Join-Path $folder $name) }
+        $code = Invoke-OpenSSH $scp (@('-q','-r') + @(Get-SSHOptions 'Copy') + $identity + @((Join-Path $stage '.cache'),($target + ':')))
+    } finally { Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue }
     if ($code -ne 0) { throw "Could not copy the launcher scripts to the server (exit code $code)." }
+}
+function Get-ScriptsKnownFile([string]$target, $version) {
+    # This PC's note that this server has had this launcher version's
+    # scripts: named by the address and the version, holding nothing else.
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { $id = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($target.ToLowerInvariant())) | ForEach-Object { $_.ToString('x2') }) } finally { $sha.Dispose() }
+    return Join-Path $store ('scripts-' + $id.Substring(0,16) + '-' + $version.Folder.Substring($version.Folder.Length - 32) + '.ok')
 }
 
 if ($Mode -eq 'Validate') { return }
@@ -537,6 +555,13 @@ if ($Mode -ne 'App') {
         $ssh = Join-Path $env:SystemRoot 'System32\OpenSSH\ssh.exe'
         if (-not (Test-Path $ssh)) { throw 'Windows OpenSSH Client is missing. See README.' }
         $Host.UI.RawUI.WindowTitle = "SSH $Mode - $($p.Name)"
+        # The password and OTP questions appear in THIS window. Opened from
+        # the app it can land behind other windows (2026-12-07: the app said
+        # "enter the OTP in the SSH window" and the window was only a
+        # taskbar button), so it asks to come to the front. Windows may
+        # refuse focus to a window that did not get the last click; then
+        # its taskbar button flashes instead.
+        try { [void](New-Object -ComObject WScript.Shell).AppActivate($Host.UI.RawUI.WindowTitle) } catch {}
         if ($ConnectionId -and ($ConnectionId -notmatch '^[a-f0-9-]{36}$' -or ($Mode -eq 'Terminal' -and ($LocalPort -lt 1024 -or $RemotePort -lt 1024)))) { throw 'Invalid tunnel request.' }
         $connection = if ($ConnectionId) { $ConnectionId } else { [guid]::NewGuid().ToString() }
         $readyFile = Join-Path $store ('connection-' + $connection + '.json')
@@ -617,18 +642,19 @@ if ($Mode -ne 'App') {
             }
             Write-Host "SSH ended (exit code $($sshProcess.ExitCode))."
         } else {
-            # The two things that make a first login fail for someone who
-            # did nothing wrong: pasting with Ctrl+V, which this console
-            # turns into a control character so that a CORRECT password is
-            # refused, and being asked two or three times -- one prompt per
-            # SSH connection (dashboard; on a new launcher version also copy
-            # and dashboard again) -- which reads as the password having been
-            # rejected. Both are said HERE, before the
-            # first prompt and short enough to be read, instead of in a
-            # paragraph among six other lines.
+            # The things that make a first login fail for someone who did
+            # nothing wrong: pasting with Ctrl+V, which this console turns
+            # into a control character so that a CORRECT password is
+            # refused; being asked twice -- one prompt per SSH connection
+            # (on a new launcher version the copy, then the dashboard) --
+            # which reads as the password having been rejected; and typing
+            # the same one-time code twice, which the server refuses because
+            # a code works once (bwUniCluster, 2026-12-07). Said HERE,
+            # before the first prompt and short enough to be read.
             Write-Host ''
             Write-Host '  The first time, you may be asked for the password up to three times. That is normal:' -ForegroundColor Cyan
             Write-Host '  one question per connection, not a refusal.' -ForegroundColor Cyan
+            Write-Host '  A one-time code (OTP) works only ONCE: for each new question, wait for the NEXT code.' -ForegroundColor Cyan
             Write-Host '  TYPE the password. Ctrl+V does not work here - paste with a RIGHT-CLICK.' -ForegroundColor Cyan
             if ($loginKey) { Write-Host '  After this once, this PC is known and no password is asked again.' -ForegroundColor Cyan }
             Write-Host ''
@@ -636,6 +662,17 @@ if ($Mode -ne 'App') {
             Write-Host 'On first login, compare the host fingerprint with the official server fingerprint.'
             $version = Get-ScriptVersion
             $remote = Get-RemoteCommand $p 'dashboard' $tunnelPath $publicKey $version
+            # Copy before the first start of a launcher version from this
+            # PC: two logins (copy, start) instead of three (a start that
+            # finds no copy, the copy, the start again). On a cluster every
+            # login is another one-time code, and a code works once
+            # (bwUniCluster, 2026-12-07). Afterwards a start is one login.
+            $knownFile = Get-ScriptsKnownFile ([string]$p.Target) $version
+            $scriptsCopied = $false
+            if (-not (Test-Path -LiteralPath $knownFile)) {
+                Copy-ServerScripts ([string]$p.Target) $identity $version
+                $scriptsCopied = $true
+            }
             Write-Host 'The browser signs in automatically.'
             if ($p.KeepSession) {
                 Write-Host 'Keep dashboard ON: close this SSH window or detach with Ctrl+B, then D. Reconnect: start the app again.'
@@ -648,7 +685,6 @@ if ($Mode -ne 'App') {
             Write-Host 'Ctrl+C in the dashboard explicitly stops it, even with Keep dashboard ON.'
             # Password/OTP use the inherited console; stdout is pumped without logging.
             # At most two starts: the second follows a copy of the scripts.
-            $scriptsCopied = $false
             while ($true) {
             $info = New-Object Diagnostics.ProcessStartInfo
             $info.FileName = $ssh
@@ -701,6 +737,8 @@ if ($Mode -ne 'App') {
                     }
                     $url = $null
                     $opened = $true
+                    # The scripts were there: the next start skips the copy.
+                    try { [IO.File]::WriteAllText($knownFile, '') } catch {}
                     break
                 }
                 [Console]::WriteLine($line)
@@ -1135,7 +1173,7 @@ try {
                   elseif (-not $valid) { 'An address looks like name@server.' }
                   elseif ($stopping.Count) { 'Disconnecting...' }
                   elseif ($ready.Count) { 'Connected: the dashboard is open in your browser.' }
-                  elseif ($active.Count) { 'Connecting... Enter the password or OTP in the SSH window if asked.' }
+                  elseif ($active.Count) { 'Connecting... Password and OTP go into the SSH window (taskbar: SSH Dashboard). A new OTP for each question.' }
                   elseif ($p) { 'Not connected.' } else { 'A new connection: Connect saves it.' }
         if ([DateTime]::UtcNow -lt $script:noticeUntil) { $status = $script:notice }
         if ($script:connectionStatus.Text -ne $status) { $script:connectionStatus.Text = $status }
