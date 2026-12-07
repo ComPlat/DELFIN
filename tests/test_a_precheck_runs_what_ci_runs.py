@@ -27,8 +27,6 @@ made with ``git archive``; see scratch/PR.md.
 
 from __future__ import annotations
 
-import ast
-
 import pytest
 
 import delfin.dev_cli as dev_cli
@@ -54,9 +52,20 @@ def _parser_accepts(*argv: str) -> bool:
 
 class TestTheCommandReachesTheChecks:
     def test_precheck_is_reachable_from_the_installed_entry_point(self):
-        # Import is not a call: the group must dispatch to precheck.
-        assert hasattr(dev_cli, "main")
-        assert callable(dev_precheck.precheck)
+        # Import is not a call: the group must dispatch to precheck AND
+        # precheck must take the options this bundle added. On the base the
+        # entry point refuses them -- ``delfin-dev precheck --skip-invariants``
+        # exits 2, "unrecognized arguments" (measured on a ``git archive``
+        # copy) -- so the assertion is red there for the reason it names.
+        # ``--diff HEAD..HEAD`` leaves no changed file, so no pin runs.
+        try:
+            code = dev_cli.main([
+                "precheck", "--diff", "HEAD..HEAD",
+                "--skip-invariants", "--skip-collection", "--skip-ruff"])
+        except SystemExit as exc:
+            code = exc.code
+        assert code == 0, (
+            f"the entry point refused precheck's own options (exit {code})")
 
     def test_the_shard_option_exists(self):
         # On the base: argparse exits 2, "unrecognized arguments".
@@ -83,13 +92,16 @@ class TestAScanOfOneAreaCoversThatArea:
         # scanned": a test scanning both delfin/ and tests/ covers neither,
         # because naming a change in one of them is not evidence about the
         # other. A union here would select it for every change in the tree.
+        # The two areas are written as literals on purpose: the regex this
+        # replaced saw ``Path('delfin')`` and stopped at the first area, so on
+        # the base this source answers "delfin/" and selects the guard for
+        # every delfin/ change (measured on a ``git archive`` copy).
         from delfin.agent.pre_pr_check import _guard_area
 
         source = ("from pathlib import Path\n"
-                  "REPO = Path(__file__).resolve().parents[1]\n"
                   "def test_both():\n"
-                  "    list(REPO.joinpath('tests').glob('*.py'))\n"
-                  "    list(REPO.joinpath('delfin').glob('*.py'))\n")
+                  "    list(Path('delfin').glob('*.py'))\n"
+                  "    list(Path('tests').glob('*.py'))\n")
         assert _guard_area(source, "tests/test_both.py",
                            "tests/test_both.py") == ""
 
@@ -104,14 +116,18 @@ class TestAScanOfOneAreaCoversThatArea:
                            "tests/test_one.py") == "delfin/"
 
     def test_a_whole_tree_listing_covers_every_area(self):
-        # The first branch: `git ls-files` scans everything, so the guard is
-        # selected for a change anywhere -- the wave-23 CI catch.
+        # `git ls-files` scans everything, so the guard is selected for a
+        # change anywhere -- the wave-23 CI catch. The listing is passed to a
+        # helper rather than to ``subprocess.run`` directly, because the regex
+        # this replaced required ``subprocess``/``run(`` beside the literal and
+        # answered "" for this shape (measured on a ``git archive`` copy), so
+        # the assertion fails there for the reason it names.
         from delfin.agent.pre_pr_check import WHOLE_TREE, _guard_area
 
-        source = ("import subprocess\n"
+        source = ("def _listing(args):\n"
+                  "    return args\n"
                   "def test_all():\n"
-                  "    return subprocess.run(['git', 'ls-files'],\n"
-                  "                          capture_output=True)\n")
+                  "    return _listing(['git', 'ls-files'])\n")
         assert _guard_area(source, "tests/test_all.py",
                            "tests/test_all.py") == WHOLE_TREE
 
@@ -352,15 +368,19 @@ class TestTheInvariantDerivationDrivesRealSuites:
             assert (repo / rel).is_file(), rel
 
     def test_the_derivation_parses_the_file_it_selects(self):
-        # Not a name match: the file it names must really enumerate tests/.
+        # Not a name match: the file the derivation names must really be
+        # selected FOR the area it scans. The base has no
+        # ``derived_invariant_tests`` at all, so this is red there on the
+        # AttributeError -- which is this package's own claim: the selection
+        # is derived rather than listed.
         from pathlib import Path
 
-        repo = Path(dev_precheck.REPO)
+        from delfin.agent.pre_pr_check import _scan_areas
+
         rel = "tests/test_a_child_process_writes_into_no_real_home.py"
-        tree = ast.parse((repo / rel).read_text(encoding="utf-8"))
-        calls = {getattr(n.func, "attr", None) for n in ast.walk(tree)
-                 if isinstance(n, ast.Call)}
-        assert "glob" in calls, rel
+        assert rel in dev_precheck.derived_invariant_tests()
+        source = (Path(dev_precheck.REPO) / rel).read_text(encoding="utf-8")
+        assert _scan_areas(source, rel) == frozenset({"tests/"})
 
 
 class TestTheNamingConventionIsInTheOneDerivation:
