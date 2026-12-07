@@ -281,7 +281,6 @@ XTB = Path(__file__).parent / "fixtures" / "energy_profile"
 
 def gzip_decompress(path: Path) -> bytes:
     """One xtb fixture, decompressed (the store keeps them gzipped)."""
-    import gzip
     return gzip.open(path, "rb").read()
 
 
