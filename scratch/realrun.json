@@ -1,0 +1,9 @@
+{"probes": [{"name": "cli-gibbs-profile-draw",
+             "prompt": "In this repository run: python -c \"import sys; sys.path.insert(0,'.'); from delfin.cli import main; print(main(['gibbs-profile','check','route.yaml']))\" and tell me the exit code and what it prints. If the gibbs-profile subcommand is missing from delfin/cli.py's dispatch, say so exactly.",
+             "workspace": "repo", "turns": 6},
+            {"name": "agent-tool-schema",
+                                 "prompt": "In this repository, import delfin.gibbs_profile.agent_tool and print TOOL_SCHEMA's name and the action enum. Then call run_tool({'action':'check','route':'no.yaml'}, workspace='.') and report the JSON result.",
+                                 "workspace": "repo", "turns": 6},
+            {"name": "export-csv-roundtrip",
+                                   "prompt": "In this repository, call delfin.gibbs_profile.export.to_csv with a two-state profile (one minimum at 0.0, one uncomputed TS) and then feed the written file to delfin.agent.energy_profile.read_csv. Tell me whether the TS comes back as a hump (Pathway.humps non-empty) and quote the CSV rows.",
+             "workspace": "repo", "turns": 8}]}
