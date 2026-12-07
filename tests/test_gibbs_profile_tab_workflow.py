@@ -117,6 +117,14 @@ class FakeRouteModule:
 
     @staticmethod
     def propose_route(records, *, title=""):
+        if len(records) < 2:
+            # a one-record folder: one state, no second fragment
+            return Route(title=title or "proposed", root="/tmp/r",
+                         reference=records[0].key,
+                         states=(State(name="SM",
+                                       fragments=(records[0].key,)),),
+                         pathways=(Pathway(label="main",
+                                           states=("SM",)),))
         return Route(title=title or "proposed", root="/tmp/r",
                      reference=records[0].key,
                      states=(State(name="SM", fragments=(records[0].key,)),
