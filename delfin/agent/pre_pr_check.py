@@ -259,7 +259,7 @@ def _iter_test_files(worktree: str) -> list[str]:
 #: alone leaves them out.
 INVARIANT_NAME_PATTERNS = (
     "invariant", "every_", "no_", "ledger", "unmounted", "personal",
-    "docstring",
+    "docstring"
 )
 
 #: The repo-wide invariant suites a diff can break but no import can select:
@@ -280,7 +280,7 @@ INVARIANT_SUITES = (
     "tests/test_tool_schema_budget.py",                        # schema budget
     "tests/test_the_tool_surface_is_exercised.py",             # tool inventory
     "tests/test_every_file_has_a_licence_by_reuse.py",         # licence guard
-    "tests/test_license_guard.py",
+    "tests/test_license_guard.py"
 )
 
 
