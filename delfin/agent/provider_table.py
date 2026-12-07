@@ -56,7 +56,6 @@ __all__ = [
     "keyed_providers",
     "endpoints",
     "base_url",
-    "builders",
     "live_checks",
     "provider_tiers",
     "provider_aliases",
@@ -93,12 +92,6 @@ class ProviderRecord:
     #: spelling the KIT literal anywhere else); the record reaches them
     #: through ``model_capabilities`` rather than repeating them.
     endpoint: str = ""
-    #: Name of the function in ``api_client`` that builds this provider's
-    #: client.  Every chat provider has one; the name is stable, the function
-    #: is the one that takes its own arguments, so it is a decision this table
-    #: does not try to encode -- but *which* is not looked up by spelling the
-    #: provider id in a branch.
-    builder: str = ""
     #: Environment variable the credential loader reads for it, "" when the
     #: provider needs no key.
     key_env: str = ""
@@ -139,7 +132,6 @@ PROVIDERS: Dict[str, ProviderRecord] = {
         id="kit",
         label="KIT Toolbox",
         report_label="KIT",
-        builder="_create_kit_client",
         key_env="KIT_TOOLBOX_API_KEY",
         order=0,
         gated=True,
@@ -165,7 +157,6 @@ PROVIDERS: Dict[str, ProviderRecord] = {
         report_label="OpenAI",
         aliases=("codex",),
         endpoint="https://api.openai.com/v1",
-        builder="_create_openai_client",
         key_env="OPENAI_API_KEY",
         cli_program="codex",
         order=1,
@@ -186,7 +177,6 @@ PROVIDERS: Dict[str, ProviderRecord] = {
         # distiller all do -- was told no key was needed.
         aliases=("anthropic", "api"),
         endpoint="https://api.anthropic.com/v1",
-        builder="_create_anthropic_client",
         key_env="ANTHROPIC_API_KEY",
         cli_program="claude",
         order=2,
@@ -198,7 +188,6 @@ PROVIDERS: Dict[str, ProviderRecord] = {
         id="blablador",
         label="Blablador",
         report_label="Blablador",
-        builder="_create_blablador_client",
         key_env="BLABLADOR_API_KEY",
         litellm=True,
         free=True,
@@ -214,7 +203,6 @@ PROVIDERS: Dict[str, ProviderRecord] = {
         gated=True,
         free=True,
         tiers={"strong": "qwen3-coder:32b", "cheap": "qwen2.5-coder:7b"},
-        builder="_create_ollama_client",
         routes="openai",
     ),
     # Servers a person runs themselves: no key, no endpoint we could know, no
@@ -410,11 +398,6 @@ def base_url(provider: str) -> str:
     owned = {"kit": "_KIT_BASE_URL", "blablador": "_BLABLADOR_BASE_URL"}
     attribute = owned.get(name.id, "")
     return str(getattr(_mc, attribute, "")) if attribute else ""
-
-
-def builders() -> Dict[str, str]:
-    """``{provider: the ``api_client`` function that builds its client}``."""
-    return {key: name.builder for key, name in PROVIDERS.items() if name.builder}
 
 
 def live_checks() -> Dict[str, Tuple[str, str]]:

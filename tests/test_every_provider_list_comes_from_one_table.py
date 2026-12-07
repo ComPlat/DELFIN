@@ -290,3 +290,58 @@ def test_the_record_is_frozen():
     record = provider_table.PROVIDERS["kit"]
     with pytest.raises(dataclasses.FrozenInstanceError):
         record.gated = False  # type: ignore[misc]
+
+
+def _documented_rows():
+    """Every ``| `NAME` | `path:LINE` |`` row in the census document."""
+    import re
+
+    doc = ROOT / "docs" / "PROVIDERS.md"
+    pattern = re.compile(r"\| `([A-Za-z_][A-Za-z0-9_]*)` \| `([^`:]+):(\d+)`")
+    rows = []
+    for line in doc.read_text(encoding="utf-8").splitlines():
+        for match in pattern.finditer(line):
+            rows.append((match.group(1), match.group(2), int(match.group(3))))
+    return rows
+
+
+def test_every_line_the_census_document_cites_holds_its_name():
+    """The document's whole content is ``file:line`` claims; each must be true.
+
+    The census this document records had 13 of its 15 row citations drift out
+    of date in the same change that moved the lines, and the document is what a
+    reader consults instead of the code.  A row is true when the name stands at
+    the head of a module-level assignment on that line — not merely somewhere in
+    the file, which is what grep would also accept from a comment.
+    """
+    rows = _documented_rows()
+    assert rows, "the census document states no file:line row at all"
+
+    # Where each module-level assignment actually stands.  The whole file is
+    # parsed, not the single cited line: a cited line is often only the head of
+    # a multi-line literal, and parsing it alone raises SyntaxError.
+    where = {}
+    for path in sorted({row[1] for row in rows}):
+        source = ROOT / path
+        assert source.is_file(), f"{path} is cited by the census document but is not in the tree"
+        tree = ast.parse(source.read_text(encoding="utf-8"))
+        for statement in tree.body:
+            targets = []
+            if isinstance(statement, ast.Assign):
+                targets = statement.targets
+            elif isinstance(statement, ast.AnnAssign):
+                targets = [statement.target]
+            for target in targets:
+                if isinstance(target, ast.Name):
+                    where[(path, target.id)] = statement.lineno
+
+    wrong = []
+    for name, path, line_number in rows:
+        actual = where.get((path, name))
+        if actual != line_number:
+            wrong.append(
+                f"{path}:{line_number} should declare {name}, "
+                f"which stands at {path}:{actual}"
+            )
+
+    assert not wrong, "the census document cites lines that do not hold the name:\n" + "\n".join(wrong)

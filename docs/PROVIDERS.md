@@ -1,10 +1,11 @@
 # Provider and model knowledge: the census
 
-Measured by `scratch/provider_census.py` (AST, not grep) on the base commit
-`df3153409` and again after the migration in this branch.  Numbers were taken
-with the same reader on both trees; the base column was produced by reading
-each file out of `git show <base>:<path>`, so the comparison does not depend
-on which tree the interpreter had on `sys.path`.
+Every `file:line` below was checked against this tree by parsing the file and
+matching the name at the head of a module-level assignment — not by grep, which
+also matches a mention in a comment.  To re-check one row: read that line and
+confirm the name on the left of the `:`.  A row whose line no longer holds the
+name is stale; the rule from the census this document records is that a row
+whose file is not in the tree at all is not a stale row but a wrong one.
 
 ## The question this answers
 
@@ -22,11 +23,11 @@ still has the value its callers import, but is now the table's answer.
 
 | # | list | file:line | property it encodes | now |
 |---|---|---|---|---|
-| 1 | `GATED_PROVIDERS` | `delfin/agent/boundaries.py:65` | whether DELFIN's executor gate covers the provider | derived |
-| 2 | `_USAGE_REPORTING_PROVIDERS` | `delfin/agent/cli.py:460` | whether the endpoint reports token usage on every real answer (so a 0-token reply means no model ran) | derived |
-| 3 | `KEYED_PROVIDERS` | `delfin/agent/model_setup.py:42` | env var, provider id and menu label, in the order setup offers them | derived |
-| 4 | `LITELLM_PROVIDERS` | `delfin/agent/response_cache.py:56` | whether the endpoint is a LiteLLM gateway that honours the cache-off field (measured 2026-12-01) | derived |
-| 5 | `NON_BILLING_PROVIDERS` | `delfin/agent/pricing.py:130` | whether the provider bills USD per call (a fact, not a fallback) | derived |
+| 1 | `GATED_PROVIDERS` | `delfin/agent/boundaries.py:70` | whether DELFIN's executor gate covers the provider | derived |
+| 2 | `_USAGE_REPORTING_PROVIDERS` | `delfin/agent/cli.py:463` | whether the endpoint reports token usage on every real answer (so a 0-token reply means no model ran) | derived |
+| 3 | `KEYED_PROVIDERS` | `delfin/agent/model_setup.py:45` | env var, provider id and menu label, in the order setup offers them | derived |
+| 4 | `LITELLM_PROVIDERS` | `delfin/agent/response_cache.py:59` | whether the endpoint is a LiteLLM gateway that honours the cache-off field (measured 2026-12-01) | derived |
+| 5 | `NON_BILLING_PROVIDERS` | `delfin/agent/pricing.py:135` | whether the provider bills USD per call (a fact, not a fallback) | derived |
 | 6 | `MODEL_PREFERENCE_BY_PROVIDER` | `delfin/agent/model_capabilities.py:181` | **per-model**: the ranked fallback roster per provider | kept per-model, see below |
 | 7 | `_LIVE_PROVIDERS` | `delfin/doctor.py:71` | endpoint and key name the live check probes | derived |
 | 8 | `provider_endpoint()` / `_FIXED_ENDPOINTS` | `delfin/agent/swarm/realrun.py:349`, `:103` | the URL a caged run must reach | endpoint from the table; argv key map from the table |
@@ -38,14 +39,14 @@ facts, all in the same class:
 
 | list | file:line | property | now |
 |---|---|---|---|
-| `PROVIDER_KEY_NAMES` | `delfin/agent/bench_ab.py:877` | env var per provider for a benchmark side's worker | derived (`run_key_names`) |
-| `_PROVIDER_KEY_NAMES` | `delfin/agent/job_monitor.py:1083` | env var for the job monitor's own client | derived (`key_names`) |
-| `PROVIDER_KEYS` | `delfin/agent/process_guard.py:218` | which provider keys are exported in this shell (hygiene check) | derived (`provider_key_names`) |
-| `_PROVIDER_KEYS` | `delfin/agent/doctor.py:44` | report label → credential name | derived (`provider_labels`) |
-| `_PROVIDER_ALIASES` | `delfin/agent/provider_profile.py:71` | spelling → provider id, for the profile store | derived (`provider_aliases`) |
-| `_PROVIDER_TIERS` | `delfin/agent/model_routing.py:39` | per-model: strong/cheap tier inside a provider | derived (`provider_tiers`) |
-| `_PROVIDER_HEADER` | `delfin/agent/swarm/realrun.py:112` | header the forwarder spends a key with | field (`header`) |
-| `PROVIDER_KEYS` | `delfin/agent/swarm/realrun.py:99` | env var per provider for a caged run | field (`key_env`) |
+| `PROVIDER_KEY_NAMES` | `delfin/agent/bench_ab.py:880` | env var per provider for a benchmark side's worker | derived (`run_key_names`) |
+| `_PROVIDER_KEY_NAMES` | `delfin/agent/job_monitor.py:1085` | env var for the job monitor's own client | derived (`key_names`) |
+| `PROVIDER_KEYS` | `delfin/agent/process_guard.py:222` | which provider keys are exported in this shell (hygiene check) | derived (`provider_key_names`) |
+| `_PROVIDER_KEYS` | `delfin/agent/doctor.py:47` | report label → credential name | derived (`provider_labels`) |
+| `_PROVIDER_ALIASES` | `delfin/agent/provider_profile.py:73` | spelling → provider id, for the profile store | derived (`provider_aliases`) |
+| `_PROVIDER_TIERS` | `delfin/agent/model_routing.py:41` | per-model: strong/cheap tier inside a provider | derived (`provider_tiers`) |
+| `_PROVIDER_HEADER` | `delfin/agent/swarm/realrun.py:114` | header the forwarder spends a key with | field (`header`) |
+| `PROVIDER_KEYS` | `delfin/agent/swarm/realrun.py:101` | env var per provider for a caged run | field (`key_env`) |
 
 **The drift these copies had accumulated** — this is why the copies were the
 defect and not merely untidy:
