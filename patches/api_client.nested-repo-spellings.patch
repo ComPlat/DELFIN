@@ -1,0 +1,152 @@
+--- a/delfin/agent/api_client.py
++++ b/delfin/agent/api_client.py
+@@ -1165,24 +1165,20 @@
+ })
+ 
+ #: git's own options that carry a value, so the subcommand is not mistaken
+-#: for one of their arguments.
++#: for one of their arguments. Kept as a module name here because
++#: ``_git_metadata_roots`` (below) and ``patch_targets`` read the same set;
++#: the PARSER that uses it lives in :mod:`delfin.agent.shell_words`, so every
++#: caller of a git-subcommand question goes through one implementation
++#: instead of the three copies this module, ``patch_targets`` and
++#: ``readonly_pipeline`` had grown.
+ _GIT_GLOBAL_OPTS_WITH_VALUE: frozenset[str] = frozenset({
+     "-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path",
+ })
+ 
+-
+-def _git_subcommand(rest: list[str]) -> str:
+-    """The subcommand in a git argument list, or "" when there is none."""
+-    i = 0
+-    while i < len(rest):
+-        arg = rest[i]
+-        if not arg.startswith("-"):
+-            return arg
+-        if "=" not in arg and arg in _GIT_GLOBAL_OPTS_WITH_VALUE:
+-            i += 2          # the option, and the value it carries
+-        else:
+-            i += 1
+-    return ""
++# ``_git_subcommand`` moved to shell_words (a leaf module) and is re-imported
++# below with the other command-word parsers; it is One Solution, One Place for
++# "which subcommand does this git call run", and it now also resolves a
++# ``-c alias.c=clone`` given on the same line.
+ 
+ 
+ #: Subcommands that read only in some spellings. Fail closed: anything not
+@@ -5471,8 +5467,19 @@
+ #: remove a worktree it had made itself was told only "refusing to run",
+ #: and left the directory behind (2026-09-17).
+ _DENY_HINTS: tuple[tuple[str, str], ...] = (
+-    ("worktree", " The worktree verbs do this with the checks the shell "
+-                 "cannot make: call worktree_remove with the path."),
++    # The worktree verbs. The SECOND TREE a member makes -- `worktree add`,
++    # `clone`, `submodule add`, a bare `init` -- is not a tree it removes, so
++    # the route is the one refusal_hints gives it: work in the one worktree,
++    # take a base copy with `git archive`, read a file with `git show`. Naming
++    # `worktree_remove` here sent a member that had just been refused a tree it
++    # never made to a tool that removes trees (review 2026-12-07). The needle
++    # is the deny PATTERN's own text, so `worktree list` matches no row.
++    ("worktree\\s+add", " A member works in the one worktree it was started "
++                        "in; a second tree inside it is work the stage cannot "
++                        "tell from yours. For a copy of the base, `git "
++                        "archive <ref> | tar -x -C $TMPDIR/<you>-base` reads "
++                        "only; for a file at another commit, `git show "
++                        "<ref>:<path>`."),
+     ("branch", " A branch you no longer need is the user's to delete; say "
+                "which one and why in your answer."),
+     ("sh|bash|zsh", " Running a fetched script executes remote code the "
+@@ -5502,12 +5509,35 @@
+ 
+     A refusal that names nothing leaves the model to invent a way around,
+     which is the one thing a deny-list must not provoke.
++
++    The table above answers the commands whose route depends on nothing but
++    the pattern. The commands that make a SECOND REPOSITORY are answered from
++    :mod:`refusal_hints` instead, where that route is written once: `clone`,
++    `submodule add` and a bare `init` got NO note from this function at all
++    before, because the table had one row that matched the whole word
++    ``worktree`` and nothing else (measured 2026-12-07). Asking the pattern-
++    keyed note here keeps one copy of the text for the gate and the stage.
+     """
+     text = str(pattern or "")
++    # `worktree remove` is the one worktree verb a person may run: it removes
++    # the tree they made, and the route is the tool with the checks the shell
++    # cannot make. `worktree add` is the opposite act and has its own row.
++    if "worktree" in text and "remove" in text:
++        return (" The worktree verbs do this with the checks the shell cannot "
++                "make: call worktree_remove with the path.")
+     for needle, hint in _DENY_HINTS:
+         if needle in text:
+             return hint
+-    return ""
++    if not text:
++        return ""
++    try:
++        from . import refusal_hints as _refusal_hints
++        # The note is keyed on the PATTERN; the command text only refines the
++        # checkout case, which these patterns are not.
++        note = _refusal_hints.suggest("git clone <src> <dst>", text)
++    except Exception:  # fail closed: no route named beats a wrong route
++        note = ""
++    return (" " + note) if note else ""
+ 
+ 
+ def _refuse_unsafe_install(cmd: str, session_python: str,
+@@ -12479,12 +12509,42 @@
+         asks about the text as a whole only: for a source that is not
+         shell (a Python script, an inline payload), whose line starts are
+         not command starts. *raw* is the command before ``_prose_blanked``
+-        when *cmd* is the blanked one (see ``_deny_views``)."""
+-        views = _deny_views(cmd, raw=raw) if per_command else (cmd or "",)
++        when *cmd* is the blanked one (see ``_deny_views``).
++
++        A pattern is asked of two things: the command text (as before), and
++        the GIT CALL the command actually runs, read from the parsed words
++        (``shell_words._git_calls``). The second is what a pattern anchored on
++        ``git\\s+clone`` needs to be a rule rather than a spelling: ``git -C .
++        clone``, ``git -c a=b clone``, ``git --no-pager clone`` and ``g''it
++        clone`` are one command to the shell and were four different answers
++        to a regex. A pattern about git is asked of the PARSED call ONLY, never
++        of the prose: ``grep -rn "git clone" docs/`` and a commit message that
++        mentions the words name no git call, and refusing them is a false
++        positive a person has to work around (measured 2026-12-07).
++        """
++        # Materialised: ``_deny_views`` is a generator, and it is asked
++        # TWICE below -- once of the text, once of the parsed call.
++        views = tuple(_deny_views(cmd, raw=raw)) if per_command else (cmd or "",)
+         for text in views:
+             for pat in self.bash_deny_patterns:
+-                if re.search(pat, text, re.IGNORECASE):
++                if re.search(pat, text, re.IGNORECASE) and not _is_git_rule(pat):
+                     return pat
++        if not per_command:
++            # Not shell: there is no command to parse, and a pattern about a
++            # git CALL cannot be decided from the text alone.
++            for text in views:
++                for pat in self.bash_deny_patterns:
++                    if _is_git_rule(pat) and re.search(pat, text, re.IGNORECASE):
++                        return pat
++            return None
++        # The patterns about git, asked of each call the line really makes,
++        # with the word put where the pattern expects it and the options the
++        # call carries (``--bare``) restored beside it.
++        for view in views:
++            for call in _git_call_text(view):
++                for pat in self.bash_deny_patterns:
++                    if _is_git_rule(pat) and re.search(pat, call, re.IGNORECASE):
++                        return pat
+         return None
+ 
+     def _custom_allow_matches(self, text: str) -> bool:
+@@ -40153,6 +40213,9 @@
+     _shell_segments,
+     _with_shell_bodies,
+     _command_words,
++    _git_subcommand,
++    _git_call_text,
++    _is_git_rule,
+     _consume_heredoc,
+     _strip_heredoc_bodies,
+     _lines_from,
