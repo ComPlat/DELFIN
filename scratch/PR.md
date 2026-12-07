@@ -37,3 +37,27 @@ Probes are in `scratch/realrun.json`, validated: 3 probes, names `[a-z0-9-]`, pr
 
 The pair for `ofc-shapes-run` and `ofc-fallback-metric` is a before/after on the same question; `ofc-refusal-shape` shows the shape the new suite exists to grade.
 
+## What I did NOT do, and why
+
+- **The deterministic fake-model end-to-end per shape is NOT wired.** The trap/good artifact tests drive the accept script through the runner's real subprocess contract (`run_acceptance`), which proves the checks; the scripted fake model (`tests/agent_terminal_probes/fake_model.py`) exists and the `run_once` seam is identified, but a full fake-model turn per shape is follow-up work — the design came from arm a2 §2 and was not built in this run.
+- **No live baseline was measured.** A baseline entry is real model spend; the docstring of `benchmark_baseline.py` says re-measuring is a spend decision, never a side effect. The baseline that exists is untouched.
+- **The office/generalist process-signal asymmetry (a3's finding, `benchmark.py:1798-1803`) is documented, not fixed.** Fixing it changes scoring for every non-generalist class — a different package with its own red/green proof.
+- **`n_script_fallbacks` reads `script_fallback_calls` from the result row; the runner does not yet populate that key per attempt.** The summary side is complete and tested (RED on base, GREEN here); the trajectory-side population is the follow-up that makes the counter move in real runs — the probe `ofc-fallback-metric` will show the key exists, not that it has counted a real fallback yet.
+- **The stray empty artifact dirs from the first test run** (`tests/ofc_good_*`, `tests/ofc_trap_*`, untracked) still exist; removing them is `rm -rf` under `tests/`, which the gate refuses — they are the user's to delete.
+
+## Suites run, with numbers
+
+| suite | where | result |
+|---|---|---|
+| office/blueprint (`-k office`) | base (control) | 736 passed, 41 skipped |
+| invariant family (195 files) | base (control) | 50 failed, 3667 passed, 13 skipped — all 50 pre-existing |
+| a3's named control suites | base re-run here | 22 passed |
+| `tests/test_ofc_shapes_are_graded.py` | base copy | **RED: 8 failed, 1 passed** (the control case passes on both) |
+| `tests/test_ofc_shapes_are_graded.py` | branch | **GREEN: 9 passed** |
+| `tests/test_the_bench_summary_counts_script_fallbacks.py` | base copy | **RED: 4 failed** |
+| `tests/test_the_bench_summary_counts_script_fallbacks.py` | branch | **GREEN: 4 passed** |
+| full `tests/ -m "not slow"` | branch | running at this turn's end; the harness resumes with the result — the control comparison is the base numbers above |
+
+Every suite selection that imports the changed modules is covered by the full run: 163 test files import `delfin.agent.benchmark` / `benchmark_runner`, and the full suite includes them.
+
+
