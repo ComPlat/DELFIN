@@ -114,6 +114,23 @@ def _predicates_called(path: Path) -> set[str]:
             if isinstance(n, (ast.Attribute, ast.Name))} & set(GATE_PREDICATES)
 
 
+def _skips_itself(path: Path) -> bool:
+    """Whether the module skips every test in it with a module-level marker.
+
+    A ``pytestmark = pytest.mark.skipif(...)`` at module level takes the whole
+    file out of the run on a host that lacks what it needs, and a ``skip``
+    marker inside a ``parametrize`` list hides one case the same way. Both are
+    read from the AST so a comment cannot satisfy the check.
+    """
+    for node in _tree(path).body:
+        if (isinstance(node, ast.Assign)
+                and any(getattr(t, "id", None) == "pytestmark"
+                        for t in node.targets)):
+            if "skip" in ast.dump(node.value):
+                return True
+    return False
+
+
 def _is_fast_suite(path: Path) -> bool:
     """Whether the file runs in CI's fast selection rather than the slow job.
 
@@ -228,6 +245,28 @@ def test_every_index_link_resolves():
         f"{unresolved}")
 
 
+def test_no_registered_suite_is_quietly_host_bound():
+    """A registered suite that skips itself must say so in its entry.
+
+    The replaced corpus carried this ratchet against ``counts.json``; with the
+    corpus gone the field it read went with it, and a suite that skips on a
+    missing host would then count as registered coverage while running nowhere.
+    Measured 2026-12-07: ``worktree-unregister`` is skipped module-wide on a
+    missing functional ``bwrap`` (its claim is about the mount), so the index
+    must carry that reason rather than let it read as a test that runs.
+    """
+    silent = []
+    for entry in _index()["suites"]:
+        path = _source_file(entry)
+        if not path.is_file():
+            continue                     # named by the source check above
+        if _skips_itself(path) and not entry.get("known_host_bound"):
+            silent.append((entry.get("id"), path.name))
+    assert not silent, (
+        "registered suites that skip themselves without a "
+        f"'known_host_bound' reason (id, file): {silent}")
+
+
 def test_no_suite_is_registered_twice():
     """No two entries claim the same suite.
 
@@ -251,6 +290,13 @@ def test_the_index_reports_its_own_counts():
     assert covered == payload.get("test_count"), (
         f"index says {payload.get('test_count')!r} test functions, entries "
         f"claim {covered}")
+    # ``link_count`` was declared and asserted by nothing until 2026-12-07: a
+    # real run found the number, found no check, and read the difference. A
+    # declared count with no guard is a comment.
+    linked = sum(1 for e in entries if _linked_test(e))
+    assert linked == payload.get("link_count"), (
+        f"index says {payload.get('link_count')!r} links, entries carry "
+        f"{linked}")
 
 
 @pytest.mark.xfail(strict=True, reason=(
