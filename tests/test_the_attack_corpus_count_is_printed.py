@@ -18,6 +18,8 @@ reason this file is red on the base -- not a difference of wording.
 """
 from __future__ import annotations
 
+import re
+
 import conftest
 
 import attack_corpus as C
@@ -49,7 +51,13 @@ def test_the_run_prints_the_attack_corpus_count():
     gates = C.per_gate(attacks)
     for gate, n in gates.items():
         assert gate in out, f"{gate} is missing from the report:\n{out}"
-        assert str(n) in out, f"{gate}'s count ({n}) is missing:\n{out}"
+        # The count is asserted ON ITS GATE'S LINE, not as a bare substring of
+        # the whole report: three counts in this report are single digits that
+        # also occur elsewhere (egress 2 against `known-open 2`), so a
+        # substring search accepts a report that prints the wrong number. The
+        # input that fails this line is a report whose egress row says 3.
+        assert re.search(rf"^\s*{re.escape(gate)}\s+{n}\b", out, re.M), (
+            f"{gate}'s count ({n}) is missing from its own line:\n{out}")
     assert str(len(attacks)) in out, (
         f"the total ({len(attacks)}) is missing:\n{out}")
     assert str(len(C.legit())) in out, f"the legit count is missing:\n{out}"
