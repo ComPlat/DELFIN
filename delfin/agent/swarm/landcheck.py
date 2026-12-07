@@ -392,14 +392,39 @@ def added_tests(wt, base: str, rev: str = "HEAD") -> list[str]:
 
 
 def _test_defs(tree: ast.AST):
-    """``(class prefix, node)`` for every test function, module and class level."""
+    """``(class prefix, node)`` for every test function, module and class level.
+
+    A ``@pytest.fixture`` is skipped. It is named ``test_...`` by convention in
+    this repository's suites, but pytest never COLLECTS it, so counting it as an
+    added test function hands pytest a node id it cannot resolve: the added-test
+    step aborts the whole selection with exit 4 ("no test case for a selection
+    of 11; nothing was measured") and the duty reports no verdict at all.
+    Measured on a bundle whose fixture is called ``tests_only_tree``. The walker
+    mirrors what pytest collects, which is the only thing its node ids name.
+    """
     for node in tree.body:
         if isinstance(node, _TEST_DEF) and node.name.startswith("test"):
-            yield "", node
+            if not _is_fixture(node):
+                yield "", node
         elif isinstance(node, ast.ClassDef) and node.name.startswith("Test"):
             for inner in node.body:
-                if isinstance(inner, _TEST_DEF) and inner.name.startswith("test"):
+                if (isinstance(inner, _TEST_DEF) and inner.name.startswith("test")
+                        and not _is_fixture(inner)):
                     yield f"{node.name}::", inner
+
+
+def _is_fixture(node: ast.AST) -> bool:
+    """Whether ``node`` carries a ``@pytest.fixture`` (or ``@fixture``) decorator."""
+    for dec in getattr(node, "decorator_list", ()):
+        target = dec.func if isinstance(dec, ast.Call) else dec
+        name = ""
+        if isinstance(target, ast.Attribute):
+            name = target.attr
+        elif isinstance(target, ast.Name):
+            name = target.id
+        if name == "fixture":
+            return True
+    return False
 
 
 def _new_paths(wt, base: str, rev: str = "HEAD") -> frozenset[str]:

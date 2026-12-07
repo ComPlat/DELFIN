@@ -1047,12 +1047,31 @@ def test_duty(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = 
     # reports no verdict rather than a measured one. Measured on a tests-only
     # bundle that replaces one invariant suite with another: "the report has no
     # test case for a selection of 51 (exit 4); nothing was measured". So the
-    # argv is what gets the existence guard, not the selection.
-    runnable = [t for t in tests if (Path(wt) / t).is_file()]
+    # argv is what gets the guard, not the selection.
+    #
+    # The guard asks whether the BRANCH DELETED the path, not whether the file
+    # is absent from ``wt``: a caller may hand a tree that holds none of the
+    # selection yet (a bare directory in a test, a tree mid-archive), and
+    # dropping every such name left argv empty and returned before the cage --
+    # which is the run path ``test_rt_39`` pins. Only a path git records as
+    # deleted is unmeasurable, and only it is dropped; anything else is handed
+    # to pytest, whose verdict step (``landcheck.report_verdict``) refuses a
+    # run that collected nothing. Fail closed either way.
+    deleted: set[str] = set()
+    try:
+        gone = git(["diff", "--name-only", "--diff-filter=D", f"{base}...HEAD"], wt)
+        deleted = set((gone.stdout or "").split())
+    except Exception as exc:  # noqa: BLE001 -- a listing that cannot run refuses
+        return {"ok": False, "why": ("the deleted paths cannot be listed, so "
+                                     "the run cannot be trusted to hold only "
+                                     f"measurable files ({exc})"), "tests": tests,
+                "seconds": round(time.monotonic() - started, 1),
+                "pre_existing": [], "own": [], "recorded": False}
+    runnable = [t for t in tests if t not in deleted]
     if not runnable:
-        return {"ok": False, "why": ("every selected test file is absent from "
-                                     "the branch's tree, so there is nothing to "
-                                     "run"), "tests": tests,
+        return {"ok": False, "why": ("every selected test file is one the branch "
+                                     "deleted, so there is nothing to run"),
+                "tests": tests,
                 "seconds": round(time.monotonic() - started, 1),
                 "pre_existing": [], "own": [], "recorded": False}
 

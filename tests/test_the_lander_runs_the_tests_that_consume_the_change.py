@@ -45,6 +45,10 @@ _NEW_TEST = "def test_the_change():\n    assert 1 + 1 == 2\n"
 #: A test that fails on EVERY tree: the pre-existing failure the comparison
 #: must report as the base's, not the branch's.
 _ALWAYS_RED = "def test_pre_existing():\n    assert False, 'red on the base too'\n"
+#: A fixture whose name begins ``test``: pytest never collects it, but a naive
+#: walk of ``test*`` defs did, and the node id it emitted aborted the run.
+_WITH_FIXTURE = (
+    "\n\n@pytest.fixture\ndef tests_only_tree():\n    return {}\n")
 
 
 def _git(*args, cwd):
@@ -461,3 +465,27 @@ def test_a_deleted_test_is_not_handed_to_the_run(tests_only_tree, monkeypatch):
     # ...and it is not handed to the run, which is what made pytest exit 4.
     assert "tests/test_replaced.py" not in branch_argv, branch_argv
     assert "tests/test_added.py" in branch_argv, branch_argv
+
+
+def test_a_fixture_is_not_counted_as_an_added_test(tests_only_tree):
+    """A ``@pytest.fixture`` named ``test_...`` is not a test function.
+
+    INPUT THAT FAILS IT: a bundle whose new suite carries a fixture called
+    ``tests_only_tree``. ``landcheck.added_tests`` walked every ``test*``
+    ``def`` and emitted its node id, but pytest never COLLECTS a fixture, so
+    the added-test step handed pytest ``...::tests_only_tree`` -- an id no run
+    can resolve. pytest answered exit 4 and the duty reported no verdict at
+    all ("the report has no test case for a selection of 11; nothing was
+    measured", this wave's bundle, 2026-12-07). The walker now mirrors what
+    pytest collects; the fixture stays out and the real tests stay in.
+    """
+    from delfin.agent.swarm import landcheck as lc
+
+    wt = tests_only_tree["wt"]
+    (wt / "tests" / "test_added.py").write_text(_NEW_TEST + _WITH_FIXTURE)
+    _git("add", "-A", cwd=wt)
+    _git("commit", "-qm", "add a fixture beside the test", cwd=wt)
+
+    got = lc.added_tests(wt, "refs/remotes/origin/main")
+    assert "tests/test_added.py::tests_only_tree" not in got, got
+    assert "tests/test_added.py::test_the_change" in got, got
