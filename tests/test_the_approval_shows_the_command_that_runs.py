@@ -110,6 +110,24 @@ def test_the_frame_renders_every_line_it_was_given():
     assert "true" in frame, frame
 
 
+def test_the_command_line_above_the_body_escapes_a_carriage_return():
+    """The inline argument line is escaped too, not only the body beneath it.
+
+    ``│ command:`` is printed from the request's arguments before the body, so
+    a live CR in an argument jumped the cursor to column 0 and overwrote the
+    line the person was reading. The body was escaped and this line was not.
+    """
+    req = tc.ConfirmRequest(
+        kind=tc.CONFIRM, tool="bash",
+        preview=_approval("true\r" + SECOND),
+        args={"command": "true\r" + SECOND})
+    frame = tc.render_request(req, theme=rr.Theme(enabled=False))
+    assert "\r" not in frame, (
+        "a live carriage return reached the frame: " + repr(frame))
+    assert "\\r" in frame, (
+        "the carriage return is not shown as an escape: " + repr(frame))
+
+
 # -- the approvals listing (`delfin-agent approvals ls`) ---------------------
 
 def test_the_listing_does_not_fold_two_lines_into_one_phrase():

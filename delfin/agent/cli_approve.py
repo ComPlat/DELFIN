@@ -123,15 +123,22 @@ def redact_preview(preview: str) -> str:
 
 
 def _inline_args(args: dict) -> str:
-    """One-line argument rendering with the same redaction as the JSON form."""
+    """One-line argument rendering with the same redaction as the JSON form.
+
+    The value is ESCAPED before it is joined (``repl_render.visible_escapes``)
+    and not only redacted: the frame prints this line above the body, and a
+    live carriage return in an argument jumped the cursor back to column 0 and
+    overwrote the line being read. The body already escapes its text, so this
+    is the same contract for the line above it.
+    """
     parts = []
     for key, val in (args or {}).items():
         if _CRED_KEY.search(str(key)):
             continue
         if isinstance(val, str):
-            parts.append(f"{key}={redact(val)}")
+            parts.append(f"{key}={rr.visible_escapes(redact(val))}")
         else:
-            parts.append(f"{key}={val!r}")
+            parts.append(f"{key}={rr.visible_escapes(repr(val))}")
     return " ".join(parts) or "{}"
 
 
