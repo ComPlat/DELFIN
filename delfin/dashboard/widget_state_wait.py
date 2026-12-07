@@ -49,10 +49,11 @@ from __future__ import annotations
 import os
 import re
 import shutil
-import tempfile
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
+
+from delfin.agent.state_file import write_bytes_atomic
 
 #: How long a reopened page waits for the widget states, in milliseconds.
 #: Long enough for a long session over a slow link; a kernel that is gone
@@ -178,10 +179,11 @@ def _chunks(paths: Iterable[str]) -> dict[str, Path]:
 
 
 def _write(target: Path, text: str) -> str:
-    """Write *text* to *target* atomically, and return the temporary name
-    used. The name comes from ``mkstemp`` in the target's own directory:
-    one runtime directory is shared by every server of this user, and two
-    starting together must not write the same intermediate file."""
+    """Write *text* to *target* atomically through the one shared writer
+    (``state_file.write_bytes_atomic``): its temporary name comes from
+    ``mkstemp`` in the target's own directory, so two servers of this user
+    starting together never write the same intermediate file. Returns ""
+    when the target already holds *text*."""
     target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     if target.is_file() and not target.is_symlink():
         try:
@@ -189,19 +191,8 @@ def _write(target: Path, text: str) -> str:
                 return ""
         except (OSError, UnicodeDecodeError):
             pass
-    fd, tmp = tempfile.mkstemp(dir=str(target.parent),
-                               prefix=target.name + ".", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(text)
-        os.replace(tmp, target)
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
-    return tmp
+    write_bytes_atomic(target, text.encode("utf-8"))
+    return target.name
 
 
 def _prune(dest: Path, keep: set) -> None:

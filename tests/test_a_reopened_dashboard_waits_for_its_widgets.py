@@ -146,7 +146,7 @@ def launched(monkeypatch, tmp_path):
     monkeypatch.setenv("DELFIN_VOILA_ROOT_DIR", str(root))
     # The launcher exports its lifeline to the server it starts; register
     # the names so monkeypatch removes them again after the test.
-    for name in ("DELFIN_LIFELINE_PID", "DELFIN_LIFELINE_TICKS"):
+    for name in ("DELFIN_LIFELINE_PID", "DELFIN_LIFELINE_TICKS", "DELFIN_LAUNCH_CWD"):
         monkeypatch.setenv(name, "")
         monkeypatch.delenv(name)
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
