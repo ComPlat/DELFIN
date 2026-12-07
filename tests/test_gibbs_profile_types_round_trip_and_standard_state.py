@@ -40,7 +40,8 @@ def test_a_profile_survives_json():
                 ProfilePoint("P", Kind.MINIMUM, -5.25, -2.008, ("c",),
                              ("small imaginary mode -22.4 cm^-1",))),
         records=(SpeciesRecord("a", "a/a.out", g_eh=-1.0,
-                               imag_cm=(-22.4,), kind=Kind.MINIMUM),),
+                               imag_cm=(-22.4,), kind=Kind.MINIMUM,
+                               imag_mode=(0.1, 0.0, -0.2)),),
         missing=(), warnings=("mixed methods",))
     assert Profile.from_dict(json.loads(json.dumps(profile.to_dict()))) == profile
 

@@ -25,12 +25,12 @@ In: ORCA and xtb outputs that are finished; one output = one species;
 composite energies (high-level single point + thermal correction);
 1 M standard state and solvent concentrations; energetic span and
 selectivities; static figure (group layout) and an interactive dashboard
-view with drag-to-order, click-to-build pathways and a 3D viewer; JSON,
-CSV, PNG, SVG and an SI table.
+view with drag-to-order, click-to-build pathways and a 3D viewer that
+animates a transition state's imaginary mode; JSON, CSV, PNG, SVG and an SI
+table; an agent tool so the DELFIN chat agent can build a profile.
 
 Out (later): starting calculations, assigning TS by IRC, re-evaluating
-thermochemistry at another temperature, Gaussian/Turbomole, an agent tool,
-animating imaginary modes.
+thermochemistry at another temperature, Gaussian/Turbomole.
 
 ## What already exists and MUST be reused
 
@@ -46,6 +46,8 @@ Do not write a second parser, a second figure layout or a second viewer.
 | The group's profile figure (bars, dashes, humps, branches by shared names) | `delfin.agent.energy_profile.Pathway`, `placed`, `figsize`, `draw` |
 | Highest point of a route | `delfin.dashboard.reaction_profile.summit` |
 | Reaction network document (optional export) | `delfin.dashboard.reaction_graph` |
+| Playing precomputed frames in a viewer without moving the camera | `delfin.dashboard.molecule_viewer.ts_goat_viewer_frames_js` (as the calculations browser plays TS modes) |
+| Locating output sections (NORMAL MODES, ...) | `delfin.tools.orca_out_index.orca_out_index`, `orca_out_section` |
 | 3D viewer (rotate/zoom, vendored 3Dmol, hardened) | `delfin.dashboard.molecule_viewer` (`py3dmol`, `vendored_3dmol_js`, `build_viewer_config`, `get_viewer_profile`) |
 | Browser -> Python messages | the hidden-`Text` sync pattern of `molecule_viewer.py` (`pushCommandToPython`: JS sets the value of an `ipywidgets.Text` with a css class and dispatches `input`/`change`; Python `observe`s it; a serial number makes repeated commands distinct) |
 | Foreign scripts | none: everything the view runs is inline or vendored; `pinned_cdn.py` and the page-CSP test refuse anything else |
@@ -60,6 +62,7 @@ energies.py   Route + records      -> Profile (dG per state, warnings, missing)
 analysis.py   Profile              -> Profile with spans and selectivities
 export.py     Profile              -> JSON / CSV / PNG / SVG / SI table
 cli.py        delfin gibbs-profile propose | draw | check
+agent_tool.py the chat agent's gibbs_profile tool (schema + handler)
 dashboard     tab_gibbs_profile.py (workflow) + gibbs_profile_view.py (interactive view)
 ```
 
@@ -86,6 +89,10 @@ def imaginary_frequencies(text: str) -> tuple[float, ...]
   (a clash gets `#2`).
 * `method`, `basis`, `solvation`, `temperature_k`, `multiplicity`,
   `charge`, `converged`, `xyz` (final geometry), `sha256` of the file.
+* `imag_mode`: the Cartesian displacement of the largest imaginary mode
+  from the last `NORMAL MODES` block (ORCA prints mass-weighted-normalised
+  Cartesian displacements in column blocks of 6; pick the column of the
+  imaginary frequency), flat, atom order of `xyz`; empty without one.
 * `classify`: 0 modes -> MINIMUM; only modes with |nu| < `SMALL_IMAG_CM`
   -> MINIMUM + warning; exactly one significant mode -> TS; 2+ significant
   -> UNKNOWN + warning; no frequency block -> UNKNOWN + warning.
@@ -244,6 +251,11 @@ class ProfileView:
   builds the pathway (shown live), "Done" -> `on_pathways(list[Pathway])`;
   a pathway can be deleted or renamed; "insert uncomputed TS" between two
   clicked minima adds a hump.
+* **Animate**: for a state with an imaginary mode the viewer has
+  Play/Pause and an amplitude slider; frames are the geometry displaced
+  along `imag_mode` (a sine over ~20 frames, amplitude scaled so the
+  largest atom moves about 0.3 Angstrom by default), played with
+  `ts_goat_viewer_frames_js`; the imaginary frequency is printed.
 * **Select**: a click on a bar (outside pathway mode) shows that state in
   ONE 3D viewer to the right of the profile (rotate/zoom, the
   `molecule_viewer` viewer), with its name, kind, dG, G, imaginary
@@ -252,6 +264,26 @@ class ProfileView:
 * Browser -> Python through the hidden-`Text` sync pattern; Python is the
   owner of the route: the browser only reports gestures.
 * No foreign script, no network access, works in Voila.
+
+### Agent tool (`delfin/gibbs_profile/agent_tool.py`)
+
+```python
+TOOL_SCHEMA: dict      # name "gibbs_profile", JSON schema of the arguments
+def run_tool(args: dict, *, workspace: Path) -> dict   # JSON-able result
+```
+
+Actions: `propose` (root -> route.yaml written in the workspace, returns
+the route summary and every warning), `draw` (route.yaml -> exports in the
+workspace, returns dG per state, spans, selectivities, warnings, missing
+and the written paths), `check`. Paths resolve inside the workspace or
+under the configured calculations directory, nowhere else; reading outputs
+elsewhere needs the same permission `make_plot` asks for. The result is
+text a model can quote: numbers with units and the standard state.
+
+Registration in `delfin/agent/api_client.py` (schema list + dispatch) is
+done by the orchestrator after the wave, because that file is protected
+from swarm members; the module must therefore be complete and tested on
+its own (`run_tool` driven directly with real-shaped arguments).
 
 ### Dashboard tab (`delfin/dashboard/tab_gibbs_profile.py`)
 
