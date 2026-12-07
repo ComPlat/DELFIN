@@ -133,6 +133,13 @@ def _valid_ref(ref: str) -> bool:
 #: value from producing a ref git would reject for its total length.
 _PREFIX_MAX_COMPONENTS = 4
 
+#: What the branch will be called after the prefix: ``enter_worktree`` appends
+#: ``uuid.uuid4().hex[:8]``, so a prefix must be judged as part of a ref that
+#: ends in an 8-character hex token. Measured: ``--branch HEAD`` and
+#: ``--branch a.`` are refused, while ``HEAD/7126ffc2`` and ``a./7126ffc2``
+#: are accepted, so a check of the prefix alone refuses scopes git allows.
+_PREFIX_SAMPLE = "7126ffc2"
+
 
 def _branch_prefix(value: str) -> str:
     """The prefix as git will accept it, or ``WorktreeError``.
@@ -150,13 +157,22 @@ def _branch_prefix(value: str) -> str:
 
     * What does the caller MEAN? A trailing or repeated separator, or
       surrounding spaces, is the same prefix -- normalize it.
-    * Can git use the result? ``_valid_ref`` rules out what git would read
-      as an option or reject outright, and ``..`` is refused explicitly
-      because a prefix containing it would resolve to another ref. A
-      second, fuller implementation of git's ref grammar is not written
-      here: ``git check-ref-format`` is the authority, and the call below
-      reaches it for anything this lets through -- what matters is that
-      the caller gets one clear refusal instead of git's usage error.
+    * Can git use the result? Not by a character class of ours: the
+      question is asked of git, through ``safe_git.branch_name_ok``, on
+      the name that will actually be created. Measured on 2026-12-07,
+      ``_valid_ref`` let seven of eight names through that git refuses
+      (``a.lock``, ``a.lock/b``, ``a/b.lock``, ``a/.hidden``, ``a/.b``,
+      ``a^b``, ``a~1``); the class was a second, wrong answer to a
+      question git already answers. The old docstring here claimed the
+      ``check-ref-format`` call existed -- it did not.
+
+    The judgement is on ``f"{prefix}/{_PREFIX_SAMPLE}"``, not on the
+    prefix alone, because git's rule applies to the whole ref. Measured
+    2026-12-07: ``git check-ref-format --branch HEAD`` and ``... --branch
+    a.`` are both refused, while ``HEAD/7126ffc2`` and ``a./7126ffc2`` are
+    both accepted -- so judging the prefix on its own would refuse two
+    scopes git would have used. ``_PREFIX_SAMPLE`` stands for the
+    8-character hex suffix ``enter_worktree`` appends.
 
     Anything still invalid is refused BEFORE ``git worktree add`` runs, so
     a bad prefix cannot leave a worktree or a branch behind.
@@ -171,11 +187,12 @@ def _branch_prefix(value: str) -> str:
             f"{_PREFIX_MAX_COMPONENTS} are allowed -- name the scope, not a "
             "path.")
     prefix = "/".join(p.strip() for p in parts)
-    if not _valid_ref(prefix) or ".." in prefix:
+    if not safe_git.branch_name_ok(f"{prefix}/{_PREFIX_SAMPLE}"):
         raise WorktreeError(
-            f"branch_prefix {value!r} is not usable as a branch name: it "
-            "must start with a letter or digit and carry no spaces, no '..' "
-            "and no control characters.")
+            f"branch_prefix {value!r} is not usable as a branch name: git "
+            "refuses it. A ref may not end a component with '.lock', may not "
+            "start a component with '.', and may not contain '@{', '..', "
+            "'^', '~', ':', '?', '*', '[', a space or a control character.")
     return prefix
 
 
