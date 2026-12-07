@@ -13,6 +13,10 @@ the office failure measured in the O1 sessions: the tool path broke and
 the attempt fell back to "a correct script the shell could not run".
 A run that answered in chat counts nothing here; a run that reached the
 file it was asked for counts nothing here either.
+
+"NOBODY COUNTED" IS NOT "NOTHING HAPPENED": a row the runner wrote
+itself carries no ``script_fallback_calls``, because the runner does not
+build that key -- so a summary over real rows must answer None, never 0.
 """
 from __future__ import annotations
 
@@ -74,3 +78,25 @@ def test_empty_run_reports_zero_not_none():
     sentence as n_silent_ends = 0 in the empty case."""
     s = bm.summarise_run([])
     assert s["n_script_fallbacks"] == 0
+
+
+def test_a_row_the_runner_wrote_reports_not_counted_not_zero():
+    """The defect this guards: a REAL row answers None, not 0.
+
+    ``score_outcome`` is the runner's own scoring path and builds a
+    ``BenchmarkResult``; ``summarise_run`` reads its declared fields. That
+    row carries no ``script_fallback_calls``, so before this the counter
+    summed an always-empty list and reported 0 -- the same sentence as
+    "nothing fell back", in the summary a baseline is compared against.
+    Reported on origin/main as 0; must be None here.
+    """
+    task = bm.Task(id="p", task_class="office", mode="office", prompt="p")
+    row = bm.score_outcome(task, bm.Trajectory(text="ok")).__dict__
+    assert "script_fallback_calls" not in row, (
+        "the runner now builds the key -- this test's premise is stale, "
+        "and the counter can be measured instead of declared")
+    s = bm.summarise_run([row])
+    assert s["n_script_fallbacks"] is None, (
+        "a row that never recorded its fallbacks reported 0 fell back; "
+        "'nobody counted' is not 'nothing happened'")
+
