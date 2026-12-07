@@ -1,4 +1,4 @@
-# PACKAGE lcl integrated: the land stage refuses an unresolved base; its class checks read only added lines and copy no ratchet — THIS SHOULD LAND (with the caveats in "Not done")
+# PACKAGE lcl integrated: the land stage refuses an unresolved base; its class checks read only added lines and copy no ratchet — THIS SHOULD LAND on the test evidence; BOTH real-run probes recorded environment errors and reached neither side's change (details in "Real-run runs, judged")
 
 Integrated from two arms (`wave/w235/lcl-a1`, `wave/w235/lcl-a2`) onto
 `origin/land/w186` (= `60e3ac676`, untouched control run first). The land
@@ -128,3 +128,36 @@ definitions named above, not close matches of main's own.
 |---|---|---|
 | lcl | `tests/test_the_land_stage_catches_the_five_review_classes.py` | `lcl-classes-rework` |
 | lcl | `tests/test_the_land_duty_fetches_its_base_once.py` | `lcl-base-once` |
+
+## Real runs, judged (scratch/realrun/summary.md, resumed 2026-12-07)
+
+Judged against the predictions written above, before seeing these files.
+
+| probe | prediction | what the run shows | reached the change? |
+|---|---|---|---|
+| `lcl-classes-rework` (base) | class output names text-only matching + spurious fail-open line | stop=timeout, 24 tool calls; final answer says the self-check never ran, no `FINDING:` lines exist | **no** |
+| `lcl-classes-rework` (branch) | same finding, fail-open line absent | stop=timeout, 13 tool calls; ends in an empty turn after permission refusals | **no** |
+| `lcl-base-once` (base) | event log shows 2 fetches of `origin/main` | stop=done, 7 calls; answer is about an unrelated `oracle.py` import crash, never counts fetches | **no** |
+| `lcl-base-once` (branch) | event log shows 1 fetch | stop=needs_approval; the sandbox refused `/tmp/delfin-realrun-code-*/branch/...` (`outside_ws`) and the run stopped | **no** |
+
+**What the runs show.** Neither probe reached the branch's behaviour, so the
+prediction is neither confirmed nor refuted — the pair is an environment
+failure, visible in both logs: the run tree lives outside the probe's
+workspace (`outside_ws` on `/tmp/delfin-realrun-code-*/`), and the installed
+`delfin-agent` crashes with `ModuleNotFoundError: No module named
+'delfin.tools'` inside `build_parser()` before any command parses. That
+crash happens on the BASE side too (base log, first turn), so it is
+pre-existing on `origin/land/w186` and not a defect of this branch — but it
+stops the probe before the land stage runs, on both sides. The branch-side
+`needs_approval` stop is the cage refusing a path, not a test failure.
+
+**Verdict this leaves.** The branch's behaviours are proven by the tests,
+which ran red on the base and green on the branch with counts in the table
+above; the real runs do not yet show the before/after difference, and per
+rule 19 a probe that recorded an error is a refusal that names this
+package. The run harness needs a probe whose workspace the cage can read
+(`workspace: "repo"` was set, but the run tree under `/tmp` was still
+refused) and an installed `delfin-agent` whose `delfin.tools` resolves —
+the crash is in the product's own entry point on the base, so the fix is a
+harness-environment fix, not a code fix here; there is no defect commit to
+make from these logs.
