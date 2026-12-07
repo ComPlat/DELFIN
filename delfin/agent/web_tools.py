@@ -152,22 +152,6 @@ def _known_secret_values() -> list[str]:
     return out
 
 
-def _secret_lookup_complete() -> bool:
-    """Whether every credential store could be READ on this machine.
-
-    For callers that take the values from :func:`_known_secret_values` and
-    ask this separately (``output_guard.scrub_secrets_certified``, the
-    lander); those still read the stores twice. ``outbound_secret_reason``
-    reads ``problem`` off the values instead. Never raises; an exception
-    anywhere in the lookup is itself an incomplete answer.
-    """
-    try:
-        from .credentials import held_secret_values_complete
-        return held_secret_values_complete()[1]
-    except Exception:  # best-effort: False means the held secrets could not be read, so outbound_secret_reason refuses
-        return False
-
-
 def _unchecked_reason(problem: str) -> str:
     """The refusal for a held-value lookup that did not complete."""
     if problem == "store":
