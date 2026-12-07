@@ -149,7 +149,7 @@ def test_a_corrupt_guard_state_still_holds_the_model_it_held(waves):
     assert wave.held_by_mass_failure("modelY") is not None
 
 
-def test_a_corrupt_guard_state_holds_and_says_why(waves):
+def test_a_corrupt_guard_state_holds_and_says_why(waves, monkeypatch):
     """Fail closed does not mean fail quietly: the tick that finds its state
     unreadable must say so once, in the attention path, so a person knows the
     holds it is enforcing are rebuilt rather than remembered.
@@ -161,7 +161,8 @@ def test_a_corrupt_guard_state_holds_and_says_why(waves):
     guard whose ``torn`` test was inverted still passed it.)
     """
     notes = []
-    guard._attention = lambda kind, title, detail: notes.append((kind, title, detail))
+    monkeypatch.setattr(guard, "_attention",
+                        lambda kind, title, detail: notes.append((kind, title, detail)))
     _plant(waves, "c2", ["m1", "m2"], model="modelZ", spent=True)
     for tid in ("m1", "m2"):
         _age("c2", tid, 30 * 60)
