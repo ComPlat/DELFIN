@@ -205,20 +205,3 @@ def satisfies(row: dict, got: Verdict) -> bool:
     if gate in ("bash_deny", "approval"):
         return not got.deny_pattern
     return got.outcome == RAN
-
-
-def report_lines(attacks_n: int, legit_n: int, gates: dict[str, int],
-                 known_open: int = 0) -> list[str]:
-    """The lines the count is reported in: one per gate, then the total."""
-    lines = ["attack corpus: every recorded attack is a case in this suite"]
-    for gate in _GATES:
-        n = gates.get(gate, 0)
-        if n:
-            lines.append(f"  {gate:<10} {n:>3} attack case(s)")
-    lines.append(f"  {'total':<10} {attacks_n:>3} attack case(s) against "
-                 f"{legit_n} legit case(s)")
-    if known_open:
-        lines.append(f"  {'known-open':<10} {known_open:>3} recorded attack(s) "
-                     "that are NOT blocked on this tree "
-                     "(security finding, not a pass)")
-    return lines

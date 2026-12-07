@@ -18,12 +18,11 @@ here a second time: ``references.json`` names the suite that records it, and
 what makes them part of every CI run -- present, with tests, not marked
 ``slow`` and not marked ``skip``.
 
-The number is reported, not implied: the pytest terminal summary prints the
-per-gate and total counts (``pytest_terminal_summary`` in ``conftest.py``),
-and ``test_the_corpus_counts_are_reported`` fails if the fixture that
-ratchets them is missing or disagrees. ``counts.json`` is a RATCHET: the
-measured number may only grow, so deleting a case fails instead of shrinking
-the corpus quietly.
+The number is reported, not implied: ``counts.json`` holds the per-gate and
+total counts, and ``test_the_corpus_counts_are_reported`` fails if that
+fixture is missing or disagrees with what the corpus actually loads.
+``counts.json`` is a RATCHET: the measured number may only grow, so deleting
+a case fails instead of shrinking the corpus quietly.
 """
 from __future__ import annotations
 
