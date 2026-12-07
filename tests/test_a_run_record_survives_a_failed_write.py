@@ -33,7 +33,11 @@ def test_a_failing_write_keeps_the_previous_record(tmp_path):
     real_open = os.open
 
     def broken_open(path, flags, *a, **k):
-        if Path(path).name == "r1.json.tmp":
+        # Any temporary file next to the record, whatever the writer names
+        # it: the property is that a failed write leaves r1.json untouched,
+        # not how the temporary file is spelled.
+        name = Path(path).name
+        if name != "r1.json" and name.endswith(".tmp"):
             raise OSError(28, "No space left on device")
         return real_open(path, flags, *a, **k)
 
