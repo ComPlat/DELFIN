@@ -61,8 +61,8 @@ def make_record(key: str, *, g: float = -10.0, kind: str = "minimum",
                 warnings=(), duplicate_of: str = "") -> SpeciesRecord:
     """A contract object built in the test -- no output file is read."""
     return SpeciesRecord(
-        key=key, calc="opt", formula="C14H10", charge=0, multiplicity=1,
-        method="wB97X-D4/def2-TZVP", g_total_eh=g,
+        key=key, path=key, calc="opt", formula="C14H10", charge=0,
+        multiplicity=1, method="wB97X-D4/def2-TZVP", g_eh=g,
         kind=Kind(kind), warnings=tuple(warnings), duplicate_of=duplicate_of)
 
 # --- registration and the clean build ---------------------------------------
@@ -136,7 +136,9 @@ class FakeRouteModule:
     def load_route(src):
         text = src.read_text() if hasattr(src, "read_text") else str(src)
         return Route(title=text, root="/tmp/r", reference="SM",
-                     states=(State(name="SM", fragments=("a",)),))
+                     states=(State(name="SM", fragments=("a",)),
+                             State(name="P", fragments=("b",))),
+                     pathways=(Pathway(label="main", states=("SM", "P")),))
 
 
 def install_route_stub(monkeypatch):
@@ -178,7 +180,7 @@ def test_every_gesture_reruns_build_and_analyse(tmp_path, monkeypatch):
         points = tuple(
             ProfilePoint(state=s.name, kind=s.kind,
                          dg_kcal=0.0 if s.fragments else None,
-                         g_total_eh=None, fragments=s.fragments)
+                         g_eh=None, fragments=s.fragments)
             for s in route.states)
         return Profile(route=route, points=points, records=tuple(records))
 
@@ -280,7 +282,9 @@ def test_profile_view_is_imported_lazily_and_stubbed(tab, monkeypatch):
     monkeypatch.setattr(tab_mod, "_VIEW", "gp_view_stub")
 
     tab.route = Route(title="t", root="/tmp/r", reference="SM",
-                      states=(State(name="SM", fragments=("a",)),))
+                      states=(State(name="SM", fragments=("a",)),
+                              State(name="P", fragments=("b",))),
+                      pathways=(Pathway(label="main", states=("SM", "P")),))
     profile = Profile(route=tab.route, points=(), records=())
     tab.show_profile_view(profile)          # must not raise
     assert "unavailable" in tab.view_slot.children[0].value
