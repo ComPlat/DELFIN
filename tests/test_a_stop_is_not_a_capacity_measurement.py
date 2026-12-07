@@ -168,6 +168,54 @@ def test_the_interval_a_stop_hid_is_not_judged_afterwards(rich_swarm):
     assert row["cap"] == 16, row            # ...and the cap did not move
 
 
+def test_a_second_stop_does_not_inherit_the_first_boundary(rich_swarm):
+    """Two stops in one run: the second one's evidence must not be judged
+    either.
+
+    The mark is written once, by the first held pass, and never moved. So a mark
+    that is not dropped when its window has been used turns the SECOND stop's
+    boundary into the first stop's, and the evidence the second stop hid is
+    swept at a clock no window excludes -- it lands in the measured interval
+    and is charged to the model. This is what the "the marker is spent"
+    statement at the end of the judged pass is for; nothing else in the file
+    reaches it twice, so without this case that statement could be deleted with
+    every test still green (measured: it was).
+    """
+    swarm = rich_swarm
+    swarm["settings"](capacity=dict(ON), model_caps={})
+    tids = swarm["members"](specs=[(f"h{i}", M_A) for i in range(8)])
+    _seed_cap(swarm, M_A, 16, at=swarm["clock"]["now"] - 61)
+
+    # First stop: evidence that would lower the cap, then an hour, then a clear.
+    _flag(swarm)
+    for tid in tids[:3]:
+        _zero_byte(swarm, tid)
+    assert capacity.decide()["decision"] == "held"
+    swarm["advance"](3600)
+    (swarm["root"] / "EMERGENCY_STOPPED").unlink()
+    first = capacity.decide()
+    assert first["decision"] == "decide", first
+    assert _models(first)[M_A]["cap"] == 16, first
+
+    # Second stop, one interval later, with its own three stalls -- written
+    # BEFORE the held pass, as in the first stop, because the mark is that
+    # pass's own clock and evidence arriving later is evidence the stop did not
+    # hide.
+    swarm["advance"](61)
+    _flag(swarm)
+    for tid in tids[3:6]:
+        _zero_byte(swarm, tid)
+    assert capacity.decide()["decision"] == "held"
+    swarm["advance"](3600)
+    (swarm["root"] / "EMERGENCY_STOPPED").unlink()
+
+    got = capacity.decide()
+    assert got["decision"] == "decide", got
+    row = _models(got)[M_A]
+    assert row["stalls"] == 0, row          # the SECOND stop's evidence, not counted
+    assert row["cap"] == 16, row
+
+
 def test_the_next_window_after_a_stop_is_measured_normally(rich_swarm):
     """The control, and it passes on BOTH trees: the boundary is spent by the
     first judged pass, so evidence that arrives AFTER the stop is judged as
