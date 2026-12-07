@@ -62,8 +62,14 @@ def test_the_helper_survives_a_failure_mid_write(tmp_path, monkeypatch):
         raise OSError(28, "No space left on device")
 
     monkeypatch.setattr(SF.os, "write", _explode)
-    with pytest.raises(OSError):
+    with pytest.raises(OSError) as caught:
         SF.write_json_atomic(target, {"new": "value"})
+    # The caller sees the WRITE's error, not a follow-on one from the
+    # cleanup path: errno 28 is what "No space left on device" means, and a
+    # failure that re-raises something else (an EBADF from a double close,
+    # a FileNotFoundError from renaming an unlinked temp file) hides the
+    # cause from whoever reads the traceback.
+    assert caught.value.errno == 28, caught.value
 
     assert json.loads(target.read_text(encoding="utf-8")) == {"kept": "old"}
     assert sorted(p.name for p in tmp_path.iterdir()) == ["store.json"]
@@ -94,6 +100,90 @@ def test_the_helper_applies_the_mode_to_the_file_on_disk(tmp_path):
     target = tmp_path / "private.json"
     SF.write_json_atomic(target, {"k": "v"}, mode=0o600)
     assert stat.S_IMODE(target.stat().st_mode) == 0o600
+
+
+def test_a_failed_rename_removes_its_temp_file_and_keeps_the_target(tmp_path):
+    """The second failure path: the rename itself fails.
+
+    Failing input: ``os.replace`` raising (a directory that turned
+    read-only, a cross-device rename) after the payload was written in
+    full.  The caller must see the error, the OLD file must survive, and
+    the temp file must be gone -- a temp file left behind is a later call
+    renaming a stale file into place.  Kills the mutant that drops
+    ``_unlink_quietly`` on this path.
+    """
+    target = tmp_path / "store.json"
+    target.write_text('{"kept": "old"}', encoding="utf-8")
+
+    def _fail(src, dst):
+        raise OSError(18, "Invalid cross-device link")
+
+    real_replace = SF.os.replace
+    SF.os.replace = _fail
+    try:
+        with pytest.raises(OSError):
+            SF.write_json_atomic(target, {"new": "value"})
+    finally:
+        SF.os.replace = real_replace
+
+    assert json.loads(target.read_text(encoding="utf-8")) == {"kept": "old"}
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["store.json"]
+
+
+def test_a_failed_write_of_the_payload_removes_its_temp_file(tmp_path):
+    """The first failure path: the payload write fails after mkstemp.
+
+    Failing input: ``json.dumps`` raising (a value JSON cannot represent,
+    without a ``default=``) after the temp file exists.  The old file must
+    survive and no temp file may stay behind.  Kills the mutant that drops
+    ``_unlink_quietly`` here.
+    """
+    target = tmp_path / "store.json"
+    target.write_text('{"kept": "old"}', encoding="utf-8")
+
+    class _Unserialisable:
+        pass
+
+    with pytest.raises(TypeError):
+        SF.write_json_atomic(target, {"bad": _Unserialisable()})
+
+    assert json.loads(target.read_text(encoding="utf-8")) == {"kept": "old"}
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["store.json"]
+
+
+def test_fsync_dir_syncs_the_directory_the_target_lives_in(tmp_path,
+                                                           monkeypatch):
+    """``fsync_dir`` is a durability promise about the DIRECTORY.
+
+    Failing input: a crash after the rename, on a filesystem that has not
+    committed the directory entry -- the file is there and its name is
+    not.  The payload itself is fsynced either way (``os.fsync`` at the
+    end of the write), so the flag is measured where it acts: exactly one
+    MORE sync, and on a directory, when it is on.  Kills the mutant that
+    negates the condition.
+    """
+    synced: list[str] = []
+    real_fsync = SF.os.fsync
+
+    def _record(fd):
+        try:
+            synced.append("dir" if Path(f"/proc/self/fd/{fd}").is_dir()
+                          else "file")
+        except OSError:
+            synced.append("?")
+        real_fsync(fd)
+
+    monkeypatch.setattr(SF.os, "fsync", _record)
+    target = tmp_path / "store.json"
+
+    SF.write_json_atomic(target, {"a": 1})
+    without = list(synced)
+    synced.clear()
+    SF.write_json_atomic(target, {"a": 1}, fsync_dir=True)
+
+    assert without.count("dir") == 0, without
+    assert synced.count("dir") == 1, synced
+    assert len(synced) == len(without) + 1, (without, synced)
 
 
 def test_two_writers_of_one_store_do_not_take_each_others_temp_file(tmp_path):
