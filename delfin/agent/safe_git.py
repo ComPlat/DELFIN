@@ -300,6 +300,36 @@ def out(cwd, *args: str, timeout: float = _DEFAULT_TIMEOUT_S) -> str:
     return r.stdout if r.returncode == 0 else ""
 
 
+def branch_name_ok(name: str, cwd=None) -> bool:
+    """Whether git itself would accept *name* as a branch name.
+
+    THE ONE PLACE for this question. Two copies of the answer had drifted
+    apart before it existed: a hand-written character class in the agent's
+    worktree code and another in the branch dropdown's module, and both
+    accepted names ``git worktree add`` then refused -- ``a.lock``,
+    ``a/b.lock``, ``a/.hidden``, ``a^b``, ``a~1`` are all legal to their
+    class and illegal to git. A caller that asks a validator written by
+    hand is asking a neighbouring question; this asks git.
+
+    ``git check-ref-format --branch`` is that question, and it needs no
+    repository: measured here, it answers the same in an empty temporary
+    directory as inside a checkout. It also expands ``@{-1}`` and rejects
+    what the expansion produces, and it refuses an option-shaped argument
+    (``--force``, ``-a``) instead of reading it as one -- the two things
+    ``_REF_RE`` was protecting against, answered by the authority instead.
+
+    Fails CLOSED: a git that is missing, that cannot start, that times out
+    or that answers anything but 0 is a name this function does not vouch
+    for, because the caller is about to create a ref with it. Callers pass
+    a directory only to choose which git configuration the check runs
+    under; it may be ``None`` for a name judged before any repository is
+    known.
+    """
+    workdir = str(cwd) if cwd is not None else os.getcwd()
+    r = run(["check-ref-format", "--branch", name], workdir, timeout=10)
+    return r.returncode == 0
+
+
 def is_repository(path) -> bool:
     """Whether git itself calls ``path`` a repository. Authoritative, and
     costs a subprocess: it also answers yes inside a subdirectory of a
