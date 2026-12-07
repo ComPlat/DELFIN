@@ -2095,6 +2095,51 @@ def tool_eln_attach(path: str = "", element_type: str = "",
     return _eln("eln_attach", args)
 
 
+def tool_eln_upload_run(run_id: str = "", collection_id: int = 1,
+                        dry_run: bool = True, approval: str = "") -> str:
+    """Upload ONE finished lab run's record to the Chemotion ELN, as drafts.
+
+    The run is a ``delfin-agent lab run`` run: its ``record.json`` is mapped by
+    ``record.to_chemotion`` -- the SAME model ``chemotion_import.zip`` holds --
+    and each request of ``chemotion.request_sequence`` goes through
+    ``eln_api.Client.send_approved``, which needs a grant a person signed.
+    ``dry_run`` defaults to TRUE and prints the request sequence; without
+    ``approval`` the call files the one request and answers with its id and the
+    person's command; a second upload of the same run REFUSES and names the ids
+    it already has, so no duplicate plan, reaction or sample is created.
+
+    The person's command is ``delfin-agent lab upload RUN_ID``: the same call
+    with no flag is the dry run, ``--send`` files the approval, ``--approval ID``
+    sends it. It is named here because this tool is a WRITE (its dry run stores
+    the plan it prints, so a person approves a digest that does not change under
+    them) and the permission gate therefore refuses it wherever no dialog can be
+    answered. A model refused that way has to be able to tell the person what to
+    run instead, rather than describe a path they cannot take.
+
+    Registered through ``_safe`` and never ``_host_gated``, for the reason the
+    sibling writers give: this server runs with ``DELFIN_OPS_ALLOW_MUTATE=1``,
+    a standing host grant, and an ELN write is a different act every time.
+    """
+    from delfin.lab import tools as _lab_tools
+
+    args: dict = {"run_id": run_id, "dry_run": bool(dry_run)}
+    if collection_id:
+        # ``collection_id`` is typed int on this tool, but a caller at the MCP
+        # boundary can hand it a string: refuse it here with a sentence rather
+        # than raising out of the tool.
+        try:
+            args["collection_id"] = int(collection_id)
+        except (TypeError, ValueError):
+            return _dumps({"error": f"collection_id must be a whole number; "
+                                    f"{collection_id!r} is not one. Nothing "
+                                    "was built and nothing was sent.",
+                           "code": "refused_bad_collection",
+                           "tool": "eln_upload_run"})
+    if approval:
+        args["approval"] = approval
+    return _dumps(_lab_tools.upload_run({}, args))
+
+
 # ---------------------------------------------------------------------------
 # geometry_edit — coordinate manipulation on instruction (read-only wrappers
 # over delfin.tools.geometry_edit; chemistry toolset group, never always-on).
@@ -2445,5 +2490,7 @@ def run_server(argv: list[str] | None = None) -> None:
     mcp.tool(name="eln_draft")(_safe("eln_draft", tool_eln_draft))
     mcp.tool(name="eln_attach")(_safe("eln_attach", tool_eln_attach))
     mcp.tool(name="eln_approve")(_safe("eln_approve", tool_eln_approve))
+    mcp.tool(name="eln_upload_run")(_safe("eln_upload_run",
+                                          tool_eln_upload_run))
 
     mcp.run(transport="stdio")

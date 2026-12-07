@@ -47,6 +47,12 @@ def eln(tmp_path, monkeypatch):
     (tmp_path / "home").mkdir()
     (tmp_path / "ws").mkdir()
     monkeypatch.delenv("DELFIN_AGENT_SESSION", raising=False)
+    # A create is SENT only once a capture of its shape exists
+    # (delfin.lab.eln_probe), so the precondition is established the way an
+    # operator establishes it: by probing the instance once.
+    from _eln_fake import seed_captures
+    monkeypatch.setenv("DELFIN_ELN_CAPTURE",
+                       seed_captures(tmp_path / "captures"))
     from delfin.agent import trust_store
     trust_store.forget_cached_keys()
     from delfin.lab import eln_api, eln_tools

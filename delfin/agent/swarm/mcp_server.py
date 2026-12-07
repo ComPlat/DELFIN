@@ -13,6 +13,7 @@ scripts of its own around DELFIN's internals:
   wave_tick                                           one pass now
   wave_emergency_stop, wave_clear_stop                the brake
   wave_friction                                       what the members ran into
+  wave_capacity                                       per model: live, cap, refused share, give-ups
   wave_land                                           checked, reviewed, opened as a PR
   wave_guard_install, wave_guard_remove               the tick as a service or schedule
 
@@ -142,7 +143,7 @@ def h_emergency_stop(why: str) -> str:
 
 
 def h_clear_stop() -> str:
-    return _answer(lambda: {"cleared": guard.clear_stop()})
+    return _answer(guard.clear_stop)
 
 
 def h_review(run: str, member: str) -> str:
@@ -225,6 +226,20 @@ def h_log(run: str, member: str, tail: int = 80) -> str:
 
 def h_friction(runs: list | None = None, top: int = 30) -> str:
     return _answer(friction.report, list(runs) if runs else None, top=int(top))
+
+
+def h_capacity() -> str:
+    """Per model: live, cap, refused share, give-ups, last decision."""
+    def view():
+        from . import capacity
+        got = capacity.view()
+        # The rows a person reads are ``SHOWN``; the count beside them is the
+        # population, so the report cannot look complete when it is not.
+        rows = got.get("models") or []
+        got["shown"] = rows[:capacity.SHOWN]
+        got["hidden"] = max(0, len(rows) - capacity.SHOWN)
+        return got
+    return _answer(view)
 
 
 def h_land(runs: list | None = None, member: str = "", push: bool = False) -> str:
@@ -380,7 +395,7 @@ def run_server(argv: list[str] | None = None) -> None:
 
     @mcp.tool()
     def wave_clear_stop() -> str:
-        """Lift an emergency stop. A person's decision: do not call it on your own."""
+        """Lift an emergency stop; members the host guard stopped are queued to resume. A person's decision: do not call it on your own."""
         return h_clear_stop()
 
     @mcp.tool()
@@ -388,6 +403,13 @@ def run_server(argv: list[str] | None = None) -> None:
         """What the members ran into (refusals, retries, stalls, hints, crashes),
         grouped by reason and per model as rates per 100 tool calls."""
         return h_friction(runs, top)
+
+    @mcp.tool()
+    def wave_capacity() -> str:
+        """Per model: how many members are live, the cap that binds it, the share
+        of its calls the endpoint refused, members that gave up after their last
+        retry, and why the cap is what it is."""
+        return h_capacity()
 
     @mcp.tool()
     def wave_land(runs: list | None = None, member: str = "", push: bool = False) -> str:

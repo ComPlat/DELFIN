@@ -124,6 +124,79 @@ def _lab_run(kernel, actor: dict, args: dict) -> dict:
     return out
 
 
+def upload_run(actor: dict, args: dict) -> dict:
+    """Take one finished run's record to the ELN, as drafts a person approves.
+
+    The tool a model reaches is ``eln_upload_run`` (registered on the ops
+    server beside ``eln_draft``); the person's command is
+    ``delfin-agent lab upload RUN_ID``. Both land HERE, so the two entry points
+    build one sequence and file one approval.
+
+    ``dry_run`` defaults to TRUE, the same posture as ``lab_run``: the model
+    reads the request sequence before anything is filed. Without ``approval``
+    the call FILES one request and answers with its id and the person's
+    command; only ``approval`` -- which no tool argument can mint, because
+    ``eln_write.grant`` refuses an agent session -- sends.
+
+    ``transport`` is a callable on ``arguments`` only when it IS one, exactly
+    as ``eln_tools.execute`` takes its fake server: an in-process function a
+    test can pass, never something a model can send over the wire.
+    """
+    from . import eln_api, eln_upload, eln_write
+
+    run_id = str(args.get("run_id") or "").strip()
+    if not run_id:
+        return {"error": "the ELN upload needs the run_id of a finished run: "
+                         "its record is what is sent (`lab_run` answers with "
+                         "the id it wrote)."}
+    transport = args.get("_transport")
+    if not callable(transport):
+        transport = None
+    try:
+        collection = max(1, int(args.get("collection_id") or 1))
+    except (TypeError, ValueError):
+        # A model can send any string here. A ValueError escaping this tool is
+        # answered by the MCP layer as "Error executing tool" -- no reason, and
+        # the run's sequence is not shown. The refusal names the value.
+        return {"error": f"collection_id must be a whole number, the ELN "
+                         f"collection the run goes into; "
+                         f"{args.get('collection_id')!r} is not one. Nothing "
+                         "was built and nothing was sent.",
+                "code": "refused_bad_collection"}
+    try:
+        return eln_upload.upload(
+            run_id,
+            collection_id=collection,
+            approval=str(args.get("approval") or ""),
+            dry_run=bool(args.get("dry_run", True)),
+            person=actor.get("person") or "",
+            session=actor.get("session") or "",
+            transport=transport)
+    except eln_api.ClientError as exc:
+        return {"error": str(exc), "status": exc.status, "route": exc.route}
+    except eln_write.WriteRefused as exc:
+        # The person's grant was invalidated (a re-plan, a consumed request):
+        # a refusal to report, not a traceback out of the tool.
+        return {"error": str(exc), "code": getattr(exc, "code", "")}
+    except eln_upload.UploadRefused as exc:
+        out = {"error": str(exc), "code": exc.code}
+        doc = exc.doc or {}
+        if doc.get("requests"):
+            out["entries"] = eln_upload.describe(doc)
+            out["digest"] = str(doc.get("digest") or "")[:12]
+            out["collection_id"] = doc.get("collection_id")
+        if exc.code == "needs_approval" and doc.get("request_id"):
+            rid = doc["request_id"]
+            out["request_id"] = rid
+            out["approve_with"] = f"delfin-agent eln approve {rid}"
+            out["note"] = (
+                "this is not decided by the permission mode, by a prompt or by "
+                "a claimed approval: only the person's "
+                f"`delfin-agent eln approve {rid}` makes it sendable, and the "
+                "sequence is sent once.")
+        return out
+
+
 def execute(name: str, arguments: dict, permissions=None) -> str:
     from .safety import Kernel
     args = arguments if isinstance(arguments, dict) else {}
@@ -145,8 +218,23 @@ def execute(name: str, arguments: dict, permissions=None) -> str:
     kernel.heartbeat(actor)
     if name == "lab_devices":
         from . import estop
-        return json.dumps({"devices": kernel.devices(),
-                           "estop": estop.status()}, default=str)
+        # The operator's view (delfin/lab/operator.py) is the same read: one
+        # definition, so what the model sees and what the Lab tab shows cannot
+        # drift. `device_rows` carries the per-device state, current step,
+        # last readback, interlocks and pending approvals; `devices` keeps the
+        # shape callers already read.
+        from . import operator as _operator
+        doc = _operator.view(kernel=kernel)
+        # ``kernel.devices`` is FORMATTED from the readings the view already
+        # took, never re-read: passing no readings drove every device a second
+        # time (12 driver calls for 6 devices), and a Shelly read can block for
+        # five seconds -- on the model's own path, in a conversation.
+        return json.dumps({"devices": kernel.devices(doc.get("readings") or {}),
+                           "estop": estop.status(),
+                           "device_rows": doc.get("devices") or [],
+                           "modules": doc.get("modules") or [],
+                           "pinned": doc.get("pinned"),
+                           "error": doc.get("error")}, default=str)
     if name == "lab_read":
         return json.dumps(kernel.read(str(args.get("device") or ""), actor),
                           default=str)
