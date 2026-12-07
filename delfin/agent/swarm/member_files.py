@@ -250,7 +250,21 @@ def entry_kind(worktree, rel) -> str:
     directory shape, so the other two were invisible. ``is_checkout``
     (``safe_git``) is the opposite question -- "does git work HERE" -- and
     does not answer this one: it reads ``path/.git`` itself and would report
-    the root of the walk, not the entries below it.
+    the root of the walk, not the entries below it. Measured 2026-12-07:
+    ``is_checkout`` answers True for a clone and False for a BARE repository
+    and for an empty ``.git``, which is the guard every other reader of a
+    checkout already uses (``rework``, ``forge_watch``, ``knowledge_share``,
+    ``shared_checkout``, ``build_up_complex``, the dashboard). It is left
+    unchanged; what a member's tree needs in addition is the TYPE of the
+    entry, which is what this function answers.
+
+    Prior art reused rather than reinvented: ``member_files`` (this module)
+    for every read below the worktree root -- link-refusing, ``O_NOFOLLOW``;
+    ``safe_git.is_checkout`` for "does git work here" where a boolean will
+    do; ``wave._git`` for the gitlink query in
+    ``stages._committed_gitlinks``. The one thing new is the ``lstat`` type
+    read, because no existing helper answered "what is AT this name, whatever
+    its type".
     """
     try:
         with _Walk(worktree, rel) as w:

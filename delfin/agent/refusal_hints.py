@@ -194,8 +194,19 @@ def suggest(command: str, reason: str = "") -> str:
     # copy and to a file at another commit. Checked before the generic
     # checkout rule, which would send the member to `git checkout <ref> -- .`
     # and overwrite its own tree.
-    if ("worktree" in pattern_text or "clone" in pattern_text
-            or "submodule" in pattern_text or "init" in pattern_text):
+    # The PATTERN is not a reliable place to read the command from: the
+    # shutdown rule's own text contains "init\\s+[06]", so a substring test for
+    # "init" sent a refusal about ending the machine to the second-tree note
+    # (measured 2026-12-07). Ask what the command actually runs instead, using
+    # the one parser, and fall back to the word only where the text is the
+    # only thing there is.
+    second_tree = {"clone", "worktree", "submodule", "init"}
+    try:
+        from .shell_words import _git_subcommands
+        subs = set(_git_subcommands(cmd))
+    except Exception:          # fail closed: no route beats a wrong route
+        subs = set()
+    if subs & second_tree:
         return _hint_second_tree()
     if "checkout" in pattern_text or "restore" in pattern_text:
         return _hint_checkout(cmd)

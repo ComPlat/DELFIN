@@ -57,7 +57,7 @@
      ("branch", " A branch you no longer need is the user's to delete; say "
                 "which one and why in your answer."),
      ("sh|bash|zsh", " Running a fetched script executes remote code the "
-@@ -5502,12 +5509,29 @@
+@@ -5502,12 +5509,35 @@
  
      A refusal that names nothing leaves the model to invent a way around,
      which is the one thing a deny-list must not provoke.
@@ -71,6 +71,12 @@
 +    keyed note here keeps one copy of the text for the gate and the stage.
      """
      text = str(pattern or "")
++    # `worktree remove` is the one worktree verb a person may run: it removes
++    # the tree they made, and the route is the tool with the checks the shell
++    # cannot make. `worktree add` is the opposite act and has its own row.
++    if "worktree" in text and "remove" in text:
++        return (" The worktree verbs do this with the checks the shell cannot "
++                "make: call worktree_remove with the path.")
      for needle, hint in _DENY_HINTS:
          if needle in text:
              return hint
@@ -88,7 +94,7 @@
  
  
  def _refuse_unsafe_install(cmd: str, session_python: str,
-@@ -12479,12 +12503,42 @@
+@@ -12479,12 +12509,42 @@
          asks about the text as a whole only: for a source that is not
          shell (a Python script, an inline payload), whose line starts are
          not command starts. *raw* is the command before ``_prose_blanked``
@@ -134,7 +140,7 @@
          return None
  
      def _custom_allow_matches(self, text: str) -> bool:
-@@ -40153,6 +40207,9 @@
+@@ -40153,6 +40213,9 @@
      _shell_segments,
      _with_shell_bodies,
      _command_words,
