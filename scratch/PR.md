@@ -403,6 +403,24 @@ branch the same two tests pass.
   process here (the memory budget and one interpreter abort, above). The PR
   this branch becomes is where CI runs it.
 
+## A gap in the gate's own trailer check, found while checking mine
+
+Rule 20 asks for exactly one `Co-Authored-By:` line and no `Agent:` line.
+`land.signers_refusal` (land.py:1212) checks the author, the committer, and
+that every `Co-Authored-By` names the agent account with the right number —
+but it neither counts the lines nor looks for `Agent:`. Measured on this
+branch: 20 commits carry **two** `Co-Authored-By` lines and an `Agent:` line,
+and `signers_refusal` returns `""` for them. The composed squash message is
+clean anyway, because `compose` strips every trailer and writes one
+(`land.py:1695`), and `zz_land_precheck.py` counts 1.
+
+So the published text is right and the per-commit history is not. I did not
+rewrite those 20 commits: they include both arms' work and the merges that
+record the wave, and rewriting another member's commits is not a lander's act.
+The gate should count the lines rather than presume one, and should refuse an
+`Agent:` trailer — that is a change to the gate, and it is the gate owner's
+decision.
+
 ## One refusal this branch carries, and where it comes from
 
 Running the land gate on the finished branch (`PYTHONPATH=. python3
