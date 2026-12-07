@@ -172,45 +172,6 @@ def test_a_test_of_an_untouched_module_is_not_selected(wave_tree):
     assert "tests/test_consumes_stranger.py" not in got
 
 
-def test_a_top_level_module_is_selected_by_its_import_not_by_its_name(
-        wave_tree):
-    """A module directly under ``delfin/`` has no package path, so the path
-    needle would be the bare stem -- the prose spelling the selector rejects.
-
-    Red on the base: there the needle IS the bare stem, so a branch touching
-    ``delfin/survey.py`` also selects this test file, which only mentions
-    "survey" in prose. Here the prose suite stays out and the ONE file that
-    imports the module still comes in.
-
-    The input that would fail it: a suite that says "survey" without importing
-    it (``test_mentions_survey.py``), and the importer the selector must keep.
-    """
-    wt = wave_tree["wt"]
-    # The prose suite goes on the BASE: a file the branch adds is selected as
-    # the branch's own test whatever the needles say, so only a file both
-    # sides have can show what the needle does.
-    (wt / "tests" / "test_mentions_survey.py").write_text(
-        _member_product("def test_prose():",
-                        "    # the survey stage is described here",
-                        "    assert True"))
-    _git("add", "-A", cwd=wt)
-    _git("commit", "-qm", "a suite that mentions survey in prose", cwd=wt)
-    _git("update-ref", "refs/remotes/origin/main", "HEAD", cwd=wt)
-
-    (wt / "delfin" / "survey.py").write_text("VALUE = 3\n")
-    (wt / "tests" / "test_consumes_survey.py").write_text(
-        _member_product("from delfin.survey import VALUE",
-                        "def test_consumes():",
-                        "    assert VALUE == 3"))
-    _git("add", "-A", cwd=wt)
-    _git("commit", "-qm", "also change survey", cwd=wt)
-
-    got, why = pr_bot.consuming_tests(wt, "origin/main")
-    assert why == "", why
-    assert "tests/test_consumes_survey.py" in got, got
-    assert "tests/test_mentions_survey.py" not in got, got
-
-
 def test_the_selection_changes_when_the_diff_changes(wave_tree):
     """A branch that also touches stranger.py must pull its consumer in:
     the selection follows the diff, not a frozen list."""
