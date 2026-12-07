@@ -125,6 +125,11 @@ class SpeciesRecord:
     converged: Optional[bool] = None       # geometry optimisation converged
     kind: Kind = Kind.UNKNOWN
     xyz: str = ""                          # final geometry, XYZ file text
+    #: Cartesian displacement of the largest imaginary mode, flat
+    #: (dx1, dy1, dz1, dx2, ...), 3 * n_atoms values in the order of
+    #: ``xyz``; empty when there is no imaginary mode. Read from the
+    #: output's NORMAL MODES block; drives the TS animation in the viewer.
+    imag_mode: Tuple[float, ...] = ()
     sha256: str = ""                       # of the output file read
     duplicate_of: str = ""                 # key of an identical structure
     warnings: Tuple[str, ...] = ()
@@ -133,6 +138,7 @@ class SpeciesRecord:
         d = asdict(self)
         d["kind"] = self.kind.value
         d["imag_cm"] = list(self.imag_cm)
+        d["imag_mode"] = list(self.imag_mode)
         d["warnings"] = list(self.warnings)
         return d
 
@@ -141,6 +147,7 @@ class SpeciesRecord:
         d = dict(d)
         d["kind"] = Kind(d.get("kind", Kind.UNKNOWN.value))
         d["imag_cm"] = tuple(d.get("imag_cm") or ())
+        d["imag_mode"] = tuple(d.get("imag_mode") or ())
         d["warnings"] = tuple(d.get("warnings") or ())
         return cls(**d)
 
