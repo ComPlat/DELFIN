@@ -11,16 +11,18 @@ what reaches the graph at all.
 The last two tests pin behaviour a caller can see, so a mutation that turns a
 skip back into an entry fails here rather than passing for a neighbouring
 reason.
+
+The imports sit INSIDE each test body on purpose: ``delfin.ontology.core`` does
+not exist on the base, and a module-level import of it makes pytest abort this
+file at collection with exit 4. The land check then has no per-test report and
+reads each function as "never measured" instead of red on the base, which is
+what they are.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
 
 import pytest
-
-from delfin.ontology.core import prov
-from delfin.ontology.core.prov import program_agent
-from delfin.ontology.core.registry import Registry
 
 
 # -- program_agent: no Agent for a record that names no program -------------
@@ -33,6 +35,8 @@ def test_a_record_naming_no_program_yields_no_agent():
     blank-string case is the one a strip is for -- ``{"program": "  "}`` is
     as empty as ``{}`` and must not become ``program:unknown``.
     """
+    from delfin.ontology.core.prov import program_agent
+
     assert program_agent({}) is None
     assert program_agent({"program": "", "program_version": ""}) is None
     assert program_agent({"program": "   ", "program_version": "  "}) is None
@@ -45,6 +49,8 @@ def test_a_record_naming_a_version_without_a_program_still_yields_an_agent():
     label says which build. This is what stops the fix for the test above from
     being "return None whenever either field is missing".
     """
+    from delfin.ontology.core.prov import program_agent
+
     agent = program_agent({"program_version": "6.1.0"})
     assert agent is not None
     assert agent.version == "6.1.0"
@@ -60,6 +66,8 @@ def test_an_activity_is_associated_only_with_an_agent_the_graph_holds():
     associated with a program that is not in the agent tuple is a dangling
     reference, and a PROV consumer resolves it to nothing without complaining.
     """
+    from delfin.ontology.core import prov
+
     with_program = prov.from_record(
         {"step_id": "s1", "program": "ORCA", "program_version": "6.1.0"})
     assert len(with_program.agents) == 1
@@ -80,6 +88,8 @@ def test_an_input_entry_that_is_not_a_mapping_is_left_out():
     A malformed entry must not become an Entity named after its own repr: a
     consumer would treat that string as a file the calculation used.
     """
+    from delfin.ontology.core import prov
+
     result = prov.from_record({"step_id": "s1",
                                "input_files": ["not-a-mapping", {"path": "real.xyz"}]})
     labels = [e.label for e in result.entities if e.kind == "InputFile"]
@@ -92,6 +102,8 @@ def test_walking_the_chain_includes_every_other_step_and_excludes_this_one():
     Own id: an activity is not its own input. Blank: a node whose name is the
     empty string cannot be told from a missing one.
     """
+    from delfin.ontology.core import prov
+
     result = prov.from_record({"step_id": "s2", "chain": ["s1", "s2", "  ", "s0"]})
     steps = [e.label for e in result.entities if e.kind == "CalculationResult"]
     assert steps == ["s1", "s0"], steps
@@ -111,6 +123,8 @@ def test_a_sealed_schema_names_every_class_as_an_entry_point():
     but a validator given this document needs to be told which of them a
     document may be. Absent it, the schema accepts anything.
     """
+    from delfin.ontology.core.registry import Registry
+
     reg = Registry("measurements")
     reg.register_class("Measurement", _Measurement)
     reg.seal()
@@ -124,6 +138,8 @@ def test_an_empty_registry_does_not_claim_an_entry_point():
 
     An empty sealed registry must omit the key rather than emit an empty list.
     """
+    from delfin.ontology.core.registry import Registry
+
     reg = Registry("empty")
     reg.seal()
     assert "anyOf" not in reg.schemas()
@@ -159,9 +175,11 @@ def test_an_identifier_value_of_the_wrong_type_is_refused():
     check: an int reaches a scheme's ``check`` and fails there with a
     TypeError from inside a regex, not with the refusal that names the field.
     """
-    from delfin.ontology.core import identifier
     from delfin.ontology.core.identifier import Identifier, IdentifierScheme
 
-    identifier.register_scheme(IdentifierScheme(name="numcheck"))
+    identifier_scheme = IdentifierScheme(name="numcheck")
+    from delfin.ontology.core import identifier
+
+    identifier.register_scheme(identifier_scheme)
     with pytest.raises(ValueError, match="non-empty value"):
         Identifier(scheme="numcheck", value=12345)
