@@ -195,8 +195,9 @@ passed explicitly into tmux for the dashboard and working shell.
 - Current DELFIN including the `--strict-port` option and a working dashboard.
 - An SSH server allowing TCP-to-Unix-socket forwarding (OpenSSH streamlocal forwarding).
 - Bash, `sha256sum` (GNU coreutils), and tmux for new persistent dashboards.
-- `head`, `tail` and `mktemp` (GNU coreutils), for writing the launcher's two
-  scripts into `~/.delfin-launcher/`. Each launcher version uses its own
+- `head`, `tail`, `mktemp` and `mv -T` (GNU coreutils), for writing the
+  launcher's two scripts into `~/.delfin-launcher/`. The home folder must be
+  the account's own and not writable by group or others (`chmod go-w ~`). Each launcher version uses its own
   folder (about 40 kB); old folders can be deleted at any time, and so can a
   `~/.cache/delfin-launcher/` left by an older launcher. `scp` or the SFTP
   subsystem is needed only for **Update**, which downloads the app package.
@@ -555,7 +556,10 @@ covers every release signed with it.
   folder on the path could swap a script between check and start. A copy is
   written into a fresh owner-only folder and takes the version's place only
   once both digests match; no existing folder's mode is changed except the
-  launcher's own. Before every start the app checks, on the server, that both
+  launcher's own. The home folder must belong to the account and must not be
+  writable by its group or others (as sshd's StrictModes requires for key
+  logins); otherwise copy and start stop with a message and change nothing.
+  Before every start the app checks, on the server, that both
   folders belong to the account and are owner-only, that both scripts are
   plain files of the account that nobody else can write, and both full
   digests; a failing step stops the start (nothing runs) and a missing or

@@ -664,7 +664,7 @@ def test_the_check_reports_a_missing_or_changed_copy_and_accepts_an_exact_one(tm
     import stat
     import subprocess
     home = tmp_path / 'account home'
-    home.mkdir()
+    home.mkdir(mode=0o755)  # as useradd makes it; the check refuses a home others can write
     hb, hl = _digest(_ROOT / 'remote_bootstrap.sh'), _digest(_ROOT / 'remote_launcher.py')
     folder = '.delfin-launcher/' + hb[:16] + hl[:16]
     def check():

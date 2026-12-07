@@ -102,13 +102,14 @@ function Get-ScriptCheckCommand($version) {
     # Exit 0: both files are there, private to the account, with these
     # digests. Exit 10 (and DELFIN_SCRIPTS_MISSING): missing, changed, or not
     # a plain file of this account that only it can write; nothing runs and
-    # the app copies them again. Exit 11: the folder or the one above it is
+    # the app copies them again. Exit 11: the home folder belongs to someone
+    # else or others can write to it, or the folder or the one above it is
     # a link, belongs to someone else, or cannot be made owner-only; nothing
     # runs. Nothing is created here, and no failing step is ignored.
     # Afterwards every folder on the path to the scripts can be changed by
     # this account alone, so what was checked is what the login shell runs.
     # $1 is the folder below HOME, $2 and $3 the digests (hex only).
-    $checkScript = 'umask 077 && cd || exit 11; [ -d $1 ] || { echo DELFIN_SCRIPTS_MISSING; exit 10; }; [ ! -L ${1%/*} ] && [ ! -L $1 ] && cd $1 && [ -O . ] && [ -O .. ] && chmod 700 . .. || { echo DELFIN: The launcher folder ~/$1 is not private to this account. Remove ~/${1%/*}, then connect again. >&2; exit 11; }; for f in remote_bootstrap.sh remote_launcher.py; do [ -f $f ] && [ ! -L $f ] && [ -O $f ] || { echo DELFIN_SCRIPTS_MISSING; exit 10; }; case $(ls -ld $f) in ?????w*|????????w*) echo DELFIN_SCRIPTS_MISSING; exit 10;; esac; done; printf ''%s  %s\n'' $2 remote_bootstrap.sh $3 remote_launcher.py | sha256sum -c --status || { echo DELFIN_SCRIPTS_MISSING; exit 10; }'
+    $checkScript = 'umask 077 && cd || exit 11; [ -O . ] && case $(ls -ld .) in ?????w*|????????w*) false;; esac || { echo DELFIN: The home folder belongs to another account or others can write to it. The launcher does not run from it. >&2; exit 11; }; [ -d $1 ] || { echo DELFIN_SCRIPTS_MISSING; exit 10; }; [ ! -L ${1%/*} ] && [ ! -L $1 ] && cd $1 && [ -O . ] && [ -O .. ] && chmod 700 . .. || { echo DELFIN: The launcher folder ~/$1 is not private to this account. Remove ~/${1%/*}, then connect again. >&2; exit 11; }; for f in remote_bootstrap.sh remote_launcher.py; do [ -f $f ] && [ ! -L $f ] && [ -O $f ] || { echo DELFIN_SCRIPTS_MISSING; exit 10; }; case $(ls -ld $f) in ?????w*|????????w*) echo DELFIN_SCRIPTS_MISSING; exit 10;; esac; done; printf ''%s  %s\n'' $2 remote_bootstrap.sh $3 remote_launcher.py | sha256sum -c --status || { echo DELFIN_SCRIPTS_MISSING; exit 10; }'
     Assert-ScriptVersion $version
     return 'bash -c ' + (Shell-Quote $checkScript) + ' delfin ' + $version.Folder + ' ' + $version.Bootstrap + ' ' + $version.Launcher
 }
@@ -119,9 +120,13 @@ function Get-ScriptInstallCommand($version, [int]$bootstrapSize) {
     # ~/.delfin-launcher, checked against both digests, and only then renamed
     # to <version>, replacing an older copy. The only existing folder whose
     # mode changes is ~/.delfin-launcher itself, and only once it is found to
-    # belong to the account. Exit 11: that folder is a link, someone else's,
-    # or cannot be made owner-only; exit 12: what arrived is not the scripts.
-    $installScript = 'umask 077 && cd || exit 11; mkdir -p ${1%/*} && [ ! -L ${1%/*} ] && cd ${1%/*} && [ -O . ] && chmod 700 . || exit 11; n=$(mktemp -d ${1##*/}.new.XXXXXXXX) || exit 11; trap ''rm -rf -- $n'' EXIT; cat > $n/upload && head -c $4 $n/upload > $n/remote_bootstrap.sh && tail -c +$(($4 + 1)) $n/upload > $n/remote_launcher.py && rm -- $n/upload || exit 12; (cd $n && printf ''%s  %s\n'' $2 remote_bootstrap.sh $3 remote_launcher.py | sha256sum -c --status) || exit 12; rm -rf -- ${1##*/} && mv -- $n ${1##*/} || exit 11'
+    # belong to the account. The new folder and files are made owner-only
+    # explicitly: a default ACL on the home folder overrides the umask (files
+    # arrive 0664). mv -T renames onto the version's name and never into it:
+    # when a copy from another PC lands first, that one stays (the start
+    # checks it). Exit 11: the home folder or ~/.delfin-launcher is not the
+    # account's own and private; exit 12: what arrived is not the scripts.
+    $installScript = 'umask 077 && cd || exit 11; [ -O . ] && case $(ls -ld .) in ?????w*|????????w*) false;; esac || { echo DELFIN: The home folder belongs to another account or others can write to it. The launcher does not run from it. >&2; exit 11; }; mkdir -p ${1%/*} && [ ! -L ${1%/*} ] && cd ${1%/*} && [ -O . ] && chmod 700 . || { echo DELFIN: The launcher folder ~/${1%/*} is not private to this account. Remove it, then connect again. >&2; exit 11; }; n=$(mktemp -d ${1##*/}.new.XXXXXXXX) || exit 11; trap ''rm -rf -- $n'' EXIT; cat > $n/upload && head -c $4 $n/upload > $n/remote_bootstrap.sh && tail -c +$(($4 + 1)) $n/upload > $n/remote_launcher.py && rm -- $n/upload || exit 12; chmod 700 $n && chmod 600 $n/remote_bootstrap.sh $n/remote_launcher.py || exit 11; (cd $n && printf ''%s  %s\n'' $2 remote_bootstrap.sh $3 remote_launcher.py | sha256sum -c --status) || exit 12; rm -rf -- ${1##*/} || exit 11; mv -T -- $n ${1##*/} || { [ -d ${1##*/} ] && [ ! -L ${1##*/} ]; } || exit 11'
     Assert-ScriptVersion $version
     if ($bootstrapSize -lt 1 -or $bootstrapSize -gt 16MB) { throw 'Invalid launcher script size.' }
     return 'bash -c ' + (Shell-Quote $installScript) + ' delfin ' + $version.Folder + ' ' + $version.Bootstrap + ' ' + $version.Launcher + ' ' + $bootstrapSize

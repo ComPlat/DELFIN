@@ -53,7 +53,7 @@ def _remote_command(folder: str, hb: str, hl: str) -> str:
 @pytest.fixture
 def server(tmp_path):
     home = tmp_path / "account home"
-    home.mkdir()
+    home.mkdir(mode=0o755)  # as useradd makes it; the check refuses a home others can write
     stubs = tmp_path / "stubs"
     stubs.mkdir()
     real_bash = shutil.which("bash")
