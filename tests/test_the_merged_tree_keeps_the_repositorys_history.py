@@ -83,12 +83,18 @@ def test_a_merged_commit_whose_tree_is_the_branch_exposes_the_whole_history(repo
 def test_the_merged_worktree_is_built_with_the_branch_and_the_base(repo):
     """``_merged_parents`` names both commits, and never guesses at a ref."""
     head = _git(repo, "rev-parse", "HEAD")
-    result = {"merged": {"base_sha": _git(repo, "rev-parse", "HEAD~1")}}
-    assert landcheck._merged_parents(repo, result) == (head, result["merged"]["base_sha"])
+    base = _git(repo, "rev-parse", "HEAD~1")
+    result = {"head": head, "merged": {"base_sha": base}}
+    specs = landcheck._merged_parents(result)
 
-    # A base that did not resolve (the refresh failed) is left out rather than
-    # passed as "" -- git would then treat the next argument as a revision.
-    assert landcheck._merged_parents(repo, {"merged": {"base_sha": ""}}) == (head,)
+    # Both commits are named, in the order ``commit-tree`` takes them; a spec
+    # that is empty is skipped by ``commit_of_tree`` rather than passed to git
+    # as a revision.
+    assert specs == (base, head)
+
+    # A base that did not resolve (the refresh failed) leaves an empty spec in
+    # place of the base, and only the bundle's HEAD survives.
+    assert landcheck._merged_parents({"head": head, "merged": {"base_sha": ""}}) == ("", head)
 
 
 def test_a_tree_that_does_not_merge_is_not_silently_a_commit(repo):
