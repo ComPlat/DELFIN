@@ -8,7 +8,8 @@ owned by one module, and these types are what passes between them:
     route.py      [SpeciesRecord]       -> Route   (proposed, then edited
                                                     by a person as YAML)
     energies.py   Route + records       -> Profile (dG per state)
-    export.py     Profile               -> JSON / CSV / PNG / SVG
+    analysis.py   Profile               -> energetic span, selectivities
+    export.py     Profile               -> JSON / CSV / PNG / SVG / SI table
 
 Rules every module keeps, because each one guards against a number that
 looks right and is wrong:
@@ -57,6 +58,22 @@ SMALL_IMAG_CM = 50.0
 #: Standard-state conventions a route can ask for.
 STANDARD_STATES = ("1atm", "1M")
 
+#: Energy units a profile can be reported in.
+UNITS = ("kcal/mol", "kJ/mol")
+KCAL_TO_KJ = 4.184
+
+#: What a calculation was, as its input line says. Only OPT and OPTTS with
+#: frequencies are offered as states; SP records exist to be combined with
+#: a frequency record (composite energies, see :attr:`Route.single_points`).
+CALC_KINDS = ("opt", "optts", "sp", "freq", "other")
+
+
+def concentration_shift_kcal(temperature_k: float, molar: float) -> float:
+    """``RT ln(c / 1 M)`` for a fragment present at *molar* mol/L (e.g. a
+    solvent molecule as reactant: water 55.5 M), in kcal/mol. Applied on
+    top of the 1 M standard state."""
+    return R_KCAL * float(temperature_k) * math.log(float(molar))
+
 
 def standard_state_shift_kcal(temperature_k: float) -> float:
     """Free-energy shift per molecule from 1 atm to 1 mol/L, in kcal/mol.
@@ -94,7 +111,10 @@ class SpeciesRecord:
     key: str
     path: str
     program: str = "ORCA"
-    method: str = ""                       # e.g. "r2SCAN-3c", "" if unread
+    calc: str = "other"                    # one of CALC_KINDS
+    method: str = ""                       # functional/method, e.g. "wB97X-D4"
+    basis: str = ""                        # e.g. "def2-TZVP"
+    solvation: str = ""                    # e.g. "CPCM(dichloromethane)", "" gas
     g_eh: Optional[float] = None           # Final Gibbs free energy, Eh
     e_eh: Optional[float] = None           # final electronic energy, Eh
     imag_cm: Tuple[float, ...] = ()        # imaginary modes, negative cm^-1
@@ -104,6 +124,9 @@ class SpeciesRecord:
     temperature_k: Optional[float] = None
     converged: Optional[bool] = None       # geometry optimisation converged
     kind: Kind = Kind.UNKNOWN
+    xyz: str = ""                          # final geometry, XYZ file text
+    sha256: str = ""                       # of the output file read
+    duplicate_of: str = ""                 # key of an identical structure
     warnings: Tuple[str, ...] = ()
 
     def to_dict(self) -> Dict[str, Any]:
@@ -184,8 +207,19 @@ class Route:
     states: Tuple[State, ...]
     pathways: Tuple[Pathway, ...]
     temperature_k: float = 298.15
-    standard_state: str = "1atm"                # one of STANDARD_STATES
-    energy: str = "gibbs"                       # "gibbs" or "electronic"
+    standard_state: str = "1M"                  # one of STANDARD_STATES
+    energy: str = "gibbs"                       # "gibbs" | "electronic" | "composite"
+    units: str = "kcal/mol"                     # one of UNITS
+    #: composite energies: freq record key -> single-point record key;
+    #: G = E(sp) + (G - E)(freq). Required for every fragment when
+    #: ``energy == "composite"``.
+    single_points: Dict[str, str] = field(default_factory=dict)
+    #: fragment key -> concentration in mol/L when not 1 M (solvent as
+    #: reactant). Only with ``standard_state == "1M"``.
+    concentrations: Dict[str, float] = field(default_factory=dict)
+    #: catalytic cycle: repeat the reference at the end, shifted by the
+    #: reaction free energy of the cycle.
+    close_cycle: bool = False
     schema: str = SCHEMA
 
     def state(self, name: str) -> State:
@@ -199,7 +233,10 @@ class Route:
                 "root": self.root, "reference": self.reference,
                 "temperature_k": self.temperature_k,
                 "standard_state": self.standard_state,
-                "energy": self.energy,
+                "energy": self.energy, "units": self.units,
+                "single_points": dict(self.single_points),
+                "concentrations": dict(self.concentrations),
+                "close_cycle": self.close_cycle,
                 "states": [s.to_dict() for s in self.states],
                 "pathways": [p.to_dict() for p in self.pathways]}
 
@@ -208,18 +245,27 @@ class Route:
         if d.get("schema") != SCHEMA:
             raise GibbsProfileError(
                 f"route schema {d.get('schema')!r}, expected {SCHEMA!r}")
-        if d.get("standard_state", "1atm") not in STANDARD_STATES:
+        if d.get("standard_state", "1M") not in STANDARD_STATES:
             raise GibbsProfileError(
                 f"standard_state must be one of {STANDARD_STATES}, got "
                 f"{d.get('standard_state')!r}")
+        if d.get("units", "kcal/mol") not in UNITS:
+            raise GibbsProfileError(
+                f"units must be one of {UNITS}, got {d.get('units')!r}")
         return cls(title=str(d.get("title") or ""), root=str(d["root"]),
                    reference=str(d["reference"]),
                    states=tuple(State.from_dict(s) for s in d["states"]),
                    pathways=tuple(Pathway.from_dict(p)
                                   for p in d["pathways"]),
                    temperature_k=float(d.get("temperature_k", 298.15)),
-                   standard_state=str(d.get("standard_state", "1atm")),
-                   energy=str(d.get("energy", "gibbs")))
+                   standard_state=str(d.get("standard_state", "1M")),
+                   energy=str(d.get("energy", "gibbs")),
+                   units=str(d.get("units", "kcal/mol")),
+                   single_points={str(k): str(v) for k, v in
+                                  (d.get("single_points") or {}).items()},
+                   concentrations={str(k): float(v) for k, v in
+                                   (d.get("concentrations") or {}).items()},
+                   close_cycle=bool(d.get("close_cycle", False)))
 
 
 @dataclass(frozen=True)
@@ -249,6 +295,48 @@ class ProfilePoint:
 
 
 @dataclass(frozen=True)
+class Span:
+    """Energetic span of one pathway (Kozuch & Shaik, Acc. Chem. Res. 2011,
+    44, 101): the TOF-determining transition state and intermediate and the
+    effective barrier, in kcal/mol. ``dg_r`` is the reaction free energy of
+    the pathway (last minus first state); for a pathway that is not a
+    cycle ``delta_e`` is the largest TS-after-intermediate rise."""
+    pathway: str
+    tdts: str
+    tdi: str
+    delta_e: float
+    dg_r: float
+
+    def to_dict(self) -> Dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, d: Dict[str, Any]) -> "Span":
+        return cls(**d)
+
+
+@dataclass(frozen=True)
+class Selectivity:
+    """Competing transition states of one branch point: ddG between the
+    lowest and each other, and the Boltzmann share at the route's T."""
+    branch_point: str                       # the state the branches leave
+    states: Tuple[str, ...]                 # competing TS names
+    ddg: Tuple[float, ...]                  # kcal/mol vs the lowest
+    share: Tuple[float, ...]                # fractions, sum to 1
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {"branch_point": self.branch_point,
+                "states": list(self.states), "ddg": list(self.ddg),
+                "share": list(self.share)}
+
+    @classmethod
+    def from_dict(cls, d: Dict[str, Any]) -> "Selectivity":
+        return cls(branch_point=str(d["branch_point"]),
+                   states=tuple(d["states"]), ddg=tuple(d["ddg"]),
+                   share=tuple(d["share"]))
+
+
+@dataclass(frozen=True)
 class Profile:
     """The answer: every state's dG against the reference, plus everything
     a reader must know to trust it (warnings, missing points, records)."""
@@ -257,6 +345,9 @@ class Profile:
     records: Tuple[SpeciesRecord, ...]
     missing: Tuple[str, ...] = ()
     warnings: Tuple[str, ...] = ()
+    spans: Tuple[Span, ...] = ()                # filled by analysis.py
+    selectivities: Tuple[Selectivity, ...] = ()  # filled by analysis.py
+    delfin_version: str = ""
     schema: str = SCHEMA
 
     def point(self, state: str) -> ProfilePoint:
@@ -270,7 +361,10 @@ class Profile:
                 "points": [p.to_dict() for p in self.points],
                 "records": [r.to_dict() for r in self.records],
                 "missing": list(self.missing),
-                "warnings": list(self.warnings)}
+                "warnings": list(self.warnings),
+                "spans": [x.to_dict() for x in self.spans],
+                "selectivities": [x.to_dict() for x in self.selectivities],
+                "delfin_version": self.delfin_version}
 
     @classmethod
     def from_dict(cls, d: Dict[str, Any]) -> "Profile":
@@ -283,12 +377,18 @@ class Profile:
                    records=tuple(SpeciesRecord.from_dict(r)
                                  for r in d["records"]),
                    missing=tuple(d.get("missing") or ()),
-                   warnings=tuple(d.get("warnings") or ()))
+                   warnings=tuple(d.get("warnings") or ()),
+                   spans=tuple(Span.from_dict(x)
+                               for x in d.get("spans") or ()),
+                   selectivities=tuple(Selectivity.from_dict(x)
+                                       for x in d.get("selectivities") or ()),
+                   delfin_version=str(d.get("delfin_version") or ""))
 
 
 __all__ = [
     "SCHEMA", "HARTREE_TO_KCAL", "R_KCAL", "SMALL_IMAG_CM",
-    "STANDARD_STATES", "standard_state_shift_kcal", "Kind",
+    "STANDARD_STATES", "UNITS", "KCAL_TO_KJ", "CALC_KINDS",
+    "standard_state_shift_kcal", "concentration_shift_kcal", "Kind",
     "GibbsProfileError", "SpeciesRecord", "State", "Pathway", "Route",
-    "ProfilePoint", "Profile",
+    "ProfilePoint", "Span", "Selectivity", "Profile",
 ]
