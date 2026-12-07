@@ -589,8 +589,15 @@ def _resume_offset(path: Path, prev: dict, st, *, full: bool) -> tuple[int, bool
         # read it from the start, not from a size it no longer has.
         return 0, False
     complete = bool(prev.get("complete"))
-    unchanged = prev.get("mtime_ns") == st.st_mtime_ns
-    if complete and int(prev.get("size", -1)) == st.st_size and unchanged:
+    try:
+        size = int(prev.get("size", -1))
+    except (TypeError, ValueError):
+        return 0, False            # a damaged entry re-reads, never skips
+    # ctime as well as mtime: os.utime can put an mtime back after an edit,
+    # nothing a user runs can put a ctime back.
+    unchanged = (prev.get("mtime_ns") == st.st_mtime_ns
+                 and prev.get("ctime_ns") == st.st_ctime_ns)
+    if complete and size == st.st_size and unchanged:
         return 0, True
     # Resume only where the bytes before the offset cannot have changed: an
     # unchanged mtime, or an APPEND-ONLY file (a log, a session journal) that
@@ -598,7 +605,11 @@ def _resume_offset(path: Path, prev: dict, st, *, full: bool) -> tuple[int, bool
     # the inode, the prefix and the window at the offset, and a token written
     # there was missed for good by a resume (review of #1085: offset 100000 of
     # a 200 KB file, three passes clean).
-    grew = st.st_size >= int(prev.get("size", -1) or 0)
+    # Strictly LONGER: a same-size change to a log is an edit, not an append.
+    # The residual risk of the rule: an edit in the middle of a .log/.jsonl
+    # that ALSO appends is not re-read. Those files are written by DELFIN's
+    # own appenders; anything else must keep its ctime to be resumed.
+    grew = st.st_size > size
     if not (unchanged or (grew and path.suffix in _APPEND_ONLY_SUFFIXES)):
         return 0, False
     return max(0, read_to - _OVERLAP), False
@@ -643,7 +654,8 @@ def _scan_file(path: Path, pairs, state: dict, *, full: bool = False,
     # but only when the pass RESUMES; a file read again from 0 (rewritten,
     # recreated) answers with what it holds now, or a cleaned log held for
     # ever (review of #1085).
-    hits: list[dict] = ([h for h in (prev.get("hits") or [])
+    carried = prev.get("hits") if isinstance(prev.get("hits"), list) else []
+    hits: list[dict] = ([h for h in carried
                          if isinstance(h, dict) and h.get("form")]
                         if offset else [])
     consumed = [0]          # bytes this pass got off the file
@@ -657,7 +669,8 @@ def _scan_file(path: Path, pairs, state: dict, *, full: bool = False,
         again from byte 0 to find them.
         """
         reached = offset + consumed[0]
-        state[key] = {"mtime_ns": st.st_mtime_ns, "size": st.st_size,
+        state[key] = {"mtime_ns": st.st_mtime_ns, "ctime_ns": st.st_ctime_ns,
+                      "size": st.st_size,
                       "ino": st.st_ino, "complete": False, "read_to": reached,
                       "prefix": prev.get("prefix") or _window_hash(path, _OVERLAP, _OVERLAP),
                       "window": (_window_hash(path, reached, _OVERLAP)
@@ -690,13 +703,15 @@ def _scan_file(path: Path, pairs, state: dict, *, full: bool = False,
                     # rest is not, and the file is recorded incomplete.
                     error[0] = f"{type(exc).__name__}: {str(exc)[:120]}"
     if error[0]:
-        partial()
+        partial(hits)
         return hits, error[0]
     reached = offset + consumed[0]
     if budget is not None and budget.exhausted() and reached < st.st_size:
         # Out of allowance mid-file: the byte reached goes on disk so the next
-        # pass continues from it, and this file is unread, never clean.
-        partial()
+        # pass continues from it, and this file is unread, never clean. Its
+        # hits go with it: a slice that ran out in the chunk holding the hit
+        # reported it once and then forgot it (review of #1085).
+        partial(hits)
         return hits, ""
     if hits:
         # A file WITH A HIT is NOT recorded as searched-and-clean: recording it
@@ -718,7 +733,8 @@ def _scan_file(path: Path, pairs, state: dict, *, full: bool = False,
         # the bytes past *reached* were not searched, so it is not complete.
         partial()
         return hits, ""
-    state[key] = {"mtime_ns": st.st_mtime_ns, "size": st.st_size,
+    state[key] = {"mtime_ns": st.st_mtime_ns, "ctime_ns": st.st_ctime_ns,
+                      "size": st.st_size,
                   "ino": st.st_ino, "complete": True, "read_to": st.st_size,
                   "prefix": _window_hash(path, _OVERLAP, _OVERLAP),
                   "window": _window_hash(path, st.st_size, _OVERLAP)}
@@ -1400,8 +1416,10 @@ def scan(*, root: Any = None, repo: Any = None, sessions: Any = None,
     # A pass is RESUMED when an earlier slice left a file part-read; finished
     # entries carry read_to too, and counting them made every pass after the
     # first 'resumed' and kept the first slice of a new hold quiet.
+    # A part-read file that is gone no longer makes a pass "resumed": its
+    # entry stayed for ever and kept the first slice of every pass quiet.
     resumed = any(isinstance(v, dict) and v.get("complete") is False
-                  for v in state.values())
+                  and Path(k).exists() for k, v in state.items())
     stopped: str = ""
     # Every file of every place, walked in one order so that a pass which stops
     # early leaves the places after it plainly unread. ``wave-branch`` is not a
