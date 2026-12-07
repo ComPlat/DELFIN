@@ -3342,7 +3342,6 @@ def create_tab(ctx):
             calc_file_list.layout.display = ''
 
 
-
     def _calc_set_ssh_transfer_running(is_running):
         state['ssh_transfer_running'] = bool(is_running)
         _calc_update_explorer_action_state()

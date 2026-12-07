@@ -8,8 +8,8 @@ their own copy of that panel -- the status colours, the item labels, the
 endpoint line and the whole block layout.
 
 Exactly one thing differed between the copies, and it is measured rather than
-assumed (``scratch/dsh/diff_transfer.py`` diffs both against these functions
-over the same job records): a *pull* job whose record does not name a local
+assumed (tests/test_the_transfer_jobs_panel_draws_what_main_drew.py holds
+both tabs to the markup main drew for the same job records): a *pull* job whose record does not name a local
 target printed ``user@host:/remote`` in the Calculations browser -- the bare
 endpoint, reading as if it were a push -- and ``user@host:/remote -> ?`` in
 the Remote Archive. Merging the copies may not change either tab's output, so
@@ -64,8 +64,13 @@ def endpoint(entry, unknown_target="?"):
         f'{entry.get("remote_path", "?")}'
     )
     direction = str(entry.get("direction") or "push").lower()
-    if direction != "pull":
+    if direction == "push":
         return remote
+    if direction != "pull":
+        # Neither push nor pull (a record the worker refused, e.g. "sync"):
+        # the placeholder says the target is unknown, as both tabs did.
+        label = str(unknown_target or "")
+        return f"{remote} -> {label}" if label else remote
     local_target = str(entry.get("local_target") or "").strip()
     if local_target:
         return f"{remote} -> {local_target}"

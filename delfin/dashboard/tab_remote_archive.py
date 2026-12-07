@@ -824,8 +824,6 @@ def create_tab(ctx):
         return ensure_jobs_dir()
 
 
-
-
     def _render_transfer_jobs(limit=8):
         """The panel's body, built once in calc_listing for both browsers.
 
