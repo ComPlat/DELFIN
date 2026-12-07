@@ -22,31 +22,44 @@ person confirming the self-modification guard. The title says only what landed.
 | 5 | self-check finding: mutant survived at `member_files.py:308` (`negate_condition` on `S_ISREG`) | **fixed** | `8aa6f93ac` | `list_entries`'s documented `file` kind was unpinned; a new test names the input that makes it fail |
 | 6 | self-check finding: two mutants survived in `refusal_hints` from this bundle's own change | **fixed** | `24ab2b114` | dropping `init` and inverting the intersection both passed, because every case drove `git clone` |
 | 7 | self-check finding: 11 mutants survived in `shell_words::_git_call`/`_git_calls` | **fixed** | `b38a56ccc`, `d1a5105d4` | those lines are reachable through `refusal_hints`; all 11 now killed |
-| 8 | self-check: two ids "not red on the base" | **not a defect** | — | they are the spec's own controls (`the tree's own .git`, an ordinary directory); a control exists to pass on both sides — reason below |
+| 8 | self-check: two ids "not red on the base" | **not a defect** | — | both are negative controls this bundle added on purpose; a control that failed on the base would be measuring the base's absence, not the change. Reasons next section, one line per id |
 
 ## The self-check's numbers (`scratch/landtest/result.json`)
 
-Run by the land stage, in its own caged process, against base
-`origin/land/w196` = `5b5a9a0ca` with no conflicts, on `bdfda4a0c`:
+Run by the land stage, in its own caged process (`cage.available: true`), on
+this branch's HEAD `03bac2b33`, against base `origin/land/w196` = `5b5a9a0ca`,
+`truncated: false`, no merge conflicts:
 
 ```
-"ok": false, "duty_failures": 0
-"killed": 6 (blocking: true)   "survived": 19
-"mutants_chosen": 25  "mutants_applied": 25  "seconds": 848.4
-"pins_lines": []   "removed_invariants": []   "pre_existing": [1 id]
+"ok": false          "duty_failures": 0
+"mutants_chosen": 25 "mutants_applied": 25
+"killed": 18         "survived": 7   (blocking survivors: 0)
+"added_tests": 24    "pins_lines": []  "removed_invariants": []
+"config_files": []   "own": []         "pre_existing": [1 id]
 ```
 
-Everything that survived was non-blocking except this one, which was blocking:
+`ok: false` is carried **solely** by the two `not_red` ids in the next
+section: `survived` holds no blocking mutant, `pins_lines`, `own`,
+`removed_invariants` and `config_files` are all empty, and `duty_failures` is
+0. The one `pre_existing` id
+(`tests.test_the_tool_surface_is_exercised.test_a_fetched_page_arrives_as_text_inside_the_fence`)
+fails on the base too, so it is not a regression of this bundle.
 
-```
-member_files.py:308  negate_condition  blocking=true
-```
+### The two ids that are not red on the base, and why that is correct
 
-All 25 were judged by the tests the bundle adds, on the bundle. **After my
-three fix commits the four findings above are answered; the duty has not
-re-run on them.**
+Both were written **by this bundle, as negative controls**, and the stage
+measured both as `pass` on the base — which is what a control must do. Each
+id is named in full on its reason line, the form `landcheck.not_red_reasons`
+reads:
 
-### What I measured on the survivors, and how
+tests/test_a_second_repository_is_found_in_every_shape.py::test_the_trees_own_git_is_not_a_second_repository — negative control for every positive case in the file: it asserts the tree's OWN `.git` is the tree and not a repository below it, so it must pass on both sides; a walk that reported it would hold every member from its first tick, the opposite of the behaviour changed.
+
+tests/test_a_second_repository_is_found_in_every_shape.py::test_an_ordinary_directory_is_not_a_second_repository — false-positive control for the `nested:` label: `git status` writes an untracked directory as `d1/`, so a trailing slash alone must not classify it as a repository; `nested_repo_roots` exists on the base (`stages.py:168`), so the call runs there and answers `[]` for the right reason, an ordinary directory.
+
+Its positive partners in the same file (bare shape, gitlink, `.git` symlink)
+are the ids that are red on the base.
+
+### What I measured on the earlier survivors, and how
 
 Each mutant was applied to a **copy** of the tree (`scratch/land/mut2`, never
 the working tree while a suite ran over it) and the bundle's test files run:
@@ -58,6 +71,10 @@ the working tree while a suite ran over it) and the bundle's test files run:
 | `refusal_hints.py:209` negate `subs & second_tree` | survived | **killed** |
 | `shell_words.py` 174, 176, 182, 188 | survived | **killed** |
 | `shell_words.py` 178, 184, 192, 225, 227, 258, 260 | survived | **killed** |
+
+The stage's own re-run on `03bac2b33` is the authority: `killed: 18` of 25
+applied, `blocking survivors: 0`. My local kill runs agree with it for every
+mutant I re-applied; I do not claim more than that.
 
 The 225/227/258/260 survivors are `_git_calls`/`_git_call_text`. `_git_calls`
 is reached by the note classifier; `_git_call_text` has **no caller in
