@@ -1,21 +1,33 @@
 """A fault in one place cannot silently lose the swarm's own state or work.
 
-Two defects were measured on the base (see each test's docstring): the tick's
-state file, when it does not parse, was read as "no state" -- which dropped
-every model hold and reset the host-envelope counter, so a member started on a
-model the last tick had held and a host that left its envelope on four
-consecutive ticks was never stopped. And a run whose worktree directory was
-gone raised out of ``guard.tick`` through a git refusal, so every later run of
-that pass got no stage at all.
+One file for the whole fault matrix, one fixture. It was two files with two
+near-identical fixtures and one test written twice (measured 2026-12-07: a
+rework counted 517 added lines for 8 tests, two of which asserted the same
+thing through the same pass).
 
-Both are driven through the entry points the product uses: ``guard.tick()``
-(the pass the systemd unit, the scheduler entry and ``wave tick`` reach) and
-``wave.held_by_mass_failure`` / ``wave.start`` (what actually refuses a model).
+What it pins, each through the product's own entry point -- ``guard.tick()``
+(the pass the systemd unit, the scheduler entry and ``wave tick`` reach),
+``guard.loop``, ``guard.clear_stop`` (``swarm wave clear-stop``) and
+``wave.held_by_mass_failure`` / ``M.h_start`` (what actually refuses or starts
+a model):
+
+* a torn guard state does not read as "no holds" (the 36-members-one-HTTP-400
+  field case), and the bytes it held are kept;
+* a torn state that no member ever re-earns a hold from does NOT refuse for
+  ever: the marker is stamped and lapses after the hold window, and a person
+  can lift it with one command;
+* a pass that cannot write its state says so to a person (an attention item,
+  not only a log line), the loop logs WHY, and an ``OSError`` from anywhere
+  else in the pass is still an error rather than a write failure;
+* one run's missing worktree neither takes the pass down nor loses the
+  member's branch.
+
 The member stand-in is a real process writing the same stream-json the other
 suites use; nothing here reads the live waves root, the host's slice or a key.
 """
 from __future__ import annotations
 
+import errno
 import json
 import os
 import subprocess
@@ -25,6 +37,7 @@ from pathlib import Path
 
 import pytest
 
+from delfin.agent import state_file as sf
 from delfin.agent.swarm import guard, wave
 from delfin.agent.swarm import mcp_server as M
 
@@ -50,7 +63,9 @@ else:
 
 @pytest.fixture
 def waves(tmp_path, monkeypatch):
-    """The same stand-in seam the sibling tick suites use."""
+    """A waves root, a git repository, stand-in members, and the attention
+    channel collected instead of emitted -- the outward half of every "held"
+    answer asserted here."""
     root = tmp_path / "waves"
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -75,12 +90,15 @@ def waves(tmp_path, monkeypatch):
                         [sys.executable, str(member), "-p", task["brief"],
                          "--cwd", str(wave.run_dir(run) / task["id"])]
                         + (["--session", session] if session else []))
-    monkeypatch.setattr(guard, "_attention", lambda *a, **k: None)
+    told: list[dict] = []
+    monkeypatch.setattr(guard, "_attention",
+                        lambda kind, title, detail="": told.append(
+                            {"kind": kind, "title": title, "detail": detail}))
     monkeypatch.setattr(guard, "_systemctl",
                         lambda *a: subprocess.CompletedProcess(a, 0, "", ""))
-    monkeypatch.setattr(guard, "_state_file", lambda: root / "guard_state.json")
+    monkeypatch.setattr(guard, "_state_file", lambda: root / ".guard.json")
     monkeypatch.setattr(guard, "outside_envelope", lambda: "")
-    return {"root": root, "repo": repo, "cfg": cfg}
+    return {"root": root, "repo": repo, "cfg": cfg, "told": told}
 
 
 def _task(tid, brief="error", model=""):
@@ -117,6 +135,23 @@ def _age(run, tid, seconds):
     os.utime(log, (old, old))
 
 
+def _guard_state(waves) -> Path:
+    return waves["root"] / ".guard.json"
+
+
+def _torn(waves, body='{"model_holds": {}'):
+    """The bytes a kill mid-write leaves: a valid prefix, no closing brace."""
+    waves["root"].mkdir(parents=True, exist_ok=True)
+    _guard_state(waves).write_text(body)
+
+
+def _clock_forward(monkeypatch, seconds: float) -> None:
+    """Move the tick's clock without touching the members' timing
+    (``guard._now`` is the seam the product declares for exactly this)."""
+    later = guard._now() + seconds
+    monkeypatch.setattr(guard, "_now", lambda: later)
+
+
 # -- MF-1: a state file that does not parse must not read as "no holds" ------
 
 
@@ -135,9 +170,8 @@ def test_a_corrupt_guard_state_still_holds_the_model_it_held(waves):
     first = guard.tick()
     assert "modelY" in (first.get("model_holds") or {}), first.get("model_holds")
 
-    state = waves["root"] / "guard_state.json"
-    assert state.exists()
-    state.write_text('{"model_holds": {"modelY": {"kind": "mass-')  # truncated
+    assert _guard_state(waves).exists()
+    _torn(waves, '{"model_holds": {"modelY": {"kind": "mass-')     # truncated
 
     assert wave.held_by_mass_failure("modelY") is not None, (
         "a corrupt guard state released a held model: wave.start would launch "
@@ -149,7 +183,7 @@ def test_a_corrupt_guard_state_still_holds_the_model_it_held(waves):
     assert wave.held_by_mass_failure("modelY") is not None
 
 
-def test_a_corrupt_guard_state_holds_and_says_why(waves, monkeypatch):
+def test_a_corrupt_guard_state_holds_and_says_why(waves):
     """Fail closed does not mean fail quietly: the tick that finds its state
     unreadable must say so once, in the attention path, so a person knows the
     holds it is enforcing are rebuilt rather than remembered.
@@ -160,27 +194,25 @@ def test_a_corrupt_guard_state_holds_and_says_why(waves, monkeypatch):
     2026-12-07: the assertion used to accept any note mentioning "state", so a
     guard whose ``torn`` test was inverted still passed it.)
     """
-    notes = []
-    monkeypatch.setattr(guard, "_attention",
-                        lambda kind, title, detail: notes.append((kind, title, detail)))
     _plant(waves, "c2", ["m1", "m2"], model="modelZ", spent=True)
     for tid in ("m1", "m2"):
         _age("c2", tid, 30 * 60)
     guard.tick()
-    clean = [n for n in notes if "unreadable" in str(n[1]).lower()
-             or "unreadable" in str(n[2]).lower()]
+    clean = [n for n in waves["told"] if "unreadable" in str(n["title"]).lower()
+             or "unreadable" in str(n["detail"]).lower()]
     assert clean == [], (
         f"a readable guard state was reported as unreadable: {clean}")
 
-    del notes[:]
-    (waves["root"] / "guard_state.json").write_text("{not json at all")
+    del waves["told"][:]
+    _torn(waves, "{not json at all")
     guard.tick()
-    torn = [n for n in notes if "unreadable" in str(n[1]).lower()
-            or "unreadable" in str(n[2]).lower()]
+    torn = [n for n in waves["told"]
+            if "unreadable" in str(n["title"]).lower()
+            or "unreadable" in str(n["detail"]).lower()]
     assert len(torn) == 1, (
         f"a corrupt guard state was repaired without exactly one word to a "
-        f"person: {notes}")
-    detail = str(torn[0][2])
+        f"person: {waves['told']}")
+    detail = str(torn[0]["detail"])
     assert "{not json at all" not in detail, (
         "the notice should name where the bytes were kept, not them: " + detail)
 
@@ -191,13 +223,11 @@ def test_a_corrupt_guard_state_does_not_reset_the_host_envelope(waves, monkeypat
     that left the envelope on four ticks in a row was never stopped.
 
     The counter must survive: the stop must fire."""
-    waves["root"].mkdir(parents=True, exist_ok=True)
-    state = waves["root"] / "guard_state.json"
     monkeypatch.setattr(guard, "outside_envelope",
                         lambda: "load 40.0 > 1.5 per core")
     stops = []
     for _ in range(4):
-        state.write_text('{"outside": 9, "model_holds": ')   # torn, each pass
+        _torn(waves, '{"outside": 9, "model_holds": ')       # torn, each pass
         did = guard.tick()
         stops.append(bool(did.get("stopped")))
     assert any(stops), (
@@ -205,7 +235,218 @@ def test_a_corrupt_guard_state_does_not_reset_the_host_envelope(waves, monkeypat
         f"guard never stopped: corrupt state reset the counter each pass {stops}")
 
 
-# -- MF-2: one run's missing worktree must not take the whole pass down ------
+def test_the_torn_guard_state_keeps_its_bytes_aside(waves):
+    """The torn bytes are kept, so whoever reads the report can see what the
+    holds were -- the convention ``agent/state_file.py`` already sets for
+    every other state file, and the reason it has ``quarantine``.
+
+    RED on the base: nothing moves the file aside.
+    """
+    _torn(waves, json.dumps({"model_holds": {"modelX": {
+        "kind": "mass-failure", "reason": "HTTP 400 bad request",
+        "members": ["r1/m1", "r1/m2"], "since": 1000.0,
+        "until": 4102444800.0}}})[:-3])
+    before = _guard_state(waves).read_text()
+    guard.tick()
+    kept = [p for p in waves["root"].iterdir() if "unreadable" in p.name]
+    assert kept, ("the torn guard state was replaced without keeping its "
+                  f"bytes; root holds {[p.name for p in waves['root'].iterdir()]}")
+    assert any(p.read_text() == before for p in kept), \
+        "the kept copy is not the bytes that were there (a rewrite, not a rescue)"
+
+
+# -- MF-1b: a torn state nothing can repair must not refuse for ever ---------
+
+
+def test_a_torn_state_with_no_holds_gives_the_swarm_back(waves, monkeypatch):
+    """A torn state whose members never re-earn a hold must not stop the swarm
+    for good.
+
+    The marker ``holds_unknown`` was dropped only once ``_holds`` had put a
+    hold back, and holds come from FAILING members -- so while the marker stood
+    no member started, no member failed, and no hold was ever re-earned. The
+    probe (2026-12-07): torn ``{"model_holds": {}}``, five ticks, ``held()``
+    still ``holds-unknown`` every time and not one member running. Nothing in
+    the product could leave that state except by hand-deleting a file.
+
+    After the hold window has passed the marker lapses, the models are free
+    again, and a queued member actually starts (``M.h_start``, the entry the
+    CLI and an orchestrator drive).
+
+    RED on the base: ``held('modelX')`` still answers ``holds-unknown`` after
+    the window, and ``h_start`` starts nothing.
+    """
+    _torn(waves)
+    for _ in range(3):                      # the window: still refusing
+        guard.tick()
+        assert guard.held("modelX") == guard.HOLD_UNKNOWN, (
+            "a fresh torn state must refuse every model -- that is the "
+            "fail-closed half this test does not remove")
+
+    _clock_forward(monkeypatch, guard.MASS_FAILURE_WINDOW_S + 60)
+    did = guard.tick()
+    assert guard.held("modelX") is None, (
+        "the torn-state marker refused every model for ever: no member can "
+        f"start, so no member can re-earn a hold ({did})")
+    assert wave.held_by_mass_failure("modelX") is None
+
+    out = json.loads(M.h_start("lv", [_task("m1", "done", "modelX")],
+                              str(waves["repo"]), stages_on=False))
+    assert out["started"] == ["m1"], (
+        "the model is free again but the member still did not start: " + out)
+
+
+def test_a_lapsed_torn_state_does_not_stop_a_host_inside_its_envelope(waves,
+                                                                     monkeypatch):
+    """The marker also counted every later ``why`` tick as a SECOND envelope
+    strike (``outside = max(outside, 2)``) -- which is right while the history
+    is unknown, and was a stop on every tick while the marker never cleared.
+
+    The state written here is the one the deadlock leaves on disk: a marker
+    that has stood for longer than the hold window, as the previous pass saved
+    it. Control first: the same state with a FRESH stamp must still stop (that
+    is the documented fail-closed answer and must not be given up).
+
+    RED on the base: both cases stop the swarm, because the base reads the
+    marker as standing whatever its age.
+    """
+    monkeypatch.setattr(guard, "outside_envelope",
+                        lambda: "load 40.0 > 1.5 per core")
+
+    def marker(age_s: float):
+        waves["root"].mkdir(parents=True, exist_ok=True)
+        _guard_state(waves).write_text(json.dumps({
+            "holds_unknown": str(waves["root"] / ".guard.json.unreadable-x"),
+            "holds_unknown_since": time.time() - age_s,
+            "outside": 0, "model_holds": {}}))
+
+    marker(60)                                   # control: fresh, so refuse
+    fresh = guard.tick()
+    assert fresh.get("stopped"), (
+        "a torn history plus a host that is outside NOW must stop: the "
+        f"second-chance rule cannot be weighed ({fresh})")
+
+    marker(guard.MASS_FAILURE_WINDOW_S + 60)     # the deadlocked state
+    lapsed = guard.tick()
+    assert lapsed.get("state") == "released", lapsed
+    assert not lapsed.get("stopped"), (
+        "a torn marker that has lapsed still stopped the swarm on its first "
+        f"outside reading, as if the last hour were known ({lapsed})")
+    assert guard.held("modelX") is None, (
+        "the lapsed marker still refuses every model: " + str(lapsed))
+
+
+def test_clear_stop_lifts_the_torn_state_marker(waves):
+    """The notice names one command as the remedy for the marker. That command
+    must be the one that ends it: ``swarm wave clear-stop`` (``clear_stop``),
+    which is where a person decides the guard's refusals stop.
+
+    RED on the base: ``clear_stop`` unlinks the stop flag and nothing else, so
+    the marker survives the command the notice points at.
+    """
+    _torn(waves)
+    guard.tick()
+    assert guard.held("modelX") == guard.HOLD_UNKNOWN
+
+    out = guard.clear_stop()
+    assert guard.held("modelX") is None, (
+        f"clear-stop left the torn-state marker standing: {out}")
+    assert wave.held_by_mass_failure("modelX") is None
+
+
+# -- MF-2: the disk under the state write ------------------------------------
+
+
+def test_a_full_disk_on_the_state_write_is_told_to_a_person(waves, monkeypatch):
+    """A write that cannot happen must fail closed AND be said out loud.
+
+    Injected at the writer the product uses (``state_file.write_json_atomic``),
+    not at ``guard._save``: the fault is the filesystem's, and a test that
+    stubs the guard's own helper proves the helper was bypassed, not that a
+    full disk is handled.
+
+    RED on the base: ``tick`` turned the ``OSError`` into a ``held`` string
+    with no attention item, so the only trace was a log line in a file nobody
+    reads.
+    """
+    def full(*a, **k):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(sf, "write_json_atomic", full)
+    did = guard.tick()
+    assert did.get("held") and "space" in json.dumps(did).lower(), did
+    said = [n for n in waves["told"]
+            if "record its state" in str(n["title"]).lower()
+            or "space left" in str(n["detail"]).lower()]
+    assert len(said) == 1, (
+        f"a pass that could not write its state told nobody: {waves['told']}")
+
+
+def test_the_loop_logs_why_a_tick_was_held(waves, monkeypatch):
+    """The loop's line is what a person tailing the unit sees. It said
+    ``"held": true`` for a full disk and for a lapsed marker alike -- two
+    faults that need opposite responses, printed identically.
+
+    RED on the base: the line carries the boolean and no reason.
+    """
+    def full(*a, **k):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(sf, "write_json_atomic", full)
+    lines: list[str] = []
+    guard.loop(1, ticks=1, sleep=lambda s: None, log=lines.append)
+    assert len(lines) == 1, lines
+    row = json.loads(lines[0])
+    assert row["held"] is True
+    assert "space left" in row.get("why", ""), (
+        f"the loop logged that the tick was held and not why: {lines[0]}")
+
+
+def test_an_oserror_that_is_not_the_state_write_reaches_the_loop(waves, monkeypatch):
+    """``tick`` caught EVERY ``OSError`` of the pass and reported it as "the
+    pass could not record its state" -- a write that never failed, naming the
+    wrong cause. A fault in the read side (a run's state unreadable on a
+    failing disk) must reach the loop's ``tick failed:`` line, which keeps its
+    own class and message.
+
+    RED on the base: the tick answers ``held`` naming a state write.
+    """
+    calls = {"n": 0}
+
+    def broken():
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise OSError(errno.EIO, "Input/output error")
+        return []
+
+    monkeypatch.setattr(wave, "live_members", broken)
+    lines: list[str] = []
+    assert guard.loop(1, ticks=2, sleep=lambda s: None, log=lines.append) == 2
+    assert lines[0].startswith("tick failed: OSError"), (
+        "a non-write fault of the pass was reported as a state write: "
+        + lines[0])
+    assert "cannot record" not in lines[0]
+    assert json.loads(lines[1])["held"] is False, lines[1]     # the loop went on
+
+
+# -- MF-3: a tick restarted in the middle of its pass ------------------------
+
+
+def test_a_second_tick_while_one_runs_refuses_rather_than_doing_half_a_pass(waves):
+    """Two passes at once is the restart case: the second must refuse and say
+    it was busy, rather than run a second half-pass over the same runs. It is
+    the ``_flock`` the product already has, measured through ``guard.tick``.
+
+    GREEN on the base -- a control for this row, recorded so the table has a
+    measured answer and so a refactor that drops the lock has a test to fail.
+    """
+    with wave._flock(wave.root() / ".tick.lock", wait=False) as mine:
+        assert mine, "the test could not take the tick's lock"
+        did = guard.tick()
+    assert did.get("busy") is True, did
+
+
+# -- MF-4: one run's missing worktree must not take the whole pass down ------
 
 
 def test_a_run_whose_worktree_is_gone_does_not_stop_the_other_runs(waves):
@@ -263,3 +504,40 @@ def test_a_run_whose_worktree_is_gone_comes_back_on_its_own_branch(waves):
         f"{head_after}): the member's work was thrown away")
     assert not (wave.run_dir("w3") / "m3.final").exists(), (
         "a member whose worktree had to be rebuilt was marked final anyway")
+
+
+# -- the other cells the matrix claims, measured through the same pass --------
+
+
+def test_a_member_killed_mid_turn_is_named_instead_of_lost(waves):
+    """A member killed mid-turn leaves no result line: nothing in its own log
+    says it is over. The matrix's answer for that cell is **held** -- the tick
+    names it as an ``ended`` stall at ``stall_ended_min`` when the stage does
+    nothing with it. Without it the member is simply not there any more,
+    silently, which is the outcome the whole matrix exists to rule out.
+
+    Driven through the pass: a real member process is killed, the run's stage
+    is off (``stages_on=False``, so the stage really does nothing with it) and
+    the tick must raise it in the inbox.
+
+    GREEN on the base too -- a CONTROL for this cell, recorded so the row
+    rests on a measurement rather than on a reading of the code.
+    """
+    out = M.h_start("x1", [_task("m1", "sleep:120")], str(waves["repo"]),
+                    stages_on=False)
+    assert '"error"' not in out, out
+    pid = int(wave.load_state("x1")["agents"]["m1"]["pid"])
+    os.kill(pid, 9)                                     # an outside kill
+    deadline = time.time() + 20
+    while time.time() < deadline and wave.alive(pid):
+        time.sleep(0.05)
+    assert not wave.alive(pid), "the stand-in member survived SIGKILL"
+    old = time.time() - (guard._limits()["stall_ended_min"] + 1) * 60
+    os.utime(Path(wave.load_state("x1")["agents"]["m1"]["log"]), (old, old))
+
+    guard.tick()
+    said = [n for n in waves["told"] if "x1/m1" in str(n["title"])]
+    assert said, (
+        "a member killed mid-turn was not named by the pass: it is simply not "
+        f"there any more ({waves['told']})")
+    assert "ended" in str(said[0]["title"]), said[0]
