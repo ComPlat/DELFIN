@@ -128,6 +128,57 @@ def _valid_ref(ref: str) -> bool:
     return bool(_REF_RE.match(ref or ""))
 
 
+#: The most components a ``branch_prefix`` may carry. A prefix is a scope
+#: label ("agent", "probe", "wave/w219"), not a path; the cap keeps a runaway
+#: value from producing a ref git would reject for its total length.
+_PREFIX_MAX_COMPONENTS = 4
+
+
+def _branch_prefix(value: str) -> str:
+    """The prefix as git will accept it, or ``WorktreeError``.
+
+    THE DEFECT THIS REPLACES: the prefix was interpolated into
+    ``f"{branch_prefix}/{suffix}"`` with nothing checking it, while
+    ``base_ref`` right above it went through ``_valid_ref``. Asked for
+    ``branch_prefix="probe/"`` -- the ordinary way to write a prefix when
+    the tool joins the halves itself -- the call built ``probe//7126ffc2``
+    and git answered ``fatal: '...' is not a valid branch name`` after the
+    worktree lock was taken. The caller learned git's syntax, on a name it
+    never wrote.
+
+    Two questions, in this order, because they have different answers:
+
+    * What does the caller MEAN? A trailing or repeated separator, or
+      surrounding spaces, is the same prefix -- normalize it.
+    * Can git use the result? ``_valid_ref`` rules out what git would read
+      as an option or reject outright, and ``..`` is refused explicitly
+      because a prefix containing it would resolve to another ref. A
+      second, fuller implementation of git's ref grammar is not written
+      here: ``git check-ref-format`` is the authority, and the call below
+      reaches it for anything this lets through -- what matters is that
+      the caller gets one clear refusal instead of git's usage error.
+
+    Anything still invalid is refused BEFORE ``git worktree add`` runs, so
+    a bad prefix cannot leave a worktree or a branch behind.
+    """
+    raw = (value or "").strip()
+    parts = [p for p in raw.replace("\\", "/").split("/") if p.strip()]
+    if not parts:
+        return "agent"
+    if len(parts) > _PREFIX_MAX_COMPONENTS:
+        raise WorktreeError(
+            f"branch_prefix {value!r} has {len(parts)} components; at most "
+            f"{_PREFIX_MAX_COMPONENTS} are allowed -- name the scope, not a "
+            "path.")
+    prefix = "/".join(p.strip() for p in parts)
+    if not _valid_ref(prefix) or ".." in prefix:
+        raise WorktreeError(
+            f"branch_prefix {value!r} is not usable as a branch name: it "
+            "must start with a letter or digit and carry no spaces, no '..' "
+            "and no control characters.")
+    return prefix
+
+
 def _default_parent(repo: Path) -> Path:
     """Where a worktree goes when the caller does not say.
 
@@ -264,6 +315,10 @@ def enter_worktree(
                 f"base_ref {ref!r} does not name a commit in {repo}.")
     else:
         base_ref = _current_head(repo)
+
+    # Before the parent directory, the lock or the branch: a prefix git
+    # cannot use is refused while nothing has been created yet.
+    branch_prefix = _branch_prefix(branch_prefix)
 
     parent_dir = Path(parent) if parent else _default_parent(repo)
     parent_dir.mkdir(parents=True, exist_ok=True)
