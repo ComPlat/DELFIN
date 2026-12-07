@@ -962,3 +962,49 @@ def test_a_push_stops_at_a_conformational_product_not_past_it():
     ang = abs(math.degrees(math.atan2(np.dot(np.cross(b1n, v), w),
                                       np.dot(v, w))))
     assert ang > 150.0, ('settled at %.0f deg, not anti' % ang)
+
+
+@_needs_xtb
+def test_the_kept_structure_does_not_depend_on_how_hard_the_ramp_ends():
+    """Where the ramp stops must not decide whether a bond looks broken.
+
+    Every level of the walk is a minimum of the *loaded* surface, and the
+    settle starts from the last one.  Which basin that start belongs to is what
+    decides the answer, and the ramp's last level is a property of the force it
+    was asked for rather than of the molecule: measured on this ethane under
+    GFN2, a ramp to 200 kcal/mol/A settles at 1.521 A and -0.2 kcal/mol, one to
+    240 settles at 6.689 A and +130.2 -- the same molecule, the same arrows,
+    and one of them says the bond is gone.  A range of hard ramps has to give
+    one answer, or the reported structure is an artefact of where the ceiling
+    was set.
+
+    So the settle is asked from both ends the walk already has -- the loaded
+    end and the last level before the bond graph changed -- and keeps the lower
+    energy (under_load.settle_the_load_off).
+    """
+    import numpy as np
+
+    def kept(force_to):
+        got = load.walk_under_load(
+            _ETHANE,
+            [{'atom': 0, 'vector': (0.0, 0.0, 1.0)},
+             {'atom': 1, 'vector': (0.0, 0.0, -1.0)}],
+            'gfn2', steps=10, whole=True, force_to=force_to)
+        assert got['ok'], got['status']
+        rested = got['settled']
+        assert rested is not None, 'the load was never taken off'
+        rows = [one.split() for one in rested['xyz'].splitlines()[2:]
+                if one.strip()]
+        a = np.array([float(v) for v in rows[0][1:4]])
+        b = np.array([float(v) for v in rows[1][1:4]])
+        return float(np.linalg.norm(a - b)), rested['energy']
+
+    answers = {ceil: kept(ceil) for ceil in (160, 200, 240, 300)}
+
+    # One answer across the range, which is the point.
+    distances = {round(d, 2) for d, _e in answers.values()}
+    assert distances == {1.52}, answers
+    # And it is the recombined minimum, not a strain quoted as a product.
+    for force_to, (distance, energy) in answers.items():
+        assert distance < 1.8, (force_to, distance)
+        assert abs(energy) < 5.0, (force_to, energy)
