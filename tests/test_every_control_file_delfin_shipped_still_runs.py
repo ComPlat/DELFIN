@@ -78,35 +78,9 @@ def test_a_shipped_template_still_gives_a_run_its_settings(template, tmp_path):
         assert str(config.get(key) or "").strip(), f"{template.stem} lost {key}"
 
 
-def _has_real_history(repo: Path) -> bool:
-    """Whether ``repo`` has a history to sweep, rather than a single snapshot.
-
-    A tree checked out from one commit with no parent is a SNAPSHOT: there is
-    nothing to sweep, and that is not a truncated clone. Two trees are built
-    that way on purpose -- a harness that merges a branch into the base and
-    commits the result as a throwaway object (``git commit-tree <tree>`` with
-    no ``-p``), and any export re-committed into a fresh repository. The
-    suite's CI checkout is a full clone (``fetch-depth: 0``), so the sweep
-    still runs where it matters.
-
-    A SHALLOW clone is a different case and must NOT be excused: there the
-    history exists and is being withheld, which is exactly what the sweep's
-    "fewer templates than the fixtures" assertion is there to catch.
-    """
-    shallow = subprocess.run(["git", "rev-parse", "--is-shallow-repository"],
-                             cwd=repo, capture_output=True, text=True, timeout=120)
-    if shallow.returncode == 0 and shallow.stdout.strip() == "true":
-        return True
-    parents = subprocess.run(["git", "rev-list", "--parents", "-n", "1", "HEAD"],
-                             cwd=repo, capture_output=True, text=True, timeout=120)
-    return parents.returncode == 0 and len(parents.stdout.split()) > 1
-
-
 def _templates_from_history() -> list:
     """Every distinct template in the repository's history, newest last."""
     repo = Path(__file__).resolve().parents[1]
-    if not _has_real_history(repo):
-        return []
     log = subprocess.run(["git", "log", "--reverse", "--format=%H %ad", "--date=format:%Y-%m-%d",
                           "--", "delfin/define.py"],
                          cwd=repo, capture_output=True, text=True, timeout=120)
@@ -137,8 +111,7 @@ def _templates_from_history() -> list:
 def test_every_template_in_the_history_still_validates():
     history = _templates_from_history()
     if not history:
-        pytest.skip("this tree is a single-commit snapshot, so there is no history to sweep; "
-                    "the templates kept beside this test are checked above")
+        pytest.skip("no repository history here; the templates kept beside this test are checked above")
 
     refused = {name: validate_control_text(_filled(text), converts_smiles=False)
                for name, text in history}
