@@ -42,8 +42,8 @@ from __future__ import annotations
 
 import difflib
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import Iterable, Optional
 
 __all__ = ["Finding", "check", "instruction_findings", "render",
            "RELEASABLE_RULES"]
@@ -74,7 +74,14 @@ RELEASABLE_RULES = frozenset({"number", "sample-id", "refcode-like", "url"})
 # ---------------------------------------------------------------------------
 
 _EMAIL_RE = re.compile(r"(?<![\w.+-])[\w.+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
-_URL_RE = re.compile(r"\b[a-z][a-z0-9+.-]*://[^\s)>\]'\"]+", re.I)
+#: Any scheme, and a bare ``www.`` host: a link a person pastes is a link
+#: whether or not it says ``https``. ``www.example.org/x`` is the same address
+#: as ``https://www.example.org/x``, and the redaction that removes it from a
+#: public search query is this pattern (``search_sources._URL_TOKEN``), so a
+#: scheme-only rule here left the shorter spelling in the query (measured
+#: 2026-12-07: ``ftp://host/x`` and ``www.host/x`` both travelled).
+_URL_RE = re.compile(r"\b[a-z][a-z0-9+.-]*://[^\s)>\]'\"]+"
+                     r"|\bwww\.[^\s)>\]'\"]+", re.I)
 #: Hosts a public lesson may cite: persistent identifiers only.
 _PUBLIC_URL_HOSTS = ("doi.org", "arxiv.org")
 _INTERNAL_HOST_RE = re.compile(
@@ -271,9 +278,9 @@ def _dedupe(findings: list[Finding]) -> list[Finding]:
     return out
 
 
-def check(text: str, *, public: bool, identity: Optional[dict] = None,
+def check(text: str, *, public: bool, identity: dict | None = None,
           names: Iterable[str] = (), releasable: Iterable[str] = (),
-          unpublished_terms: Optional[Iterable[str]] = None) -> list[Finding]:
+          unpublished_terms: Iterable[str] | None = None) -> list[Finding]:
     """Every reason not to offer ``text``; empty when it may be offered.
 
     ``unpublished_terms`` defaults to ``agent.knowledge.unpublished_terms``

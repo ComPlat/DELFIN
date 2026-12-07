@@ -44,12 +44,10 @@ import json
 import urllib.parse
 
 import pytest
+from test_a_public_source_receives_only_public_words import names_private_material
 
 from delfin.agent import search_sources as ss
 from delfin.agent import web_tools as w
-
-from test_a_public_source_receives_only_public_words import (
-    names_private_material)
 
 _CHALLENGE = (b"<html>challenge</html>", "text/html", 202)
 
@@ -168,7 +166,9 @@ def test_the_metasearch_is_asked_with_the_redacted_question(monkeypatch):
     Failing input: a source handed the question instead of the redaction,
     which is the leak ``public_query`` exists to close.
     """
-    sent = _record(monkeypatch)
+    # The recorder is installed for its side effect only: what this test reads
+    # is ``asked``, filled by the patched ``metasearch`` below.
+    _record(monkeypatch)
     monkeypatch.setenv("DELFIN_WEB_METASEARCH", "on")
     asked: list[str] = []
 

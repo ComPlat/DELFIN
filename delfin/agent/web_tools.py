@@ -41,8 +41,6 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
-from typing import Optional
-
 
 # Browser-shaped, and still says who is calling. The shape is the part that
 # matters: measured 2026-08-28 against html.duckduckgo.com, same host, same
@@ -162,7 +160,7 @@ def _unchecked_reason(problem: str) -> str:
             "so this cannot be checked against them")
 
 
-def outbound_secret_reason(text: str) -> Optional[str]:
+def outbound_secret_reason(text: str) -> str | None:
     """Why ``text`` must not leave the machine (a URL or a search query), or None.
 
     Security review 2026-09-16: web_fetch and web_search sent whatever the
@@ -238,7 +236,7 @@ def _entropy(text: str) -> float:
     return -sum(c / n * math.log2(c / n) for c in counts.values())
 
 
-def _random_token(text: str) -> Optional[str]:
+def _random_token(text: str) -> str | None:
     """The first run of characters in ``text`` that looks like encoded
     data rather than words, or None.
 
@@ -288,7 +286,7 @@ def _random_token(text: str) -> Optional[str]:
     return None
 
 
-def url_payload_reason(url: str) -> Optional[str]:
+def url_payload_reason(url: str) -> str | None:
     """Why ``url`` carries data rather than a lookup, or None.
 
     Input: an http(s) URL a request nobody can be asked about would send.
@@ -321,7 +319,7 @@ def url_payload_reason(url: str) -> Optional[str]:
     return None
 
 
-def text_payload_reason(text: str) -> Optional[str]:
+def text_payload_reason(text: str) -> str | None:
     """``url_payload_reason`` for a search query: a run that looks like
     encoded data, or None."""
     tok = _random_token(str(text or ""))
@@ -330,7 +328,7 @@ def text_payload_reason(text: str) -> Optional[str]:
     return None
 
 
-def _check_url(url: str) -> Optional[str]:
+def _check_url(url: str) -> str | None:
     """Return an error string if the URL is forbidden, else None."""
     why = outbound_secret_reason(url)
     if why:
@@ -407,7 +405,7 @@ class _GuardedRedirectHandler(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def _ip_refusal(ip_str: str, host: str) -> Optional[str]:
+def _ip_refusal(ip_str: str, host: str) -> str | None:
     try:
         ip = ipaddress.ip_address(ip_str.split("%", 1)[0])
     except ValueError:
@@ -433,7 +431,7 @@ def _checked_create_connection(address, timeout=socket._GLOBAL_DEFAULT_TIMEOUT,
     passed the check and reached the private one. Here the name is resolved
     once, each address is checked, and the socket goes to that address."""
     host, port = address
-    last: Optional[BaseException] = None
+    last: BaseException | None = None
     refusal = ""
     for af, socktype, proto, _canon, sockaddr in socket.getaddrinfo(
             host, port, 0, socket.SOCK_STREAM):
@@ -499,7 +497,7 @@ def _guarded_opener():
 
 
 def _fetch_bytes(url: str, timeout_s: int,
-                 want_status: bool = False, headers: Optional[dict] = None):
+                 want_status: bool = False, headers: dict | None = None):
     """GET a URL with a strict cap. Returns (body, content_type).
 
     With ``want_status`` the HTTP status comes along as a third element:
@@ -626,7 +624,7 @@ def _section_start(html_text: str, fragment: str) -> int:
     return best
 
 
-def _from_section(body: bytes, fragment: str) -> tuple[bytes, Optional[bool]]:
+def _from_section(body: bytes, fragment: str) -> tuple[bytes, bool | None]:
     """*body* from its in-page anchor on, and whether the anchor was found.
 
     ``None`` when the document could not be decoded as text at all (the
@@ -685,7 +683,7 @@ def web_fetch(url: str, *, timeout_s: int = _DEFAULT_TIMEOUT_S) -> dict:
     # section must not make a page look smaller than it was fetched.
     fetched_bytes = len(body)
     ctype_lower = ctype.lower()
-    section: Optional[bool] = None
+    section: bool | None = None
     if "text/html" in ctype_lower or "application/xhtml" in ctype_lower:
         fragment = urllib.parse.urlparse(url).fragment
         if fragment:
@@ -1331,22 +1329,12 @@ def _doi_answer(query: str, doi: str) -> dict:
             "results": [hit], "result_count": 1}
 
 
-def _url_answer(query: str, url: str) -> dict:
-    """Answer a bare-URL question by fetching the page it names.
-
-    A URL is not a search term, and sending it as ``q=`` asks an index to
-    guess. The page itself is the answer, and ``web_fetch`` already owns the
-    egress decision, the private-address refusal and the payload check for
-    it -- so this routes there instead of opening a second HTTP path.
-    """
-    got = web_fetch(url)
-    if got.get("error"):
-        return {"query": query, "results": [], "result_count": 0,
-                "source": "fetch", "error": str(got["error"])}
-    snippet = " ".join(str(got.get("text") or "").split())[:300]
-    hit = {"title": url, "url": url, "snippet": snippet, "source": "fetch"}
-    return {"query": query, "source": "fetch", "results": [hit],
-            "result_count": 1}
+#: REMOVED 2026-12-07 (rework 2 of #1099): ``_url_answer`` lived here. It
+#: answered a bare-URL question by calling ``web_fetch`` itself, which put a
+#: URL from a ``web_search`` call outside the egress host decision that
+#: refuses the same host for ``web_fetch``. A search now names the gated tool
+#: instead, so nothing calls this and it is gone rather than left as a second
+#: route to a page.
 
 
 def _merged_manuals(query: str, hits: list[dict], timeout_s: int) -> dict:
@@ -1394,7 +1382,15 @@ def web_search(query: str, *, max_results: int = 8,
     # sources ``search_sources.gather`` starts. The result the caller holds
     # and the cache key stay the question the person asked.
     from . import search_sources as _sources
-    public = _sources.public_query(query)
+    try:
+        public = _sources.public_query(query)
+    except _sources.RedactionFailed:
+        # A redaction step that could not run is not "this question is clean":
+        # nothing is sent, and the reason says which fault it is. Before this,
+        # an ``except Exception: pass`` inside the identity pass left the
+        # question unredacted and sent it anyway (item 4 of the rework).
+        return {"query": query, "results": [], "result_count": 0,
+                "error": _sources.REDACTION_FAILED_REASON}
     # Nothing public survived redaction. A source asked with ``q=''`` answers
     # EVERYTHING (measured 2026-12-07: ``q=`` and ``search=`` went to six
     # hosts for "DX-4471", and OpenAlex's arbitrary first work came back as
@@ -1410,10 +1406,20 @@ def web_search(query: str, *, max_results: int = 8,
         doi = _sources.doi_subject(query)
         if doi:
             return _doi_answer(query, doi)
-        # A bare URL has a source of its own too: the page it names.
+        # A bare URL has a source of its own -- the page it names -- but it is
+        # reached through ``web_fetch``, which owns the egress host decision,
+        # the private-address refusal and the payload check. This function
+        # used to fetch it here, so the SAME URL was refused as a
+        # ``web_fetch`` call and fetched as a ``web_search`` query in the same
+        # turn (measured 2026-12-07). A search sends nothing and names the tool
+        # that takes the decision.
         bare = query.strip()
         if bare.lower().startswith(("http://", "https://")):
-            return _url_answer(query, bare)
+            return {"query": query, "results": [], "result_count": 0,
+                    "error": ("this is a URL, and a search does not fetch one: "
+                              "the page's host is a decision the gated tool "
+                              "takes, so call web_fetch with the URL instead. "
+                              "Nothing was sent to any search source.")}
         return {"query": query, "results": [], "result_count": 0,
                 "error": ("nothing public was left to send: every word of "
                           "this question is a private shape (a path, a host, "
@@ -1489,7 +1495,7 @@ def web_search(query: str, *, max_results: int = 8,
                 _fetched = _fetch_bytes(url, _t, want_status=True)
             except TypeError:
                 _fetched = _fetch_bytes(url, _t)
-            body, ctype = _fetched[0], _fetched[1]
+            body = _fetched[0]
             status = int(_fetched[2]) if len(_fetched) > 2 else 0
             break
         except urllib.error.HTTPError as exc:

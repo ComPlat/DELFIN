@@ -75,8 +75,10 @@ import threading
 import time
 import urllib.parse
 import zlib
-from typing import Callable, Optional
+from collections.abc import Callable
 
+from .knowledge_check import _EMAIL_RE as _kc_EMAIL_RE
+from .knowledge_check import _URL_RE as _kc_URL_RE
 from .web_tools import _INDEX_MAX_BYTES
 
 #: Words that say nothing about what is asked for (English and German).
@@ -244,19 +246,23 @@ def error_query(text: str) -> str:
     words are narrowed to the ones that say what went wrong, capped so the
     query stays short enough for a search that ranks by relevance.
 
-    What it returns is REDACTED here, once, because this string is what every
-    narrowed source is asked (`github_issue_search`, Stack Exchange, the
-    metasearch) and the callers pass it straight on. Measured 2026-12-07: the
-    quoted message "invalid geometry in /home/alice/work/mol.xyz" reached both
-    Stack Exchange and GitHub's issue search with the path in it.
+    What it returns is REDACTED here, once, through the SAME ``_redact`` the
+    question goes through, because this string is what every narrowed source is
+    asked (`github_issue_search`, Stack Exchange, the metasearch) and the
+    callers pass it straight on. It used to run ``_drop_identity`` -- paths,
+    hosts and e-mails only -- so the quoted message "invalid geometry in
+    /home/alice/work/mol.xyz" lost its path but kept every other private shape,
+    and "error: compound DX-4471 failed for project Falcon" went to Stack
+    Exchange, GitHub's issue search and the metasearch with the identifier and
+    the project name in it (measured 2026-12-07).
     """
     if not carries_error_text(text):
         return ""
     quoted = error_text(text)
     if quoted:
-        return _drop_identity(quoted)
+        return _redact(quoted)
     words = [w for w in terms(text) if w in ERROR_WORDS or w in MESSAGE_WORDS]
-    return _drop_identity(" ".join(words[:6]))
+    return _redact(" ".join(words[:6]))
 
 
 def _drop_identity(text: str) -> str:
@@ -356,19 +362,67 @@ def is_doi_announcement(text: str) -> bool:
 
 #: Words that make the token AFTER them an identifier rather than a word: a
 #: person writes "compound DX-4471", "batch 7", "sample 12-A" this way.
+#:
+#: Only the labels that are not also ordinary words. ``charge``, ``crystal``,
+#: ``ligand``, ``molecule``, ``molecules``, ``run`` and ``series`` were here and
+#: were removed 2026-12-07: they are the nouns a chemistry question is written
+#: with, so a rule that arms on them takes the next real word of the question.
+#: ``run`` is in the list a third time as a verb ("how to run xtb in parallel").
+#: What those words can still introduce -- "crystal structure prediction" --
+#: keeps its next word; an identifier after them is caught by ``_ID_TOKEN`` on
+#: its own shape, which needs no label.
 _ID_LABELS = frozenset("""
-batch charge compound compounds crystal crystals experiment job ligand ligands
-lot molecule molecules project run sample samples series
+batch compound compounds experiment job lot project sample samples
 """.split())
+
+
+def _names_private_thing(word: str, *, at: int, end: int,
+                        after_label: bool = True) -> bool:
+    """Whether *word* is the private name a label announces, not a word.
+
+    Two things are dropped after a label: an identifier by its SHAPE, and a
+    proper name by its CAPITAL -- ``project Falcon``, ``ligand Bipy``. An
+    ordinary lower-case word is the question's subject and stays.
+
+    *after_label* says whether a label word was the token just before. Without
+    one, only a word that carries both letters and digits is dropped
+    (``DX4471``): that shape is nobody's subject, while ``HSE06``, ``MCM-41``,
+    ``SBA-15``, ``MD17`` and ``S66`` are -- a method, a material and three
+    benchmarks -- and they went on the draft because an ID shape was dropped
+    wherever it stood (measured 2026-12-07, item 5 of the rework).
+
+    The capital counts only away from the start of the question and only when
+    the word is not a method, a tool, a counted thing (``CO2``, ``HSE06``) or
+    an acronym a person writes in capitals (``XPS``, ``NMR``): those are the
+    science the query exists for, and a rule that read every capital as a name
+    would drop ``XPS`` out of "sample preparation for XPS".
+    """
+    core = str(word or "").strip("\"'`(),;:")
+    if not core:
+        return False
+    if is_science_word(core) or core.lower() in TOOL_WORDS:
+        return False
+    has_digit = any(c.isdigit() for c in core)
+    if _ID_TOKEN.match(core) or _LABEL_ID_RE.match(core):
+        return after_label or (has_digit and any(c.isalpha() for c in core))
+    if not after_label or at == 0 or not core[0].isupper() or core.isupper():
+        return False
+    # ``MP2``, ``CO2``, ``S66``: a capitalised shape carrying a number is how a
+    # method, a model system or a material is written, not how a compound an
+    # account is billed for is named (``DX-4471`` is caught by its shape).
+    return not has_digit
 #: A token whose shape is an identifier and not a word: ``DX-4471``,
 #: ``DX4471``, ``AB_1234``, ``m1234``, ``7A3F-09``, ``2024-12-06``. The letter
 #: class is not ``[A-Za-z]``: an identifier written in another script
 #: (``ДХ-4471``) is the same identifier, and it travelled on the base because
-#: only ASCII was recognised (measured 2026-12-07).
+#: only ASCII was recognised (measured 2026-12-07). ``12-A`` is the third
+#: alternative: digits, a separator, a letter -- a sample code with its
+#: sub-batch, which no other branch reached.
 _ID_TOKEN = re.compile(
     r"^(?:"
     r"[^\W\d_]{1,4}[-_]?\d{2,}[^\W_]*"                # DX-4471, dx4471, ДХ-4471
-    r"|\d{2,}[^\W\d_]{1,4}[-_]?\d*"                   # 12-A, 2024ab
+    r"|\d{2,}[^\W\d_]{1,4}[-_]?\d*"                   # 12ab, 2024ab
+    r"|\d{1,4}[-_][^\W\d_]{1,3}"                      # 12-A, 7b, 2024-Q
     r"|\d{4}-\d{2}-\d{2}"                             # a date
     r")$")
 #: A path or a location on somebody's machine. Any token with a separator in
@@ -393,9 +447,13 @@ _FILE_NAME_RE = re.compile(
 #: A host name or an IP where the user's job ran: a dotted quad, a FULL dotted
 #: host name (``hpc01.university.edu``, not ``kit.edu`` out of the middle of
 #: it -- that left ``hpc01.`` behind), a ``<name>-node07`` machine, and
-#: a bare ``node07``.
+#: a bare ``node07``. An IPv6 address is a fifth shape and is matched as one:
+#: two or more colon-separated groups of hex digits, so a bare ``fe80::1`` and
+#: the link-local form ``fe80::1%eth0`` are both a location on somebody's
+#: network and neither is a search term (measured 2026-12-07: both travelled).
 _HOST_TOKEN_RE = re.compile(
     r"\b\d{1,3}(?:\.\d{1,3}){3}\b"                            # IPv4
+    r"|\b(?:[A-Fa-f0-9]{0,4}:){2,7}[A-Fa-f0-9]{0,4}%?[\w.-]*\b"  # IPv6
     r"|\b(?:[A-Za-z][A-Za-z0-9-]*\.)+(?:edu|com|org|net|de|uk|fr|ch|at|nl"
     r"|eu|io|gov|info|biz|local|lan|internal)\b"              # an FQDN
     r"|\b[A-Za-z][A-Za-z0-9]*(?:[-_.][A-Za-z0-9]+)*[-_.]"
@@ -414,12 +472,21 @@ _LABEL_ID_RE = re.compile(
 #: every ``vs``, ``for`` and ``of`` in a chemistry question and ate the word
 #: after it (measured 2026-12-07 on the second version of this pattern).
 _LABEL_CODE_RE = re.compile(r"^(?:[A-Z]{2,6}|[^\x00-\x7F]{2,6})-?$")
-#: A SMILES string: no spaces, at least six atom/ring characters, and at least
-#: one double (``=``) or triple (``#``) bond. The double-bond requirement is
-#: what keeps ``B3LYP-D3(BJ)`` out: a method name has parentheses but no bond.
+#: A token that could be a SMILES string: no spaces, at least six atom/ring
+#: characters. Whether it IS one is decided by ``_parses_as_smiles`` (RDKit),
+#: not by the presence of ``=``/``#``: measured 2026-12-07, a ring SMILES
+#: written without a double bond (``C1CCCCC1O``) travelled to every general
+#: index because the old rule demanded one. The shape above only bounds the
+#: candidates; a method name or a material reaches the same test and fails it.
 _SMILES_RE = re.compile(r"(?<![\w=#])[A-Za-z0-9@+\-\[\]()=#$]{6,}(?![\w=#])")
-_URL_TOKEN = re.compile(r"\bhttps?://\S+|\bwww\.\S+", re.IGNORECASE)
-_EMAIL_TOKEN = re.compile(r"\b[\w.+-]+@[\w-]+\.[\w.-]+\b")
+#: The ONE URL and e-mail patterns: ``knowledge_check``'s, reused rather than
+#: restated. Two copies of "what a URL is" disagreed -- this module's accepted
+#: ``https``/``www`` and let ``ftp://host/x`` through while the other took any
+#: scheme (measured 2026-12-07). ``_URL_RE`` there is the wider one; it is
+#: extended to ``www.`` rather than narrowed here, so the lesson checker and
+#: this redaction cannot drift apart again.
+_URL_TOKEN = _kc_URL_RE
+_EMAIL_TOKEN = _kc_EMAIL_RE
 #: A preposition that says where a labelled thing CAME FROM. The word after it
 #: is a customer, a supplier or a site name -- spelled as an ordinary word, so
 #: no list of identifiers can see it ("for compound DX-4471 from Novartis").
@@ -450,6 +517,18 @@ _MATERIAL_NAMES = frozenset("""
 UiO-66 UiO-67 UiO-68 MIL-53 MIL-100 MIL-101 MIL-125 MIL-140 ZIF-8 ZIF-67
 HKUST-1 MOF-5 MOF-74 PCN-222 PCN-224 NU-1000 C60 C70 C84 graphene fullerene
 fullerenes nanotube porphyrin phthalocyanine MOF MOFs COF COFs
+MCM-41 MCM-48 MCM-50 SBA-15 SBA-16
+""".split())
+#: Methods and benchmark sets that are identifier-SHAPED (letters and digits)
+#: and are NOT in the CONTROL validator's tables, because they are not values a
+#: CONTROL file takes: HSE06 is a plane-wave-code functional ORCA reaches
+#: through ``LibXC(...)`` and DELFIN's methodology notes name but does not
+#: offer as a keyword, and MD17/S66 are published test sets, not methods.
+#: Named here rather than added to a table the validator uses to REFUSE a
+#: CONTROL value -- a search question naming one of them lost its subject on
+#: the draft (measured 2026-12-07, item 5 of the rework).
+_SCIENCE_EXTRA = frozenset("""
+HSE03 HSE06 HSE12 MD17 S66 S66x8 QM9 QM7b ISO17
 """.split())
 
 
@@ -458,7 +537,7 @@ def _normalise_vocab(name: str) -> str:
     return re.sub(r"[-_\s]", "", str(name).lower())
 
 
-_VOCABULARY: Optional[frozenset[str]] = None
+_VOCABULARY: frozenset[str] | None = None
 
 
 def _science_vocabulary() -> frozenset[str]:
@@ -474,6 +553,7 @@ def _science_vocabulary() -> frozenset[str]:
     if _VOCABULARY is None:
         from delfin.common import control_validator as _cv
         names = set(_MATERIAL_NAMES)
+        names.update(_SCIENCE_EXTRA)
         names.update(_cv.ORCA_FUNCTIONALS)
         names.update(_cv.ORCA_BASIS_SETS)
         _VOCABULARY = frozenset(_normalise_vocab(n) for n in names)
@@ -492,20 +572,45 @@ def is_science_word(token: str) -> bool:
     return _normalise_vocab(core) in _science_vocabulary()
 
 
+class RedactionFailed(RuntimeError):
+    """A redaction step could not run; nothing may be sent.
+
+    Raised by :func:`_identity` and by :func:`_identity_hits` when the pass
+    that decides whether the question carries the user's own home, account or
+    host name fails. The alternative -- what the code did until this rework --
+    was to carry on with whatever the other shapes could find: measured
+    2026-12-07, an ``except Exception: pass`` around the home-path pass sent a
+    question with the account name in it to every source that carries one.
+
+    The name is ``bug_report.RedactionFailed``'s on purpose: it is the same
+    decision (a text that could not be checked does not leave) and a caller
+    that catches one of them reads the same word for both.
+    """
+
+
+#: What a caller is told when a redaction step raised. One string, so the
+#: answer ``web_search`` gives and the tests that pin it cannot drift.
+REDACTION_FAILED_REASON = (
+    "the private-text redaction could not run, so nothing was sent to any "
+    "search source; this is a DELFIN fault, not a problem with the question")
+
+
 def _identity() -> dict:
     """Home, account and machine name of the user this process runs as.
 
     Delegated to ``api_client._identity_for_commit_texts`` rather than read
     again here: the commit-text rule and this one must agree on who the user
-    is, and a second reader is a second answer. Empty on any failure -- an
-    unknown identity must not silence the search, and the shapes below still
-    apply without it.
+    is, and a second reader is a second answer.
+
+    Raises ``RedactionFailed`` when the lookup fails. It used to return ``{}``,
+    which silently disabled every identity-shaped removal -- the caller could
+    not tell "this user has no home path in the text" from "nobody looked".
     """
     try:
         from .api_client import _identity_for_commit_texts
         return dict(_identity_for_commit_texts())
-    except Exception:  # best-effort: the shape patterns below still redact; no identity is assumed
-        return {}
+    except Exception as exc:
+        raise RedactionFailed(f"the identity lookup raised {type(exc).__name__}") from exc
 
 
 def _identity_hits(text: str) -> list[str]:
@@ -525,13 +630,14 @@ def _identity_hits(text: str) -> list[str]:
         return []
     who = _identity()
     hits: list[str] = []
-    try:
-        from .output_guard import home_paths_in
-        hits.extend(home_paths_in(s, home=who.get("home", ""),
-                                  account=who.get("account", ""),
-                                  host=who.get("host", "")))
-    except Exception:  # best-effort: the shapes below still redact; the home-path pass is not the only one
-        pass
+    # No handler here: a home-path pass that raises is a redaction that could
+    # not run, and the caller has to hear about it (``RedactionFailed``). It
+    # used to be swallowed, and the question went out with the account name in
+    # it -- measured 2026-12-07 through the tool dispatch.
+    from .output_guard import home_paths_in
+    hits.extend(home_paths_in(s, home=who.get("home", ""),
+                              account=who.get("account", ""),
+                              host=who.get("host", "")))
     for pattern in (_PATH_TOKEN, _PLAIN_PATH_RE, _FILE_NAME_RE,
                     _HOST_TOKEN_RE):
         hits.extend(m.group(0).strip("\"'`()[],;")
@@ -545,15 +651,38 @@ def _identity_hits(text: str) -> list[str]:
             continue
         out.append(hit)
     # A SMILES is the user's geometry, not a search term -- unless they asked
-    # to search for it. A method name has a bond-free spelling (``B3LYP-D3(BJ)``
-    # carries no ``=``/``#``), which is what keeps it out of this pattern.
+    # to search for it. Whether a token IS one is RDKit's answer
+    # (``chemdarwin.molecule.mol_from_smiles``: the one parser DELFIN already
+    # uses to decide what a molecule is), not the presence of a ``=`` or a
+    # ``#``: a ring SMILES written without a double bond (``C1CCCCC1O``) went
+    # out whole on the base (measured 2026-12-07). A method name
+    # (``B3LYP-D3(BJ)``), a functional with a number (``HSE06``) and a material
+    # (``MCM-41``) do not parse and stay.
     out.extend(m.group(0) for m in _SMILES_RE.finditer(s)
-               if any(c in m.group(0) for c in "=#")
-               and not is_science_word(m.group(0)))
+               if _parses_as_molecule(m.group(0)))
     return out
 
 
-def public_query(query: str, *, narrowed: Optional[str] = None,
+def _parses_as_molecule(token: str) -> bool:
+    """Whether *token* is a SMILES string RDKit can read as a molecule.
+
+    Imported here, not at module import time: RDKit takes about 40 ms and this
+    module is imported by every search, most of which carry no SMILES. A
+    question written in a language RDKit spams the log about is normal, so the
+    parser's own logging is silenced for the call (``BlockLogs``), the scoped
+    form ``chemdarwin.molecule`` uses rather than the process-wide switch.
+    """
+    try:
+        from rdkit import Chem, rdBase
+    except ImportError:  # no RDKit: nothing can be read as a molecule, and
+        # saying so is the answer -- a shape-driven guess here would be a
+        # second, weaker copy of the one parser DELFIN already depends on.
+        return False
+    with rdBase.BlockLogs():
+        return Chem.MolFromSmiles(token) is not None
+
+
+def public_query(query: str, *, narrowed: str | None = None,
                  host: str = "") -> str:
     """What a public search source may receive for *query*.
 
@@ -617,7 +746,22 @@ def _redact(query: str) -> str:
     and the narrowed error text alike. Split out of ``public_query`` so the
     ``narrowed`` path could not stay unredacted (it did, and a path in a
     quoted message travelled with it).
+
+    Raises ``RedactionFailed`` when a step of the redaction raises. This is the
+    one place that rule is stated, so no caller can carry on with a half-
+    checked text: a guard that cannot run is a refusal, not an empty answer.
     """
+    try:
+        return _redact_steps(query)
+    except RedactionFailed:
+        raise
+    except Exception as exc:
+        raise RedactionFailed(
+            f"a redaction step raised {type(exc).__name__}") from exc
+
+
+def _redact_steps(query: str) -> str:
+    """``_redact``'s steps. Called only by ``_redact``, which wraps them."""
     text = " ".join(str(query or "").split())
     if not text:
         return ""
@@ -660,6 +804,12 @@ def _redact(query: str) -> str:
             if core.strip("-").isdigit():
                 saw_identifier = True
                 continue
+        if dropped_label and core.rstrip(".").lower() == "no" and i + 1 < len(words):
+            # ``batch no. 7``: the word between the label and its number is a
+            # stopword, not the thing the label introduces. It stays pending
+            # rather than being read as an ordinary word, so the number after
+            # it is dropped with its label.
+            continue
         # A method, a basis set or a material is never an identifier, whatever
         # its shape. Checked first, and it also clears a pending label so
         # "compound B97-3c" does not eat the method name.
@@ -675,20 +825,25 @@ def _redact(query: str) -> str:
             continue
         if dropped_label and (low in _ID_LABELS or any(c.isdigit() for c in core)):
             # "batch 7", "sample 12-A", "compound DX-4471": the token after
-            # the label is the identifier, whatever its width.
+            # the label is the identifier, whatever its width. (``no.`` is
+            # looked through above, before this branch, so "batch no. 7" is
+            # still the batch's number.)
             dropped_label = False
             saw_identifier = True
             continue
         if dropped_label:
-            # A label followed by a NAME rather than a number: "project
-            # Falcon", "ligand bipy". The word names the thing the label
-            # introduces, and it is spelled as an ordinary word -- so no
-            # pattern sees it, but the position does. Measured 2026-12-07:
-            # "project Falcon geometry failed" reached DuckDuckGo, OpenAlex
-            # and both Wikipedias with "Falcon" in it.
+            # What follows a label is dropped only when it LOOKS like the name
+            # the label introduces: an identifier shape, or a word capitalised
+            # away from the start of the question ("project Falcon", "ligand
+            # bipy"). It used to be dropped whatever it was, and six of the
+            # label words are ordinary chemistry nouns, so their next word went
+            # with them (measured 2026-12-07: "how to run xtb in parallel" lost
+            # ``xtb``, "sample preparation for XPS" lost ``preparation`` and
+            # ``XPS``, "ligand field splitting" lost ``field``).
             dropped_label = False
-            saw_identifier = True
-            continue
+            if _names_private_thing(core, at=i, end=len(words)):
+                saw_identifier = True
+                continue
         # ``DX 4471``: a short capitalised or non-Latin code, and the NUMBER
         # that follows it as the next token. Both halves are required, or
         # ``ORCA TDDFT nroots`` would look like a code followed by a word and
@@ -700,7 +855,7 @@ def _redact(query: str) -> str:
             skip_digits = True
             continue
         dropped_label = low in _ID_LABELS
-        if _ID_TOKEN.match(core):
+        if _names_private_thing(core, at=i, end=len(words), after_label=dropped_label):
             saw_identifier = True
             continue
         # The naming preposition only ever took the word directly after the
@@ -943,7 +1098,7 @@ DOCS: tuple[tuple[str, str, frozenset], ...] = (
      frozenset({"python"})),
 )
 
-_INDEX_CACHE: dict[str, Optional[dict]] = {}
+_INDEX_CACHE: dict[str, dict | None] = {}
 _INDEX_LOCK = threading.Lock()
 # The cap on a manual's search index lives in web_tools, which downloads it
 # (``_fetch_index``): one number, read by the reader and by the parser, so a
@@ -980,7 +1135,7 @@ def search_hosts() -> tuple[str, ...]:
     return tuple(sorted(hosts))
 
 
-def undeclared_host_reason(url: str) -> Optional[str]:
+def undeclared_host_reason(url: str) -> str | None:
     """Why *url* may not be fetched by a search, or None when it may.
 
     A declaration nobody checks is documentation, not a boundary: the CREST
@@ -1028,7 +1183,7 @@ def _stems(word: str) -> list[str]:
     return stem_forms(word)
 
 
-def _load_index(base: str, fetch: Callable, timeout_s: float) -> Optional[dict]:
+def _load_index(base: str, fetch: Callable, timeout_s: float) -> dict | None:
     with _INDEX_LOCK:
         if base in _INDEX_CACHE:
             return _INDEX_CACHE[base]
@@ -1160,7 +1315,7 @@ DELFIN_KEYS = frozenset({"delfin", "control", "occupier", "recalc", "occupier.tx
                          "pipeline", "orca5", "smart"})
 
 
-def _repo_root() -> Optional[str]:
+def _repo_root() -> str | None:
     """The checkout this module is running from, or None when installed.
 
     ``delfin/agent/search_sources.py`` -> the directory two levels above
@@ -1173,7 +1328,7 @@ def _repo_root() -> Optional[str]:
 
 
 def local_docs_search(query: str, max_results: int = 3,
-                      root: Optional[str] = None) -> list[dict]:
+                      root: str | None = None) -> list[dict]:
     """DELFIN's own manual for *query*, read from the local checkout.
 
     No request: a question about DELFIN ("what does OCCUPIER do", "which
@@ -1189,7 +1344,7 @@ def local_docs_search(query: str, max_results: int = 3,
     for rel in DELFIN_DOC_FILES:
         path = os.path.join(base, rel)
         try:
-            with open(path, "r", encoding="utf-8", errors="replace") as handle:
+            with open(path, encoding="utf-8", errors="replace") as handle:
                 text = handle.read(400_000)
         except OSError:
             continue
@@ -1369,7 +1524,7 @@ _SE_BACKOFF_UNTIL: dict[str, float] = {}
 #: plain ``True`` was never cleared, so one zero quota turned Stack Exchange
 #: off for the rest of a long-lived process -- a dashboard or agent session
 #: that ran over midnight lost the source although its quota had reset.
-_SE_QUOTA_RESET_AT: Optional[float] = None
+_SE_QUOTA_RESET_AT: float | None = None
 _SE_LOCK = threading.Lock()
 
 
@@ -1378,7 +1533,7 @@ def _utc_now() -> float:
     return time.time()
 
 
-def _next_utc_midnight(now: Optional[float] = None) -> float:
+def _next_utc_midnight(now: float | None = None) -> float:
     """The UTC midnight after *now* (seconds since the epoch)."""
     now = _utc_now() if now is None else now
     return (math.floor(now / 86400.0) + 1) * 86400.0
@@ -1413,7 +1568,7 @@ def _quota_reset_left() -> float:
     return max(0.0, reset_at - _utc_now())
 
 
-def stack_exchange_paused(site: str = "") -> Optional[str]:
+def stack_exchange_paused(site: str = "") -> str | None:
     """Why Stack Exchange (or one ``site`` of it) may not be asked now, or
     None. Empty ``site`` asks about the whole API."""
     now = time.monotonic()
@@ -1624,9 +1779,9 @@ def code_question(query: str) -> bool:
     return bool(_CODE_QUESTION_WORDS_RE.search(q) or _CODE_QUESTION_TOKEN.search(q))
 
 
-def gather(query: str, fetch: Callable, timeout_for: Callable[[], Optional[float]],
-           max_results: int = 8, extra: Optional[dict] = None,
-           always: Optional[list[dict]] = None) -> dict[str, list[dict]]:
+def gather(query: str, fetch: Callable, timeout_for: Callable[[], float | None],
+           max_results: int = 8, extra: dict | None = None,
+           always: list[dict] | None = None) -> dict[str, list[dict]]:
     """Ask every source that fits *query* at once; {source: hits}.
 
     ``timeout_for()`` gives each request what is left of the search's time
@@ -1653,8 +1808,17 @@ def gather(query: str, fetch: Callable, timeout_for: Callable[[], Optional[float
     # one long query). ``error_query`` is "" when there is nothing real to
     # narrow to, so a caller can still choose the question itself; GitHub's
     # issue search treats that "" as "do not ask me at all".
+    #
+    # Both strings are ALREADY redacted -- ``error_query`` through the same
+    # ``_redact`` the question goes through, ``public_query`` by definition --
+    # and they are handed on through ``public_query(narrowed=...)`` so there is
+    # one place that decides what a narrowed source is told. Passing them
+    # straight to the source functions was a second path around that decision:
+    # the ``narrowed=`` argument existed and no caller used it (measured
+    # 2026-12-07), and the quoted error text reached three sources with the
+    # identifier and the project name still in it.
     asked = error_query(query)
-    narrowed = asked or public_query(query)
+    narrowed = public_query(query, narrowed=asked) if asked else public_query(query)
     # The general programming places (Stack Overflow; GitHub below) only for
     # a question that reads like code or an error message: any other
     # question -- a compound, a person's plan -- would reach two more third
@@ -1694,7 +1858,7 @@ def gather(query: str, fetch: Callable, timeout_for: Callable[[], Optional[float
     # tris(bipyridine)ruthenium(II) for my unpublished complex" reached
     # ``api.github.com/search/issues`` verbatim).
     if asked and (qterms & {w for _, _, keys in DOCS for w in keys}):
-        jobs["github:issues"] = lambda t: github_issue_search(asked, fetch, t)
+        jobs["github:issues"] = lambda t: github_issue_search(narrowed, fetch, t)
     # The metasearch walks third-party engines turned off unless the person
     # asked for them by name; when it does run it is a general index, so it is
     # told the redacted question and not the person's own text.

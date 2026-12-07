@@ -9,10 +9,10 @@ no network, no DNS, no keyed engine, nothing installed.
    not a document, and a caller must not be handed one: inventing a hit titled
    with the DOI's own string is the failure mode this pins.
 
-2. **A URL whose page cannot be downloaded is reported, not turned into a
-   result with an empty snippet.** ``web_fetch`` returns ``{"error": ...}`` when
-   it cannot fetch; a result built from that error would read to a model as a
-   page that was fetched and had nothing on it.
+2. **A URL is answered by ``web_fetch`` and never by a search.** Rework 2
+   (item 1): a URL-only ``web_search`` sent nothing, because the same URL as a
+   ``web_fetch`` call takes the egress host decision that a search walked
+   around. The page is still reachable -- through the gated tool.
 
 3. **A search whose query was redacted says what actually went out.** The
    result keeps the person's own question in ``query`` and reports the reduced
@@ -20,7 +20,7 @@ no network, no DNS, no keyed engine, nothing installed.
    searched. This is the field the bundle adds at ``web_tools.py`` and that no
    test covered before this file.
 
-RED on the base for all three: ``_doi_answer``, ``_url_answer`` and
+RED on the base for the DOI and ``sent_query`` claims: ``_doi_answer`` and
 ``sent_query`` do not exist there, so each measurement raises ``AttributeError``
 or finds no such key. The controls below pass on both trees, which is what
 makes them controls.
@@ -161,28 +161,41 @@ def test_a_doi_the_resolver_knows_is_answered_with_its_document(monkeypatch):
     assert not search_sources, f"a search source was asked for a DOI: {search_sources}"
 
 
-# -- 2. a URL whose page cannot be fetched ------------------------------------
+# -- 2. a URL is not a search ------------------------------------------------
 
-def test_a_url_that_cannot_be_fetched_is_reported_not_returned_as_a_result(monkeypatch):
-    """RED on the base: the URL route does not exist, so the empty query went
-    to six hosts. RED on the branch *without* its ``if got.get("error")``
-    guard: the failed fetch becomes a hit with an empty snippet and
-    ``result_count`` 1 -- a page presented as fetched and empty."""
+def test_a_url_question_sends_nothing_to_a_search_source(monkeypatch):
+    """A URL is a page, not a search term, and a search does not fetch one.
+
+    Rework 2 of the package (item 1): this file's first version asserted that
+    a URL query was answered with its page through ``_url_answer``, which
+    called ``web_fetch`` from inside ``web_search`` -- so a URL named in a
+    search reached its host without the egress host decision that refuses the
+    same host for a ``web_fetch`` call. The contract is now the opposite, and
+    the assertion is stated for it: no request leaves, and the answer names the
+    tool that takes the decision.
+
+    Failing input: a bare URL. It used to produce one fetch here and reaches
+    ``web_fetch`` now only through ``_execute_web_fetch``.
+    """
     def fetch(url, timeout_s, want_status=False, headers=None):
         raise TimeoutError("no answer from " + url)
 
     _record(monkeypatch, fetch)
 
-    _sent, payload = _ask({"query": "https://example.invalid/page", "max_results": 3})
+    sent, payload = _ask({"query": "https://example.invalid/page", "max_results": 3})
 
+    assert sent == [], f"a URL question reached the network: {sent}"
     assert payload.get("result_count") == 0, payload
     assert payload.get("results") == [], payload
-    assert payload.get("error"), (
-        f"a page that could not be fetched came back as a result: {payload}")
+    assert "web_fetch" in str(payload.get("error") or ""), payload
 
 
-def test_a_url_that_can_be_fetched_is_answered_with_its_page(monkeypatch):
-    """The control for the case above: the same route, a page that loads."""
+def test_the_gated_tool_still_answers_a_url(monkeypatch):
+    """The control: the page is still reachable, by the tool meant for it.
+
+    Without this, a search that refused every URL would satisfy the test above
+    and remove the only way to read a page the model was given.
+    """
     def fetch(url, timeout_s, want_status=False, headers=None):
         if url.startswith("https://example.invalid/ok"):
             return (b"<html><body><p>Bond lengths</p></body></html>",
@@ -191,11 +204,12 @@ def test_a_url_that_can_be_fetched_is_answered_with_its_page(monkeypatch):
 
     _record(monkeypatch, fetch)
 
-    _sent, payload = _ask({"query": "https://example.invalid/ok", "max_results": 3})
+    raw = ac._DocToolExecutor()._execute_web_fetch(
+        {"url": "https://example.invalid/ok"})
+    got = json.loads(untrusted.unwrap(raw))
 
-    assert not payload.get("error"), payload
-    assert payload.get("result_count") == 1, payload
-    assert "Bond lengths" in payload["results"][0]["snippet"], payload
+    assert not got.get("error"), got
+    assert "Bond lengths" in str(got.get("text") or ""), got
 
 
 # -- 3. what a redacted search actually sent ----------------------------------
