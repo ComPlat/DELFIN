@@ -1289,16 +1289,28 @@ class Bridge:
         return {"ok": True, "items": items, "check": self._approvals_check(items)}
 
     def _outward(self, req: dict) -> bool:
-        """True when the existing classifier (auto_guard) marks this
-        request outward: it publishes or sends something. One classifier,
-        not a second list: the same rules the agent's own guard applies
-        to git push, gh pr create/merge, forge API writes, mail, uploads
-        and the outward MCP tools. Never raises (an error refuses)."""
+        """True when the request is outward: it publishes or sends
+        something, so it is shown but never phone-approved. The verdict
+        comes from the RAW command, never the rendered preview: the
+        renderer escapes an invisible separator to its spelling
+        ("\\t"), and the spelling carries no whitespace for the outward
+        rules to anchor on, so a "git push" separated by a TAB or a
+        NO-BREAK SPACE would classify as not outward and the phone could
+        approve it. The classification runs where the raw command is in
+        hand (approvals.describe -> flags.outward); a request that
+        carries no such verdict -- an older event, or a direct call --
+        is classified here from the raw command field itself, again
+        never the rendered text. Never raises (an error refuses)."""
+        flags = req.get("flags") or {}
+        if "outward" in flags:
+            return bool(flags.get("outward"))
         from delfin.agent import auto_guard
         name = str(req.get("tool") or "")
-        text = _said_and_action(str(req.get("preview") or ""))[1]
-        # The preview holds the command as the screen shows it ("$ cmd");
-        # auto_guard matches shell commands either way.
+        # The raw command when the request carries it; a request that
+        # carries only the preview (an event built by hand, an older
+        # broker) is classified from the preview text as before.
+        raw = str(req.get("command") or "")
+        text = raw or _said_and_action(str(req.get("preview") or ""))[1]
         verdict = auto_guard.classify_call(name, {"command": text})
         return bool(verdict and verdict.kind in {"outward", "protected"})
 
