@@ -1094,9 +1094,11 @@ _MACHINE_CALLS = (
     ("os", "cpu_count"), ("os", "sched_getaffinity"),
 )
 _MACHINE_PATHS = ("/proc/", "/sys/", "/etc/os-release", "/etc/hostname")
-#: How a test pins what would otherwise be the machine's answer.
-_FIXTURE = ("monkeypatch.setattr", "monkeypatch.setenv", "mocker.patch",
-            "tmp_path", "monkeypatch.delenv")
+#: How a test pins what would otherwise be the machine's answer: a monkeypatch
+#: or mock CALL, or the ``tmp_path`` fixture it is handed. Matched against
+#: AST *uses* (``_pinned``), so these are the names a call target or a binding
+#: actually carries -- not a substring a docstring could contain.
+_FIXTURE = ("tmp_path", "monkeypatch", "mocker")
 
 
 def _machine_reads(tree) -> list[int]:
@@ -1123,9 +1125,24 @@ def _machine_reads(tree) -> list[int]:
 
 
 def _pinned(tree) -> bool:
-    """Whether the test file pins the machine's answer somewhere in it."""
-    text = ast.unparse(tree) if hasattr(ast, "unparse") else ""
-    return any(m in text for m in _FIXTURE)
+    """Whether the test file pins the machine's answer in CODE, not in prose.
+
+    Read from the AST's *uses*, never from the file's text. The first version
+    matched the string "tmp_path" anywhere in ``ast.unparse(tree)``, which
+    includes every docstring -- and a docstring SAYING "tmp_path" silenced the
+    whole file, so a test that read the host with no fixture at all reported
+    nothing. A docstring is a ``Constant``; a pin is a call or a name.
+    """
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            called = ast.unparse(node.func) if hasattr(ast, "unparse") else ""
+            if called.startswith(("monkeypatch.", "mocker.")):
+                return True
+        # ``tmp_path`` as a fixture parameter or as a value that is used.
+        if isinstance(node, (ast.Name, ast.arg)):
+            if (getattr(node, "id", None) or getattr(node, "arg", None)) in _FIXTURE:
+                return True
+    return False
 
 
 def _imported_modules(tree) -> set[str]:
@@ -1216,7 +1233,21 @@ def product_untouched_tests(wt, base: str, rev: str = "HEAD") -> list[dict]:
                     reaches = True
                     break
         tests = [n for n in ast.walk(tree) if isinstance(n, _TEST_DEF)]
-        if not reaches and tests:
+        # A file with NO IMPORTS AT ALL cannot be measuring the product: there
+        # is nothing it could call.  That is the defect this class names, and it
+        # is what the planted case in the suite is.
+        #
+        # What this deliberately does NOT report: an added test that imports
+        # libraries and calls into none of the changed modules.  Every
+        # no-caller finding the last six merged bundles produced was that shape
+        # -- the README package tree, the marker taxonomy, an end-to-end
+        # honeytoken case -- and all three are legitimate structural scanners
+        # that import zero delfin modules and read the tree instead.  The
+        # lander already RUNS them (land.INVARIANT_SUITES and the enumerator
+        # glob) and they are red on the base if the bundle breaks them, so the
+        # caller test was holding a shape the repo deliberately uses.  A check
+        # that cries wolf on correct code is worse than a narrower true one.
+        if not reaches and tests and not imports:
             out.append({"file": path, "line": min(t.lineno for t in tests),
                         "kind": "no-caller", "detail": ", ".join(sorted(changed)[:3])})
         if not _pinned(tree):
