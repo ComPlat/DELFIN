@@ -48,6 +48,7 @@ def main(argv: list[str] | None = None) -> int:
         "generated tables of docs/ARCHITECTURE_CORE.md "
         "(see delfin-dev map --help)",
     )
+    sub.add_parser(
         "dup", add_help=False,     # `delfin-dev dup --help` is dup_census's own
         help="duplication census: clone clusters, same-purpose families "
         "and provider forks (see delfin-dev dup --help)",
