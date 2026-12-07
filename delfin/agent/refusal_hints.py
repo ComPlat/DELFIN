@@ -147,12 +147,16 @@ def _hint_second_tree() -> str:
     makes a model invent a way around. ``git worktree remove`` is not offered
     -- a member removes nothing, and the whole point is that the tree was
     never made here.
+
+    ``$TMPDIR``, not ``/tmp``: in a member's sandbox ``/tmp`` is private per
+    command, so a copy made under it is gone by the next call, while
+    ``$TMPDIR`` is the directory the harness gives the member for this.
     """
     return ("Work in the one worktree you were started in. For a copy of the "
-            "base, `git archive <ref> | tar -x -C /tmp/<you>-base` reads only; "
-            "for a file at another commit, `git show <ref>:<path>`. A second "
-            "checkout inside your tree is work the stage cannot tell from "
-            "yours.")
+            "base, `git archive <ref> | tar -x -C $TMPDIR/<you>-base` reads "
+            "only; for a file at another commit, `git show <ref>:<path>`. A "
+            "second checkout inside your tree is work the stage cannot tell "
+            "from yours.")
 
 
 def _hint_repeat_refusal() -> str:
@@ -190,8 +194,8 @@ def suggest(command: str, reason: str = "") -> str:
     # copy and to a file at another commit. Checked before the generic
     # checkout rule, which would send the member to `git checkout <ref> -- .`
     # and overwrite its own tree.
-    if "worktree" in pattern_text or "clone" in pattern_text \
-            or "submodule" in pattern_text:
+    if ("worktree" in pattern_text or "clone" in pattern_text
+            or "submodule" in pattern_text or "init" in pattern_text):
         return _hint_second_tree()
     if "checkout" in pattern_text or "restore" in pattern_text:
         return _hint_checkout(cmd)

@@ -105,6 +105,190 @@ def _command_words(cmd: str) -> list:
     return out
 
 
+#: git's own options that carry a value, so the subcommand is not mistaken
+#: for one of their arguments.
+_GIT_GLOBAL_OPTS_WITH_VALUE = frozenset({
+    "-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path",
+})
+
+#: ``alias.<name>=<sub>`` -- the only ``-c`` value that changes which
+#: subcommand runs. A bare name on each side; anything else is left to fail
+#: closed.
+_GIT_ALIAS_ASSIGN = re.compile(r"^alias\.([A-Za-z0-9_-]+)=([A-Za-z0-9_-]+)$")
+
+
+def _git_subcommand(rest: list) -> str:
+    """The subcommand in a git argument list, or "" when there is none.
+
+    Also resolves a ``-c alias.<name>=<sub>`` given on the SAME command line:
+    ``git -c alias.c=clone c a b`` runs ``clone``, so the subcommand is what
+    the alias expands to, not the alias name. Measured 2026-12-07: the parser
+    answered ``"c"`` for that call, so a rule keyed on ``clone`` let it
+    through. An alias whose body is shell text (``alias.x='!git clone'``,
+    ``alias.x='status; clone'``) is not resolved here -- it answers the alias
+    name, which no list of subcommands calls harmless.
+    """
+    i, sub, _ = _git_call(rest)
+    return sub
+
+
+#: The git options whose REACH the deny patterns also name (``--bare``,
+#: ``--separate-git-dir``) -- a subcommand alone does not say whether one was
+#: given, so they are carried beside it.
+_GIT_REACH_OPTS = frozenset({
+    "--bare", "--separate-git-dir", "--git-dir", "--work-tree", "--force",
+    "--no-checkout", "--mirror", "--depth", "--recursive", "--recurse-submodules",
+})
+
+#: The words that carry the MEANING of a subcommand that takes one: which
+#: verb of ``worktree`` (``add`` writes a tree, ``list`` reads), which of
+#: ``submodule``. After these the deny patterns name a further word, so a
+#: normalised call that dropped them answered "worktree" for ``worktree add``
+#: and the row that refuses the write stopped matching.
+_GIT_VERBS = frozenset({"add", "list", "prune", "remove", "move", "delete",
+                        "expire", "update", "foreach", "sync", "absorbgitdirs",
+                        "set-url", "get-url", "apply", "reset", "revert"})
+#: Delete flags any git command may carry; ``push --delete``, ``branch -D``
+#: and ``worktree remove -f`` are rules about the flag, not the verb.
+_GIT_DELETE_FLAGS = frozenset({"--delete", "-D", "-d", "--force", "-f", "--all",
+                               "-A", "-a"})
+
+
+def _git_call(rest: list) -> tuple[str, str, list]:
+    """``(program, subcommand, args)`` of one git argument list.
+
+    ``program`` is the word the call runs (``git``, or what a
+    ``-c alias.<n>=<sub>`` on the same line makes it), ``subcommand`` the
+    word that decides what it does, and ``args`` the rest of the line with
+    the global options already resolved away -- the value ``-C``/``-c``
+    carried is not an argument, so it is not one here.
+
+    A subcommand alone is not enough for a deny pattern: ``worktree add`` and
+    ``init --bare`` are rules about the FLAG or the VERB after it, so the
+    caller gets the whole call, not one word.
+    """
+    aliases: dict[str, str] = {}
+    args: list = []
+    i = 0
+    program = "git"
+    while i < len(rest):
+        arg = rest[i]
+        if arg == "-c" and i + 1 < len(rest):
+            m = _GIT_ALIAS_ASSIGN.match(rest[i + 1])
+            if m:
+                aliases[m.group(1)] = m.group(2)
+            i += 2                  # a config, not an argument
+            continue
+        if arg.startswith("-c") and len(arg) > 2:
+            m = _GIT_ALIAS_ASSIGN.match(arg[2:])
+            if m:
+                aliases[m.group(1)] = m.group(2)
+            i += 1
+            continue
+        if not arg.startswith("-"):
+            sub = aliases.get(arg, arg)
+            program = aliases.get(program, program)
+            return program, sub, args + list(rest[i + 1:])
+        if "=" not in arg and arg in _GIT_GLOBAL_OPTS_WITH_VALUE:
+            i += 2                  # the option AND its value: a destination,
+                                    # not something the call does
+            continue
+        args.append(arg)            # --bare, --no-pager: the reach it carries
+        i += 1
+    return program, "", args
+
+
+def _git_subcommands(cmd: str) -> list[str]:
+    """Every git subcommand *cmd* runs, read from the parsed words.
+
+    This is the one place a rule about git subcommands may ask its question:
+    the words come from :func:`_command_words`, so ``git -C . clone``, ``git
+    -c a=b clone``, ``git --no-pager clone``, ``git --bare init`` and a
+    quoted program (``g''it clone``) are the same command here as they are to
+    the shell, and text that merely MENTIONS a command (``grep -rn "git
+    clone" docs/``, a commit message) names no program and is not one.
+    """
+    return [sub for sub, _ in _git_calls(cmd)]
+
+
+def _git_calls(cmd: str) -> list:
+    """Every git call *cmd* runs, as ``(subcommand, flags)``: the global
+    options before the subcommand, and the flags after it.
+
+    Only a REAL call yields an entry. *cmd* may be the whole line or one of
+    its views; a view that mentions git inside a quoted argument
+    (``grep -rn "git clone" docs/``) yields nothing, because
+    :func:`_command_words` names ``grep`` as the program there.
+    """
+    out = []
+    for w in _command_words(cmd or ""):
+        if w and w[0] == "git":
+            _, sub, args = _git_call(w[1:])
+            if sub:
+                out.append((sub, list(args)))
+    return out
+
+
+#: Git options whose value is FREE TEXT the person wrote -- a commit
+#: message, an author, a date. The value is not part of what the call does,
+#: and leaving it in put the words from a commit message in front of a rule
+#: about git calls (measured 2026-12-07: a commit whose message cited the
+#: refused command was itself refused). The flag stays; only its value goes.
+_GIT_TEXT_OPTS = frozenset({"-m", "--message", "-F", "--file", "--author",
+                            "--date", "--grep", "-S", "-G"})
+
+
+def _git_call_text(cmd: str) -> list[str]:
+    """Each git call *cmd* really runs, as one normalised line:
+    ``git <flags> <subcommand> <flags and verbs>``.
+
+    This is the text a deny pattern about a git subcommand is asked of. It is
+    built from the PARSED words, so an option the pattern does not know
+    (``-C``, ``-c``, ``--no-pager``) cannot hide the subcommand, an alias
+    resolves to what it runs, and a quoted program is the same word the shell
+    runs. The subcommand's own verb and flags are carried through, so
+    ``worktree add`` and ``init --bare`` still say what they do, and the value
+    of a message option is dropped -- prose in a commit message is not a call.
+    Text that merely mentions a command yields no line.
+    """
+    out = []
+    for sub, args in _git_calls(cmd):
+        words: list[str] = []
+        i = 0
+        while i < len(args):
+            a = str(args[i])
+            if a in _GIT_TEXT_OPTS:
+                i += 2              # the option AND the prose it carries
+                continue
+            words.append(a)
+            i += 1
+        out.append(" ".join(["git", sub, *words]))
+    return out
+
+
+#: A deny pattern that is about a git SUBCOMMAND: it names ``git`` and the
+#: word after it is the subcommand (``git\s+clone``, ``git\s+worktree\s+add``,
+#: ``git\s+push\s+--force``). Such a rule is decided from the parsed call, not
+#: from the prose -- "the text contains the words git clone" is true of
+#: ``grep -rn "git clone" docs/`` and of a commit message, and false of the
+#: command that runs it with ``-C`` or an alias. A pattern about git that is
+#: NOT a subcommand rule (``--git-dir`` anywhere, a credential) is left to the
+#: text check, which is what it was written for.
+_GIT_RULE_RE = re.compile(r"\bgit(?:\\s\+|\s+)[A-Za-z][A-Za-z0-9_-]*")
+
+
+def _is_git_rule(pattern: str) -> bool:
+    """Whether *pattern* is a rule about one git subcommand.
+
+    True for ``git\\s+clone\\b`` (and the ``git\s+`` spelling the repo's tables
+    also use), False for a pattern about a ``--flag`` or a path. Read by
+    ``matches_bash_deny`` to send such a rule to the PARSED command.
+    """
+    return bool(_GIT_RULE_RE.search(str(pattern or "")))
+
+
+
+
 
 def _split_shell_segments(cmd: str) -> list[str]:
     """Split a shell command into the segments chained by ``||``, ``&&``,
