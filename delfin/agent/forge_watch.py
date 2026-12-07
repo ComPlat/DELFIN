@@ -84,7 +84,7 @@ _KINDS = ("issue", "pull_request", "review_request")
 
 #: Names a turn's environment must not carry: the provider keys and every
 #: ``*_TOKEN``/``*_SECRET``/``*_API_KEY`` DELFIN knows about. The list is the
-#: client's own (``api_client._SECRET_ENV_NAMES``/``_SECRET_ENV_MARKERS``), so
+#: client's own (``scrub._SECRET_ENV_NAMES``/``_SECRET_ENV_MARKERS``), so
 #: a key added there is stripped here without this module being edited.
 _FALLBACK_MARKERS = ("_API_KEY", "_TOKEN", "_SECRET", "_PASSWORD",
                      "_CREDENTIALS", "_PRIVATE_KEY")
@@ -231,7 +231,7 @@ def _refuse_write(argv: Sequence[str]) -> None:
 def _secret_env_name(name: str) -> bool:
     """True for a variable that must not reach a turn's environment."""
     try:
-        from .api_client import _SECRET_ENV_MARKERS, _SECRET_ENV_NAMES
+        from .scrub import _SECRET_ENV_MARKERS, _SECRET_ENV_NAMES
         markers, names = _SECRET_ENV_MARKERS, _SECRET_ENV_NAMES
     except Exception:  # the watcher must not depend on the client importing
         markers, names = _FALLBACK_MARKERS, frozenset()
