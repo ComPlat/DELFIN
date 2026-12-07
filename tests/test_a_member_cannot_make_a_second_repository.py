@@ -167,6 +167,42 @@ def test_git_init_alone_earns_the_second_tree_note():
     assert refusal_hints.suggest("git status --porcelain", pattern) == ""
 
 
+def test_a_refusal_about_ending_the_machine_is_not_answered_with_the_second_tree_note():
+    """The note is chosen from what the COMMAND runs, not from the pattern text.
+
+    The shutdown rule's own regex contains ``init\\s+[06]``, so a substring
+    test for ``init`` in the pattern answered a request to end the machine
+    with "work in the one worktree you were started in" (measured
+    2026-12-07). The command here is not a git call at all, so no set of git
+    subcommands can match it, whatever the pattern says.
+    """
+    from delfin.agent import refusal_hints
+    pattern = r"(?:shutdown|reboot|init\s+[06])\b"
+    for cmd in ("shutdown -h now", "init 0"):
+        note = refusal_hints.suggest(cmd, pattern)
+        assert "one worktree you were started in" not in note, (cmd, note)
+    # The control, green on both sides: a real second tree is still told so
+    # under that same pattern, so the assertion above cannot be satisfied by
+    # never answering with the note.
+    assert "one worktree you were started in" in refusal_hints.suggest(
+        "git clone . c1", pattern)
+
+
+def test_a_git_alias_on_the_command_line_is_read_as_the_subcommand_it_runs():
+    """``git -c alias.c=clone c a b`` RUNS ``clone``, so it is a second tree.
+
+    The pattern names no second-tree word, which is the only way this case
+    can fail on the base: the old code read the PATTERN's text, so a pattern
+    without ``clone``/``worktree``/``submodule`` never answered with the note
+    however plainly the command made a tree. The alias is resolved from the
+    command line itself.
+    """
+    from delfin.agent import refusal_hints
+    pattern = r"^\s*git\s"
+    note = refusal_hints.suggest("git -c alias.c=clone c a b", pattern)
+    assert "one worktree you were started in" in note, note
+
+
 def test_the_real_cage_still_refuses_a_worktree_and_a_person_keeps_theirs(
         tmp_path, monkeypatch):
     """The mount is the second layer: it is unchanged, and a person's session
