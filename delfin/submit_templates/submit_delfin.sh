@@ -1187,6 +1187,25 @@ progress_heartbeat() {
     return 0
 }
 
+# A node that removes a running job's scratch. Seen 2026-12-06 on several
+# compute nodes: the job's node-local scratch vanished minutes into the run,
+# and the run then failed with errors that point at DELFIN or ORCA ("No
+# module named delfin", a missing library, getcwd failing). The job script
+# removes its scratch only after the run's end, so a run directory missing
+# before that was removed by something else. Says so once per shell.
+_SCRATCH_LOST_SAID=0
+report_lost_scratch() {
+    [ "$RUN_DIR" = "$ORIGIN_DIR" ] && return 0
+    [ -d "$RUN_DIR" ] && return 0
+    [ "$_SCRATCH_LOST_SAID" = 1 ] && return 0
+    _SCRATCH_LOST_SAID=1
+    echo "[wrapper] $(date '+%Y-%m-%d %H:%M:%S') The job's scratch directory is gone: $RUN_DIR"
+    echo "[wrapper] Node ${SLURMD_NODENAME:-${SLURM_JOB_NODELIST:-unknown}} removed it while the job ran; the job did not."
+    echo "[wrapper] Errors from here on follow from the missing files, not from the input."
+    echo "[wrapper] Resubmit; if it happens again, report the node to the cluster support."
+    return 0
+}
+
 periodic_copy() {
     sleep 60
     # Rescue ORCA isolated-dir files first so the .out header (and any
@@ -1199,6 +1218,7 @@ periodic_copy() {
         sleep "${SYNC_INTERVAL}"
         [ -d "$RUN_DIR" ] && rescue_iso_files
         [ -d "$RUN_DIR" ] && sync_results_back "periodic" "minimal"
+        report_lost_scratch
         progress_heartbeat
     done
 }
@@ -1432,6 +1452,8 @@ echo "========================================"
 if [ "$EXIT_CODE" -eq 0 ]; then
     _postprocess_nmr_if_needed
 fi
+
+report_lost_scratch
 
 # Final result sync
 sync_results_back "job-end" "full"
