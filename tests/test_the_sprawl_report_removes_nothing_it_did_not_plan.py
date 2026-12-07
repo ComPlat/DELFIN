@@ -1059,3 +1059,152 @@ def test_every_removal_sprawl_makes_is_in_the_undo_log(planted, tmp_path,
 
 if __name__ == "__main__":  # pragma: no cover
     raise SystemExit(pytest.main([__file__, "-q"]))
+
+
+# ---------------------------------------------------------------------------
+# The reason column is decided once, and the age rule is the report's own
+# ---------------------------------------------------------------------------
+#
+# The rows below are planted with the CLOCK on purpose: every other fixture in
+# this file writes commits at a fixed old date so the age rule never
+# interferes. These two rules cannot be seen that way, because they are about
+# what happens when a row is too fresh, so the commits here are written now.
+
+
+
+@pytest.fixture
+def fresh_rows(tmp_path, monkeypatch):
+    """One merged worktree, one merged bare branch and one unmerged branch.
+
+    All three are needed by the rules below: the worktree and the bare branch
+    carry a RECENT commit (so the age rule decides them), and the unmerged
+    branch carries an old one (so the age rule does not, and the merge rule
+    is what keeps it).
+    """
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    (tmp_path / "home").mkdir()
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main", ".")
+    _commit(repo, "base.txt")
+    _git(repo, "remote", "add", "origin", str(repo))
+    _advance_origin(repo)
+
+    # From here on the commits are made at the wall clock, not at the
+    # fixture's fixed old date: the age rule is what these tests are about.
+    # ``_git`` passes ``_ENV`` explicitly, so the variable must be removed
+    # from THAT dict -- ``os.environ`` is not what git sees here.
+    # ``monkeypatch.delitem`` puts both keys back at teardown.
+    monkeypatch.delitem(_ENV, "GIT_AUTHOR_DATE", raising=False)
+    monkeypatch.delitem(_ENV, "GIT_COMMITTER_DATE", raising=False)
+
+    made = {"repo": repo}
+    made["fresh_wt"] = tmp_path / "wt-fresh"
+    _git(repo, "worktree", "add", "-q", str(made["fresh_wt"]), "-b", "feat-wt")
+    _commit(made["fresh_wt"], "fresh.txt")
+    _git(repo, "merge", "-q", "--no-ff", "-m", "merge feat-wt", "feat-wt")
+    _advance_origin(repo)
+
+    # A merged branch with no worktree, and a commit made just now: nothing
+    # but the age rule can keep it.
+    _git(repo, "branch", "feat-bare-fresh", "HEAD")
+
+    # An unmerged branch with no worktree, at the fixture's OLD date.
+    _git(repo, "branch", "feat-left", "HEAD")
+    _commit(repo, "only-left.txt")
+    _git(repo, "branch", "-f", "feat-left", "HEAD")
+    _git(repo, "reset", "-q", "--hard", "HEAD~1")
+    return made
+
+
+def _rows(fresh_rows, tmp_path, *args):
+    out = tmp_path / "plan.json"
+    rc = _sprawl("--repo", str(fresh_rows["repo"]), "--plan", str(out), "--json",
+                 *args, cwd=str(tmp_path))
+    assert rc == 0, "the report command failed"
+    data = json.loads(out.read_text())
+    return ({Path(r["path"]).name: r for r in data["worktrees"]},
+            {r["name"]: r for r in data["branches"]})
+
+
+def test_a_fresh_worktree_is_kept_by_the_age_column_and_says_why(fresh_rows,
+                                                                tmp_path):
+    """A merged, clean worktree is still kept when its commit is too recent.
+
+    FALSIFIED by dropping the age rule from the worktree verdict, or by only
+    widening its window: the row is then offered as removable, and this
+    command -- which sweeps hundreds of repositories -- deletes a tree
+    somebody finished with five minutes ago. The reason column is asserted
+    too: a row that is kept must say which rule kept it, or the operator
+    cannot tell a fresh row from one no rule offered.
+    """
+    wts, _ = _rows(fresh_rows, tmp_path, "--stale-days", "30")
+    row = wts["wt-fresh"]
+    assert row["removable"] is False, row["why"]
+    assert "inside the 30-day window" in row["why"], row["why"]
+    assert row["age_days"] < 30
+
+
+def test_a_fresh_merged_branch_is_kept_by_the_age_column(fresh_rows, tmp_path):
+    """The same rule for a branch with no worktree at all.
+
+    FALSIFIED by removing the age check from the branch verdict, or by
+    inverting it: ``feat-bare-fresh`` is merged, old enough to be seen, and
+    offered -- so this sweeps a branch made moments ago. The control case in
+    the same test is ``--stale-days 0``, where the very same row IS offered:
+    that is what shows the flag, and not the merged state, decides it.
+    """
+    _, brs = _rows(fresh_rows, tmp_path, "--stale-days", "30")
+    kept = brs["feat-bare-fresh"]
+    assert kept["merged"] is True, kept
+    assert kept["removable"] is False, kept["why"]
+    assert "inside the 30-day window" in kept["why"], kept["why"]
+
+    _, brs = _rows(fresh_rows, tmp_path, "--stale-days", "0")
+    offered = brs["feat-bare-fresh"]
+    assert offered["removable"] is True, offered["why"]
+    assert "merged into origin/main" in offered["why"], offered["why"]
+
+
+def test_a_held_branch_prints_the_holders_reason_not_a_generic_one(
+        fresh_rows, tmp_path):
+    """A branch its worktree still holds says exactly that.
+
+    ``candidates`` never offers it, so the report has to ask the holder
+    question itself, and the printed reason must be the holder's. KILLED BY a
+    mutant that lets the reason fall through to "no rule this report uses
+    offers it" (``sprawl.py:356`` and ``:358``).
+
+    This one is GREEN ON THE BASE as well: the base already prints this
+    sentence. It is kept as the guard against the surviving mutant above, not
+    as evidence that the bundle changed the output.
+
+    The window is 30 days on purpose: at ``--stale-days 0`` the worktree
+    itself is offered, and deleting it frees the branch, so the branch is
+    legitimately offered too and no holder reason is due.
+    """
+    _, brs = _rows(fresh_rows, tmp_path, "--stale-days", "30")
+    row = brs["feat-wt"]
+    assert row["removable"] is False, row["why"]
+    assert "checked out in" in row["why"], row["why"]
+    assert str(fresh_rows["fresh_wt"]) in row["why"], row["why"]
+
+
+def test_a_branch_kept_for_no_holder_names_the_base_it_is_ahead_of(
+        fresh_rows, tmp_path):
+    """No holder, not merged: the printed reason names the base.
+
+    KILLED BY a mutant that returns the generic "no rule this report uses
+    offers it" whenever no holder answered (``sprawl.py:383``), or that
+    negates the merge test at ``:385``: the operator is then told nothing
+    about why an unmerged branch stays, which is the one fact that makes
+    deleting it their decision.
+
+    GREEN ON THE BASE as well: the base prints this sentence too. It is a
+    guard against the mutants above, not proof the bundle changed it.
+    """
+    _, brs = _rows(fresh_rows, tmp_path, "--stale-days", "0")
+    row = brs["feat-left"]
+    assert row["merged"] is False, row
+    assert row["removable"] is False, row["why"]
+    assert "origin/main does not contain" in row["why"], row["why"]
