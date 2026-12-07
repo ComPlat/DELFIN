@@ -108,10 +108,96 @@ def _templates_from_history() -> list:
     return found
 
 
+def _commits_in(repo: Path) -> int:
+    """How many commits this checkout's history holds; 0 when it cannot say.
+
+    ``0`` covers a directory that is not a repository and a ``git`` that
+    failed, and :func:`_history_is_truncated` treats both as "not measurable"
+    rather than as a shallow history or as an empty sweep.
+    """
+    try:
+        p = subprocess.run(["git", "rev-list", "--count", "HEAD"], cwd=repo,
+                           capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.SubprocessError):
+        return 0
+    if p.returncode != 0:
+        return 0
+    try:
+        return int((p.stdout or "").strip())
+    except ValueError:
+        return 0
+
+
+def _is_shallow(repo: Path) -> bool:
+    """Whether git itself calls this a shallow clone (an unfetched parent)."""
+    try:
+        p = subprocess.run(["git", "rev-parse", "--is-shallow-repository"], cwd=repo,
+                           capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return p.returncode == 0 and (p.stdout or "").strip() == "true"
+
+
+def _history_gap(repo: Path) -> str:
+    """Why this checkout's history is not the project's, or "" when it is.
+
+    Two shapes are named, because they are the same fact -- the repository is
+    not holding the project's history here -- and the sweep must say WHICH,
+    since a person reading the skip needs to know whether their checkout was
+    shallow or built by the gate.
+
+    * ``parentless``: a tree checked out from ``git commit-tree``, which is how
+      the land stage builds the tree it measures (a bundle merged with current
+      main).  One commit, no parent, ``git log`` reports the whole project as a
+      single entry.  Measured 2026-12-07: the sweep found 1 template against 15
+      fixtures and the count assertion failed a bundle that touched nothing
+      here.
+    * ``shallow``: a clone made with a depth (``--depth 1``).  Its boundary
+      commit ALSO reports no parent -- the parent exists, it was simply not
+      fetched -- so the two cannot be told apart by counting parents.  Git's own
+      ``--is-shallow-repository`` is what distinguishes them.
+
+    Neither is a pass: :func:`test_every_template_in_the_history_still_validates`
+    skips with this reason rather than asserting a count it cannot measure.  A
+    directory with no repository at all answers "" here -- the sweep's existing
+    empty-history skip already names that case, and it is not this guard's to
+    absorb.  CI checks out with ``fetch-depth: 0``, so the sweep DOES run where
+    the landing is gated.
+    """
+    if _commits_in(repo) != 1:
+        return ""
+    if _is_shallow(repo):
+        return "shallow"
+    try:
+        p = subprocess.run(["git", "rev-list", "--parents", "-n", "1", "HEAD"],
+                           cwd=repo, capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    if p.returncode != 0:
+        return ""
+    return "parentless" if len((p.stdout or "").split()) == 1 else ""
+
+
+def _history_is_truncated(repo: Path) -> bool:
+    """Whether this checkout's history is not the project's (see the gap).
+
+    A thin wrapper over :func:`_history_gap` for callers that only need the
+    yes/no; both shapes it names -- a parentless commit and a shallow clone --
+    answer True, because neither can be swept as the project's history.
+    """
+    return bool(_history_gap(repo))
+
+
 def test_every_template_in_the_history_still_validates():
     history = _templates_from_history()
     if not history:
         pytest.skip("no repository history here; the templates kept beside this test are checked above")
+
+    if _history_is_truncated(Path(__file__).resolve().parents[1]):
+        pytest.skip("this checkout's history is not the project's ("
+                    f"{_history_gap(Path(__file__).resolve().parents[1])}), so its sweep is "
+                    "not this test's; the templates kept beside this test are "
+                    "what can be swept here")
 
     refused = {name: validate_control_text(_filled(text), converts_smiles=False)
                for name, text in history}
