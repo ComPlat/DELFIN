@@ -30,7 +30,8 @@ REDACTOR_NAMES = {"scrub_secrets", "_without_secrets", "_redact_secrets",
 # outside FS1's owned files (output_guard.py is read-only for the builder;
 # the others are not owned by any FS1 file). Each was confirmed by reading
 # the code, not by the scan alone:
-#   api_client.py::_redact_tool_result -- except returns the unscrubbed arg
+#   scrub.py::_redact_tool_result      -- except returns the unscrubbed arg
+#       (moved from api_client.py with the function, 2026-12-06)
 #   working_state.py::_scrub           -- except returns the unscrubbed arg
 #   output_guard.py::scrub_secrets     -- :231-232 replace-loop swallow with
 #       `text` returned; :236-238 except returns the raw input
@@ -49,7 +50,7 @@ REDACTOR_NAMES = {"scrub_secrets", "_without_secrets", "_redact_secrets",
 #       c5eca63a0 (shape pass withheld, store recovery honoured); the
 #       entry is removed -- it was a follow-up marker, not a licence.
 KNOWN_FOLLOWUPS = {
-    ("api_client.py", "_redact_tool_result"),
+    ("scrub.py", "_redact_tool_result"),
     ("working_state.py", "_scrub"),
     ("output_guard.py", "scrub_secrets"),
     ("session_store.py", "_walk"),

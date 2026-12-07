@@ -30,9 +30,11 @@ DOC_PATH = "docs/ARCHITECTURE_CORE.md"
 
 #: Extraction candidates, in the order the plan proposes them. The mapper
 #: measures each one; the plan paragraph is written from the measurement.
+#: Step 1 (scrub.py, secret scrubbing) landed on 2026-12-06 and left the
+#: list: ``_redact_tool_result`` now lives in delfin/agent/scrub.py, which
+#: the mapper does not measure, and ``_scrubbed_bash_env`` stays in
+#: api_client only as the call that hands the scrubber the scratch dir.
 CANDIDATES = [
-    ("scrub.py", "secret scrubbing", [
-        "_scrubbed_bash_env", "_redact_tool_result"]),
     ("shell_sandbox.py", "bash analysis", [
         "_bash_isolation_argv", "_bash_outside_reads", "_bash_write_targets",
         "_ShellDirWalk", "_SedBody"]),

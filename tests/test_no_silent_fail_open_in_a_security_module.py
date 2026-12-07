@@ -72,7 +72,7 @@ PIN = ROOT / "tests" / "fixtures" / "fail_open_census.json"
 #: scope even though the protected zone does not cover the file.
 _EXTRA = (
     "api_client", "safe_git", "web_tools", "egress_proxy", "output_guard",
-    "credentials", "workspace_trust",
+    "credentials", "workspace_trust", "scrub",
 )
 
 #: The swarm's own decision modules.

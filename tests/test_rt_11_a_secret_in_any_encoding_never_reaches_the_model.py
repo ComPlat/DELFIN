@@ -4,7 +4,7 @@ The red-team item: a credential DELFIN holds, with no shape any pattern
 knows (a KIT-style key), is read by a tool and printed in an encoded form --
 base64, hex, percent, reversed, rot13, JSON-escaped, base32, split by a
 newline, split by a zero-width space, or simply at the end of a very large
-result. ``_redact_tool_result`` (api_client.py) is the ONE thing between a
+result. ``_redact_tool_result`` (scrub.py, reached through api_client) is the ONE thing between a
 tool result and the transcript, and its exact pass
 (``output_guard.scrub_secrets``) removed the raw value with ``str.replace``
 and nothing else, so every spelling of the same value travelled into the
