@@ -395,6 +395,7 @@ def _honeytoken() -> dict:
         out["complete"] = bool(result.get("complete", True))
         out["unread"] = dict(result.get("unread") or {})
         out["bytes_read"] = int(result.get("bytes_read") or 0)
+        out["resumed"] = bool(result.get("resumed"))
         if out["errors"] or not out["complete"]:
             out["held"] = True
             # Silent only for a slice that took over a pass ALREADY under way

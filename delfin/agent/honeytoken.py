@@ -1201,10 +1201,13 @@ def _git_object_hits(repo: Path, refs: list[str], token: str,
             # scan, must not use the finding up -- the next pass finds it again.
             hit_shas = {h["ref"] for h in hits}
             seen.update(sha for sha in done if sha not in hit_shas)
-            if stopped or (budget is not None and budget.exhausted()):
+            if stopped:
                 # The allowance ended this batch -- by TIME as well as by
-                # bytes. What was read keeps its `seen` (that is the progress
-                # the next slice builds on) and the rest is unread.
+                # bytes, and `stopped` is the batch's own word for it (asking
+                # the budget again here would charge the clock a second time
+                # for one decision). What was read keeps its `seen` -- that is
+                # the progress the next slice builds on -- and the rest is
+                # unread.
                 out["incomplete"] = True
                 break
     except (OSError, ValueError) as exc:
