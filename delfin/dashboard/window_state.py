@@ -25,6 +25,8 @@ import os
 import socket
 import time
 
+from delfin.agent.state_file import write_json_atomic
+
 #: Where the server writes the windowless kernels.
 RECORD_DIR = os.environ.get("DELFIN_WINDOWLESS_DIR") or os.path.join(
     os.path.expanduser("~"), ".delfin", "windowless_kernels")
@@ -61,11 +63,8 @@ def mark(kid: str, windowless: bool, *, root: str = "") -> None:
     try:
         directory = root or RECORD_DIR
         os.makedirs(directory, mode=0o700, exist_ok=True)
-        tmp = f"{path}.{os.getpid()}.tmp"
-        with open(tmp, "w", encoding="utf-8") as handle:
-            json.dump({"kernel_id": str(kid), "host": _hostname(),
-                       "since": time.time()}, handle)
-        os.replace(tmp, path)
+        write_json_atomic(path, {"kernel_id": str(kid), "host": _hostname(),
+                                 "since": time.time()}, ensure_ascii=True, indent=None)
     except OSError:
         pass
 
