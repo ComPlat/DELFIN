@@ -576,23 +576,79 @@ _NUM_NOISE_RE = re.compile(r"[\s\u00a0\u202f\u2009€$£¥']")
 _NUMERIC_SHAPE_RE = re.compile(r"^[-+]?[0-9]+(?:[.,][0-9]+)*$")
 _DATE_SEP_RE = re.compile(r"^\s*(\d{1,4})([./-])(\d{1,2})\2(\d{1,4})\s*$")
 
+# A double holds about 16 decimal digits. Past this, storing the value as a
+# float does not store the number that was written: 0.12345678901234567891
+# came back as 0.1234567890123457. Five digits of an amount are plenty, and
+# a sixteen-digit run is far more likely an account number than a figure.
+_MAX_SIGNIFICANT_DIGITS = 15
+
+
+def _digits_a_convention_reads(body: str) -> Optional[tuple[str, str]]:
+    """``(whole digits, fraction digits)`` when a convention reads ``body``.
+
+    One of the two layouts has to fit exactly: at most ONE decimal
+    separator, and a separator that repeats groups the whole part in
+    threes (``1.234.567``), never in runs of any length. That is what tells
+    a number from a version, a date, an address and a list — ``1.2.3``,
+    ``3.12.2026``, ``192.168.1.1``, ``1,2,3`` — every one of which matched
+    a bare "digits broken by separators" pattern and was read as 123,
+    3122026, 19216811 and 123 (measured 2026-12-07 against PR #1007).
+
+    None means neither convention reads it, so it is not a number's body at
+    all. A body both conventions read (``1.234``) still returns a reading:
+    which one applies is the column's question, not this function's.
+    """
+    for decimal, group in ((".", ","), (",", ".")):
+        if body.count(decimal) > 1:        # only grouping may repeat
+            continue
+        if decimal in body:
+            whole, fraction = body.split(decimal)
+        else:
+            whole, fraction = body, ""
+        if fraction and not fraction.isdigit():
+            continue                       # 1.2.3: a separator in the tail
+        if group in whole:
+            head, *groups = whole.split(group)
+            if (not head.isdigit() or not 1 <= len(head) <= 3
+                    or any(len(g) != 3 or not g.isdigit() for g in groups)):
+                continue
+        elif not whole.isdigit():
+            continue
+        return whole.replace(group, ""), fraction
+    return None
+
 
 def _numeric_body(value: Any) -> Optional[str]:
     """The digits-and-separators core of a value, or None if it is not one.
 
     Returning None for anything carrying a letter is what keeps a column
-    of document references out of the number machinery.
+    of document references out of the number machinery. Returning None for
+    a body no single convention can read keeps a version, a dotted date and
+    an address out of it for the same reason: ``1.2.3`` is not one hundred
+    and twenty-three, and a total over such a column would say it was. So
+    does a body with more digits than a float holds: that one would come
+    back as a different number, with nothing saying so.
     """
     text = _CURRENCY_CODE_RE.sub("", str(value if value is not None else ""))
     text = _NUM_NOISE_RE.sub("", text).strip()
     if not text or not _NUMERIC_SHAPE_RE.match(text):
         return None
+    sign = text[0] if text[0] in "+-" else ""
+    reading = _digits_a_convention_reads(text[len(sign):])
+    if reading is None:
+        return None
+    if len("".join(reading).lstrip("0")) > _MAX_SIGNIFICANT_DIGITS:
+        return None
     return text
+
 
 DECIMAL_COMMA = "decimal_comma"     # 1.234,50 — German / most of Europe
 DECIMAL_POINT = "decimal_point"     # 1,234.50 — English
 PLAIN_NUMBER = "plain"              # 1234.5 / 1234 — no grouping in play
 AMBIGUOUS = "ambiguous"
+
+# What each convention looks like, so a note naming both can be acted on.
+_CONVENTION_EXAMPLE = {DECIMAL_COMMA: "1.234,50", DECIMAL_POINT: "1,234.50"}
 
 DAY_FIRST = "day_first"             # 31.07.2026
 MONTH_FIRST = "month_first"         # 07/31/2026
@@ -709,11 +765,16 @@ def detect_number_convention(values: list) -> tuple[str, str]:
         if evidence in (DECIMAL_COMMA, DECIMAL_POINT):
             votes[evidence] = votes.get(evidence, 0) + 1
     if len(votes) > 1:
-        top = max(votes, key=lambda k: votes[k])
-        other = min(votes, key=lambda k: votes[k])
+        # Sorted, not max/min: on an even split both returned the same
+        # convention, so the note read "1 like decimal_comma, 1 like
+        # decimal_comma" and named nothing for the model to act on
+        # (measured 2026-12-07, PR #1007).
+        (top, top_n), (other, other_n) = sorted(
+            votes.items(), key=lambda item: -item[1])[:2]
         return AMBIGUOUS, (
-            f"the column mixes conventions: {votes[top]} value(s) look like "
-            f"{top}, {votes[other]} like {other}")
+            f"the column mixes conventions: {top_n} value(s) look like "
+            f"{top} ({_CONVENTION_EXAMPLE[top]}), {other_n} like "
+            f"{other} ({_CONVENTION_EXAMPLE[other]})")
     if votes:
         convention = next(iter(votes))
         return convention, f"{votes[convention]} value(s) settle it"
@@ -2031,7 +2092,34 @@ def _column_is_numeric(ws, col_index: int, skip_row: int) -> bool:
     return seen > 0 and numeric * 2 > seen
 
 
-def _value_for_a_numeric_column(value: Any, column: str) -> tuple[Any, str]:
+def _label_reason(text: str) -> str:
+    """Why ``text`` is a LABEL rather than a number, or "" when it may be one.
+
+    A count or an amount arrives spelled as a model spells it, and some of
+    those spellings are not numbers at all: a postcode (``01234``), an
+    article number (``007``), a phone number (``+49721``), a barcode
+    (``4006381333931``). Stored as a number each of them loses characters —
+    the leading zero, the plus sign — and nothing raises.
+
+    The separators are not decided here. That is the column's question, and
+    it is answered by ``detect_number_convention``; this asks only whether
+    the text could be a number at all.
+    """
+    body = text[1:] if text[:1] in "+-" else text
+    if text.startswith("+"):
+        return "it carries a plus sign, as a phone number does"
+    whole = body.split(".")[0].split(",")[0]
+    if len(whole.lstrip("0")) > 11:
+        return ("it has more than eleven digits before the separator, as a "
+                "barcode or an account number does")
+    if len(whole) > 1 and whole.startswith("0"):
+        return ("it starts with a zero, as a postcode or an article number "
+                "does")
+    return ""
+
+
+def _value_for_a_numeric_column(value: Any, column: str,
+                                convention: str = "") -> tuple[Any, str]:
     """The value to store, and a note about it.
 
     A person writing into a money column types the amount the way the
@@ -2046,18 +2134,32 @@ def _value_for_a_numeric_column(value: Any, column: str) -> tuple[Any, str]:
     rather than guessed, for the reason the totals give: 1.265 is a
     thousand and a bit or it is one and a quarter, and picking one
     silently moves the figure without moving anything a reader can see.
+
+    A label stays text, with a note saying why: the label check lives here
+    and nowhere else, so a new table, an appended row and a changed cell
+    are all held to the same rule. ``convention`` is passed when the caller
+    has already decided it for the whole column; empty means decide from
+    this one value.
     """
     if not isinstance(value, str):
         return value, ""
     text = value.strip()
     if not text or text.startswith("="):
         return value, ""
-    convention, reason = detect_number_convention([text])
-    if convention == AMBIGUOUS:
-        raise OfficeError(
-            f"{text!r} reads as two different numbers and column "
-            f"{column!r} holds numbers: {reason}. Pass it as a number "
-            "(1265.85), or write it unambiguously (1.265,85 or 1,265.85).")
+    label = _label_reason(text)
+    if label:
+        return value, (
+            f"{text!r} is a label, not a number ({label}) — column "
+            f"{column!r} holds numbers, so it was stored as text and any "
+            "total over that column will report this row as unreadable.")
+    if not convention:
+        convention, reason = detect_number_convention([text])
+        if convention == AMBIGUOUS:
+            raise OfficeError(
+                f"{text!r} reads as two different numbers and column "
+                f"{column!r} holds numbers: {reason}. Pass it as a number "
+                "(1265.85), or write it unambiguously (1.265,85 or "
+                "1,265.85).")
     number = parse_number(text, convention)
     if number is None:
         # Deliberate text in a number column -- "n/a" is a real answer.
@@ -2070,10 +2172,32 @@ def _value_for_a_numeric_column(value: Any, column: str) -> tuple[Any, str]:
     return number, ""
 
 
-# A count or an amount as a model spells it. Not a leading zero (a postcode,
-# an article number), not a plus sign (a phone number), not twelve digits and
-# more (a barcode): those are labels, and a number would lose characters.
-_PLAIN_AMOUNT_RE = re.compile(r"-?(?:0|[1-9]\d{0,10})(?:[.,]\d+)*\Z")
+def _first_row_is_numbers(rows: list) -> bool:
+    """True when every non-empty cell of row 0 is a number.
+
+    Row 0 of a table made by a model is a header, and a header is text. The
+    exception is a table that has none: ``[["2025", "1999"], ...]`` is
+    four years of data starting at row 0. One cell that is not a number
+    anywhere in row 0 settles it the other way — ``["Item", "2025"]`` is a
+    header whose second cell happens to read as a year, and converting that
+    cell would put the year inside ``SUM(B:B)``.
+    """
+    if not rows:
+        return False
+    seen = False
+    for cell in rows[0]:
+        if isinstance(cell, bool):
+            return False
+        if isinstance(cell, (int, float)):
+            seen = True
+            continue
+        text = str(cell if cell is not None else "").strip()
+        if not text:
+            continue
+        if _label_reason(text) or _numeric_body(text) is None:
+            return False
+        seen = True
+    return seen
 
 
 def _numbers_in_new_rows(rows: list) -> tuple[list, list[str]]:
@@ -2083,25 +2207,35 @@ def _numbers_in_new_rows(rows: list) -> tuple[list, list[str]]:
     0 (the Pi, 2026-12-03). A column whose every value below its first row is
     such a text becomes numbers; one that mixes them with words stays as it
     was sent, and a column that reads two ways stays text and is named.
+
+    Row 0 is a header and stays text unless every cell of it is numeric, in
+    which case the table has no header and row 0 is data. Converting a
+    single numeric-looking header cell put the year inside ``SUM(B:B)``
+    (measured 2026-12-07, PR #1007).
     """
     rows = [list(r) for r in rows]
     notes: list[str] = []
+    head_is_data = _first_row_is_numbers(rows)
     for col in range(max((len(r) for r in rows), default=0)):
         cells = [(i, r[col]) for i, r in enumerate(rows)
                  if col < len(r) and r[col] is not None
                  and str(r[col]).strip() != ""
                  and not (isinstance(r[col], str) and r[col].startswith("="))]
-        # The first row is the header: it never decides and never changes
-        # unless the column is numbers from its first row on.
         body = [(i, v) for i, v in cells if i > 0]
         texts = [(i, v.strip()) for i, v in body if isinstance(v, str)]
-        if not texts or not all(_PLAIN_AMOUNT_RE.match(v) for _, v in texts):
+        if not texts:
             continue
         if any(isinstance(v, bool) or not isinstance(v, (int, float, str))
                for _, v in body):
             continue
+        # A label anywhere in the column keeps the whole column as sent: a
+        # postcode beside an amount is not a reason to rewrite the amount
+        # into a postcode's shape, and it is not a reason to store 007 as 7.
+        if any(_label_reason(v) for _, v in texts):
+            continue
         head = rows[0][col] if col < len(rows[0]) else None
-        if isinstance(head, str) and _PLAIN_AMOUNT_RE.match(head.strip()):
+        if (head_is_data and isinstance(head, str)
+                and not _label_reason(head.strip())):
             texts = [(0, head.strip()), *texts]
             head = column_letter(col + 1)
         label = _fmt(head) or column_letter(col + 1)
@@ -2111,10 +2245,15 @@ def _numbers_in_new_rows(rows: list) -> tuple[list, list[str]]:
                 f"column {label!r} was stored as TEXT, so a formula over it "
                 f"counts it as 0: {reason}. Write the values as numbers.")
             continue
-        parsed = [(i, parse_number(v, convention)) for i, v in texts]
-        if any(n is None for _, n in parsed):
+        # A whole column is converted or none of it is. One value the
+        # convention cannot read means this is a text column that happens to
+        # hold digits, not a number column with a bad row -- converting the
+        # rest would make the exceptions look like the rule.
+        if any(parse_number(v, convention) is None for _, v in texts):
             continue
-        for i, number in parsed:
+        for i, text in texts:
+            number = _value_for_a_numeric_column(
+                text, label, convention=convention)[0]
             rows[i][col] = int(number) if number == int(number) else number
     return rows, notes
 
@@ -2405,7 +2544,21 @@ def create_sheet(
     sheet_name: str = "Sheet1",
     overwrite: bool = False,
 ) -> dict:
-    """Write *rows* to a new workbook (or CSV, by suffix)."""
+    """Write *rows* to a new workbook (or CSV, by suffix).
+
+    A value sent as text becomes a NUMBER when, and only when, one
+    convention reads it unambiguously: at most one decimal separator, and
+    a separator that repeats groups the whole part in threes. ``1.2.3``
+    (a version), ``3.12.2026`` (a date), ``192.168.1.1`` (an address),
+    ``1,2,3`` (a list) and ``007``/``+49721`` (labels) stay text, and the
+    notes say why. A value with more digits than a float holds also stays
+    text, because storing it would store a different number.
+
+    Row 0 is treated as a header and stays text unless EVERY cell of it is
+    numeric — then the table has no header and row 0 is data. A single
+    numeric-looking header cell (``["Item", "2025"]``) stays text, or
+    ``SUM(B:B)`` would count the year.
+    """
     p = _resolve(path, must_exist=False)
     _refuse_unwritable_format(p, what="writing it")
     if p.exists() and not overwrite:
