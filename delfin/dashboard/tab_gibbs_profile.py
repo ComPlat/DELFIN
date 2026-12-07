@@ -32,6 +32,7 @@ an answer, never a traceback that takes the tab down.
 from __future__ import annotations
 
 import traceback
+import warnings
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -420,9 +421,12 @@ class GibbsProfileTab:
                 on_order=self.reorder,
                 on_pathways=self.set_pathways,
                 on_select=self._on_select)
-        except Exception:                          # noqa: BLE001
+        except Exception as exc:                  # noqa: BLE001
+            # ProfileView is built by another package and may be absent or
+            # half-written; the note must name the cause, not hide it.
             self.view_slot.children = [widgets.HTML(
-                "<p>interactive view unavailable</p>")]
+                f"<p>interactive view unavailable: "
+                f"{type(exc).__name__}: {exc}</p>")]
             return
         view.show(profile)
         self.view_slot.children = [view.widget]
@@ -446,5 +450,9 @@ def create_tab(ctx: Any = None):
 try:                                                 # pragma: no cover
     from delfin.dashboard.tab_registry import register_tab
     register_tab("gibbs_profile", "Gibbs Profile", create_tab, order=8300)
-except Exception:                                    # pragma: no cover
-    pass
+except Exception as _exc:                            # pragma: no cover
+    # Registration failing must be visible, not silent: the tab would
+    # otherwise vanish from the dashboard with nothing in any log.
+    warnings.warn(
+        f"gibbs_profile tab not registered: "
+        f"{type(_exc).__name__}: {_exc}", stacklevel=1)
