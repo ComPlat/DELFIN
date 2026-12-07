@@ -118,7 +118,7 @@ already routed.
 - **Real ORCA outputs in an archive.** The package calls for a local-only
   parity run over them (counts into the PR, never the content). This sandbox
   denies the shared archive, so it was **not run**; the numbers above
-  rest on committed fixtures only. The probe is documented in `scratch/PR.md`.
+  rest on committed fixtures only.
 - **A real finished calculation read through both readers for a report.** The
   one fixture with a report-relevant thermochemistry block is `synth_h2o`,
   and it is synthetic (its `PROVENANCE.md` says so). "Real run" evidence

@@ -79,3 +79,47 @@ compaction change has a number to beat. Filled from operator-run results in
 
 Method and commit are named with every number, and a metric is compared only
 within the same method/commit.
+
+## Adopting a compaction candidate (one switch, one measured axis)
+
+A compaction candidate ships behind ONE switch, `agent.compaction.candidate`,
+default off. Off must be byte-identical to `main` — that is what
+`delfin/agent/experiment.require_switch_off_identical` enforces, and a switch-off
+output that differs by a single byte is an abort, not something to normalise.
+
+The candidate is measured as a SAME-COMMIT pair, switch on versus switch off,
+over the short long-horizon tasks:
+
+```
+delfin-agent bench ab --task 'lh-short-*' --repeat 3 \
+    --base HEAD --head HEAD --switch agent.compaction.candidate=1
+```
+
+The heuristics: both sides run the same commit and the same tasks, and they
+differ in the declared switch and in nothing else, so the switch is the only
+instrument. The base side runs with the key absent; the head side runs with it
+set. Two switches in one pair are refused — a difference could not be
+attributed to either.
+
+**The adoption rule.** A candidate becomes the default only when, over
+3 repeats × 2 tasks:
+
+1. `recall_late` is not worse, and
+2. `redone_work` is not worse, and
+3. at least one of the two is better by more than the same-arm noise interval —
+   the spread between repeats of the SAME arm. A difference inside that spread
+   is not evidence; it is the instrument's own scatter.
+
+Never-worse is required on both metrics because they pull against each other:
+keeping more of the compacted history raises `recall_late` and can raise
+`redone_work` by re-surfacing work already done. A candidate that buys one with
+the other has not improved compaction, it has moved the cost.
+
+**Otherwise the switch is removed in the next wave.** A candidate that does not
+meet the rule does not stay behind as a dead flag: an unmeasured or unadopted
+switch is deleted rather than carried, because a flag nobody turns on is a
+branch in the code that nothing exercises and nobody can later judge.
+
+"Unmeasured" is never "failed". A pair that could not be run (no model, an
+interrupted run) records no verdict and the switch stays pending; it is removed
+only after a measurement that fails the rule.

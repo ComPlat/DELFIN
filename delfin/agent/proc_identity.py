@@ -53,6 +53,29 @@ def start_ticks(pid) -> Optional[int]:
         return None
 
 
+def start_epoch(pid) -> float | None:
+    """When *pid* began, in seconds since the epoch, or None off Linux.
+
+    :func:`start_ticks` counted from the boot moment ``btime`` that
+    ``/proc/stat`` names. It is comparable with a ``time.time()`` written
+    down by whoever started the process, which :func:`start_ticks` alone is
+    not: a record that holds only the wall-clock moment of its launch can
+    still tell its own process from a later holder of the same pid. The
+    resolution is one clock tick plus the second ``btime`` is rounded to.
+    """
+    ticks = start_ticks(pid)
+    if ticks is None:
+        return None
+    try:
+        hz = os.sysconf("SC_CLK_TCK")
+        for line in Path("/proc/stat").read_text(encoding="utf-8").splitlines():
+            if line.startswith("btime "):
+                return int(line.split()[1]) + ticks / float(hz)
+    except (OSError, ValueError, IndexError):
+        return None
+    return None
+
+
 def _registered_start_ticks(pid: int) -> Optional[int]:
     """The start time a PROTECTED process of ours recorded about itself.
 
@@ -71,23 +94,11 @@ def _registered_start_ticks(pid: int) -> Optional[int]:
     is never vouched for by a leftover file.
     """
     try:
-        os.kill(pid, 0)
-    except OSError:
-        return None
-    try:
-        import json
-
         from . import process_guard
-        rec = json.loads(process_guard._record_path(pid).read_text(
-            encoding="utf-8"))
-        if int(rec.get("pid") or 0) != pid:
-            return None
-        if rec.get("uid") not in (None, -1) and hasattr(os, "getuid") \
-                and int(rec["uid"]) != os.getuid():
-            return None
-        ticks = rec.get("ticks")
+        rec = process_guard.hidden_record(pid)
+        ticks = (rec or {}).get("ticks")
         return int(ticks) if ticks is not None else None
-    except (OSError, ValueError, TypeError, ImportError):
+    except (ValueError, TypeError, ImportError):
         return None
 
 

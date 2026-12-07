@@ -398,12 +398,22 @@ def test_a_stop_holds_until_a_person_clears_it(waves):
     assert "error" in json.loads(M.h_start("r11", [_task("c", "x")], str(waves["repo"])))
     assert guard.tick().get("held")                    # records, starts nothing
     assert "b" not in wave.load_state("r10")["agents"]
-    assert guard.clear_stop() is True and guard.clear_stop() is False
+    assert guard.clear_stop()["cleared"] is True
+    assert guard.clear_stop()["cleared"] is False
 
 
 def test_two_ticks_outside_the_envelope_stop_everything(waves, monkeypatch):
     M.h_start("r12", [_task("a", "sleep:30")], str(waves["repo"]))
     monkeypatch.setattr(guard, "outside_envelope", lambda: "load 999 on 1 cores")
+    # The load is the swarm's own: its members used nine tenths of the busy
+    # CPU between the ticks (a load stop weighs whose load it is).
+    used = {"busy": 0}
+
+    def readings(trees):
+        used["busy"] += 1000
+        return used["busy"], {k: used["busy"] * 9 // 10 for k in trees}
+
+    monkeypatch.setattr(guard, "cpu_readings", readings)
     assert guard.tick()["stopped"] is None
     assert guard.tick()["stopped"]["stopped"] == {"r12": ["a"]}
     guard.clear_stop()
@@ -669,7 +679,7 @@ def test_every_wave_verb_is_on_the_command_line():
     for argv in (["wave", "runs"], ["wave", "status", "r"], ["wave", "watch", "r", "--timeout", "1"],
                  ["wave", "review", "r", "a"], ["wave", "resume", "r", "a", "--note", "n"],
                  ["wave", "stop", "r"], ["wave", "tick"], ["wave", "emergency-stop", "why"],
-                 ["wave", "clear-stop"], ["wave", "friction"], ["wave", "guard", "install"],
+                 ["wave", "clear-stop"], ["wave", "friction"], ["wave", "capacity"], ["wave", "guard", "install"],
                  ["wave", "tick", "--every", "60"], ["wave", "guard", "install", "--systemd"],
                  ["wave", "mcp"], ["wave", "start", "r", "tasks.json"], ["wave", "add", "r", "more.json"],
                  ["wave", "land", "r1", "--push"], ["wave", "land", "--calibrate-pair", "a", "b"],
@@ -683,7 +693,7 @@ def test_the_mcp_tools_name_every_handler():
     tools = set(re.findall(r"@mcp\.tool\(\)\n    def (\w+)", src))
     assert tools == {"wave_compose", "wave_runs", "wave_status", "wave_start", "wave_add_tasks", "wave_watch", "wave_review",
                      "wave_log", "wave_resume", "wave_stop", "wave_tick", "wave_emergency_stop",
-                     "wave_clear_stop", "wave_friction", "wave_guard_install", "wave_guard_remove",
+                     "wave_clear_stop", "wave_friction", "wave_capacity", "wave_guard_install", "wave_guard_remove",
                        "wave_land", "wave_land_test", "wave_priority"}
     assert os.path.basename(M.__file__) == "mcp_server.py"
 

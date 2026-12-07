@@ -152,6 +152,7 @@ def enter_person(person: str) -> None:
 #: door: one reader (delfin.agent.install_env), so the door holds no second
 #: copy of the logic.
 from delfin.agent.install_env import shared_install_env
+from delfin.agent.state_file import write_json_atomic
 
 def config_path() -> Path:
     return Path.home() / CONFIG_NAME
@@ -179,11 +180,7 @@ def save_config(*, enabled: bool, max_mode: str = "default", workspace: str = ""
             "workspace": str(workspace or DEFAULT_WORKSPACE)}
     path = config_path()
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    tmp = path.with_suffix(".tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        json.dump(data, fh, indent=2)
-    os.replace(tmp, path)
+    write_json_atomic(path, data, ensure_ascii=True, indent=2)
     workspace_dir(data).mkdir(parents=True, exist_ok=True, mode=0o700)
     return load_config()
 
@@ -429,6 +426,21 @@ def start_task(prompt: str, session: str = "", mode: str = "",
         raise Refused(f"mode must be one of {', '.join(MODES)}")
     if MODES.index(mode) > MODES.index(config["max_mode"]):
         raise Refused(f"mode {mode} is above what Settings allow ({config['max_mode']})")
+    # This docstring's promise, made before anything could hold it: a
+    # bypass task here "stays inside the agent's cage". Nothing checked it.
+    # ``isolation_posture.apply_at_start`` lowered such a child to
+    # ``default`` where the host has no layer -- the task ran, weaker than
+    # the mode it was asked for, and the caller polling the job learned it
+    # only from the child's own exit. So the demand is answered before a job
+    # exists: refused with the layer named, unless the person wrote the
+    # exception down (agent.security_posture.allow_missing), which is
+    # recorded. The child applies the same rule for what it needs; this one
+    # is about what the caller asked for.
+    if mode == "bypassPermissions":
+        from delfin.agent import security_posture as _sp
+        refusal = _sp.cage_demand_refusal(who="the door's bypass task")
+        if refusal:
+            raise Refused(refusal)
     folder = workspace_dir(config)
     folder.mkdir(parents=True, exist_ok=True, mode=0o700)
     job = uuid.uuid4().hex

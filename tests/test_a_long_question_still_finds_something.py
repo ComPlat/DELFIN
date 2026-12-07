@@ -7,9 +7,27 @@ a question that matches nothing as a whole is tried by its leading terms.
 """
 
 import json
+import socket
 import urllib.parse
 
+import pytest
+
 from delfin.agent import web_tools as w
+
+
+@pytest.fixture(autouse=True)
+def _resolvable_hosts(monkeypatch):
+    """``_check_url`` resolves every host to reject private IPs (DNS
+    rebinding), and this file's doubles replace only ``_fetch_bytes`` --
+    so the resolver reaches the real DNS and every answer dies as
+    ``DNS lookup failed`` in the cage. A recorded public address keeps the
+    address checks running, offline."""
+    def fake(host, *args, **kwargs):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "",
+                 ("93.184.216.34", 443 if not args else args[0]))]
+
+    monkeypatch.setattr(socket, "getaddrinfo", fake)
+
 
 _CHALLENGE = (b"<html><body>anomaly</body></html>", "text/html", 202)
 _LONG_QUESTION = ("Chemotion ELN elektronisches Laborbuch open source KIT Stuttgart "
@@ -43,8 +61,25 @@ def _backends(answer):
             return (answer("wiki-" + lang, _q(url, "srsearch")), "application/json", 200)
         if "wikipedia.org" in url:
             return (answer("titles", _q(url, "search")), "application/json", 200)
+        if any(s in url for s in _NEW_SOURCES):
+            raise TimeoutError("not recorded: no answer from this source")
         raise AssertionError(url)
     return fetch, calls
+
+
+#: The sources search_sources adds (#1040 follow-up). They are asked once,
+#: for the whole question, at the same time as the two indexes; the bounds
+#: below are about the indexes and their narrowing.
+_NEW_SOURCES = ("api.stackexchange.com", "api.github.com", "searchindex.js")
+
+
+def _indexes_only(urls):
+    return [u for u in urls if not any(s in u for s in _NEW_SOURCES)]
+
+
+def _new_sources_once(urls):
+    new = [u for u in urls if any(s in u for s in _NEW_SOURCES)]
+    return len(new) == len(set(new)) and len(new) <= 4
 
 
 def _nothing(kind, q):
@@ -127,7 +162,8 @@ def test_nothing_anywhere_is_still_a_refusal_not_an_empty_answer(monkeypatch):
     out = w.web_search(_LONG_QUESTION)
     assert out.get("error") and "anti-bot challenge" in out["error"]
     # Bounded: the whole question and two shorter ones, four requests each.
-    assert len([c for c in calls if "duckduckgo" not in c]) <= 12
+    assert len([c for c in _indexes_only(calls) if "duckduckgo" not in c]) <= 12
+    assert _new_sources_once(calls)
 
 
 # ---------------------------------------------------------------------------
@@ -180,7 +216,8 @@ def test_a_search_whose_indexes_all_time_out_ends_at_its_limit(monkeypatch):
     fetch, sent = _slow_backends(whole_query_answers_empty=False)
     out, wall = _timed_search(monkeypatch, fetch)
     assert wall <= 2 * 1 + 0.5, (wall, len(sent))
-    assert len(sent) <= 3, sent
+    assert len(_indexes_only(sent)) <= 3, sent
+    assert _new_sources_once(sent), sent
     assert out.get("error") and "time limit" in out["error"], out
 
 
@@ -188,7 +225,8 @@ def test_a_slow_empty_answer_leaves_no_time_for_four_more_requests(monkeypatch):
     fetch, sent = _slow_backends(whole_query_answers_empty=True)
     out, wall = _timed_search(monkeypatch, fetch)
     assert wall <= 2 * 1 + 0.5, (wall, len(sent))
-    assert len(sent) <= 6, sent
+    assert len(_indexes_only(sent)) <= 6, sent
+    assert _new_sources_once(sent), sent
     assert out.get("error") and "time limit" in out["error"], out
 
 

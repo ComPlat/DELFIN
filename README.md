@@ -148,6 +148,15 @@ It needs no root and no module system: a Python 3.10/3.11 is taken from the mach
 
 Whatever is left out can be added later, three ways that share one list of tools (`delfin/installer.py`): `install.sh --only …`, the install buttons in the dashboard's Settings tab, or automatically the moment a calculation needs a tool (`DELFIN_AUTO_INSTALL_QM_TOOLS=0` switches that off). `python -m delfin.installer --list` shows what can be installed, `--status` what is.
 
+**Just the agent (Linux, macOS, WSL):** one command installs the agent alone into its own environment, without ORCA or the chemistry stack — the pinned wheel from the package index (or `--from-source DIR` for a checkout), a launcher at `~/.local/bin/delfin-agent`, your key stored through `delfin-agent credentials set` (hidden prompt, or `$DELFIN_API_KEY` on a CI runner), and a first answer to check it worked:
+
+```bash
+git clone https://github.com/ComPlat/DELFIN.git
+bash DELFIN/delfin/installers/install_agent.sh --model kit.<id> --provider kit
+```
+
+`--dry-run` prints that plan and changes nothing; running the script again reuses the environment and repairs what is missing; `--uninstall` takes the launcher back. Under WSL the script says so and runs the Linux path. There is no pipe-to-shell one-liner: clone or download first, and `sha256sum` the script against the release's recorded digest if you want to check it before running (`docs/RELEASING.md`).
+
 **PyPI install:**
 ```bash
 pip install delfin-complat
@@ -751,16 +760,20 @@ delfin/
 
   # ── Structure generation ──
   manta/                   # the coordination-structure engine (~120 modules)
+  cluster_bench/           # batch construction runs on a Slurm cluster
   cli_manta.py             # the delfin-manta CLI
   smiles_converter.py      # SMILES→3D entry points, orchestrates delfin.manta
   guppy_sampling.py        # multi-start sampling, ranking and refinement funnel
   build_up_complex.py      # stepwise metal-complex assembly (ORCA %DOCKER)
   class_modules/           # chemistry-domain SMILES→XYZ specialists
+  fffree/                  # force-field-free aromatic bond targets (vendored data)
   topology_hard_gate.py    # optional SMILES-vs-XYZ topology gate
+  ml_train/                # build, train and evaluate chemistry models
 
   # ── ORCA and recovery ──
   orca.py                  # running ORCA, retries
   orca_recovery.py         # error detection and input repair
+  orca_knowledge/          # ORCA knowledge cards, checked before they are used
   common/orca_input.py     # reading and writing ORCA inputs
 
   # ── Recalculation ──
@@ -769,6 +782,7 @@ delfin/
 
   # ── Resource management and clusters ──
   cluster_utils.py         # SLURM / PBS / LSF resource detection
+  remote/                  # DELFIN on HPC clusters driven from a PC (ctun)
   slurm_submit.py, scheduler_profiles.py, submit_templates/
   ssh_transfer_jobs.py, remote_archive.py, quota.py
   runtime_setup.py         # auto-detection of external programs
@@ -786,7 +800,12 @@ delfin/
   agent/                   # the AI agent (engine, clients, tools, sandbox, memory)
   doc_server/              # MCP documentation server
   ops_server/              # MCP operations server
+  lab/                     # lab device control behind a deterministic safety kernel
+  messenger/               # SimpleX rooms, one per session, plus a shared forum
+  watchpost/               # read-only look-out over the user's own account
+  chemdarwin/              # the molecule-GA foundations
   installers/              # install_delfin.sh
+  logo/                    # the README logo/gif, and the script that builds them
   reporting/               # DOCX, JSON and text reports
   common/                  # logging, paths, ORCA block assembly
 ```

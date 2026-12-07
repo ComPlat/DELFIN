@@ -47,6 +47,7 @@ from delfin.agent.harness_rows import HarnessText
     "delfin/agent/edit_signals.py",
     "delfin/agent/verify_guard.py",
     "delfin/agent/auto_guard.py",
+    "delfin/agent/security_posture.py",
     "delfin/agent/pack/benchmark/tasks.yaml",
     "delfin/agent/pack/benchmark/accept/check_table.sh",
     "etc/delfin/managed_policy.json",

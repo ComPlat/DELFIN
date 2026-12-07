@@ -81,10 +81,25 @@ def test_request_sequence_order_and_paths():
 
     seq = chemotion.request_sequence(chemotion.build_import(_record()),
                                      collection_id=7)
-    # first a research-plan create, then one sample create
+    # first a research-plan create
     assert seq[0].path == "/api/v1/research_plans"
     assert seq[0].kind == "json"
-    assert seq[1].path == "/api/v1/samples"
+    # then the run's reaction, then one sample create per sample
+    assert seq[1].path == "/api/v1/reactions"
+    # the reaction create carries the run's products in the key the route
+    # reads -- it was MISSING from this sequence entirely, so an upload of the
+    # model ``build_import`` builds left the run's product roles nowhere on the
+    # server while the bundle carried them.
+    assert seq[1].data["collection_id"] == 7
+    assert seq[1].data["materials"]["products"] == ["S-001", "S-002"]
+    # The create is the envelope ``eln_write.draft_body`` sends for a reaction
+    # (name, collection_id, materials) and nothing invented beside it: a key
+    # this tree never read from ``reaction_api.rb`` is a guess a person would
+    # approve without knowing what it does.
+    assert set(seq[1].data) == {"name", "collection_id", "materials"}, seq[1].data
+    samples = [r for r in seq if r.path == "/api/v1/samples"]
+    assert len(samples) == 2, [r.path for r in seq]
+    assert seq[2].path == "/api/v1/samples"
     # then chunked attachment uploads, then the attach step
     paths = [r.path for r in seq]
     assert "/api/v1/attachments/upload_chunk" in paths
