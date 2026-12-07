@@ -390,7 +390,7 @@ def test_the_composed_lander_brief_says_the_duty_and_names_the_verb():
 
 
 @pytest.fixture
-def tests_only_tree(tmp_path, monkeypatch):
+def member_wt(tmp_path, monkeypatch):
     """A member worktree whose branch changes ONLY ``tests/``, and deletes one.
 
     The field case (2026-12-07, this wave's lander): a bundle that replaces one
@@ -427,7 +427,7 @@ def tests_only_tree(tmp_path, monkeypatch):
     return {"root": tmp_path, "wt": wt}
 
 
-def test_a_deleted_test_is_not_handed_to_the_run(tests_only_tree, monkeypatch):
+def test_a_deleted_test_is_not_handed_to_the_run(member_wt, monkeypatch):
     """The SELECTION names a deleted suite; the RUN is not handed it.
 
     Two contracts meet here and they are not the same one. The selection keeps
@@ -458,7 +458,7 @@ def test_a_deleted_test_is_not_handed_to_the_run(tests_only_tree, monkeypatch):
         return R()
 
     monkeypatch.setattr(pr_bot, "run_branch_code", fake_run)
-    got = pr_bot.test_duty(tests_only_tree["wt"], "origin/main")
+    got = pr_bot.test_duty(member_wt["wt"], "origin/main")
     branch_argv = seen.get("branch") or []
     # The removed suite is named by the selection, so a reader learns of it...
     assert "tests/test_replaced.py" in got["tests"], got["tests"]
@@ -467,7 +467,7 @@ def test_a_deleted_test_is_not_handed_to_the_run(tests_only_tree, monkeypatch):
     assert "tests/test_added.py" in branch_argv, branch_argv
 
 
-def test_a_fixture_is_not_counted_as_an_added_test(tests_only_tree):
+def test_a_fixture_is_not_counted_as_an_added_test(member_wt):
     """A ``@pytest.fixture`` named ``test_...`` is not a test function.
 
     INPUT THAT FAILS IT: a bundle whose new suite carries a fixture called
@@ -481,7 +481,7 @@ def test_a_fixture_is_not_counted_as_an_added_test(tests_only_tree):
     """
     from delfin.agent.swarm import landcheck as lc
 
-    wt = tests_only_tree["wt"]
+    wt = member_wt["wt"]
     (wt / "tests" / "test_added.py").write_text(_NEW_TEST + _WITH_FIXTURE)
     _git("add", "-A", cwd=wt)
     _git("commit", "-qm", "add a fixture beside the test", cwd=wt)
