@@ -61,7 +61,7 @@ interpreter, a symlink or an encoding can make differ from its *act*.
   credentials, is outside every boundary described here.
 - *The model provider.* Everything the model is shown is sent to the
   provider you configured; DELFIN redacts credentials from tool results
-  (`output_guard.scrub_secrets` via `api_client._redact_tool_result`) but does
+  (`output_guard.scrub_secrets` via `scrub._redact_tool_result`) but does
   not hide workspace content from the provider.
 
 ## The layers
@@ -699,6 +699,30 @@ under either of them alone can listen on the host's interfaces.
   host holds it, selected with `DELFIN_AGENT_SANDBOX`; `sandbox.confinement`
   names the state applied (`net=off`, `off-tcp` or `open`).
 
+  **Forge bot.** The watcher (`forge_watch.forge_env`, `delfin-agent forge
+  watch`) reads allow-listed repositories and queues drafted answers; it
+  posts nothing. Its permission model holds before anything is queued:
+
+  - **The token stays out of the turn.** The bot's `gh` child gets
+    `GH_TOKEN` and nothing else (`forge_watch.forge_env`); the drafting
+    turn is started without it, so one injected sentence in an issue body
+    cannot become a push.
+  - **A `gh` alias cannot fire.** `GH_CONFIG_DIR` points at an empty
+    directory under the state root (`forge_watch.gh_config_dir`), so no
+    repository's or operator's config is read.
+  - **The allowlist is the boundary.** A repository not named in
+    `agent.forge_bot.allowlist` is dropped from a poll result and logged
+    (`forge_watch.log_drop`), and an empty allowlist watches nothing: a pass
+    refuses rather than falling back to whatever `--repos` names.
+  - **Injected instructions are data.** The issue body reaches the turn
+    inside an `untrusted.wrap` fence, quoted rather than obeyed.
+  - **The posture is one line, and a weaker cage refuses.**
+    `forge_watch.posture_row()` prints `forge: token store = keyring|file,
+    allowlist = N repos, cage = <mechanism>`; an
+    unattended watch whose cage is weaker than the host's strongest is
+    refused at the start (`forge_watch.posture_refusal()`, reading
+    `isolation_posture.isolation_status()`), naming the row.
+
 ### 6. The managed policy
 
 On a shared installation an administrator can set restrictions that no
@@ -1103,6 +1127,29 @@ record `isolation_missing`. A locked session refuses its shell commands
 unless the person approves one command unconfined, and records the same
 kind. `delfin-agent capabilities` prints which
 row applies.
+
+`delfin-agent security posture` states all six layers above in one place --
+filesystem cage, command network, MCP process isolation, credential
+isolation, approval enforcement and the audit log -- each `active`,
+`degraded` (with the reason) or `unavailable`, read from the same functions
+the product decides with (`security_posture`). `delfin-agent doctor` carries
+the same report as one row, and the dashboard's Settings tab as a block.
+
+Two of them are REQUIRED of a start with nobody at it, and a start that
+lacks one is REFUSED by name rather than lowered: the audit log always (it
+is the only evidence an unattended run can be reviewed from), and the
+filesystem cage when the machine started the run in `bypassPermissions` -- a
+swarm member (`DELFIN_SWARM_RUN`), the SSH door (`DELFIN_REMOTE_CLIENT`) or
+a scheduled fire. The lowering to `default` still applies to a start a
+person typed, who is at the terminal the notice goes to. The other four are
+reported and not required, each for a stated reason recorded in
+`security_posture._NOT_REQUIRED`.
+
+A person may accept a missing required layer in the settings
+(`agent.security_posture.allow_missing`, a list of layer keys). Every start
+that then runs without it is written to the audit log and recorded as a
+`posture_exception`, so an exception is findable afterwards rather than
+being a silent downgrade.
 
 ## Where a decision is recorded
 

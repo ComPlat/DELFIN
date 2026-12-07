@@ -193,7 +193,8 @@ def _submit_step_slurm(args, cores: int, extra: dict) -> int:
     # ORCA step at 6000 MB per core runs out of memory.
     memory_line = ""
     if isinstance(extra.get("maxcore"), (int, float)) and extra["maxcore"] > 0:
-        memory_line = f"#SBATCH --mem={int(cores * extra['maxcore'])}M\n"
+        from delfin.slurm_submit import job_memory_mb
+        memory_line = f"#SBATCH --mem={job_memory_mb(cores, extra['maxcore'])}M\n"
 
     script = f"""#!/bin/bash
 #SBATCH --job-name={job_name}

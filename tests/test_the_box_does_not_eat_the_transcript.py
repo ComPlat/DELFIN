@@ -39,66 +39,7 @@ from delfin.agent import repl_keys as rk
 
 # --- a terminal, as far as these escapes are concerned ---------------------
 
-class Screen:
-    """Rows of text, a cursor, and the six operations the box uses."""
-
-    def __init__(self, width: int = 40, transcript=()):
-        self.width = width
-        self.rows: list[str] = list(transcript)
-        self.row = len(self.rows) - 1 if self.rows else 0
-        self.col = 0
-        if not self.rows:
-            self.rows = [""]
-
-    def _fit(self, row: int) -> None:
-        while len(self.rows) <= row:
-            self.rows.append("")
-
-    def write(self, data: str) -> None:
-        i = 0
-        while i < len(data):
-            ch = data[i]
-            if ch == "\x1b" and data[i + 1:i + 2] == "[":
-                j = i + 2
-                while j < len(data) and not data[j].isalpha():
-                    j += 1
-                n = int(data[i + 2:j] or 1)
-                verb = data[j]
-                if verb == "A":
-                    self.row = max(0, self.row - n)
-                elif verb == "B":
-                    self.row += n
-                    self._fit(self.row)
-                elif verb == "C":
-                    self.col += n
-                elif verb == "K":
-                    self._fit(self.row)
-                    self.rows[self.row] = self.rows[self.row][:self.col]
-                i = j + 1
-                continue
-            if ch == "\r":
-                self.col = 0
-            elif ch == "\n":
-                self.row += 1
-                self._fit(self.row)
-            else:
-                self._fit(self.row)
-                line = self.rows[self.row]
-                if len(line) < self.col:
-                    line += " " * (self.col - len(line))
-                self.rows[self.row] = line[:self.col] + ch + line[self.col + 1:]
-                self.col += 1
-            i += 1
-
-    def flush(self):
-        pass
-
-    def isatty(self):
-        return True
-
-    def text(self) -> list[str]:
-        return [r.rstrip() for r in self.rows]
-
+from vt import Screen
 
 class _Keys:
     """A RawMode stand-in that hands the loop a scripted keyboard."""

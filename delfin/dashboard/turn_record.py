@@ -31,6 +31,8 @@ import threading
 import time
 from typing import Optional
 
+from delfin.agent.state_file import write_json_atomic
+
 #: Where a running turn announces itself.
 RECORD_DIR = os.environ.get("DELFIN_TURN_RECORD_DIR") or os.path.join(
     os.path.expanduser("~"), ".delfin", "running_turns")
@@ -85,10 +87,7 @@ def _write(kid: str, root: str) -> str:
     try:
         _own_directory(directory)
         path = record_path(kid, root=directory)
-        tmp = f"{path}.{os.getpid()}.tmp"
-        with open(tmp, "w", encoding="utf-8") as handle:
-            json.dump(payload, handle, indent=1)
-        os.replace(tmp, path)
+        write_json_atomic(path, payload, ensure_ascii=True, indent=1, chmod_after=0o600)
     except OSError:
         # A record that cannot be written costs the turn its protection,
         # never the turn itself.

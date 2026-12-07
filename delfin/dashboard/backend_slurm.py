@@ -24,6 +24,7 @@ from delfin.slurm_submit import (  # noqa: F401 -- normalize_time_limit is re-ex
     PROFILE_PARTITIONS,
     detect_site_profile,
     discover_gpu_partitions,
+    job_memory_mb,
     normalize_time_limit,
     partition_accepts,
     partition_list,
@@ -116,6 +117,33 @@ def describe_pending_reason(reason: str) -> str:
         return ("Your account's limit is reached, for example total cores of "
                 'the group; it starts when running jobs of the account finish.')
     return code
+
+
+#: Where the system's own programs are: an ``mpirun`` found here is the
+#: system's, whatever it links to.
+_SYSTEM_BIN_DIRS = frozenset({'/bin', '/sbin', '/usr/bin', '/usr/sbin'})
+
+
+def _own_openmpi_home(mpirun: str) -> str:
+    """The OpenMPI installation ``mpirun`` belongs to, when it is one of its
+    own (the job copies it to node-local disk and runs ORCA with it), or "".
+
+    A system OpenMPI is not: the job script then takes DELFIN's own
+    (``openmpi-4.1.8`` beside it) or the node's. Seen after the 2026-12
+    maintenance of bwUniCluster: ``/usr/bin/mpirun`` became a link, through
+    ``alternatives``, to ``/usr/mpi/gcc/openmpi-5.0.10rc2...``; resolved, it
+    stood on its own, was named the job's OpenMPI and displaced DELFIN's
+    4.1.8 -- ORCA 6.1 is built against OpenMPI 4.1.
+    """
+    path = Path(mpirun)
+    if str(path.parent) in _SYSTEM_BIN_DIRS:
+        return ''
+    home = path.resolve().parent.parent
+    if home == Path('/') or home == Path('/usr') or Path('/usr') in home.parents:
+        return ''
+    if not (home / 'bin' / 'ompi_info').is_file():
+        return ''
+    return str(home)
 
 
 class SlurmJobBackend(JobBackend):
@@ -259,6 +287,11 @@ class SlurmJobBackend(JobBackend):
         cores. A DELFIN job (no inp_file) reads CONTROL.txt, so there it comes
         first. Whatever is still missing falls back to the other source, then
         to the caller's values.
+
+        Returns ``(pal, memory_mb, maxcore)``: the memory SLURM is asked for
+        (``job_memory_mb``, room above PAL x maxcore) and the maxcore the job
+        runs with. The two differ on purpose; dividing the memory back by
+        PAL handed ORCA the room as maxcore and used it up again.
         """
         pal_used = None
         maxcore_used = None
@@ -307,8 +340,8 @@ class SlurmJobBackend(JobBackend):
         if maxcore_used is None:
             maxcore_used = int(maxcore)
 
-        mem_used = int(pal_used) * int(maxcore_used)
-        return pal_used, mem_used
+        mem_used = job_memory_mb(pal_used, maxcore_used)
+        return pal_used, mem_used, int(maxcore_used)
 
     def _append_tool_exports(self, env_vars: str) -> str:
         # Compute all tool env vars: DELFIN_*_BINARY + XTB4STDAHOME, STD2HOME, TURBODIR
@@ -394,12 +427,9 @@ class SlurmJobBackend(JobBackend):
         if (repo / 'pyproject.toml').is_file() and _sg.is_checkout(repo):
             env['DELFIN_REPO'] = str(repo)
         mpirun = shutil.which('mpirun')
-        if mpirun:
-            ompi_home = Path(mpirun).resolve().parent.parent
-            # Only an OpenMPI that stands on its own: the job copies this
-            # directory to node-local disk, and /usr is not something to copy.
-            if (ompi_home / 'bin' / 'ompi_info').is_file() and str(ompi_home) not in ('/', '/usr', '/usr/local'):
-                env['DELFIN_OMPI_HOME'] = str(ompi_home)
+        ompi_home = _own_openmpi_home(mpirun) if mpirun else ''
+        if ompi_home:
+            env['DELFIN_OMPI_HOME'] = ompi_home
         return {key: value for key, value in env.items() if key not in os.environ}
 
     def _append_runtime_location_env(self, env_vars: str) -> str:
@@ -740,8 +770,8 @@ class SlurmJobBackend(JobBackend):
         if co2_species_delta is not None:
             env_vars += f',DELFIN_CO2_SPECIES_DELTA={co2_species_delta}'
 
-        pal_used, mem_used = self._resolve_resources(job_dir, pal=pal, maxcore=maxcore)
-        maxcore_used = max(1, int(mem_used) // max(1, int(pal_used)))
+        pal_used, mem_used, maxcore_used = self._resolve_resources(
+            job_dir, pal=pal, maxcore=maxcore)
         env_vars += f',DELFIN_PAL={pal_used},DELFIN_MAXCORE={maxcore_used}'
         env_vars = self._append_extra_env(env_vars, extra_env)
         env_vars = self._append_tool_exports(env_vars)
@@ -825,7 +855,7 @@ class SlurmJobBackend(JobBackend):
 
         pal_used = max(1, int(pal))
         maxcore_used = max(1, int(maxcore))
-        mem_used = pal_used * maxcore_used
+        mem_used = job_memory_mb(pal_used, maxcore_used)
 
         env_vars = (
             f'DELFIN_MODE=guppy_batch,DELFIN_JOB_NAME={job_name},'
@@ -864,7 +894,7 @@ class SlurmJobBackend(JobBackend):
         if inp_file:
             env_vars += f',DELFIN_INP_FILE={inp_file}'
 
-        pal_used, mem_used = self._resolve_resources(
+        pal_used, mem_used, _maxcore = self._resolve_resources(
             job_dir, inp_file=inp_file, pal=pal, maxcore=maxcore,
         )
         env_vars = self._append_tool_exports(env_vars)
@@ -879,7 +909,7 @@ class SlurmJobBackend(JobBackend):
                             use_bfw: bool = False) -> SubmitResult:
         pal_used = max(1, int(pal))
         maxcore_used = max(1, int(maxcore))
-        mem_used = pal_used * maxcore_used
+        mem_used = job_memory_mb(pal_used, maxcore_used)
         env_vars = (
             f'DELFIN_MODE=hyperpol_xtb,DELFIN_JOB_NAME={job_name},'
             f'DELFIN_XYZ_FILE={xyz_file},DELFIN_WORKFLOW_LABEL={label},'
@@ -902,7 +932,7 @@ class SlurmJobBackend(JobBackend):
                         use_bfw: bool = False) -> SubmitResult:
         pal_used = max(1, int(pal))
         maxcore_used = max(1, int(maxcore))
-        mem_used = pal_used * maxcore_used
+        mem_used = job_memory_mb(pal_used, maxcore_used)
         env_vars = (
             f'DELFIN_MODE=tadf_xtb,DELFIN_JOB_NAME={job_name},'
             f'DELFIN_XYZ_FILE={xyz_file},DELFIN_WORKFLOW_LABEL={label},'
@@ -1010,7 +1040,7 @@ class SlurmJobBackend(JobBackend):
             return SubmitResult(1, '', f"Unknown MLP task {task!r}: use 'optimize' or 'single_point'.")
         pal_used = max(1, int(pal))
         maxcore_used = max(1, int(maxcore))
-        mem_used = pal_used * maxcore_used
+        mem_used = job_memory_mb(pal_used, maxcore_used)
         env_vars = (
             f'DELFIN_MODE=mlp,DELFIN_JOB_NAME={job_name},'
             f'DELFIN_XYZ_FILE={xyz_file},'

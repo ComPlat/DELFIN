@@ -300,6 +300,91 @@ _PATCH_FILE_RE = re.compile(
 #: looks different is neither silently mangled nor silently unwrapped.
 _CARRYING_FIELDS = ("stdout", "output", "text", "result")
 
+#: The two fields a SHELL envelope puts the command's own words in.
+#: ``stderr`` is not a carrying field on its own -- a payload that merely
+#: has a ``stderr`` is not a shell -- but for a payload that names its
+#: ``exit_code`` it is half of what the command said.
+_SHELL_FIELDS = ("stdout", "stderr")
+
+
+def _shell_output(payload: dict) -> "str | None":
+    """What a shell envelope says the command printed, or None.
+
+    ``api_client`` answers a shell call with
+    ``exit_code``/``elapsed_s``/``stdout``/``stderr``/``command``/``cwd``.
+    Reading only ``stdout`` hid the ordinary failing command: it writes
+    its reason to stderr and nothing to stdout, so the carrying field was
+    blank and the envelope was drawn instead of the message.
+
+    ``TerminalAgent._shell_lines`` (``repl.py``) already joins the two for
+    the ``!cmd`` escape; this is the same rule for the result line, so the
+    terminal reads a shell result one way wherever it reads it.
+
+    None for a payload that is not a shell envelope (no ``exit_code``, or
+    neither half) -- that shape keeps its own handling. An empty string
+    when the command wrote nothing, which the caller draws as "(no
+    output)" rather than as a box.
+    """
+    if "exit_code" not in payload:
+        return None
+    # The reader rule is TerminalAgent._shell_lines' (repl.py): a refusal
+    # names itself first -- api_client puts the reason the command never
+    # ran ("the sandbox could not be applied, so the command did not
+    # run ...") in `error`, with both halves blank. Measured on the
+    # branch that shipped the unwrap: that payload drew "(no output)"
+    # and the reason was nowhere on screen.
+    if payload.get("error"):
+        code = payload.get("exit_code")
+        refused = "refused: " + _WS_RE.sub(
+            " ", str(payload["error"]).strip())
+        if code not in (0, None):
+            refused += f"\n(exit {code})"
+        return refused
+    if not any(field in payload for field in _SHELL_FIELDS):
+        return None
+    parts = [payload.get(field) for field in _SHELL_FIELDS]
+    if not all(isinstance(p, str) for p in parts if p is not None):
+        return None
+    code = payload.get("exit_code")
+    if code in (0, None):
+        # A successful command's answer is its stdout; warnings on stderr
+        # (a DeprecationWarning, a progress bar) come first, so the tail
+        # the row keeps is the answer and not the noise (review of #1009:
+        # an energy on stdout vanished behind three warnings).
+        parts = list(reversed(parts))
+    joined = "\n".join(p for p in parts if p is not None and p.strip())
+    if not joined.strip():
+        if code not in (0, None):
+            # `false`, a grep with no match: the exit code is the ONLY
+            # thing the command said. meta.ok stays True for a non-zero
+            # exit, so a row without the marker hides the failure.
+            joined = f"(exit {code})"
+        else:
+            # Both halves blank on a SUCCESSFUL command: if another
+            # carrying field holds content, that is the answer -- the
+            # old single-field unwrap answers for it (measured:
+            # {"exit_code": 0, "stderr": "", "result": "42"} drew
+            # "(no output)" where the blank halves won the race).
+            others = [payload[f] for f in _CARRYING_FIELDS if f in payload]
+            if any(isinstance(v, str) and v.strip() for v in others):
+                return None
+    elif code not in (0, None):
+        joined += f"\n(exit {code})"
+    notes = payload.get("notes")
+    notes = list(notes) if isinstance(notes, (list, tuple)) else []
+    # The envelope's own advice rides along like a note: a push that
+    # failed for want of credentials says so in `hint`, not in stderr.
+    notes += [payload[k] for k in ("hint", "cage_note", "skill_hint")
+              if isinstance(payload.get(k), str) and payload[k].strip()]
+    if notes:
+        # IO2 warn findings ride in the result so they are not silent.
+        note_lines = [f"note: {_WS_RE.sub(' ', str(n).strip())}"
+                      for n in notes if str(n).strip()]
+        if note_lines:
+            joined = "\n".join(([joined] if joined.strip() else [])
+                               + note_lines)
+    return joined
+
 
 def _envelope_carrying(output: str) -> str | None:
     """The output a ONE-LINE JSON envelope carries, or None.
@@ -324,6 +409,12 @@ def _envelope_carrying(output: str) -> str | None:
         return None
     if not isinstance(payload, dict):
         return None
+    # A shell envelope first: it names BOTH halves, so the one-field rule
+    # below would call it ambiguous and draw the box. ``_shell_lines`` in
+    # the REPL reads the same shape the same way.
+    shell = _shell_output(payload)
+    if shell is not None:
+        return shell
     values = [payload[field] for field in _CARRYING_FIELDS if field in payload]
     if len(values) != 1 or not isinstance(values[0], str):
         return None
@@ -333,6 +424,38 @@ def _envelope_carrying(output: str) -> str | None:
 
 _CARRYING_KEY_RE = re.compile(
     r'"(' + "|".join(_CARRYING_FIELDS) + r')"\s*:\s*"')
+
+_SHELL_KEY_RE = re.compile(
+    r'"(' + "|".join(_SHELL_FIELDS) + r')"\s*:\s*"')
+
+
+def _literal_at(text: str, start: int) -> "tuple[str, bool, int]":
+    """Decode the JSON string literal whose body starts at *start*.
+
+    Returns ``(value, complete, end)``: ``complete`` when the closing
+    quote is inside *text*, ``end`` one past it (or the cut point). A cut
+    can land inside an escape (``\\u00e`` or a lone backslash), so the
+    literal is shortened until it decodes -- at most six characters.
+    """
+    i, n = start, len(text)
+    complete = False
+    while i < n:
+        ch = text[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if ch == '"':
+            complete = True
+            break
+        i += 1
+    literal = text[start:min(i, n)]
+    for trim in range(0, 7):
+        try:
+            return (json.loads('"' + literal[:len(literal) - trim] + '"'),
+                    complete, i)
+        except ValueError:
+            continue
+    return "", complete, i
 
 
 def _cut_envelope_carrying(output: str) -> "tuple[str, bool] | None":
@@ -348,35 +471,36 @@ def _cut_envelope_carrying(output: str) -> "tuple[str, bool] | None":
     closes inside the slice (only later envelope fields were cut), False
     when the output itself was cut. None when the text is not an object
     prefix, or names no carrying field, or more than one.
+
+    A shell envelope names two halves; both are read, in the order they
+    were written, and joined as ``_shell_output`` joins them, so a blank
+    ``stdout`` does not hide the ``stderr`` a failing command wrote.
     """
     if "\n" in output or not output.lstrip().startswith("{"):
         return None
+    # A shell envelope cut short: read its halves in the order they were
+    # written, so a blank ``stdout`` does not end the search before the
+    # ``stderr`` that carries the reason a command failed.
+    if '"exit_code"' in output:
+        halves = [(m.group(1), m.end()) for m in _SHELL_KEY_RE.finditer(output)]
+        if halves:
+            parts: list[str] = []
+            complete = True
+            for _field, start in halves:
+                value, closed, _end = _literal_at(output, start)
+                if value.strip():
+                    parts.append(value)
+                if not closed:
+                    complete = False
+                    break
+            joined = "\n".join(parts)
+            if joined.strip():
+                return joined, complete
+            return None
     keys = list(_CARRYING_KEY_RE.finditer(output))
     if len(keys) != 1:
         return None
-    start = keys[0].end()
-    i, n = start, len(output)
-    complete = False
-    while i < n:
-        ch = output[i]
-        if ch == "\\":
-            i += 2
-            continue
-        if ch == '"':
-            complete = True
-            break
-        i += 1
-    literal = output[start:min(i, n)]
-    # A cut can land inside an escape (\\u00e or a lone backslash); back
-    # off until the literal decodes. At most six characters: \\uXXXX.
-    for trim in range(0, 7):
-        try:
-            value = json.loads('"' + literal[:len(literal) - trim] + '"')
-            break
-        except ValueError:
-            continue
-    else:
-        return None
+    value, complete, _end = _literal_at(output, keys[0].end())
     if not value.strip():
         return None
     return value, complete
@@ -727,7 +851,35 @@ def tool_result_line(name: str, output: str, *, meta: dict | None = None,
             return "\n".join(
                 [theme.dim(h) for h in head]
                 + [theme.dim(f"      … {more}+ more lines, cut for display "
-                             "(ctrl+o shows what was kept)")])
+                               "(ctrl+o shows what was kept)")])
+
+    if output.lstrip().startswith("{") and "\n" not in output.strip():
+        # A one-line JSON envelope whose packaging neither unwrap could
+        # recover -- the head slice destroyed the middle, so the line the
+        # reader sees is no longer valid JSON and the payload inside it
+        # is gone. Only a DESTROYED envelope reaches this branch: if the
+        # text still parses, its data is readable and the count-and-tail
+        # path below shows it -- the unwraps above declined it for a
+        # reason (data with no single carrying field, a null value),
+        # not because the packaging was destroyed. Measured on the
+        # branch that shipped this guard: intact payloads
+        # ({"result": -76.4, "units": "Eh"}, {"output": null}, ...) were
+        # hidden behind this line, because the old test was a substring
+        # match that never asked whether the JSON was still valid.
+        try:
+            json.loads(output)
+            parses = True
+        except ValueError:
+            parses = False
+        # Only a shell ENVELOPE: data JSON that was cut (a search result
+        # list) keeps the count, the size and the fragment below -- the
+        # substring test on any carrying key hid those too (review of
+        # #1009), while a real envelope always says `exit_code`.
+        if not parses and '"exit_code"' in output:
+            # A cut is a display limit, not an error: dim, not red.
+            return ("  ⎿ " + theme.dim(
+                "result packaging cut for display — payload not shown "
+                "here; /trace has the full result"))
 
     lines = len(output.rstrip("\n").splitlines())
     exact = "chars" in meta and int(meta.get("chars") or 0) >= len(output)

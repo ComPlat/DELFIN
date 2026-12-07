@@ -120,6 +120,28 @@ introduced later without changing the landing page’s visual identity.
 
 ## Review and release
 
-Review text, applications, the Animal Loop, motion and mobile presentation with
-Max before release. After approval, a Pages workflow can publish **only this
-folder**. No deployment workflow is enabled in this draft.
+Review text, applications, the Animal Loop, motion and mobile presentation
+before a change reaches `main`: the merge publishes it (see the top of this
+file), and only this folder goes out.
+
+
+## Shared navigation and motion
+
+`interaction.css` and `interaction.js` enhance both pages. The header stays
+visible while scrolling; below 1000 px its links are available through a
+keyboard-accessible Menu disclosure. Escape, link selection and leaving the
+menu close it. The header links remain usable without JavaScript. An anchor
+jump lands below the sticky header. Desktop readers have an active chapter
+marker (the framework contents sidebar, or the overview's section rail).
+Below 850 px an "On this page" picker and a Top link give persistent touch
+navigation, including safe-area spacing. These are aids within one page; the
+header navigation stays the only navigation between pages.
+
+On the agent page the working-cycle diagram draws an s shell (a soft round
+cloud and one dotted ring) around the DELFIN core beneath three moving orbital
+paths. That page has no Pause motion button: its motion follows the system's
+reduced-motion setting, and offscreen diagrams and background tabs stop
+animating. Task-stage buttons, architecture nodes, workflow cards and other
+diagrams give hover and focus feedback; selection remains an explicit click or
+keyboard action. The Animal Loop cards stay in place on hover; only the logo
+lifts. No runtime libraries, remote assets or build step are added.

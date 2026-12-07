@@ -31,11 +31,30 @@ the ref; on a branch it is a dry run.
 ## Cutting a release
 
 1. Set `version` in `pyproject.toml` (and the citation metadata) and merge.
-2. Tag the merge commit with an annotated tag; its message becomes the
+   If the agent installer's pin moved with it, update `PINNED_VERSION` in
+   `delfin/installers/install_agent.sh` in the same change — the script
+   installs `delfin-complat==<pin>`, and a stale pin installs the previous
+   release silently.
+2. Regenerate `delfin/installers/agent-constraints.txt` if the agent core
+   install resolved differently for this release: create a clean venv on
+   each supported Python, run
+   `python -m pip install --dry-run --ignore-installed --report r.json "delfin-complat==<version>"`,
+   and set each named package's `==` line in the file to what the report
+   resolved (the file's header holds the convention). The file constrains
+   only what the agent installer itself resolves; dependency ranges stay
+   in `pyproject.toml`.
+3. Tag the merge commit with an annotated tag; its message becomes the
    release notes: `git tag -a v1.3.4 -m "..."`, then
    `git push origin v1.3.4`. Once pushed, the tag cannot be moved or
    deleted (`protect-release-tags`, `docs/MAIN_PROTECTION.md`).
-3. Approve the `pypi` deployment when the run asks for it.
+4. Approve the `pypi` deployment when the run asks for it. So that a person
+   can check the script they cloned before running it (there is no
+   pipe-to-shell install), the SHA-256 of `install_agent.sh` and
+   `agent-constraints.txt` belongs beside the wheel digests in
+   `SHA256SUMS.txt` — one line in the release workflow's digest step:
+   `sha256sum -- delfin/installers/install_agent.sh delfin/installers/agent-constraints.txt >> SHA256SUMS.txt`
+   (see the workflow's digest step; until that line lands, the two digests
+   are `sha256sum`-able from the tag itself).
 
 ## Verifying a release
 
