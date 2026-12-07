@@ -211,6 +211,41 @@ def _git_subcommands(cmd: str) -> list[str]:
     return [sub for sub, _ in _git_calls(cmd)]
 
 
+#: Programs whose argument is DATA they match or print, never a command they
+#: run. A git word inside one of these is a needle or a message, and refusing
+#: it refuses the READ, not the act: ``grep -rn "git clone" docs/`` was
+#: refused by the text rule on this branch (measured 2026-12-07). Not a
+#: duplicate of ``api_client._pattern_blanked``: that one blanks grep's and
+#: sed's pattern for the PATH scan, this one answers "would a shell RUN the
+#: git word this pattern matched", which is a different question and is asked
+#: only where a pattern is a git subcommand rule.
+_DATA_READERS = frozenset({"grep", "egrep", "fgrep", "rg", "ag", "sed", "awk",
+                           "echo", "printf", "cat"})
+
+
+def _git_word_runs(cmd: str, pattern: str) -> bool:
+    """Whether the git word *pattern* matches in *cmd* sits where a shell
+    would RUN it.
+
+    The literal half of a git-rule decision. The parsed half (:func:`_git_calls`)
+    answers every spelling a shell actually splits; a git word can also reach
+    a shell WITHOUT being one of those -- an interpreter payload
+    (``python3 -c "os.system('git clone ...')"``), ``find -exec``, an alias
+    body -- and there the answer today is "refused by the text". This keeps
+    that refusal for a command position, and drops it when the word is an
+    argument of a program that reads rather than runs (:data:`_DATA_READERS`).
+    """
+    for words in _command_words(cmd):
+        if not words:
+            continue
+        program = str(words[0]).rsplit("/", 1)[-1]
+        if program in _DATA_READERS:
+            continue
+        if re.search(pattern, " ".join(str(w) for w in words), re.IGNORECASE):
+            return True
+    return False
+
+
 def _git_calls(cmd: str) -> list:
     """Every git call *cmd* runs, as ``(subcommand, flags)``: the global
     options before the subcommand, and the flags after it.

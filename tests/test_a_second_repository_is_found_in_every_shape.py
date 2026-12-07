@@ -16,11 +16,10 @@ from __future__ import annotations
 
 import os
 import subprocess
-from pathlib import Path
 
 import pytest
 
-from delfin.agent.swarm import member_files, stages
+from delfin.agent.swarm import member_files, stages, wave
 
 #: git with an identity of its own: the suite must not read (or need) the
 #: machine's git config, and a host without one must still pass.
@@ -249,3 +248,212 @@ def test_the_note_says_move_it_out_not_add_it(tree):
     assert "commit" in note.lower()
     # Both paragraphs: the nested root gets the move-out advice, the member's
     # own changed file still gets the commit advice in the same resume.
+
+
+# --------------------------------------------------------------------------
+# Rework round 2: the shapes and the blind spots the first cut still had.
+# --------------------------------------------------------------------------
+
+def _unreadable(directory) -> bool:
+    """Whether this filesystem actually refuses a read of *directory*.
+
+    A case that rests on ``chmod`` alone measures the process's rights, not
+    the code: as root every mode is readable and the premise would be false.
+    Asked of the tree in hand; when the mode IS honoured, which is what CI
+    runs as, the case's assertion runs.
+    """
+    try:
+        os.listdir(directory)
+    except PermissionError:
+        return True
+    return False
+
+
+@pytest.mark.parametrize("mode", [0o000, 0o100])
+def test_a_directory_the_walk_cannot_read_is_held_not_called_clean(tree, mode):
+    """FAIL CLOSED, the second shape: a walk that could NOT LOOK.
+
+    Measured 2026-12-07 on a throwaway tree: a clone under a parent with mode
+    ``000`` or ``100`` answered ``nested_repo_roots() == []`` and
+    ``uncommitted() == []`` -- the second repository was on disk and the
+    member was called clean, because ``list_entries`` answered ``[]`` for a
+    directory it was not allowed to open. The failing input is exactly that:
+    with the ``OSError`` read as "empty", both answers are ``[]``.
+
+    ``000`` and ``100`` are different failures (no permission at all, versus
+    a directory with no read or search bit), and both arrive as ``OSError``
+    with a different ``errno``; both must hold.
+    """
+    locked = tree / "locked"
+    locked.mkdir()
+    _git("clone", "-q", ".", "locked/clone", cwd=tree)
+    (tree / ".gitignore").write_text("locked/\n")
+    _git("add", ".gitignore", cwd=tree)
+    locked.chmod(mode)
+    try:
+        if not _unreadable(locked):
+            pytest.fail(
+                f"mode {mode:04o} did not keep this process out of the "
+                "directory, so this case's premise does not hold here; it is "
+                "refused by name rather than reported as clean")
+        paths = stages.uncommitted(tree)
+        note = stages._dirty_note(paths)
+    finally:
+        locked.chmod(0o755)
+    # The behaviour, not a private name: nothing in the answer may be a path
+    # that claims to be the clone (it is not visible, so naming it would be a
+    # lie), and the answer may not be EMPTY either -- that is the clean
+    # verdict this case forbids. ``.gitignore`` is this case's own uncommitted
+    # edit and is a legitimate path; the clone is not.
+    assert paths, "a directory the walk could not read was called clean"
+    assert "locked/clone/" not in paths and "locked/" not in paths, paths
+    assert "\x00nested-scan-unreadable" in paths, paths
+    assert "could not read" in note.lower(), note
+
+
+def test_a_walk_that_raises_holds_instead_of_escaping_into_the_tick(
+        tree, monkeypatch):
+    """Any exception inside the walk is a HOLD, never an escape.
+
+    ``nested_repo_roots`` runs inside ``stages.advance``; an exception that
+    leaves it there ends the tick and the member is left on no verdict at
+    all -- which is not "held", it is "nobody looked". The failure is
+    injected into the ONE call the walk makes to read a directory, and it is
+    injected at that call's own site (``member_files.list_entries``), so the
+    walk really runs and really fails.
+
+    A ``RuntimeError`` (nothing the code classifies) and a ``PermissionError``
+    (what a mode raises further down) are both used: they arrive by different
+    paths, and both must hold.
+    """
+    from delfin.agent.swarm import member_files
+
+    for boom in (RuntimeError("walk failed"), PermissionError("not allowed")):
+        def explode(*_a, **_k):
+            raise boom
+
+        with monkeypatch.context() as patch:
+            patch.setattr(member_files, "list_entries", explode)
+            try:
+                paths = stages.uncommitted(tree)
+            except Exception as exc:          # noqa: BLE001 -- that IS the case
+                raise AssertionError(
+                    f"{type(boom).__name__} escaped the walk and would end the "
+                    f"tick: {exc}") from exc
+        assert paths, "a walk that raised was reported clean"
+        assert [p for p in paths if not p.startswith("\x00")] == [], paths
+        assert "could not read" in stages._dirty_note(paths).lower(), paths
+
+
+def test_a_bare_repository_whose_object_store_is_a_link_is_found(tree):
+    """``objects/`` and ``refs/`` may be LINKS to the real store.
+
+    A repository assembled that way is one git accepts and uses, and it is a
+    second repository in the tree. Asking ``entry_kind(...) == "dir"`` read
+    that bare shape as a plain directory of files, so the tree was invisible.
+    """
+    bare = tree / "x.bare"
+    _git("init", "-q", "--bare", "x.bare", cwd=tree)
+    store = tree.parent / "shared-store"
+    store.mkdir()
+    for name in ("objects", "refs"):
+        (bare / name).rename(store / name)
+        os.symlink(str(store / name), str(bare / name))
+    assert os.path.islink(bare / "objects") and os.path.islink(bare / "refs")
+    assert stages.nested_repo_roots(tree) == ["x.bare"]
+
+
+def test_a_clone_the_member_adds_to_the_index_is_held(tree):
+    """``git clone u inner && git add inner`` was called clean at once.
+
+    ``safe_git`` runs ``status``/``diff`` with ``--ignore-submodules=all``,
+    and the gitlink lookup read the INDEX -- so the added clone became an
+    "exempt submodule" the moment it was staged, with no ``.gitmodules``
+    entry anywhere. Measured 2026-12-07 on a throwaway tree: ``status
+    --porcelain --ignore-submodules=all`` was empty with the clone staged.
+
+    A gitlink only the index carries is the member ADDING a repository; the
+    exemption is a path its COMMIT declares in ``.gitmodules``.
+    """
+    _git("clone", "-q", ".", "inner", cwd=tree)
+    _git("add", "inner", cwd=tree)
+    # The premise, measured here, so this cannot pass because git noticed.
+    # ``scratch/`` is the fixture's own report directory and is untracked in
+    # every tree of this file; everything else must be clean.
+    dirty = [line for line in _git("status", "--porcelain",
+                                   "--ignore-submodules=all", cwd=tree).splitlines()
+             if line.strip() and not line.endswith("scratch/")]
+    assert dirty == [], dirty
+    assert _git("ls-files", "-s", "inner", cwd=tree).startswith("160000")
+    assert stages._committed_gitlinks(tree) == set()
+    assert stages.nested_repo_roots(tree) == ["inner"]
+    assert stages.uncommitted(tree) == ["inner/"]
+
+
+def test_a_gitlink_without_a_gitmodules_entry_is_held_even_when_committed(tree):
+    """The same shape COMMITTED is still a second repository.
+
+    ``git add`` + ``git commit`` of a clone with no ``.gitmodules`` entry is
+    a repository the member smuggled in and recorded; the commit does not make
+    it a submodule. The failing input: asking only "is this path a gitlink"
+    exempts it, and this tree answers ``[]``.
+    """
+    _git("clone", "-q", ".", "inner", cwd=tree)
+    _git("add", "inner", cwd=tree)
+    _git("commit", "-qm", "add the copy", cwd=tree)
+    assert _git("ls-tree", "-r", "HEAD", cwd=tree).count("160000") == 1
+    assert (tree / ".gitmodules").exists() is False
+    assert stages._committed_gitlinks(tree) == set()
+    assert stages.uncommitted(tree) == ["inner/"]
+
+
+def test_a_gitlink_the_commit_declares_in_gitmodules_is_exempt(tree):
+    """The control for the two cases above: a DECLARED submodule stays work.
+
+    Same gitlink, same ``.git`` file on disk; the one difference is the
+    ``.gitmodules`` entry in the commit. Without this, "hold every gitlink"
+    would pass the cases above and hold every member that legitimately adds a
+    submodule.
+    """
+    upstream = tree.parent / "up-mod"
+    upstream.mkdir()
+    (upstream / "s.txt").write_text("s\n")
+    for args in (("init", "-q", "-b", "main"),):
+        _git(*args, cwd=upstream)
+    _git("add", "s.txt", cwd=upstream)
+    _git("commit", "-qm", "upstream", cwd=upstream)
+    _git("-c", "protocol.file.allow=always", "submodule", "add", "-q",
+         str(upstream), "deps/sub", cwd=tree)
+    _git("commit", "-qm", "add the submodule", cwd=tree)
+
+    assert (tree / "deps/sub" / ".git").is_file()
+    assert stages._committed_gitlinks(tree) == {"deps/sub"}
+    assert stages.nested_repo_roots(tree) == []
+    assert stages.uncommitted(tree) == []
+
+
+def test_uncommitted_md_labels_a_nested_tree_apart_from_the_files(tmp_path,
+                                                                 monkeypatch):
+    """``scratch/UNCOMMITTED.md`` says which entry is a nested tree.
+
+    The integrator reads that file and must not try to ``git add`` a second
+    repository into the bundle, so the nested roots are labelled apart from
+    the files that can be committed -- and each is listed ONCE, under one
+    label. Measured 2026-12-07 (rework round 2): deleting the ``nested:``
+    line failed no test at all, so nothing said the label was still there.
+    """
+    run, tid = "r9", "p9-a1"
+    wt = tmp_path / "wt"
+    wt.mkdir()
+    (tmp_path / "waves" / run).mkdir(parents=True)
+    monkeypatch.setattr(wave, "run_dir", lambda r: tmp_path / "waves" / r)
+    monkeypatch.setattr(wave, "record", lambda *a, **k: {})
+
+    stages._dirty(run, tid, ["src/x.py", "other-repo/"], wt)
+    body = (wt / "scratch" / "UNCOMMITTED.md").read_text()
+    assert "- nested: other-repo/" in body, body
+    # Listed under ONE label: the same path is not also written as a file
+    # the integrator could commit.
+    as_file = [ln for ln in body.splitlines() if ln.strip() == "- other-repo/"]
+    assert as_file == [], body
+    assert "- src/x.py" in body, body
