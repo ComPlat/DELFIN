@@ -44,11 +44,25 @@ from delfin.agent.api_client import KitToolPermissions, _doc_executor
 # ---------------------------------------------------------------------------
 
 def advertised_tools() -> set[str]:
-    """Every name that appears as a tool schema the model is shown."""
-    from delfin.agent import tool_catalog
-    src = (Path(api_client.__file__).read_text(encoding="utf-8")
-           + Path(tool_catalog.__file__).read_text(encoding="utf-8"))
-    return set(re.findall(r'"name":\s*"([a-z_][a-z0-9_]*)"', src))
+    """Every name the model can actually be offered, from the product.
+
+    ``advertisable_tools`` is the executor's own gate applied to the
+    declared schemas, so a name no context may call is not counted as a
+    capability. It answers the same 98 names an unrestricted session sees.
+
+    This used to be a regex over the two source files, and it counted 100:
+    it picked up ``mcp_read_resource`` and ``mcp_get_prompt`` from a literal
+    tuple in ``api_client``, neither of which is a declared tool. An
+    accounting that lists names the surface does not have cannot notice a
+    tool that arrives without a decision -- the gate was comparing against
+    its own scrape.
+    """
+    from delfin.agent.api_client import (_DOC_TOOLS_OPENAI,
+                                         ToolSurfaceContext,
+                                         advertisable_tools)
+    return {t["function"]["name"]
+            for t in advertisable_tools(_DOC_TOOLS_OPENAI,
+                                        ToolSurfaceContext())}
 
 
 # Exercised below against a fact. Keep in step with the tests underneath —
@@ -59,6 +73,10 @@ _EXERCISED = {
     "bash", "task_create", "task_list", "task_get", "task_update",
     "check_environment", "project_introspect", "list_changes_made",
     "task_adopt",
+    # Exercised in this file over a throwaway repository, each against a
+    # fact: a ref git created, a file's bytes read back, a notebook's cells.
+    "enter_worktree", "exit_worktree", "apply_patch",
+    "notebook_read", "notebook_edit",
     "web_search", "web_fetch",
 }
 
@@ -146,9 +164,14 @@ _NOT_EXERCISED_HERE = {
     "forget": "tests/test_memory_store.py",
     "remember_permission": "tests covering kit_settings persistence",
     "remember_permission_bundle": "writes real kit_settings grants",
-    # An MCP server has to be running.
-    "mcp_get_prompt": "needs a live MCP server",
-    "mcp_read_resource": "needs a live MCP server",
+    # NOT tools, and they were listed here as if they were. ``mcp_get_prompt``
+    # and ``mcp_read_resource`` appear in a literal tuple inside api_client --
+    # the dispatch names of MCP's two entry points -- but no schema declares
+    # either, so no model is ever offered them. The regex-over-source this
+    # file used to count the surface with picked them up; the product's own
+    # ``advertisable_tools`` does not, and the drift check above is what
+    # noticed. Removed rather than excused: a name that is not a capability
+    # has no exercise to be excused from.
     # Office and document formats, covered by their own suites with
     # fixtures this file has no business duplicating.
     "read_document": "tests/test_office_documents.py",
@@ -534,3 +557,78 @@ def test_web_fetch_retrieves_and_fences_a_page(box, perms, net_backend):
         pytest.skip(f"example.com is not serving: {out['error'][:120]}")
     assert "Example Domain" in raw
     assert "UNTRUSTED" in raw
+
+
+# ---------------------------------------------------------------------------
+# State-changing tools, driven through the dispatch
+# ---------------------------------------------------------------------------
+# These four were exercised in a second file that duplicated this one's
+# ratchet. The duplicate is gone: it drove six tools and called itself
+# "every tool", while ``test_every_tool_is_driven_once.py`` already drives
+# all 98. What was worth keeping is here, where the accounting is.
+
+def test_a_worktree_is_entered_and_left_through_the_dispatch(box, perms):
+    """The dispatch creates a real worktree and a real branch.
+
+    Judged on the world: git lists the branch, the directory exists, and
+    ``exit_worktree`` removes it again. ``box`` is a repository with one
+    commit, which is what ``enter_worktree`` needs.
+    """
+    payload, _ = call("enter_worktree", {"repo_dir": str(box)}, perms)
+    try:
+        assert "error" not in payload, payload
+        assert payload["status"] == "ok"
+        branch = payload["branch"]
+        assert branch.startswith("agent/"), branch
+        refs = subprocess.run(["git", "branch", "--list", branch], cwd=box,
+                              capture_output=True, text=True, check=True)
+        assert refs.stdout.strip(), f"{branch} does not exist as a ref"
+        assert Path(payload["path"]).is_dir()
+    finally:
+        if payload.get("path"):
+            left, _ = call("exit_worktree",
+                           {"path": payload["path"], "keep_if_changed": False},
+                           perms)
+            assert left.get("status") == "ok", left
+            assert left.get("removed") is True, left
+            assert not Path(payload["path"]).exists()
+
+
+def test_patch_is_refused_without_a_prior_read_and_applied_after_one(
+        box, perms):
+    """apply_patch is applied by context, so the handler demands a read first.
+
+    Exercised here because the gate is downstream of the schema: the call is
+    well-formed and the HANDLER must refuse it.
+    """
+    (box / "p.py").write_text("def settle(a):\n    return a\n")
+    patch = ("*** Begin Patch\n*** Update File: p.py\n@@\n"
+             "-    return a\n+    return a + 1\n*** End Patch\n")
+    refused, _ = call("apply_patch", {"patch": patch}, perms)
+    assert "error" in refused and "read_file" in refused["error"], refused
+    assert (box / "p.py").read_text() == "def settle(a):\n    return a\n"
+
+    call("read_file", {"path": "p.py"}, perms)
+    applied, _ = call("apply_patch", {"patch": patch}, perms)
+    assert "error" not in applied, applied
+    assert (box / "p.py").read_text() == "def settle(a):\n    return a + 1\n"
+
+
+def test_a_notebook_is_read_and_edited_as_cells(box, perms):
+    """The notebook tools edit cells, not JSON text; read the result back."""
+    book = box / "book.ipynb"
+    book.write_text(json.dumps({
+        "cells": [{"cell_type": "code", "source": "print(1)",
+                   "metadata": {}, "outputs": [], "execution_count": None}],
+        "metadata": {}, "nbformat": 4, "nbformat_minor": 5}))
+    read, _ = call("notebook_read", {"path": "book.ipynb"}, perms)
+    assert read["cell_count"] == 1 and read["cells"][0]["source"] == "print(1)"
+
+    edit, _ = call("notebook_edit",
+                   {"path": "book.ipynb", "cell_idx": 0,
+                    "mode": "insert_after", "cell_type": "markdown",
+                    "source": "# heading"}, perms)
+    assert edit.get("status") == "ok" and edit.get("cells_after") == 2, edit
+    after, _ = call("notebook_read", {"path": "book.ipynb"}, perms)
+    assert [c["cell_type"] for c in after["cells"]] == ["code", "markdown"]
+    assert after["cells"][1]["source"] == "# heading"
