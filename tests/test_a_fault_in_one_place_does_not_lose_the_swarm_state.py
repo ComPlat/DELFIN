@@ -152,18 +152,36 @@ def test_a_corrupt_guard_state_still_holds_the_model_it_held(waves):
 def test_a_corrupt_guard_state_holds_and_says_why(waves):
     """Fail closed does not mean fail quietly: the tick that finds its state
     unreadable must say so once, in the attention path, so a person knows the
-    holds it is enforcing are rebuilt rather than remembered."""
+    holds it is enforcing are rebuilt rather than remembered.
+
+    The clean tick before it must say NOTHING about an unreadable state: a
+    notice that fires whichever way the state came out tells a person the same
+    thing whether or not anything is wrong, and is not a signal. (Measured
+    2026-12-07: the assertion used to accept any note mentioning "state", so a
+    guard whose ``torn`` test was inverted still passed it.)
+    """
     notes = []
     guard._attention = lambda kind, title, detail: notes.append((kind, title, detail))
     _plant(waves, "c2", ["m1", "m2"], model="modelZ", spent=True)
     for tid in ("m1", "m2"):
         _age("c2", tid, 30 * 60)
     guard.tick()
+    clean = [n for n in notes if "unreadable" in str(n[1]).lower()
+             or "unreadable" in str(n[2]).lower()]
+    assert clean == [], (
+        f"a readable guard state was reported as unreadable: {clean}")
+
+    del notes[:]
     (waves["root"] / "guard_state.json").write_text("{not json at all")
     guard.tick()
-    assert any("state" in str(t).lower() or "corrupt" in str(d).lower()
-               for _, t, d in notes), (
-        f"a corrupt guard state was repaired without a word to a person: {notes}")
+    torn = [n for n in notes if "unreadable" in str(n[1]).lower()
+            or "unreadable" in str(n[2]).lower()]
+    assert len(torn) == 1, (
+        f"a corrupt guard state was repaired without exactly one word to a "
+        f"person: {notes}")
+    detail = str(torn[0][2])
+    assert "{not json at all" not in detail, (
+        "the notice should name where the bytes were kept, not them: " + detail)
 
 
 def test_a_corrupt_guard_state_does_not_reset_the_host_envelope(waves, monkeypatch):
