@@ -114,10 +114,70 @@ def test_a_push_hidden_behind_escaped_whitespace_is_not_approvable(
 
 
 def test_a_command_with_a_plain_space_is_still_classified_outward():
-    """Control, green on the base and on the branch: the ordinary spelling
-    was always outward. The change is about the ESCAPED spacing, not about
-    a classifier that suddenly calls everything outward."""
+    """Control, green on the base and on the branch BY DESIGN.
+
+    The ordinary space spelling was always outward and still is: this is the
+    never-worse case, not evidence for the change. It passes on the base
+    because ``auto_guard`` predates the bundle and the bundle does not touch
+    it -- the change is ``approvals.describe``/``bridge._outward`` reading the
+    RAW command. Without this control a classifier that called everything
+    outward would pass the change's own test while breaking the ordinary
+    path, and nothing would say so.
+    """
     from delfin.agent import auto_guard
 
     verdict = auto_guard.classify_call("bash", {"command": "git push origin main"})
     assert verdict is not None and verdict.kind in {"outward", "protected"}, verdict
+
+
+def test_a_classifier_that_raises_is_read_as_outward(monkeypatch):
+    """FAIL CLOSED. ``_is_outward`` returns **True** from its ``except``
+    branch: a classifier that raises must refuse the phone, never allow it.
+    The land duty's mutant ``flip_return`` at that line survived -- no test
+    reached the exception path -- so ``return False`` there would have
+    shipped, and an ordinary ``git push`` would have become phone-approvable
+    on any classifier error.
+
+    Red on the base: there is no ``_is_outward`` there.
+    """
+    from delfin.agent import auto_guard, terminal_confirm as tc
+    from delfin.agent.service import approvals
+
+    def boom(tool, args):
+        raise RuntimeError("the classifier is broken")
+
+    monkeypatch.setattr(auto_guard, "classify_call", boom)
+    broker = approvals.ProtocolBroker(emit=lambda **_: None)
+    req = tc.ConfirmRequest(kind=tc.CONFIRM, tool="bash",
+                            args={"command": "git push origin main"},
+                            preview="$ git push origin main")
+    assert broker.describe(req)["flags"]["outward"] is True, (
+        "a classifier that raises must refuse the phone (fail closed)")
+
+
+def test_a_request_that_is_not_a_shell_command_is_not_outward():
+    """The guard on line 169: ``kind != CONFIRM or not is_shell or not
+    command`` returns **False** -- a request that runs no command cannot be
+    outward, and must not be refused as if it were. The land duty's
+    ``flip_return`` mutant there survived, so ``return True`` would have
+    shipped and every write-tool approval would have been refused as
+    outward, with nothing to say so.
+
+    Driven through ``describe`` -- the entry a ``permission.asked`` event is
+    published with -- not through the helper. Red on the base: ``describe``
+    carries no ``outward`` flag there (``KeyError``).
+    """
+    from delfin.agent import terminal_confirm as tc
+    from delfin.agent.service import approvals
+
+    broker = approvals.ProtocolBroker(emit=lambda **_: None)
+    # a write tool, not a shell: no command string to classify at all
+    write_req = tc.ConfirmRequest(kind=tc.CONFIRM, tool="write_file",
+                                  args={"path": "notes.txt"},
+                                  preview="write notes.txt")
+    assert broker.describe(write_req)["flags"]["outward"] is False, (
+        "a request that runs no command is not outward")
+    shell_no_command = tc.ConfirmRequest(kind=tc.CONFIRM, tool="bash",
+                                         args={}, preview="$ ")
+    assert broker.describe(shell_no_command)["flags"]["outward"] is False, (
+        "an empty command is not outward")

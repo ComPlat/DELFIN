@@ -1,15 +1,25 @@
 """``cli_approve._inline_args`` is reached through ``Confirm.callback``.
 
-The review gap: ``_inline_args`` (cli_approve.py) had no test. It renders
-the one-line ``command:`` frame above the body for every non-write tool,
-so a carriage return or an invisible character in an argument reached the
-screen raw and the cursor jumped to column 0. Its fix escapes the value
-(``repl_render.visible_escapes``) and redacts it (``cli_approve.redact``).
+``_inline_args`` (cli_approve.py) renders the one-line ``command:`` frame
+above the body for every non-write tool. It escapes its values
+(``repl_render.visible_escapes``) and redacts credential-looking keys, so a
+carriage return or an invisible character in an argument reaches the screen
+as its spelling and the cursor does not jump to column 0.
+
+PROVENANCE -- read this before counting the file as proof of a change. The
+escaping it pins was ALREADY on the base (``cli_approve.py:139`` on
+origin/land/w192), and this bundle does not touch ``cli_approve.py``. These
+five tests are therefore **green on the base by design**: they close a
+coverage gap (the function had no test) around behaviour that predates the
+bundle, and they are recorded as such, not as evidence for it.
 
 The test drives the real entry: ``Confirm.callback`` -- the same bound
 method the permission gate calls -- with a ``key_source`` that answers
 ``n`` and a ``stdout`` the frame is read back from. The assertions read
 the line above the body, not a helper's return value.
+
+The population the width assertion covers is this frame (``bash``, one
+``path`` argument): the 96-column frame ``_inline_args`` truncates to.
 """
 
 from __future__ import annotations

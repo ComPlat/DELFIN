@@ -61,13 +61,39 @@ def test_every_combining_mark_is_escaped():
         assert f"\\u{cp:04x}" in shown, (hex(cp), shown)
 
 
-def test_control_comment_matches_what_isprintable_says():
-    """The comment over ``_INVISIBLE`` claims U+202E reports True from
+def test_the_false_isprintable_claim_is_gone():
+    """The comment over ``_INVISIBLE`` claimed U+202E reports True from
     ``str.isprintable()`` -- measured on every one of the 18 entries, that
-    is False, and the comment's example is the claim's own refutation:
+    is False, and the comment's example was the claim's own refutation:
     the character is escaped precisely because ``isprintable()`` says
-    False. The comment now says what a measurement says."""
+    False. The comment now says what a measurement says.
+
+    The anchor is ``"reports True"``, not the whole clause. The base wraps
+    the sentence across two comment lines (``U+202E reports True -- so
+    they are`` / ``named``), so the longer needle matched neither tree and
+    the assertion could not fail. Measured: 1 occurrence on the base, 0 on
+    the branch.
+    """
     import inspect
     source = inspect.getsource(rr)
-    assert "reports True -- so they are named" not in source, (
+    assert "reports True" not in source, (
         "the false isprintable() claim is still in repl_render.py")
+
+
+def test_the_U_spelling_is_used_exactly_above_the_bmp():
+    """The boundary of ``code > 0xFFFF``, both sides.
+
+    U+FFFF is the last BMP code point (Cn, not printable) and U+1D173 the
+    first non-printable one above it (Cf, MUSICAL SYMBOL BEGIN BEAM) -- a
+    printable astral character such as U+10000 never reaches this branch,
+    because ``isprintable()`` shows it raw. An invisible one at each side is
+    escaped with its own spelling: ``\\u`` with four hex digits below the
+    boundary, ``\\U`` with eight above. The land duty's ``swap_operator``
+    mutant at that line survived because no test sat on the boundary, so an
+    off-by-one would have shipped a five-digit ``\\u`` spelling that does
+    not read back.
+    """
+    below = rr.visible_escapes("x" + chr(0xFFFF) + "y")
+    above = rr.visible_escapes("x" + chr(0x1D173) + "y")
+    assert below == "x\\uffffy", below
+    assert above == "x\\U0001d173y", above
