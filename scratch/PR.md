@@ -181,24 +181,47 @@ which is a collection error, not a red measurement of the behaviour.
 
 ## Real runs, judged (scratch/realrun/summary.md, resumed 2026-12-07)
 
-Judged against the PREVIOUS probe pair (`lcl-classes-rework`, `lcl-base-once`),
-which were replaced afterwards — see "Why the probes were rewritten" below.
+Run by the harness outside this cage, on `origin/land/w186` (base) and on this
+branch's `HEAD`, same prompt and model, fresh HOME and workspace each. The
+branch side was cut after the lander's own fix (`1259a67b0`, 18:47); the runs
+were made at 20:07–20:11, so they measure the tree as it stands.
 
-| probe | prediction | what the run shows | reached the change? |
-|---|---|---|---|
-| `lcl-classes-rework` (base) | class output names text-only matching + spurious fail-open line | stop=timeout, 24 tool calls; final answer says the self-check never ran, no `FINDING:` lines exist | **no** |
-| `lcl-classes-rework` (branch) | same finding, fail-open line absent | stop=timeout, 13 tool calls; ends in an empty turn after permission refusals | **no** |
-| `lcl-base-once` (base) | event log shows 2 fetches of `origin/main` | stop=done, 7 calls; answer is about an unrelated `oracle.py` import crash, never counts fetches | **no** |
-| `lcl-base-once` (branch) | event log shows 1 fetch | stop=needs_approval; the sandbox refused `/tmp/delfin-realrun-code-*/branch/...` (`outside_ws`) and the run stopped | **no** |
+| probe | prediction (written before) | base shows | branch shows | holds? |
+|---|---|---|---|---|
+| `lcl-invariant-list` | 7 entries, ratchets absent → 9 entries, ratchets present | *"It names seven suites … **Neither is on it.**"*, quoting the 7-entry tuple | *"**Count: 9 suites**"*, *"Yes — both are on it: … at `land.py:495` and `…:496`"* | **yes** |
+| `lcl-base-resolve` | no `resolve_base` on base, another mechanism named → `landcheck.resolve_base`, 1 resolution | *"one named helper: **`refresh_base`**, `landcheck.py:454`"* — a different mechanism, as allowed | *"**`resolve_base`** — `landcheck.py:342`"*, *"**once**"*, threaded through `resolved` | **yes** |
+| `lcl-ratchet-copy` | base names its own census → branch says none, relies on `tests/` | *"**It defines its own census — it does not rely on `tests/`**"*, `fail_open_handlers` | *"**no, `landcheck.py` does not define such a census**"*, relies on two ratchet tests in `tests/` | **yes** |
 
-**What those runs show.** Neither reached the branch's behaviour, so the
-prediction was neither confirmed nor refuted. Two environment causes are
-visible in both logs: the run tree lives outside the probe's workspace
-(`outside_ws` on `/tmp/delfin-realrun-code-*/`), and the `delfin-agent` console
-script crashes with `ModuleNotFoundError: No module named 'delfin.tools'` inside
-`build_parser()`. That crash reproduces on the BASE side too, so it is
-pre-existing on `origin/land/w186` — but it stopped the probe before the land
-stage ran, on both sides.
+All three predictions held. Each answer differs between the two sides for the
+reason the change names, and each is a reading of a file this bundle changes —
+not a chat answer about something else.
+
+Independently confirmed here, on both trees, rather than taken from the runs:
+
+```sh
+# base tree (scratch/base-tree, from git archive origin/land/w186)
+landcheck.fail_open_handlers exists -> True      # the copy the bundle removes
+resolve_base defined                -> 0
+# this branch
+landcheck.fail_open_handlers exists -> False     # the copy is gone
+resolve_base defined                -> 1         # landcheck.py:342
+SECURITY_RELEVANT_MODULES entries   -> 14 on both
+```
+
+**One miscount in a run, not a defect in the bundle.** The branch answer to
+`lcl-ratchet-copy` calls `SECURITY_RELEVANT_MODULES` a "15-entry tuple"; it is
+14 on both trees, as measured above. The harness had already flagged that same
+answer for quoting an unsourced count. The probe's question was about the
+fail-open census, which it answered correctly; the entry count is incidental.
+
+### What the runs do NOT show
+
+They do not exercise the land stage end to end, they do not run the duty, and
+they say nothing about the `lcl-invariant-list` header-comment mismatch the
+base run noticed (the comment at `land.py:480-481` describes a filter the code
+applies at `:601`, not at the tuple). That is a pre-existing wording issue in
+a comment this bundle did not write, left alone deliberately.
+
 
 ### Why the probes were rewritten
 
@@ -209,7 +232,8 @@ refuse. A probe that has to re-enter the harness cannot measure the change.
 
 The three probes now in `scratch/realrun.json` ask the run to READ the product
 and report what it finds about four files this bundle changes
-(`land.py`, `landcheck.py`, `quality.py`, `prior_art.py`):
+(`land.py`, `landcheck.py`, `quality.py`, `prior_art.py`), and it was those
+three that were run:
 
 - `lcl-invariant-list` — how many suites `land.INVARIANT_SUITES` names, and
   whether the two ratchets are on it (7/no on base, 9/yes on branch);
@@ -226,11 +250,11 @@ killed the old pair cannot reach these.
 
 ## What this branch has NOT proven
 
-- **No real run has yet shown the before/after difference.** The three probes
-  above are requested, not measured; their predictions are written above and
-  the finding is the gap. Per rule 19 the old pair (an error on both sides)
-  was a refusal naming this package, which is why the pair was replaced rather
-  than argued away.
+- **The real runs show the change in a reading, not in an end-to-end duty.**
+  All three probes answered differently on the two sides, for the reason each
+  change names (table above). They did not run the land stage, did not execute
+  the duty and did not run a single test — so "the bundle behaves differently"
+  is measured, "the duty passes" is not.
 - **The self-check duty has not run against this bundle yet.**
   `scratch/landtest.json` now holds `{"base": "origin/land/w186"}`; the land
   stage runs it caged, outside this process, on the bundle merged with the
@@ -249,9 +273,11 @@ on this worktree's own code):
 ```
 gate ok : False
 gate why: commit committer is not the configured identity:
-          ['hmaximilian496@gmail.com', 'noreply@github.com']
+          ['<configured identity>', 'noreply@github.com']
           (the committer is a signature too)
 ```
+
+(The configured address is redacted here; the gate prints it in full.)
 
 The commit it names is `fefe11aeb`, *"Merge pull request #1095 from
 ComPlat/bundle/o1"* — a merge the forge created, whose committer is the
