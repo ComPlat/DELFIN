@@ -22,6 +22,7 @@ def make_profile(dgs=(0.0, 4.2, None), name='TS-1-xyz'):
     recs = tuple(SpeciesRecord(key=f'rec{i}', path=f'rec{i}.out')
                  for i in range(3))
     route = Route(title='t', root='.', reference='ref',
+                  pathways=(),
                   states=(State(name='ref', fragments=('rec0',)),
                           State(name='mid', fragments=('rec1',)),
                           State(name=name, fragments=('rec2',))))
