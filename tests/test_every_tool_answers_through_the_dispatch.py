@@ -168,6 +168,82 @@ def test_a_prefix_git_would_refuse_is_refused_before_anything_is_created(
     assert not leftovers, f"a refused prefix left worktrees behind: {leftovers}"
 
 
+def _parts(n: int) -> str:
+    """A prefix with exactly ``n`` components, each a legal ref component."""
+    return "/".join(f"p{i}" for i in range(n))
+
+
+def test_the_component_cap_allows_four_scopes_and_refuses_the_fifth(
+        ex, perms, repo):
+    """The cap is "at most N": N scopes are usable, N+1 is refused by US.
+
+    Both halves are load-bearing, and each one alone was measured to be
+    missing. ``_PREFIX_MAX_COMPONENTS`` is 4, and the function's own
+    refusal says "at most 4 are allowed", so 4 must work -- a stricter
+    ``>=`` would refuse the value the message advertises and no test
+    noticed. One more must be refused by the product, in a message about
+    the scope, not by git in a message about ref syntax: dropping the cap
+    entirely let the call reach ``git worktree add`` and come back with
+    git's wording again, and no test noticed that either.
+    """
+    cap = 4  # delfin.agent.worktree._PREFIX_MAX_COMPONENTS
+
+    # N scopes: accepted, and the branch really carries them.
+    payload, _ = call(ex, "enter_worktree",
+                      {"repo_dir": str(repo), "branch_prefix": _parts(cap)},
+                      perms)
+    assert "error" not in payload, payload
+    assert payload["status"] == "ok"
+    assert payload["branch"].startswith(_parts(cap) + "/"), payload
+    left, _ = call(ex, "exit_worktree", {"path": payload["path"]}, perms)
+    assert left.get("removed") is True, left
+
+    # N+1 scopes: refused, and the refusal is ours.
+    before = subprocess.run(["git", "branch", "--list"], cwd=repo,
+                            capture_output=True, text=True, check=True).stdout
+    payload, _ = call(ex, "enter_worktree",
+                      {"repo_dir": str(repo), "branch_prefix": _parts(cap + 1)},
+                      perms)
+    assert "error" in payload, payload
+    assert str(cap + 1) in payload["error"], payload
+    assert "not a valid branch name" not in payload["error"], (
+        f"git judged the prefix instead of the product: {payload['error']}")
+    after = subprocess.run(["git", "branch", "--list"], cwd=repo,
+                           capture_output=True, text=True, check=True).stdout
+    assert before == after, "a refused prefix created a branch"
+    assert not list(repo.parent.glob("delfin-wt-*"))
+
+
+@pytest.mark.parametrize("prefix", ["a b", "a..b", ".."])
+def test_a_prefix_that_is_not_a_ref_is_refused_before_git_sees_it(
+        ex, perms, repo, prefix):
+    """A prefix git cannot use is refused by the product, not by git.
+
+    RED on the base for each of these: nothing checked the prefix, so
+    ``probe``-style values reached ``git worktree add -b`` and came back
+    as ``fatal: '<prefix>/<suffix>' is not a valid branch name`` -- a
+    syntax lesson about a name the caller never wrote, delivered after the
+    worktree lock was taken. A space, a ``..`` component and ``..`` itself
+    are the three shapes that reach git without this guard: the first
+    fails the character class, the second is legal to the class but not to
+    git, and the third is refused only by the "starts with a letter or
+    digit" rule.
+    """
+    before = subprocess.run(["git", "branch", "--list"], cwd=repo,
+                            capture_output=True, text=True, check=True).stdout
+    payload, _ = call(ex, "enter_worktree",
+                      {"repo_dir": str(repo), "branch_prefix": prefix}, perms)
+    assert "error" in payload, payload
+    assert prefix in payload["error"], payload
+    assert "not a valid branch name" not in payload["error"], (
+        f"git judged the prefix instead of the product: {payload['error']}")
+    after = subprocess.run(["git", "branch", "--list"], cwd=repo,
+                           capture_output=True, text=True, check=True).stdout
+    assert before == after, "a refused prefix created a branch"
+    assert not list(repo.parent.glob("delfin-wt-*")), (
+        "a refused prefix left worktrees behind")
+
+
 # ---------------------------------------------------------------------------
 # Journal-backed tools, driven through the dispatch
 # ---------------------------------------------------------------------------
