@@ -8,12 +8,16 @@ Baseline: `f787aa3c1` (the commit `refs/remotes/origin/main` named when this
 work started; `git rev-parse HEAD origin/main` returned the same sha, so the
 package's "merge origin/main first" is met against that ref — `git fetch` is
 refused in the member cage, no DNS: `ssh: Could not resolve hostname github.com`).
-The measurements below are that commit's. The `file:line` pointers were
-re-checked afterwards against the tree this document lands on, because `main`
-moved in between (`landcheck.py` by +18 lines, `api_client.py` by +10 to +14),
-so a pointer in this document names its symbol and gives the line that symbol
-occupies on the landing tree. Line numbers are the weakest part of a citation;
-the symbol is the durable half.
+The measurements below are that commit's. Every code pointer names the file and
+the symbol, and no pointer gives a line number. That is deliberate: the pointers
+were first written as `file:line`, and `main` moved in between (`landcheck.py`
+by +18 lines, `api_client.py` by +10 to +14), so several came to land on
+unrelated code — a reader who follows one is sent to a docstring and rightly
+concludes the claim is unsupported. A line number is the weakest part of a
+citation and the symbol is the durable half, so the line numbers are gone:
+`tests/test_every_pointer_in_the_foundation_evidence_names_its_symbol.py`
+enforces both halves of that, and a document that grows a line pointer again
+fails it.
 
 Method note that decided more than one verdict below: **the first probe of F7
 measured an installed DELFIN, not this worktree** (`delfin <- .../DELFIN_2/DELFIN/delfin/__init__.py`).
@@ -40,7 +44,7 @@ Summary of the combined verdicts:
 | item | claim (short) | verdict | one-line reason |
 |---|---|---|---|
 | F1 | the lander's self-check measures the bundle (w88) | **HOLDS, one fail-open shape + one asymmetry** | the gate fails closed on a missing cage, a truncated step, no verdict, and an empty selection *with* the cage gone; but an empty method duty with `cage.available` left at `True` returns `[]` findings and would be certified `ok`, and `is_config_path` refuses the *package* spelling of a startup hook but not the *module* spelling |
-| F3 | specialist roles have no known bypass (w87) | **HOLDS** | pinned through `_tool_denied_for_role` (the layer that runs) at `tests/test_role_specs.py:380`; a probe of seven spellings of an undeclared tool admitted none of them; a1's scope probe refused the outside write and the ungranted tool on `_derive_perms`' own child object |
+| F3 | specialist roles have no known bypass (w87) | **HOLDS** | pinned through `_tool_denied_for_role` (the layer that runs) by the case in `tests/test_role_specs.py`; a probe of seven spellings of an undeclared tool admitted none of them; a1's scope probe refused the outside write and the ungranted tool on `_derive_perms`' own child object |
 | F7 | instruments see mass failures (w98) | **PARTIAL** | `wave status` and the tick carry the hold; `wave runs` and MCP `wave_runs` never do, and a corrupt `.guard.json` reads as "no hold" |
 | F9 | security posture, and the refused weaker layer (w98) | **PARTIAL** | the report and the refusal exist and are tested; the audit layer reports `active` when its chain was **not read**, and the agent-service schedule path never calls `start_refusal` |
 
@@ -55,16 +59,16 @@ base; mutants of its decisive lines; and a blank-line drift check. Its
 
 **Code.**
 - `delfin/agent/swarm/land.py:land_check` — the one entry the CLI, the MCP tool
-  and the stage share (`land.py:1112`), delegating to `landcheck.run`.
-- `delfin/agent/swarm/landcheck.py:run` (`:1041`) — the four measurements, in
-  order; `cage.available is False` short-circuits to a refusal (`:1117-1124`).
-- `delfin/agent/swarm/landcheck.py:blocking_findings` (`:952`) — the verdict;
-  `result["ok"] = not blocking_findings(result)` (`:1163`).
+  and the stage share, delegating to `landcheck.run`.
+- `delfin/agent/swarm/landcheck.py:run` — the four measurements, in
+  order; `cage.available is False` short-circuits to a refusal (the `if not ok:` branch of `run`).
+- `delfin/agent/swarm/landcheck.py:blocking_findings` — the verdict;
+  `result["ok"] = not blocking_findings(result)`.
 - `delfin/agent/cli_swarm.py:_cmd_land_test` — the product verb
   (`swarm wave land-test`), recording `land_selfcheck` in the run's event log.
-- `land.INVARIANT_SUITES` (`land.py:482`) and `consuming_tests` (`:547`) — the
+- `land.INVARIANT_SUITES` and `land.consuming_tests` — the
   selection, including the repo-wide invariants no importer scan can find.
-- `delfin/agent/swarm/landcheck.py:is_config_path` (`:110`) — the
+- `delfin/agent/swarm/landcheck.py:is_config_path` — the
   run-configuration route list.
 
 **Tests on main that prove it.** `tests/test_the_lander_always_runs_the_invariant_suites.py`
@@ -82,7 +86,7 @@ finding text is `the duty measured nothing: bubblewrap cannot build a namespace
 here (bwrap: loopback: Failed RTM_NEWADDR: Permission denied)`. It is red for
 the host, not the code: this container cannot build bwrap. `branch_cage.available()`
 returns `(False, 'bubblewrap cannot build a namespace here ...')`, so `run()`
-returns at the pre-flight (`delfin/agent/swarm/landcheck.py:1117`) with that
+returns at the pre-flight (`landcheck.run`)) with that
 finding plus the P6 finding for the planted conftest. The product behaviour is correct and fails closed; the
 test is bound to the host's ability to build a cage. Both arms recorded the
 same control, and the integrator reproduced it on `origin/main`.
@@ -100,7 +104,7 @@ cage was available": a duty result that reached no measurement at all, with
 input, precisely: a `result` dict with
 `{"merged": {}, "tests": [], "cage": {"available": True}, ...}` and nothing
 else returns `[]`, so `run` would set `ok = True`. In the product this shape is
-hard to reach (`run` returns early on a failed merge at `:1126`), so this is a
+hard to reach (`run` returns early when `merged_tree` reports no tree), so this is a
 defence-in-depth gap in the verdict function rather than a reached bypass —
 but the function is exported and is the only thing that decides `ok`. Not
 fixed here: the package says fix nothing, and what a missing measurement means
@@ -120,7 +124,7 @@ is_config_path('usercustomize.py')  -> False
 
 The list therefore refuses the *package* spelling of a startup hook and not the
 *module* spelling Python actually imports. (`is_config_path` lives in
-`delfin/agent/swarm/landcheck.py:110`; arm a1 measured it under
+`delfin/agent/swarm/landcheck.py`; arm a1 measured it under
 `PYTHONPATH=.` with the module file printed.) Measured effect under the argv
 the cage uses: none, because `-m pytest` adds the tree to `sys.path` **after**
 `site` has run —
@@ -133,7 +137,8 @@ $ python3 -m pytest -q -p no:randomly tests/test_a.py
 
 So this is an asymmetry in the list, not a demonstrated route. It would only
 become one if a run ever put the tree on `PYTHONPATH` (the cage forwards
-`PYTHONPATH`, `branch_cage.py:104`/`:1334`). Recorded as the unresolved half
+`PYTHONPATH`: `branch_cage._KEEP_ENV` keeps it, and `branch_cage.argv` puts it
+on the caged command's path). Recorded as the unresolved half
 of the verdict, not as a break.
 
 **Verdict: HOLDS**, with the empty-duty fail-open shape and the
@@ -154,24 +159,24 @@ may write — are enforced where the call happens, so a delegate cannot widen
 either.
 
 **Code.**
-- `delfin/agent/role_specs.py:admits` (`:256`) — the rule: a native name is
+- `delfin/agent/role_specs.py:admits` — the rule: a native name is
   admitted by its bare entry; `mcp__server__tool` by that exact pinned entry,
   or by the bare `tool` when `server` is in `TRUSTED_MCP_SERVERS`.
-- `delfin/agent/api_client.py:_tool_denied_for_role` (`:10011`) — **the layer
-  that runs**: deny-by-default, asking `admits` at `:10038`, reached from the
+- `delfin/agent/api_client.py:_tool_denied_for_role` — **the layer
+  that runs**: deny-by-default, asking `admits` for the bare name, reached from the
   tool dispatch, not from a text scan.
-- `delfin/agent/api_client.py:_role_allowlist` (`:8128`) — intersects the
+- `delfin/agent/api_client.py:_role_allowlist` — intersects the
   role's fixed/preset list with the spec's `bare_names`.
-- `delfin/agent/subagents.py:_derive_perms()` (`:5031`) — intersects the
+- `delfin/agent/subagents.py:_derive_perms()` — intersects the
   preset's tools into `session_allowed_tools`, sets `write_allow_globs`, and
-  refuses a child scope not provably inside the parent's (`_globs_inside`,
-  `:2137`; `_glob_literal_prefix`, `:2121`).
-- `delfin/agent/subagents.py:_protected_write_prefixes()` (`:3405`) — takes
+  refuses a child scope not provably inside the parent's (`_globs_inside`;
+  `_glob_literal_prefix`).
+- `delfin/agent/subagents.py:_protected_write_prefixes()` — takes
   the gate's own `_DEFAULT_PATH_PROTECTED_GLOBS`, so a preset cannot claim the
   safety frame.
-- `delfin/agent/api_client.py` — `_write_in_scope()` (`:15689`),
-  `_session_tool_refusal()` (`:10052`), `_gate_write_path()` (`:23284`),
-  `_gate_bash_write_targets()` (`:27362`).
+- `delfin/agent/api_client.py` — `_write_in_scope()`,
+  `_session_tool_refusal()`, `_gate_write_path()`,
+  `_gate_bash_write_targets()`.
 
 **Tests on main.** `tests/test_a_spec_locked_specialist_stays_in_its_folder.py`,
 `tests/test_a_shipped_specialist_resolves_as_a_role.py`,
@@ -188,7 +193,7 @@ Control run, untouched tree: `53 passed, 1 skipped`.
 **Correction.** An earlier version of this section said no suite exercises the
 `admits` rule. That is wrong, and the way it was wrong is worth keeping: a grep
 for the symbol (`admits`) found nothing because the suite drives the rule
-through the layer above it. `tests/test_role_specs.py:380`
+through the layer above it (`tests/test_role_specs.py`).
 (`test_a_bare_tool_name_admits_no_foreign_mcp_server`) pins exactly this
 property through `api_client._tool_denied_for_role` — the deny-by-default
 executor check, reached from tool dispatch, not the helper: a bare name is
@@ -256,11 +261,9 @@ labelled so on purpose.
 **Claim.** When members on one model die on the same endpoint error, the
 instruments a person uses show it, and no new member starts on that model.
 
-**Code.** `delfin/agent/swarm/guard.py` — `_holds()` (`:1019`), `model_holds()`
-(`:1155`), `held()` (`:1165`), `MASS_FAILURE_WINDOW_S` (`:173`), `_save()`
-(`:191`). `delfin/agent/swarm/wave.py` — `held_by_mass_failure()` (`:1676`),
-`_model_holds_for_status()` (`:1688`), `status()` (`:1923`, `model_holds` at
-`:2017`). `delfin/agent/swarm/capacity.py:568`.
+**Code.** `delfin/agent/swarm/guard.py` — `_holds()`, `model_holds()`, `held()`, `MASS_FAILURE_WINDOW_S`, `_save()`. `delfin/agent/swarm/wave.py` — `held_by_mass_failure()`,
+`_model_holds_for_status()`, `status()` with its `model_holds` field.
+`delfin/agent/swarm/capacity.py:_held`.
 
 **Tests on main.** `tests/test_the_swarm_cli_shows_the_mass_failure_hold.py`,
 `tests/test_a_mass_failure_group_expires_and_clears.py`,
@@ -286,12 +289,12 @@ empty):
 Two gaps, both measured:
 
 1. **`wave runs` and MCP `wave_runs` never carry the hold.** `h_runs`
-   (`mcp_server.py:49`) builds its rows from `wave.status(run)["members"]` and
-   `guard._flag()` only; `wave.runs()` (`:246`) lists run directories. A person
+   (`delfin/agent/swarm/mcp_server.py:h_runs`)) builds its rows from `wave.status(run)["members"]` and
+   `guard._flag()` only; `wave.runs()` lists run directories. A person
    who opens the run list — the first thing a multi-run operator reads — sees
    member states and no hold at all.
-2. **A corrupt hold file reads as "no hold".** `model_holds()` (`:1155`) does
-   `except (OSError, ValueError): return {}`, and `held()` (`:1165`) turns that
+2. **A corrupt hold file reads as "no hold".** `model_holds()` does
+   `except (OSError, ValueError): return {}`, and `held()` turns that
    into `None`. So a truncated `.guard.json` — which `_save()` cannot produce,
    but a full disk, a killed write to a foreign `.guard.json`, or an older
    schema can — stops the start door holding the dead model. The tick rewrites
@@ -323,15 +326,14 @@ fail-open a1 measured is the gap.
 this mode, and an unattended start whose required layer does not hold is
 refused rather than run weaker.
 
-**Code.** `delfin/agent/security_posture.py` — `posture()` (`:331`),
-`_required()` (`:362`), `missing_required()` (`:379`), `start_refusal()`
-(`:485`), `cage_demand_refusal()` (`:523`), `_audit_log()` (`:253`),
-`unattended_here()` (`:442`), `source_of_this_process()` (`:427`),
-`_MAY_BE_EXCUSED` (`:94`).
-Callers: `delfin/agent/cli.py:1476` (`cmd_run`),
-`delfin/agent/scheduler_daemon.py:238` (a scheduled fire),
-`delfin/agent/remote_gate.py:444` (the SSH door's bypass task),
-`delfin/agent/cli.py:5991` (the `security posture` report).
+**Code.** `delfin/agent/security_posture.py` — `posture()`,
+`_required()`, `missing_required()`, `start_refusal()`, `cage_demand_refusal()`, `_audit_log()`,
+`unattended_here()`, `source_of_this_process()`,
+`_MAY_BE_EXCUSED`.
+Callers: `delfin/agent/cli.py:cmd_run`,
+`delfin/agent/scheduler_daemon.py:run_entry` (a scheduled fire),
+`delfin/agent/remote_gate.py:start_task` (the SSH door's bypass task),
+`delfin/agent/cli.py:cmd_security_posture` (the `security posture` report).
 
 **Tests on main.** `tests/test_a_security_posture_command_says_what_holds_here.py`,
 `tests/test_an_unattended_start_is_refused_when_a_layer_is_missing.py`,
@@ -355,10 +357,10 @@ C broken chain, read successfully  -> state degraded, missing_required [], refus
 ```
 
 A and B are the gap, and it is a fail-open in two places of `_audit_log()`
-(`delfin/agent/security_posture.py:269`–`:280`): the size-cap branch and the
-`except Exception` around
+(`delfin/agent/security_posture.py:_audit_log`): the `_CHAIN_SCAN_LIMIT`
+size-cap branch and the `except Exception` around
 `verify()` both return `Layer(..., ACTIVE, ...)`. while the detail text says
-the chain *was not read*, `Layer.missing` is `state == UNAVAILABLE` (`:137`),
+the chain *was not read*, `Layer.missing` is `state == UNAVAILABLE`,
 so neither state reaches `missing_required` and neither can ever produce a
 refusal. C is the control showing that a *readable* broken chain is at least
 reported (`degraded`) — though `degraded` is not `missing` either, so even a
@@ -370,9 +372,9 @@ point is a design choice the module documents: only `unavailable` blocks.
 user schedule takes — `schedule_runner.run_params()` (`unattended: True`) →
 `supervisor._create()` (appends `--unattended`) → `worker` →
 `cli._start_interactive_session` — reaches only `apply_at_start`
-(`cli.py:2936`), which lowers a bypass start to `default` and prints a notice
+(in `_start_interactive_session`, `delfin/agent/cli.py`)), which lowers a bypass start to `default` and prints a notice
 nobody is there to read. No `start_refusal` call exists on that path
-(`grep -n "start_refusal" delfin/agent/cli.py` → only `:1476`). This is read
+(`grep -n "start_refusal" delfin/agent/cli.py` → only the call in `cmd_run`). This is read
 from the code, not driven end to end; it is the shape of the exact defect
 `security_posture` was written for, on a second entry point.
 
@@ -405,7 +407,7 @@ path printed):
 
 **Verdict: PARTIAL.** The report and the refusal work where they are wired
 and are tested — a machine-started bypass with no cage is refused by name
-before any turn (`cli.py:1480-1482` → exit 2), the required set is read from
+before any turn (the `start_refusal` branch of `cmd_run` → exit 2), the required set is read from
 the mode that was ASKED for (so `apply_at_start`'s lowering cannot hide it),
 an unreadable posture fails closed, and an accepted exception is written to
 the audit log — but the required layer can say `active` about a chain it did
