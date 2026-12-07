@@ -470,5 +470,165 @@ def test_apply_honours_the_stale_days_the_plan_was_written_with(planted, tmp_pat
         "default 14 instead of the plan's 0")
 
 
+def _ignore_state(path) -> None:
+    """Make ``.delfin/`` invisible to ``git status`` in the fixture.
+
+    The hold records live under it. Without this the tree is untracked-clean
+    in name only, and "kept" would come from the dirty rule rather than from
+    the hold the test is about.
+    """
+    exclude = Path(_git(path, "rev-parse", "--git-path", "info/exclude"))
+    exclude.parent.mkdir(parents=True, exist_ok=True)
+    exclude.write_text((exclude.read_text() if exclude.exists() else "")
+                       + "\n.delfin/\n")
+
+
+def test_a_session_held_worktree_is_kept_for_the_session(planted, tmp_path):
+    """A tree an agent session owns is not offered, and the hold is the reason.
+
+    FALSIFIED by dropping the session lookup from the report (``busy =
+    BC._session_hold(path)``): the row is then clean, merged and old, so it
+    lands in ``removable`` and ``--apply`` deletes the directory a live
+    session is working in. The reason assertion is what stops a tree kept by
+    some other rule from passing this test.
+    """
+    from delfin.agent import proc_identity
+
+    repo = planted["repo"]
+    path = tmp_path / "wt-session"
+    _git(repo, "worktree", "add", "-q", str(path), "-b", "feat-session")
+    _commit(path, "session.txt")
+    _git(repo, "merge", "-q", "--no-ff", "-m", "merge feat-session", "feat-session")
+    _advance_origin(repo)
+
+    _ignore_state(path)
+    side = path / ".delfin" / "session_worktree.json"
+    side.parent.mkdir(parents=True, exist_ok=True)
+    side.write_text(json.dumps({
+        "path": str(path),
+        "pid": os.getpid(),
+        "proc_start": proc_identity.process_start(os.getpid()),
+        "host": proc_identity.socket.gethostname(),
+    }))
+
+    plan_path = tmp_path / "plan.json"
+    _sprawl("--repo", str(repo), "--plan", str(plan_path), cwd=str(tmp_path))
+    plan = json.loads(plan_path.read_text())
+    offered = {r.get("path") for r in plan["removable"] if r["kind"] == "worktree"}
+    kept = {r.get("path"): r.get("why") for r in plan["kept"] if r["kind"] == "worktree"}
+
+    assert str(path) not in offered, (
+        "a worktree a live agent session owns was offered for removal")
+    why = str(kept.get(str(path)) or "")
+    assert "agent session worktree" in why, (
+        f"the row was kept, but not for the session hold: {why!r}")
+
+
+def test_a_worktree_with_a_running_job_is_kept_for_that_job(planted, tmp_path):
+    """A tree a running background job owns is not offered, and says so.
+
+    FALSIFIED by dropping the job lookup (``busy = BC._jobs_hold(path)``):
+    the tree is clean, merged and old, so it is offered while a process
+    still runs with its working directory inside it.
+    """
+    from delfin.agent import bash_jobs
+
+    repo = planted["repo"]
+    path = tmp_path / "wt-busy"
+    _git(repo, "worktree", "add", "-q", str(path), "-b", "feat-busy")
+    _commit(path, "busy.txt")
+    _git(repo, "merge", "-q", "--no-ff", "-m", "merge feat-busy", "feat-busy")
+    _advance_origin(repo)
+
+    _ignore_state(path)
+    registry = bash_jobs._registry_path(path)
+    registry.parent.mkdir(parents=True, exist_ok=True)
+    machine = bash_jobs.this_machine()
+    registry.write_text(json.dumps({"jobs": {"job-1": {
+        "pid": os.getpid(),
+        "command": "sleep 600",
+        "cwd": str(path),
+        "started_at": time.time(),
+        "host": machine["host"],
+        "boot_id": machine["boot_id"],
+        "wall_timeout": 3600,
+    }}}))
+
+    plan_path = tmp_path / "plan.json"
+    _sprawl("--repo", str(repo), "--plan", str(plan_path), cwd=str(tmp_path))
+    plan = json.loads(plan_path.read_text())
+    offered = {r.get("path") for r in plan["removable"] if r["kind"] == "worktree"}
+    kept = {r.get("path"): r.get("why") for r in plan["kept"] if r["kind"] == "worktree"}
+
+    assert str(path) not in offered, (
+        "a worktree with a running background job was offered for removal")
+    why = str(kept.get(str(path)) or "")
+    assert "background job" in why, (
+        f"the row was kept, but not for the job hold: {why!r}")
+
+
+def test_a_young_worktree_is_kept_and_an_old_one_is_offered(planted, tmp_path):
+    """The age rule keeps a freshly committed row; the default offers the old.
+
+    FALSIFIED by dropping ``if age < float(stale_days)`` (the young row is
+    offered) or inverting it (the old row is kept). Both directions are
+    asserted, against two trees that differ only in commit date.
+    """
+    repo = planted["repo"]
+
+    young = tmp_path / "wt-young"
+    _git(repo, "worktree", "add", "-q", str(young), "-b", "feat-young")
+    (young / "now.txt").write_text("now\n")
+    now_env = {**_ENV, "GIT_AUTHOR_DATE": "", "GIT_COMMITTER_DATE": ""}
+    for args in (["add", "now.txt"], ["commit", "-q", "-m", "now"]):
+        subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", *args],
+                       cwd=str(young), check=True, capture_output=True, text=True,
+                       env=now_env)
+    _git(repo, "merge", "-q", "--no-ff", "-m", "merge feat-young", "feat-young")
+    _advance_origin(repo)
+
+    old = tmp_path / "wt-old"
+    _git(repo, "worktree", "add", "-q", str(old), "-b", "feat-old")
+    _commit(old, "old.txt")
+    _git(repo, "merge", "-q", "--no-ff", "-m", "merge feat-old", "feat-old")
+    _advance_origin(repo)
+
+    plan_path = tmp_path / "plan.json"
+    _sprawl("--repo", str(repo), "--plan", str(plan_path), cwd=str(tmp_path))
+    plan = json.loads(plan_path.read_text())
+    offered = {r.get("path") for r in plan["removable"] if r["kind"] == "worktree"}
+
+    assert str(young) not in offered, (
+        "a worktree committed seconds ago was offered by a 14-day window")
+    assert str(old) in offered, (
+        "a worktree last changed 40 days ago was kept by a 14-day window")
+
+    # The same rule on the branch rows, which are planned separately: a
+    # merged branch with no worktree is judged on its newest commit alone.
+    offered_branches = {r.get("name") for r in plan["removable"]
+                        if r["kind"] == "branch"}
+    kept_branches = {r.get("name"): r.get("why") for r in plan["kept"]
+                     if r["kind"] == "branch"}
+    _git(repo, "branch", "feat-young-bare", "feat-young")
+    _git(repo, "branch", "feat-old-bare", "feat-old")
+    out = tmp_path / "plan-branches.json"
+    _sprawl("--repo", str(repo), "--plan", str(out), cwd=str(tmp_path))
+    plan = json.loads(out.read_text())
+    offered_branches = {r.get("name") for r in plan["removable"]
+                        if r["kind"] == "branch"}
+    kept_branches = {r.get("name"): r.get("why") for r in plan["kept"]
+                     if r["kind"] == "branch"}
+
+    assert "feat-young-bare" not in offered_branches, (
+        "a branch whose newest commit is seconds old was offered: "
+        f"{kept_branches.get('feat-young-bare')!r}")
+    assert "days old" in str(kept_branches.get("feat-young-bare") or ""), (
+        "the branch was kept, but not by the age rule: "
+        f"{kept_branches.get('feat-young-bare')!r}")
+    assert "feat-old-bare" in offered_branches, (
+        "a merged branch last committed 40 days ago was kept: "
+        f"{kept_branches.get('feat-old-bare')!r}")
+
+
 if __name__ == "__main__":  # pragma: no cover
     raise SystemExit(pytest.main([__file__, "-q"]))
