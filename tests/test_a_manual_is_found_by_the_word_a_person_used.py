@@ -467,3 +467,22 @@ def test_a_question_delfin_answers_needs_no_resolver(monkeypatch):
     assert docs[0]["url"].startswith("docs:delfin/"), docs[0]
     # The engine's failure is still reported, not hidden.
     assert out.get("error_ignored") or out.get("note"), out
+
+
+def test_a_traceback_question_is_a_code_question_in_both_spellings():
+    """The phrase list is what makes ``stacktrace`` a code question at all.
+
+    ``stacktrace`` is one token with no dotted, underscored or flagged form,
+    so ``_CODE_QUESTION_TOKEN`` cannot see it and the only thing that can is
+    ``_CODE_QUESTION_PHRASES``. Failing input: drop either spelling from that
+    list and the question stops being recognised as code, which sends it to a
+    general index instead of a place that answers tracebacks. Both spellings
+    are asserted because the single regex this list replaced (``stack ?trace``)
+    matched both, and a list that keeps only one silently loses the other.
+    """
+    assert ss.code_question("stacktrace on launch")
+    assert ss.code_question("stack trace in the log")
+
+    # The control: a question that is NOT about code stays out of the code
+    # places, so the assertion above cannot be satisfied by matching anything.
+    assert not ss.code_question("what solvent should I use for this salt")
