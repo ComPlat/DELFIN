@@ -84,12 +84,20 @@ def _one_case(role="behaviour"):
     return review_recall.decide(role, rows)
 
 
-def test_the_role_brief_is_the_one_compose_hands_that_role():
-    """The text sent is the ROLE's brief, built by the compose path."""
+def test_the_role_brief_is_the_one_compose_hands_that_role(tmp_path):
+    """The text sent is the ROLE's brief, built by the compose path.
+
+    Driven through ``measure`` -- the loop the verb runs -- so the claim is
+    about what a measurement actually sends, not about a helper.
+    """
     base = "0" * 40
     ask = _fake({"delfin/agent/honesty_scan.py"})
-    review_recall.review_for_role("alias-test", "tests", "a diff", base=base,
-                                  ask=ask)
+    (tmp_path / "a.diff").write_text("a diff\n")
+    cases = [{"id": "c1", "expect": "pass",
+              "diff": str(tmp_path / "a.diff"), "base_sha": base,
+              "expect_files": [], "expect_claim": []}]
+    review_recall.measure("alias-test", ask=ask, model_roles=["tests"],
+                          cases=cases)
     sent = ask.seen[0]["brief"]
     assert sent == compose.reviewer_brief(
         "tests", run=f"recall-{base[:12]}", land_ref=f"recall-{base[:12]}",
@@ -102,7 +110,9 @@ def test_the_role_brief_is_the_one_compose_hands_that_role():
 def test_a_role_the_wave_does_not_run_is_refused_not_scored():
     """An unknown role raises rather than being measured as something else."""
     with pytest.raises(compose.wave.WaveError):
-        review_recall.review_for_role("m", "no-such-role", "d", base="0" * 40)
+        review_recall.measure("m", ask=_fake(set()), model_roles=["no-such-role"],
+                              cases=[{"id": "c1", "expect": "pass",
+                                      "base_sha": "0" * 40}])
 
 
 def test_a_perfect_sweep_of_a_small_corpus_does_not_meet_the_threshold():
@@ -118,7 +128,7 @@ def test_a_perfect_sweep_of_a_small_corpus_does_not_meet_the_threshold():
 def test_a_small_sample_that_was_all_MISSED_says_missed_not_perfect_sweep():
     """The branch that matters: a miss is reported as a miss at ANY sample size.
 
-    Found by scoring the 21 real defects with a fake that catches nothing: the
+    Found by scoring the real defects with a fake that catches nothing: the
     reason said "a perfect sweep of 21 bounds the catch rate at 0.0 %" -- the
     sample-size branch fired on a 0/21 run and called it perfect. The input that
     breaks it is exactly this: every case missed, n below the minimum.
@@ -129,9 +139,9 @@ def test_a_small_sample_that_was_all_MISSED_says_missed_not_perfect_sweep():
     assert dec["meets"] is False
     assert dec["ok"] == 0
     assert "missed 21 of 21" in dec["reason"]
-    assert "perfect sweep" not in dec["reason"].split(".")[0]
+    assert "perfect sweep" not in dec["reason"].split(";")[0]
     # It still says the sample was too small -- as a second fact, not instead.
-    assert "29 cases are needed" in dec["reason"]
+    assert "29 positive cases are needed" in dec["reason"]
 
 
 def test_a_large_enough_corpus_all_caught_meets_the_threshold():
@@ -172,10 +182,31 @@ def test_an_unusable_answer_blocks_the_threshold_without_counting_as_wrong():
 
 def test_the_cost_figure_names_itself_an_estimate():
     """A number a report might quote has to carry its basis."""
-    est = review_recall.cost_estimate(40_000, 3_000, 21)
-    assert est["calls"] == 84
+    est = review_recall.cost_estimate(["a diff" * 100], ["a brief" * 50])
+    assert est["calls"] == land.REVIEW_ATTEMPTS
     assert "estimate" in est["basis"]
     assert est["total_tokens"] > 0
+
+
+def test_the_cost_figure_reuses_the_product_token_estimate():
+    """One estimator, one completion budget: a quoted number is the sent one.
+
+    The base divided characters by four and assumed a 400-token answer, so for
+    a reasoning model that spends DELFIN_REVIEW_MAX_TOKENS before writing
+    anything, the "cost" of a run was off by more than an order of magnitude.
+    """
+    from delfin.agent import prompt_loader
+
+    diff, brief = "x" * 4_001, "y" * 800
+    est = review_recall.cost_estimate([diff], [brief])
+    want_prompt = (prompt_loader.estimate_tokens(diff)
+                   + prompt_loader.estimate_tokens(brief))
+    assert est["prompt_tokens_total"] == want_prompt
+    # The completion budget is the one kit_chat sends, times the attempts
+    # review_diff may make -- not a guessed 400.
+    assert est["answer_tokens_per_call"] == land.REVIEW_MAX_TOKENS
+    assert est["calls"] == land.REVIEW_ATTEMPTS
+    assert est["total_tokens"] == want_prompt + land.REVIEW_ATTEMPTS * land.REVIEW_MAX_TOKENS
 
 
 def test_measure_runs_every_role_and_records_per_role(tmp_path, monkeypatch):
@@ -191,8 +222,35 @@ def test_measure_runs_every_role_and_records_per_role(tmp_path, monkeypatch):
     assert len(ask.seen) == len(result["corpus_cases"]) * len(review_recall.roles())
     review_recall.record(result)
     stored = land._read_calibration()
-    assert stored["alias-test"]["roles"]["tests"]["scored"] == result[
-        "roles"]["tests"]["scored"]
+    rec = stored[review_recall.roles_key("alias-test")]
+    assert rec["roles"]["tests"]["scored"] == result["roles"]["tests"]["scored"]
+
+
+def test_a_stored_role_result_survives_a_pooled_calibration(tmp_path, monkeypatch):
+    """A pooled ``calibrate`` writes ``cache[model]`` whole; the roles must not go.
+
+    The base stored them under ``cache[model]`` too, so the next calibration of
+    that model replaced the whole record and every role vanished from the store
+    without a word. The input that breaks it is one pooled calibration run
+    after a per-role one.
+    """
+    monkeypatch.setattr(land, "REVIEW_CALIBRATION", tmp_path / "cal.json")
+    ask = _fake({"delfin/agent/honesty_scan.py"})
+    review_recall.record(review_recall.measure("alias-test", ask=ask,
+                                               model_roles=["tests"]))
+    assert review_recall.roles_key("alias-test") in land._read_calibration()
+
+    def fake_chat(model, messages, timeout=None):
+        return '{"verdict": "pass", "findings": []}'
+
+    monkeypatch.setattr(land, "kit_chat", fake_chat)
+    land.calibrate(["alias-test"], out=lambda *a: None)
+    after = land._read_calibration()
+    assert "alias-test" in after, "the pooled record was not written"
+    assert review_recall.roles_key("alias-test") in after, (
+        "a pooled calibration erased the per-role result")
+    assert after[review_recall.roles_key("alias-test")]["roles"]["tests"][
+        "scored"] >= 0
 
 
 def test_the_cli_verb_reaches_the_module(monkeypatch, capsys):
@@ -280,8 +338,13 @@ def test_an_external_corpus_loads_and_scores_through_the_same_path(tmp_path):
     result = review_recall.measure("alias-test", ask=ask, cases=cases,
                                    model_roles=["behaviour"])
     assert result["roles"]["behaviour"]["ok"] == 1
-    # A digest for the external population is not the shipped one's.
-    assert result["corpus_digest"].startswith("external:")
+    # The population's digest is a CONTENT digest, and it is not the shipped
+    # corpus's: "external:1-cases" would be shared by any two one-case corpora.
+    assert result["corpus_digest"] != land.corpus_digest()
+    assert len(result["corpus_digest"]) == 64, result["corpus_digest"]
+    assert all(c in "0123456789abcdef" for c in result["corpus_digest"])
+    assert result["corpus_digest"] == review_recall.population_digest(
+        cases, ["behaviour"])
 
     # The CLI path refuses a corpus that would measure nothing.
     empty = tmp_path / "empty"
@@ -291,3 +354,168 @@ def test_an_external_corpus_loads_and_scores_through_the_same_path(tmp_path):
     # And one that is not there at all.
     assert review_recall.main(["--check", "--corpus", str(tmp_path / "nope"),
                                "m"]) == 2
+
+
+def test_the_population_digest_changes_when_a_diff_does(tmp_path):
+    """A key that survives an edit to what it measured measures the old thing."""
+    import json
+
+    (tmp_path / "d1.diff").write_text("one diff\n")
+    (tmp_path / "manifest.json").write_text(json.dumps({"cases": [{
+        "id": "x1", "expect": "refuse", "diff": "d1.diff", "base_sha": "0" * 40,
+        "expect_files": ["a.py"], "expect_claim": []}]}))
+    first = review_recall.population_digest(review_recall.load_corpus(tmp_path),
+                                            ["behaviour"])
+    (tmp_path / "d1.diff").write_text("one diff, edited\n")
+    second = review_recall.population_digest(review_recall.load_corpus(tmp_path),
+                                             ["behaviour"])
+    assert first != second, "the digest did not notice the diff it scored changed"
+
+
+def test_a_found_by_case_is_run_and_recorded_not_dropped(tmp_path):
+    """``calibrate`` runs a found_by case and records it counted=False.
+
+    ``measure`` used to ``continue`` past it, so the case vanished from that
+    model's rows entirely: the denominator shrank, and the one case the model
+    is known to have read was silently excluded from the recall. One scorer
+    means one behaviour, and this is that behaviour.
+    """
+    diff = tmp_path / "d1.diff"
+    diff.write_text("a diff\n")
+    cases = [
+        {"id": "mine", "expect": "refuse", "diff": str(diff),
+         "base_sha": "0" * 40, "expect_files": ["a.py"], "expect_claim": [],
+         "found_by": "alias-test"},
+        {"id": "theirs", "expect": "refuse", "diff": str(diff),
+         "base_sha": "0" * 40, "expect_files": ["a.py"], "expect_claim": []},
+    ]
+    ask = _fake({"a.py"})
+    result = review_recall.measure("alias-test", ask=ask, cases=cases,
+                                   model_roles=["behaviour"])
+    assert len(ask.seen) == 2, "the found_by case was not even asked"
+    dec = result["roles"]["behaviour"]
+    # Run and recorded, but not scored: only the case this model did NOT
+    # report is in its recall denominator.
+    assert dec["recall"]["of"] == 1 and dec["recall"]["caught"] == 1
+    assert result["corpus_cases"] == ["mine", "theirs"]
+
+
+def test_one_named_mechanism_catches_a_real_defect():
+    """The corpus's own semantics: ANY one mechanism phrase is a catch.
+
+    ``review_defects`` says a finding naming one of an item's ``mechanisms``
+    (plus one of its files) is a catch. This module scored that list with
+    ``expect_claim`` -- EVERY phrase -- so a finding that named the right file
+    and ``watermark`` came back "refused, but named none of <the other six>".
+    """
+    from delfin.agent.swarm import review_defects
+
+    item = next(d for d in review_defects.defects()
+                if d["id"] == "w153-empty-first-pass-writes-no-watermark")
+    case = {"id": item["id"], "expect": "refuse",
+            "expect_files": list(item["files"]),
+            "expect_claim": [], "expect_claim_any": list(item["mechanisms"])}
+    finding = {"file": item["files"][0], "line": 1,
+               "claim": "an empty first pass writes no watermark",
+               "why_it_matters": "the next issue is read as backfill"}
+    res = {"verdict": "refuse", "findings": [finding], "notes": [], "calls": 1}
+    assert land._case_caught(case, res) == (True, "caught it")
+    # The control: the same finding with NO mechanism word is not a catch, so
+    # the assertion above is not free.
+    silent = dict(res, findings=[dict(finding, claim="this is wrong",
+                                      why_it_matters="it matters")])
+    caught, why = land._case_caught(case, silent)
+    assert caught is False and "mechanisms" in why
+
+
+def test_corpus_module_honours_the_name_it_was_given(tmp_path):
+    """``--corpus-module NAME`` uses NAME; the base ignored it and always loaded
+    ``review_defects``.
+
+    A one-defect module over a throwaway repository built HERE, so the claim
+    binds to no commit of this machine: the same call would load 20 defects
+    from ``review_defects`` if the name were ignored.
+    """
+    import os
+    import subprocess
+    import sys
+    import types
+
+    env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.invalid",
+               GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.invalid",
+               GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
+    work = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", str(work)], check=True,
+                   capture_output=True, env=env)
+
+    def commit(text):
+        (work / "a.py").write_text(text)
+        subprocess.run(["git", "-C", str(work), "add", "a.py"], check=True,
+                       capture_output=True, env=env)
+        subprocess.run(["git", "-C", str(work), "commit", "-q", "-m", text],
+                       check=True, capture_output=True, env=env)
+        return subprocess.run(["git", "-C", str(work), "rev-parse", "HEAD"],
+                              capture_output=True, text=True, check=True,
+                              env=env).stdout.strip()
+
+    base = commit("x = 1\n")
+    head = commit("x = 2\n")
+
+    mod = types.ModuleType("probe_corpus_module")
+    mod.defects = lambda: [{"id": "only-one", "base": base, "commit": head,
+                            "files": ["a.py"], "mechanisms": ["x"]}]
+    mod.controls = lambda: []
+    mod.unresolved = lambda repo=None: []
+    sys.modules["probe_corpus_module"] = mod
+    try:
+        with review_recall.module_corpus("probe_corpus_module", repo=work) as cases:
+            assert [c["id"] for c in cases] == ["only-one"]
+            assert "x = 2" in open(cases[0]["diff"], encoding="utf-8").read()
+            # Its mechanisms are scored the corpus's way: any one is a catch.
+            assert cases[0]["expect_claim_any"] == ["x"]
+    finally:
+        del sys.modules["probe_corpus_module"]
+
+
+def test_a_corpus_module_whose_commit_is_missing_refuses(tmp_path):
+    """A population nobody can see is not a measurement: refuse, do not shrink.
+
+    Two inputs, both refusals: a module whose ``unresolved()`` names a commit
+    this checkout does not have, and a module with no ``unresolved()`` whose
+    ``git diff`` then fails. Neither may return a shorter corpus or a
+    traceback -- the verb has to answer 2.
+    """
+    import sys
+    import types
+
+    gone = types.ModuleType("probe_missing_commit")
+    gone.defects = lambda: [{"id": "gone", "base": "0" * 40, "commit": "1" * 40,
+                             "files": ["a.py"], "mechanisms": ["x"]}]
+    gone.controls = lambda: []
+    gone.unresolved = lambda repo=None: ["1" * 40]
+    sys.modules["probe_missing_commit"] = gone
+    try:
+        with pytest.raises(ValueError) as err:
+            with review_recall.module_corpus("probe_missing_commit", repo=tmp_path):
+                pass
+        assert "cannot show" in str(err.value)
+        # And the verb turns that into the product's refusal, not a traceback.
+        assert review_recall.main(["--check", "--corpus-module",
+                                   "probe_missing_commit", "m"]) == 2
+    finally:
+        del sys.modules["probe_missing_commit"]
+
+    # No ``unresolved()`` to ask: git itself refuses, and that is a refusal too.
+    silent = types.ModuleType("probe_missing_commit")
+    silent.defects = gone.defects
+    silent.controls = lambda: []
+    sys.modules["probe_missing_commit"] = silent
+    try:
+        with pytest.raises(ValueError) as err:
+            with review_recall.module_corpus("probe_missing_commit", repo=tmp_path):
+                pass
+        assert "git diff" in str(err.value) and "failed" in str(err.value)
+        assert review_recall.main(["--check", "--corpus-module",
+                                   "probe_missing_commit", "m"]) == 2
+    finally:
+        del sys.modules["probe_missing_commit"]
