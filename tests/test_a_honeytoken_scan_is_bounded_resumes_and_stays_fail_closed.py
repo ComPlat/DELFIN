@@ -221,8 +221,10 @@ def test_progress_is_kept_in_the_state_file_between_passes(store, waves, tmp_pat
     So it stays as the pin on the resume contract the change must not break --
     green on the base, green here, and proof of nothing on its own. The cases
     that do prove the change are
+    ``tests/test_a_bounded_honeytoken_pass_finishes_on_a_real_installation.py``'s
     ``test_a_log_appended_between_slices_resumes_instead_of_rereading`` and
-    ``test_an_unchanged_tree_costs_almost_no_state_writes``.
+    ``test_an_unchanged_tree_costs_almost_no_state_writes``, both red on the
+    base.
     """
     assert honeytoken.init(path=store, force=True)["created"]
     # 900 KiB a file against a 1 MiB slice, so the second file is cut mid-file.
