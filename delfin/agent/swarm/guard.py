@@ -67,7 +67,13 @@ import sys
 import time
 from pathlib import Path
 
+from .. import state_file as sf
 from . import friction, stages, wave
+
+# The kind ``held`` answers when the guard's state cannot be read: not a
+# hold the tick recorded, but the refusal to call any model free while
+# what was recorded is unknown.
+HOLD_UNKNOWN = "holds-unknown"
 
 PROMPT_MARKER = "[swarm-guard]"
 
@@ -182,18 +188,46 @@ def _state_file() -> Path:
 
 
 def _load() -> dict:
+    """The state to work on. A file that cannot be parsed is not read as
+    "nothing stored" -- torn is not the same as empty.
+
+    Mechanism (from wave/w211/flt-a3, kept over a second inline one): the
+    read goes through ``state_file.read_json_for_write``, which moves an
+    unreadable file's bytes aside (``quarantine``) and hands back what was
+    stored; ``holds_unknown`` goes into the state this pass saves, so a torn
+    write cannot lift the holds it was carrying. ``_save`` pairs with
+    ``write_json_atomic``, so a torn write cannot recur on the write side.
+
+    Why the mark matters (measured 2026-12-06, wave/w211/flt-a1): ``{}`` says
+    "no holds, and the host has been inside its envelope for zero
+    consecutive ticks", so a truncated file RELEASED every held model
+    (``wave.start`` reads ``model_holds`` through ``held``) and reset the
+    envelope counter -- ``outside`` stayed 1 for four consecutive ticks while
+    ``outside_envelope()`` returned a real reason every time, and
+    ``held('modelY')`` answered None for a model the previous tick held.
+    Every reader treats ``holds_unknown`` as "unknown", not as "nothing".
+
+    The read is the writer's read on purpose -- the tick always saves. A
+    plain reader uses ``holds_unknown`` instead, which never moves a file.
+    Returns ``{}`` only when there is genuinely no state file yet.
+    """
     try:
-        return json.loads(_state_file().read_text())
-    except (OSError, ValueError):
-        return {}
+        st, aside = sf.read_json_for_write(_state_file(), default={})
+    except OSError:
+        # The file exists and could not be moved aside either (a full disk,
+        # a read-only root). Nothing may be written over it, so the pass
+        # runs on empty state and says the holds are unknown.
+        return {"holds_unknown": str(_state_file())}
+    if aside is not None:
+        st = dict(st or {})
+        st["holds_unknown"] = str(aside)
+    return st or {}
 
 
 def _save(st: dict) -> None:
-    p = _state_file()
-    p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_name(f"{p.name}.{os.getpid()}.tmp")
-    tmp.write_text(json.dumps(st))
-    os.replace(tmp, p)
+    """Write the state so it is never seen half-written (``write_json_atomic``:
+    temporary file, then a rename)."""
+    sf.write_json_atomic(_state_file(), st)
 
 
 def _now() -> float:
@@ -573,7 +607,17 @@ def tick(*, start_tasks: bool = True) -> dict:
     with wave._flock(wave.root() / ".tick.lock", wait=False) as mine:
         if not mine:
             return {"runs": {}, "stopped": None, "busy": True}
-        return _tick(start_tasks)
+        try:
+            return _tick(start_tasks)
+        except OSError as exc:
+            # A pass that cannot record what it decided (a full disk, a root
+            # gone read-only) must say so and change nothing further. Letting
+            # it escape kills the caller's loop with no record of why; the
+            # answer is the tick's own shape, with ``held`` naming the reason,
+            # so a wrapping loop can tell "nothing to do" from "cannot store".
+            return {"runs": {}, "stopped": None, "busy": False,
+                    "held": f"the pass could not record its state: {exc}",
+                    "error": f"{exc.__class__.__name__}: {exc}"}
 
 
 def _tick(start_tasks: bool) -> dict:
@@ -584,6 +628,24 @@ def _tick(start_tasks: bool) -> dict:
         did["swept"] = swept
     st = _load()
     lim = _limits()
+    # An unreadable state says nothing about how long the host has been
+    # outside its envelope. That is not "zero ticks" -- counting from zero lets
+    # a state rewritten corrupt every pass hold a stop off forever (measured
+    # 2026-12-06: four consecutive ticks outside, never stopped). The envelope
+    # stop is an immediate safety action and does not depend on the history:
+    # the "two ticks in a row" rule exists so a momentary spike is not a stop,
+    # and a host that is outside NOW has already had its second chance. The
+    # share sparing below still applies, so a host that is busy with other
+    # work is spared rather than stopped.
+    torn = bool(st.get("corrupt"))
+    if torn:
+        did["state"] = "corrupt"
+        _attention("session_state",
+                   "Swarm guard state was unreadable: holds re-earned from the "
+                   "members' logs, envelope decided on this pass",
+                   "the tick's own state file did not parse; its bytes are kept "
+                   "beside it as a .corrupt file")
+        st.pop("corrupt", None)
     flag = _flag()
     if flag.exists():
         for run in wave.runs():
@@ -597,6 +659,10 @@ def _tick(start_tasks: bool) -> dict:
     # swarm and the host used over the interval just before it.
     share = own_cpu_share(st, trees)
     st["outside"] = (st.get("outside", 0) + 1) if why else 0
+    if torn and why:
+        # The history is unknown, so it cannot be counted as "one tick outside
+        # so far": the stop's floor is met by this pass's own reading.
+        st["outside"] = max(st["outside"], 2)
     if not why:
         st.pop("host_busy", None)
     if st["outside"] >= 2:
@@ -678,6 +744,17 @@ def _tick(start_tasks: bool) -> dict:
                 rd["stage"] = stages.advance(run)
             except wave.WaveError as exc:
                 rd["stage_error"] = str(exc)[:300]
+            except Exception as exc:                      # noqa: BLE001
+                # One run's stage that cannot complete is that run's, never the
+                # pass's: before this only ``wave.WaveError`` was caught, and a
+                # ``CalledProcessError`` from a git refusal (a member worktree
+                # whose branch already existed) escaped ``tick``, so every run
+                # after it in ``runs_oldest_first`` was skipped for that pass
+                # with no stage and no word (measured 2026-12-06). The run is
+                # named here and its members are still held or reported by the
+                # stall pass below; nothing is started or finalized on its behalf.
+                rd["stage_error"] = f"{type(exc).__name__}: {str(exc)[:280]}"
+                wave.record(run, "stage_failed", why=rd["stage_error"][:280])
         ev = wave.observe(run)
         rd["events"] = ev
         for e in ev:
@@ -1155,19 +1232,63 @@ def _holds(state: dict, now: float, lim: dict | None = None) -> dict:
 def model_holds() -> dict:
     """The holds the tick currently keeps, straight from its state on disk
     ({} when there are none). The starter reads this: a member never starts
-    on a held model, and ``wave status`` shows the holds beside the runs."""
+    on a held model, and ``wave status`` shows the holds beside the runs.
+
+    A file that cannot be parsed answers ``{}`` -- but ``holds_unknown()``
+    then says so, and ``held`` refuses every model on it. Reading is left
+    alone here on purpose: a reader never moves a file aside (only the
+    tick's own ``_load``, which is about to overwrite it and always saves,
+    quarantines), so ``wave status`` cannot shift state as a side effect of
+    being called. The fail-closed pair is ``holds_unknown()`` -- non-empty
+    there means no model is free -- and ``held`` reads it before answering.
+    """
     try:
         return json.loads(_state_file().read_text()).get("model_holds") or {}
     except (OSError, ValueError):
         return {}
 
 
+def holds_unknown() -> str:
+    """Where the holds went if they cannot be read, else "".
+
+    Non-empty means the state file exists but could not be parsed and was not
+    rebuilt: what it held is not known, so no model may be called free. The
+    answer is the byte copy's path, or the state file's, for the report.
+    """
+    p = _state_file()
+    try:
+        st = json.loads(p.read_text())
+    except FileNotFoundError:
+        return ""                       # nothing was ever stored: no holds
+    except (OSError, ValueError):
+        return str(p)                   # there was a file and it is unreadable
+    if isinstance(st, dict) and st.get("holds_unknown"):
+        return str(st["holds_unknown"])
+    return ""
+
+
 def held(model: str, holds: dict | None = None) -> str | None:
     """Why ``model`` is held (its kind), or None. A model with no name in the
-    task is never held: an empty model cannot be told apart across tasks."""
+    task is never held: an empty model cannot be told apart across tasks.
+
+    Fails CLOSED: when the holds are unknown, no model is free, and the
+    answer says why. A state file that does not parse holds EVERY named
+    model with the kind ``holds-unknown``: the tick cannot say which models
+    the last pass held, and answering None there is the fail-open the torn
+    file caused -- a held model started again on the very pass that lost the
+    hold (how one torn write re-armed the endpoint a mass failure had
+    already been recorded against). The next tick re-earns the true holds
+    from the members' own logs (``_holds`` reads them from disk) and writes
+    a fresh state, which clears this.
+    """
     if not model:
         return None
-    h = holds if holds is not None else model_holds()
+    if holds is None:
+        h = model_holds()
+        if not h and holds_unknown():
+            return HOLD_UNKNOWN
+    else:
+        h = holds
     row = h.get(model)
     return row.get("kind") if row else None
 
