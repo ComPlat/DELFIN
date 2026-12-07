@@ -31,7 +31,8 @@ except ImportError:  # pragma: no cover
     HAS_WIDGETS = False
 
 from delfin.analysis.results_overview import (
-    METRICS, build_table, coordinates_page_lines, format_value, formula_to_latex, get_smiles, initial_xyz_png_bytes, list_calculations, list_rss_pngs, molecular_formula, optimized_3d_png_bytes, rss_plot_pdf_bytes, smiles_png_bytes, sort_table)
+    METRICS, build_table, coordinates_page_lines, format_value, formula_to_latex, get_smiles, initial_xyz_png_bytes, list_calculations, list_rss_pngs, molecular_formula, optimized_3d_png_bytes, rss_plot_pdf_bytes, smiles_png_bytes, sort_table,
+    state_geometries)
 
 
 def RO_CARD_H(title: str, hint: str = "") -> str:
@@ -113,6 +114,30 @@ def rows_to_markdownish(columns: List[dict], rows: List[dict],
         f"</tr></thead>"
         f"<tbody>{''.join(body_rows)}</tbody></table></div>"
     )
+
+
+def _smiles_from_coordinates(block: str):
+    """SMILES for a coordinate block in the printed text form.
+
+    A redox stage's geometry is no longer a file of its own by the time
+    the exporter sees it, so the atom list is rebuilt here and handed to
+    the same derivation initial.xyz uses.  None when nothing parses or
+    RDKit cannot derive one.
+    """
+    atoms = []
+    for line in block.splitlines():
+        parts = line.split()
+        if len(parts) < 4:
+            continue
+        try:
+            atoms.append((parts[0].capitalize(), float(parts[1]),
+                          float(parts[2]), float(parts[3])))
+        except ValueError:
+            continue
+    if not atoms:
+        return None
+    from delfin.analysis.results_overview import _smiles_from_atoms
+    return _smiles_from_atoms(atoms)
 
 
 def latex_smiles_block(smiles: str, escape, step: int = 50) -> str:
@@ -1071,6 +1096,30 @@ class ResultsOverviewPanel:
                     lines.append(r"\textbf{Initial coordinates (initial.xyz):}\\")
                     lines.append(r"\begin{verbatim}")
                     lines.extend(coords)
+                    lines.append(r"\end{verbatim}")
+                # Every redox stage with its own geometry and SMILES:
+                # DELFIN writes ox_step_1 / red_step_1..3 as ORCA inputs,
+                # and a published figure set needs the structure of each
+                # state, not only of S0.
+                for state in state_geometries(row["path"]):
+                    stage = state["stage"]
+                    if stage == "S0":
+                        continue  # already printed above
+                    lines.append(r"\par\bigskip")
+                    lines.append(r"\textbf{State " + self._tex_escape(stage)
+                                 + r":}\\")
+                    state_smiles = _smiles_from_coordinates(state["xyz"])
+                    if state_smiles:
+                        lines.append(r"\textbf{SMILES:}\\")
+                        # \texttt only needs the brace-like specials
+                        # escaped; a backslash in a SMILES is a bond
+                        # direction, not a TeX command, so \textbackslash{}
+                        # is what should reach the page.
+                        lines.append(latex_smiles_block(
+                            state_smiles, self._tex_escape))
+                    lines.append(r"\textbf{Coordinates:}\\")
+                    lines.append(r"\begin{verbatim}")
+                    lines.extend(state["xyz"].splitlines())
                     lines.append(r"\end{verbatim}")
             lines.append(r"\newpage")
         lines.append(r"\end{document}")

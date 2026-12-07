@@ -192,12 +192,24 @@ def _smiles_from_3d(calc_dir: str):
       -2).  None if RDKit is absent or no ordering is valid for any
       charge in the sweep.
     """
+    atoms = _parse_xyz(calc_dir)
+    if not atoms:
+        return None
+    return _smiles_from_atoms(atoms)
+
+
+def _smiles_from_atoms(atoms):
+    """SMILES for one atom list [(symbol, x, y, z), ...].
+
+    The body of :func:`_smiles_from_3d`, split out so a redox stage read
+    from its own ``<stage>.inp`` can be derived the same way as
+    initial.xyz.  ``None`` when RDKit is absent or no derivation works.
+    """
     try:
         from rdkit import Chem
         from rdkit.Chem import rdDetermineBonds
     except ImportError:
         return None
-    atoms = _parse_xyz(calc_dir)
     if not atoms:
         return None
     sym = [a[0] for a in atoms]
@@ -2035,6 +2047,78 @@ def coordinates_page_lines(calc_dir: str) -> Optional[List[str]]:
     for sym, x, y, z in atoms:
         lines.append(f"{sym:<3s} {x:>14.8f} {y:>14.8f} {z:>14.8f}")
     return lines
+
+
+# The redox stages DELFIN writes into a calculation folder as
+# <stage>.inp, an ORCA input whose xyz block carries the optimised
+# geometry.  S0 is not a stage file: its geometry is initial.xyz.
+_STATE_STAGES = ("ox_step_1", "red_step_1", "red_step_2", "red_step_3")
+
+
+def _parse_orca_inp_xyz(path: str):
+    """Atoms of an ORCA input's ``* xyz <charge> <mult>`` block.
+
+    Returns [(symbol, x, y, z), ...] or None.  The per-atom trailing
+    fields an ORCA input may carry (``NewGTO "def2-TZVP" end``) are
+    ignored: only the first four columns are read.
+    """
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            lines = fh.read().splitlines()
+    except OSError:
+        return None
+    start = None
+    for i, line in enumerate(lines):
+        stripped = line.strip()
+        if stripped.startswith("*") and "xyz" in stripped:
+            start = i + 1
+            break
+    if start is None:
+        return None
+    atoms = []
+    for line in lines[start:]:
+        stripped = line.strip()
+        if stripped.startswith("*"):
+            break
+        parts = stripped.split()
+        if len(parts) < 4:
+            continue
+        try:
+            atoms.append((parts[0].capitalize(), float(parts[1]),
+                          float(parts[2]), float(parts[3])))
+        except ValueError:
+            continue
+    return atoms or None
+
+
+def state_geometries(calc_dir: str) -> List[Dict[str, str]]:
+    """Geometry of every redox stage the calculation holds.
+
+    One entry per stage with a readable geometry, in the order DELFIN
+    numbers its states: ``S0`` (initial.xyz), then ``ox_step_1``,
+    ``red_step_1``, ``red_step_2``, ``red_step_3``.  Each entry is
+    ``{"stage": <name>, "xyz": <block>}``, the block in the same plain
+    numeric text :func:`coordinates_page_lines` produces so a reader can
+    paste it straight into an ORCA input.
+
+    Empty list when the folder holds neither initial.xyz nor a stage.
+    """
+    entries: List[Dict[str, str]] = []
+    for stage in ("S0",) + _STATE_STAGES:
+        if stage == "S0":
+            atoms = _parse_xyz(calc_dir)
+        else:
+            atoms = _parse_orca_inp_xyz(
+                os.path.join(calc_dir, stage + ".inp"))
+        if not atoms:
+            continue
+        entries.append({
+            "stage": stage,
+            "xyz": "\n".join(
+                f"{sym:<3s} {x:>14.8f} {y:>14.8f} {z:>14.8f}"
+                for sym, x, y, z in atoms),
+        })
+    return entries
 
 
 def format_value(value: Any) -> str:
