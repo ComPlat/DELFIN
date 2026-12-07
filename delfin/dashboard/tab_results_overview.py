@@ -115,6 +115,30 @@ def rows_to_markdownish(columns: List[dict], rows: List[dict],
     )
 
 
+def latex_smiles_block(smiles: str, escape, step: int = 50) -> str:
+    r"""A \texttt block that really wraps, for any SMILES length.
+
+    ``\texttt`` never breaks a line. Neither does ``\allowbreak`` inside
+    it (measured on a 180-char SMILES: two Overfull \hbox of 91 pt
+    remained), and ``\\`` is illegal inside \texttt ("there is no line
+    here to end") -- the previous 60-char join did exactly that and ran
+    off the page.
+
+    So the text is split into explicit ``\texttt`` lines. The split runs
+    on the RAW smiles, so a TeX escape such as ``\#`` is never cut in
+    half. ``escape`` is the caller's TeX escaper.
+
+    Returns the block including the surrounding ``quote`` environment.
+    """
+    if not smiles:
+        return ""
+    chunks = [escape(smiles[i:i + step])
+              for i in range(0, len(smiles), step)]
+    return (r"\begin{quote}\texttt{"
+            + r"}\\ \texttt{".join(chunks)
+            + r"}\end{quote}")
+
+
 class ResultsOverviewPanel:
     """Multi-select calculations x multi-select quantities -> table + PNGs."""
 
@@ -1040,13 +1064,8 @@ class ResultsOverviewPanel:
                 lines.append(r"\par\bigskip")
                 if smiles:
                     lines.append(r"\textbf{SMILES:}\\")
-                    # \texttt never breaks a line: a long SMILES runs off
-                    # the page. \seqsplit breaks anywhere; the babel-safe
-                    # package set is already loaded by the export preamble.
-                    wrapped = r"\\ ".join(self._tex_escape(smiles[i:i+60])
-                                          for i in range(0, len(smiles), 60))
-                    lines.append(r"\begin{quote}\texttt{" + wrapped
-                                 + r"}\end{quote}")
+                    lines.append(latex_smiles_block(
+                        smiles, self._tex_escape))
                 coords = coordinates_page_lines(row["path"])
                 if coords:
                     lines.append(r"\textbf{Initial coordinates (initial.xyz):}\\")

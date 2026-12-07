@@ -70,3 +70,73 @@ def _first_metal_calc():
                 os.path.join(path, "initial.xyz")):
             return path
     return None
+
+
+import os
+import shutil
+import subprocess
+import tempfile
+
+import pytest
+
+
+def test_a_long_smiles_wraps_in_the_latex_details_page():
+    r"""\texttt never breaks: the block must split it into real lines.
+
+    Regression: the emitted source joined 60-char pieces with ``\\``,
+    which is illegal inside \texttt ("there is no line here to end"),
+    and \allowbreak did not break either (measured: two Overfull \hbox
+    of 91 pt on a real export). Splitting on the RAW smiles also keeps a
+    TeX escape such as ``\#`` in one piece.
+    """
+    smiles = "C" * 180
+    block = tab.latex_smiles_block(
+        smiles, tab.ResultsOverviewPanel._tex_escape)
+
+    assert block.count(r"\texttt{") == 4          # 180 / 50 -> 4 lines
+    for part in block.split(r"\texttt{")[1:]:
+        body = part.split("}")[0]
+        assert "\\\\" not in body, "a \\ inside \\texttt is illegal"
+    assert block.count("C") == 180                # nothing lost, doubled
+
+
+def test_a_tex_escape_sequence_is_not_cut_in_half():
+    """A SMILES with a TeX special keeps the escape in one piece."""
+    smiles = "C" * 49 + "#" + "C" * 20
+    block = tab.latex_smiles_block(
+        smiles, tab.ResultsOverviewPanel._tex_escape)
+    assert r"\#" in block
+    assert "\\\n#" not in block
+
+
+def test_a_long_smiles_leaves_no_overfull_line(tmp_path):
+    """The arbiter: pdflatex must report no Overfull \hbox."""
+    if shutil.which("pdflatex") is None:
+        pytest.skip("pdflatex not available in this environment")
+
+    block = tab.latex_smiles_block(
+        "C" * 180, tab.ResultsOverviewPanel._tex_escape)
+    tex = "\n".join([
+        r"\documentclass[a4paper]{article}",
+        r"\usepackage[margin=2cm]{geometry}",
+        r"\begin{document}",
+        r"\textbf{SMILES:}\\",
+        block,
+        r"\end{document}",
+    ])
+    env = dict(os.environ)
+    texmf = tempfile.mkdtemp(prefix="texmf_")
+    os.makedirs(os.path.join(texmf, "web2c"), exist_ok=True)
+    for var in ("TEXMFHOME", "TEXMFVAR", "VARTEXMF"):
+        env[var] = texmf
+    with tempfile.TemporaryDirectory() as td:
+        with open(os.path.join(td, "doc.tex"), "w", encoding="utf-8") as fh:
+            fh.write(tex)
+        proc = subprocess.run(
+            ["pdflatex", "-interaction=nonstopmode", "doc.tex"],
+            cwd=td, capture_output=True, timeout=300, env=env)
+        log_path = os.path.join(td, "doc.log")
+        log = (open(log_path, errors="replace").read()
+               if os.path.exists(log_path) else "")
+    assert proc.returncode == 0, log[-800:]
+    assert "Overfull \\hbox" not in log, log[-800:]
