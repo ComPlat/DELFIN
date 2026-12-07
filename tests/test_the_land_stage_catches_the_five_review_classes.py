@@ -181,11 +181,15 @@ def test_a_guard_that_fails_closed_is_not_refused(repo):
     """The control: the SAME handler shape, re-raising instead of allowing.
 
     This is the assertion that can fail: ``raise`` and ``return True`` differ in
-    one statement, and only one of them is the defect.
+    one statement, and only one of them is the defect. The class must also have
+    been MEASURED -- on the base the finding is absent because nothing reads an
+    ``except`` body at all, so asserting only its absence was green there for
+    the wrong reason.
     """
     _clean_bundle(repo)
-    findings = _findings(repo)
-    assert not [f for f in findings if "fails OPEN" in f], findings
+    result = _result(repo)
+    assert not [f for f in result.get("findings") or [] if "fails OPEN" in f], result["findings"]
+    _measured(result, "fail_open")
 
 
 # -- 3. a test that proves nothing -------------------------------------------

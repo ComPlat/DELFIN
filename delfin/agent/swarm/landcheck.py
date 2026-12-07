@@ -630,10 +630,24 @@ def worktree_of_tree(repo, tree: str, dest, parents=()) -> None:
     own checkout sees 121 -- on a merged tree BYTE-IDENTICAL to the branch
     (``git rev-parse HEAD^{tree}`` both ``5beaf059``). That is a finding about
     the harness reported as a failure only the bundle has, the one direction
-    this gate must never get wrong. With the real parents the worktree's log is
-    the branch's log, which is what CI checks out.
+    this gate must never get wrong.
+
+    When the merged tree IS the tree of one of the parents -- the common case,
+    a bundle that merges into current main without touching the same lines --
+    that parent's own commit is checked out rather than a manufactured one. It
+    is the commit CI will check out, so its history is the history the tests
+    read, with no object made up by this gate in the loop. Only a genuinely
+    combined tree needs a commit of its own, and that one names both parents.
     """
     from delfin.agent import safe_git
+    for parent in parents:
+        if not parent:
+            continue
+        own = safe_git.run(["rev-parse", f"{parent}^{{tree}}"], str(repo),
+                           text=True, timeout=60)
+        if own.returncode == 0 and (own.stdout or "").strip() == tree:
+            worktree_of_ref(repo, parent, dest)
+            return
     worktree_of_ref(repo, commit_of_tree(repo, tree, parents), dest)
 
 
