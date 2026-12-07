@@ -33,6 +33,7 @@ Final state: commit c6aecb48a, SLURM dev_cpu run rc=0, 21 passed, 0 failed
 
 - control: tests/test_gibbs_profile_types_round_trip_and_standard_state.py, tests/test_an_orca_steps_energy_is_not_its_gibbs_energy.py -- job 9293757, 13 passed.
 - package tests: the three files above plus the contract test -- jobs 9294089 (red), 9294235 (red), 9294461 (red), 9294655 (red), 9294730 (green, 21/0).
+- verify-gate rerun at HEAD 52cfb5435 (one commit after c6aecb48a, only PR.md + realrun.json added): job 9294819, rc=0, 21 passed, 0 failed, zero FAILED lines -- scratch/slurm-run6/summary_9294819.json. The login-node refusal the automatic check raised (exit 2 from the cage, no tests run) is answered by this SLURM run.
 - repository-wide suites: NOT run -- the wave forbids running the full suite on the login node, and no lander runs in this wave; the orchestrator's landing gate runs the full suite on SLURM (rule 14 satisfied by naming it here rather than skipping it silently).
 
 ## Test-config changes
