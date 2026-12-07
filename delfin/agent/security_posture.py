@@ -205,13 +205,20 @@ def _credentials() -> Layer:
     except Exception as exc:                     # noqa: BLE001
         kr = {"usable": False, "backend": "",
               "reason": f"{type(exc).__name__}: {exc}"}
-    guard = ""
+    guard = ("whether this process is protected from its own commands was "
+             "not checked")
     try:
         from . import process_guard
-        guard = ("this process is not dumpable" if process_guard.is_protected()
-                 else "this process is readable by its own commands")
+        if process_guard.is_protected():
+            guard = "this process is not dumpable"
+        else:
+            guard = "this process is readable by its own commands"
     except Exception:                            # noqa: BLE001
-        guard = "the process guard could not be read"
+        # Fail closed in what it reports: the previous wording ("could not
+        # be read") read as "not verified", and a reader then took the
+        # credential line as fully checked. Claim nothing instead.
+        guard = ("whether this process is protected from its own commands "
+                 "could not be checked")
     if kr.get("usable"):
         return Layer("credentials", "credential isolation", ACTIVE,
                      f"{kr.get('backend') or 'a keyring backend'}; {guard}")
@@ -448,6 +455,9 @@ def unattended_here(*, force: bool = False) -> bool:
         import sys
         return not sys.stdin.isatty()
     except Exception:                            # noqa: BLE001
+        # best-effort: this only widens which starts are called unattended,
+        # and more unattended checks (start_refusal, the posture probes) can
+        # only refuse more; a write/command decision is never answered here.
         return True
 
 
