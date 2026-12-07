@@ -1689,10 +1689,6 @@ def main(argv: list[str] | None = None) -> int:
         return _run_stop_subcommand(arg_list[1:])
     if arg_list and arg_list[0] == "co2":
         return _run_co2_subcommand(arg_list[1:])
-    if arg_list and arg_list[0] == "gibbs-profile":
-        from delfin.gibbs_profile.cli import main as _gibbs_profile_main
-
-        return _gibbs_profile_main(arg_list[1:])
     if arg_list and arg_list[0] == "run_orca":
         return _run_run_orca_subcommand(arg_list[1:])
     # ---- Parse flags first; --help/--version handled by argparse automatically ----
