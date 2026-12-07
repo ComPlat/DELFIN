@@ -5,14 +5,20 @@ Subcommand groups:
 - ``fixtures`` -- the private fixture store for real ORCA output,
   delegated to :mod:`delfin.fixtures_store` (LICENSE_GUARD.md, rule
   family 3).
-- ``precheck`` -- the project-wide pins a PR would trip in CI.
-- ``map`` -- the read-only structural map of the agent core.
+- ``precheck`` -- the project-wide pins a pull request would trip in CI,
+  delegated to :mod:`delfin.dev_precheck`.
+- ``map`` -- the read-only structural map of the agent core and the
+  generated tables of ``docs/ARCHITECTURE_CORE.md``, delegated to
+  :mod:`delfin.agent.dev_map`.
 - ``dup`` -- the duplication census, printed or re-recorded. Deliberately
   NOT a RATCHET-MAINTENANCE shortcut: ``--write`` re-records the fixture,
   which is how a merge legitimately lowers the number, and the same act is
   what would erase a new duplicate from the record. The test tells the two
   apart by running on the branch's own tree; see
   ``tests/test_the_duplication_census_freezes_its_number.py``.
+- ``imports`` -- the import-time module graph of ``delfin/``, its cycles
+  and the cycle ratchet they are pinned against, delegated to
+  :mod:`delfin.agent.import_map_cli`.
 """
 from __future__ import annotations
 
@@ -42,10 +48,15 @@ def main(argv: list[str] | None = None) -> int:
         "generated tables of docs/ARCHITECTURE_CORE.md "
         "(see delfin-dev map --help)",
     )
-    sub.add_parser(
         "dup", add_help=False,     # `delfin-dev dup --help` is dup_census's own
         help="duplication census: clone clusters, same-purpose families "
         "and provider forks (see delfin-dev dup --help)",
+    )
+    sub.add_parser(
+        "imports", add_help=False,  # `--help` is import_map_cli's own
+        help="import-time module graph of delfin/, its cycles and the "
+        "cycle ratchet they are pinned against "
+        "(see delfin-dev imports --help)",
     )
     args, rest = parser.parse_known_args(argv)
     if args.group == "fixtures":
@@ -64,6 +75,10 @@ def main(argv: list[str] | None = None) -> int:
         from delfin.agent.dup_census import main as dup_main
 
         return dup_main(rest)
+    if args.group == "imports":
+        from delfin.agent.import_map_cli import main as imports_main
+
+        return imports_main(rest)
     parser.error(f"unknown group {args.group!r}")
     return 2
 
