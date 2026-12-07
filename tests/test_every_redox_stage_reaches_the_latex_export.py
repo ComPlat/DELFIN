@@ -1,38 +1,55 @@
 """Every redox stage reaches the LaTeX export with SMILES and coordinates.
 
-DELFIN writes ox_step_1 / red_step_1..3 as ORCA inputs next to
-initial.xyz; the published figure set needs the structure of each state,
-not only of S0.  These tests pin the two halves: the parser that reads a
-stage's coordinates, and the SMILES derivation that runs on them.
+DELFIN writes ox_step_N / red_step_N next to initial.xyz; the published
+figure set needs the structure of each state, not only of S0. These tests
+pin the two halves: the parser that reads a stage's coordinates, and the
+SMILES derivation that runs on them.
+
+Input: an anonymised stand-in run built by
+``tests/fixtures/results_overview/stand_in_run.py``, whose stage ``.inp``
+and ``.xyz`` deliberately differ (see that module). It used to be the first
+folder under a colleague's cluster home that carried the stage -- so on any
+other machine these tests returned early and proved nothing, and the
+repository's personal-data invariant refused the path. ``DELFIN_TEST_CALC_DIR``
+is still honoured for a developer with real data, but it is no longer a
+precondition for running anything.
 """
 
 import os
+import sys
+
+import pytest
 
 from delfin.analysis import results_overview as ro
 
-CALC_ROOT = os.environ.get("DELFIN_TEST_CALC_DIR",
-                           "/pfs/data6/home/ka/ka_ibcs/ka_xn0397/calc")
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "fixtures",
+                                "results_overview"))
+import stand_in_run as fixture  # noqa: E402
 
 
-def _calc_with(stage, name_root=None):
-    """First calc folder that carries *stage*.inp, or None."""
-    if not os.path.isdir(CALC_ROOT):
-        return None
-    for name in sorted(os.listdir(CALC_ROOT)):
-        path = os.path.join(CALC_ROOT, name)
-        if not os.path.isdir(path):
-            continue
-        if name_root and not name.startswith(name_root):
-            continue
-        if os.path.exists(os.path.join(path, stage + ".inp")):
-            return path
-    return None
+@pytest.fixture()
+def calc(tmp_path):
+    """A stand-in run with an oxidised and a reduced stage.
+
+    Built per test in ``tmp_path`` so nothing is shared and nothing is
+    committed as a large blob. ``DELFIN_TEST_CALC_DIR`` overrides it when a
+    developer points at real data.
+    """
+    override = os.environ.get("DELFIN_TEST_CALC_DIR")
+    if override and os.path.isdir(override):
+        for name in sorted(os.listdir(override)):
+            path = os.path.join(override, name)
+            if os.path.isdir(path) and os.path.exists(
+                    os.path.join(path, "ox_step_1.inp")):
+                return path
+    root = fixture.build_run(str(tmp_path / "run"))
+    # A reduced stage too: the tests below name red_step_1 and red_step_2.
+    for stage in ("red_step_1", "red_step_2"):
+        fixture.add_stage(root, stage)
+    return root
 
 
-def test_a_stage_input_yields_its_coordinates():
-    calc = _calc_with("ox_step_1")
-    if calc is None:
-        return
+def test_a_stage_input_yields_its_coordinates(calc):
     atoms = ro._parse_orca_inp_xyz(os.path.join(calc, "ox_step_1.inp"))
     assert atoms, "no atoms parsed from ox_step_1.inp"
     assert len(atoms) >= 3
@@ -41,10 +58,7 @@ def test_a_stage_input_yields_its_coordinates():
     assert all(isinstance(v, float) for v in (x, y, z))
 
 
-def test_every_stage_of_a_calc_is_listed_with_its_geometry():
-    calc = _calc_with("red_step_2")
-    if calc is None:
-        return
+def test_every_stage_of_a_calc_is_listed_with_its_geometry(calc):
     states = ro.state_geometries(calc)
     names = [s["stage"] for s in states]
     assert names[0] == "S0", "S0 must come first"
@@ -54,11 +68,8 @@ def test_every_stage_of_a_calc_is_listed_with_its_geometry():
         assert state["xyz"].count("\n") >= 1
 
 
-def test_initial_xyz_and_s0_agree():
+def test_initial_xyz_and_s0_agree(calc):
     """S0 is initial.xyz: the same atom count must come out."""
-    calc = _calc_with("ox_step_1")
-    if calc is None:
-        return
     states = {s["stage"]: s for s in ro.state_geometries(calc)}
     assert "S0" in states
     initial = ro.coordinates_page_lines(calc)
@@ -66,10 +77,7 @@ def test_initial_xyz_and_s0_agree():
     assert len(states["S0"]["xyz"].splitlines()) == len(initial)
 
 
-def test_a_stage_geometry_derives_a_smiles():
-    calc = _calc_with("ox_step_1")
-    if calc is None:
-        return
+def test_a_stage_geometry_derives_a_smiles(calc):
     atoms = ro._parse_orca_inp_xyz(os.path.join(calc, "ox_step_1.inp"))
     smiles = ro._smiles_from_atoms(atoms)
     assert smiles, "no SMILES derived for the oxidised stage"
@@ -77,12 +85,8 @@ def test_a_stage_geometry_derives_a_smiles():
     assert smiles.count("[") <= 20, smiles
 
 
-def test_the_latex_export_carries_a_state_block_per_stage(tmp_path):
+def test_the_latex_export_carries_a_state_block_per_stage(calc, tmp_path):
     from delfin.dashboard import tab_results_overview as tab
-
-    calc = _calc_with("red_step_1")
-    if calc is None:
-        return
 
     class _Ctx:
         archive_dir = str(tmp_path / "no_archive")
@@ -93,22 +97,27 @@ def test_the_latex_export_carries_a_state_block_per_stage(tmp_path):
     panel._on_rescan()
     options = list(panel._calc_select.options)
     wanted = [o for o in options if o[1] == calc]
-    if not wanted:
-        return
+    assert wanted, f"the stand-in run is not listed: {options[:5]}"
     panel._calc_select._trait_values["value"] = (calc,)
     metrics = list(panel._metric_select.options)
     panel._metric_select._trait_values["value"] = tuple(
         x[1] for x in metrics[:3])
     panel._on_build()
-    if panel._table is None:
-        return
+    assert panel._table is not None, "no table built for the stand-in run"
     panel._show_details._trait_values["value"] = True
 
+    # The "Show stages" selector GOVERNS the export: this is the behaviour
+    # the package promises. Pin it in both directions -- a selected stage
+    # must appear and an unselected one must not -- because an export that
+    # ignored the selector would still show the selected stages and look
+    # right.
+    panel._stage_select._trait_values["value"] = ("initial", "ox_step_1",
+                                                 "red_step_1")
     tex = panel._latex_bytes().decode("utf-8")
-    states = [s["stage"] for s in tab.state_geometries(calc) if s["stage"] != "S0"]
-    assert states, "fixture calc has no redox stage"
-    for stage in states:
-        # _tex_escape writes the underscores escaped
+    for stage in ("ox_step_1", "red_step_1"):
         escaped = stage.replace("_", r"\_")
         assert r"\textbf{State " + escaped in tex, f"{stage} missing"
-    assert tex.count(r"\textbf{Coordinates:}") >= len(states)
+    assert r"\textbf{State red\_step\_2" not in tex, (
+        "an unselected stage reached the export: the selector is not honoured")
+    # Every stage it did print carries its coordinates, not just a heading.
+    assert tex.count(r"\textbf{Coordinates:}") >= 2

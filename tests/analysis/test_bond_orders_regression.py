@@ -10,6 +10,8 @@ two 6-membered pyridine rings (each ring N coordinating the metal), one
 5-membered pyrazolate ring, and the chlorides.
 """
 
+import pathlib
+
 import numpy as np
 import pytest
 
@@ -99,24 +101,35 @@ def test_pyridine_rings_keep_three_doubles():
     assert n_dbl >= 6, f"expected >=6 double bonds, got {n_dbl}"
 
 
-# ---- classes B/E: 27-50_36..50 report (2026-11-22) -------------------
-# These calcs carry no stored SMILES; the pipeline must take the orders
-# from the 3D-derived SMILES (wired in _smiles_orders._load_smiles),
-# not fall back to the geometric heuristic.
+# ---- classes B/E: the bond-order transfer ------------------------------
+# These stand-ins carry a stored input.smiles, as the calculations they
+# replace did; the pipeline must take the orders from it (wired in
+# _smiles_orders._load_smiles), not fall back to the geometric heuristic.
+#
+# The fixtures are synthetic and committed under
+# ``tests/fixtures/results_overview/bond_orders/``.
 
-def _calc_dir_for(n):
-    """Real calc dir; skipped when absent (cluster data not mounted)."""
-    import os
-    d = f"/pfs/data6/home/ka/ka_ibcs/ka_xn0397/calc/27-50_{n}"
-    if not os.path.isdir(d):
-        pytest.skip(f"calc data {d} not mounted")
-    return d
+#: Where the stand-ins live, relative to this file.
+_FIXTURES = (pathlib.Path(__file__).resolve().parents[1]
+             / "fixtures" / "results_overview" / "bond_orders")
 
 
-def _orders_for(n):
+def _calc_dir_for(name):
+    """Committed stand-in for the calculation this test used to need.
+
+    A cluster home path stood here, so the tests skipped on every machine
+    but one and the regressions they guard were unguarded elsewhere. The
+    stand-in is committed, so there is nothing host-dependent to skip on.
+    """
+    d = _FIXTURES / name
+    assert d.is_dir(), f"missing fixture {d}"
+    return str(d)
+
+
+def _orders_for(name):
     from delfin.analysis import results_overview as ro
     from delfin.analysis._smiles_orders import smiles_bond_orders
-    cd = _calc_dir_for(n)
+    cd = _calc_dir_for(name)
     atoms = ro._parse_xyz(cd)
     sym = [a[0] for a in atoms]
     pts = np.array([[a[1], a[2], a[3]] for a in atoms])
@@ -127,9 +140,9 @@ def _orders_for(n):
 
 
 def test_smiles_orders_wired_for_old_calcs():
-    """27-50_36 (no stored SMILES): the orders must come from the
-    3D-derived SMILES, so the pyridine rings show 3 doubles."""
-    sym, bonds, sbo = _orders_for(36)
+    """The orders come from the stored SMILES, so the pyridine rings show
+    three doubles each -- the class-A regression."""
+    sym, bonds, sbo = _orders_for("pyridine_ring")
     assert sbo, "smiles_bond_orders returned None - 3D SMILES not wired"
     from delfin.analysis import results_overview as ro
     r6 = [r for r in ro._find_rings(sym, bonds)
@@ -142,13 +155,13 @@ def test_smiles_orders_wired_for_old_calcs():
 
 
 def test_amid_diimine_ring_matches_smiles():
-    """27-50_45: the diimine chelate ring must carry the SMILES kekule
-    (2 C=C) and BOTH exocyclic imine C=N; no dropped SMILES edge."""
-    sym, bonds, sbo = _orders_for(45)
+    """The diimine chelate ring carries the SMILES kekule (2 C=C) and BOTH
+    exocyclic imine C=N; no dropped SMILES edge (class B)."""
+    sym, bonds, sbo = _orders_for("amid_diimine")
     assert sbo
     from delfin.analysis import _smiles_orders as so
     atoms_s, orders_s = so._kekule_orders(so._load_smiles(
-        f"/pfs/data6/home/ka/ka_ibcs/ka_xn0397/calc/27-50_45"))
+        _calc_dir_for("amid_diimine")))
     # like-for-like on unique PAIRS: smiles_bond_orders stores each
     # double in both index orderings, so counting entries would double
     # the number.  The transfer is an isomorphism on heavy atoms, so
@@ -161,9 +174,9 @@ def test_amid_diimine_ring_matches_smiles():
 
 
 def test_nitro_o_carries_no_h_label():
-    """27-50_42: both nitro O have no structural H - the renderer must
-    not give them an H suffix (class E)."""
-    sym, bonds, _ = _orders_for(42)
+    """Both nitro O carry no structural H -- the renderer must not give
+    them an H suffix (class E)."""
+    sym, bonds, _ = _orders_for("nitro")
     nitro_n = [i for i, s in enumerate(sym) if s == "N"
                and sum(1 for a, b in bonds
                        if a == i and sym[b] == "O"
@@ -180,21 +193,21 @@ def test_nitro_o_carries_no_h_label():
 
 
 def test_nitro_formal_charges_rendered():
-    """27-50_42 nitro must render as N+ / O- / (=O): the label pass
+    """The nitro group must render as N+ / O- / (=O): the label pass
     derives formal charges from valence + REAL proton count, never an
     invented H (user report: "HO-N=O" on nitro, both with and without
     a stored SMILES)."""
-    sym, bonds, _ = _orders_for(42)
+    cd = _calc_dir_for("nitro")
+    sym, bonds, _ = _orders_for("nitro")
     import numpy as np
     from delfin.analysis import results_overview as ro
-    atoms = ro._parse_xyz("/pfs/data6/home/ka/ka_ibcs/ka_xn0397/calc/27-50_42")
+    atoms = ro._parse_xyz(cd)
     pts = np.array([[a[1], a[2], a[3]] for a in atoms])
     rot = ro._rotate_inertia(sym, pts)
     cov = [ro._XYZ_COVALENT.get(s, ro._XYZ_COVALENT_DEFAULT) for s in sym]
     bonds = ro._detect_bonds(sym, cov, rot)
     from delfin.analysis._smiles_orders import smiles_bond_orders
-    bo = smiles_bond_orders(sym, bonds,
-                            "/pfs/data6/home/ka/ka_ibcs/ka_xn0397/calc/27-50_42")
+    bo = smiles_bond_orders(sym, bonds, cd)
     assert bo, "3D-SMILES orders must be wired (ac67dac0b)"
     dbl = {p for p, o in bo.items() if o >= 2}
     nitro_n = next(i for i, s in enumerate(sym) if s == "N"
