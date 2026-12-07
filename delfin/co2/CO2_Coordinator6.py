@@ -25,6 +25,11 @@ import matplotlib.pyplot as plt
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from functools import partial
 from delfin import smart_recalc
+from delfin.common.units import (
+    HARTREE_TO_KCAL_MOL,
+    HARTREE_TO_KJ_MOL,
+    KCAL_TO_KJ,
+)
 
 # === Generate templates (--define) ===========================================
 def write_default_files(control_path="CONTROL.txt", co2_path="co2.xyz",
@@ -1096,12 +1101,18 @@ def plot_scan_result(datapath):
 
     data = np.loadtxt(datapath)
     distances = data[:, 0]
-    energies_kcal = data[:, 1] * 627.509  # Eh → kcal/mol
+    # One conversion for the whole tree, and it is a dE: these are electronic
+    # energies from the relaxed scan, so the axis says E and ΔE, not G.
+    energies_kj = data[:, 1] * HARTREE_TO_KJ_MOL
+    energies_kcal = data[:, 1] * HARTREE_TO_KCAL_MOL
 
     # --- absolute ---
+    # kJ/mol, matching the relative plot below and the results-overview
+    # table. It used to be kcal/mol, so the two plots of one scan disagreed
+    # on their unit by a factor 4.184.
     fig_abs, ax_abs = plt.subplots(figsize=(8, 5))
     ax_abs.plot(
-        distances, energies_kcal,
+        distances, energies_kj,
         color='#1976d2', linewidth=2.0,
         marker='o', markersize=5,
         markerfacecolor='white', markeredgecolor='#1976d2', markeredgewidth=1.2,
@@ -1109,7 +1120,7 @@ def plot_scan_result(datapath):
     _apply_common_scan_plot_style(
         ax_abs,
         "M–C distance [Å]",
-        "Energy [kcal/mol]",
+        "E_el [kJ/mol]",
         "Relaxed Surface Scan (absolute)",
     )
     fig_abs.tight_layout()
@@ -1119,10 +1130,8 @@ def plot_scan_result(datapath):
     # --- relative to the first point (typically 5 Å) ---
     ref_idx = 0
     ref_d = distances[ref_idx]
-    ref_E = energies_kcal[ref_idx]
-    rel_energies = (energies_kcal - ref_E) * 4.184  # kJ/mol, matches
-    # the results-overview table unit (kJ/mol) - user report 2026-11-21:
-    # the diagram said kcal/mol while the table said kJ/mol.
+    ref_E = energies_kj[ref_idx]
+    rel_energies = energies_kj - ref_E
 
     fig_rel, ax_rel = plt.subplots(figsize=(8, 5))
     ax_rel.plot(
@@ -1144,13 +1153,32 @@ def plot_scan_result(datapath):
     print("[OK] Plots saved: scan_absolute.png, scan_relative.png")
 
 
+def _orientation_csv_columns(csv_path) -> List[str]:
+    """The header names of an orientation-scan CSV, in file order.
+
+    Read from the file rather than assumed: the CSV gained a kJ column, and
+    an older run's CSV has only the kcal one. A plot that hard-coded the
+    column index would read the wrong number from one of the two.
+    """
+    with open(csv_path, "r", encoding="utf-8") as fh:
+        header = fh.readline().strip()
+    return [name.strip() for name in header.split(",")]
+
+
 def plot_orientation_result(csv_path, png_path):
     if not os.path.exists(csv_path):
         return
     # Use genfromtxt to handle NaN values properly
     data = np.genfromtxt(csv_path, delimiter=",", skip_header=1, filling_values=np.nan)
     ang = data[:, 0]
-    rel = data[:, 2]
+    # The plot reads the kJ column when it is there (the CSV gained it) and
+    # falls back to converting the kcal column, so a CSV written by an older
+    # run still plots in the unit the axis states.
+    names = _orientation_csv_columns(csv_path)
+    if "relative_kj_per_mol" in names:
+        rel = data[:, names.index("relative_kj_per_mol")]
+    else:
+        rel = data[:, names.index("relative_kcal_per_mol")] * KCAL_TO_KJ
 
     # Filter out NaN values for plotting
     mask = ~np.isnan(rel)
@@ -1163,8 +1191,7 @@ def plot_orientation_result(csv_path, png_path):
 
     fig_orient, ax_orient = plt.subplots(figsize=(8, 5))
     ax_orient.plot(
-        ang_valid, rel_valid * 4.184,  # kcal/mol -> kJ/mol, matches the
-        # results-overview table unit (user report 2026-11-21)
+        ang_valid, rel_valid,
         color='#1976d2', linewidth=2.0,
         marker='o', markersize=5,
         markerfacecolor='white', markeredgecolor='#1976d2', markeredgewidth=1.2,
@@ -1320,19 +1347,24 @@ def orientation_scan_at_fixed_distance(base_atoms, combined_xyz_path, co2_indice
             best_xyz = xyz_path
 
     # Save CSV
+    # The kcal column keeps its name, its position and its value, because
+    # other consumers read it; the kJ column is ADDED beside it so a plot
+    # does not have to convert (and so a reader cannot mistake which unit a
+    # column is in). Both derive from the same reference energy.
     csv_path = os.path.join("orientation_scan", "orientation_scan.csv")
     with open(csv_path, "w") as f:
-        f.write("angle_deg,energy_Eh,relative_kcal_per_mol\n")
+        f.write("angle_deg,energy_Eh,relative_kcal_per_mol,"
+                "relative_kj_per_mol\n")
         finite_energies = [(ang, E) for ang, E, _ in results if np.isfinite(E)]
         if finite_energies:
             ref = min(E for _, E in finite_energies)
             for ang, E, _ in results:
                 if np.isfinite(E):
-                    kcal = E * 627.509
-                    rel = (kcal - ref * 627.509)
-                    f.write(f"{ang},{E},{rel}\n")
+                    rel_kcal = (E - ref) * HARTREE_TO_KCAL_MOL
+                    rel_kj = (E - ref) * HARTREE_TO_KJ_MOL
+                    f.write(f"{ang},{E},{rel_kcal},{rel_kj}\n")
                 else:
-                    f.write(f"{ang},,\n")
+                    f.write(f"{ang},,,\n")
 
     plot_orientation_result(csv_path, os.path.join("orientation_scan", "orientation_relative.png"))
 

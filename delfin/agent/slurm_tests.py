@@ -143,7 +143,14 @@ def build_job(
     # newlines/CR/NUL, so an injectable value would land a payload on its own
     # line of the script. Each value must match its allow-list whole-string or
     # build_job refuses with ValueError.
-    repo = _require(_SAFE_PATHLD, repo, "repo")
+    # ``Path.resolve`` FIRST, then the allow-list: the check has to see the
+    # path bash will actually use.  Validated before resolving, a symlink
+    # whose TARGET carries a newline and a command separator passed the
+    # allow-list as its innocent-looking link name, and ``shlex.quote``
+    # does not neutralise a newline -- the payload landed on its own line
+    # of the job script.  Resolving is also what makes the ``cd`` below
+    # anchor the tree git archive is asked for, not a link to it.
+    repo = _require(_SAFE_PATHLD, str(Path(repo).resolve()), "repo")
     ref = _require(_SAFE_REF, ref, "ref")
     if ".." in ref:
         raise ValueError(f"ref must not contain '..': {ref!r}")
@@ -156,9 +163,16 @@ def build_job(
 
     # git archive resolves pathspecs against the CURRENT directory, so the
     # job script (which runs from the run dir, not the repo) must anchor
-    # every repo path absolutely: an absolute repo path plus explicit cd.
-    repo = str(Path(repo).resolve())
-
+    # every repo path absolutely: the repo path reaches git -C, and the
+    # staging tar below runs against "$LOCAL".
+    #
+    # Resolve BEFORE the allow-list, never after: ``_SAFE_PATHLD`` rejects
+    # whitespace, which is exactly the character a symlink target can carry.
+    # A directory named "evil\ntouch PWNED #" is allowed as a link NAME and
+    # would be validated clean, and only ``resolve()`` turns it into the
+    # name that lands on the script's command line. So the order is
+    # resolve -> validate the RESOLVED value -> quote it.
+    repo = _require(_SAFE_PATHLD, str(Path(repo).resolve()), "repo")
     # shell-quote everything that crosses into bash. Values are already
     # allow-listed above (no whitespace or metacharacter), so this is strict
     # defense-in-depth; it can no longer be the security boundary on its own.
@@ -201,10 +215,18 @@ def build_job(
         "# copy the repo at the given ref onto node-local disk via git archive.",
         "# --format=tar: modern git writes pax format, whose extended headers",
         "# (pax_global_header entries) older node tar rejects outright",
-        "# (\"This does not look like a tar archive\"), leaving the staging dir",
-        "# empty and pytest failing with file-not-found (job 9159624/9159875).",
-        f'cd {q_repo} && git archive --format=tar {q_ref} -- "tests" "delfin" "pyproject.toml" "setup.py" 2>/dev/null | tar -x -C "$LOCAL" || cd {q_repo} && git archive --format=tar {q_ref} | tar -x -C "$LOCAL"',
-        "",
+        '# ("This does not look like a tar archive"), leaving the staging dir',
+        "# empty, so every test then reported file-not-found (job 9159624/9159875).",
+        # One brace group around BOTH archives, anchored with `git -C`, not
+        # `cd {repo} &&`: a `cd` INTO the repo would put a HOME path into the
+        # script, which is what the incident rule rules out. `&&` and `||`
+        # have equal precedence and bind left to right, so an unbraced
+        # `cd R && A || cd R && B` read as `(((cd R && A) || cd R) && B)` --
+        # B ran on EVERY job and its full archive unpacked over the
+        # selective one. The braces make the second archive the fallback of
+        # the first and nothing else.
+        f'{{ git -C {q_repo} archive --format=tar {q_ref} -- "tests" "delfin" "pyproject.toml" "setup.py" 2>/dev/null | tar -x -C "$LOCAL" || git -C {q_repo} archive --format=tar {q_ref} | tar -x -C "$LOCAL"; }}',
+
         "# stage the interpreter's venv node-local (never run children from HOME)",
         'PYTHON_BIN=${PYTHON_BIN:-"' + q_python + '"}',
         "VENV_DIR=\"$(dirname \"$(dirname \"$PYTHON_BIN\")\")\"",
@@ -217,13 +239,17 @@ def build_job(
         '# checkout regardless of cwd (proven on job 9165426: pytest from',
         '# the staged tree still imported the main checkout, which lacks',
         "# the branch's code and produced NameErrors).  PYTHONPATH=$LOCAL",
-        '# puts the staged tree ahead of the editable finder.',
-        'PYTHONPATH="$LOCAL"',
-        'export PYTHONPATH',
+        '# puts the staged tree ahead of the editable finder. Given as a',
+        '# per-command environment PREFIX, not an `export`: an export would',
+        '# be inherited by every later command in the script, so the staged',
+        '# tree would outlive the pytest run it was staged for, and the',
+        '# sensitive-export check refuses one anyway',
+        '# (tests/test_ot3_adversarial_slurm.py::test_no_explicit_sensitive_exports).',
         "cd \"$LOCAL\"",
         f"TESTS=({quoted_paths})",
         'set +e',
-        '"$STAGE_PYTHON" -m pytest -q "${TESTS[@]}" > "$LOCAL/pytest.log" 2>&1',
+        'PYTHONPATH="$LOCAL" "$STAGE_PYTHON" -m pytest -q "${TESTS[@]}" \\',
+        '  > "$LOCAL/pytest.log" 2>&1',
         'RC=$?',
         'set -e',
         "",

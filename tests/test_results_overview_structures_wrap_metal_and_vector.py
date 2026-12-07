@@ -47,29 +47,34 @@ def test_metal_parse_fallback_never_loses_the_metal():
 
 
 def test_the_latex_3d_images_are_vector_pdfs(tmp_path):
-    import pytest
-
-    calc = _first_metal_calc()
-    if calc is None:
-        pytest.skip("no metal calc under calc_dir on this host")
+    calc = _fixture_calc(tmp_path)
     for fn in (ro.initial_xyz_png_bytes, ro.optimized_3d_png_bytes):
         pdf = fn(calc, fmt="pdf")
         assert pdf[:5] == b"%PDF-", f"{fn.__name__} ignored fmt=pdf"
         assert b"/Subtype /Image" not in pdf  # no raster XObject
 
 
-def _first_metal_calc():
+def _fixture_calc(tmp_path):
+    """An anonymised run with a metal, built per test.
+
+    This used to search a colleague's cluster home and skip when it was not
+    mounted, so the vector-PDF check ran on exactly one machine in the
+    world. ``DELFIN_TEST_CALC_DIR`` is still honoured for a developer with
+    real data.
+    """
     import os
-    calc_dir = os.environ.get("DELFIN_TEST_CALC_DIR",
-                              "/pfs/data6/home/ka/ka_ibcs/ka_xn0397/calc")
-    if not os.path.isdir(calc_dir):
-        return None
-    for name in sorted(os.listdir(calc_dir))[:60]:
-        path = os.path.join(calc_dir, name)
-        if os.path.isdir(path) and os.path.exists(
-                os.path.join(path, "initial.xyz")):
-            return path
-    return None
+
+    override = os.environ.get("DELFIN_TEST_CALC_DIR")
+    if override and os.path.isdir(override):
+        for name in sorted(os.listdir(override)):
+            path = os.path.join(override, name)
+            if os.path.isdir(path) and os.path.exists(
+                    os.path.join(path, "initial.xyz")):
+                return path
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "fixtures",
+                                    "results_overview"))
+    import stand_in_run as fixture
+    return fixture.build_run(str(tmp_path / "run"))
 
 
 import os

@@ -53,6 +53,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from ..state_file import write_json_atomic
+
 #: The request a member writes to ask the land stage for the duty. The whole
 #: content is one optional key: the selection is the stage's, not the member's.
 REQUEST_REL = "scratch/landtest.json"
@@ -245,13 +247,63 @@ def changed_paths(wt, base: str, rev: str = "HEAD") -> list[str]:
     ref for a replay of a landed branch (which is how the real branches the deep
     review refused are measured without checking them out).
     """
-    return sorted(_git(["diff", "--name-only", f"{base}...{rev}"], wt).stdout.split())
+    # ``-z``: a path with a space, a tab or a non-ASCII letter (which git
+    # quotes otherwise) is still one path. A diff git refused is not "the
+    # bundle changes nothing": every selection built on it would be empty.
+    got = _git(["diff", "--name-only", "-z", f"{base}...{rev}"], wt)
+    if got.returncode != 0:
+        raise RuntimeError(f"git diff {base}...{rev} failed: "
+                           f"{(got.stderr or '')[-200:]!r}")
+    return sorted(p for p in (got.stdout or "").split("\0") if p)
 
 
 def product_files(wt, base: str, rev: str = "HEAD") -> list[str]:
     """The ``.py`` files the bundle changes that are not tests: what it ships."""
     return [f for f in changed_paths(wt, base, rev)
             if f.endswith(".py") and not f.startswith("tests/")]
+
+
+def _sources_at(wt, rev: str, paths=None) -> dict[str, str]:
+    """``{path: source}`` of the product ``.py`` files under ``delfin/`` at ``rev``.
+
+    Read through :func:`delfin.agent.quality.rev_blobs`, the one reader of a
+    revision's files. ``paths`` narrows the set; a path that does not exist at
+    ``rev`` is simply absent.
+    """
+    from delfin.agent.quality import rev_blobs
+    want = None if paths is None else set(paths)
+    keep = lambda p: (p.startswith("delfin/") and p.endswith(".py")
+                      and "/tests/" not in p and (want is None or p in want))
+    return {p: data.decode("utf-8", "replace") for p, data in rev_blobs(wt, rev, keep)}
+
+
+def prior_art(wt, base: str, rev: str = "HEAD") -> list[dict]:
+    """The definitions main already has that the bundle's new ones resemble.
+
+    See :mod:`delfin.agent.swarm.prior_art`. A definition the bundle removes
+    from main is a move, not prior art for the one it adds.
+    """
+    from . import prior_art as pa
+    changed = [p for p in product_files(wt, base, rev) if p.startswith("delfin/")]
+    if not changed:
+        return []
+    before = _sources_at(wt, base)
+    after = _sources_at(wt, rev, changed)
+    existing: dict[str, dict] = {}
+    for path, src in before.items():
+        for q, d in pa.definitions(path, src).items():
+            existing[f"{path}::{q}"] = d
+    added: dict[str, dict] = {}
+    gone: set[str] = set()
+    for path in changed:
+        now = pa.definitions(path, after.get(path, ""))
+        was = pa.definitions(path, before.get(path, ""))
+        added.update({f"{path}::{q}": d for q, d in now.items() if q not in was})
+        gone.update(f"{path}::{q}" for q in was if q not in now)
+    # A definition the bundle deletes is not one it could have reused: a
+    # name that leaves one module and arrives in another moved, and one
+    # renamed in place was renamed.
+    return pa.candidates(added, existing, frozenset(gone))
 
 
 def added_or_changed_tests(wt, base: str, rev: str = "HEAD") -> list[str]:
@@ -311,10 +363,8 @@ def write_record(run: str, tid: str, result: dict) -> bool:
     if path is None:
         return False
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(result, indent=1, sort_keys=True) + "\n")
-        os.replace(tmp, path)
+        write_json_atomic(path, result, ensure_ascii=True, indent=1, sort_keys=True,
+                          newline=True)
         return True
     except OSError:
         return False
@@ -480,8 +530,7 @@ def refresh_base(repo, base: str = "origin/main", *, timeout: int = 120) -> dict
            "sha": "", "why": ""}
 
     def resolve() -> str:
-        got = _operator_git(["rev-parse", "--verify", "-q", f"{base}^{{commit}}"], repo)
-        return (got.stdout or "").strip() if got.returncode == 0 else ""
+        return base_commit(repo, base)
 
     out["before"] = resolve()
     remote, _, branch = base.partition("/")
@@ -504,6 +553,16 @@ def refresh_base(repo, base: str = "origin/main", *, timeout: int = 120) -> dict
     if not out["ok"]:
         out["why"] = f"{remote} answered but {base} still does not resolve"
     return out
+
+
+def base_commit(repo, base: str) -> str:
+    """The commit ``base`` names in the operator's repository, or ``""``.
+
+    As of the last fetch -- nothing is fetched here. Through
+    :func:`_operator_git`, so no worktree's configuration decides it.
+    """
+    got = _operator_git(["rev-parse", "--verify", "-q", f"{base}^{{commit}}"], repo)
+    return (got.stdout or "").strip() if got.returncode == 0 else ""
 
 
 def merged_tree(wt, base: str = "origin/main", rev: str = "HEAD", *,
@@ -1042,6 +1101,15 @@ def blocking_findings(result: dict) -> list[str]:
         out.append(f"stale base: {refreshed.get('why') or refreshed.get('ref') or 'the base'} -- "
                    f"the bundle was compared against a ref as of the last fetch, "
                    f"not against current main")
+    # Rule L: a close match on main the PR does not answer is a possible
+    # second copy of a mechanism -- the commonest rework reason (2026-12-07).
+    for c in result.get("prior_art_unexplained") or []:
+        out.append(f"possible duplicate: new {c['new']} resembles existing "
+                   f"{c['existing']} ({c['why']}); name it under '## Prior art' "
+                   f"in scratch/PR.md with why it is not reused")
+    if result.get("prior_art_error"):
+        out.append(f"the prior-art search could not run: {result['prior_art_error']} "
+                   f"-- NOT measured, not 'nothing resembles it'")
     # Item 11: an invariant suite the bundle DELETES is measured by nothing --
     # the selection is existence-guarded, so a removal would silently drop it.
     for path in result.get("removed_invariants") or []:
@@ -1142,6 +1210,13 @@ def run(wt, base: str = "origin/main", *, run: str = "", tid: str = "",
         _record(run, tid, result)
         write_record(run, tid, result)
         return result
+    # Rule L: what main already has. Measured on the base commit, read against
+    # PR.md at the end (the lander answers after it is told). A search that
+    # could not run says so; it never reads as "nothing resembles it".
+    try:
+        result["prior_art"] = prior_art(wt, base_sha or base)
+    except (RuntimeError, OSError, ValueError, IndexError) as exc:
+        result["prior_art_error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
     try:
         _measure(wt, base_sha, result, timeout=timeout, cap=cap, started=started,
                  caged_pytest=caged_pytest)
@@ -1172,6 +1247,13 @@ def run(wt, base: str = "origin/main", *, run: str = "", tid: str = "",
     reasons = not_red_reasons(wt, [n["test"] for n in result.get("not_red") or []])
     for node in result.get("not_red") or []:
         node["reason"] = reasons.get(node["test"], "")
+    if result.get("prior_art"):
+        from . import member_files, prior_art as pa
+        try:
+            text = member_files.read_text(wt, "scratch/PR.md", limit=1 << 20)
+        except OSError:
+            text = ""
+        result["prior_art_unexplained"] = pa.unexplained(result["prior_art"], text)
     result["ok"] = not blocking_findings(result)
     result["findings"] = blocking_findings(result)
     _record(run, tid, result)

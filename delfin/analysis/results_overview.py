@@ -12,6 +12,7 @@ Data sources (verified against archive/403-429_403):
 * ``CO2_coordination/relaxed_surface_scan/scan.relaxscanact.dat`` — two
   columns: distance (Angstrom), energy (hartree).  Used for the
   endergonic/exergonic comparison between the CO2-bound minimum and 4 A.
+  Those energies are ELECTRONIC: the comparison is a dE, not a dG.
 * PNGs under ``CO2_coordination/relaxed_surface_scan/*.png`` — collected
   with paths relative to the calculation folder.
 """
@@ -26,18 +27,24 @@ import re
 import numpy as _np
 from typing import Any, Dict, List, Optional
 
+from delfin.atom_mapping import is_element_symbol
+from delfin.common.units import HARTREE_TO_KJ_MOL
+
 _LOG = logging.getLogger(__name__)
 
-# hartree -> kJ/mol
-HARTREE_KJ_MOL = 2625.499638
+# Hartree -> kJ/mol. One value for the whole tree: the local 2625.499638 here
+# and the 2625.499639479947 further down were two answers to one question, a
+# 5e-7 relative difference that reads as a chemical result when two columns
+# are subtracted. The source is delfin.common.units (CODATA 2018).
+HARTREE_KJ_MOL = HARTREE_TO_KJ_MOL
 
 DELFIN_DATA_NAME = "DELFIN_Data.json"
 RSS_DIR = os.path.join("CO2_coordination", "relaxed_surface_scan")
 RSS_DAT = os.path.join(RSS_DIR, "scan.relaxscanact.dat")
 
 # The CO2-bound minimum lies around 2.0-2.1 A; the unbound reference is
-# 3.5 A (4.0 A sits too close to the plain-minimum and mislabels endergonic
-# cases, per user guidance 2026-10-30).
+# 3.5 A (4.0 A sits too close to the plain minimum and mislabels cases where
+# binding costs electronic energy, per user guidance 2026-10-30).
 # Window around the CO2-bound minimum used for the legacy global-minimum
 # column and the shape (saddle vs minimum) judgement.
 RSS_MIN_WINDOW = (1.9, 2.3)
@@ -50,8 +57,11 @@ RSS_SHAPE_DISTANCES = (1.7, 1.8, 1.9, 2.1, 2.2, 2.3)
 # Metric ids offered in the dashboard tab.  Values are extracted lazily.
 METRICS: List[Dict[str, str]] = [
     {"id": "redox_E_ox", "label": "Oxidation potential E_ox (V vs E_ref)"},
+    {"id": "redox_E_ox_2", "label": "Oxidation potential E_ox2 (V vs E_ref)"},
+    {"id": "redox_E_ox_3", "label": "Oxidation potential E_ox3 (V vs E_ref)"},
     {"id": "redox_E_red", "label": "Reduction potential E_red (V vs E_ref)"},
     {"id": "redox_E_red_2", "label": "Reduction potential E_red2 (V vs E_ref)"},
+    {"id": "redox_E_red_3", "label": "Reduction potential E_red3 (V vs E_ref)"},
     {"id": "redox_E_ref", "label": "Reference potential E_ref (V)"},
     {"id": "redox_method", "label": "Redox method (m1/m2/m3 flags)"},
     {"id": "mult_ground", "label": "Multiplicity ground state (charge/mult bs)"},
@@ -59,7 +69,8 @@ METRICS: List[Dict[str, str]] = [
     {"id": "mult_reduced", "label": "Multiplicity reduced (charge/mult bs)"},
     {"id": "mult_reduced2", "label": "Multiplicity 2x reduced (charge/mult bs)"},
     {"id": "rss_delta_kj", "label": "RSS: E(2.0 A) - E(3.5 A) (kJ/mol)"},
-    {"id": "rss_direction", "label": "RSS: endergonic/exergonic (2.0 vs 3.5 A)"},
+    {"id": "rss_direction", "label":
+     "RSS: bound lower/higher in E_el (2.0 vs 3.5 A; dE, not dG)"},
     {"id": "rss_shape", "label": "RSS: minimum type (global/local/none)"},
     {"id": "rss_min_distance", "label": "RSS: distance at sweep minimum (A)"},
     {"id": "rss_min_delta_kj", "label": "RSS: E(min) - E(3.5 A) (kJ/mol)"},
@@ -273,16 +284,24 @@ def _smiles_from_atoms(atoms):
                 _lig = Chem.RemoveHs(_lig)
                 _comb = Chem.RWMol(_lig)
                 _heavy = [_i for _i in _keep if sym[_i] != "H"]
-                _mi = _comb.AddAtom(Chem.Atom(sym[_metals[0]]))
-                _comb.GetAtomWithIdx(_mi).SetNoImplicit(True)
-                for _j in _nb.get(_metals[0], ()):
-                    if sym[_j] == "H":
-                        continue
-                    try:
-                        _tgt = _heavy.index(_j)
-                    except ValueError:
-                        continue
-                    _comb.AddBond(_mi, _tgt, Chem.BondType.DATIVE)
+                # EVERY metal, not only the first. The ligand graph above
+                # excludes all of them, so adding just `_metals[0]` back
+                # silently dropped the rest: a complex with two Zn centres
+                # came out with one metal and an orphaned ring, which is a
+                # different molecule rather than a cosmetic slip. Each metal
+                # is added with NoImplicit and its own coordination bonds as
+                # DATIVE, in the original atom order so the drawing is stable.
+                for _m in _metals:
+                    _mi = _comb.AddAtom(Chem.Atom(sym[_m]))
+                    _comb.GetAtomWithIdx(_mi).SetNoImplicit(True)
+                    for _j in _nb.get(_m, ()):
+                        if sym[_j] == "H":
+                            continue
+                        try:
+                            _tgt = _heavy.index(_j)
+                        except ValueError:
+                            continue  # ligand on a metal this graph dropped
+                        _comb.AddBond(_mi, _tgt, Chem.BondType.DATIVE)
                 return Chem.MolToSmiles(_comb.GetMol())
     except Exception:
         pass  # exotic metal cases: fall through to the old variants
@@ -633,7 +652,7 @@ _XYZ_COLORS = {
     "Na": "#ab5cf2", "K": "#8f40d4", "Li": "#cc80ff", "Mg": "#8aff00",
     "Ca": "#3dff00", "Ti": "#bfc2c7", "V": "#a6a6ab", "Cr": "#8a99c7",
     "Mn": "#9c7ac7", "Fe": "#e06633", "Co": "#f090a0", "Ni": "#50d050",
-    "Cu": "#c88033", "Zn": "#7d80b0", "Si": "#f0c8a0", "Mo": "#54b5b5",
+    "Cu": "#c88033", "Zn": "#7d80b0", "Mo": "#54b5b5",
     "Pd": "#cdA0a0", "Ag": "#c0c0c0", "Sn": "#668f8f", "Pt": "#d0d0e0",
     "Au": "#ffd123", "Hg": "#b8b8d0", "Pb": "#575961",
 }
@@ -646,7 +665,15 @@ def _parse_xyz(calc_dir: str):
     Line 0 is a free-text title; line 1 the atom count (standard XYZ).
     ORCA's initial.xyz variant instead starts coordinates at line 1 with
     the count in the title line 0, so parse robustly: take any line whose
-    first token is a symbol and next three fields are numbers.
+    first token is an element and whose next three fields are numbers.
+
+    The first column is an ALLOW-LIST check, not ``capitalize()``: the file
+    is data from outside and its first column is not obliged to be an
+    element. ``"<img onerror=...>".capitalize()`` passed straight through
+    into the formula, which is rendered as HTML and as LaTeX, so a hostile
+    ``initial.xyz`` was a cross-site-scripting and a LaTeX-injection
+    primitive. ``"<img onerror=x>"`` now ends the coordinate block like any
+    other non-atom line.
     """
     xyz = os.path.join(calc_dir, "initial.xyz")
     try:
@@ -657,9 +684,9 @@ def _parse_xyz(calc_dir: str):
     atoms = []
     for line in lines[1:]:
         parts = line.split()
-        if len(parts) >= 4:
+        if len(parts) >= 4 and is_element_symbol(parts[0]):
             try:
-                atoms.append((parts[0].capitalize(), float(parts[1]),
+                atoms.append((parts[0], float(parts[1]),
                               float(parts[2]), float(parts[3])))
                 continue
             except ValueError:
@@ -934,7 +961,6 @@ def _render_ball_stick(sym, rotated, bonds, size, atom_scale=0.8,
     import matplotlib.pyplot as plt
     import matplotlib.patches as mpatches
     from matplotlib.backends.backend_agg import FigureCanvasAgg
-    from io import BytesIO
 
     radii = numpy.array([_XYZ_RADII.get(s, _XYZ_RADIUS_DEFAULT) for s in sym])
     # Headroom framing: cover outermost atoms PLUS their display radii,
@@ -1008,27 +1034,76 @@ def formula_to_html(formula: str) -> str:
     Trailing digits become <sub>2</sub>, a trailing charge like 2+ or
     2- becomes <sup>2+</sup>: "[Fe(bpy)3]2+" -> "[Fe(bpy)<sub>3</sub>]"
     with a <sup>2+</sup> suffix.  Formulas without indices pass through.
+
+    TEXT is escaped BEFORE any markup is added, and the escaping is
+    ``html.escape`` with its default quotes=True. The formula is built from
+    a coordinate file's first column, so without this a hostile
+    ``initial.xyz`` put a live ``<img onerror=...>`` into the results table
+    -- the parser's allow-list is the first line, this is the second.
+    Escaping first also means the sub/sup tags added below are the only
+    tags in the result: the input can never contribute one.
     """
+    import html
     import re
     if not formula:
         return formula or ""
-    out = re.sub(r"(?<=[A-Za-z\)])((?:\d+)+)", r"<sub>\1</sub>", formula)
+    out = re.sub(r"(?<=[A-Za-z\)])((?:\d+)+)", r"<sub>\1</sub>",
+                 html.escape(str(formula), quote=True))
     m = re.search(r"(\d*[+-])$", out)
     if m and m.group(1):
         out = out[:m.start()] + "<sup>" + m.group(1) + "</sup>"
     return out
 
 
-def formula_to_latex(formula: str) -> str:
+_TEX_ESCAPE = str.maketrans({
+    "\\": r"\textbackslash{}", "&": r"\&", "%": r"\%", "$": r"\$",
+    "#": r"\#", "_": r"\_", "{": r"\{", "}": r"\}",
+    "~": r"\textasciitilde{}", "^": r"\textasciicircum{}",
+})
+
+
+def tex_escape(text: str) -> str:
+    """Escape ``text`` for LaTeX.
+
+    The tree's ONE LaTeX escaping rule. It lived in
+    ``ResultsOverviewPanel._tex_escape`` and is defined here because the
+    export module is what emits LaTeX for text read from files; the panel
+    delegates to it so there is a single table to change and no second,
+    weaker copy.
+
+    Covers the ten characters that end a document or start an argument:
+    ``\\input{/etc/hostname}`` reads a file, ``\\end{verbatim}`` closes the
+    block the coordinates are wrapped in, ``$``/``&``/``_``/``^``/``#``
+    break or comment out the rest of the line.
+    """
+    return str(text).translate(_TEX_ESCAPE)
+
+
+def formula_to_latex(formula: str, escape=None) -> str:
     """Molecular formula in LaTeX math: digits become _{n}, a trailing
-    charge like 2+ becomes $^{2+}$."""
+    charge like 2+ becomes $^{2+}$.
+
+    TEXT is escaped before any markup is added. Without it a hostile
+    formula was a LaTeX-injection primitive in three ways:
+    ``\\input{/etc/hostname}`` read a file into the PDF, ``\\end{verbatim}``
+    closed the block the export wraps coordinates in, and ``$`` or ``{}``
+    broke the surrounding math. A hostile ``initial.xyz`` reached all three,
+    because the formula is built from a coordinate file's first column.
+
+    ``escape`` defaults to :func:`tex_escape`, which is what makes every
+    call safe rather than the ones a caller remembered: the parameter exists
+    only so a caller with its own rule can supply it, and the default is the
+    tree's single rule.
+    """
     import re
     if not formula:
         return formula or ""
-    m = re.search(r"(\d*[+-])$", formula)
-    body, charge = formula, ""
+    esc = tex_escape if escape is None else escape
+    text = esc(str(formula))
+    m = re.search(r"(\d*[+-])$", text)
+    body, charge = text, ""
     if m and m.group(1):
-        body, charge = formula[:m.start()], m.group(1)
+        body, charge = text[:m.start()], m.group(1)
     out = re.sub(r"(?<=[A-Za-z\)])((?:\d+)+)", r"$_{\1}$", body)
     if charge:
         out += "$^{" + charge + "}$"
@@ -1784,16 +1859,24 @@ def optimized_3d_png_bytes(calc_dir: str, size: int = 320, show_h=False,
 def rss_metrics(calc_dir: str) -> Dict[str, Any]:
     """RSS energetics: E(2.0 A) vs E(3.5 A) plus shape around the bound point.
 
-    The unbound reference is 3.5 A, not 4.0 A: at 4.0 A the curve is already
-    near a plain minimum and the sign of the difference mislabels endergonic
-    coordination.  3.5 A is still on the descending branch, so
-    ``delta = E(2.0) - E(3.5)`` answers "does binding pay off" cleanly.
+    These are ELECTRONIC energies from the relaxed scan, i.e. a dE and not a
+    dG: no thermal or entropic term enters the number. The wording below
+    therefore says "lower/higher" (or "binding pays off / costs"), never
+    "exergonic/endergonic" -- a free-energy word on a dE is a claim the
+    calculation does not support, and a reader who takes it as a dG has a
+    wrong delta G in a paper.
 
-    When the delta is endergonic the bound point can still be a true local
-    minimum or sit on a shoulder/saddle.  The shape is judged from the
-    neighbourhood (1.7 ... 2.3 A): if E rises on both sides of 2.0 A, it is
-    a minimum; if it falls monotonically towards 2.0 A from above while the
-    short side keeps falling, it reads as "no clear minimum (saddle/shoulder)".
+    The unbound reference is 3.5 A, not 4.0 A: at 4.0 A the curve is already
+    near a plain minimum and the sign of the difference mislabels a
+    coordination that costs energy.  3.5 A is still on the descending branch,
+    so ``delta = E(2.0) - E(3.5)`` answers "does binding pay off" cleanly.
+
+    When the delta is positive (binding costs energy) the bound point can
+    still be a true local minimum or sit on a shoulder/saddle.  The shape is
+    judged from the neighbourhood (1.7 ... 2.3 A): if E rises on both sides
+    of 2.0 A, it is a minimum; if it falls monotonically towards 2.0 A from
+    above while the short side keeps falling, it reads as "no clear minimum
+    (saddle/shoulder)".
     """
     points = parse_rss_dat(calc_dir)
     result: Dict[str, Any] = {}
@@ -1818,8 +1901,11 @@ def rss_metrics(calc_dir: str) -> Dict[str, Any]:
 
     delta_ha = bound - ref
     result["rss_delta_kj"] = round(delta_ha * HARTREE_KJ_MOL, 2)
+    # The VALUES stay as they are (consumers and tests depend on them); only
+    # the meaning is stated correctly: this is an electronic dE, so a
+    # negative delta means the bound geometry is LOWER in electronic energy.
     result["rss_direction"] = ("exergonic" if delta_ha < 0
-                          else "endergonic")
+                            else "endergonic")
     result["rss_points"] = len(sweep)
 
     # Shape judgement around the bound point (only meaningful endergonic;
@@ -1917,12 +2003,21 @@ def extract(calc_dir: str, metric_ids: List[str]) -> Dict[str, Any]:
         # the method supports.
         v = (rp.get("final") or {}).get("E_ox")
         out["redox_E_ox"] = round(v, 2) if isinstance(v, float) else v
+    if want("redox_E_ox_2"):
+        v = (rp.get("final") or {}).get("E_ox_2")
+        out["redox_E_ox_2"] = round(v, 2) if isinstance(v, float) else v
+    if want("redox_E_ox_3"):
+        v = (rp.get("final") or {}).get("E_ox_3")
+        out["redox_E_ox_3"] = round(v, 2) if isinstance(v, float) else v
     if want("redox_E_red"):
         v = (rp.get("final") or {}).get("E_red")
         out["redox_E_red"] = round(v, 2) if isinstance(v, float) else v
     if want("redox_E_red_2"):
         v = (rp.get("final") or {}).get("E_red_2")
         out["redox_E_red_2"] = round(v, 2) if isinstance(v, float) else v
+    if want("redox_E_red_3"):
+        v = (rp.get("final") or {}).get("E_red_3")
+        out["redox_E_red_3"] = round(v, 2) if isinstance(v, float) else v
     if want("redox_E_ref"):
         out["redox_E_ref"] = rp.get("E_ref")
     if want("redox_method"):
@@ -1978,7 +2073,10 @@ def extract(calc_dir: str, metric_ids: List[str]) -> Dict[str, Any]:
             if names_false:
                 parts.append("(" + ", ".join(names_false) + " false)")
             if names_unknown:
-                parts.append("(" + ", ".join(names_unknown) + " unbekannt)")
+                # English in output text: this string reaches the exported
+                # table and the LaTeX page, so a German word here is a wrong
+                # language in a published document.
+                parts.append("(" + ", ".join(names_unknown) + " unknown)")
             out["converged_flags"] = " ".join(parts)
     if wanted & {"rss_min_distance", "rss_delta_kj", "rss_direction",
                  "rss_shape", "rss_min_delta_kj",
@@ -2017,7 +2115,7 @@ def rss_plot_pdf_bytes(calc_dir: str) -> Optional[bytes]:
         return None
     dist = [p[0] for p in points]
     e0 = points[0][1]
-    conv = 2625.499639479947  # hartree -> kJ/mol
+    conv = HARTREE_TO_KJ_MOL  # hartree -> kJ/mol, delfin.common.units
     rel = [(e - e0) * conv for _, e in points]
     fig, ax = plt.subplots(figsize=(6.4, 4.0), dpi=100)
     ax.plot(dist, rel, "o-", color="#1f77b4", markersize=3.5)
@@ -2049,10 +2147,43 @@ def coordinates_page_lines(calc_dir: str) -> Optional[List[str]]:
     return lines
 
 
-# The redox stages DELFIN writes into a calculation folder as
-# <stage>.inp, an ORCA input whose xyz block carries the optimised
-# geometry.  S0 is not a stage file: its geometry is initial.xyz.
-_STATE_STAGES = ("ox_step_1", "red_step_1", "red_step_2", "red_step_3")
+# The redox stages DELFIN writes into a calculation folder. ``<stage>.inp``
+# is that stage's INPUT -- its ``* xyz`` block carries the START geometry,
+# the one the stage optimised FROM. ``<stage>.xyz`` is the optimised
+# RESULT, written beside it the way the recovery path writes
+# ``<base>.xyz`` (delfin.orca_recovery._continue_from_own_geometry). Reading
+# the ``.inp`` and labelling it "optimised" published the starting structure
+# under the result's name. S0 is not a stage file: its geometry is
+# initial.xyz.
+_STATE_STAGES = ("ox_step_1", "ox_step_2", "ox_step_3",
+                 "red_step_1", "red_step_2", "red_step_3")
+
+
+def _parse_xyz_file(path: str):
+    """Atoms of a plain XYZ file -> [(symbol, x, y, z), ...] or None.
+
+    The standard layout: an atom count on line 0, a comment on line 1,
+    then the atoms. ORCA writes exactly this. Anything whose first column
+    is not an element ends the block (see :func:`_parse_xyz`).
+    """
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            lines = fh.read().splitlines()
+    except OSError:
+        return None
+    atoms = []
+    for line in lines[2:]:
+        parts = line.split()
+        if len(parts) >= 4 and is_element_symbol(parts[0]):
+            try:
+                atoms.append((parts[0], float(parts[1]),
+                              float(parts[2]), float(parts[3])))
+                continue
+            except ValueError:
+                pass
+        if atoms:
+            break
+    return atoms or None
 
 
 def _parse_orca_inp_xyz(path: str):
@@ -2061,6 +2192,10 @@ def _parse_orca_inp_xyz(path: str):
     Returns [(symbol, x, y, z), ...] or None.  The per-atom trailing
     fields an ORCA input may carry (``NewGTO "def2-TZVP" end``) are
     ignored: only the first four columns are read.
+
+    The first column is an allow-list check -- an input file is data from
+    outside, and ``capitalize()`` let a hostile token through into the HTML
+    and LaTeX exports. Use :func:`orca_inp_charge` for the declared charge.
     """
     try:
         with open(path, "r", encoding="utf-8", errors="replace") as fh:
@@ -2083,12 +2218,43 @@ def _parse_orca_inp_xyz(path: str):
         parts = stripped.split()
         if len(parts) < 4:
             continue
+        if not is_element_symbol(parts[0]):
+            continue
         try:
-            atoms.append((parts[0].capitalize(), float(parts[1]),
+            atoms.append((parts[0], float(parts[1]),
                           float(parts[2]), float(parts[3])))
         except ValueError:
             continue
     return atoms or None
+
+
+def orca_inp_charge(path: str) -> Optional[int]:
+    """The charge declared by an ORCA input's ``* xyz <charge> <mult>``.
+
+    ``None`` when the file has no such block or the token does not parse as
+    a whole integer. This is the KNOWN charge of the structure -- the number
+    the calculation was actually run at -- and it is what the structure
+    export must use. Guessing the charge from a SMILES ("the spelling with
+    the fewest brackets") is a different number whenever the complex is not
+    neutral, and it silently changes the molecule.
+    """
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            lines = fh.read().splitlines()
+    except OSError:
+        return None
+    for line in lines:
+        stripped = line.strip()
+        if not (stripped.startswith("*") and "xyz" in stripped):
+            continue
+        for tok in stripped.split()[1:]:
+            if tok.lower() == "xyz":
+                continue
+            try:
+                return int(tok)
+            except ValueError:
+                return None
+    return None
 
 
 def state_geometries(calc_dir: str) -> List[Dict[str, str]]:
@@ -2096,20 +2262,45 @@ def state_geometries(calc_dir: str) -> List[Dict[str, str]]:
 
     One entry per stage with a readable geometry, in the order DELFIN
     numbers its states: ``S0`` (initial.xyz), then ``ox_step_1``,
-    ``red_step_1``, ``red_step_2``, ``red_step_3``.  Each entry is
-    ``{"stage": <name>, "xyz": <block>}``, the block in the same plain
-    numeric text :func:`coordinates_page_lines` produces so a reader can
-    paste it straight into an ORCA input.
+    ``ox_step_2``, ``ox_step_3``, ``red_step_1``, ``red_step_2``,
+    ``red_step_3``. Each entry is ``{"stage", "xyz", "source", "label"}``:
+    the block in the same plain numeric text
+    :func:`coordinates_page_lines` produces, so a reader can paste it
+    straight into an ORCA input.
+
+    ``source`` says which file the coordinates came from, and ``label``
+    says what they ARE. The optimised ``<stage>.xyz`` is preferred; when it
+    is absent the stage's ``.inp`` is used and labelled ``"start geometry"``
+    -- the geometry the stage optimised FROM, not its result. Reporting the
+    start geometry under the result's name is a wrong number, not a
+    cosmetic slip: for a relaxation that moves a bond by 0.2 A the two
+    structures are different molecules at the same label.
 
     Empty list when the folder holds neither initial.xyz nor a stage.
     """
     entries: List[Dict[str, str]] = []
     for stage in ("S0",) + _STATE_STAGES:
+        atoms = None
+        source = ""
+        label = ""
         if stage == "S0":
+            # S0 has no stage file at all; initial.xyz IS its geometry.
             atoms = _parse_xyz(calc_dir)
+            if atoms:
+                source = "initial.xyz"
+                label = "start geometry"
         else:
-            atoms = _parse_orca_inp_xyz(
-                os.path.join(calc_dir, stage + ".inp"))
+            optimised = os.path.join(calc_dir, stage + ".xyz")
+            atoms = _parse_xyz_file(optimised)
+            if atoms:
+                source = stage + ".xyz"
+                label = "optimised"
+            else:
+                atoms = _parse_orca_inp_xyz(
+                    os.path.join(calc_dir, stage + ".inp"))
+                if atoms:
+                    source = stage + ".inp"
+                    label = "start geometry"
         if not atoms:
             continue
         entries.append({
@@ -2117,6 +2308,8 @@ def state_geometries(calc_dir: str) -> List[Dict[str, str]]:
             "xyz": "\n".join(
                 f"{sym:<3s} {x:>14.8f} {y:>14.8f} {z:>14.8f}"
                 for sym, x, y, z in atoms),
+            "source": source,
+            "label": label,
         })
     return entries
 

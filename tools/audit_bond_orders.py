@@ -330,9 +330,11 @@ def main():
         skip87 = False
 
     roots = args.calc_root or [
-        "/pfs/data6/home/ka/ka_ibcs/ka_xn0397/calc",
-        "/pfs/data6/home/ka/ka_ibcs/ka_xn0397/archive",
+        os.path.join(os.getcwd(), "calc"),
+        os.path.join(os.getcwd(), "archive"),
     ]
+    if not args.calc_root and not any(os.path.isdir(r) for r in roots):
+        ap.error("no calc/ or archive/ here; pass --calc-root <dir>")
     rows = []
     for root in roots:
         if not os.path.isdir(root):
