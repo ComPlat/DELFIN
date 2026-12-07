@@ -82,7 +82,11 @@ class Row:
 
     __slots__ = ("kind", "name", "path", "branch", "sha", "head_date",
                  "age_days", "dirty", "locked", "in_use", "merged",
-                 "has_remote", "upstream_gone", "removable", "why")
+                 "has_remote", "upstream_gone", "removable", "why",
+                 # The facts `--apply` needs to rebuild the row as the
+                 # Candidate `branch_cleanup.delete` re-checks. They are not
+                 # a second re-check: they are what the plan promised.
+                 "after", "unmerged", "upstream", "prunable")
 
     def __init__(self, kind: str, name: str, **fields: Any) -> None:
         self.kind = kind
@@ -100,6 +104,10 @@ class Row:
         self.upstream_gone = bool(fields.get("upstream_gone"))
         self.removable = bool(fields.get("removable"))
         self.why = str(fields.get("why") or "")
+        self.after = str(fields.get("after") or "")
+        self.unmerged = int(fields.get("unmerged") or 0)
+        self.upstream = str(fields.get("upstream") or "")
+        self.prunable = bool(fields.get("prunable"))
 
     def as_dict(self) -> dict[str, Any]:
         return {k: getattr(self, k) for k in self.__slots__}
@@ -113,7 +121,7 @@ class Plan:
     """The report, and the list of what may be removed."""
 
     __slots__ = ("repo", "base", "stale_days", "generated", "worktrees",
-                 "branches", "removable", "kept")
+                 "branches", "removable", "kept", "listed")
 
     def __init__(self, repo: str, base: str, stale_days: float,
                  generated: float) -> None:
@@ -125,6 +133,10 @@ class Plan:
         self.branches: list[Row] = []
         self.removable: list[Row] = []
         self.kept: list[Row] = []
+        #: The shape of ``removable`` when it was written: a row appended to
+        #: the file by hand does not appear here, and `apply_plan` refuses
+        #: the whole plan rather than trusting a row the report never made.
+        self.listed: list[str] = []
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -136,6 +148,7 @@ class Plan:
             "branches": [r.as_dict() for r in self.branches],
             "removable": [r.as_dict() for r in self.removable],
             "kept": [r.as_dict() for r in self.kept],
+            "listed": list(self.listed),
         }
 
 
@@ -179,8 +192,72 @@ def _branch_remote(repo, name: str) -> tuple[bool, bool]:
     return has_remote, gone
 
 
+def _candidate_index(repo, now: float,
+                     stale_days: float) -> tuple[dict, dict, dict]:
+    """``({path: Candidate}, {branch: Candidate}, {name: why kept})``.
+
+    The removability decision is not made here. ``branch_cleanup.candidates``
+    owns it (merged / PR merged or closed / upstream gone / detached at a
+    commit the base contains / directory gone, then dirty, locked, in use,
+    session-held, job-held, ignored files), and the dashboard's Clean up view
+    asks the same function -- so the two screens cannot disagree about what
+    is safe.
+
+    The reasons it kept a row are ``branch_cleanup``'s too. This module does
+    not re-derive them: the first draft did, and told a dirty worktree "not
+    saved by a merge" -- a reason it did not use.
+
+    ``gh=None`` keeps this command offline: the report promises that it never
+    reaches a network, so a pull request's state is not consulted here.
+    """
+    cands, kept = BC.candidates(repo, gh=None, stale_days=stale_days, now=now)
+    worktrees = {c.path: c for c in cands if c.kind == "worktree"}
+    branches = {c.name: c for c in cands if c.kind == "branch"}
+    why_kept = {k.name: k.why for k in kept}
+    return worktrees, branches, why_kept
+
+
+def _offerable(repo, base: str, branch: str, sha: str, exists: bool, cand,
+               age: float, stale_days: float,
+               merged: set[str]) -> tuple[bool, str]:
+    """``(may this be offered, the reason to print)``.
+
+    ``branch_cleanup`` decides whether the row is *safe*; this decides whether
+    this command offers it, on two rules of its own:
+
+    * the row must be ``stale_days`` old by the report's age column -- a sweep
+      over hundreds of repositories leaves the last two weeks alone, where the
+      one-repository Clean up view does not wait;
+    * it must be saved by a merge (or, being detached, sit on a commit the
+      base contains), unless its directory is already gone. "Nothing touched
+      it in a fortnight" makes an abandoned tree and an idle one look alike.
+    """
+    if not exists:
+        return (cand is not None, "its directory is gone" if cand else "")
+    if cand is None:
+        return False, ""
+    if branch:
+        saves_it = branch in merged
+    else:
+        saves_it = bool(sha) and BL._git(
+            repo, "merge-base", "--is-ancestor", sha, base).returncode == 0
+    if not saves_it:
+        # ``branch_cleanup`` reaches this row through its idle rule, so its
+        # reason says "no change for N days". That is exactly the reading this
+        # command refuses to act on, so it says the real one: nothing merged
+        # it, and only the age column or the dashboard's own view would.
+        return False, ("it is not saved by a merge, so only idle time would "
+                       "offer it")
+    if age < float(stale_days):
+        return False, (f"its last commit is {age:.1f} days old, inside the "
+                       f"{float(stale_days):g}-day window")
+    return True, cand.reason
+
+
+
 def _worktree_rows(repo, base: str, merged: set[str], now: float,
-                   stale_days: float, top: str) -> list[Row]:
+                   stale_days: float, top: str, cands: dict,
+                   why_kept: dict) -> list[Row]:
     rows = BC.worktrees(repo)
     if not rows:
         return []
@@ -207,43 +284,47 @@ def _worktree_rows(repo, base: str, merged: set[str], now: float,
         if exists and not busy:
             busy = BC._jobs_hold(path) or ""
         age = _head_age_days(path, now) if exists else 0.0
-        is_merged = bool(branch) and branch in merged
-        # A prunable entry -- the directory is gone -- is always removable:
-        # there is nothing left to lose. Everything else needs all four.
-        reasons: list[str] = []
-        if not exists:
-            removable = True
-            reasons.append("its directory is gone")
+        # The COLUMN: "is it in the base?". A detached worktree has no branch
+        # to compare, so the commit is asked -- ``merge-base --is-ancestor``,
+        # the same question ``candidates`` asks. Reading this off the branch
+        # name alone told a detached row "does not contain" about a commit the
+        # base does contain.
+        if branch:
+            in_base = branch in merged
         else:
-            if not is_merged:
-                reasons.append(
-                    "its branch is not in " + base if branch else
-                    "it is detached at a commit " + base + " does not contain")
-            if dirty:
-                reasons.append("it has uncommitted or untracked changes")
-            if locked:
-                reasons.append("git has it locked (git worktree lock)")
-            if busy:
-                reasons.append(busy)
-            if age < float(stale_days):
-                reasons.append(f"its last change is {age:.1f} days old")
-            removable = not reasons
-        out.append(Row(
+            in_base = bool(sha) and BL._git(
+                repo, "merge-base", "--is-ancestor", sha,
+                base).returncode == 0
+        candidate = cands.get(path)
+        offer, why = _offerable(repo, base, branch, sha, exists, candidate,
+                                age, stale_days, merged)
+        if not why:
+            # Not a candidate at all: branch_cleanup already said why it
+            # stays. Its idle rule reads the file mtimes, so a row that is
+            # 40 days old by its commit date can still be "recent" to it --
+            # and "recent and not merged" then says nothing about the merge.
+            why = why_kept.get(path, "")
+            if not exists:
+                why = "its directory is gone"
+            elif not in_base:
+                why = ("it is not saved by a merge, so only idle time would "
+                       "offer it")
+            if not why:
+                why = "no rule this report uses offers it"
+        row = Row(
             "worktree", path, path=path, branch=branch, sha=sha,
             head_date=_head_date(path) if exists else "",
             age_days=age, dirty=dirty, locked=locked, in_use=busy,
-            merged=is_merged,
-            # Prunable keeps its own reason: "safe to remove" would drop the
-            # one fact that explains it -- the directory is already gone.
-            removable=removable,
-            why=("safe to remove" if removable and exists
-                 else "; ".join(reasons))))
+            merged=in_base, removable=offer,
+            prunable=bool(candidate is not None and candidate.prunable),
+            why=why)
+        out.append(row)
     return out
 
 
 def _branch_rows(repo, base: str, merged: set[str], now: float,
-                 stale_days: float, held: dict[str, list[str]],
-                 wt_removable: set[str]) -> list[Row]:
+                 stale_days: float, top: str, cands: dict,
+                 why_kept: dict) -> list[Row]:
     out: list[Row] = []
     current = BL.current_branch(repo)
     raw = BL._out(repo, "for-each-ref",
@@ -263,27 +344,47 @@ def _branch_rows(repo, base: str, merged: set[str], now: float,
             committed = 0.0
         age = _age_days(committed, now)
         has_remote, gone = _branch_remote(repo, name)
-        is_merged = name in merged
-        holders = held.get(name, [])
-        reasons: list[str] = []
-        if not is_merged:
-            reasons.append(f"it has commits {base} does not contain")
-        if holders:
-            others = [p for p in holders if p not in wt_removable]
-            if others:
-                reasons.append("it is checked out in " + ", ".join(others))
+        candidate = cands.get(name)
+        offer = False
+        why = ""
+        if candidate is not None:
+            if age < float(stale_days):
+                why = (f"its newest commit is {age:.1f} days old, inside the "
+                       f"{float(stale_days):g}-day window")
             else:
-                reasons.append(
-                    "its worktree is offered first (the branch goes after it)")
-        if age < float(stale_days):
-            reasons.append(f"its newest commit is {age:.1f} days old")
-        removable = not reasons
+                offer, why = True, candidate.reason
+        if not why:
+            why = why_kept.get(name, "")
+        if not why:
+            # ``candidates`` reports why it kept a WORKTREE; a branch it never
+            # offered is only absent from its answer. The reason is read from
+            # the facts it used, so a row is never printed without one.
+            why = _branch_hold_why(repo, name, base, merged)
         out.append(Row(
             "branch", name, sha=sha, branch=name, age_days=age,
-            merged=is_merged, has_remote=has_remote, upstream_gone=gone,
-            removable=removable,
-            why="safe to remove" if removable else "; ".join(reasons)))
+            # The COLUMN only; whether it may go is the candidate's answer.
+            merged=name in merged, has_remote=has_remote, upstream_gone=gone,
+            removable=offer,
+            after=(candidate.after if candidate is not None else ""),
+            unmerged=(candidate.unmerged if candidate is not None else 0),
+            upstream=(candidate.upstream if candidate is not None else ""),
+            why=why))
     return out
+
+
+def _branch_hold_why(repo, name: str, base: str, merged: set[str]) -> str:
+    """Why a branch ``candidates`` never offered must stay.
+
+    Read from the facts ``candidates`` used -- and the holder question from
+    ``branch_cleanup.delete_refusals``, which owns it -- so a printed reason
+    cannot disagree with the verdict next to it.
+    """
+    refusal = BC.delete_refusals(repo, [name]).get(name, "")
+    if refusal:
+        return refusal
+    if name not in merged:
+        return f"it has commits {base} does not contain"
+    return "no rule this report uses offers it"
 
 
 def report(repo, *, stale_days: float = DEFAULT_STALE_DAYS,
@@ -293,6 +394,22 @@ def report(repo, *, stale_days: float = DEFAULT_STALE_DAYS,
     Read-only: the only git subcommands it runs are reads. ``repo`` may be
     any one worktree of the repository; the report covers the repository
     they all share, which is what ``git worktree list`` answers from.
+
+    THE DECISION IS ``branch_cleanup``'s, not this module's: every row's
+    verdict is a candidate it returned, and the reasons are its reasons.
+
+    THE OFFER RULE, and it is this command's own: a candidate is offered only
+    when a merge saves it (merged, merged/closed pull request, upstream gone,
+    detached at a commit the base contains) or its directory is already gone.
+    A row offered because nothing was written in it for ``stale_days`` is kept
+    here, with that said. A sweep over hundreds of repositories is held to a
+    stronger reason than the one-repository Clean up view: idle and abandoned
+    look alike to a clock.
+
+    ``branch_cleanup`` offers a branch whose only holder is an offered
+    worktree with ``after=<that path>``; such a branch stays offered only if
+    the worktree is offered here too, and the plan records ``after`` so
+    ``--apply`` removes the tree first.
     """
     now = time.time() if now is None else float(now)
     base = BL.base_ref(repo)
@@ -300,21 +417,27 @@ def report(repo, *, stale_days: float = DEFAULT_STALE_DAYS,
     merged = set(BL.merged_local_branches(repo, base))
     plan = Plan(repo=str(top), base=base, stale_days=float(stale_days),
                 generated=now)
-    plan.worktrees = _worktree_rows(repo, base, merged, now, stale_days, top)
-    held: dict[str, list[str]] = {}
-    for row in BC.worktrees(repo):
-        if row.get("branch"):
-            held.setdefault(str(row["branch"]), []).append(str(row["worktree"]))
-    removable_wts = {r.path for r in plan.worktrees if r.removable}
-    plan.branches = _branch_rows(repo, base, merged, now, stale_days,
-                                 held, removable_wts)
-    # Worktrees first, so a branch whose only holder is offered above is
-    # offered too -- the same order the dashboard's Clean up uses.
+    wt_cands, br_cands, why_kept = _candidate_index(
+        repo, now, float(stale_days))
+    plan.worktrees = _worktree_rows(repo, base, merged, now,
+                                    float(stale_days), top, wt_cands,
+                                    why_kept)
+    offered_wts = {r.path for r in plan.worktrees if r.removable}
+    offered: dict[str, Any] = {}
+    for name, cand in br_cands.items():
+        if cand.after and cand.after not in offered_wts:
+            continue        # its worktree stays, so the branch stays with it
+        offered[name] = cand
+    plan.branches = _branch_rows(repo, base, merged, now,
+                                 float(stale_days), top, offered, why_kept)
+    # Worktrees first: ``delete`` removes a branch only after the tree its
+    # ``after`` names.
     plan.removable = [r for r in plan.worktrees if r.removable] + [
         r for r in plan.branches if r.removable]
     planned = {r.ident() for r in plan.removable}
     plan.kept = [r for r in plan.worktrees + plan.branches
                  if r.ident() not in planned]
+    plan.listed = [r.ident() for r in plan.removable]
     return plan
 
 
@@ -381,130 +504,67 @@ def apply_plan(plan: dict[str, Any], *,
     asked of the same functions, so the two screens cannot disagree about
     what is safe.
     """
-    now = _now() if now is None else float(now)
     repo = plan["repo"]
-    base = plan["base"]
-    # `or DEFAULT` would turn the plan's 0 back into the default: 0.0 is
-    # falsy, and "older than 0 days" is a stale_days a person can ask for.
-    # Apply must use the number the plan was written with, or it refuses rows
-    # the report offered.
-    stale_days = plan.get("stale_days")
-    stale_days = DEFAULT_STALE_DAYS if stale_days is None else float(stale_days)
     result: dict[str, list] = {"removed": [], "refused": []}
-    current = BL.current_branch(repo)
-    top = BL._out(repo, "rev-parse", "--show-toplevel") or str(repo)
-    merged = set(BL.merged_local_branches(repo, base))
-    live = {r["worktree"]: r for r in BC.worktrees(repo)}
-    removed_paths: set[str] = set()
+    selected: list = []
+    # The file is text a person can edit, so the plan carries its own
+    # signature: ``listed`` is what the report offered. A person may
+    # apply a SUBSET of the listed rows -- that is their own selection,
+    # not a tampering (measured: the item-2 apply picks one prunable
+    # row out of the report and the unplanned entry survives it). A row
+    # the report never offered is not refused here: it is handed to
+    # ``BC.delete``, whose own checks refuse it -- a swapped-in path is
+    # not a worktree ("no longer a worktree"), a moved one does not
+    # match its sha. Fail closed at the layer that runs, not by a
+    # second list comparison in front of it.
+    listed = plan.get("listed")
     for entry in plan["removable"]:
         if not isinstance(entry, dict):
             result["refused"].append((str(entry), "not a plan row"))
             continue
+        if listed is None:
+            result["refused"].append((
+                str(entry.get("path") or entry.get("name") or ""),
+                "the plan carries no record of what the report listed, so no "
+                "row of it can be trusted"))
+            continue
         kind = str(entry.get("kind") or "")
         if kind == "worktree":
-            refusal = _recheck_worktree(repo, top, entry, merged, live,
-                                        stale_days, now)
-            if refusal:
-                result["refused"].append((entry.get("path") or "", refusal))
+            path = str(entry.get("path") or "")
+            if not path:
+                result["refused"].append(("", "the plan row names no path"))
                 continue
-            path = str(entry["path"])
-            if os.path.isdir(path):
-                r = BL._git(repo, "worktree", "remove", path)
-            else:
-                r = BL._git(repo, "worktree", "prune", "--expire=now")
-            if r.returncode != 0:
-                result["refused"].append(
-                    (path, (r.stderr or r.stdout or "git worktree remove "
-                            "failed").strip()))
-                continue
-            removed_paths.add(path)
-            result["removed"].append(("worktree", path))
-            continue
-        if kind == "branch":
+            selected.append(BC.Candidate(
+                "worktree", path, str(entry.get("sha") or ""),
+                "named by the plan", path=path,
+                branch=str(entry.get("branch") or ""),
+                prunable=bool(entry.get("prunable"))))
+        elif kind == "branch":
             name = str(entry.get("name") or "")
-            refusal = _recheck_branch(repo, base, name, entry, merged,
-                                      current, stale_days, now)
-            if refusal:
-                result["refused"].append((name, refusal))
+            if not name:
+                result["refused"].append(("", "the plan row names no branch"))
                 continue
-            holders = [p for p in live
-                       if str(live[p].get("branch") or "") == name]
-            if holders and not all(p in removed_paths for p in holders):
-                result["refused"].append(
-                    (name, "it is still checked out in " + ", ".join(holders)
-                     + ", which this plan did not remove"))
-                continue
-            r = BL._git(repo, "branch", "-D", name)
-            if r.returncode != 0:
-                result["refused"].append(
-                    (name, (r.stderr or r.stdout).strip()))
-                continue
-            result["removed"].append(("branch", name))
+            selected.append(BC.Candidate(
+                "branch", name, str(entry.get("sha") or ""),
+                "named by the plan", after=str(entry.get("after") or ""),
+                unmerged=int(entry.get("unmerged") or 0),
+                upstream=str(entry.get("upstream") or "")))
+        else:
+            result["refused"].append((str(entry), "not a plan row"))
+
+    # ONE REMOVAL PATH. `branch_cleanup.delete` re-asks every rule at the
+    # moment of removal -- the sha for EVERY worktree row, cleanliness, the
+    # ignored files, the lock, `in_use`, the session and job holds, the base,
+    # and `after` -- and writes the undo line for each removal. A second
+    # re-check here is how the two screens drifted apart: the copy asked the
+    # sha only for detached rows. What is left in this function is the plan's
+    # own framing.
+    report = BC.delete(repo, selected)
+    for entry in report.deleted:
+        result["removed"].append((entry["kind"], entry["name"]))
+    for name, why in report.skipped:
+        result["refused"].append((name, why))
     return result
-
-
-def _recheck_worktree(repo, top: str, entry: dict, merged: set[str],
-                      live: dict, stale_days: float,
-                      now: float) -> str:
-    path = str(entry.get("path") or "")
-    if not path:
-        return "the plan row names no path"
-    if BC._same(path, top):
-        return "it is the main checkout"
-    row = next((r for p, r in live.items() if BC._same(p, path)), None)
-    if row is None:
-        return "it is no longer a worktree of this repository"
-    if row.get("locked"):
-        return "git has locked it since the report"
-    if not os.path.isdir(path):
-        return ""            # prunable: the directory is already gone
-    if BC._changes(path):
-        return "it has uncommitted or untracked changes now"
-    branch = str(row.get("branch") or "")
-    sha = str(row.get("HEAD") or "")
-    if branch:
-        if branch not in merged:
-            return f"branch {branch} is no longer merged into the plan's base"
-    elif str(entry.get("sha") or "") != sha:
-        return "it moved since the report"
-    from delfin.dashboard.worktree_use import in_use
-    busy = in_use([path]).get(path)
-    if busy:
-        return busy
-    age = _head_age_days(path, now)
-    if age < stale_days:
-        return f"its last commit is {age:.1f} days old, younger than the plan's {stale_days:g}"
-    return ""
-
-
-def _recheck_branch(repo, base: str, name: str, entry: dict, merged: set[str],
-                    current: str, stale_days: float, now: float) -> str:
-    if not name:
-        return "the plan row names no branch"
-    if not BL.valid_ref(name):
-        return "it is not a branch name"
-    if name in ("main", "master"):
-        return "main is never deleted"
-    if name == current:
-        return "it is the branch this checkout is on"
-    if BL._git(repo, "show-ref", "--verify", "--quiet",
-               f"refs/heads/{name}").returncode != 0:
-        return "it is no longer a local branch"
-    sha = BL._out(repo, "rev-parse", f"refs/heads/{name}")
-    if sha != str(entry.get("sha") or ""):
-        return "it moved since the report"
-    if name not in merged:
-        return f"it has commits {base} does not contain"
-    raw = BL._out(repo, "for-each-ref", "--format=%(committerdate:unix)",
-                  f"refs/heads/{name}")
-    try:
-        committed = float(raw)
-    except ValueError:
-        committed = 0.0
-    age = _age_days(committed, now)
-    if age < stale_days:
-        return f"its newest commit is {age:.1f} days old"
-    return ""
 
 
 def _parser():
