@@ -2065,7 +2065,10 @@ def extract(calc_dir: str, metric_ids: List[str]) -> Dict[str, Any]:
             if names_false:
                 parts.append("(" + ", ".join(names_false) + " false)")
             if names_unknown:
-                parts.append("(" + ", ".join(names_unknown) + " unbekannt)")
+                # English in output text: this string reaches the exported
+                # table and the LaTeX page, so a German word here is a wrong
+                # language in a published document.
+                parts.append("(" + ", ".join(names_unknown) + " unknown)")
             out["converged_flags"] = " ".join(parts)
     if wanted & {"rss_min_distance", "rss_delta_kj", "rss_direction",
                  "rss_shape", "rss_min_delta_kj",
