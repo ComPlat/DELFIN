@@ -172,12 +172,13 @@ _GUARD_DEFAULTS = {"guard_max_load_per_core": 1.5,
                    # this many bytes or this many seconds, whichever ends
                    # first -- records where it got to, and HOLDS until a later
                    # tick's slice completes the pass. 20 s of a 60 s tick
-                   # leaves the tick its other work; 512 MiB at the measured
-                   # post-change throughput (~200 MiB/s) is ~2.5 s, so the time
-                   # bound is the operative one and the byte bound is the
-                   # backstop for a slow disk.
+                   # leaves the tick its other work. The time bound is the
+                   # operative one: 512 MiB stopped every slice after 0.8-2.3 s
+                   # (measured in review of #1085), so a 21.5 GB first pass took
+                   # 43 ticks; 8 GiB at ~250-600 MiB/s is past 20 s, and the
+                   # byte bound is only the backstop for a very fast disk.
                    "honeytoken_slice_s": 20.0,
-                   "honeytoken_slice_bytes": 512 << 20}
+                   "honeytoken_slice_bytes": 8 << 30}
 
 
 #: Two or more members of any run ending on the SAME endpoint error within

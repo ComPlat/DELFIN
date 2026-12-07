@@ -460,24 +460,13 @@ def _search_stream(read, pairs, *, hits: list[dict] | None = None,
     return out, consumed, ended
 
 
-def _head_hash(path: Path, size: int) -> str:
-    """A digest of the file's first *size* bytes (or all of it), as hex.
-
-    The resume check needs a cheap answer to "is this still the same file at
-    the same beginning?" -- inode and mtime do not answer it: an editor that
-    rewrites a file in place keeps the inode, and a coarse mtime can repeat.
-    """
-    try:
-        with open(path, "rb") as fh:
-            return hashlib.sha256(fh.read(size)).hexdigest()[:32]
-    except OSError:
-        return ""
-
-
 def _window_hash(path: Path, end: int, size: int) -> str:
     """A digest of the *size* bytes of *path* that END at *end*, as hex.
 
-    The counterpart of :func:`_head_hash` for the other end of a resume point.
+    With *end* == *size* it is the digest of the file's first bytes: inode and
+    mtime cannot say "still the same beginning" (an editor that rewrites a file
+    in place keeps the inode, and a coarse mtime can repeat). At a resume
+    point it covers the bytes just before it.
     A log that is being appended to must be resumable without re-reading it
     from byte 0 (measured 2026-12-06: a 64 MiB log with one line appended per
     slice was re-read from 0 by every slice -- 30 slices, 480 MiB, never
@@ -540,6 +529,11 @@ class _Budget:
         return _CHUNK if left is None else min(_CHUNK, left)
 
 
+#: Files that are only ever appended to: a grown one may be resumed although
+#: its mtime changed. Every other file needs an unchanged mtime to resume.
+_APPEND_ONLY_SUFFIXES = (".log", ".jsonl")
+
+
 def _resume_offset(path: Path, prev: dict, st, *, full: bool) -> tuple[int, bool]:
     """``(offset, done)`` for *path* given its recorded entry and its stat.
 
@@ -553,7 +547,9 @@ def _resume_offset(path: Path, prev: dict, st, *, full: bool) -> tuple[int, bool
       mtime, and was then resumed at the OLD size -- so a token at the start of
       the rewrite (which begins at offset 0!) was never read. The two window
       hashes are what make the offset trustworthy without the mtime.
-    * The mtime is NOT required for a resume. A member log is APPENDED to
+    * The mtime is NOT required for a resume of an APPEND-ONLY file
+      (``_APPEND_ONLY_SUFFIXES``) that grew; every other file needs it, since
+      a middle edit leaves both window hashes intact. A member log is APPENDED to
       between slices, and an append always changes the mtime; requiring it made
       every slice re-read such a log from byte 0 (measured 2026-12-06: a 64 MiB
       log with one line appended per slice, 16 MiB slices -- 30 slices, 480 MiB
@@ -570,15 +566,18 @@ def _resume_offset(path: Path, prev: dict, st, *, full: bool) -> tuple[int, bool
       at either end can excuse skipping it. Re-reading such a file costs one
       read; calling it done would be a hole in the search.
     """
-    if full or not prev:
+    if full or not isinstance(prev, dict) or not prev:
         return 0, False
-    read_to = int(prev.get("read_to", prev.get("size", 0)) or 0)
+    try:
+        read_to = int(prev.get("read_to", prev.get("size", 0)) or 0)
+    except (TypeError, ValueError):
+        return 0, False            # a damaged entry re-reads, never skips
     same_prefix = (
         prev.get("ino") == st.st_ino
         and prev.get("size", -1) <= st.st_size
         and read_to <= st.st_size
         and bool(prev.get("prefix"))
-        and prev.get("prefix") == _head_hash(path, _OVERLAP))
+        and prev.get("prefix") == _window_hash(path, _OVERLAP, _OVERLAP))
     if same_prefix and read_to > 0:
         # The bytes before the resume point must be the bytes that were read:
         # an append does not touch them, a rewrite does.
@@ -590,13 +589,18 @@ def _resume_offset(path: Path, prev: dict, st, *, full: bool) -> tuple[int, bool
         # read it from the start, not from a size it no longer has.
         return 0, False
     complete = bool(prev.get("complete"))
-    if (complete and int(prev.get("size", -1)) == st.st_size
-            and prev.get("mtime_ns") == st.st_mtime_ns):
+    unchanged = prev.get("mtime_ns") == st.st_mtime_ns
+    if complete and int(prev.get("size", -1)) == st.st_size and unchanged:
         return 0, True
-    if complete:
-        # Appended since: start at the old end, minus the overlap.
-        return max(0, read_to - _OVERLAP), False
-    # Interrupted inside the file: continue from the byte reached.
+    # Resume only where the bytes before the offset cannot have changed: an
+    # unchanged mtime, or an APPEND-ONLY file (a log, a session journal) that
+    # grew. Anything else re-reads from 0: an in-place edit in the MIDDLE keeps
+    # the inode, the prefix and the window at the offset, and a token written
+    # there was missed for good by a resume (review of #1085: offset 100000 of
+    # a 200 KB file, three passes clean).
+    grew = st.st_size >= int(prev.get("size", -1) or 0)
+    if not (unchanged or (grew and path.suffix in _APPEND_ONLY_SUFFIXES)):
+        return 0, False
     return max(0, read_to - _OVERLAP), False
 
 
@@ -635,9 +639,13 @@ def _scan_file(path: Path, pairs, state: dict, *, full: bool = False,
     if done:
         return [], ""
     # A file that hit in an EARLIER pass is re-answered here, not re-read from
-    # byte 0: its hits are in the entry, and the pass continues after them.
-    hits: list[dict] = [h for h in (prev.get("hits") or [])
-                        if isinstance(h, dict) and h.get("form")]
+    # byte 0: its hits are in the entry, and the pass continues after them --
+    # but only when the pass RESUMES; a file read again from 0 (rewritten,
+    # recreated) answers with what it holds now, or a cleaned log held for
+    # ever (review of #1085).
+    hits: list[dict] = ([h for h in (prev.get("hits") or [])
+                         if isinstance(h, dict) and h.get("form")]
+                        if offset else [])
     consumed = [0]          # bytes this pass got off the file
     error = [""]
 
@@ -651,11 +659,10 @@ def _scan_file(path: Path, pairs, state: dict, *, full: bool = False,
         reached = offset + consumed[0]
         state[key] = {"mtime_ns": st.st_mtime_ns, "size": st.st_size,
                       "ino": st.st_ino, "complete": False, "read_to": reached,
-                      "prefix": prev.get("prefix") or _head_hash(path, _OVERLAP),
+                      "prefix": prev.get("prefix") or _window_hash(path, _OVERLAP, _OVERLAP),
                       "window": (_window_hash(path, reached, _OVERLAP)
                                  if reached else ""),
-                      "hits": [{"form": h["form"], "offset": h.get("offset")}
-                               for h in (hit_forms or [])]}
+                      "hits": _unique_hits(hit_forms or [])}
 
     fh = None
     try:
@@ -713,16 +720,45 @@ def _scan_file(path: Path, pairs, state: dict, *, full: bool = False,
         return hits, ""
     state[key] = {"mtime_ns": st.st_mtime_ns, "size": st.st_size,
                   "ino": st.st_ino, "complete": True, "read_to": st.st_size,
-                  "prefix": _head_hash(path, _OVERLAP),
+                  "prefix": _window_hash(path, _OVERLAP, _OVERLAP),
                   "window": _window_hash(path, st.st_size, _OVERLAP)}
     return hits, ""
 
 
+def _unique_hits(hits: list[dict]) -> list[dict]:
+    """``{"form", "offset"}`` of each hit once: a resumed slice re-reads the
+    overlap and found a recorded hit again (2, 3, 4 ... copies per pass)."""
+    seen, out = set(), []
+    for h in hits:
+        key = (h.get("form"), h.get("offset"))
+        if key not in seen:
+            seen.add(key)
+            out.append({"form": h["form"], "offset": h.get("offset")})
+    return out
+
+
 def _jsonl_state(path: Path) -> dict:
+    """The resume state; a damaged file or entry reads as "not read yet".
+
+    Never as "read": an entry that is not a dict is dropped (the file is then
+    read from 0), and a state that is not an object is empty. Raising here
+    held the swarm on every tick until someone deleted the file.
+    """
     try:
-        return json.loads(path.read_text())
+        got = json.loads(path.read_text())
     except (OSError, ValueError):
         return {}
+    if not isinstance(got, dict):
+        return {}
+    out = {k: v for k, v in got.items()
+           if isinstance(v, dict) or k in _CACHE_KEYS + ("last_run",)}
+    try:
+        cache = json.loads(_cache_path(path).read_text())
+    except (OSError, ValueError):
+        cache = {}
+    if isinstance(cache, dict):
+        out.update({k: v for k, v in cache.items() if k in _CACHE_KEYS})
+    return out
 
 
 def _jsonl_write(path: Path, state: dict) -> None:
@@ -755,14 +791,28 @@ def _checkpoint(path: Path, state: dict, *, keep_cache: bool = False) -> None:
     this and reports the pass as NOT complete, because a pass whose progress
     never reached disk cannot be resumed and has not done what it claims.
     """
-    body = state if keep_cache else {k: v for k, v in state.items()
-                                     if k not in ("git_blobs", "git_listing")}
+    body = {k: v for k, v in state.items() if k not in _CACHE_KEYS}
     try:
+        if keep_cache:
+            # A file of their own, written only here: a checkpoint inside the
+            # pass rewrote the state WITHOUT them, and a pass killed after it
+            # lost the whole blob cache (review of #1085).
+            _jsonl_write(_cache_path(path),
+                         {k: state[k] for k in _CACHE_KEYS if k in state})
         _jsonl_write(path, body)
     except (OSError, ValueError, TypeError) as exc:
         raise _CheckpointFailed(
             f"the resume state could not be written: "
             f"{type(exc).__name__}: {str(exc)[:120]}") from exc
+
+
+#: The parts of the state that change once per git sweep, kept in a file of
+#: their own (:func:`_cache_path`) so a checkpoint never drops them.
+_CACHE_KEYS = ("git_blobs", "git_listing")
+
+
+def _cache_path(path: Path) -> Path:
+    return path.with_name(path.name + ".cache")
 
 
 class _CheckpointFailed(RuntimeError):
@@ -1161,8 +1211,13 @@ def _git_object_hits(repo: Path, refs: list[str], token: str,
 
     out: dict = {"hits": [], "blobs": 0, "incomplete": False, "error": "",
                  "listing": None, "read": []}
-    stamp = hashlib.sha256(
-        "\n".join(sorted(refs)).encode()).hexdigest()[:32]
+    # The refs' NAMES AND SHAS: names alone matched after a commit on an
+    # existing branch, and the pass reused the old list and called itself
+    # clean without the new blob (review of #1085).
+    shas = safe_git.run(["rev-parse", *sorted(refs)], str(repo), timeout=60)
+    stamp = (hashlib.sha256(
+        "\n".join(f"{r} {s}" for r, s in zip(sorted(refs), shas.stdout.split()))
+        .encode()).hexdigest()[:32] if shas.returncode == 0 else "")
     objects: dict[str, str] = {}
     if listing and listing.get("stamp") == stamp \
             and isinstance(listing.get("objects"), dict):
@@ -1342,7 +1397,11 @@ def scan(*, root: Any = None, repo: Any = None, sessions: Any = None,
     # announces the hold once per pass and not once per slice: 43 attention
     # items for one 21.5 GB first pass (measured 2026-12-06) teaches a person
     # to ignore the one that matters.
-    resumed = any(isinstance(v, dict) and "read_to" in v for v in state.values())
+    # A pass is RESUMED when an earlier slice left a file part-read; finished
+    # entries carry read_to too, and counting them made every pass after the
+    # first 'resumed' and kept the first slice of a new hold quiet.
+    resumed = any(isinstance(v, dict) and v.get("complete") is False
+                  for v in state.values())
     stopped: str = ""
     # Every file of every place, walked in one order so that a pass which stops
     # early leaves the places after it plainly unread. ``wave-branch`` is not a
@@ -1377,6 +1436,9 @@ def scan(*, root: Any = None, repo: Any = None, sessions: Any = None,
             # used to answer hits [] and a complete pass.)
             errors.setdefault(f"{place}:{p}", read_error)
             unread[place] = unread.get(place, 0) + 1
+            for h in got:
+                hits.append({"place": place, "path": str(p), **h})
+            continue
         for h in got:
             hits.append({"place": place, "path": str(p), **h})
         entry = book.get(str(p)) or {}
