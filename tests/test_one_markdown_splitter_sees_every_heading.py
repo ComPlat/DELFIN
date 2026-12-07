@@ -119,3 +119,29 @@ def test_a_second_level_heading_is_a_section_for_both(tmp_path):
     root = _workspace(tmp_path)
     assert "Second" in _index_titles(root)
     assert "Second" in _search_titles(root, "second body")
+
+
+def test_the_text_before_the_first_heading_is_still_a_section(tmp_path):
+    """Regression guard: green on the base and after the change.
+
+    The one-rule change rewrote ``_markdown_sections`` from a line walk onto an
+    index-based slice. The rewritten function has two branches the heading tests
+    never reach -- the preamble before the first heading, and the early return
+    when a document has no heading at all -- so this pins both: the preamble is
+    filed under ``opening`` AND the headings after it still get their own
+    sections. Asserting only that ``opening`` exists would pass even if the
+    function returned the whole document as one ``opening`` section, which is
+    exactly what an inverted preamble test leaves behind.
+    """
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "USER_MANUAL.md").write_text(
+        "alpha preamble mentioning widget\n\n## Second\n\nsecond body about widget\n",
+        encoding="utf-8")
+    (tmp_path / "literature").mkdir()
+    titles = _search_titles(tmp_path, "widget")
+    assert "opening" in titles, (
+        "the text before the first heading is filed under 'opening'; "
+        f"the search named {titles!r}")
+    assert "Second" in titles, (
+        "a heading after the preamble is still a section of its own; "
+        f"the search named {titles!r}")

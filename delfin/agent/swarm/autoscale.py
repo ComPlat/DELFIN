@@ -220,17 +220,6 @@ def member_index(fields: tuple[str, ...] = ("provider", "key", "model")) -> dict
     both used to walk ``wave.runs()`` and ``wave.load_state`` themselves. On a
     tick that had both settings on, that join was resolved four times (measured
     2026-12-06); one walk hands the same dict to both decisions.
-
-    The turn records say which run and member they served but not which
-    credential that member ran on, nor always which model it was started with;
-    the state says both. Joined here rather than passed, so a member that ended
-    during the interval still resolves.
-
-    ONE reader for every consumer: ``_tally`` needs the credential a refusal
-    charged, ``capacity.measure`` needs the model a member was STARTED with, and
-    both used to walk ``wave.runs()`` and ``wave.load_state`` themselves. On a
-    tick that had both settings on, that join was resolved four times (measured
-    2026-12-06); one walk hands the same dict to both decisions.
     """
     out: dict = {}
     for run in wave.runs():
