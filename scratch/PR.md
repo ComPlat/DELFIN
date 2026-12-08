@@ -10,7 +10,7 @@ Branch `wave/w259/zz-land`. Every measurement below is on the finished tree, wit
 
 | package | decision | commits | measured effect | test that shows it | real run |
 |---|---|---|---|---|---|
-| `fmh` — flaky, machine-bound and slow tests fixed at their cause | **LAND** | 22 over `origin/main` (`85fd713ca`), 6 of them merges | 12 files, +584/−57; no product code. The three defects the land stage found are fixed in `7e8d2665c` and `85fd713ca` | `tests/test_a_pty_test_that_reads_a_shell_result_declares_the_cage.py` | `machine-guard-sees-importorskip` |
+| `fmh` — flaky, machine-bound and slow tests fixed at their cause | **LAND** | 23 over `origin/main`, 6 of them merges | 12 files, +584/−57; no product code. The three defects the land stage found are fixed in `7e8d2665c` and `85fd713ca` | `tests/test_a_pty_test_that_reads_a_shell_result_declares_the_cage.py` | `machine-guard-sees-importorskip` |
 
 ### What each item became
 
