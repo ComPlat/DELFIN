@@ -921,10 +921,12 @@ def adapt_donor_h_toward_metal(syms, P, smiles=None):
 def adapt_methyl_quality(syms, P, smiles=None):
     """methyl_broken — an sp3 methyl whose H-C-H angles deviate >15 deg from tetrahedral
     (collapsed / splayed CH3).  Geometry-only; 0/48 clean.  Corroborates
-    h_anomaly_methyl_inline / hrealism_ch3_umbrella (deduped by the shared C+H atom set)."""
+    h_anomaly_methyl_inline / hrealism_ch3_umbrella (deduped by the shared C+H atom set).
+    WEDDELL2 W4: behind WEDDELL_METHYL_BY_GRAPH (default off) methyl MEMBERSHIP comes from the
+    SMILES graph (the smiles handed through below); off, geometry-only as before."""
     try:
         from delfin.weddell.detectors import find_methyl_angle_quality as _m
-        r = _m.detect_broken_methyls(list(syms), np.asarray(P, float))
+        r = _m.detect_broken_methyls(list(syms), np.asarray(P, float), smiles=smiles)
         out = []
         for v in r.get("violations", []):
             ci = v.get("C_idx"); his = list(v.get("H_idx", []))
