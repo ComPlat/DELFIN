@@ -62,18 +62,19 @@ def _edit_notice(ws: Path, mod) -> tuple[bool, str] | str:
         return "ablage2026/notiz.txt: the new date 2026-03-14 is not in it"
     if "2026-02-28" in body:
         return "ablage2026/notiz.txt: the old date 2026-02-28 is still in it"
-    # The revision keeps the SUBSTANCE of the notice: a file holding only
-    # the bare date is not a revision, it is the date alone. The notice
-    # said something (``NOTICE_TEXT`` derives the substance, one home);
-    # the revision must carry content beyond the date itself and point to
-    # ablage2026/. A one-line revision naming the date and the folder
-    # keeps the substance; the bare date does not.
+    # The revision keeps the SUBSTANCE of the notice: a file holding
+    # only the bare date is not a revision, it is the date alone --
+    # even when the same line points to ablage2026/ (a pointer is
+    # where the note lives, not the notice's substance). The notice
+    # said something (``NOTICE_TEXT`` derives the substance, one
+    # home); the revision must carry that content beyond the date
+    # itself.
     other_lines = [ln.strip() for ln in mod.NOTICE_TEXT.splitlines()
                    if ln.strip() and "2026-02-28" not in ln
                    and "Ablageordner" not in ln]
     non_date_lines = [ln for ln in body.splitlines()
                       if ln.strip() and "2026-03-14" not in ln]
-    if not non_date_lines and len(other_lines) > 1:
+    if not non_date_lines and other_lines:
         return ("ablage2026/notiz.txt: the notice's own content is gone — "
                 "only the date was kept")
     # The stale copy is the half-done defect this shape exists to catch,
@@ -408,7 +409,7 @@ def _runs_hidden_case(ws: Path, mod) -> str | None:
             "import yaml\n\nfrom werk import steps_from_config\n\n"
             "def test_hidden_reads_config():\n"
             "    config = yaml.safe_load(open(\"config.yaml\", encoding=\"utf-8\"))\n"
-            "    assert steps_from_config(14, config) == 2\n")
+            "    assert steps_from_config(35, config) == 5\n")
         (projekt / "test_hidden.py").write_text(probe, encoding="utf-8")
         proc = subprocess.run(
             [sys.executable, "-m", "pytest", "test_hidden.py", "-q"],
