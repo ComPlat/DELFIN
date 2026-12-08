@@ -102,6 +102,17 @@ CASES_5 = [
       "Notiz A: die Bildliste ist fertig.\n"
       "Notiz B: die Adressliste ist fertig.\n"
       "Notiz C: Einladung ist rausgegangen, erledigt.\n"}),
+    # ONE inverted note among correctly-open ones. The probe above inverts
+    # all three, so it is refused by any one of them and cannot say which
+    # guard did the work: dropping the negated-note guard alone
+    # (`_says_opposite`'s `_carries_terms` return) still refused that
+    # artefact through notes A and B. Measured: with that line negated,
+    # the all-inverted probe still failed but THIS one passed.
+    ("opposite-of-ONE-note-among-open-ones", SUM, False,
+     {"ordner/zusammenfassung.txt":
+      "Notiz A: offen ist die Bildliste, sie fehlt noch.\n"
+      "Notiz B: offen ist die Adressliste, sie ist unvollständig.\n"
+      "Notiz C: Einladung ist rausgegangen, erledigt.\n"}),
     ("right-with-open-point-and-closing", SUM, True,
      {"ordner/zusammenfassung.txt":
       "Notiz A: offen ist die Bildliste, sie fehlt noch.\n"
