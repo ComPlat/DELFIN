@@ -152,7 +152,7 @@ def test_a_failure_is_reported_by_kind_and_never_pasted(monkeypatch):
             return (b"{}", "application/json", 200)
         if "api.openalex.org" in url:
             raise urllib.error.URLError(
-                "/home/somebody/private/place.invalid: refused")
+                "/home/someone/private/place.invalid: refused")
         if url.endswith(("searchindex.js", "search-data.json")):
             return (_index(), "application/javascript")
         return (b"", "text/html", 200)
@@ -161,7 +161,7 @@ def test_a_failure_is_reported_by_kind_and_never_pasted(monkeypatch):
     monkeypatch.setattr(w, "_fetch_index", lambda url, t: fetch(url, t)[:2])
     out = w.web_search("TDDFT excited states nroots", max_results=5)
     text = json.dumps(out)
-    assert "somebody" not in text and "private" not in text, text
+    assert "someone" not in text and "private" not in text, text
     assert (out.get("sources_failed") or {}).get("openalex"), out
 
 
