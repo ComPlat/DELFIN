@@ -498,12 +498,7 @@ def read_plan(path) -> dict[str, Any]:
     return data
 
 
-def _now() -> float:
-    return time.time()
-
-
-def apply_plan(plan: dict[str, Any], *,
-               now: Optional[float] = None) -> dict[str, list]:
+def apply_plan(plan: dict[str, Any]) -> dict[str, list]:
     """Remove what the plan names, refusing anything that changed.
 
     Every condition is read AGAIN here, from the repository as it is now,
