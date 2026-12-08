@@ -111,11 +111,17 @@ def test_the_hump_is_drawn_between_its_neighbours_and_never_carries_a_number():
         assert 'TS(' not in value, value
 
 
-def test_a_hump_without_two_computed_neighbours_is_not_drawn_on_a_bar():
-    """An uncomputed state outside every pathway has no gap to sit in."""
+def test_a_hump_without_a_pathway_gap_is_still_drawn_not_dropped():
+    """An uncomputed state outside every pathway has no gap; it keeps a place.
+
+    Dropping it left the picture with a state nobody can see (a regression
+    the earlier draft of this change introduced). Its own column has no value,
+    so it is still a hump and still carries no number.
+    """
     profile = make_profile(dgs=(0.0, 9.0, None))
     svg = _svg_profile(profile, _points_layout(profile))
-    assert 'class="gibbs-hump"' not in svg, svg[:400]
+    assert 'class="gibbs-hump" data-state="s2"' in svg, svg[:400]
+    assert len(re.findall(r'class="gibbs-dg"', svg)) == 2, svg
 
 
 def test_a_valid_insert_message_inserts_and_calls_on_insert_ts():
