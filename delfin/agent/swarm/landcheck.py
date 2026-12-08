@@ -1569,10 +1569,18 @@ def _negated(line: str, at: int) -> bool:
     English uses; anything further back belongs to another clause.
     """
     head = line[:at]
-    cut = max(head.rfind("."), head.rfind(";"), head.rfind("|"))
+    cut = max(head.rfind(c) for c in ".;|,")
     clause = head[cut + 1:]
-    return bool(re.search(r"\b(?:not|no|never|neither|nor|cannot|without)\b", clause)
-                and len(clause.split()) <= 3)
+    # The words between the LAST negation and the verb, not the clause's
+    # length: "the sample has not had a real run" has six words before the
+    # verb and two after the "not", and it is the two that decide. Matched in
+    # any case -- "NOT measured" and "No run" deny as much as "not".
+    hits = list(_NEGATION.finditer(clause))
+    return bool(hits) and len(clause[hits[-1].end():].split()) <= 3
+
+
+_NEGATION = re.compile(r"\b(?:not|no|never|neither|nor|cannot|without)\b",
+                       re.IGNORECASE)
 
 
 def unsupported_claims(wt, result: dict) -> list[dict]:

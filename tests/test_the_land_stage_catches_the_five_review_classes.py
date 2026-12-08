@@ -656,3 +656,25 @@ def test_an_unresolved_base_is_refused_before_the_member_tree_reads_it(
     assert result["base_sha"] == ""
     assert any("origin/ghost did not resolve" in f for f in result["findings"]), \
         result["findings"]
+
+
+def test_a_negation_counts_only_inside_its_own_short_clause(repo):
+    """RED before: ``_negated`` counted every word of the clause instead of
+    the words between the negation and the verb, and matched only lower
+    case. Its own docstring example -- "the sample has not had a real run" --
+    was refused as a claim of a real run (six words before the verb), and so
+    was "NOT measured". An honest denial refused is how a body learns to
+    stop saying what it did not do.
+
+    The first two lines are the other direction: a "no" in another clause
+    (after a comma) or ten words back denies nothing, and the claim stands.
+    """
+    _pr(repo, "No flakes, measured on the branch.",
+        "We did not stop early and the whole selection was measured.",
+        "The sample has not had a real run.",
+        "The cage path is NOT measured on this host.")
+    got = landcheck.unsupported_claims(repo.wt, {"tests": []})
+    flagged = sorted((c["line"], c["claim"]) for c in got)
+    assert (3, "measured") in flagged, got
+    assert (4, "measured") in flagged, got
+    assert not [c for c in got if c["line"] in (5, 6)], got
