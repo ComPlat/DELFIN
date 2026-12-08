@@ -322,9 +322,25 @@ def test_every_name_the_split_started_with_is_still_one_object_here():
     assert not wrong, f"names rebound in the split: {wrong}"
 
     # Nothing may be NEW in the module's public surface either: a helper that
-    # leaked upward would be a second, accidental API.
-    added = sorted(set(dir(vg)) - set(expected))
+    # leaked upward would be a second, accidental API. `__all__` is the one
+    # intended addition -- the facade states what it re-exports instead of
+    # relying on the module namespace, and it names exactly the names the
+    # fixture recorded.
+    added = sorted(set(dir(vg)) - set(expected) - {"__all__"})
     assert not added, f"names added to verify_guard: {added}"
+    # `__all__` is the facade's stated surface: the names the module OWNS.
+    # Not the ones it imports -- re-exporting `re` or `Path` from a guard
+    # facade would make `from verify_guard import *` hand out the stdlib --
+    # and not its own dunders, which a module cannot export. Compared as sets
+    # in both directions: a one-sided subset test passes on an `__all__` that
+    # lost half its rows.
+    imported = {"annotations", "_contextvars", "bisect", "dataclass", "json",
+                "lru_cache", "re", "Path", "Any", "Optional", "_german"}
+    dunders = {n for n in expected if n.startswith("__") and n.endswith("__")}
+    assert set(vg.__all__) == set(expected) - dunders - imported, (
+        "the facade's __all__ is not the surface the fixture recorded: "
+        f"missing={sorted((set(expected) - dunders - imported) - set(vg.__all__))[:8]} "
+        f"extra={sorted(set(vg.__all__) - (set(expected) - dunders - imported))[:8]}")
 
 
 def test_no_moved_name_changed_its_verdict_on_40_answer_texts():
@@ -411,6 +427,10 @@ def test_the_split_is_a_movement_not_a_rewrite():
 
     assert not left_behind, f"copied instead of moved: {left_behind}"
     assert not wrong_home, f"moved outside the package: {wrong_home}"
-    # The split is only a split if the bodies are actually spread out.
+    # Every body is in exactly one piece, and the pieces really are several.
+    # The count is the fixture's own, so a body dropped in the move fails here
+    # rather than being absorbed by a hand-picked threshold.
+    assert sum(homes.values()) == len(was_defined_here), (
+        f"bodies unaccounted for: {sum(homes.values())} of "
+        f"{len(was_defined_here)}")
     assert len(homes) >= 8, homes
-    assert sum(homes.values()) > 150, homes
