@@ -21,8 +21,26 @@ pytestmark = pytest.mark.slow
 
 
 def _profile():
-    from tests.test_gibbs_profile_view_gestures import make_profile
-    return make_profile(dgs=(0.0, 12.5, -8.4, -15.2))
+    """Four computed minima ``ref, s1, s2, s3`` -- the names the tests click.
+
+    ``make_profile`` of the gesture tests always builds three states
+    (``ref, mid, TS-1-xyz``), so four energies passed to it were cut to
+    three and ``s1``/``s2`` never existed on the page.
+    """
+    from delfin.gibbs_profile.types import (
+        Kind, Profile, ProfilePoint, Route, SpeciesRecord, State)
+    names = ('ref', 's1', 's2', 's3')
+    dgs = (0.0, 12.5, -8.4, -15.2)
+    recs = tuple(SpeciesRecord(key='rec%d' % i, path='rec%d.out' % i)
+                 for i in range(len(names)))
+    states = tuple(State(name=n, fragments=('rec%d' % i,))
+                   for i, n in enumerate(names))
+    route = Route(title='t', root='.', reference='ref', pathways=(),
+                  states=states)
+    points = tuple(ProfilePoint(state=s.name, kind=Kind.MINIMUM, dg_kcal=g,
+                                g_total_eh=None, fragments=s.fragments)
+                   for s, g in zip(states, dgs))
+    return Profile(route=route, points=points, records=recs)
 
 
 def _page_html():
