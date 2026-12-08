@@ -33,7 +33,7 @@ except ImportError:  # pragma: no cover
 from delfin.analysis.results_overview import (
     METRICS, REDOX_STAGES, build_table, coordinates_page_lines, format_value, formula_to_latex, get_smiles, initial_xyz_png_bytes, list_calculations, list_rss_pngs, molecular_formula, optimized_3d_png_bytes, rss_plot_pdf_bytes, smiles_png_bytes, sort_table, tex_escape,
     state_geometries)
-from delfin.common.spreadsheet_cells import neutralise_formula
+from delfin.common.spreadsheet_cells import as_text, neutralise_formula
 
 #: The "Show stages" choices: the initial structure, then every redox
 #: stage in DELFIN's own order (results_overview.REDOX_STAGES).
@@ -423,17 +423,20 @@ class ResultsOverviewPanel:
         return roots or [os.path.expanduser("~/calc")]
 
     def _on_rescan(self, _btn=None) -> None:
+        # The whole walk AND the list update are guarded: this runs in a
+        # thread at startup, so an exception after the walk left the status
+        # at "Scanning ..." for good, with nothing said.
         try:
             calcs = list_calculations(self._roots)
+            labels = [c["label"] for c in calcs]
+            paths = [c["path"] for c in calcs]
+            self._calc_select.options = list(zip(labels, paths))
         except Exception as exc:  # noqa: BLE001 - an unreadable root
             self._status.value = (
                 f"<p style='color:#dc3545'>Scanning calculations failed: "
                 f"{_html.escape(str(exc))}</p>")
             return
         self._calcs = calcs
-        labels = [c["label"] for c in self._calcs]
-        paths = [c["path"] for c in self._calcs]
-        self._calc_select.options = list(zip(labels, paths))
         self._status.value = (
             f"<p>{len(self._calcs)} calculations found under "
             f"{_html.escape(', '.join(self._roots))}.</p>")
@@ -727,11 +730,14 @@ class ResultsOverviewPanel:
         wb = openpyxl.Workbook()
         ws = wb.active
         ws.title = "Results Overview"
-        ws.append([neutralise_formula(h) for _k, _key, h in layout])
+        # Values are written as they are; ``as_text`` turns any cell that
+        # openpyxl would evaluate back into a string (spreadsheet_cells).
+        ws.append([h for _k, _key, h in layout])
+        as_text(ws[1])
         for r, row in enumerate(self._table["rows"], start=2):
             smiles = get_smiles(row["path"])
             # Heading cell with a rich-text formula (true sub/superscripts).
-            label_cell = neutralise_formula(row["label"])
+            label_cell = row["label"]
             try:
                 from openpyxl.cell.rich_text import (
                     CellRichText, TextBlock)
@@ -741,7 +747,7 @@ class ResultsOverviewPanel:
                 form = molecular_formula(row["path"])
                 if form:
                     rt = CellRichText()
-                    rt.append(neutralise_formula(row["label"]))
+                    rt.append(row["label"])
                     rt.append(" (")
                     for text, va in formula_to_richtext(form):
                         # openpyxl >= 3.1 refuses a None font here.
@@ -758,16 +764,15 @@ class ResultsOverviewPanel:
                 if kind == "label":
                     row_vals.append(label_cell)
                 elif kind == "smiles":
-                    row_vals.append(neutralise_formula(smiles))
+                    row_vals.append(smiles)
                 elif kind == "stage":
-                    row_vals.append(neutralise_formula(
-                        _stage_smiles(row["path"], key)))
+                    row_vals.append(_stage_smiles(row["path"], key))
                 elif kind == "metric":
-                    row_vals.append(neutralise_formula(
-                        row["values"].get(key)))
+                    row_vals.append(row["values"].get(key))
                 else:  # image columns: the picture is anchored below
                     row_vals.append(None)
             ws.append(row_vals)
+            as_text(ws[r])
             row_height = 100
             # 2D structure drawing.
             if "img_2d" in col_of and smiles:

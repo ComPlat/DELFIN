@@ -6,10 +6,12 @@ Input: a calculation whose DELFIN_Data.json carries formula-like strings --
 real negative number, exported through the results overview's CSV and XLSX
 writers.
 
-Output: no XLSX cell is a formula cell and no CSV field starts with a
-formula trigger (``=``, ``+``, ``-``, ``@``, TAB, CR); the hostile text is
-still there, behind an apostrophe. The negative number stays a number: an
-XLSX numeric cell and the plain ``-0.42`` in the CSV.
+Output: no XLSX cell is a formula cell -- the hostile text is kept verbatim
+as a string cell -- and no CSV field starts with a formula trigger (``=``,
+``+``, ``-``, ``@``, TAB, CR) unless it is a whole number; the hostile text
+is there behind an apostrophe. A negative number stays a number: an XLSX
+numeric cell, the plain ``-0.42`` in the CSV, and a numeric STRING such as
+``-1234.567890`` from a custom regex column is not given an apostrophe.
 
 Why: openpyxl stores any string that starts with ``=`` as a formula, and a
 spreadsheet program evaluates a CSV field that starts with one of the
@@ -76,9 +78,11 @@ def _panel(tmp_path):
 def test_the_neutraliser_prefixes_strings_and_leaves_numbers():
     from delfin.common.spreadsheet_cells import neutralise_formula
 
-    for bad in ("=1+2", "+1", "-cmd", "@SUM(A1)", "\t=1", "\r=1"):
+    for bad in ("=1+2", "+1+cmd", "-cmd", "-1/1 bs 1,1", "@SUM(A1)",
+                "\t=1", "\r=1"):
         assert neutralise_formula(bad) == "'" + bad
-    for good in ("C1=CC=CC=C1", "O=C=O", "", "plain", "1/2"):
+    for good in ("C1=CC=CC=C1", "O=C=O", "", "plain", "1/2",
+                 "-1234.567890", "+1", "-0.42"):
         assert neutralise_formula(good) == good
     for number in (-0.42, 0, 3, None):
         assert neutralise_formula(number) is number
@@ -111,8 +115,23 @@ def test_the_xlsx_has_no_formula_cell(tmp_path, with_2d):
     formulas = [c.value for c in cells if c.data_type == "f"]
     assert not formulas, formulas
     values = [c.value for c in cells]
-    assert "'=1+2" in values
-    assert "'+1+cmd" in values
+    # Kept verbatim -- no apostrophe that was never part of the data --
+    # as string cells that a spreadsheet program shows and never runs.
+    assert "=1+2" in values and "'=1+2" not in values
+    assert "+1+cmd" in values and "'+1+cmd" not in values
+    assert all(c.data_type == "s" for c in cells if c.value == "=1+2")
     # E_red stays a number a reader can compute with.
     numeric = [c.value for c in cells if c.data_type == "n" and c.value is not None]
     assert -0.42 in numeric, numeric
+
+
+def test_a_failure_after_the_walk_is_reported_not_left_scanning(tmp_path,
+                                                                monkeypatch):
+    """The scan runs in a thread at startup; an exception after the walk
+    (filling the list) left the status at "Scanning ..." for good."""
+    panel = _panel(tmp_path)
+    monkeypatch.setattr(tab, "list_calculations",
+                        lambda roots: [{"label": "a"}])     # no "path" key
+    panel._on_rescan()
+    assert "failed" in panel._status.value, panel._status.value
+
