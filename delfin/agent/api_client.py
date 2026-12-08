@@ -2632,8 +2632,20 @@ def _shell_c_bodies(head: str) -> list[str]:
         m = _SHELL_C_RE.match(head, w.start())
         if not m:
             continue
+        # Only the FIRST word is the body, so only the first word is read:
+        # splitting the whole rest of the line once per shell word made
+        # `bash -c bash -c ...` cost the square of its length -- 8 kB took
+        # 1.1 s and 32 kB did not answer inside 5 s, in the deny tier.
+        # The lexer is the one ``shlex.split`` builds (posix, whitespace
+        # split, no comments), so the word it returns is the word split
+        # returned; a quote left open later on the line no longer throws
+        # the first word away to the naive split below.
         try:
-            words = shlex.split(head[m.end():])
+            lex = shlex.shlex(head[m.end():], posix=True)
+            lex.whitespace_split = True
+            lex.commenters = ""
+            first = lex.get_token()
+            words = [first] if first is not None else []
         except ValueError:
             words = head[m.end():].split(None, 1)
         if words:
@@ -2711,12 +2723,25 @@ def _line_feeds_a_shell(line: str, starts: list) -> bool:
         piped_shell_after[k] = seen
         if k > 0 and segs[k - 1][3] in ("|", "|&") and shell[k]:
             seen = True
-    for a in starts:
-        for k, (lo, hi, _seg, _sep) in enumerate(segs):
-            if lo <= a < hi:
-                if shell[k] or piped_shell_after[k]:
-                    return True
-                break
+    # One walk, not one walk per start: the offsets ascend and the segments
+    # ascend, so a single merge finds every start's segment. Nested loops
+    # here were quadratic in the number of here-documents on the line, and a
+    # line of `cat <<a;<<a;...` is a shape a model can compose: 32 openings
+    # cost 0.28 s at n=4000 and 1.12 s at n=8000, four times per doubling,
+    # in `_deny_views` rather than in any pattern.
+    # A start no segment holds (it cannot happen for a `<<` found in the
+    # line, but the function does not get to assume its caller) is passed
+    # over, as the nested loops did: the walk stops at the first segment
+    # that ends after it, and asks only when that segment also begins at
+    # or before it -- so no later start is skipped by one that missed.
+    k = 0
+    for a in sorted(starts):
+        while k < len(segs) and segs[k][1] <= a:
+            k += 1
+        if k == len(segs):
+            break
+        if segs[k][0] <= a and (shell[k] or piped_shell_after[k]):
+            return True
     return False
 
 
@@ -4036,7 +4061,7 @@ _DEFAULT_BASH_DENY_PATTERNS: tuple[str, ...] = (
     # shell. It is the install idiom, the payload is remote code the rest
     # of the stack never sees, and an arbitrary project folder is exactly
     # where a model reaches for it.
-    r"\b(?:curl|wget)\b[^;&]*\|(?:[^;&]*\|)*"
+    r"\b(?:curl|wget)\b[^;&|]*\|(?:[^;&|]*\|)*"
     r"\s*(?:sh|bash|zsh|python3?|perl|ruby|node)\b",
     r"--break-system-packages\b",
     r"\bnpm\s+publish\b",

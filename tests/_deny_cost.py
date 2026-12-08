@@ -175,6 +175,14 @@ def corpus(n: int) -> list[str]:
         "scancel " + "a " * n + "x",
         "dd " + "if=" * n + "x",
         "gh api " + "-f " * n + "x",
+        # here-documents opened on one line, one per command: the walk that
+        # finds each opening's command was one loop per opening, so this
+        # line cost the square of its openings before any pattern ran
+        "cat " + "<<a;" * n + "\nx\n",
+        # a shell handed a shell: each `sh -c` reads one word, and reading
+        # it by splitting the whole rest of the line made this line cost the
+        # square of its shells (a 32 kB one did not answer inside FAULT_S)
+        "bash -c " * n + "x",
         # pure separator and quote runs: the cheapest way for a class that
         # also matches the separator to give a group two parses per token
         ";" * (4 * n),
