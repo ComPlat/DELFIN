@@ -5565,9 +5565,14 @@ def _render_action_confirmation_html(commands: list[str]) -> str:
     """Render the proposed ACTION list as a compact preview."""
     if not commands:
         return ""
+    # Every line of each command, every character that is not visibly
+    # itself named, and a cut that counts: `cmd[:160]` in an <li> drew a
+    # line break as a space and hid the rest without a word.
+    from delfin.agent.cli_approve import command_lines
     rows = "".join(
         f'<li style="font-family:monospace;font-size:11px;color:#92400e;'
-        f'padding:2px 0;">{_html.escape(cmd[:160])}</li>'
+        f'padding:2px 0;white-space:pre-wrap;">'
+        f'{_html.escape(chr(10).join(command_lines(cmd, max_lines=8, width=160)))}</li>'
         for cmd in commands
     )
     return (
@@ -7184,8 +7189,14 @@ def _format_tool_description(raw):
     if _concept == "patch":
         return f"Apply patch ({len(str(inp.get('diff') or '').splitlines())} lines)"
     if _bare in ("Bash", "bash", "bash_background"):
-        cmd = inp.get("command", "")
-        return f"Run: {cmd[:120]}"
+        # ONE row, rendered by the approval funnel: `cmd[:120]` cut the
+        # command with nothing said and showed a CR or a bidi override
+        # raw. The row spells a line break `\n`, so it stays one line in
+        # the gate's detail, a system message and the reply text; the
+        # approval message itself shows the command whole
+        # (_approval_message).
+        from delfin.agent.cli_approve import command_row
+        return f"Run: {command_row(str(inp.get('command') or ''), width=120)}"
     if _bare in ("Read", "Glob", "Grep", "read_file", "grep_file",
                  "list_files"):
         target = fp or inp.get("pattern", "")
@@ -7196,6 +7207,36 @@ def _format_tool_description(raw):
         sv = str(v)[:80]
         parts.append(f" {k}={sv}")
     return "".join(parts)
+
+def _approval_message(detail: str) -> str:
+    """The chat's approval message (markdown) for a pending tool call.
+
+    A shell command goes into a code block, every line kept, every
+    character that is not visibly itself named, cuts counted
+    (``cli_approve.command_lines``), behind a fence longer than any
+    backtick run inside it. As markdown text ``rm *a* b`` drew an
+    emphasised ``a`` with its asterisks gone. Every other tool is
+    described as before (``_format_tool_description``).
+    """
+    import ast as _ast
+    try:
+        d = _ast.literal_eval(detail) if str(detail or "").strip().startswith("{") else {}
+    except Exception:
+        d = {}
+    if not isinstance(d, dict):
+        d = {}
+    tool = str(d.get("tool_name") or "")
+    inp = d.get("tool_input")
+    bare = tool.rsplit("__", 1)[-1] if tool.startswith("mcp__") else tool
+    if bare not in ("Bash", "bash", "bash_background") or not isinstance(inp, dict):
+        return _format_tool_description(detail)
+    from delfin.agent.cli_approve import command_lines
+    body = "\n".join(command_lines(str(inp.get("command") or ""),
+                                   max_lines=24, width=120))
+    longest = max((len(m) for m in re.findall(r"`+", body)), default=0)
+    fence = "`" * max(3, longest + 1)
+    return f"Run:\n{fence}text\n{body}\n{fence}"
+
 
 def _compute_approval_diff(detail: str) -> str:
     """A unified diff of the change a pending tool would make, or "".
@@ -21059,7 +21100,7 @@ def create_tab(ctx):
         # Show in chat as a special approval message
         _append_chat_message(
             "approval",
-            readable,
+            _approval_message(detail),
         )
         _update_status()
         # Show only the buttons between chat and input (description is in chat)
