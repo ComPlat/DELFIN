@@ -24,6 +24,7 @@ from . import markdown_table as _md_table
 
 __all__ = [
     "Theme", "theme_for", "strip_control", "truncate_middle", "visible_command",
+    "cut_lines", "cut_line", "one_row",
     "tool_headline", "tool_result_line", "notice_line", "thinking_line",
     "short_tool_name",
     "denied_line", "terminal_width", "human_size",
@@ -50,81 +51,97 @@ _WS_RE = re.compile(r"\s+")
 
 def visible_command(text: str, *, max_lines: int = 0, width: int = 0,
                     more: str = "more lines", mask=None) -> list[str]:
-    """A command as lines that all LOOK on screen like what would run.
+    """A command as the lines a person reads before approving it.
 
-    One renderer for every approval surface: the terminal prompt, the
-    dashboard card, the phone's text. A command is what a person decides
-    about, so it is shown EXACTLY -- and "exactly" is a rendering
-    decision, because a terminal is not a faithful medium:
+    The one renderer of a command for every approval surface -- the
+    terminal frame, the dashboard card, the live view, the phone. It is
+    ``render_run_command`` split into rows, with an optional mask and an
+    optional cut:
 
-    * **Every line stays a line.** ``true\\ngit stash pop`` is two lines,
-      never ``true git stash pop``: the two read as one command, and only
-      one of them runs a stash.
-    * **A carriage return is an escape, not a cursor move.** ``\\r`` was
-      stripped (and, in one renderer, kept), which turned ``true\\rgit``
-      into ``truegit`` -- text that overwrote itself. It is drawn as
-      ``\\r`` so the reader sees that something came back to column 0.
-    * **Every other control character is its escape too**: ``\\x1b`` for
-      an ANSI sequence (``_CONTROL_RE`` used to delete them, hiding the
-      colour or cursor command in the text), ``\\x07`` for a bell, ``\\t``
-      for a tab (kept as a tab, a tab cannot move a line).
-    * **An invisible character is named**: U+200B becomes ``\\u200b``,
-      U+202E ``\\u202e``. They occur in real commands only by accident or
-      to deceive, and both are worth seeing.
-    * **Nothing is cut silently.** ``width`` cuts the middle of a long
-      LINE (``truncate_middle``'s rule: a command's meaning is at both
-      ends) and ``max_lines`` cuts the tail -- each says how much it hid.
-      A surface that would rather not cut passes 0 for either.
+    * **Every line stays a line**, split on ``\\n`` only: ``true`` + LF +
+      ``git stash pop`` is two rows, never ``true git stash pop``.
+    * **Every other character that is not visibly itself is named**
+      (``visible_escapes``): a CR is ``\\r`` -- also at the end of a line,
+      because ``true`` + CR runs as the command ``true\\r``, not ``true``
+      -- an ESC is ``\\x1b``, a TAB ``\\t``, U+202E ``\\u202E``.
+    * **``mask`` runs on each RAW line, before the escaping.** The
+      credential mask reads what the shell will run: on escaped text a TAB
+      is the two characters ``\\t``, so ``TOKEN=x`` + TAB + ``rm -rf ~``
+      masked ``x\\trm`` as one value and hid the program that runs. A mask
+      that raises withholds the line rather than showing it unmasked.
+    * **Nothing is cut silently** (``cut_lines``): ``width`` cuts the
+      middle of a long row and ``max_lines`` the tail, each saying how
+      much it hid; 0 for either means no cut.
 
-    Output: the lines to draw, in order, including any "... N more
-    lines" row. Never raises; a non-string is rendered as text.
-
-    ``mask`` is applied to each RAW line before it is escaped -- a
-    credential mask reads the text the shell would run, so it must see
-    ``TOKEN=sk-...`` as written, not ``\\x1b``-escaped. Pass
-    ``cli_approve.redact`` there rather than masking afterwards: a
-    second masking pass over escaped text is a second implementation.
+    Output: the rows, including any "... N more lines" row. Never raises.
     """
-    lines = _visible_lines(text, mask)
-    out: list[str] = []
+    return cut_lines(_visible_lines(text, mask), max_lines=max_lines,
+                     width=width, more=more)
+
+
+def cut_lines(lines: "list[str]", *, max_lines: int = 0, width: int = 0,
+              more: str = "more lines") -> list[str]:
+    """Rows already rendered, cut to fit, every cut counted.
+
+    For a surface that receives a rendering (the service's approval
+    payload is ``visible_command`` output already): escaping it again
+    would show a ``\\r`` as ``\\\\r`` -- by the renderer's own rule a
+    backslash and an ``r``, a different command.
+    """
+    lines = list(lines)
     hidden_lines = 0
     if max_lines and len(lines) > max_lines:
-        # Keep one row for the count, so the reader is told, at the
-        # bottom, what is above it -- a cut that hides its own size is
-        # how "30 more lines" once became the whole of what was shown.
+        # One row is kept for the count, so the reader is told, at the
+        # bottom, what is above it.
         keep = max(1, max_lines - 1)
         hidden_lines = len(lines) - keep
         lines = lines[:keep]
-    for line in lines:
-        if width and len(line) > width:
-            out.append(truncate_middle(line, width)
-                       + f"  ({len(line) - width + 1} chars hidden)")
-        else:
-            out.append(line)
+    out = [cut_line(line, width) for line in lines]
     if hidden_lines:
         out.append(f"… {hidden_lines} {more}")
     return out
 
 
+def cut_line(line: str, width: int) -> str:
+    """``line`` in at most ``width`` characters, saying how many it hid.
+
+    The middle goes (``truncate_middle``: a command's meaning is at both
+    ends) and the count is part of the width, so a framed row stays
+    inside its frame. ``width`` 0 means no cut.
+    """
+    line = str(line)
+    if not width or len(line) <= width:
+        return line
+    note_room = len(f"  ({len(line)} chars hidden)")
+    keep = max(5, width - note_room)
+    return (truncate_middle(line, keep)
+            + f"  ({len(line) - keep + 1} chars hidden)")
+
+
+def one_row(text: str, *, width: int = 0, mask=None) -> str:
+    """A command as ONE row: the rendering above with each line break
+    spelled ``\\n``.
+
+    For a place that has one line to give -- an argument row inside a
+    frame, a dialog's subtitle, an HTML ``<code>`` where a line break
+    draws as a space. Unambiguous because a literal backslash is shown
+    doubled, so ``\\n`` can only be a line break.
+    """
+    return cut_line("\\n".join(_visible_lines(text, mask)), width)
+
+
 def _visible_lines(text: str, mask=None) -> list[str]:
-    """``text`` split on newlines with every deceptive character escaped."""
+    """``text`` split on line feeds, each line masked, then escaped."""
     try:
         raw = str(text if text is not None else "")
     except Exception:
         return ["<unrenderable>"]
-    # A lone \r (DOS line ending) is a line break to every reader that
-    # wrote it; \r inside a line came back to column 0, which is the
-    # hidden-overwrite case and is escaped below.
-    raw = raw.replace("\r\n", "\n")
     out = []
     for line in raw.split("\n"):
         if mask is not None:
             try:
                 line = mask(line)
             except Exception:
-                # A mask that cannot read the line withholds it rather
-                # than letting an unmasked line through: a broken
-                # redactor must not become a way to print a secret.
                 line = "<mask failed>"
         out.append(visible_escapes(line))
     return out
@@ -279,7 +296,7 @@ _INVISIBLE = {
 _SHOWN_CONTROLS = {"\t": r"\t", "\r": r"\r"}
 
 
-def visible_escapes(text: str) -> str:
+def visible_escapes(text: str, *, literal: bool = False) -> str:
     """*text* with every character that is not visibly itself shown as an escape.
 
     Strip is the wrong verb for something a person is asked to approve: it
@@ -295,6 +312,12 @@ def visible_escapes(text: str) -> str:
     and a TAB shows ``a\\t`` -- one spelling per character, and a person
     can tell a filename that carries the two characters ``\\t`` from one
     that carries a TAB.
+
+    ``literal=True`` is for text that is ALREADY a literal with its own
+    escapes -- a ``repr`` or a JSON dump, which spell a newline ``\\n``
+    and a backslash ``\\\\``: there the backslash is left alone (doubling
+    it would show a different value) and only what the literal leaves raw,
+    a printable zero-width or bidi character, is escaped.
     """
     out: list[str] = []
     import unicodedata
@@ -303,7 +326,8 @@ def visible_escapes(text: str) -> str:
         if ch in ("\n",):
             out.append(ch)                     # a line break is a line break
         elif ch == "\\":
-            out.append("\\\\")                  # the spelling of an escape
+            # the spelling of an escape; a literal already spells its own
+            out.append(ch if literal else "\\\\")
         elif ch in _SHOWN_CONTROLS:
             out.append(_SHOWN_CONTROLS[ch])
         elif code in _INVISIBLE:

@@ -240,7 +240,11 @@ _BOUNDED_TIME_SHAPES = (
 @pytest.mark.parametrize("label, make", _BOUNDED_TIME_SHAPES,
                          ids=[s[0] for s in _BOUNDED_TIME_SHAPES])
 def test_the_rule_answers_in_bounded_time(perms, label, make):
-    """The widened git-option group first read ``--a`` two ways and took
+    """A CONTROL, green on main as well: the git-option group it measures
+    was repaired before this change; what changed here is the instrument
+    (a growth ratio instead of a flaky wall-clock bound).
+
+    The widened git-option group first read ``--a`` two ways and took
     seconds per added token; one such line hung the gate.
 
     A wall-clock bound of ``1.0 s`` used to stand here, and it flaked in CI
@@ -268,8 +272,8 @@ def test_the_rule_answers_in_bounded_time(perms, label, make):
 
 
 def test_the_bounded_time_measure_convicts_a_quadratic_pattern():
-    """The control for the cases above: the same measure, on a pattern that
-    really does backtrack.
+    """A CONTROL, green on main as well, by construction: the same measure,
+    on a pattern that really does backtrack.
 
     Without this, those cases would pass just as well if the measure
     returned zero for everything. ``C.CATASTROPHIC_REFERENCE`` is the

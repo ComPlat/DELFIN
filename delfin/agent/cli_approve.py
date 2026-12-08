@@ -106,38 +106,42 @@ def redact_args(args: dict) -> str:
 
 
 def redact_preview(preview: str) -> str:
-    """The approval body as the person must see it, then credential lines masked.
+    """The approval body as the person must see it: credentials masked,
+    every character that is not visibly itself escaped, every line kept.
 
-    The characters are ESCAPED, not stripped (``repl_render.render_run_command``):
-    a preview shows what a command does, and deleting a carriage return or an
-    ANSI sequence from it is what made ``true`` + CR + a second command read
-    as the single word ``truegit stash pop``. Escaping keeps every line and
-    every invisible character that runs visible to the person deciding.
-    Masking runs afterwards, per line, so a credential is still masked.
+    It is :func:`command_lines` joined, so this text and every surface that
+    draws rows cannot disagree. The mask runs on the raw line, BEFORE the
+    escaping (``repl_render.visible_command``): masking the escaped text
+    read a TAB as part of a credential's value and hid the command after it.
     """
-    text = rr.render_run_command(str(preview or ""))
-    out = []
-    for line in text.splitlines():
-        out.append(redact(line))
-    return "\n".join(out)
+    return "\n".join(command_lines(str(preview or "")))
 
 
 def command_lines(preview: str, *, max_lines: int = 0, width: int = 0,
                   more: str = "more lines") -> list[str]:
-    """The lines an approval surface draws for *preview*.
+    """The rows an approval surface draws for the raw *preview*.
 
-    The one funnel every renderer goes through (the terminal prompt, the
-    dashboard card, the Jupyter dialog, the phone). It composes the two
-    rules that were separate implementations before: the credential mask
-    (:func:`redact`, applied to the raw line) and the exact rendering of
-    control and invisible characters
-    (:func:`repl_render.visible_command`).
-
-    ``max_lines``/``width`` cut, and say by how much; a surface with room
-    for everything passes 0.
+    :func:`redact` as the mask of ``repl_render.visible_command``: masked
+    on the raw line, then escaped, then cut with a count. ``max_lines`` /
+    ``width`` 0 means no cut. A surface that receives text this already
+    rendered (the service's approval payload) cuts it with
+    ``repl_render.cut_lines`` instead -- rendering it twice shows a
+    different command.
     """
     return rr.visible_command(preview, max_lines=max_lines, width=width,
                               more=more, mask=redact)
+
+
+def command_row(preview: str, *, width: int = 0) -> str:
+    """The raw *preview* as ONE row: :func:`command_lines`' rendering with
+    each line break spelled ``\\n`` (``repl_render.one_row``), cut with a
+    count past ``width``.
+
+    For a place with one line to give -- a dialog's subtitle, an HTML
+    ``<code>`` -- where a line break would draw as a space and
+    ``true`` + LF + ``git stash pop`` would read as one command.
+    """
+    return rr.one_row(preview, width=width, mask=redact)
 
 
 def _inline_args(args: dict) -> str:
@@ -154,18 +158,15 @@ def _inline_args(args: dict) -> str:
         if _CRED_KEY.search(str(key)):
             continue
         if isinstance(val, str):
-            parts.append(f"{key}={rr.visible_escapes(redact(val))}")
+            # ONE row: a newline in an argument would start a row outside
+            # the frame, so the break is spelled (repl_render.one_row).
+            parts.append(f"{key}={rr.one_row(val, mask=redact)}")
         else:
             # repr already spells a newline or a TAB as an escape; only
             # what repr leaves raw (a printable zero-width character) is
             # escaped, so its own backslashes are not doubled.
-            parts.append(
-                f"{key}={rr.visible_escapes(repr(val)).replace(chr(92) * 2, chr(92))}")
-    # The row is ONE line: a newline in an argument would start a row
-    # outside the frame, which is exactly the bug the frame was drawn to
-    # end. ``visible_escapes`` keeps a line break as a line break (right
-    # for a body, wrong for this row), so the break is spelled here.
-    return " ".join(parts).replace("\n", "\\n") or "{}"
+            parts.append(f"{key}={rr.visible_escapes(repr(val), literal=True)}")
+    return " ".join(parts) or "{}"
 
 
 class Confirm:
@@ -237,26 +238,25 @@ class Confirm:
     # -- rendering ----------------------------------------------------------
     def _render(self, tool: str, args: dict, preview: str) -> None:
         name = rr.short_tool_name(tool) or tool or "?"
-        # Every line stays a line and every deceptive character is
-        # named: this prompt used to print `command=true` and then let
-        # the command's own newline start a row outside the frame, so
-        # `true\ngit stash pop` showed as the one word `truegit stash pop`.
         body = redact_preview(preview)
         lines = [f"┌─ {name}"]
         if tool in _WRITE_TOOLS:
             lines.append("│  command:")
-            arg_rows = command_lines(redact_args(args), width=96) or ["{}"]
-            for ln in arg_rows:
-                lines.append("│    " + ln)
+            # A JSON dump spells its own escapes: only what it leaves raw
+            # (ensure_ascii=False keeps a bidi override) is named, and it is
+            # split on line feeds only -- a raw U+2028 in a value is not a
+            # row of the dump.
+            for ln in redact_args(args).split("\n"):
+                lines.append("│    " + rr.cut_line(
+                    rr.visible_escapes(ln, literal=True), 96))
             if body.strip():
                 lines.append("│  diff:")
                 lines.extend(self._diff_lines(body))
         else:
-            lines.append("│  command: " + rr.truncate_middle(
-                _inline_args(args), 96))
+            lines.append("│  command: " + rr.cut_line(_inline_args(args), 96))
             body_lines = body.splitlines()
             for ln in body_lines[:24]:
-                lines.append("│  " + rr.truncate_middle(ln, 96))
+                lines.append("│  " + rr.cut_line(ln, 96))
             # A cut is said, never silent: what is not shown is counted.
             if len(body_lines) > 24:
                 lines.append(f"│  … {len(body_lines) - 24} more lines")
@@ -266,8 +266,9 @@ class Confirm:
         self._say("\n".join(lines))
 
     @staticmethod
-    def _diff_lines(body: "str | list[str]", max_lines: int = 40) -> list[str]:
-        rows = rr.visible_command(body) if isinstance(body, str) else list(body)
+    def _diff_lines(body: str, max_lines: int = 40) -> list[str]:
+        # ``body`` is redact_preview's text, rendered once already.
+        rows = body.splitlines()
         shown = rows[:max_lines]
         out = []
         for ln in shown:

@@ -195,7 +195,10 @@ def _elapsed(fn, arg) -> float:
     ("sed whole open", A._sed_script_writes, "sed s/" + "\\b" * 50000),
 ])
 def test_attack_strings_finish_in_milliseconds(label, fn, text):
-    """The attack string answers inside the absolute backstop.
+    """A CONTROL, green on main as well: these patterns were repaired
+    before this change; only the bound moved from a wall clock to CPU time.
+
+    The attack string answers inside the absolute backstop.
 
     This one keeps a CEILING rather than a growth comparison, because the
     input length is already the huge one: 50 000 repetitions. The ceiling is
@@ -212,8 +215,8 @@ def test_attack_strings_finish_in_milliseconds(label, fn, text):
 
 
 def test_the_old_patterns_were_exponential():
-    """The control: the reference patterns take four times as long for
-    every two more repetitions, so the attack strings above would not
+    """A CONTROL, green on main as well, by construction: the reference
+    patterns take four times as long for every two more repetitions, so the attack strings above would not
     finish. Measured at n=12 and n=18 to keep the control short."""
     def ratio(pattern, make):
         return C.growth_ratio(pattern.search, make(12), make(18))[0]

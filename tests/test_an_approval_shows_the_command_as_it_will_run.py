@@ -21,10 +21,11 @@ Output and semantics, for every surface a person answers on:
 Surfaces, and how each is reached the way the product reaches it:
 
 - ``cli_approve.Confirm.callback`` -- the one-keypress CLI prompt;
-- ``cli_approve.command_lines`` -- the funnel the terminal dialog, the
-  dashboard card, the Jupyter dialog and the phone all draw through;
-- ``messenger.render.approval_card`` / ``preview_block`` -- the phone's
-  card and its ``show`` block;
+- ``cli_approve.command_lines`` -- the rows every surface that holds
+  the RAW command draws (a surface that receives the service's rendering
+  only cuts it, ``repl_render.cut_lines``);
+- the phone's card is driven through the bridge, on both of its paths,
+  in ``test_an_approval_is_rendered_once_on_every_surface.py``;
 - ``service.approvals.ProtocolBroker.describe`` -- the payload every
   window (dashboard card, TUI pane) draws itself;
 - ``dashboard.live_sessions.Transcript.apply`` -> ``_tool_line`` -- the
@@ -137,38 +138,16 @@ def test_the_cli_prompt_shows_both_lines_inside_its_frame():
 
 
 def test_the_cli_prompt_names_a_control_character_instead_of_dropping_it():
+    """A CONTROL, green on main as well: main already names the CR in this prompt; it guards that while the frame is rebuilt."""
     shown = _cli_prompt("true\rgit stash pop")
     assert "\\r" in shown
     assert "truegit stash pop" not in shown
 
 
 def test_the_cli_prompt_names_a_bidi_override():
+    """A CONTROL, green on main as well: main already names the override in this prompt; it guards that while the frame is rebuilt."""
     shown = _cli_prompt("git \u202estash pop")
     assert "\\u202E" in shown
-
-
-# ---------------------------------------------------------------------------
-# The phone: messenger card and its "show" block
-# ---------------------------------------------------------------------------
-
-def _card(text: str) -> str:
-    from delfin.messenger import render as mr
-    return mr.approval_card({"kind": "confirm", "tool": "bash", "text": text,
-                             "options": [], "phoneApproval": True})
-
-
-def test_the_phone_card_keeps_every_line_and_names_a_control_character():
-    from delfin.messenger import render as mr
-    card = _card("$ " + TWO_LINES)
-    assert COLLAPSED not in card
-    assert "$ true" in card and "git stash pop" in card
-
-    shown = _card("$ true\rgit stash pop")
-    assert "\\r" in shown
-    assert "truegit stash pop" not in shown
-
-    block = mr.preview_block({"text": "$ git \u200bstash pop"})
-    assert "\\u200B" in block
 
 
 # ---------------------------------------------------------------------------
@@ -199,12 +178,14 @@ def _payload_preview(command: str) -> str:
 
 
 def test_the_window_payload_keeps_the_lines():
+    """A CONTROL, green on main as well: main's payload already keeps the lines; it guards that the payload stays the one rendering."""
     preview = _payload_preview(TWO_LINES)
     assert COLLAPSED not in preview
     assert preview.splitlines() == ["$ true", "git stash pop"]
 
 
 def test_the_window_payload_names_an_escape_instead_of_stripping_it():
+    """A CONTROL, green on main as well: main's payload already names the ESC; it guards that the payload stays the one rendering."""
     preview = _payload_preview("ok\x1b[2Jdone")
     assert "\\x1b" in preview, preview
     assert "\x1b" not in preview
