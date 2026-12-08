@@ -452,27 +452,53 @@ def _test_defs(tree: ast.AST):
     Measured on a bundle whose fixture is called ``tests_only_tree``. The walker
     mirrors what pytest collects, which is the only thing its node ids name.
     """
+    names = _fixture_names(tree)
     for node in tree.body:
         if isinstance(node, _TEST_DEF) and node.name.startswith("test"):
-            if not _is_fixture(node):
+            if not _is_fixture(node, names):
                 yield "", node
         elif isinstance(node, ast.ClassDef) and node.name.startswith("Test"):
             for inner in node.body:
                 if (isinstance(inner, _TEST_DEF) and inner.name.startswith("test")
-                        and not _is_fixture(inner)):
+                        and not _is_fixture(inner, names)):
                     yield f"{node.name}::", inner
 
 
-def _is_fixture(node: ast.AST) -> bool:
-    """Whether ``node`` carries a ``@pytest.fixture`` (or ``@fixture``) decorator."""
+def _fixture_names(tree: ast.AST) -> tuple[frozenset[str], frozenset[str]]:
+    """``(pytest module names, bare fixture names)`` the module imports.
+
+    ``import pytest`` / ``import pytest as pt`` give the first; ``from pytest
+    import fixture`` / ``... as fx`` the second. Only these name pytest's own
+    ``fixture``: a decorator merely CALLED ``fixture`` (a local no-op, another
+    module's attribute) leaves the function a test pytest collects, and must
+    not take it out of the count -- that would hide an added test from the
+    step that asks whether it is red on the base.
+    """
+    modules: set[str] = set()
+    bare: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "pytest":
+                    modules.add(alias.asname or "pytest")
+        elif isinstance(node, ast.ImportFrom) and node.module == "pytest":
+            for alias in node.names:
+                if alias.name == "fixture":
+                    bare.add(alias.asname or "fixture")
+    return frozenset(modules), frozenset(bare)
+
+
+def _is_fixture(node: ast.AST,
+                names: tuple[frozenset[str], frozenset[str]]) -> bool:
+    """Whether ``node`` carries pytest's ``fixture`` decorator, by any import."""
+    modules, bare = names
     for dec in getattr(node, "decorator_list", ()):
         target = dec.func if isinstance(dec, ast.Call) else dec
-        name = ""
-        if isinstance(target, ast.Attribute):
-            name = target.attr
-        elif isinstance(target, ast.Name):
-            name = target.id
-        if name == "fixture":
+        if (isinstance(target, ast.Attribute) and target.attr == "fixture"
+                and isinstance(target.value, ast.Name)
+                and target.value.id in modules):
+            return True
+        if isinstance(target, ast.Name) and target.id in bare:
             return True
     return False
 

@@ -48,12 +48,14 @@ _ALWAYS_RED = "def test_pre_existing():\n    assert False, 'red on the base too'
 #: A fixture whose name begins ``test``: pytest never collects it, but a naive
 #: walk of ``test*`` defs did, and the node id it emitted aborted the run.
 _WITH_FIXTURE = (
+    "\n\nimport pytest\n"
     "\n\n@pytest.fixture\ndef tests_only_tree():\n    return {}\n")
 #: The same name as a member of a ``Test*`` class. pytest does not collect it
 #: either, but the walker has a SECOND branch for class bodies, and a guard
 #: only on the module-level branch leaves this one emitting the same
 #: unresolvable id -- measured: the class-branch mutant alone survived.
 _WITH_CLASS_FIXTURE = (
+    "\n\nimport pytest\n"
     "\n\nclass TestGroup:\n"
     "    @pytest.fixture\n"
     "    def tests_only_tree(self):\n"
@@ -676,3 +678,55 @@ def test_a_control_side_with_nothing_to_run_does_not_run_the_whole_suite(
         f"collecting the whole suite: {runs}")
     assert got["ok"] is True, got
 
+
+def test_a_decorator_named_fixture_from_elsewhere_does_not_hide_a_test(member_wt):
+    """Only pytest's own ``fixture`` takes a ``test_*`` def out of the count.
+
+    The walker skips a fixture because pytest never collects one. It matched
+    the decorator by its last NAME, so any callable called ``fixture`` -- a
+    helper module's no-op, ``something.fixture`` -- took a real test out of
+    ``added_tests`` while pytest still collects and runs it. The added-test
+    step (a new test must be red on the base) then never judged it.
+
+    INPUT THAT FAILS IT: a new suite defining ``def fixture(f): return f`` and
+    decorating its only test with it; the test must still be counted.
+    """
+    from delfin.agent.swarm import landcheck as lc
+
+    wt = member_wt["wt"]
+    (wt / "tests" / "test_added.py").write_text(
+        "import helpers\n\n\n"
+        "def fixture(f):\n    return f\n\n\n"
+        "@fixture\ndef test_hidden_by_a_local_decorator():\n    assert True\n\n\n"
+        "@helpers.fixture\ndef test_hidden_by_a_module_attribute():\n"
+        "    assert True\n")
+    _git("add", "-A", cwd=wt)
+    _git("commit", "-qm", "decorate tests with a homemade fixture", cwd=wt)
+
+    got = lc.added_tests(wt, "refs/remotes/origin/main")
+    assert "tests/test_added.py::test_hidden_by_a_local_decorator" in got, got
+    assert "tests/test_added.py::test_hidden_by_a_module_attribute" in got, got
+
+
+def test_pytest_fixture_under_an_alias_is_still_a_fixture(member_wt):
+    """The stricter match keeps every spelling pytest itself honours.
+
+    ``import pytest as pt`` with ``@pt.fixture``, and ``from pytest import
+    fixture as fx`` with ``@fx(...)``: pytest does not collect either, so the
+    walker must not emit them (an id pytest cannot resolve aborts the run).
+    """
+    from delfin.agent.swarm import landcheck as lc
+
+    wt = member_wt["wt"]
+    (wt / "tests" / "test_added.py").write_text(
+        "import pytest as pt\nfrom pytest import fixture as fx\n\n\n"
+        "@pt.fixture\ndef tests_by_alias():\n    return 1\n\n\n"
+        "@fx(scope='module')\ndef tests_by_renamed_import():\n    return 2\n\n\n"
+        + _NEW_TEST)
+    _git("add", "-A", cwd=wt)
+    _git("commit", "-qm", "aliased fixtures", cwd=wt)
+
+    got = lc.added_tests(wt, "refs/remotes/origin/main")
+    assert "tests/test_added.py::tests_by_alias" not in got, got
+    assert "tests/test_added.py::tests_by_renamed_import" not in got, got
+    assert "tests/test_added.py::test_the_change" in got, got
