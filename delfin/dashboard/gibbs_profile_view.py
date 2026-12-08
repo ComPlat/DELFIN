@@ -11,6 +11,7 @@ of unescaped values.
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import ipywidgets as widgets
@@ -18,7 +19,13 @@ import ipywidgets as widgets
 from delfin.agent.energy_profile import Pathway as _LayoutPathway
 from delfin.agent.energy_profile import placed as _placed
 from delfin.dashboard import output_guard
-from delfin.gibbs_profile.types import Kind, Pathway, Profile
+from delfin.gibbs_profile.types import (
+    Kind, Pathway, Profile, ProfilePoint, State)
+
+#: Label of a TS the user inserted but nobody computed. It says so in the
+#: route data, so a file written from this view never reads as a barrier
+#: somebody measured.
+NOT_COMPUTED_LABEL = 'not computed'
 
 #: Largest atom displacement in Angstrom the animation aims for.
 DEFAULT_AMPLITUDE = 0.3
@@ -115,6 +122,13 @@ def _columns(profile: Profile, order: Optional[List[str]] = None,
     nxt = (max(columns.values()) + 1) if columns else 0
     for point in profile.points:
         if point.state not in columns:
+            if point.dg_kcal is None:
+                # An uncomputed state has no value, so it draws as a HUMP
+                # between its neighbours -- it never gets a column. Giving it
+                # one (the first draft did) drew the hump beside the pair it
+                # joins instead of between them, and left an empty gap where
+                # a bar would be.
+                continue
             columns[point.state] = nxt
             nxt += 1
     if order:
@@ -152,21 +166,64 @@ def _attr(value) -> str:
     return '"%s"' % (escape_text(value).replace("'", '&#39;'))
 
 
+def _column_x(column: int) -> float:
+    """The x CENTRE of a column's bar in the group's layout."""
+    return MARGIN_LEFT + BAR_HALF + column * (BAR_W + BAR_GAP)
+
+
+def _hump_x(profile: Profile, state: str, x_by_state: Dict[str, float],
+            routes) -> Optional[float]:
+    """Where an UNCOMPUTED state's hump sits: between its two neighbours.
+
+    ``energy_profile._hump(x0, y0, x1, y1, top)`` spans the gap between two
+    computed states, so the hump belongs half way between their bar CENTRES.
+    A state with no computed neighbour either side has no gap to sit in and
+    returns ``None`` -- the caller then leaves it off rather than drawing it
+    on top of a bar.
+    """
+    for pathway in tuple(routes or ()):
+        names = [str(s) for s in pathway.states]
+        if str(state) not in names:
+            continue
+        i = names.index(str(state))
+        left = next((x_by_state[n] for n in reversed(names[:i])
+                     if n in x_by_state), None)
+        right = next((x_by_state[n] for n in names[i + 1:]
+                      if n in x_by_state), None)
+        if left is not None and right is not None:
+            return (left + right) / 2.0
+    return None
+
+
 def _points_layout(profile: Profile, order: Optional[List[str]] = None,
                    pathways: Optional[List[Pathway]] = None) -> List[Dict[str, Any]]:
     """One entry per state: its column, its bar centre and its dG.
 
     ``x`` is the CENTRE of the state's bar in the group's column layout, so
     two states of one pathway line up and a connector can run from the
-    right end of one bar to the left end of the next.
+    right end of one bar to the left end of the next. An uncomputed state has
+    NO column (it draws as a hump between its neighbours, as in
+    :func:`delfin.agent.energy_profile.draw`) and its ``x`` is that gap's
+    centre; ``x`` is ``None`` when the profile gives it no gap.
     """
+    routes = tuple(pathways if pathways is not None
+                   else (getattr(profile.route, 'pathways', ()) or ()))
     columns = _columns(profile, order=order, pathways=pathways)
+    x_by_state = {name: _column_x(column)
+                  for name, column in columns.items()
+                  if any(p.state == name and p.dg_kcal is not None
+                         for p in profile.points)}
     out = []
     for i, point in enumerate(profile.points):
+        if point.dg_kcal is None:
+            out.append({'state': point.state, 'kind': point.kind,
+                        'dg': None, 'column': None,
+                        'x': _hump_x(profile, point.state, x_by_state, routes)})
+            continue
         column = columns.get(point.state, i)
         out.append({'state': point.state, 'kind': point.kind,
                     'dg': point.dg_kcal, 'column': column,
-                    'x': MARGIN_LEFT + BAR_HALF + column * (BAR_W + BAR_GAP)})
+                    'x': _column_x(column)})
     return out
 
 
@@ -223,13 +280,17 @@ def _connectors(profile: Profile, points: List[Dict[str, Any]],
 
 
 def _neighbour_values(profile: Profile, state: str,
-                      by_state: Dict[str, Dict[str, Any]]) -> List[float]:
+                      by_state: Dict[str, Dict[str, Any]],
+                      routes=None) -> List[float]:
     """The dG of the computed states either side of ``state`` in a pathway.
 
     A hump is only as tall as its surroundings allow, so the caller needs
-    the neighbours' values, not the whole profile.
+    the neighbours' values, not the whole profile. ``routes`` (the editor's
+    own pathway list) wins over the route's, so an edited hump rises from
+    the states AROUND it in the picture on screen.
     """
-    for pathway in tuple(getattr(profile.route, 'pathways', ()) or ()):
+    for pathway in tuple(routes if routes is not None
+                         else (getattr(profile.route, 'pathways', ()) or ())):
         names = [str(s) for s in pathway.states]
         if state not in names:
             continue
@@ -247,6 +308,114 @@ def _neighbour_values(profile: Profile, state: str,
     return []
 
 
+def _adjacent_routes(pathways, a: str, b: str) -> List[int]:
+    """Indices of the pathways in which ``a`` and ``b`` are NEIGHBOURS.
+
+    Neighbours means consecutive entries of ``states``, either way round.
+    Only these may receive an inserted TS: a pair the pathway does not join
+    in reading order would make a hump between two states nothing crosses.
+    """
+    out: List[int] = []
+    for index, pathway in enumerate(tuple(pathways or ())):
+        names = [str(s) for s in pathway.states]
+        for left, right in zip(names, names[1:]):
+            if {left, right} == {str(a), str(b)}:
+                out.append(index)
+                break
+    return out
+
+
+def _inserted_state(name: str) -> State:
+    """An uncomputed TS: NO fragments, and a label that says nobody ran it.
+
+    It carries no energy of any kind. The view never asks for an estimate
+    and never stores one, so the hump it draws can never be read as a
+    barrier somebody computed or guessed at.
+    """
+    return State(name=name, fragments=(), kind=Kind.TS,
+                 label=NOT_COMPUTED_LABEL)
+
+
+def _inserted_point(name: str) -> ProfilePoint:
+    """The profile point of an uncomputed TS: no dG, no G, no fragments."""
+    return ProfilePoint(state=name, kind=Kind.TS, dg_kcal=None,
+                        g_total_eh=None, fragments=())
+
+
+def _with_inserted_profile(profile: Profile, name: str, a: str, b: str,
+                           pathways: Optional[List[Pathway]] = None,
+                           ) -> Tuple[Profile, List[Pathway]]:
+    """``profile`` with an uncomputed TS named ``name`` between ``a``, ``b``.
+
+    Both the route and EVERY pathway in which the two are adjacent get the
+    new state inserted right after the earlier of the two, so the route the
+    caller writes and the picture agree. ``pathways`` (the editor's own list)
+    wins over the route's, as everywhere else in this module.
+    """
+    routes = list(pathways if pathways is not None
+                  else (getattr(profile.route, 'pathways', ()) or ()))
+    indices = _adjacent_routes(routes, a, b)
+    for index in indices:
+        names = [str(s) for s in routes[index].states]
+        cut = names.index(str(a)) + 1
+        if names.index(str(b)) < cut:
+            cut = names.index(str(b)) + 1
+        routes[index] = Pathway(label=routes[index].label,
+                                states=tuple(names[:cut] + [name]
+                                             + names[cut:]))
+    state = _inserted_state(name)
+    states = list(profile.route.states)
+    # The new state follows its earlier neighbour in route order too, or a
+    # reader of route.yaml would find it in a place the figure never shows.
+    names = [s.name for s in states]
+    cut = max(names.index(str(a)), names.index(str(b))) + 1
+    states.insert(cut, state)
+    route = replace(profile.route, states=tuple(states),
+                    pathways=tuple(routes))
+    points = list(profile.points)
+    at = max(i for i, p in enumerate(points)
+             if p.state in (str(a), str(b))) + 1
+    points.insert(at, _inserted_point(name))
+    return replace(profile, route=route, points=tuple(points)), routes
+
+
+def _without_state(profile: Profile, name: str, pathways: List[Pathway],
+                   ) -> Tuple[Profile, List[Pathway]]:
+    """``profile`` with state ``name`` gone from the route and its pathways.
+
+    The undo of an insert. A pathway left with fewer than two states cannot
+    be drawn as a line and is dropped, the way the route loader refuses one.
+    """
+    routes = [Pathway(label=p.label,
+                      states=tuple(s for s in p.states if str(s) != name))
+              for p in (pathways or [])]
+    routes = [p for p in routes if len(p.states) >= 2]
+    states = tuple(s for s in profile.route.states if s.name != name)
+    points = tuple(p for p in profile.points if p.state != name)
+    route = replace(profile.route, states=states, pathways=tuple(routes))
+    return replace(profile, route=route, points=points), routes
+
+
+def _unique_name(profile: Profile, name: str) -> str:
+    """``name``, with a trailing counter if a state already carries it.
+
+    A name is a state's identity: reusing one would silently replace an
+    existing point instead of adding a hump next to it.
+    """
+    taken = {p.state for p in profile.points}
+    if name not in taken:
+        return name
+    i = 2
+    while '%s-%d' % (name, i) in taken:
+        i += 1
+    return '%s-%d' % (name, i)
+
+
+def _unique_ts_name(profile: Profile, a: str, b: str) -> str:
+    """The default name ``TS(a-b)``, made unique against the whole profile."""
+    return _unique_name(profile, 'TS(%s-%s)' % (a, b))
+
+
 def _svg_profile(profile: Profile, points: List[Dict[str, Any]],
                  pathways: Optional[List[Pathway]] = None) -> str:
     """The profile as SVG: bars, dashed connectors, humps, values.
@@ -260,7 +429,9 @@ def _svg_profile(profile: Profile, points: List[Dict[str, Any]],
     values = [pt['dg'] for pt in points]
     low, high = _y_domain(values)
     unit = getattr(profile.route, 'units', 'kcal/mol') or 'kcal/mol'
-    cols = max([pt['column'] for pt in points], default=0) + 1
+    routes = tuple(pathways if pathways is not None
+                   else (getattr(profile.route, 'pathways', ()) or ()))
+    cols = max([pt['column'] or 0 for pt in points], default=0) + 1
     width = max(SVG_W, MARGIN_LEFT + BAR_HALF + cols * (BAR_W + BAR_GAP)
                 + MARGIN_RIGHT)
     parts = ['<svg class="gibbs-profile-svg" width="%.0f" height="%.0f" '
@@ -289,14 +460,16 @@ def _svg_profile(profile: Profile, points: List[Dict[str, Any]],
     for index, pt in enumerate(points):
         x = pt['x']
         if pt['dg'] is None:
+            if pt['x'] is None:
+                continue  # no gap between two computed states: nothing to draw
+            x = pt['x']
             # The hump of an uncomputed TS rises above the HIGHER of its two
             # neighbours ON ITS PATHWAY, and its FEET sit at those neighbours'
-            # levels -- like energy_profile._hump(x0, y0, x1, y1, top), whose
-            # two half-parabolas start at y0 and end at y1. Drawing the feet at
-            # the plot floor made the barrier look unrelated to the states it
-            # joins. Without neighbours it sits at the top and rests on the
-            # baseline.
-            near = _neighbour_values(profile, pt['state'], by_state)
+            # levels -- like energy_profile._hump(x0, y0, x1, y1, top). It
+            # spans the GAP the two neighbours leave, never a column of its
+            # own (a hump drawn on a bar hid the bar). Without neighbours it
+            # sits at the top and rests on the baseline.
+            near = _neighbour_values(profile, pt['state'], by_state, routes)
             if near:
                 top = min(_y_for(v, low, high) for v in near)
                 foot_l = _y_for(near[0], low, high)
@@ -305,7 +478,7 @@ def _svg_profile(profile: Profile, points: List[Dict[str, Any]],
                 top = _y_for(high, low, high)
                 foot_l = foot_r = _y_for(low, low, high)
             top = max(PLOT_TOP, top - HUMP_RISE * (PLOT_BOTTOM - PLOT_TOP))
-            x0, x1 = x - BAR_HALF, x + BAR_HALF
+            x0, x1 = x - BAR_HALF / 2.0, x + BAR_HALF / 2.0
             parts.append('<path class="gibbs-hump" data-state=%s '
                          'd="M %.2f %.2f Q %.2f %.2f %.2f %.2f '
                          'Q %.2f %.2f %.2f %.2f" fill="none" '
@@ -376,21 +549,23 @@ def imag_mode_frames(record_xyz: str, imag_mode: Tuple[float, ...],
 class ProfileView:
     """The dashboard's interactive profile: SVG left, ONE 3D viewer right.
 
-    ``on_order`` / ``on_pathways`` / ``on_select`` are the callbacks the
-    Python owner of the route gives the view; the browser reports gestures
-    only. Everything arrives through ONE hidden ``Text`` (the
-    ``molecule_viewer`` sync pattern: property setter + ``input`` event),
-    as ``<kind>:<json>`` lines. A malformed or replayed message changes
-    nothing — it is dropped, never guessed at.
+    ``on_order`` / ``on_pathways`` / ``on_select`` / ``on_insert_ts`` are the
+    callbacks the Python owner of the route gives the view; the browser
+    reports gestures only. Everything arrives through ONE hidden ``Text``
+    (the ``molecule_viewer`` sync pattern: property setter + ``input``
+    event), as ``<kind>:<json>`` lines. A malformed or replayed message
+    changes nothing — it is dropped, never guessed at.
     """
 
     def __init__(self, *, on_order: Optional[Callable] = None,
                  on_pathways: Optional[Callable] = None,
                  on_select: Optional[Callable] = None,
+                 on_insert_ts: Optional[Callable] = None,
                  run_js: Optional[Callable] = None):
         self.on_order = on_order
         self.on_pathways = on_pathways
         self.on_select = on_select
+        self.on_insert_ts = on_insert_ts
         self._run_js = run_js or (lambda script: None)
         self.sync = widgets.Text(value='', layout=widgets.Layout(display='none'))
         self.sync.add_class(SYNC_CSS)
@@ -406,6 +581,11 @@ class ProfileView:
         self._order: Optional[List[str]] = None
         self._pathways: List[Pathway] = []
         self._selected: Optional[str] = None
+        #: True while 'Insert TS' waits for its two clicks.
+        self._insert_mode = False
+        #: Names of the uncomputed TSs the user inserted here: the ones
+        #: 'Remove TS' may delete. Nothing else is removable.
+        self._inserted: List[str] = []
         self._svg = None
         self.widget = widgets.VBox()
 
@@ -417,7 +597,7 @@ class ProfileView:
         if not isinstance(raw, str) or ':' not in raw:
             return
         kind, payload = raw.split(':', 1)
-        if kind not in ('order', 'pathway', 'select'):
+        if kind not in ('order', 'pathway', 'select', 'insert'):
             return
         try:
             data = json.loads(payload)
@@ -448,6 +628,48 @@ class ProfileView:
             self._refresh()
             if self.on_pathways:
                 self.on_pathways(list(self._pathways))
+        elif kind == 'insert':
+            self._on_insert_message(data)
+
+    def _on_insert_message(self, data: Dict[str, Any]) -> None:
+        """``insert:{"between": [a, b]}`` -- validated, named, then committed.
+
+        Python owns the route, so the browser's pair is a PROPOSAL. Both
+        states must exist, must be neighbours in a pathway of the route (or
+        of the editor's own list), and neither may be an uncomputed TS -- a
+        hump between two humps is not something the figure can draw and not
+        something anybody computed. A pair that fails any of that changes
+        nothing at all: no state, no redraw, no callback.
+
+        An accepted pair gets the name in the ``ts_name`` box (default
+        ``TS(a-b)``, made unique) and is inserted right away. The new state
+        carries no energy: the viewer never asks for an estimate and never
+        stores one.
+        """
+        pair = data.get('between')
+        if not isinstance(pair, (list, tuple)) or len(pair) != 2:
+            return
+        a, b = str(pair[0]), str(pair[1])
+        if a == b or not self._may_join(a, b):
+            return
+        typed = (getattr(getattr(self, 'ts_name', None), 'value', '') or '')
+        name = _unique_name(self.profile, typed.strip() or
+                            _unique_ts_name(self.profile, a, b))
+        self._insert_ts_state(name, a, b)
+
+    def _may_join(self, a: str, b: str) -> bool:
+        """True when ``a`` and ``b`` may receive an uncomputed TS between them."""
+        if self.profile is None:
+            return False
+        by_state = {p.state: p for p in self.profile.points}
+        if a not in by_state or b not in by_state:
+            return False
+        for state in (a, b):
+            if by_state[state].kind is Kind.TS or by_state[state].dg_kcal is None:
+                return False  # both ends must be computed states, not humps
+        routes = self._pathways or list(
+            getattr(self.profile.route, 'pathways', ()) or ())
+        return bool(_adjacent_routes(routes, a, b))
 
     # --- state Python owns ------------------------------------------------
 
@@ -481,6 +703,7 @@ class ProfileView:
 
     def _sync_choices(self) -> None:
         """Keep the pathway dropdown in step with ``self._pathways``."""
+        self._sync_inserted()
         if not hasattr(self, 'pathway_choice'):
             return
         labels = [p.label for p in self._pathways]
@@ -544,6 +767,65 @@ class ProfileView:
         if self.on_pathways:
             self.on_pathways(list(self._pathways))
 
+    # --- insert / remove an uncomputed TS ----------------------------------
+
+    def _on_insert_ts(self, _btn=None) -> None:
+        """'Insert TS' enters insert mode: the next two clicks are the pair.
+
+        The browser commits the pair itself once two states are picked, so
+        this is only the entry -- and the exit, if it is pressed again while
+        already in the mode.
+        """
+        from delfin.dashboard.gibbs_profile_js import insert_mode_js
+        self._insert_mode = not self._insert_mode
+        if hasattr(self, 'insert_ts'):
+            self.insert_ts.description = (
+                'Click two adjacent states' if self._insert_mode
+                else 'Insert TS')
+        self._run_js(insert_mode_js(self._insert_mode))
+
+    def _insert_ts_state(self, name: str, a: str, b: str) -> None:
+        """Add the uncomputed TS to the route and its pathways, then redraw."""
+        from delfin.dashboard.gibbs_profile_js import insert_mode_js
+        self.profile, self._pathways = _with_inserted_profile(
+            self.profile, name, a, b, pathways=self._pathways)
+        self._insert_mode = False
+        self._inserted.append(name)
+        if hasattr(self, 'ts_name'):
+            self.ts_name.value = ''
+            self.insert_ts.description = 'Insert TS'
+            self.remove_ts.disabled = not self._inserted
+        self._run_js(insert_mode_js(False))
+        self._refresh()
+        if self.on_insert_ts:
+            self.on_insert_ts(name, a, b)
+
+    def _on_remove_ts(self, _btn=None) -> None:
+        """'Remove TS': undo an insert -- the chosen one, else the last.
+
+        Only a state THIS view inserted is removable; a computed TS of the
+        route is not touched by an undo button.
+        """
+        if not self._inserted:
+            return
+        chosen = getattr(getattr(self, 'inserted_choice', None), 'value', None)
+        name = chosen if chosen in self._inserted else self._inserted[-1]
+        self.profile, self._pathways = _without_state(
+            self.profile, name, self._pathways)
+        self._inserted = [n for n in self._inserted if n != name]
+        self._selected = None if self._selected == name else self._selected
+        if hasattr(self, 'remove_ts'):
+            self.remove_ts.disabled = not self._inserted
+        self._refresh()
+
+    def _sync_inserted(self) -> None:
+        """Keep the 'inserted TS' dropdown equal to ``self._inserted``."""
+        if not hasattr(self, 'inserted_choice'):
+            return
+        self.inserted_choice.options = list(self._inserted)
+        if self._inserted and self.inserted_choice.value not in self._inserted:
+            self.inserted_choice.value = self._inserted[-1]
+
     # --- zoom buttons ------------------------------------------------------
 
     def _on_zoom(self, factor: float):
@@ -562,6 +844,8 @@ class ProfileView:
         order/pathway/zoom buttons the spec names."""
         self.profile = profile
         self._order = None
+        self._insert_mode = False
+        self._inserted = []
         self._pathways = [Pathway(label=p.label, states=tuple(p.states))
                           for p in (getattr(profile.route, 'pathways', ()) or ())]
         points = _points_layout(profile)
@@ -599,6 +883,20 @@ class ProfileView:
         pathway_bar = widgets.HBox([
             self.new_pathway, self.done, self.pathway_choice,
             self.rename, self.rename_pathway, self.remove_pathway])
+        # Insert an uncomputed TS between two clicked minima (spec: the hump
+        # appears between them). It carries NO energy and no barrier: the
+        # route only gains a state nobody computed, and 'Remove TS' undoes it.
+        self.insert_ts = widgets.Button(
+            description='Insert TS',
+            tooltip='Click the two adjacent states the uncomputed TS is '
+                    'between, then press again')
+        self.ts_name = widgets.Text(placeholder='name, e.g. TS(ref-s1)')
+        self.inserted_choice = widgets.Dropdown(options=[], description='Inserted')
+        self.remove_ts = widgets.Button(description='Remove TS', disabled=True)
+        self.insert_ts.on_click(self._on_insert_ts)
+        self.remove_ts.on_click(self._on_remove_ts)
+        insert_bar = widgets.HBox([
+            self.insert_ts, self.ts_name, self.inserted_choice, self.remove_ts])
         # The states clicked so far, written by the script as they arrive:
         # "the pathway being built is shown live" (spec).
         self.live_pathway = widgets.HTML('<div class="gibbs-pathway-live">'
@@ -609,7 +907,7 @@ class ProfileView:
         viewer_out.add_class('gibbs-profile-viewer-output')
         self.widget = widgets.VBox([
             widgets.HBox([svg, widgets.VBox(
-                [zoom_bar, pathway_bar, self.live_pathway, controls,
+                [zoom_bar, pathway_bar, insert_bar, self.live_pathway, controls,
                  viewer_out])]),
             self.sync])
         self._viewer_out = viewer_out

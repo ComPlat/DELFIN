@@ -20,6 +20,7 @@ Payload format, one gesture per write::
     order:{"seq": 3, "order": ["ref", "mid", "TS-1"]}
     select:{"seq": 4, "state": "mid"}
     pathway:{"seq": 5, "label": "A", "states": ["ref", "mid"]}
+    insert:{"seq": 6, "between": ["ref", "mid"]}
 
 Python owns the route. It decides what a gesture MEANS; the browser only
 says what happened.
@@ -35,6 +36,7 @@ PROFILE_CSS = """
 .gibbs-profile-svg.gibbs-panning { cursor: grabbing; }
 .gibbs-profile-svg .gibbs-bar { cursor: ew-resize; }
 .gibbs-profile-svg.gibbs-pathway-mode .gibbs-bar { cursor: crosshair; }
+.gibbs-profile-svg.gibbs-insert-mode .gibbs-bar { cursor: copy; }
 .gibbs-profile-svg .gibbs-connector { stroke-width: 1.6; stroke-dasharray: 6 4;
   fill: none; }
 .gibbs-profile-svg .gibbs-hump { stroke-width: 1.6; stroke-dasharray: 4 3;
@@ -194,24 +196,67 @@ _JS_ZOOM = r"""
   svg.addEventListener("pointercancel", endDrag);
 """
 
-#: The script, part three: click (select / append to a pathway), the
-#: zoom buttons and the exit that closes the IIFE.
+#: The script, part three: click (select / append to a pathway / pick the
+#: two states an uncomputed TS goes between), the buttons and the exit.
 _JS_CLICK = r"""
-  // --- click: select a state, or append it to the pathway being built ---
+  // --- click: select a state, or append it to a pathway being built ---
   var pathwayMode = false;
+  var insertMode = false;
   var pending = [];
   var pendingLabel = "A";
+  var picked = [];
 
   function liveNode() {
     return document.querySelector(".gibbs-pathway-live");
   }
   function showPending() {
     var node = liveNode();
-    if (node) { node.textContent = pendingLabel + ": " + pending.join(" -> "); }
+    if (!node) { return; }
+    if (insertMode) {
+      node.textContent = "Insert TS: click the two states it sits between"
+        + (picked.length ? " -> " + picked.join(", ") : "");
+      return;
+    }
+    node.textContent = pendingLabel + ": " + pending.join(" -> ");
+  }
+
+  // A hump is not a bar: it cannot be dragged into a column, selected as a
+  // computed state or used as the end of an inserted TS.
+  function humpAt(target) {
+    var node = target;
+    while (node && node !== svg) {
+      if (node.classList && node.classList.contains("gibbs-hump")) {
+        return node;
+      }
+      node = node.parentNode;
+    }
+    return null;
+  }
+
+  function selectBar(bar) {
+    var all = svg.querySelectorAll(".gibbs-bar");
+    Array.prototype.forEach.call(all, function (b) {
+      b.classList.remove("gibbs-selected");
+    });
+    bar.classList.add("gibbs-selected");
+  }
+
+  // Two picked states ARE the whole gesture: commit as `insert`, and let
+  // Python decide whether they may be joined. Nothing is drawn here, so a
+  // pair Python rejects leaves the picture exactly as it was.
+  function commitInsert() {
+    if (picked.length !== 2 || picked[0] === picked[1]) { return; }
+    var between = picked.slice();
+    picked = [];
+    insertMode = false;
+    svg.classList.remove("gibbs-insert-mode");
+    showPending();
+    push("insert", { between: between });
   }
 
   svg.addEventListener("click", function (ev) {
     if (swallowClick) { swallowClick = false; return; }
+    if (humpAt(ev.target)) { return; }
     var bar = barAt(ev.target);
     if (!bar) { return; }
     clickBar(bar);
@@ -220,12 +265,21 @@ _JS_CLICK = r"""
   function clickBar(bar) {
     var name = bar.getAttribute("data-state");
     if (!name) { return; }
-    if (!pathwayMode) {
-      var all = svg.querySelectorAll(".gibbs-bar");
-      Array.prototype.forEach.call(all, function (b) {
-        b.classList.remove("gibbs-selected");
-      });
+    if (insertMode) {
+      if (picked.length >= 2) {
+        picked = [];
+        svg.querySelectorAll(".gibbs-selected").forEach(function (b) {
+          b.classList.remove("gibbs-selected");
+        });
+      }
+      picked.push(name);
       bar.classList.add("gibbs-selected");
+      showPending();
+      if (picked.length === 2) { commitInsert(); }
+      return;
+    }
+    if (!pathwayMode) {
+      selectBar(bar);
       push("select", { state: name });
       return;
     }
@@ -239,12 +293,29 @@ _JS_CLICK = r"""
   window.__delfinProfile = {
     setMode: function (on, label) {
       pathwayMode = !!on;
+      insertMode = false;
+      picked = [];
       pending = [];
       pendingLabel = label || "A";
       if (pathwayMode) { svg.classList.add("gibbs-pathway-mode"); }
       else { svg.classList.remove("gibbs-pathway-mode"); }
       showPending();
     },
+    // Insert mode: clicks collect the two states an uncomputed TS goes
+    // between. Python decides whether they may be joined; the browser only
+    // reports the pair it saw.
+    setInsert: function (on) {
+      insertMode = !!on;
+      pathwayMode = false;
+      picked = [];
+      pending = [];
+      svg.classList.remove("gibbs-pathway-mode");
+      if (insertMode) { svg.classList.add("gibbs-insert-mode"); }
+      else { svg.classList.remove("gibbs-insert-mode"); }
+      showPending();
+    },
+    commitInsert: commitInsert,
+    insertPicked: function () { return picked.slice(); },
     commitPathway: function () {
       if (!pending.length) { return; }
       var states = pending.slice();
@@ -293,6 +364,18 @@ def pathway_mode_js(on: bool, label: str = '') -> str:
     return ('(function(){var p=window.__delfinProfile;'
             'if(p){p.setMode(%s,%s);}})();'
             % ('true' if on else 'false', _json_literal(label)))
+
+
+def insert_mode_js(on: bool) -> str:
+    """Enter or leave insert mode in the bound SVG (Python button -> page)."""
+    return ('(function(){var p=window.__delfinProfile;'
+            'if(p){p.setInsert(%s);}})();' % ('true' if on else 'false'))
+
+
+def commit_insert_js() -> str:
+    """Report the two states clicked in insert mode, if there are two."""
+    return ('(function(){var p=window.__delfinProfile;'
+            'if(p){p.commitInsert();}})();')
 
 
 def zoom_js(factor: float) -> str:
