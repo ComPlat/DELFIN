@@ -5,18 +5,19 @@ The Python side is the owner of the route: the browser only reports
 gestures through the hidden-``Text`` sync pattern of ``molecule_viewer.py``
 (property setter + ``input`` event into a ``display:none`` Text widget).
 No foreign script and no network access: every number and name reaches the
-page through ``js_string_literal`` / ``json.dumps``, never string assembly
-of unescaped values.
+page through ``html.escape`` for attribute and text content, ``json.dumps``
+for data handed to the browser's own code, never string assembly of
+unescaped values.
 """
 from __future__ import annotations
 
+import html
 import json
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import ipywidgets as widgets
 
 from delfin.dashboard import output_guard
-from delfin.dashboard.molecule_viewer import js_string_literal
 from delfin.gibbs_profile.types import Kind, Pathway, Profile
 
 #: Largest atom displacement in Angstrom the animation aims for.
@@ -35,8 +36,19 @@ BAR_GAP = 16.0
 
 def escape_text(value: str) -> str:
     """HTML-escape a state name for the SVG label, quotes included."""
-    return (str(value).replace('&', '&amp;').replace('<', '&lt;')
-            .replace('>', '&gt;').replace('"', '&quot;'))
+    return html.escape(str(value), quote=True)
+
+
+def _unit_label(profile: Profile) -> str:
+    """The unit the profile's numbers are in, for a label or an axis.
+
+    ``build_profile`` converts once, so every ``dg_kcal`` of the profile is
+    in ``route.units`` -- the field's name is a legacy of the kcal/mol
+    default and must not be read as its unit. A kJ/mol profile labelled
+    kcal/mol understates every barrier by a factor of 4.184.
+    """
+    units = getattr(profile.route, "units", "kcal/mol")
+    return units if units in ("kcal/mol", "kJ/mol") else "kcal/mol"
 
 
 def _points_layout(profile: Profile) -> List[Dict[str, Any]]:
@@ -50,6 +62,7 @@ def _svg_profile(profile: Profile, points: List[Dict[str, Any]]) -> str:
     uncomputed TS, values and escaped names. A ``dg_kcal`` of ``None``
     draws the hump — an uncomputed TS is a shape, never a number."""
     height = 240
+    unit = _unit_label(profile)
     parts = ['<svg class="gibbs-profile-svg" width="800" height="%d">' % height]
     for pt in points:
         x = pt['x'] + BAR_W / 2
@@ -63,14 +76,15 @@ def _svg_profile(profile: Profile, points: List[Dict[str, Any]]) -> str:
         else:
             y = height - 40 - min(pt['dg'], 100.0) * 1.6
             parts.append(
-                '<rect class="gibbs-bar" data-state=%s x="%f" y="%f" '
+                '<rect class="gibbs-bar" data-state="%s" x="%f" y="%f" '
                 'width="%f" height="6" fill="#397ca3"/>'
-                % (js_string_literal(pt['state']), x - 40, y, 80))
+                % (escape_text(pt['state']), x - 40, y, 80))
             parts.append('<text class="gibbs-bar-label" x="%f" y="%f">%s</text>'
                          % (x - 40, y - 6, escape_text(pt['state'])))
         parts.append('<text class="gibbs-dg" x="%f" y="%f">%s</text>'
                      % (x - 40, height - 20,
-                        '' if pt['dg'] is None else '%.2f kcal/mol' % pt['dg']))
+                        '' if pt['dg'] is None else '%.2f %s'
+                        % (pt['dg'], unit)))
     parts.append('</svg>')
     return ''.join(parts)
 

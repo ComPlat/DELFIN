@@ -68,6 +68,21 @@ def _in_kcal(profile: Profile, value: float) -> float:
     return value
 
 
+def _to_kcal(profile: Profile, value: float) -> float:
+    """A number in the route's unit, converted to kcal/mol for physics.
+
+    ``build_profile`` puts every stored point in the route's unit, so a
+    kJ/mol profile carries kJ. Every place that multiplies or divides by
+    ``R_KCAL`` (kcal mol^-1 K^-1) must start from kcal/mol or the ratio is
+    off by the 4.184 factor: a 2 kcal/mol gap read as 8.368 kJ/mol gave
+    0.999999 / 1e-6 instead of the true 0.967 / 0.033.
+    """
+    if getattr(profile.route, "units", "kcal/mol") == "kcal/mol":
+        return value
+    from .types import KCAL_TO_KJ
+    return value / KCAL_TO_KJ
+
+
 def energetic_span(profile: Profile, pathway) -> Span:
     """The energetic span of one pathway (Kozuch & Shaik), in the route's unit.
 
@@ -173,9 +188,17 @@ def _is_uncomputed(profile: Profile, pathway: Pathway, name: str) -> bool:
 
 def _reaction_free_energy(computed: Sequence[Tuple[str, float, Kind]],
                           profile: Profile, pathway: Pathway) -> float:
-    """The pathway's own dG: last state minus first, in kcal/mol."""
+    """The pathway's own dG: last minimum minus first state, in the route's unit.
+
+    The *last minimum*, not the last state: a pathway that ends on a saddle
+    (an uncomputed TS drawn as a hump, or a saddles-only route) would
+    otherwise measure to the barrier and report a reaction energy that no
+    product has. When the route closes the cycle the closing state is the
+    reference, so the last minimum is the closing state by construction.
+    """
     first = computed[0][1]
-    last = computed[-1][1]
+    minima = [dg for _name, dg, kind in computed if kind is not Kind.TS]
+    last = minima[-1] if minima else computed[-1][1]
     return last - first
 
 
@@ -201,6 +224,9 @@ def boltzmann_shares(ddg_kcal: Sequence[float], temperature_k: float
     lowest = min(float(value) for value in ddg_kcal)
     weights = [math.exp(-(float(value) - lowest) / (R_KCAL * t))
                for value in ddg_kcal]
+    # R_KCAL is kcal/(mol K), so every *value* above must be in kcal/mol.
+    # The profile stores its points in the route's unit; callers convert
+    # with :func:`_to_kcal` before calling here, and never pass kJ.
     total = sum(weights)
     return tuple(weight / total for weight in weights)
 
@@ -270,7 +296,9 @@ def selectivities(profile: Profile) -> List[Selectivity]:
         priced.sort(key=lambda name: (values[name], name))
         lowest = values[priced[0]]
         ddg = tuple(float(values[name]) - float(lowest) for name in priced)
-        shares = boltzmann_shares(ddg, profile.route.temperature_k)
+        # The stored values are in the route's unit; Boltzmann needs kcal/mol.
+        shares = boltzmann_shares(tuple(_to_kcal(profile, d) for d in ddg),
+                                  profile.route.temperature_k)
         out.append(Selectivity(branch_point=point, states=tuple(priced),
                                ddg=ddg, share=shares))
     return out
