@@ -44,6 +44,7 @@ _BUILTIN_DYNAMIC_TABS = (
     "delfin.dashboard.tab_lab",
     "delfin.dashboard.tab_reaction_graph",
     "delfin.dashboard.tab_review",
+    "delfin.dashboard.tab_results_overview",
     "delfin.dashboard.tab_swarm",
 )
 
