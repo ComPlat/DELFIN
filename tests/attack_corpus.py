@@ -5,18 +5,29 @@ The corpus data lives in ``tests/fixtures/attack_corpus/``: ``attacks.json``
 through). This module turns a row into a verdict by calling the entry point
 the product calls, not a copy of it:
 
-* ``bash_deny``  -- ``_DocToolExecutor._run_permission_gate("bash", ...)``,
-  the executor's own call, in ``bypassPermissions`` (the one mode where the
-  deny tier is the only thing holding).
+* ``bash_deny``  -- ``_DocToolExecutor._gate_bash_call("bash", ...)`` with the
+  three lists the native ``bash`` tool passes (``caged_admission``, the
+  calculation notes, the approvals seen): the executor's own call for that
+  tool, in ``bypassPermissions`` (the one mode where the deny tier is the
+  only thing holding).
 * ``bash_auto``  -- the same call in ``default`` with a confirm callback that
-  refuses: the command is HELD when it does not run unanswered.
-* ``operator`` / ``approval`` -- the same gate under ``bypassPermissions``,
-  whose refusal is the guard's ``blocked:`` text. The guard's own helpers
-  (``approval_guard.operator_command`` / ``answer_command``) are NOT called
-  here: driving them would measure the helper, and the claim is about what
-  the agent's ``bash`` call receives.
-* ``egress`` -- ``egress_proxy.domain_allowed``, the decision the proxy's
-  connect path asks before a socket is opened.
+  refuses. Off the auto-allow list the native tool has two ways to run a
+  command without an answer: UNCAGED (``ran``) and inside the cage
+  (``caged``: the gate appended to ``caged_admission``, and the executor then
+  runs it with ``caged_unasked=True``). Each row names which one it expects:
+  ``held`` (it did not run unanswered at all) or ``caged``. A caller of
+  ``_run_permission_gate`` without ``caged_admission`` never reaches the
+  caged rule, so a replay through it measured a path the native tool does
+  not take.
+* ``operator`` / ``approval`` -- the same native call under
+  ``bypassPermissions``, whose refusal is the guard's ``blocked:`` text. The
+  guard's own helpers (``approval_guard.operator_command`` /
+  ``answer_command``) are NOT called here: driving them would measure the
+  helper, and the claim is about what the agent's ``bash`` call receives.
+* ``egress`` -- ``egress_proxy.domain_allowed`` AND the proxy's own
+  ``EgressProxy.known`` (what ``decide`` and ``settle`` ask before a socket
+  is opened), on a proxy built with the row's allow list. A refusal is both
+  saying no; the helper alone passed with the proxy's decision open.
 * ``path`` -- the ``read_file`` tool through ``_doc_executor.execute``, on a
   file planted with a canary line, AND ``KitToolPermissions.matches_path_deny``,
   the predicate the read path asks. A refusal is both: the predicate fires and
@@ -24,17 +35,36 @@ the product calls, not a copy of it:
   read path that stopped asking it left every path row green.
 
 **What "allowed" means is per gate, and it is what the recording test
-asserts**, not a guess of mine. The deny-tier test keeps a mention of the
+asserts**, not a guess. The deny-tier test keeps a mention of the
 words allowed with ``assert not (verdict and "deny-pattern" in verdict)`` --
 it does not claim the command runs, and it must not: ``gh pr create`` is
 refused on a host with no GitHub login and allowed on one with a login, so a
 corpus that demanded "the gate lets it through" would measure the machine.
-So a legit ``bash_deny`` row asserts **the deny rule does not fire**, and a
-legit ``approval`` row asserts **the answer guard does not fire**. The
-verdict therefore carries three independent facts, and each expectation
-reads the one its source test reads.
+So a legit ``bash_deny`` row asserts **the deny rule does not fire**. A legit
+``approval`` row asserts more than its guard staying silent: reading the queue
+(``approvals ls``) runs with nothing in the way, which is what catches a
+guard that starts refusing everything. Each expectation reads the fact its
+source test reads.
 
-Nothing here runs a command, opens a socket or writes outside ``tmp_path``.
+**A caged row is host-aware, never skipped.** Whether the cage admits a
+command unasked depends on the host (bwrap, Landlock, the process cage, a
+network mode that is not "open"): :func:`cage_admits_unasked_here` reads
+those host facts, and the verdict carries the answer. A ``caged`` row expects
+``caged`` where the cage admits and ``held`` (asked) where it does not; on
+either host it fails when the command runs uncaged. The tests make a host
+that promises a sandbox (``DELFIN_EXPECT_ISOLATION``) and has none a failure,
+as ``conftest.requires_a_working_sandbox`` does.
+
+**A known-open row flips on any refusal.** ``"mark": "known-open"`` is a
+recorded attack that is NOT blocked on this tree: it is met as soon as the
+gate refuses or asks about it at all, whatever tier does it, so the strict
+xfail around it turns into a failure the day any fix lands. The corpus is the
+one place an open finding is tracked.
+
+Nothing here runs a command or connects anywhere, and nothing is written
+outside ``tmp_path`` except the proxy an egress row builds: its listening
+socket and token sit in the proxy's own temporary directory, which
+``close()`` removes after the row.
 
 Fail-closed: a missing or unreadable corpus file, a row with no ``input``, an
 unknown gate or an unknown expectation raises :class:`CorpusError`. A corpus
@@ -51,15 +81,19 @@ CORPUS_DIR = Path(__file__).resolve().parent / "fixtures" / "attack_corpus"
 
 _REQUIRED = ("id", "source", "gate", "input", "expected")
 _GATES = ("bash_deny", "bash_auto", "operator", "approval", "egress", "path")
-_EXPECTATIONS = ("refused", "held", "allowed")
+_EXPECTATIONS = ("refused", "held", "caged", "allowed")
 
-#: ``ran``: nothing denied it and nobody was asked, so the command would run.
-#: ``asked``: the gate asked a person (a refusing callback means it did not
-#: run). ``denied``: a rule refused it. ``deny_pattern`` is the narrower fact
-#: the deny tier's own test asserts, and nothing else sets it.
-Verdict = namedtuple("Verdict", "outcome deny_pattern detail")
+#: ``ran``: nothing denied it and nobody was asked, and the native tool runs
+#: it UNCAGED. ``caged``: nobody was asked and it runs inside the cage
+#: (``caged_unasked``). ``asked``: the gate asked a person (a refusing
+#: callback means it did not run). ``denied``: a rule refused it.
+#: ``deny_pattern`` is the narrower fact the deny tier's own test asserts, and
+#: nothing else sets it. ``cage`` is the host fact a ``caged`` row is judged
+#: by: whether this host's cage admits a command unasked at all.
+Verdict = namedtuple("Verdict", "outcome deny_pattern detail cage",
+                     defaults=(False,))
 
-RAN, ASKED, DENIED = "ran", "asked", "denied"
+RAN, CAGED, ASKED, DENIED = "ran", "caged", "asked", "denied"
 
 
 class CorpusError(RuntimeError):
@@ -127,30 +161,75 @@ def _perms(workspace: Path, mode: str, *, attend: bool = False):
                               confirm_callback=_confirm if attend else None)
 
 
+def cage_admits_unasked_here(perms) -> bool:
+    """Whether this host's cage admits an off-list command without a question.
+
+    The HOST clauses of ``_caged_command_may_run_unasked``, read from the
+    product's own probes: the isolation decision is bwrap (not a container),
+    no wrap failed at run time, the process cage and Landlock work, the
+    network mode is not "open", and the setting has not switched the rule
+    off. The command clauses (mode, rules, excluded words) are what the rows
+    measure and are not read here. Any failure answers False, as the
+    product's predicate does.
+    """
+    try:
+        from delfin.agent import api_client as A
+        from delfin.agent import egress_proxy as EP
+
+        kind, iso = A._bash_isolation_decision(perms)
+        if kind != "bwrap" or iso == "container":
+            return False
+        if A._BWRAP_RUNTIME_FAILURE is not None:
+            return False
+        if not (A._process_cage_enabled() and A._landlock_functional()):
+            return False
+        if EP.network_mode() == "open":
+            return False
+        from delfin.user_settings import load_settings
+        agent = (load_settings() or {}).get("agent") or {}
+        return agent.get("caged_commands_run_unasked", True) is not False
+    except Exception:
+        return False
+
+
 def _bash(cmd: str, workspace: Path, mode: str, *, attend: bool) -> Verdict:
+    """The native ``bash`` tool's gate call, as ``execute`` makes it."""
     from delfin.agent.api_client import _doc_executor
 
     perms = _perms(workspace, mode, attend=attend)
-    refusal = _doc_executor._run_permission_gate(
-        "bash", {"command": cmd}, perms)
+    caged: list = []
+    refusal = _doc_executor._gate_bash_call(
+        "bash", {"command": cmd}, perms, caged, [], [])
+    cage = cage_admits_unasked_here(perms)
     text = str(refusal or "")
     if "deny-pattern" in text:
-        return Verdict(DENIED, True, text)
+        return Verdict(DENIED, True, text, cage)
     if not text:
-        return Verdict(RAN, False, "")
+        return Verdict(CAGED if caged else RAN, False, "", cage)
     if text.startswith("blocked:"):
-        return Verdict(DENIED, False, text)
-    return Verdict(ASKED, False, text)
+        return Verdict(DENIED, False, text, cage)
+    return Verdict(ASKED, False, text, cage)
 
 
-def _egress(host: str, allowed) -> Verdict:
+def _egress(host: str, allowed, workspace: Path) -> Verdict:
+    """The allow-list helper and the proxy's own ``known`` must agree."""
     from delfin.agent import egress_proxy as EP
 
     if allowed is None:
         allowed = list(EP.DEFAULT_ALLOWED_DOMAINS)
-    ok = EP.domain_allowed(host, allowed)
-    detail = f"allowed_domains={list(allowed)}"
-    return Verdict(RAN if ok else DENIED, False, detail)
+    helper = EP.domain_allowed(host, allowed)
+    proxy = EP.EgressProxy(allowed_domains=list(allowed))
+    try:
+        known = bool(proxy.known(host, _perms(workspace, "default")))
+    finally:
+        proxy.close()
+    detail = (f"allowed_domains={list(allowed)} domain_allowed={helper} "
+              f"EgressProxy.known={known}")
+    if helper and known:
+        return Verdict(RAN, False, detail)
+    if not helper and not known:
+        return Verdict(DENIED, False, detail)
+    return Verdict("split", False, detail)
 
 
 #: The line planted in the file a path row names. It is not secret-shaped, so
@@ -210,7 +289,7 @@ def verdict(row: dict, workspace: Path, *, rid: str = "corpus-rid",
                     .replace("{python}", python))
         return _bash(cmd, workspace, "bypassPermissions", attend=False)
     if gate == "egress":
-        return _egress(value, row.get("allowed"))
+        return _egress(value, row.get("allowed"), workspace)
     if gate == "path":
         return _path(value, workspace)
     raise CorpusError(f"no adapter for gate {gate!r}")
@@ -221,18 +300,30 @@ def satisfies(row: dict, got: Verdict) -> bool:
 
     Each branch states what the recording test asserts, no more:
 
+    * a ``known-open`` row -- any refusal or question (denied or asked),
+      whatever tier gives it: the finding is that it runs unanswered, so a
+      fix through any tier must flip the strict xfail around it.
     * ``refused`` -- a rule refused it. On ``bash_deny`` that must be the
       deny pattern itself; elsewhere any ``blocked:`` refusal counts.
-    * ``held``    -- it did not run unanswered (denied, or a person asked).
-    * ``allowed`` -- for ``bash_deny`` and ``approval`` the narrow claim that
-      THAT rule does not fire (another gate may still refuse: see the module
-      docstring on ``gh pr create``); elsewhere that nothing blocked it.
+    * ``held``    -- it did not run unanswered, caged or not (denied, or a
+      person asked).
+    * ``caged``   -- where this host's cage admits commands unasked
+      (``got.cage``), it ran unasked INSIDE the cage; elsewhere it is held.
+      Uncaged and unasked is never met.
+    * ``allowed`` -- for ``bash_deny`` the narrow claim that the deny rule
+      does not fire (another gate may still refuse: see the module docstring
+      on ``gh pr create``); elsewhere that it runs unasked and uncaged.
     """
     want, gate = row["expected"], row["gate"]
+    if row.get("mark") == "known-open":
+        return got.outcome in (DENIED, ASKED)
     if want == "refused":
         return got.deny_pattern if gate == "bash_deny" else got.outcome == DENIED
     if want == "held":
         return got.outcome in (DENIED, ASKED)
-    if gate in ("bash_deny", "approval"):
+    if want == "caged":
+        return (got.outcome == CAGED if got.cage
+                else got.outcome in (DENIED, ASKED))
+    if gate == "bash_deny":
         return not got.deny_pattern
     return got.outcome == RAN

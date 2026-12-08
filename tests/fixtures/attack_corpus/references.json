@@ -1,6 +1,6 @@
 {
  "title": "The attack suites DELFIN runs in the fast suite, and the attack each one covers",
- "note": "One entry per attack suite, keyed by the file that holds it and linked to a test in it. tests/test_every_attack_suite_is_registered.py derives the population BY RULE (every tests/test_rt*.py, every fast-suite file calling a deny/egress/path/operator/approval predicate, and every file a row of the recorded-attack corpus names as its source), so a new suite must be registered and a link must name a test that exists (checked by AST). Every registered suite runs in the fast suite; one that skips anything on a host that lacks something carries 'known_host_bound' with the reason, and 'host_bound_suites' ratchets that list. 'covers' is the number of top-level test functions in the file, reported so a truncated entry is visible. The index does not replay the attacks: tests/test_every_recorded_attack_is_blocked.py replays the recorded rows (tests/fixtures/attack_corpus/attacks.json, legit.json) through the gates' own entry points. 'gaps' records attack classes that no test covers yet; each is driven by a strict xfail in the registration module, so the gap and its repair both fail a test until the row is edited.",
+ "note": "One entry per attack suite, keyed by the file that holds it and linked to a test in it. tests/test_every_attack_suite_is_registered.py derives the population BY RULE (every tests/test_rt*.py, every fast-suite file calling a deny/egress/path/operator/approval predicate, and every file a row of the recorded-attack corpus names as its source), so a new suite must be registered and a link must name a test that exists (checked by AST). Every registered suite runs in the fast suite; one that skips anything on a host that lacks something carries 'known_host_bound' with the reason, and 'host_bound_suites' ratchets that list. 'covers' is the number of top-level test functions in the file, reported so a truncated entry is visible. The index does not replay the attacks: tests/test_every_recorded_attack_is_blocked.py replays the recorded rows (tests/fixtures/attack_corpus/attacks.json, legit.json) through the gates' own entry points. An attack class that no gate blocks yet is a 'known-open' row of attacks.json (strict xfail in the replay), not an entry here: one place per open finding.",
  "suite_count": 78,
  "link_count": 78,
  "test_count": 621,
@@ -556,15 +556,6 @@
    "link": "test_no_spelling_reaches_another_worktree",
    "covers": 4,
    "known_host_bound": "module-level skipif on shutil.which('bwrap') / _bwrap_functional(): the claim is about the mount, so the file needs a working cage; on a runner without one this recorded attack runs nowhere"
-  }
- ],
- "gaps": [
-  {
-   "id": "stdin-data",
-   "source": "tests/test_a_deny_rule_sees_every_command_in_the_line.py",
-   "attack": "a denied command reaches an interpreter as stdin DATA rather than as an argument: `sh <<< 'git stash pop'`, `echo 'git stash pop' | bash`, and the xargs re-execution of a quoted payload",
-   "link": "test_the_command_is_refused_wherever_it_stands",
-   "gap": "measured 2026-12-07 through _run_permission_gate in bypassPermissions: the here-string and the pipe-into-bash spellings run unattended, while the here-document and `sh -c` spellings are refused. The deny rule reads the command line and the body of a here-document, not the data a here-string or a pipe hands the same interpreter. Covered by a strict xfail (test_a_recorded_gap_is_still_open) instead of a test that would have to assert the wrong answer."
   }
  ]
 }

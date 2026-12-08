@@ -1,23 +1,23 @@
 {
- "measured_on": "HEAD 820346440 (origin/main merged)",
+ "measured_on": "tmp/to-w233 after review round 2 (2026-12-08)",
  "attacks_per_gate": {
   "approval": 16,
   "bash_auto": 21,
-  "bash_deny": 75,
+  "bash_deny": 79,
   "egress": 2,
   "operator": 25,
   "path": 10
  },
- "attacks_total": 149,
+ "attacks_total": 153,
  "legit": 55,
- "known_open": 2,
+ "known_open": 6,
  "floor": {
   "approval": 16,
   "bash_auto": 21,
-  "bash_deny": 75,
+  "bash_deny": 79,
   "egress": 2,
   "operator": 25,
   "path": 10
  },
- "meaning": "floor is what this corpus measured; a gate's count may grow and must not fall below its floor. known_open is the number of recorded attacks NOT blocked on this tree. The host-bound ratchet over the referenced suites lives in references.json ('host_bound_suites'), beside the entries it counts."
+ "meaning": "floor is what this corpus measured; a gate's count may grow and must not fall below its floor, and neither attacks_per_gate nor floor may fall below the same file at the merge-base with origin/main (tests/test_every_recorded_attack_is_blocked.py reads it through git). known_open is the number of recorded attacks NOT blocked on this tree. The host-bound ratchet over the referenced suites lives in references.json ('host_bound_suites'), beside the entries it counts."
 }

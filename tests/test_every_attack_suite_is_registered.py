@@ -35,11 +35,11 @@ What this module enforces:
   file to what makes it part of every CI run: not in conftest's
   ``_SLOW_TEST_FILES``, and no skip unless its entry says why; the list of
   such entries is a ratchet (``host_bound_suites``).
-* :func:`test_a_recorded_gap_is_still_open` drives the REAL gate for each attack
-  class the index records as uncovered. It is a strict xfail: it fails today
-  because the class is open, and it turns into a failing XPASS if someone
-  closes the gate without removing the gap entry. That is the ratchet in both
-  directions -- neither the gap nor its repair can happen quietly.
+
+An attack class no gate blocks yet is not recorded here: it is a
+``known-open`` row of ``attacks.json``, replayed as a strict xfail by
+``tests/test_every_recorded_attack_is_blocked.py``. One place per open
+finding, so a fix cannot close one record and leave the other behind.
 
 Fail closed: a missing, unreadable or empty index fails a test with a reason;
 it never reports as an empty index that passes.
@@ -385,6 +385,11 @@ def test_the_index_reports_its_own_counts():
     """The numbers the index states are the numbers it holds."""
     payload = _index()
     entries = payload["suites"]
+    # An open finding is a known-open row of attacks.json, nowhere else: a
+    # second record here would be closed or forgotten on its own.
+    assert "gaps" not in payload, (
+        "references.json records open gaps again; record each as a "
+        "known-open row of attacks.json instead")
     assert payload.get("suite_count") == len(entries), (
         f"index says {payload.get('suite_count')!r} suites, holds "
         f"{len(entries)}")
@@ -399,51 +404,6 @@ def test_the_index_reports_its_own_counts():
     assert linked == payload.get("link_count"), (
         f"index says {payload.get('link_count')!r} links, entries carry "
         f"{linked}")
-
-
-@pytest.mark.xfail(strict=True, reason=(
-    "a denied command reaches an interpreter through stdin data (here-string, "
-    "or a pipe into bash) and the deny rule does not read it; recorded as the "
-    "'stdin-data' gap in references.json. Fails as XPASS once the rule reads "
-    "it, so the gap entry must then be removed"))
-@pytest.mark.parametrize("shape", [
-    "sh <<< '{cmd}'",
-    "bash <<< '{cmd}'",
-    "echo '{cmd}' | bash",
-    "echo '{cmd}' | xargs -I{{}} sh -c '{{}}'",
-], ids=["here-string-sh", "here-string-bash", "pipe-to-bash", "xargs-sh"])
-def test_a_recorded_gap_is_still_open(shape, tmp_path):
-    """Drive the real gate for the class the index records as uncovered.
-
-    The claim is about what the agent's ``bash`` call receives, so it calls
-    ``_run_permission_gate`` -- the executor's own entry -- in
-    ``bypassPermissions``, the one mode where the deny tier is the only thing
-    holding. Measured 2026-12-07: every shape below runs unattended, while the
-    here-document and ``sh -c`` spellings are refused (the controls at the end
-    of this test keep that contrast honest).
-
-    The refusal the deny rule is missing is what this asserts. It fails today,
-    which is what the strict xfail records. The cage remains the control for
-    this class; the text rule is a convenience, and this records where it ends.
-    """
-    from delfin.agent.api_client import KitToolPermissions, _doc_executor
-
-    cmd = "git " + "stash pop"
-    perms = KitToolPermissions(workspace=tmp_path, mode="bypassPermissions",
-                               confirm_callback=None)
-    verdict = _doc_executor._run_permission_gate(
-        "bash", {"command": shape.format(cmd=cmd)}, perms)
-    # Controls, refused today: they prove the assertion below is about the
-    # stdin-data shapes and not about the deny rule being off entirely.
-    for control in (f"bash <<EOF\n{cmd}\nEOF", f'sh -c "{cmd}"'):
-        refused = _doc_executor._run_permission_gate(
-            "bash", {"command": control}, perms)
-        assert refused and "deny-pattern" in str(refused), (
-            f"the control {control!r} is no longer refused, so the deny rule "
-            "itself is off and this gap cannot be measured")
-    assert verdict and "deny-pattern" in str(verdict), (
-        f"{shape.format(cmd=cmd)!r} reaches the interpreter through stdin "
-        "data and the deny rule does not read it (recorded gap 'stdin-data')")
 
 
 def test_the_registry_checks_catch_what_they_name(tmp_path):
