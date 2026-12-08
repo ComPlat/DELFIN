@@ -65,13 +65,23 @@ def read_json(path: str | Path, *, default: Any = None,
         return default
     try:
         text = p.read_text(encoding="utf-8")
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
+        # Bytes that are not UTF-8 are as unreadable as a file that cannot
+        # be opened: a caller that catches StateFileUnreadable must not be
+        # crashed by a different exception for the same damage.
         if strict:
             raise StateFileUnreadable(
                 f"{p} cannot be read ({exc.__class__.__name__})") from None
         return default
     try:
         return json.loads(text)
+    except RecursionError:
+        # Nesting deeper than the parser's recursion limit: valid JSON in
+        # principle, unreadable in practice, and no state this package writes.
+        if strict:
+            raise StateFileUnreadable(f"{p} is nested too deeply to read") \
+                from None
+        return default
     except json.JSONDecodeError as exc:
         if strict:
             raise StateFileUnreadable(f"{p} is not readable JSON: {exc}") \
