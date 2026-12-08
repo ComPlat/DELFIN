@@ -41,6 +41,7 @@ from delfin.user_settings import (
     update_calc_running_transitions,
 )
 
+from . import calc_listing as _calc_listing
 from . import docx_view as _docx
 from . import formula_engine as _formula_engine
 from . import ketcher as _ketcher
@@ -3309,16 +3310,20 @@ def create_tab(ctx):
             )
             return False
 
-    def _calc_transfer_status_color(status):
-        mapping = {
-            'queued': '#1976d2',
-            'running': '#1976d2',
-            'retrying': '#ef6c00',
-            'success': '#2e7d32',
-            'warning': '#ef6c00',
-            'failed': '#d32f2f',
-        }
-        return mapping.get(str(status or '').lower(), '#555')
+
+    def _calc_render_transfer_jobs(limit=8):
+        """The panel's body, built once in calc_listing for both browsers.
+
+        A pull whose record names no local target keeps the bare endpoint
+        here (``unknown_target=""``), which is what this tab has always
+        shown; the Remote Archive puts a ``-> ?`` there instead.
+        """
+        try:
+            entries = list_transfer_jobs(jobs_dir=_calc_transfer_jobs_dir(), limit=limit)
+        except Exception as exc:
+            calc_transfer_jobs_html.value = _calc_listing.render_error(exc)
+            return
+        calc_transfer_jobs_html.value = _calc_listing.render_jobs(entries, unknown_target="")
 
     def _calc_update_transfer_jobs_visibility():
         jobs_visible = calc_transfer_jobs_panel.layout.display != 'none'
@@ -3336,82 +3341,6 @@ def create_tab(ctx):
             calc_filter_sort_row.layout.display = 'flex'
             calc_file_list.layout.display = ''
 
-    def _calc_transfer_items_html(entry, limit=4):
-        raw_sources = entry.get('sources', []) or []
-        rendered = []
-        for raw_source in raw_sources[:limit]:
-            source_text = str(raw_source or '').strip()
-            if not source_text:
-                continue
-            source_path = Path(source_text)
-            label = source_path.name or source_text
-            rendered.append(
-                f'<code title="{_html.escape(source_text)}">{_html.escape(label)}</code>'
-            )
-        if not rendered:
-            return 'n/a'
-        remaining = len(raw_sources) - len(rendered)
-        summary = ', '.join(rendered)
-        if remaining > 0:
-            summary = f'{summary} + {remaining} more'
-        return summary
-
-    def _calc_render_transfer_jobs(limit=8):
-        try:
-            entries = list_transfer_jobs(jobs_dir=_calc_transfer_jobs_dir(), limit=limit)
-        except Exception as exc:
-            calc_transfer_jobs_html.value = (
-                f'<span style="color:#d32f2f;">Could not load transfer jobs: '
-                f'{_html.escape(str(exc))}</span>'
-            )
-            return
-
-        if not entries:
-            calc_transfer_jobs_html.value = (
-                '<span style="color:#555;">No background transfer jobs yet.</span>'
-            )
-            return
-
-        blocks = []
-        for entry in entries:
-            status = str(entry.get('status') or 'unknown')
-            color = _calc_transfer_status_color(status)
-            direction = str(entry.get('direction') or 'push').lower()
-            remote = (
-                f'{entry.get("user", "?")}@{entry.get("host", "?")}:'
-                f'{entry.get("remote_path", "?")}'
-            )
-            local_target = str(entry.get('local_target') or '').strip()
-            endpoint = remote
-            if direction == 'pull' and local_target:
-                endpoint = f'{remote} -> {local_target}'
-            summary = str(entry.get('last_summary') or entry.get('last_error') or '').strip()
-            retry_note = ''
-            retry_in = entry.get('retry_in_seconds', 0) or 0
-            if status == 'retrying' and retry_in:
-                retry_note = f' Retry in about {int(retry_in)} s.'
-            attempts = entry.get('attempt', 0)
-            max_retries = entry.get('max_retries', 0)
-            log_path = entry.get('log_path', '')
-            items_html = _calc_transfer_items_html(entry)
-            updated = str(entry.get('updated_at') or '').replace('T', ' ')
-            if updated.endswith('+00:00'):
-                updated = updated[:-6] + ' UTC'
-            blocks.append(
-                '<div style="border:1px solid #d9dee3;border-radius:6px;padding:8px 10px;'
-                'margin:0 0 8px 0;background:#fafbfc;">'
-                f'<div><b>{_html.escape(entry.get("job_id", "job"))}</b> '
-                f'<span style="color:{color};font-weight:600;">{_html.escape(status.upper())}</span></div>'
-                f'<div><code>{_html.escape(endpoint)}</code></div>'
-                f'<div>{int(entry.get("source_count", 0) or 0)} item(s), '
-                f'attempt {int(attempts or 0)}/{int(max_retries or 0) + 1}</div>'
-                f'<div>Items: {items_html}</div>'
-                f'<div>{_html.escape(summary or "No status message.")}{_html.escape(retry_note)}</div>'
-                f'<div style="color:#555;">Updated: {_html.escape(updated or "-")}</div>'
-                f'<div style="color:#555;">Log: <code>{_html.escape(str(log_path))}</code></div>'
-                '</div>'
-            )
-        calc_transfer_jobs_html.value = ''.join(blocks)
 
     def _calc_set_ssh_transfer_running(is_running):
         state['ssh_transfer_running'] = bool(is_running)
@@ -16728,6 +16657,8 @@ def create_tab(ctx):
         'calc_move_archive_btn': calc_move_archive_btn,
         'calc_back_to_calculations_btn': calc_back_to_calculations_btn,
         'calc_ssh_transfer_btn': calc_ssh_transfer_btn,
+        'calc_transfer_jobs_html': calc_transfer_jobs_html,
+        'calc_transfer_jobs_refresh_btn': calc_transfer_jobs_refresh_btn,
         # Visualization & report
         'calc_view_toggle': calc_view_toggle,
         'calc_prescreen_btn': calc_prescreen_btn,

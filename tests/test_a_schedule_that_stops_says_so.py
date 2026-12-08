@@ -137,15 +137,51 @@ def test_a_broken_notifier_never_stops_the_disable(cron, monkeypatch):
 # ---------------------------------------------------------------------------
 
 def test_the_schedule_is_written_atomically(cron):
-    sch = S.Scheduler(path=cron)
-    sch.schedule_once(delay_seconds=60, prompt="p", workspace=str(cron.parent))
+    """The save is atomic: a reader never catches a half-written schedule.
 
+    Asserted on the behaviour, not on the spelling. The original assertion
+    looked for the literal ``os.replace`` inside ``_save``, which is where the
+    rename happened while the mechanism lived here; the save now delegates to
+    ``state_file.write_json_atomic``, which performs the same temp-file-then-
+    rename. A stranded reader therefore has to be shown that no half-written
+    file is ever visible, whatever function does the renaming.
+    """
+    sch = S.Scheduler(path=cron)
+
+    # A reader racing the writer: every read it can complete must parse, and
+    # never see an empty or truncated file, while saves are happening.
+    torn: list[str] = []
+    stop = False
+
+    def _reader() -> None:
+        while not stop:
+            try:
+                raw = cron.read_text(encoding="utf-8")
+            except FileNotFoundError:
+                continue
+            try:
+                json.loads(raw)
+            except ValueError:
+                torn.append(raw[:80])
+
+    import threading
+    reader = threading.Thread(target=_reader)
+    reader.start()
+    try:
+        for i in range(20):
+            sch.schedule_once(delay_seconds=60, prompt=f"p{i}",
+                              workspace=str(cron.parent))
+    finally:
+        stop = True
+        reader.join()
+
+    assert torn == [], torn
     src = Path(S.__file__).read_text(encoding="utf-8")
     body = src[src.index("    def _save(self)"):]
     body = body[:body.index("    # --- disable notification")]
-    assert "os.replace" in body, (
-        "a reader must never catch a half-written schedule")
     assert "self.path.write_text" not in body
+    assert "os.replace" in body or "write_json_atomic" in body, (
+        "a reader must never catch a half-written schedule")
     assert json.loads(cron.read_text())["entries"]
 
 

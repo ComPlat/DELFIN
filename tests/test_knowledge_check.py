@@ -125,6 +125,25 @@ def test_instruction_findings_are_the_subset_used_at_load_and_swarm_time():
     assert kc.instruction_findings("see /home/jdoe42/x") == []
 
 
+def test_an_address_without_its_host_is_still_an_address():
+    """A truncated address is an address. ``bob.smith@`` went on the draft.
+
+    The pattern required a host, so the local half of an address travelled to
+    every public source (measured 2026-12-07, item 3 of the rework). The
+    widening needs a DOT in the local half, which is what keeps a bare ``user@``
+    in prose -- text a lesson legitimately carries -- from being reported.
+    """
+    assert "email" in _rules(kc.check("Lesson: bob.smith@ with batch 7.",
+                                      public=False, identity=IDENT))
+    # Controls: shapes that are NOT an address must stay text, or the widening
+    # would make every lesson that mentions an @ sign a personal-data finding.
+    for clean in ("Lesson: the token is user@ for the bot.",
+                  "Lesson: run 2 @ 300 K, then the next.",
+                  "Lesson: mention @alice on the tracker."):
+        assert "email" not in _rules(kc.check(clean, public=False,
+                                              identity=IDENT)), clean
+
+
 def test_render_lists_rule_reason_and_span():
     text = "Lesson: ask a@b.org."
     out = kc.render(kc.check(text, public=False))
