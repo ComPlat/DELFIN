@@ -33,7 +33,7 @@ import os
 import re
 from dataclasses import replace as _replace
 from pathlib import Path
-from typing import Sequence
+from typing import Optional, Sequence
 
 from delfin.gibbs_profile.types import (
     GibbsProfileError,
@@ -41,6 +41,7 @@ from delfin.gibbs_profile.types import (
     Kind,
     SpeciesRecord,
 )
+from delfin.orca_read import read_thermochemistry
 from delfin.tools.orca_out_index import orca_out_index, orca_out_section
 
 __all__ = [
@@ -77,12 +78,13 @@ _LOG_SUFFIXES = (".log.txt", ".err")
 _LOG_PREFIXES = ("slurm-", "slurm_", "delfin_")
 _LOG_NAMES = ("slurm.out",)
 
-#: What the input line of an ORCA output says, mapped to CALC_KINDS.
-#: ``Opt``/``OptTS`` (with ``Freq``) are state candidates, ``SP`` stays
-#: for composite energies, ``Freq`` alone is a frequency run, anything
-#: else is ``other``.
+#: The ``!`` command line of an ORCA output's input echo. ORCA 6 prefixes
+#: every echoed line with ``|  1> ``, so the line is matched mid-line, not
+#: only at its start. Anchored on ``!`` alone on purpose: the ``INPUT FILE``
+#: header also matches an ``INPUT\s+`` alternative and would win as the first
+#: match, capturing ``FILE`` instead of the command.
 _INPUT_LINE = re.compile(
-    r"^(?:INPUT\s+|!)(?P<cmd>.+)$", re.IGNORECASE | re.MULTILINE)
+    r"!\s*(?P<cmd>[A-Za-z].*)$", re.IGNORECASE | re.MULTILINE)
 
 # ---------------------------------------------------------------------------
 # classify / imaginary_frequencies -- what the frequencies say
@@ -182,9 +184,13 @@ _TERMINATED = "ORCA TERMINATED NORMALLY"
 _CONVERGED = re.compile(r"OPTIMIZATION (?:NOT CONVERGED|CONVERGED)", re.I)
 
 #: ``Final Gibbs free energy`` in Eh -- the thermochemistry line ORCA
-#: prints at the end of a frequency run.
+#: prints at the end of a frequency run. ORCA fills the gap before the
+#: number with ``...`` (6.1 writes ``Final Gibbs free energy    ...   -76.3
+#: Eh``), so the leader is spelled out as optional dots *and* spaces: with
+#: ``\s+`` alone the line never matched a real output and every record's
+#: ``g_eh`` stayed ``None``.
 _GIBBS_EH = re.compile(
-    r"Final Gibbs free energy\s+(-?\d+\.\d+)\s+Eh", re.I)
+    r"Final Gibbs free energy[\s.]*?(-?\d+\.\d+)\s*Eh", re.I)
 
 #: ``TOTAL FREE ENERGY   -12.5 Eh`` -- xtb's free-energy line (the same
 #: line ``delfin.agent.energy_profile`` reads; no second parser here).
@@ -209,8 +215,11 @@ _METHOD_LINE = re.compile(
 _SOLV_PAREN = re.compile(r"\b(CPCM|SMD|COSMO)\((?P<solv>[^)]+)\)", re.I)
 
 #: ``Temperature 298.15 K`` of the thermochemistry block.
+#: ``Temperature   ...   298.15 K`` -- the leader ORCA prints is dots as
+#: often as spaces, so both are allowed (a ``Temperature (K) 298.15`` table
+#: header elsewhere in the output still matches).
 _TEMPERATURE = re.compile(
-    r"Temperature\s+\(?K\)?\s*(-?\d+\.\d+)", re.I)
+    r"Temperature(?:[ .]*[(]?K[)]?)?[ .]*(-?[0-9]+[.][0-9]+)", re.I)
 
 #: ``CHARGE           0`` / ``Total Charge`` of the output.
 _CHARGE = re.compile(
@@ -394,6 +403,40 @@ def _key_of(rel: Path | str) -> str:
     return "/".join(p for p in parts if p)
 
 
+def _entropy_model(path, program, temperature_k) -> Optional[str]:
+    """``"qRRHO"``, ``"RRHO"`` or ``None`` for one output's thermal correction.
+
+    The one reader of this is :func:`delfin.orca_read.read_thermochemistry`,
+    which already recognises the two ORCA wordings (the quasi-RRHO line of
+    S. Grimme, else any plain ``RRHO`` line, else ``None``). Nothing is
+    re-derived here -- a second parser is how the two disagree later.
+
+    The block taken is the one the record's own temperature names, so a run
+    with several ``%freq Temp`` blocks reports the treatment of the G that
+    :func:`read_record` actually read. xtb is left ``None``: its output
+    does not state the treatment, and silence is not a value.
+    """
+    if program != "ORCA":
+        return None
+    try:
+        readings = read_thermochemistry(path)
+    except Exception:                       # an unreadable block is no model
+        return None
+    if not readings:
+        return None
+    chosen = readings[-1]
+    if temperature_k is not None:
+        for reading in readings:
+            if reading.temperature_K is None:
+                continue
+            if abs(reading.temperature_K - float(temperature_k)) < 0.01:
+                chosen = reading
+                break
+    if chosen.quasirrho is None:
+        return None
+    return "qRRHO" if chosen.quasirrho else "RRHO"
+
+
 def read_record(path, root) -> SpeciesRecord:
     """One output file -> one :class:`SpeciesRecord`.
 
@@ -461,6 +504,7 @@ def read_record(path, root) -> SpeciesRecord:
     t = _TEMPERATURE.search(text)
     if t:
         temperature_k = float(t.group(1))
+    entropy_model = _entropy_model(path, program, temperature_k)
     charge = None
     c = _CHARGE.search(text)
     if c:
@@ -503,6 +547,7 @@ def read_record(path, root) -> SpeciesRecord:
         charge=charge,
         multiplicity=multiplicity,
         temperature_k=temperature_k,
+        entropy_model=entropy_model,
         converged=converged,
         kind=kind,
         xyz=xyz,

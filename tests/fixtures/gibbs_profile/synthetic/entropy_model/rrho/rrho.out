@@ -1,0 +1,80 @@
+# SYNTHETIC test fixture written for DELFIN -- not ORCA output
+
+                              *****************
+                              * O   R   C   A *
+                              *****************
+
+                     Program Version 6.1.1  -  RELEASE   -
+
+================================================================================
+                             INPUT FILE
+================================================================================
+NAME = rrho.out
+|  1> ! wB97X-D4 def2-SVP Opt Freq TightSCF
+|  2> * xyz 0 1
+|  3> C -0.60 0.00 0.00
+|  4> O  0.60 0.00 0.00
+|  5> *
+
+                           ************************
+                           * GEOMETRY OPTIMIZATION *
+                           ************************
+                    **** THE OPTIMIZATION HAS CONVERGED ****
+
+--------------------------
+CARTESIAN COORDINATES (ANGSTROEM)
+--------------------------
+  C      -0.600000000    0.000000000    0.000000000
+  O       0.600000000    0.000000000    0.000000000
+
+Total Charge           Charge          ....    0
+Multiplicity          Mult            ....    1
+
+Total Number of Atoms          ....    2
+
+FINAL SINGLE POINT ENERGY      -114.50000000
+
+---------------------------
+VIBRATIONAL FREQUENCIES
+---------------------------
+
+Scaling factor for frequencies =  1.000000000  (already applied!)
+   0:       0.00 cm**-1
+   1:       0.00 cm**-1
+   2:       0.00 cm**-1
+   3:       0.00 cm**-1
+   4:       0.00 cm**-1
+   5:       0.00 cm**-1
+   6:    2100.00 cm**-1
+
+------------------
+THERMOCHEMISTRY AT 298.15K
+------------------
+Temperature                         ...    298.15 K
+Pressure                            ...      1.00 atm
+
+--------------------------------------------------
+INNER ENERGY
+--------------------------------------------------
+Electronic energy                    ...    -114.50000000 Eh
+Zero point energy                    ...       0.00472000 Eh
+
+--------------------------------------------------
+ENTHALPY
+--------------------------------------------------
+Total Enthalpy                       ...    -114.49200000 Eh
+
+--------------------------------------------------
+ENTROPY
+--------------------------------------------------
+Vibrational entropy computed according to the standard RRHO of an ideal gas
+Total entropy correction             ...      -0.02000000 Eh
+
+--------------------------------------------------
+GIBBS FREE ENERGY
+--------------------------------------------------
+Thermal Gibbs free energy correction ...       0.02000000 Eh
+Final Gibbs free energy         ...    -114.47000000 Eh
+
+                              ****ORCA TERMINATED NORMALLY****
+TOTAL RUN TIME: 0 days 0 hours 0 minutes 9 seconds 120 msec

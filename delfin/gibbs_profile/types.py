@@ -58,6 +58,10 @@ SMALL_IMAG_CM = 50.0
 #: Standard-state conventions a route can ask for.
 STANDARD_STATES = ("1atm", "1M")
 
+#: How a standard state is written for a reader: the machine token in
+#: :data:`STANDARD_STATES`, the text in a summary or an axis label.
+_STANDARD_LABELS = {"1atm": "1 atm", "1M": "1 M"}
+
 #: Energy units a profile can be reported in.
 UNITS = ("kcal/mol", "kJ/mol")
 KCAL_TO_KJ = 4.184
@@ -122,6 +126,12 @@ class SpeciesRecord:
     charge: Optional[int] = None
     multiplicity: Optional[int] = None
     temperature_k: Optional[float] = None
+    #: Which entropy treatment the thermal correction of ``g_eh`` used:
+    #: ``"qRRHO"`` (quasi-RRHO of S. Grimme, ORCA's default) or ``"RRHO"``
+    #: (rigid rotor / harmonic oscillator); ``None`` when the output does
+    #: not say, which is a finding and not a reason to guess. Read from the
+    #: thermochemistry block by :mod:`delfin.orca_read`, never re-derived.
+    entropy_model: Optional[str] = None
     converged: Optional[bool] = None       # geometry optimisation converged
     kind: Kind = Kind.UNKNOWN
     xyz: str = ""                          # final geometry, XYZ file text
@@ -390,6 +400,41 @@ class Profile:
                    selectivities=tuple(Selectivity.from_dict(x)
                                        for x in d.get("selectivities") or ()),
                    delfin_version=str(d.get("delfin_version") or ""))
+
+
+    def summary(self) -> str:
+        """One line naming everything a dG has to state to mean anything.
+
+        ``dG`` carries thermochemistry, temperature, standard state and the
+        quasi-harmonic correction, in that order: a free energy whose
+        entropy treatment is unknown is not comparable with one whose is,
+        and the number alone hides that. The entropy model is reported as
+        the single treatment the profile used, ``"mixed"`` when the records
+        disagree (a profile-level warning says which), or ``"not stated"``
+        when no record says -- never a guess in between.
+        """
+        standard = _STANDARD_LABELS.get(self.route.standard_state,
+                                        self.route.standard_state)
+        models = {r.entropy_model for r in self.records
+                  if r.entropy_model is not None}
+        if len(models) == 1:
+            entropy = f"entropy {next(iter(models))}"
+        elif len(models) > 1:
+            entropy = "entropy mixed (" + ", ".join(sorted(models)) + ")"
+        else:
+            entropy = "entropy model not stated"
+        temperatures = sorted({r.temperature_k for r in self.records
+                               if r.temperature_k is not None})
+        if len(temperatures) == 1:
+            temperature = f"{temperatures[0]:g} K"
+        elif temperatures:
+            temperature = ("temperatures "
+                           + ", ".join(f"{t:g}" for t in temperatures) + " K")
+        else:
+            temperature = f"{self.route.temperature_k:g} K (route)"
+        unit = self.route.units
+        return (f"dG ({unit}, {standard}, {temperature}, {entropy}) "
+                f"-- {len(self.points)} states, {len(self.records)} records")
 
 
 __all__ = [
