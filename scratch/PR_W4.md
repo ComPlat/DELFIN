@@ -116,9 +116,12 @@ not touch them. Expectation, stated not hoped:
 
 - 596 files / 7,147 frames, 0 violations at the current thresholds (both memberships agree on
   the methyl count: **24,869** methyl groups counted, off and on) — the shipped builds are clean,
-  so the effect on them is zero; the graphs DID map: 4,121 frames graph-mapped, 3,026 fell back
-  (multi-fragment files whose heavy graph is not isomorphic to the SMILES graph — e.g. ion pairs —
-  and single-fragment files whose methyl carbon the geometric test already excludes by distance).
+  so the effect on them is zero. Of the frames, **4,121 (57.7 %) graph-mapped**; the other 3,026
+  fell back, but almost all of them are molecules that simply HAVE no methyl carbon
+  (`scratch/probe_w4_fallback_reasons.py`: 2,972 = graph has no methyl carbon, 54 = map failed,
+  0 = no/unparsable SMILES) — for those the geometric fallback and the graph agree there is no
+  methyl to count, so the fallback changes nothing. Only the 54 map-failed frames keep the old
+  geometric membership, and there the label `membership="geometry"` says so.
 - The false-positive correction is the injected case: `test_ch2_with_displaced_h_is_not_a_methyl_by_graph`
   reproduces the paper-1 sample defect on an embedded frame and shows graph membership refusing it.
 
