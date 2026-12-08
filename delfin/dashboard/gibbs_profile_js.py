@@ -117,6 +117,9 @@ _JS_ZOOM = r"""
   }, { passive: false });
 
   var drag = null;
+  // A drag of a bar ends with a click event; that click must NOT also be
+  // reported as a selection, or one gesture would tell Python two things.
+  var swallowClick = false;
 
   function barAt(target) {
     var node = target;
@@ -162,6 +165,7 @@ _JS_ZOOM = r"""
     var done = drag;
     drag = null;
     svg.classList.remove("gibbs-panning");
+    swallowClick = (done.mode === "bar" && done.moved);
     if (done.mode === "pan" || !done.moved) { return; }
     var bars = Array.prototype.slice.call(svg.querySelectorAll(".gibbs-bar"));
     var me = bars.indexOf(done.bar);
@@ -200,6 +204,7 @@ _JS_CLICK = r"""
   }
 
   svg.addEventListener("click", function (ev) {
+    if (swallowClick) { swallowClick = false; return; }
     var bar = barAt(ev.target);
     if (!bar) { return; }
     var name = bar.getAttribute("data-state");

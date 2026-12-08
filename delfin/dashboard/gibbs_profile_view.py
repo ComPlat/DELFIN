@@ -586,13 +586,18 @@ class ProfileView:
         pathway_bar = widgets.HBox([
             self.new_pathway, self.done, self.pathway_choice,
             self.rename, self.rename_pathway, self.remove_pathway])
+        # The states clicked so far, written by the script as they arrive:
+        # "the pathway being built is shown live" (spec).
+        self.live_pathway = widgets.HTML('<div class="gibbs-pathway-live">'
+                                         '</div>')
         zoom_bar = widgets.HBox([self.zoom_out, self.zoom_in, self.zoom_reset])
         viewer_out = output_guard.guarded_output(layout=widgets.Layout(
             width='100%', height='420px', overflow='hidden'))
         viewer_out.add_class('gibbs-profile-viewer-output')
         self.widget = widgets.VBox([
             widgets.HBox([svg, widgets.VBox(
-                [zoom_bar, pathway_bar, controls, viewer_out])]),
+                [zoom_bar, pathway_bar, self.live_pathway, controls,
+                 viewer_out])]),
             self.sync])
         self._viewer_out = viewer_out
         self._push_js()
