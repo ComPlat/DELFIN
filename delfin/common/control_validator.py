@@ -1203,6 +1203,26 @@ def _as_goat_max_workers(value: Any) -> "int | None":
     return number
 
 
+def _as_global_opt_gpu_stage(value: Any) -> str:
+    """yes (default): an MLIP GOAT runs in a GPU job of its own, the rest on CPUs; no: one GPU job."""
+    text = str(value or "").strip().lower()
+    if text in {"", "yes", "true", "1", "on"}:
+        return "yes"
+    if text in {"no", "false", "0", "off"}:
+        return "no"
+    raise ValueError("must be yes or no")
+
+
+def _as_global_opt_time_limit(value: Any) -> str:
+    """Time limit of an MLIP GOAT's GPU job; "" = the workflow's time limit."""
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    from delfin.slurm_submit import normalize_time_limit
+
+    return normalize_time_limit(text)
+
+
 def _as_mlip_fast_client(value: Any) -> "bool | None":
     """orca-external-tools client: auto (DELFIN's measured default), yes (curl), no (oet_client)."""
     text = str(value or "").strip().lower()
@@ -2724,6 +2744,18 @@ CONTROL_FIELD_SPECS: Iterable[FieldSpec] = (
                    "model per worker), orca-external-tools W workers on one "
                    "server with W model processes (%pal nprocs W).",
               allowed="a positive multiple of 4, since ORCA runs one worker per GOAT temperature; empty = DELFIN's measured default"),
+    FieldSpec("global_opt_gpu_stage", _as_global_opt_gpu_stage, default="yes",
+              help="yes (default): a cluster run with an MLIP GOAT on cuda is sent "
+                   "as two jobs, GOAT alone on a GPU and the rest of the workflow "
+                   "on CPU partitions after it (--dependency=afterok); the GPU is "
+                   "held only while GOAT runs. no: one job on a GPU node runs it all.",
+              allowed="yes (default) or no (also true/false, on/off, 1/0)"),
+    FieldSpec("global_opt_time_limit", _as_global_opt_time_limit, default="",
+              help="Time limit of that GPU job (HH:MM:SS, D-HH:MM:SS, or 45min, 2h). "
+                   "Empty: the workflow's time limit. A short one can start on the "
+                   "short GPU partitions; GOAT is not restartable, so it must hold "
+                   "the whole GOAT.",
+              allowed="empty (the workflow's time limit), or a time SLURM understands: HH:MM:SS, D-HH:MM:SS, or a duration such as 45min or 2h"),
     FieldSpec("mlip_fast_client", _as_mlip_fast_client, default=None, allow_none=True,
               help="orca-external-tools client of an MLIP GOAT: auto (DELFIN's "
                    "measured default), yes (the same request sent with curl, no "

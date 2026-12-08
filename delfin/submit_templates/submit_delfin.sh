@@ -847,6 +847,11 @@ case "$MODE" in
         COPY_PROFILE="fresh"
         ;;
 esac
+# The CPU job after an MLIP GOAT's GPU job (delfin/workflows/gpu_stage.py)
+# starts from what that job left: start.txt, its marker and the GOAT folder.
+if [ "${DELFIN_WORKFLOW_STAGE:-}" = "after-global-opt" ]; then
+    COPY_PROFILE="full"
+fi
 
 if [ "$STAGE_IO" = "1" ] && [ -d "$RUN_DIR" ]; then
     copy_workspace_to_scratch "$COPY_PROFILE"

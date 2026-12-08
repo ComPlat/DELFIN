@@ -20,6 +20,7 @@ from delfin.workflows.engine.scheduler import GlobalOrcaScheduler
 from delfin.workflows.engine.occupier import OccupierExecutionContext, run_occupier_orca_jobs
 from delfin.workflows.engine.classic import execute_classic_workflows, execute_manually_workflows, normalize_parallel_token, WorkflowRunResult
 from delfin.xtb_crest import XTB, XTB_GOAT, XTB_SOLVATOR, run_crest_workflow
+from delfin.workflows import gpu_stage
 from delfin.cli_calculations import calculate_redox_potentials, select_final_potentials
 from delfin.energies import find_gibbs_energy
 from delfin.esd_module import execute_esd_jobs as execute_esd_module, parse_esd_config
@@ -192,6 +193,7 @@ def run_occuper_phase(ctx: PipelineContext) -> bool:
             logger.info("Skipping XTB_GOAT: GUPPY already provided GOAT-refined winner geometry.")
         else:
             XTB_GOAT(multiplicity, charge, config)
+    gpu_stage.stop_after_global_opt(ctx.control_file_path, config)
 
     if config['CREST'] == "yes":
         run_crest_workflow(ctx.PAL, ctx.solvent, charge, multiplicity, ctx.config.get('input_file'))
@@ -550,6 +552,7 @@ def run_classic_phase(ctx: PipelineContext) -> Dict[str, Any]:
             logger.info("Skipping XTB_GOAT: GUPPY already provided GOAT-refined winner geometry.")
         else:
             XTB_GOAT(multiplicity, charge, config)
+    gpu_stage.stop_after_global_opt(ctx.control_file_path, config)
 
     if config['CREST'] == "yes":
         run_crest_workflow(ctx.PAL, ctx.solvent, charge, multiplicity, ctx.config.get('input_file'))
@@ -703,6 +706,7 @@ def run_manual_phase(ctx: PipelineContext) -> Dict[str, Any]:
             logger.info("Skipping XTB_GOAT: GUPPY already provided GOAT-refined winner geometry.")
         else:
             XTB_GOAT(multiplicity, ctx.charge, config)
+    gpu_stage.stop_after_global_opt(ctx.control_file_path, config)
 
     if config['CREST'] == "yes":
         run_crest_workflow(ctx.PAL, ctx.solvent, ctx.charge, multiplicity, ctx.config.get('input_file'))
@@ -1401,6 +1405,13 @@ _HANDED_ON = ("initial.out", "initial_OCCUPIER", "ESD", "ox_step_1.out", "red_st
               "ox_step_1_OCCUPIER", "red_step_1_OCCUPIER")
 
 
+def _control_text_in(workdir: Path) -> str:
+    try:
+        return (Path(workdir) / "CONTROL.txt").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
 def _structure_kept_by_recalc(config: Dict[str, Any], workdir: Path, smiles: Optional[str]) -> str:
     """Why a recalc keeps the structure in start.txt instead of building it again ('' when it does not).
 
@@ -1415,6 +1426,12 @@ def _structure_kept_by_recalc(config: Dict[str, Any], workdir: Path, smiles: Opt
     """
     from delfin import smart_recalc
 
+    # The CPU job after a GPU job's GOAT (delfin/workflows/gpu_stage.py):
+    # start.txt is GOAT's result, vouched for by the marker; raises when not.
+    gpu_reason = gpu_stage.kept_structure(_control_text_in(workdir), workdir)
+    if gpu_reason:
+        config['_global_opt_stage_kept'] = True
+        return gpu_reason
     if _skip_preprocessing_for_override(config, workdir):
         return "--occupier-override active, upstream geometry reused."
     if not smart_recalc.recalc_enabled():
@@ -1924,8 +1941,11 @@ def normalize_input_file(config: Dict[str, Any], control_path: Path) -> str:
 
     # Opt-in MLP pre-optimisation (wave19 m4): only when the CONTROL key
     # mlp_preopt names a backend. Off, nothing runs and nothing changes.
-    _apply_mlp_preopt(config, start_path, charge=int(config.get("charge", 0) or 0),
-                      mult=int(config.get("multiplicity_global_opt", 1) or 1))
+    # Not in the CPU job after a GPU job's GOAT: the pre-optimisation ran
+    # there, before GOAT, and start.txt is GOAT's result now.
+    if not config.get('_global_opt_stage_kept'):
+        _apply_mlp_preopt(config, start_path, charge=int(config.get("charge", 0) or 0),
+                          mult=int(config.get("multiplicity_global_opt", 1) or 1))
 
     config.setdefault('input_file_original', str(result_path))
     config['input_file_backup'] = str(start_path)

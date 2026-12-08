@@ -484,7 +484,7 @@ class SlurmJobBackend(JobBackend):
 
     def _sbatch(self, job_dir, env_vars, time_limit, pal, mem_mb,
                 job_name, submit_script, *, gpu=None, partition=None,
-                array=None):
+                array=None, dependency=None):
         """Run sbatch with the given parameters.
 
         Parameters
@@ -498,6 +498,9 @@ class SlurmJobBackend(JobBackend):
         array : str or None
             SLURM job-array spec, e.g. ``"0-9"`` or ``"0-9%4"`` (max 4
             concurrent). Passed as ``--array=<array>`` when set.
+        dependency : str or None
+            A job id this job waits for: ``--dependency=afterok:<id>`` with
+            ``--kill-on-invalid-dep=yes``, so it is removed when that job fails.
         """
         try:
             time_limit = normalize_time_limit(time_limit)
@@ -610,6 +613,8 @@ class SlurmJobBackend(JobBackend):
             cmd.append(f'--partition={partition}')
         if array:
             cmd.append(f'--array={array}')
+        if dependency:
+            cmd += [f'--dependency=afterok:{dependency}', '--kill-on-invalid-dep=yes']
         cmd.append(str(submit_script))
         result = subprocess.run(
             cmd,
@@ -776,6 +781,11 @@ class SlurmJobBackend(JobBackend):
         env_vars = self._append_extra_env(env_vars, extra_env)
         env_vars = self._append_tool_exports(env_vars)
         submit_script = self.submit_templates_dir / 'submit_delfin.sh'
+        staged = self._submit_global_opt_stages(
+            job_dir, job_name, mode, override, env_vars, time_limit,
+            pal_used, mem_used, submit_script)
+        if staged is not None:
+            return staged
         gpu, partition, refusal = self._mlip_goat_gpu(
             job_dir, submit_script, time_limit, pal_used, mem_used)
         if refusal:
@@ -785,6 +795,68 @@ class SlurmJobBackend(JobBackend):
             job_name, submit_script, gpu=gpu, partition=partition,
         )
         return SubmitResult(result.returncode, result.stdout, result.stderr)
+
+    def _submit_global_opt_stages(self, job_dir, job_name, mode, override, env_vars,
+                                  time_limit, pal, mem_mb, submit_script):
+        """An MLIP GOAT run as a GPU job for GOAT and a CPU job for the rest; None otherwise.
+
+        delfin/workflows/gpu_stage.py: the GPU job runs the workflow up to
+        GOAT and records the result; the CPU job, ``--dependency=afterok`` on
+        it, keeps that structure and runs the rest with the same PAL, maxcore
+        and time limit on the CPU partitions. The GPU job gets
+        ``global_opt_time_limit`` when CONTROL sets one. A recalc whose
+        start.txt is still GOAT's result for this CONTROL is one CPU job.
+        The CPU job's id is the last line of stdout, where every caller reads
+        the job id; the GPU job is named on the line before it.
+        """
+        from delfin.workflows import gpu_stage
+
+        try:
+            control = (Path(job_dir) / 'CONTROL.txt').read_text(
+                encoding='utf-8', errors='replace')
+        except OSError:
+            return None
+        method = gpu_stage.split_applies(control)
+        if not method:
+            return None
+        cpu_env = f'{env_vars},{gpu_stage.STAGE_ENV}={gpu_stage.AFTER_GLOBAL_OPT}'
+        is_recalc = str(mode).startswith('delfin-recalc') or bool(override)
+        if is_recalc and gpu_stage.reusable(control, job_dir):
+            result = self._sbatch(job_dir, cpu_env, time_limit, pal, mem_mb,
+                                  job_name, submit_script)
+            note = (f'GOAT stage: start.txt is still the GPU job\'s GOAT result '
+                    f'({gpu_stage.MARKER}); this recalc runs on CPUs only.\n')
+            return SubmitResult(result.returncode,
+                                note + (result.stdout or '') if result.returncode == 0
+                                else result.stdout, result.stderr)
+        gpu_time = gpu_stage.stage_time_limit(control, time_limit)
+        gpu, partition, refusal = self._mlip_goat_gpu(
+            job_dir, submit_script, gpu_time, pal, mem_mb)
+        if refusal:
+            return SubmitResult(1, '', refusal)
+        gpu_env = f'{env_vars},{gpu_stage.STAGE_ENV}={gpu_stage.GLOBAL_OPT}'
+        first = self._sbatch(job_dir, gpu_env, gpu_time, pal, mem_mb,
+                             f'{job_name}_goat', submit_script,
+                             gpu=gpu, partition=partition)
+        gpu_job = self._job_id_from_submit(first.stdout) if first.returncode == 0 else None
+        if not gpu_job:
+            return SubmitResult(first.returncode or 1, first.stdout, first.stderr)
+        second = self._sbatch(job_dir, cpu_env, time_limit, pal, mem_mb,
+                              job_name, submit_script, dependency=gpu_job)
+        if second.returncode != 0 or not self._job_id_from_submit(second.stdout):
+            # No CPU job to follow it: the GPU job would hold a GPU for nothing.
+            subprocess.run(['scancel', gpu_job], capture_output=True, text=True)
+            return SubmitResult(
+                second.returncode or 1, second.stdout,
+                (second.stderr or '') + f'\nThe GOAT job {gpu_job} on the GPU was '
+                'cancelled: the workflow job after it could not be submitted.')
+        kept = [line for line in (first.stdout or '').splitlines()
+                if line.strip() and not re.search(r'Submitted batch job', line)]
+        note = (f'GOAT stage: job {gpu_job} runs GOAT ({method}) on a GPU '
+                f'({partition}, {gpu_time}); the workflow job below starts on CPUs '
+                'when it has finished.')
+        return SubmitResult(0, '\n'.join(kept + [note, (second.stdout or '').strip()]) + '\n',
+                            second.stderr)
 
     def _mlip_goat_gpu(self, job_dir, submit_script, time_limit, pal, mem_mb):
         """``(gres, partitions, refusal)`` for a DELFIN job, all None but for an MLIP GOAT.
