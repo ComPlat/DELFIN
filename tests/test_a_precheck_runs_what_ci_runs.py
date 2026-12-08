@@ -73,6 +73,25 @@ class TestTheCommandReachesTheChecks:
             "precheck has no --shard option: CI's shard-by-shard run cannot "
             "be reproduced locally")
 
+    def test_a_shard_run_reaches_the_end_of_the_precheck(self, monkeypatch):
+        # The shard is run by ``_run_ci_shard``; a second copy of the block,
+        # left by a merge, then called two names defined nowhere, so every
+        # ``--shard`` run ended in a NameError after its shard had passed.
+        # The shard itself is replaced by a recorder: what is measured is
+        # that the precheck gets past it and answers.
+        ran = []
+        monkeypatch.setattr(
+            dev_precheck, "_run_ci_shard",
+            lambda shard, exe, report_dir, failures: ran.append(shard) or False)
+        try:
+            code = dev_cli.main([
+                "precheck", "--diff", "HEAD..HEAD", "--shard", "1",
+                "--skip-invariants", "--skip-collection", "--skip-ruff"])
+        except SystemExit as exc:
+            code = exc.code
+        assert ran == [1], ran
+        assert code == 0, f"a --shard precheck did not finish (exit {code})"
+
     def test_the_invariant_and_collection_switches_exist(self):
         assert _parser_accepts("--skip-invariants")
         assert _parser_accepts("--skip-collection")
