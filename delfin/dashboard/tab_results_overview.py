@@ -237,7 +237,15 @@ def _pdflatex_format_candidates() -> List[str]:
         os.path.join("/var/lib/texmf", *_FMT_RELPATH),
         os.path.join("/usr/share/texmf", *_FMT_RELPATH),
     ])
-    return candidates
+    # Deduplicate, order preserved: on a stock Debian TEXMFSYSVAR IS
+    # /usr/share/texlive/texmf-var, so the first fallback repeats it.
+    seen: set = set()
+    unique = []
+    for path in candidates:
+        if path not in seen:
+            seen.add(path)
+            unique.append(path)
+    return unique
 
 
 def _seed_pdflatex_format(texmf_var: str,
