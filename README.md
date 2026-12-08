@@ -769,6 +769,7 @@ delfin/
   fffree/                  # force-field-free aromatic bond targets (vendored data)
   topology_hard_gate.py    # optional SMILES-vs-XYZ topology gate
   ml_train/                # build, train and evaluate chemistry models
+  ontology/                # typed, domain-neutral core (units, PROV, rules) + domain packs
 
   # ── ORCA and recovery ──
   orca.py                  # running ORCA, retries
