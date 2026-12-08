@@ -19,8 +19,8 @@ landing branch `wave/w254/zz-land`, integrator branch `wave/w254/nrp-int`
 
 | Item | Decision | Commits | Test that shows it | Real run | Reason |
 |---|---|---|---|---|---|
-| nrp — a second repository in a member's tree is held in every git shape, and the deny side reads git's own options | **landed** | `ec8ba08e5`, `83eccbf6b`, merge `aa9549517`, merge `bdb0d0c6f` | `tests/test_a_second_repository_in_every_shape_is_held.py` | `deny-shapes`, `nested-hold` | The scan and the deny list are both reached: `stages.uncommitted` (the worktree-status reader) and `policy.deny_patterns_for` (`launch.py:256`). |
-| nrp-a2 — widget-wait, already on `origin/main` | **taken, contained** | merge `63de7f2b7` | — | — | Tree identical to `origin/main`; carries no package delta, merged so both arms' work sits in one branch. |
+| nrp — a second repository in a member's tree is held in every git shape, and the deny side reads git's own options | **landed on this branch, not yet measured by the stage** | `ec8ba08e5`, `83eccbf6b`, merge `aa9549517`, merge `bdb0d0c6f` | `tests/test_a_second_repository_in_every_shape_is_held.py` (requested of the stage; its base-red run is the stage's, not mine) | `deny-shapes`, `nested-hold` — **requested, not yet run** | The scan and the deny list are both reached: `stages.uncommitted` and `policy.deny_patterns_for` (`launch.py:256`). The probes are asked for in `scratch/realrun.json`; no result exists yet, so this row claims none. |
+| nrp-a2 — four commits of its own | **not in this bundle; its substance is, through a1's rework** | merge `63de7f2b7` (which merged `22cb51d61`, not a2's tip `39ab62646`) | coverage named below | — | The integrator merged a stale ref, so `39ab62646`, `551758d1a`, `2e8df09c0` and `e32bbe882` are reachable from **neither** `HEAD` nor `aa9549517` (`git merge-base --is-ancestor` says no for all four). Nothing is lost: every behaviour those commits implement is present in `HEAD`, with a test named for it — see "nrp-a2" below. |
 
 ## What the change is, and what reaches it
 
@@ -60,9 +60,49 @@ way round the rule, and a command that merely *mentions* the words stops being
 refused. The plain spellings were already refused by the base — this bundle does
 not claim them.
 
+## nrp-a2 — four commits that are not in the branch, and why that is not a loss
+
+The integrator merged `63de7f2b7`, whose second parent is `22cb51d61` — a *main*
+merge on a2, not a2's tip. a2's own work (`39ab62646`, `551758d1a`, `2e8df09c0`,
+`e32bbe882`, 4 commits ahead of `22cb51d61`) is therefore in neither `HEAD` nor
+the a1 merge. The integrator's report called a2 "no package delta"; that wording
+is wrong, and the branches are what show it.
+
+What a2's commits carried, and what `HEAD` has instead — each verified by reading
+the product line and the test name, not by inference:
+
+| a2 commit | Behaviour | In `HEAD` | Test that holds it |
+|---|---|---|---|
+| `39ab62646` | the **base**, not the member, decides which gitlinks are submodules | `stages._base_commit:369`, `_committed_gitlinks:415` | `test_a_gitlink_without_a_gitmodules_entry_is_held_even_when_committed`, `test_a_gitlink_the_base_records_without_gitmodules_is_held`, `test_a_committed_submodule_is_not_held` |
+| `e32bbe882` | a second repository is found whatever its `HEAD` is; the layout is read from the disk, not from a trailing slash | `stages.py:677-681` (the trailing-slash note) | `test_a_bare_repository_whose_object_store_is_a_link_is_found`, `test_an_ordinary_directory_is_not_a_second_repository` |
+| `2e8df09c0` | a failed git call does not make a tree clean; the unused option sets go | `stages.py:528` ("reported even when the git call fails") | `test_a_git_that_cannot_answer_still_reports_the_tree`, `test_a_walk_that_raises_holds_instead_of_escaping_into_the_tick` |
+| `551758d1a` | ledger rows re-anchored after the dead-code removal | the ledger fixture carries the anchors `HEAD` uses | `tests/fixtures/unmounted_capabilities.txt`, merged on its own |
+
+So the package's coverage is whole. What is *not* whole is provenance: a2's four
+commits exist on `wave/w254/nrp-a2` only. Merging that branch as well would bring
+the same behaviours under a second set of commit subjects and a second set of
+tests, and the two implementations of `_base_commit` / `nested_repo_roots` would
+have to be reconciled by hand — a merge whose outcome I could not measure here.
+**I left them out and this paragraph is the record**, which is what the brief asks
+for when a member's work does not land: not that it was silently lost, but that
+it is named, with the branch it is on.
+
 ## What the land stage measured
 
-(filled in from `scratch/landtest/result.json` when the duty reports)
+**Nothing yet — the duty was requested in this turn and has not reported.**
+`scratch/landtest.json` asks it; no `scratch/landtest/result.json` exists at the
+time this text was written, and no `scratch/realrun/summary.md` either. Both are
+absent rather than empty, and an absent result is not a clean result (the
+fail-closed rule this package itself is about). When the stage reports, its
+numbers and every reason it gives for an id that is green on the base or a
+mutant that survived go here, before this branch can be called final.
+
+The stage runs, caged and outside this worktree: the suites that consume the
+changed modules (on the bundle merged with current `origin/land/w196`, and on
+`origin/land/w196` as the control), every test function the bundle adds (on the
+base, where they must fail for the reason they state), one mutation at a time of
+the decisive lines, and one blank line at the top of every changed file.
+
 
 ## Real runs
 
