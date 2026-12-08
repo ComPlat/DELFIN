@@ -34,7 +34,7 @@
 # leaves_the_workspace fails if _leaves_workspace ever stops asking for one
 # of them. Deleting it would remove the only explicit statement of the
 # class; mounting it would add a call that cannot change an answer.
-test-only	_bypass_failure_asks	delfin/agent/api_client.py:16302
+test-only	_bypass_failure_asks	delfin/agent/api_client.py:16315
 # _disabled_keyring_factory stays test-only, measured 2026-11-22: the
 # conftest autouse fixture swaps it in (tests/conftest.py:1599) so no test
 # touches the real keyring, and _keyring_factory is only ever bound to
@@ -237,7 +237,7 @@ test-only	is_safe	delfin/agent/readonly_pipeline.py:391
 # existing scope on demand, and eviction (office.py:6051) only trims stale
 # scopes. No product path is equivalent to an explicit clear; the office
 # tool runs are the consumers and keep needing it between turns.
-test-only	reset_figure_ledger	delfin/agent/office.py:6265
+test-only	reset_figure_ledger	delfin/agent/office.py:6597
 # role_tool_surface_report CONNECTED 2026-11-26 (wave 54 u1): it was the
 # product's own answer to "what does role scoping save", computed on every
 # request and printed by nothing a person could run. It is now reached by
@@ -268,7 +268,7 @@ test-only	workflow_is	delfin/agent/pack/benchmark/accept/w20_common.py:15
 # then 2455 when wave 174's self-check gate grew it, then 3003 with the land
 # gate's self-protection and wave 179's shape-scan, pytest-config and
 # self-path fixes); the row's tier is unchanged.
-test-only	calibration_record	delfin/agent/swarm/land.py:3029
+test-only	calibration_record	delfin/agent/swarm/land.py:3039
 # ---------------------------------------------------------------------------
 # Rows added 2026-11-25 by the widening of the census to delfin/tools/.
 # Measured on the tree BEFORE that widening: delfin/tools/ held 591
@@ -335,4 +335,11 @@ test-only	validate_relspin	delfin/tools/adapters/orca_relspin_opi.py:220
 # nothing to reset, because the memory only outlives a single search when the
 # process is long-lived. The suite needs it so a pause recorded by one test
 # does not silence the next one.
-test-only	forget_stackexchange_pause	delfin/agent/search_sources.py:916
+test-only	forget_stackexchange_pause	delfin/agent/search_sources.py:1772
+
+# names_private_material was a TEST ORACLE and is now gone from the product
+# (measured 2026-12-07, wave w227). The rework of #1099 required it to stop
+# being a second decision the product carries: it lives in
+# tests/test_a_public_source_receives_only_public_words.py, built from the
+# same tables, so it cannot drift from them. There is no row for it here
+# because there is no product symbol left to point at.

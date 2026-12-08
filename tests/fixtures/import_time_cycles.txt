@@ -1,0 +1,12 @@
+# Import-time cycles of delfin/, one cycle per line.
+#
+# This file is a ratchet: the set may only shrink. A cycle listed
+# here is allowed to exist; a cycle measured and NOT listed fails
+# tests/test_the_import_time_cycle_set_only_shrinks.py, so a split
+# step that imports back is caught on the commit that adds it. When
+# a cycle is removed on purpose, remove its line
+# (`delfin-dev imports --write-fixture` rewrites this file).
+#
+# A line naming one module is not a cycle and is refused: a module
+# importing itself breaks no import.
+

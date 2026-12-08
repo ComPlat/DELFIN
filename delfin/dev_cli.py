@@ -1,15 +1,18 @@
 """Developer CLI (``delfin-dev``): maintenance helpers for DELFIN itself.
 
-Every subcommand is delegated to its own module, so this file is the
-parser and the dispatch and nothing else:
+Subcommand groups:
 
 - ``fixtures`` -- the private fixture store for real ORCA output,
   delegated to :mod:`delfin.fixtures_store` (LICENSE_GUARD.md, rule
-  family 3);
+  family 3).
 - ``precheck`` -- the project-wide pins a pull request would trip in CI,
-  delegated to :mod:`delfin.dev_precheck`;
-- ``map`` -- the read-only structural map of the agent core, delegated to
-  :mod:`delfin.agent.dev_map`;
+  delegated to :mod:`delfin.dev_precheck`.
+- ``map`` -- the read-only structural map of the agent core and the
+  generated tables of ``docs/ARCHITECTURE_CORE.md``, delegated to
+  :mod:`delfin.agent.dev_map`.
+- ``imports`` -- the import-time module graph of ``delfin/``, its cycles
+  and the cycle ratchet they are pinned against, delegated to
+  :mod:`delfin.agent.import_map_cli`.
 - ``sprawl`` -- the worktrees and branches one checkout leaves behind, and
   a plan of what is safe to remove, delegated to
   :mod:`delfin.agent.sprawl`. Report only unless a person passes
@@ -44,6 +47,12 @@ def main(argv: list[str] | None = None) -> int:
         "(see delfin-dev map --help)",
     )
     sub.add_parser(
+        "imports", add_help=False,  # `--help` is import_map_cli's own
+        help="import-time module graph of delfin/, its cycles and the "
+        "cycle ratchet they are pinned against "
+        "(see delfin-dev imports --help)",
+    )
+    sub.add_parser(
         "sprawl", add_help=False,     # `delfin-dev sprawl --help` is sprawl's own
         help="read-only report of this repository's worktrees and branches, "
         "and a plan of what is safe to remove (see delfin-dev sprawl --help)",
@@ -61,6 +70,10 @@ def main(argv: list[str] | None = None) -> int:
         from delfin.agent.dev_map import main as map_main
 
         return map_main(rest)
+    if args.group == "imports":
+        from delfin.agent.import_map_cli import main as imports_main
+
+        return imports_main(rest)
     if args.group == "sprawl":
         from delfin.agent import sprawl
 
