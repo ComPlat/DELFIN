@@ -660,3 +660,16 @@ def test_records_appended_below_a_header_only_sheet_become_numbers(tmp_path):
     O.edit_sheet(p, append_records=[{"Tag": "Mo", "Wert": "3"},
                                     {"Tag": "Di", "Wert": "4"}])
     assert _rows(p) == [["Tag", "Wert"], ["Mo", 3], ["Di", 4]]
+
+
+def test_rows_appended_to_an_empty_sheet_start_at_row_one(tmp_path):
+    """Reading row 1 through ``iter_rows`` created its cells, so on an empty
+    sheet the table went to row 2 under a blank row (CI 2026-12-08, the
+    per-group sheet test). An existing empty sheet, not only a new one."""
+    import openpyxl
+    from delfin.agent import office
+    p = tmp_path / "book.xlsx"
+    openpyxl.Workbook().save(p)                   # one empty sheet, "Sheet"
+    office.edit_sheet(p, append_rows=[["Name", "Wert"], ["a", "3"]])
+    ws = openpyxl.load_workbook(p).active
+    assert [list(r) for r in ws.values] == [["Name", "Wert"], ["a", 3]]

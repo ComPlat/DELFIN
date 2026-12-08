@@ -2315,8 +2315,13 @@ def _numbers_in_appended_rows(ws: Any, rows: list) -> tuple[list, list[str]]:
     existed (measured 2026-12-08). The answer is the sheet as it stood
     before these rows; a new row is empty, so there is no row to skip.
     """
-    header = [c.value for c in next(ws.iter_rows(min_row=1, max_row=1),
-                                     ())]
+    # Row 1 read from the cells that exist, never through ``iter_rows``:
+    # iterating a row CREATES its cells, so on an empty sheet the header
+    # look-up itself made row 1, and ``ws.append`` then wrote the table to
+    # row 2 below a blank one (the per-group sheet test, CI 2026-12-08).
+    cells = getattr(ws, "_cells", {})
+    header = [cells[(1, c)].value if (1, c) in cells else None
+              for c in range(1, int(ws.max_column or 0) + 1)] if cells else []
     blank = all(v is None or str(v).strip() == "" for v in header)
     if blank and int(ws.max_row or 0) <= 1:
         return _numbers_in_new_rows(rows)
