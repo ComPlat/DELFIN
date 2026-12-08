@@ -6728,13 +6728,96 @@ def _img_box(data: bytes) -> str:
     return f' width="{w}" height="{h}"'
 
 
-def _img_box_b64(b64: str) -> str:
-    """``_img_box`` of a base64-encoded PNG, read from its first 24 bytes."""
+def _img_box_b64(b64: str, mime: str = "image/png") -> str:
+    """``_img_box`` of a base64-encoded image, read from its own header.
+
+    ``mime`` says how to read the head, because the two formats start
+    differently: a PNG begins with its 8-byte signature, an SVG with an XML
+    prolog and then ``<svg``. Decoding an SVG as if it were a PNG read two
+    ASCII characters as an IHDR length and returned no box at all, so every
+    vector structure was drawn without the reserved height and the chat
+    jumped as it decoded -- the one thing the box exists to prevent.
+    ``""`` when the head cannot be read: no attributes are better than a
+    wrong box, and the browser then sizes it from the image.
+    """
     import base64
     try:
-        return _img_box(base64.b64decode(b64[:32]))
+        head = base64.b64decode(b64[:256], validate=False)
     except Exception:
         return ""
+    if not head:
+        return ""
+    if mime == "image/svg+xml" or head.lstrip()[:4].lower() == b"<svg":
+        return _img_box(head)
+    return _img_box(head[:32])
+
+
+def _xyz_skeleton_svg_html(path, n_atoms: int, formula: str) -> str:
+    """A 2D vector skeleton drawn from an XYZ structure.
+
+    The 3D card above is a WebGL canvas -- its pixels cannot be reused in
+    a document, and its projection hides the skeleton a reader wants to
+    see. This draws the molecule as an SVG (vector, print-crisp).
+
+    Bonds are *perceived*, never assumed. ``Chem.MolFromXYZBlock`` reads an
+    XYZ as bare atoms, so drawing its result directly produced a scatter of
+    labelled atoms that called itself a skeleton. The perception is the
+    repository's own rather than a second one here:
+    ``molecule_forcefield.perceive_molecule`` is what the force-field
+    editor, the structure cards and the builder already use, and it keeps
+    metal-ligand bonds and falls back on Open Babel when RDKit refuses a
+    metal-complex valence. No perceived bond means no skeleton: an empty
+    string, so the caller keeps its formula line and makes no bond claim.
+
+    ``formula`` is escaped: it comes from the file being previewed.
+    """
+    try:
+        from delfin.dashboard.molecule_forcefield import perceive_molecule
+        from rdkit.Chem import AllChem
+        from rdkit.Chem.Draw import rdMolDraw2D
+    except ImportError:
+        return ""
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    try:
+        perceived = perceive_molecule(text)
+    except Exception:
+        return ""
+    if perceived is None or perceived.mol is None:
+        return ""
+    mol = perceived.mol
+    if mol.GetNumAtoms() == 0 or mol.GetNumBonds() == 0:
+        return ""
+    try:
+        # The perceived conformer is 3D; the drawing needs a 2D layout of
+        # the same graph.
+        AllChem.Compute2DCoords(mol)
+        drawer = rdMolDraw2D.MolDraw2DSVG(560, 400)
+        opts = drawer.drawOptions()
+        opts.explicitMethyl = True
+        opts.bondLineWidth = 3
+        opts.minFontSize = 22
+        opts.padding = 0.12
+        opts.clearBackground = True
+        drawer.DrawMolecule(mol)
+        drawer.FinishDrawing()
+        svg = drawer.GetDrawingText()
+    except Exception:
+        return ""
+    import base64 as _b64
+    data = _b64.b64encode(svg.encode("utf-8")).decode("ascii")
+    return (
+        '<div style="font-size:11px;color:#6b7280;margin-bottom:4px;">'
+        '🧬 2D skeleton (vector)</div>'
+        f'<img src="data:image/svg+xml;base64,{data}"'
+        f'{_img_box_b64(data, "image/svg+xml")} '
+        f'alt="{_html.escape(formula)}"'
+        'style="display:block;border-radius:4px;max-width:100%;'
+        'height:auto;margin:0 auto 4px;"/>'
+    )
+
 
 
 def _render_artifact_body(path) -> str | None:
@@ -6976,54 +7059,6 @@ def _render_artifact_body(path) -> str | None:
             f'<div style="font-size:13px;color:#1f2937;font-family:monospace;'
             f'padding:4px 0;">{_html.escape(formula)}</div></div>'
         )
-
-
-def _xyz_skeleton_svg_html(path, n_atoms: int, formula: str) -> str:
-    """A 2D vector skeleton drawn from an optimised XYZ structure.
-
-    The 3D card above is a WebGL canvas -- its pixels cannot be reused
-    in a document, and its projection hides the skeleton a reader wants
-    to see. This derives an RDKit Mol from the XYZ block, lays it out in
-    2D and draws it as an SVG (vector, print-crisp). The metal-preserving
-    parser is not needed here -- an XYZ already names every atom, so the
-    metal was never at risk of being dropped; the skeleton only has to
-    keep it. An empty string when RDKit is missing or the structure
-    cannot be parsed: the formula line below still identifies the file.
-    """
-    try:
-        from rdkit import Chem
-        from rdkit.Chem import AllChem
-        from rdkit.Chem.Draw import rdMolDraw2D
-    except ImportError:
-        return ""
-    try:
-        text = path.read_text(encoding="utf-8", errors="replace")
-        mol = Chem.MolFromXYZBlock(text)
-        if mol is None or mol.GetNumAtoms() == 0:
-            return ""
-        AllChem.Compute2DCoords(mol)
-        drawer = rdMolDraw2D.MolDraw2DSVG(560, 400)
-        opts = drawer.drawOptions()
-        opts.explicitMethyl = True
-        opts.bondLineWidth = 3
-        opts.minFontSize = 22
-        opts.padding = 0.12
-        opts.clearBackground = True
-        drawer.DrawMolecule(mol)
-        drawer.FinishDrawing()
-        svg = drawer.GetDrawingText()
-    except Exception:
-        return ""
-    import base64 as _b64
-    data = _b64.b64encode(svg.encode("utf-8")).decode("ascii")
-    return (
-        '<div style="font-size:11px;color:#6b7280;margin-bottom:4px;">'
-        '🧬 2D skeleton (vector)</div>'
-        f'<img src="data:image/svg+xml;base64,{data}"'
-        f'alt="{formula}"'
-        'style="display:block;border-radius:4px;max-width:100%;'
-        'height:auto;margin:0 auto 4px;"/>'
-    )
 
     # ---- JSON pretty-print ---------------------------------------------
     if suffix == ".json":
