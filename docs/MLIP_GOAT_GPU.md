@@ -15,6 +15,8 @@ run: ...`) and to `XTB_GOAT.method.json`.  Every choice has a CONTROL key.
 | Workers W (OET) | `%pal nprocs W` = GOAT workers = server model processes; W = PAL, at most what the GPU (2 GiB per model planned, 0.8 GiB measured) and the job memory (3 GiB per model) hold, a multiple of 4 | oet_server refuses a request for more cores (NCores) than its `-n`; the initial optimisation asks for all of `%pal` ("Requested 32 cores but only 8 total available", measured) | `goat_max_workers` |
 | Workers (orca-mlips) | `%goat nworkers 8`, `%pal nprocs 8` (fewer on a small GPU) | 40 workers ran the GPU out of memory (orca-mlips restarted its server 259 times), 8 ran | `goat_max_workers` |
 | GPU partition, `--gres` | the configured GPU partitions that hold the time limit (one scontrol query), asked with `sbatch --test-only` | D1 | `runtime.slurm.gpu_partitions`, `DELFIN_MLP_CLUSTER_GPU_PARTITIONS` |
+| GPU job, CPU job | GOAT alone in a GPU job (`<name>_goat`); the workflow after it (OCCUPIER, frequencies, IMAG, ...) in a CPU job that waits for it (`--dependency=afterok`). Classic, manually and OCCUPIER runs; not with `stability_constant=yes` | one job held the GPU through all of the DFT: a 30 min run on an H100 finished GOAT after 10 min and spent the rest in OCCUPIER | `global_opt_gpu_stage=no` keeps one GPU job |
+| GPU job time limit | the workflow's time limit | GOAT of 17 atoms took about 10 min, of 81 atoms about 5 h: no fixed default fits both | `global_opt_time_limit` (e.g. `00:30:00` for small molecules, which lets the 30 min GPU partitions take the job) |
 | Speed switches | off: slim client (curl) and ORCA staged to local disk measured no faster | ethanol, see "Speed" | `mlip_fast_client`; `DELFIN_STAGE_ORCA` |
 
 The ORCA input is the one the ORCA 6.1 tutorial describes for an MLIP GOAT
@@ -43,6 +45,27 @@ measured when it was run for real.
 > stopped on the blockers D1-D4 ("Known limits"); each is now fixed in
 > DELFIN or shown to be someone else's limit, and the status is stated per
 > item.  MLIP energies are a pre-screen, never a final result.
+
+## The GPU job and the CPU job
+
+`SlurmJobBackend.submit_delfin` (the dashboard, the agent and the API all
+submit through it) sends such a run as two jobs
+(`delfin/workflows/gpu_stage.py`):
+
+1. `<name>_goat` on a GPU partition: the workflow up to and including GOAT.
+   It records what GOAT was computed from and the `start.txt` it left in
+   `GLOBAL_OPT_STAGE.json`, and ends with exit 0. When GOAT did not finish,
+   it ends with exit 1 and SLURM removes the CPU job.
+2. `<name>` on the CPU partitions, `--dependency=afterok` on the first, with
+   the run's PAL, maxcore and time limit: it keeps `start.txt` and runs
+   everything after GOAT. It refuses to start from a `start.txt` that
+   `GLOBAL_OPT_STAGE.json` does not vouch for: a CONTROL key that reaches
+   GOAT edited between the jobs, or `start.txt` changed by hand.
+
+The job id the submission returns is the CPU job's. Cancelling it while it
+waits also cancels its `<name>_goat` job. A recalc whose `start.txt` is still
+GOAT's result for its CONTROL is one CPU job; one with a changed GOAT key
+runs GOAT again on a GPU.
 
 ## What this runs
 

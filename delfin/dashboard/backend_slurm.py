@@ -1380,14 +1380,44 @@ class SlurmJobBackend(JobBackend):
             'reason_code': reason_code, 'reason': reason,
         }
 
+    @staticmethod
+    def _goat_stage_of(job_id) -> str | None:
+        """The GPU job a waiting workflow job depends on for its GOAT, else None.
+
+        A run sent as a GPU job and a CPU job (``_submit_global_opt_stages``)
+        is shown and cancelled by the CPU job's id. Only a job named
+        ``<name>_goat`` that this job waits on with ``afterok`` counts, so a
+        dependency the person set up themselves is never touched.
+        """
+        def show(job):
+            try:
+                return subprocess.run(['scontrol', 'show', 'job', str(job)],
+                                      capture_output=True, text=True,
+                                      timeout=15).stdout or ''
+            except Exception:
+                return ''
+
+        own = show(job_id)
+        name = re.search(r'\bJobName=(\S+)', own)
+        dep = re.search(r'\bDependency=afterok:(\d+)', own)
+        if not (name and dep):
+            return None
+        if re.search(rf'\bJobName={re.escape(name.group(1))}_goat(\s|$)', show(dep.group(1))):
+            return dep.group(1)
+        return None
+
     def cancel_job(self, job_id) -> Tuple[bool, str]:
         try:
+            goat_job = self._goat_stage_of(job_id)
             result = subprocess.run(
-                ['scancel', str(job_id)],
+                ['scancel', str(job_id)] + ([goat_job] if goat_job else []),
                 capture_output=True, text=True,
             )
             if result.returncode == 0:
                 self._invalidate_jobs_cache()
+                if goat_job:
+                    return True, (f'Job {job_id} cancelled successfully, with the GOAT '
+                                  f'job {goat_job} on the GPU it was waiting for.')
                 return True, f'Job {job_id} cancelled successfully.'
             else:
                 return False, f'Error cancelling job {job_id}: {result.stderr or result.stdout}'

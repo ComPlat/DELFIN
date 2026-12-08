@@ -119,6 +119,49 @@ def test_the_run_is_sent_as_a_gpu_job_for_goat_and_a_cpu_job_after_it(backend, t
     assert "job 101 runs GOAT (mlip:aimnet2) on a GPU" in result.stdout
 
 
+def test_the_agents_submit_names_the_workflow_job_not_the_gpu_job(backend, tmp_path, monkeypatch):
+    """delfin.api.submit_calculation (the agent's and the API's submit) took
+    the first long number in the output, which was the GPU job's id."""
+    import delfin.api as api
+
+    make, _, _, state = backend
+    state["next"] = 4000001
+    monkeypatch.setattr(api, "_resolve_backend", make)
+    outcome = api.submit_calculation(str(_folder(tmp_path)), job_name="fc",
+                                     time_limit="12:00:00", allow_mutate=True)
+
+    assert outcome.submitted, outcome.error
+    assert outcome.job_id == "4000002"
+    assert "4000001" in outcome.message, "the GPU job stays named for the person"
+
+
+@pytest.mark.parametrize("gpu_name, cancels_both", [
+    ("fc_goat", True),       # the run's own GOAT stage
+    ("other_job", False),    # a dependency the person set up themselves
+])
+def test_cancelling_the_workflow_job_cancels_the_gpu_job_it_waits_for(
+        monkeypatch, gpu_name, cancels_both):
+    jobs = {"102": "JobId=102 JobName=fc\n   JobState=PENDING Reason=Dependency "
+                   "Dependency=afterok:101(unfulfilled)\n",
+            "101": f"JobId=101 JobName={gpu_name}\n   JobState=PENDING\n"}
+    scancels = []
+
+    def fake_run(cmd, *args, **kw):
+        if cmd[:3] == ["scontrol", "show", "job"]:
+            return _answer(jobs.get(cmd[3], ""))
+        scancels.append(list(cmd))
+        return _answer()
+
+    monkeypatch.setattr("delfin.dashboard.backend_slurm.subprocess.run", fake_run)
+    backend = SlurmJobBackend("/tmp", tool_binaries={"orca": "/opt/orca"},
+                              slurm_profile="custom-cluster", partitions="cpu")
+    ok, message = backend.cancel_job("102")
+
+    assert ok
+    assert scancels == [["scancel", "102", "101"] if cancels_both else ["scancel", "102"]]
+    assert ("101" in message) is cancels_both
+
+
 def test_a_short_goat_time_limit_reaches_the_short_gpu_partition(backend, tmp_path):
     make, submitted, _, _ = backend
     folder = _folder(tmp_path, CONTROL + "global_opt_time_limit=25min\n")
