@@ -65,7 +65,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
-from delfin.lab.units import UnitError
+from delfin.lab.units import UnitError, affine
 
 #: Defining constants of the SI (2019 redefinition): exact by definition, so
 #: no CODATA adjustment can change them and every science shares them. A
@@ -338,8 +338,7 @@ def convert(value: float, from_unit: object, to_unit: object) -> float:
         raise UnitError(
             f"{a.code} is a {a.dimension}, {b.code} is a {b.dimension}; "
             "they do not convert")
-    base = float(value) * a.factor + a.offset
-    return (base - b.offset) / b.factor
+    return affine(value, a.factor, a.offset, b.factor, b.offset)
 
 
 def convert_delta(delta: float, from_unit: object, to_unit: object) -> float:

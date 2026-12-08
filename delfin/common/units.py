@@ -46,6 +46,33 @@ def hartree_to_kj_mol(value: float) -> float:
     return value * HARTREE_TO_KJ_MOL
 
 
+def affine(value: float, from_factor: float, from_offset: float,
+           to_factor: float, to_offset: float) -> float:
+    """``value`` on one affine scale, expressed on another.
+
+    Both DELFIN unit tables state a unit as ``base = value * factor + offset``:
+    ``delfin/lab/units.py`` (the lab safety kernel's closed set of setpoints
+    and readings) and ``delfin/ontology/core/units.py`` (the SI codes a
+    quantity is registered under). The tables are different on purpose and
+    stay different -- ``K`` is the lab's degC-based reading and the ontology's
+    SI base, ``g`` is a base unit in one and 1e-3 kg in the other, and the lab
+    refuses ``C``/``m`` where the ontology reads coulomb and metre. What the
+    two shared was this arithmetic, written out twice; this is the one copy.
+
+    It lives here rather than in either table because the ONTOLOGY CORE may
+    import only itself and ``delfin.lab.units`` (see
+    ``tests/test_the_ontology_core_names_no_domain_vocabulary.py``), and this
+    module is a leaf that imports nothing from ``delfin`` -- so ``lab.units``
+    can reach it without either package depending on the other.
+
+    The DIMENSION check is deliberately not here: this function sees five
+    numbers and never a dimension, so each table refuses a cross-dimension
+    conversion itself, with its own symbol names in the message. A
+    ``to_factor`` of 0 would divide by zero, and no registered unit has one.
+    """
+    return (float(value) * from_factor + from_offset - to_offset) / to_factor
+
+
 def hartree_to_kcal_mol(value: float) -> float:
     """Energy in kcal/mol, from Hartree."""
     return value * HARTREE_TO_KCAL_MOL
