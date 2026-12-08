@@ -53,7 +53,8 @@ def test_core_accepts_a_second_domains_units_and_can_convert_them():
     reg = registry()
     assert reg.name == "materials"
     # The pack's own dimension, and its kind declared in it.
-    assert reg.property_kinds["band_gap"].dimension == f"molar_energy"
+    assert reg.property_kinds["formation_energy"].dimension == "molar_energy"
+    assert reg.property_kinds["bulk_modulus"].dimension == "pressure"
     # GPa on the core's Pa base: the extension reaches the core's own unit.
     assert units.convert(1.0, GPA, "Pa") == 1e9
     assert units.convert(1e9, "Pa", GPA) == 1.0
@@ -103,7 +104,7 @@ def test_the_sealed_registry_schema_describes_the_second_domain():
     # The unit is described once, by reference, and the reference resolves
     # inside the same document -- no dangling `$ref`.
     material = document["$defs"]["Material"]
-    assert material["properties"]["band_gap"]["anyOf"][0] == {
+    assert material["properties"]["bulk_modulus"]["anyOf"][0] == {
         "$ref": "#/$defs/Quantity"}
 
 
@@ -170,10 +171,33 @@ def test_the_second_domain_is_not_chemistry():
     assert set(reg.property_kinds) & set(chemistry.property_kinds) == set()
     assert set(reg.rules) & set(chemistry.rules) == set()
     assert set(reg.mappings) & set(chemistry.mappings) == set()
-    assert reg.property_kinds["band_gap"].unit == EV_PER_ATOM
-    assert chemistry.property_kinds.get("band_gap") is None
+    assert reg.property_kinds["formation_energy"].unit == EV_PER_ATOM
+    assert chemistry.property_kinds.get("formation_energy") is None
     assert chemistry.property_kinds["wavenumber"].unit == "cm-1"
     assert reg.property_kinds.get("wavenumber") is None
     # Neither registry knows the other's class.
     assert "Material" in reg.classes and "Material" not in chemistry.classes
     assert "Compound" in chemistry.classes and "Compound" not in reg.classes
+
+
+def test_the_second_domains_rule_runs_through_the_core():
+    """The pack's rule is found through the sealed registry and run through
+    the core's ``run_rule``, on a value the core converts: 160 GPa passes,
+    and -5 GPa (stated in Pa, to make the conversion carry it) is an error
+    that names the value. A registry that only lists the rule would pass the
+    tests above without the rule ever running."""
+    from delfin.ontology.core.quantity import Quantity
+    from delfin.ontology.core.rules import run_rule
+
+    from _materials_domain import GPA, Material, registry
+
+    reg = registry()
+    (rule,) = reg.rules_for("Material")
+    stable = Material(id="m1", formula="MgO",
+                      bulk_modulus=Quantity(160.0, GPA))
+    assert run_rule(rule, stable).severity == "ok"
+    unstable = Material(id="m2", formula="X",
+                        bulk_modulus=Quantity(-5e9, "Pa"))
+    finding = run_rule(rule, unstable)
+    assert finding.severity == "error", finding
+    assert dict(finding.evidence)["pascal"] == -5e9

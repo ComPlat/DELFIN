@@ -11,19 +11,21 @@ What it deliberately exercises, and why each one failed on the base tree:
 ``GPa``                      a pressure unit the core does not carry; it
                               hangs off the core's ``Pa`` base, so a domain
                               can extend a dimension the core owns.
-``eV/atom``                  a dimension the core has never heard of. The
-                              domain declares its base itself -- a core whose
-                              unit table is a closed one cannot accept this.
+``eV/atom``                  an energy per atom: a code the core has never
+                              heard of, on the core's ``molar_energy``
+                              dimension (e * N_A J/mol).
 ``Da``                       the unified atomic mass unit, on the core's
                               ``kg`` base, with its CODATA 2018 factor.
-``mM``                       millimolar, a concentration: another dimension of
-                              the pack's own, base ``M`` mean the pack names
-                              it. Registered here as its own base because the
-                              value this pack means is the base itself.
+``M`` / ``mM``                molar and millimolar, a concentration: a
+                              dimension the core does not have, so the pack
+                              declares its base ``M`` and derives ``mM``.
 ``ICSD``                     an identifier scheme no other science uses.
 ``Material``                 a dataclass built from the core's ``Entity``.
-``band_gap``                 a property kind in ``eV/atom``.
-``rule_band_gap_is_a_magnitude``  a rule over that kind.
+``bulk_modulus``             a property kind in ``GPa``.
+``formation_energy``         a property kind in ``eV/atom``, the unit
+                              materials databases state it in.
+``rule_bulk_modulus_is_positive``  a rule over ``bulk_modulus``: a
+                              mechanically stable solid has B > 0.
 ===========================  ==============================================
 
 The module registers at import, exactly as the chemistry pack does, and
@@ -104,19 +106,26 @@ class Material(Entity):
 
     kind: str = "Material"
     formula: str = ""
-    band_gap: Optional[Quantity] = None
+    bulk_modulus: Optional[Quantity] = None
 
 
-def band_gap_is_a_magnitude(property_) -> object:
-    """A band gap is a magnitude: a negative one is a sign error, not a gap."""
+def bulk_modulus_is_positive(material) -> object:
+    """A mechanically stable solid has a positive bulk modulus; zero or less
+    is a sign error or an unstable structure, not a modulus.
+
+    The value is compared in Pa whatever unit it was stated in -- the core's
+    conversion is what lets a pack's rule be written once."""
     from delfin.ontology.core.rules import error
-    value = getattr(getattr(property_, "value", None), "value", None)
-    if value is None:
-        return ok("rule_band_gap_is_a_magnitude")
-    if value < 0:
-        return error("rule_band_gap_is_a_magnitude",
-                     f"a band gap of {value} eV/atom is negative")
-    return ok("rule_band_gap_is_a_magnitude")
+    quantity = getattr(material, "bulk_modulus", None)
+    if quantity is None:
+        return ok("rule_bulk_modulus_is_positive")
+    pascal = quantity.to("Pa").value
+    if pascal <= 0:
+        return error("rule_bulk_modulus_is_positive",
+                     f"a bulk modulus of {quantity.value} {quantity.unit} is "
+                     "not positive",
+                     (("pascal", pascal),))
+    return ok("rule_bulk_modulus_is_positive", (("pascal", pascal),))
 
 
 #: The pack's class, kind and rule, as a domain declares them.
@@ -130,14 +139,16 @@ register_units()
 
 CLASSES = {"Material": Material}
 PROPERTY_KINDS = (
-    PropertyKind("band_gap", EV_PER_ATOM,
-                 "The electronic band gap of a material."),
+    PropertyKind("bulk_modulus", GPA,
+                 "The isothermal bulk modulus of a material."),
+    PropertyKind("formation_energy", EV_PER_ATOM,
+                 "The formation energy per atom from the elemental phases."),
 )
 RULES = (
-    Rule(name="rule_band_gap_is_a_magnitude", applies_to="band_gap",
-         check=band_gap_is_a_magnitude,
-         description="A band gap is a magnitude.",
-         source="this pack's own definition"),
+    Rule(name="rule_bulk_modulus_is_positive", applies_to="Material",
+         check=bulk_modulus_is_positive,
+         description="A mechanically stable solid has a positive bulk modulus.",
+         source="the Born stability criteria (B > 0 for a stable solid)"),
 )
 
 
