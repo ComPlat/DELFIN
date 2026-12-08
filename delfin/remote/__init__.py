@@ -87,18 +87,20 @@ def _reanchored(path: Path, home: Path, from_home: Path) -> Path:
 
 
 def _xdg_root(name: str) -> Optional[Path]:
-    """The directory the environment names for *name*, or None if unset.
+    """The absolute directory the environment names for *name*, else None.
 
     Read at CALL time, because the environment is how appdirs is steered and
     a caller may change it between two questions.
+
+    Only an absolute value is an anchor.  appdirs joins the value as it
+    stands -- ``~`` unexpanded, a relative one under whatever directory the
+    process stands in -- and that is where ctun then reads its config from,
+    so the cage has to mask exactly that place; it is inside no home, and a
+    moved home is no reason to list a different one.  The XDG specification
+    calls a relative value invalid for the same reason.
     """
-    value = os.environ.get(name, "").strip()
-    if not value:
-        return None
-    try:
-        return Path(value).expanduser()
-    except Exception:  # a value that is not a path: appdirs would fall back
-        return None
+    root = Path(os.environ.get(name, ""))
+    return root if root.is_absolute() else None
 
 
 def state_dirs() -> list[str]:

@@ -230,3 +230,55 @@ def test_an_ordinary_process_gets_exactly_what_it_got_before(tmp_path,
     dirs = [str(Path(d).resolve()) for d in state_dirs()]
     assert dirs[:2] == [str(ctun_paths.config_dir().resolve()),
                         str(ctun_paths.cache_dir().resolve())], dirs
+
+
+@pytest.mark.parametrize("value", ["rel-config", "~/rel-config"])
+def test_a_relative_xdg_root_is_not_moved_away_from_where_ctun_reads(
+        moved_home, tmp_path, monkeypatch, value):
+    """A relative XDG root names no place in any home: it is left where ctun reads.
+
+    appdirs joins ``$XDG_CONFIG_HOME`` as it stands, ``~`` unexpanded, so a
+    relative value puts ctun's config directory under whatever directory the
+    process stands in -- and that is the directory ctun reads its
+    ``config.yaml`` from, so it is the one the cage has to mask.  The XDG
+    specification calls such a value invalid; it is not a home, so a moved
+    home is no reason to move it.
+
+    Input: ``Path.home`` moved, ``$XDG_CONFIG_HOME`` relative, the process
+    standing in a scratch directory.  Output: ctun's own config directory,
+    resolved where the process stands, is in the list -- as on main.  Before
+    (the re-anchoring as first written): the relative root was taken as an
+    anchor and the directory listed under the moved home's ``.config``
+    instead, so the place ctun reads was neither created nor masked.
+    The ``~/`` spelling is a control: it was never re-anchored (appdirs
+    keeps the ``~`` literal), and it stays where ctun reads it.
+    """
+    env_home, reported = moved_home
+    here = tmp_path / "cwd"
+    here.mkdir()
+    monkeypatch.chdir(here)
+    monkeypatch.setenv("XDG_CONFIG_HOME", value)
+
+    from cluster_tunnel import paths as ctun_paths
+    from delfin.remote import state_dirs
+    ctun_reads = str((here / ctun_paths.config_dir()).resolve())
+
+    dirs = {str(Path(d).resolve()) for d in state_dirs()}
+
+    assert ctun_reads in dirs, (ctun_reads, dirs)
+    assert str(reported / ".config" / CTUN) not in dirs, dirs
+    assert _ctun_dirs(env_home) == set(), _ctun_dirs(env_home)
+
+
+def test_the_directories_made_for_a_moved_home_are_owner_only(moved_home):
+    """ctun's directories hold its ssh config and control sockets: 0700.
+
+    A control (the mode was already passed to ``mkdir``): created under the
+    moved home, neither directory is readable by group or others.
+    """
+    _env_home, reported = moved_home
+    from delfin.remote import state_dirs
+    state_dirs()
+    for leaf in (reported / ".config" / CTUN, reported / ".cache" / CTUN):
+        assert leaf.is_dir(), leaf
+        assert leaf.stat().st_mode & 0o077 == 0, oct(leaf.stat().st_mode)
