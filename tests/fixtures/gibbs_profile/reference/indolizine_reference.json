@@ -1,0 +1,196 @@
+{
+  "note": "SYNTHETIC reference built for DELFIN -- not ORCA output, and not a recorded case. Every species name, file path, formula and G value is INVENTED so that tests/test_gibbs_profile_energies_acceptance_on_the_recorded_case.py runs without the private fixture store (it used to SKIP there). The dG values were computed by hand, independently of any DELFIN code, as dG = (G - G_SM) * 627.5094740631 with G_SM = G(indolizine) + G(rh_carbene) = -500.100000 + -1200.200000 = -1700.300000 Eh. See hand_arithmetic below. The SHAPE is the real case's (a bimolecular educt, two intermediates, four saddles of one branching step, two diene products, an EC step from each); the numbers are not.",
+  "synthetic": true,
+  "temperature_K": 298.15,
+  "hartree_to_kcal": 627.5094740631,
+  "reference_state": "SM",
+  "reference_g_eh": -1700.3,
+  "hand_arithmetic": [
+    "SM = indolizine + rh_carbene = -500.100000 + -1200.200000 = -1700.300000 -> dG = 0.000000 * 627.5094740631 = 0.0000",
+    "Int-1-like-face        = -1700.310000 -> -0.010000 -> -6.2751",
+    "Int-1-unlike-face      = -1700.305000 -> -0.005000 -> -3.1375",
+    "TS-2-like-face-to-E    = -1700.285000 -> +0.015000 -> +9.4126",
+    "TS-2-like-face-to-Z    = -1700.275000 -> +0.025000 -> +15.6877",
+    "TS-2-unlike-face-to-E  = -1700.280000 -> +0.020000 -> +12.5502",
+    "TS-2-unlike-face-to-Z  = -1700.270000 -> +0.030000 -> +18.8253",
+    "E_Z_diene  = E_Z_diene + Rh2OAc4 = -500.130000 + -1200.200000 = -1700.330000 -> -0.030000 -> -18.8253",
+    "Z_Z_diene  = Z_Z_diene + Rh2OAc4 = -500.120000 + -1200.200000 = -1700.320000 -> -0.020000 -> -12.5502",
+    "EC_TS_EZ   = -500.105000 + -1200.200000 = -1700.305000 -> -0.005000 -> -3.1375",
+    "EC_TS_ZZ   = -500.100000 + -1200.200000 = -1700.300000 -> 0.000000 -> 0.0000",
+    "EC_Product = -500.140000 + -1200.200000 = -1700.340000 -> -0.040000 -> -25.1004"
+  ],
+  "species": {
+    "indolizine": {
+      "file": "indolizine/indolizine/final/final_Opt_indolizine.out",
+      "formula": "C8 H7 N1",
+      "charge": 0,
+      "imag": 0,
+      "G_Eh": -500.1
+    },
+    "rh_carbene": {
+      "file": "indolizine/rhodium-carbene/rhodium-carbene/final/final_Opt_rhodium-carbene.out",
+      "formula": "C4 H6 O4 Rh2",
+      "charge": 0,
+      "imag": 1,
+      "G_Eh": -1200.2
+    },
+    "Int-1-like-face": {
+      "file": "indolizine/Int-1-like-face/Int-1-like-face/final/final_Opt_Int-1-like-face.out",
+      "formula": "C12 H13 N1 O4 Rh2",
+      "charge": 0,
+      "imag": 0,
+      "G_Eh": -1700.31
+    },
+    "Int-1-unlike-face": {
+      "file": "indolizine/Int-1-unlike-face/Int-1-unlike-face/final/final_Opt_Int-1-unlike-face.out",
+      "formula": "C12 H13 N1 O4 Rh2",
+      "charge": 0,
+      "imag": 0,
+      "G_Eh": -1700.305
+    },
+    "TS-2-like-face-to-E": {
+      "file": "indolizine/TS-2-like-face-to-E/TS-2-like-face-to-E/final/final_OptTS_TS-2-like-face-to-E.out",
+      "formula": "C12 H13 N1 O4 Rh2",
+      "charge": 0,
+      "imag": 1,
+      "G_Eh": -1700.285
+    },
+    "TS-2-like-face-to-Z": {
+      "file": "indolizine/TS-2-like-face-to-Z/TS-2-like-face-to-Z/final/final_OptTS_TS-2-like-face-to-Z.out",
+      "formula": "C12 H13 N1 O4 Rh2",
+      "charge": 0,
+      "imag": 1,
+      "G_Eh": -1700.275
+    },
+    "TS-2-unlike-face-to-E": {
+      "file": "indolizine/TS-2-unlike-face-to-E/TS-2-unlike-face-to-E/final/final_OptTS_TS-2-unlike-face-to-E.out",
+      "formula": "C12 H13 N1 O4 Rh2",
+      "charge": 0,
+      "imag": 1,
+      "G_Eh": -1700.28
+    },
+    "TS-2-unlike-face-to-Z": {
+      "file": "indolizine/TS-2-unlike-face-to-Z/TS-2-unlike-face-to-Z/final/final_OptTS_TS-2-unlike-face-to-Z.out",
+      "formula": "C12 H13 N1 O4 Rh2",
+      "charge": 0,
+      "imag": 1,
+      "G_Eh": -1700.27
+    },
+    "E_Z_diene": {
+      "file": "indolizine/PROD/E_Z_diene/E_Z_diene/final/final_Opt_E_Z_diene.out",
+      "formula": "C8 H7 N1",
+      "charge": 0,
+      "imag": 0,
+      "G_Eh": -500.13
+    },
+    "Z_Z_diene": {
+      "file": "indolizine/PROD/Z_Z_diene/Z_Z_diene/final/final_Opt_Z_Z_diene.out",
+      "formula": "C8 H7 N1",
+      "charge": 0,
+      "imag": 0,
+      "G_Eh": -500.12
+    },
+    "Rh2OAc4": {
+      "file": "indolizine/PROD/Rh2OAc4/Rh2OAc4/final/final_Opt_Rh2OAc4.out",
+      "formula": "C4 H6 O4 Rh2",
+      "charge": 0,
+      "imag": 0,
+      "G_Eh": -1200.2
+    },
+    "EC_TS_EZ": {
+      "file": "indolizine/EC/EC_TS_EZ/EC_TS_EZ/final/final_OptTS_EC_TS_EZ.out",
+      "formula": "C8 H7 N1",
+      "charge": 0,
+      "imag": 1,
+      "G_Eh": -500.105
+    },
+    "EC_TS_ZZ": {
+      "file": "indolizine/EC/EC_TS_ZZ/EC_TS_ZZ/final/final_OptTS_EC_TS_ZZ.out",
+      "formula": "C8 H7 N1",
+      "charge": 0,
+      "imag": 1,
+      "G_Eh": -500.1
+    },
+    "EC_Product": {
+      "file": "indolizine/EC/EC_Product/EC_Product/final/final_Opt_EC_Product.out",
+      "formula": "C8 H7 N1",
+      "charge": 0,
+      "imag": 0,
+      "G_Eh": -500.14
+    }
+  },
+  "states": {
+    "SM": [
+      "indolizine",
+      "rh_carbene"
+    ],
+    "Int-1-like-face": [
+      "Int-1-like-face"
+    ],
+    "Int-1-unlike-face": [
+      "Int-1-unlike-face"
+    ],
+    "TS-2-like-face-to-E": [
+      "TS-2-like-face-to-E"
+    ],
+    "TS-2-like-face-to-Z": [
+      "TS-2-like-face-to-Z"
+    ],
+    "TS-2-unlike-face-to-E": [
+      "TS-2-unlike-face-to-E"
+    ],
+    "TS-2-unlike-face-to-Z": [
+      "TS-2-unlike-face-to-Z"
+    ],
+    "E_Z_diene": [
+      "E_Z_diene",
+      "Rh2OAc4"
+    ],
+    "Z_Z_diene": [
+      "Z_Z_diene",
+      "Rh2OAc4"
+    ],
+    "EC_TS_EZ": [
+      "EC_TS_EZ",
+      "Rh2OAc4"
+    ],
+    "EC_TS_ZZ": [
+      "EC_TS_ZZ",
+      "Rh2OAc4"
+    ],
+    "EC_Product": [
+      "EC_Product",
+      "Rh2OAc4"
+    ]
+  },
+  "dG_kcal": {
+    "SM": 0.0,
+    "Int-1-like-face": -6.2751,
+    "Int-1-unlike-face": -3.1375,
+    "TS-2-like-face-to-E": 9.4126,
+    "TS-2-like-face-to-Z": 15.6877,
+    "TS-2-unlike-face-to-E": 12.5502,
+    "TS-2-unlike-face-to-Z": 18.8253,
+    "E_Z_diene": -18.8253,
+    "Z_Z_diene": -12.5502,
+    "EC_TS_EZ": -3.1375,
+    "EC_TS_ZZ": 0.0,
+    "EC_Product": -25.1004
+  },
+  "unimolecular_states": [
+    "Int-1-like-face",
+    "Int-1-unlike-face",
+    "TS-2-like-face-to-E",
+    "TS-2-like-face-to-Z",
+    "TS-2-unlike-face-to-E",
+    "TS-2-unlike-face-to-Z"
+  ],
+  "bimolecular_states": [
+    "EC_Product",
+    "EC_TS_EZ",
+    "EC_TS_ZZ",
+    "E_Z_diene",
+    "SM",
+    "Z_Z_diene"
+  ]
+}

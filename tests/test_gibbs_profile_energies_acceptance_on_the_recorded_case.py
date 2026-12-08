@@ -1,19 +1,30 @@
-"""``energies.build_profile`` against the recorded indolizine case.
+"""``energies.build_profile`` against the indolizine case's shape.
 
-This is the acceptance measurement of the package: 14 real ORCA outputs of a
-wB97X-D4/def2-TZVP CPCM(DCM) indolizine + Rh carbene reaction, priced by the
+This is the acceptance measurement of the package: 14 species, priced by the
 route module from the energies a discovery reads out of them, checked against
-the numbers the legacy app printed for the same outputs.
+hand-computed dG values.
 
-The outputs are LGPL-outside-the-repository fixtures (LICENSE_GUARD.md, rule
-family 2): they live in the private store and this module SKIPS when the store
-is not configured, so CI never fails for a file it cannot have. The numbers it
-compares against are the recorded ones, not recomputed ones -- a test that
-recomputed them with the same arithmetic would agree with a wrong arithmetic.
+**Two references exist, and which one runs is reported, never hidden.**
+
+* the RECORDED case -- 14 real ORCA outputs of a wB97X-D4/def2-TZVP
+  CPCM(DCM) indolizine + Rh carbene reaction, in the private fixture store
+  (LGPL-outside-the-repository fixtures, LICENSE_GUARD.md rule family 2). Read
+  through ``delfin.fixtures_store.private_fixtures_path``.
+* the SYNTHETIC reference committed at
+  ``tests/fixtures/gibbs_profile/reference/indolizine_reference.json`` -- the
+  real case's SHAPE, invented numbers, hand-computed dG. It runs when the
+  store is not configured, so CI measures the arithmetic instead of skipping.
+
+The numbers compared against are recorded/hand-computed ones, not recomputed
+ones with the same arithmetic: a test that recomputed them with the code under
+test would agree with a wrong arithmetic. ``synthetic`` in the reference says
+which case ran, and the tests that only make sense for one of them are marked
+so.
 """
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -28,13 +39,26 @@ REFERENCE = "tests/fixtures/gibbs_profile/reference/indolizine_reference.json"
 
 @pytest.fixture(scope="module")
 def reference() -> dict:
-    """The recorded expected numbers, or SKIP without the private store."""
+    """The case to measure: the recorded one when available, else synthetic.
+
+    Both carry the same keys, so every test below runs on either. The
+    synthetic one is committed and always present; the private store's
+    recorded numbers take precedence when the store is configured, because
+    they are the measurement this package was built to reproduce.
+    """
     from delfin.fixtures_store import private_fixtures_path
     try:
         path = private_fixtures_path(REFERENCE)
-    except LookupError as exc:                       # no store configured
-        pytest.skip(f"private fixture store not available: {exc}")
-    return json.loads(path.read_text(encoding="utf-8"))
+    except LookupError:                              # no store configured
+        path = None
+    if path is not None and path.is_file():
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data.setdefault("synthetic", False)
+        return data
+    here = Path(__file__).parent.parent / REFERENCE
+    data = json.loads(here.read_text(encoding="utf-8"))
+    data["synthetic"] = True
+    return data
 
 
 def _is_saddle(reference: dict, name: str) -> bool:
