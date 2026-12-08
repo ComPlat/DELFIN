@@ -115,8 +115,9 @@ def _definition_lines(path: Path, name: str) -> set[int]:
                             sub, (ast.FunctionDef, ast.AsyncFunctionDef)):
                         found.add(sub.lineno)
         elif isinstance(node, ast.Assign):
-            found.update(t.id for t in node.targets
-                         if isinstance(t, ast.Name) and t.id == name)
+            if any(isinstance(t, ast.Name) and t.id == name
+                   for t in node.targets):
+                found.add(node.lineno)
         elif isinstance(node, ast.AnnAssign):
             if getattr(node.target, "id", None) == name:
                 found.add(node.lineno)

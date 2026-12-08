@@ -311,3 +311,51 @@ def test_the_row_parser_is_shared_rather_than_copied():
         "the census no longer asks the ledger suite for its rows")
     assert 'line.split("\\t")' not in source, (
         "the census has grown its own copy of the ledger row parser again")
+
+
+#: A module-level ``NAME = ...`` binding. The row may anchor on it, and the
+#: resolver must answer with the BINDING's line: a set of line numbers cannot
+#: hold the name itself. Found by a real run, not by the base suite: no ledger
+#: row binds an ``Assign`` today, so the defect was latent.
+ASSIGNED_MODULE = '''\
+"""Planted product module."""
+
+
+ASSIGNED_SYMBOL = 1
+
+
+def other_symbol():
+    return 1
+'''
+
+
+def test_a_row_anchored_on_a_module_level_assign_passes(tmp_path):
+    """RED on the base, and the defect a real run reported: ``_definition_lines``
+    put ``t.id`` -- the NAME as a string -- into a set of LINE NUMBERS, so this
+    row failed at any line, however correct the anchor was.
+
+    The anchor here is right and the row must pass. The control below shows the
+    fix is not indifference: the same shape with the symbol gone still fails.
+    """
+    # The old spelling on purpose: the base parses ``path:line``, so what fails
+    # there is the RESOLVER and nothing else. A line-free row would fail on the
+    # base one step earlier, at parsing, and would measure the spelling change
+    # instead of this defect.
+    wt = _plant(tmp_path, ASSIGNED_MODULE,
+                row="test-only\tASSIGNED_SYMBOL\tdelfin/agent/widget.py:4")
+    r = _run_ledger_suite(wt)
+    assert r.returncode == 0, (
+        "a row anchored on a module-level assignment was refused even though "
+        "the name is bound in that file -- the resolver answers with the name "
+        "instead of its line\n" + r.stdout + r.stderr)
+
+
+def test_a_row_anchored_on_a_module_level_assign_still_fails_when_gone(tmp_path):
+    """The control: acceptance of an ``Assign`` anchor is not acceptance of any
+    row. The symbol is absent from the module, so the row must fail."""
+    wt = _plant(tmp_path, OTHER_MODULE,
+                row="test-only\tASSIGNED_SYMBOL\tdelfin/agent/widget.py")
+    r = _run_ledger_suite(wt)
+    assert r.returncode != 0, (
+        "a row naming a symbol this module does not bind passed\n"
+        + r.stdout + r.stderr)
