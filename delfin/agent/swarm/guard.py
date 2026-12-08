@@ -881,25 +881,19 @@ def _tick(start_tasks: bool) -> dict:
                                         by="the loopback check")
         _save(st)
         return did
-    # The member join, resolved ONCE for both decisions below: the swarm-wide
-    # size and the per-model caps read the same ``(run, member) -> {...}``, and
-    # each resolved it on its own (measured 2026-12-06: FOUR resolutions of the
-    # join in one tick, one state read per run each). ``None`` while both
-    # settings are off, so the shipped default resolves nothing.
+    # The member join, resolved at most ONCE for both decisions below: the
+    # swarm-wide size and the per-model caps read the same
+    # ``(run, member) -> {...}``, and each resolved it on its own (measured
+    # 2026-12-06: FOUR resolutions of the join in one tick, one state read per
+    # run each). The reader is lazy, so a tick where both decisions wait -- or
+    # both settings are off -- reads nothing for it.
     #
-    # A join that cannot be read is UNKNOWN, not empty: each decision below
-    # keeps its own ``try`` and answers ``error`` for itself, so a state file
-    # that will not parse costs one decision and never the tick's start, stop
-    # and hold work -- the guarantee it had while the read lived inside those
-    # two ``try`` blocks.
+    # A join that cannot be read is UNKNOWN, not empty: the walk runs inside
+    # the decision that first asks, within that decision's own ``try``, so a
+    # state file that will not parse costs a decision and never the tick's
+    # start, stop and hold work.
     from . import autoscale as _autoscale
-    from . import capacity as _capacity
-    wants = (_autoscale.config(wave.settings()) is not None
-             or _capacity.config(wave.settings()) is not None)
-    try:
-        members_index = _autoscale.member_index() if wants else None
-    except Exception as exc:
-        members_index = exc
+    members_index = _autoscale.shared_index()
     did["autoscale"] = _size_it(lim, members, why, index=members_index)
     # The honeytoken scan, at most once an hour (``due`` is one stat when it
     # is not time). A hit is a credential that left the store into a record a
@@ -1013,7 +1007,7 @@ def _rework_wave_starts() -> list[dict]:
 
 
 def _size_it(lim: dict, members: list[dict], outside: str = "",
-             index: dict | None = None) -> dict:
+             index=None) -> dict:
     """Decide how many members may be live, from what they measured.
 
     Called once per tick, after the envelope: the decision's only inputs are
@@ -1022,14 +1016,12 @@ def _size_it(lim: dict, members: list[dict], outside: str = "",
     outside the envelope the size is held, and a stop (the flag, checked above)
     returns before this is reached. Off by default; with
     ``agent.swarm.autoscale`` unset this is one dict and no work.
-    ``index`` is the member join the tick resolved for both decisions; a join
-    the tick could not read arrives as the exception it raised, which is
-    re-raised here so this decision answers ``error`` like any other failure.
+    ``index`` is the tick's once-only member-join reader, shared with the
+    per-model decision; a join it cannot read raises inside the ``try`` here,
+    so this decision answers ``error`` like any other failure.
     """
     from . import autoscale
     try:
-        if isinstance(index, BaseException):
-            raise index
         return autoscale.step(lim, outside=outside,
                               live=members, host=host_readings(), now=_now(),
                               index=index)
@@ -1038,7 +1030,7 @@ def _size_it(lim: dict, members: list[dict], outside: str = "",
 
 
 def _capacity_it(members: list[dict], outside: str = "",
-                 index: dict | None = None) -> dict:
+                 index=None) -> dict:
     """Decide each model's cap from what that model's members measured.
 
     Called once per tick beside the swarm-wide size, on the same evidence and
@@ -1046,17 +1038,14 @@ def _capacity_it(members: list[dict], outside: str = "",
     While the host is outside the envelope the caps are held -- a smaller
     swarm is not the answer to a host problem, and lowering them there would
     charge the models for the host's load. With ``agent.swarm.capacity``
-    unset this is one dict and no work. ``index`` is the member join the tick
-    resolved for both decisions; a join it could not read arrives as its
-    exception and is re-raised, so this answers ``error`` like any other
-    failure instead of capping on a join it never read.
+    unset this is one dict and no work. ``index`` is the tick's once-only
+    member-join reader; a join it cannot read raises inside the ``try`` here,
+    so this answers ``error`` instead of capping on a join it never read.
     """
     if outside:
         return {"decision": "hold", "why": f"the host is outside the envelope ({outside})"}
     from . import capacity
     try:
-        if isinstance(index, BaseException):
-            raise index
         return capacity.decide(live=members, now=_now(), index=index)
     except Exception as exc:
         return {"decision": "error", "error": f"{type(exc).__name__}: {str(exc)[:160]}"}

@@ -109,11 +109,12 @@ def _tick_counting(swarm, **settings):  # noqa: F811
 
 
 def test_the_records_scan_does_not_read_run_state_at_all(swarm):  # noqa: F811
-    """``member_records`` needs the run NAMES, which no state read provides.
+    """``member_records`` reads the join the tick handed it, never its own.
 
     RED on the base: ``member_records`` resolved the members for every run
-    (one ``load_state`` per run) and used the result only to build a set that
-    ``wave.runs()`` already is.
+    itself (one ``load_state`` per run) although ``step`` resolved the same
+    join again for ``_tally``. It still needs the join -- to tell a member's
+    own row from a delegate's (``member_of``) -- but takes the tick's.
     """
     _, per_caller, _ = _tick_counting(swarm, autoscale=dict(ON))
     assert per_caller["member_records"] == 0, (
@@ -276,3 +277,44 @@ def test_an_unreadable_join_costs_a_decision_and_not_the_tick(swarm):  # noqa: F
     assert did["autoscale"]["decision"] == "error", did["autoscale"]
     assert did["capacity"]["decision"] == "error", did["capacity"]
     assert "unreadable" in did["capacity"]["error"], did["capacity"]
+
+
+def test_a_tick_where_both_decisions_wait_walks_no_join(swarm):  # noqa: F811
+    """A tick inside ``interval_s`` resolves the member join zero times.
+
+    The guard ticks every 60 s and each decision acts at most once per
+    ``interval_s`` (300 s shipped), so most ticks are ones where both answer
+    ``waiting``. On the base such a tick read no run state for the join: each
+    decision returned before it asked. Hoisting the join into the tick read it
+    on EVERY tick, so the shared reader cost more walks over an interval than
+    the four duplicates it replaced (one per tick against four per decision
+    interval). RED before the join became lazy; GREEN after.
+    """
+    swarm["settings"](model_caps={}, autoscale=dict(ON), capacity=dict(ON))
+    for run in RUNS:
+        swarm["members"](run=run, specs=[(f"m{i}", M_A) for i in range(2)])
+        swarm["turn"](member_="m0", model=M_A, run=run, tool_calls=3)
+    swarm["advance"](3600)
+    first = guard.tick()                    # decides, and records when
+    assert first["autoscale"]["decision"] != "waiting", first["autoscale"]
+    swarm["advance"](1)                     # well inside interval_s
+    seen: collections.Counter = collections.Counter()
+    real_index, real_capindex = autoscale.member_index, capacity._index
+
+    def count_index(*a, **kw):
+        seen["index"] += 1
+        return real_index(*a, **kw)
+
+    def count_capindex(*a, **kw):
+        seen["capacity"] += 1
+        return real_capindex(*a, **kw)
+
+    autoscale.member_index, capacity._index = count_index, count_capindex
+    try:
+        did = guard.tick()
+    finally:
+        autoscale.member_index, capacity._index = real_index, real_capindex
+    assert did["autoscale"]["decision"] == "waiting", did["autoscale"]
+    assert did["capacity"]["decision"] == "waiting", did["capacity"]
+    assert sum(seen.values()) == 0, (
+        f"a tick where both decisions wait resolved the join {dict(seen)}")

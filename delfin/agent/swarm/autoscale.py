@@ -226,9 +226,37 @@ def member_index(fields: tuple[str, ...] = ("provider", "key", "model")) -> dict
     return out
 
 
+def shared_index():
+    """A once-only reader of :func:`member_index`, for one tick's decisions.
 
-def member_records(since: float, until: float,
-                   index: dict | None = None) -> list[dict]:
+    The tick hands the SAME reader to both decisions -- the swarm-wide size and
+    the per-model caps -- so a tick where both decide walks every run's state
+    once. The walk happens on the first call, not when the reader is made: a
+    tick where both decisions answer ``waiting`` (most ticks, since the guard
+    ticks every 60 s and a decision acts once per ``interval_s``) walks it zero
+    times, as it did while each decision read the join for itself.
+
+    A walk that raises is not remembered: the exception reaches the decision
+    that asked, inside that decision's own ``try``, so an unreadable state file
+    costs that decision and never the tick.
+    """
+    memo: list = []
+
+    def once() -> dict:
+        if not memo:
+            memo.append(member_index())
+        return memo[0]
+    return once
+
+
+def resolve_index(index) -> dict:
+    """The member join a caller handed down: a dict, a reader, or nothing."""
+    if index is None:
+        return member_index()
+    return index() if callable(index) else index
+
+
+def member_records(since: float, until: float, index=None) -> list[dict]:
     """Every turn/request record a swarm member wrote in ``(since, until]``.
 
     A member's row names the run and the member it served, and only rows
@@ -255,7 +283,7 @@ def member_records(since: float, until: float,
     # resolves it once for both decisions and hands the same dict down, so a
     # tick with both settings on walks every run's state once, not four times
     # (measured 2026-12-06).
-    index = member_index() if index is None else index
+    index = resolve_index(index)
     _runs = {run for run, _tid in index}
     out: list[dict] = []
     #: (run, session) -> the members whose OWN rows that session's file holds.
@@ -474,16 +502,17 @@ def _step_size(n: int) -> int:
 
 def step(lim: dict, *, outside: str = "", live: list[dict] | None = None,
          host: tuple | None = None, now: float | None = None,
-         index: dict | None = None) -> dict:
+         index=None) -> dict:
     """One decision, at most every ``interval_s``; the tick's call.
 
     ``lim`` is the guard's limits (its envelope is the ceiling here too),
     ``outside`` what ``guard.outside_envelope()`` answered this tick, and
     ``live``/``host`` the member list and host readings it already took, so
     the decision and the guard read the same numbers in the same pass.
-    ``index`` is the member join this tick already resolved, when the guard
-    passes the same one to the per-model decision beside this one -- two
-    consumers, one walk of every run's state.
+    ``index`` is the member join (a dict, or the tick's
+    :func:`shared_index` reader) the guard hands to the per-model decision
+    beside this one too -- two consumers, one walk of every run's state, and
+    none on a tick where this decision only waits.
     """
     cfg = wave.settings()
     auto = config(cfg)
@@ -502,7 +531,7 @@ def step(lim: dict, *, outside: str = "", live: list[dict] | None = None,
     lo, top = int(auto["min"]), int(auto["max"])
     top = min(top, ceiling(cfg, live))
     since = last if last else now - every
-    index = member_index() if index is None else index
+    index = resolve_index(index)
     entries = member_records(since, now, index)
     slow_ms = float(auto["slow_s"]) * 1000.0
     counts, by_provider, by_key = _tally(entries, index, slow_ms)
@@ -598,5 +627,5 @@ def view(cfg: dict | None = None) -> dict:
 
 __all__ = ["audit_path", "ceiling", "config", "kind_of", "live_cap",
            "member_index", "member_key", "member_of", "member_records",
-           "settings_block",
+           "resolve_index", "settings_block", "shared_index",
            "step", "target", "view"]

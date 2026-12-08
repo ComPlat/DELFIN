@@ -904,7 +904,7 @@ def score(r: dict) -> float:
 
 
 def measure(since: float, until: float, live: list[dict] | None = None,
-            cfg: dict | None = None, index: dict | None = None) -> dict:
+            cfg: dict | None = None, index=None) -> dict:
     """``{model: {...}}``: what every model's members measured in the window.
 
     TWO kinds of record are written per member, and they answer different
@@ -940,7 +940,7 @@ def measure(since: float, until: float, live: list[dict] | None = None,
     cfg = cfg if cfg is not None else wave.settings()
     auto = config(cfg) or dict(_DEFAULTS)
     live = wave.live_members() if live is None else list(live)
-    index = _index() if index is None else index
+    index = _index() if index is None else autoscale.resolve_index(index)
     rows: dict = {}
 
     def row(model: str) -> dict:
@@ -1184,7 +1184,7 @@ def _binding(r: dict, cap: int) -> bool:
 
 
 def decide(*, live: list[dict] | None = None, now: float | None = None,
-           cfg: dict | None = None, index: dict | None = None) -> dict:
+           cfg: dict | None = None, index=None) -> dict:
     """One pass: measure every model, then lower, raise or hold each.
 
     Called once per tick by the guard, next to the swarm-wide decision and
