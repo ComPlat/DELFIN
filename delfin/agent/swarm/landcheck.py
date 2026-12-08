@@ -53,6 +53,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from ..state_file import write_json_atomic
+
 #: The request a member writes to ask the land stage for the duty. The whole
 #: content is one optional key: the selection is the stage's, not the member's.
 REQUEST_REL = "scratch/landtest.json"
@@ -311,10 +313,8 @@ def write_record(run: str, tid: str, result: dict) -> bool:
     if path is None:
         return False
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(result, indent=1, sort_keys=True) + "\n")
-        os.replace(tmp, path)
+        write_json_atomic(path, result, ensure_ascii=True, indent=1, sort_keys=True,
+                          newline=True)
         return True
     except OSError:
         return False
@@ -1011,9 +1011,22 @@ def blocking_findings(result: dict) -> list[str]:
     for p in result.get("pins_lines") or []:
         out.append(f"pins lines: {p['test']} (fails when a line is inserted "
                    f"above the file it reads)")
-    if not (result.get("tests") or (result.get("cage") or {}).get("available", True)):
-        why = (result.get("cage") or {}).get("why") or "the selection was empty"
-        out.append(f"the duty measured nothing: {why}")
+    if not result.get("tests"):
+        # F1: an empty selection is "measured nothing" whether or not the
+        # cage could have run. The cage's availability says the selection
+        # COULD have been made, not that it was -- so it changes the sentence,
+        # never whether the empty duty blocks. A docs-only bundle whose
+        # selection is empty for that reason is still measured (the
+        # repo-wide invariant suites are existence-guarded onto every
+        # non-empty diff), and a docs-only diff in a tree with no invariant
+        # suite is blocked here -- decided explicitly, not silently passed.
+        cage = (result.get("cage") or {}).get("available", True)
+        if cage:
+            out.append("the duty measured nothing: the consuming selection "
+                       "was empty, so no test ran against it (not a pass)")
+        else:
+            why = (result.get("cage") or {}).get("why") or "the selection was empty"
+            out.append(f"the duty measured nothing: {why}")
     # P6: a tree that ships its own run configuration decides what a test
     # reports. It cannot be a measured pass, whatever the run then said.
     for path in result.get("config_files") or []:
