@@ -18,6 +18,8 @@ BMP, and not the invisible characters that ``isprintable()`` passes:
 
 from __future__ import annotations
 
+import pytest
+
 from delfin.agent import repl_render as rr
 
 
@@ -97,3 +99,13 @@ def test_the_U_spelling_is_used_exactly_above_the_bmp():
     above = rr.visible_escapes("x" + chr(0x1D173) + "y")
     assert below == "x\\uffffy", below
     assert above == "x\\U0001d173y", above
+
+
+@pytest.mark.parametrize("code", [0x1160, 0xFFA0, 0x20DD, 0x0488])
+def test_a_blank_filler_or_enclosing_mark_is_escaped(code):
+    """``isprintable()`` passes each of these and each shows as blank or
+    draws over its neighbour: HANGUL JUNGSEONG FILLER, HALFWIDTH HANGUL
+    FILLER, and the enclosing marks (category Me) U+20DD and U+0488."""
+    shown = rr.visible_escapes("a" + chr(code) + "b")
+    assert chr(code) not in shown, hex(code)
+    assert shown.lower() == f"a\\u{code:04x}b", shown

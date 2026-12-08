@@ -197,3 +197,40 @@ def test_the_renderer_is_one_function_not_a_copy_per_surface():
         assert "\\u200d" not in src and "\\u200D" not in src, (
             f"{mod.__name__} carries its own escaping table")
     assert rr.render_run_command("a\tb") == r"a\tb"
+
+
+
+def test_a_failed_masking_still_escapes_never_strips(monkeypatch):
+    """When the masking raises, both fallbacks -- the approvals service's
+    preview and the terminal frame -- show the text ESCAPED. They used
+    ``strip_control``, which deletes the carriage return and so turns
+    ``true`` + CR + a second command back into one harmless-looking word."""
+    from delfin.agent.service import approvals
+
+    def boom(_text):
+        raise RuntimeError("masking failed")
+
+    monkeypatch.setattr(ca, "redact_preview", boom)
+    command = "true\rgit stash pop"
+    req = tc.ConfirmRequest(kind=tc.CONFIRM, tool="bash",
+                            args={"command": command},
+                            preview="$ " + command)
+    shown = approvals._preview(req)
+    assert "\r" not in shown and "\\r" in shown, shown
+    frame = tc.render_request(req, theme=rr.Theme(False), width=120)
+    assert "\r" not in frame and "\\r" in frame, frame
+
+
+def test_the_cli_frame_counts_the_lines_it_does_not_show():
+    """The plain CLI frame shows 24 body lines. A command with more used to
+    end there with nothing to say a 25th line exists; the frame now counts
+    what it hides, as the terminal frame (``render_request``) already did."""
+    said = []
+    approver = ca.Confirm.__new__(ca.Confirm)
+    approver.timeout_s = 0
+    approver._say = said.append
+    body = "\n".join(f"echo line{i}" for i in range(30))
+    approver._render("bash", {"command": body}, body)
+    frame = said[0]
+    assert "echo line23" in frame and "echo line24" not in frame
+    assert "6 more lines" in frame, frame

@@ -266,6 +266,11 @@ def _said_and_action(preview: str) -> tuple[str, str]:
     return preview[:len(preview) - len(action)].rstrip("\n"), action
 
 
+#: The characters of an action the numbered approvals listing shows; an
+#: action longer than this is shown cut there and is never approvable from it.
+_LISTING_SHOWN = 300
+
+
 def _with_said(said: str, action: str, limit: int) -> str:
     return (said + "\n\n" if said else "") + _truncate(action, limit)
 
@@ -1254,11 +1259,16 @@ class Bridge:
                 # but never phone-approved.
                 outward = self._outward(req)
                 said, action = _said_and_action(preview)
-                approvable = ("y" in options and len(action) <= 1400
+                # Never approve a cut action: the listing shows
+                # _LISTING_SHOWN characters, so a longer action is answered
+                # in its session, which shows it whole up to 1400.
+                cut = len(action) > _LISTING_SHOWN
+                approvable = ("y" in options and not cut
                               and not flags.get("protected") and not outward)
                 items.append({
                     "tool": str(req.get("tool") or ""),
-                    "text": _with_said(said, action, 300),
+                    "text": _with_said(said, action, _LISTING_SHOWN),
+                    "cut": cut,
                     "risk": what,
                     "session": title,
                     "sessionId": sid,
@@ -1352,6 +1362,8 @@ class Bridge:
                 return {"error": f"No open request number {n}. approvals lists the open ones."}
             if not self._approvals_check_ok(items, check):
                 return {"error": 'The check does not match or the request has changed. First approvals, then answer.'}
+            if item.get("cut"):
+                return {"error": 'This request is too long to show here whole: answer it in its session or at the dashboard.'}
             if not item["approvable"]:
                 return {"error": 'This request is always explicit: please approve it at the dashboard.'}
             key = (item["sessionId"], item["requestId"])

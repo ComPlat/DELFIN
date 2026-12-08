@@ -223,8 +223,12 @@ class Confirm:
         else:
             lines.append("│  command: " + rr.truncate_middle(
                 _inline_args(args), 96))
-            for ln in body.splitlines()[:24]:
+            body_lines = body.splitlines()
+            for ln in body_lines[:24]:
                 lines.append("│  " + rr.truncate_middle(ln, 96))
+            # A cut is said, never silent: what is not shown is counted.
+            if len(body_lines) > 24:
+                lines.append(f"│  … {len(body_lines) - 24} more lines")
         keys = ("[y] allow   [n] deny   [s] allow for this session"
                 + (f"   ({int(self.timeout_s)}s)" if self.timeout_s else ""))
         lines.append("└─ " + keys)

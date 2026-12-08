@@ -177,10 +177,12 @@ def strip_control(text: str) -> str:
 # `str.isprintable()` says False for every entry here -- measured, each one --
 # which is why each is named: the filter below would otherwise pass it as
 # visible. The characters `isprintable()` passes and still occupy no width
-# (U+3164, U+115F, U+2800, and the Mn combining marks, e.g. U+0301) are
-# named here too, so the escape decides, not the platform's printing filter.
+# (U+3164, U+115F, U+1160, U+FFA0, U+2800, and the Mn combining and Me
+# enclosing marks, e.g. U+0301, U+20DD) are named here too, so the escape
+# decides, not the platform's printing filter.
 _INVISIBLE = {
     0x00AD: r"\u00AD", 0x034F: r"\u034F", 0x061C: r"\u061C", 0x115F: r"\u115F",
+    0x1160: r"\u1160", 0xFFA0: r"\uFFA0",
     0x17B4: r"\u17B4", 0x180E: r"\u180E", 0x200B: r"\u200B", 0x200C: r"\u200C",
     0x200D: r"\u200D", 0x200E: r"\u200E", 0x200F: r"\u200F", 0x202A: r"\u202A",
     0x202B: r"\u202B", 0x202C: r"\u202C", 0x202D: r"\u202D", 0x202E: r"\u202E",
@@ -223,8 +225,9 @@ def visible_escapes(text: str) -> str:
             out.append(_SHOWN_CONTROLS[ch])
         elif code in _INVISIBLE:
             out.append(_INVISIBLE[code])
-        elif unicodedata.category(ch) == "Mn":
-            # a combining mark: occupies no width, steers what is read.
+        elif unicodedata.category(ch) in ("Mn", "Me"):
+            # a combining or enclosing mark: no width of its own, steers
+            # what is read (U+20DD draws a circle over the previous char).
             out.append(f"\\u{code:04x}")
         elif ch == " " or ch.isprintable():
             out.append(ch)

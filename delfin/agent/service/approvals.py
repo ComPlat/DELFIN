@@ -55,7 +55,7 @@ def _preview(req: tc.ConfirmRequest) -> str:
         return redact_preview(req.preview or "")
     except Exception:
         from .. import repl_render as rr
-        return rr.strip_control(req.preview or "")
+        return rr.visible_escapes(req.preview or "")
 
 
 def _purpose(req: tc.ConfirmRequest) -> str:
@@ -154,21 +154,22 @@ class ProtocolBroker(tc.TerminalConfirmBroker):
         return req
 
     def _is_outward(self, req: tc.ConfirmRequest) -> bool:
-        """True when the raw command is outward (auto_guard): it publishes
-        or sends something, so the phone is refused and the request stays
-        explicit. Classified from ``req.command`` -- the raw string the
-        request carries, never the rendered preview: the renderer escapes
-        an invisible separator to its spelling, and the spelling carries no
-        whitespace for the outward rules to anchor on, so a TAB between
-        ``git`` and ``push`` would read as not outward. One classifier, the
-        same rules the guard itself applies; never raises (an error
-        refuses -- fail closed, like ``auto_guard.classify_call``)."""
+        """True when the request is outward (auto_guard): it publishes or
+        sends something, so the phone is refused and the request stays
+        explicit. Classified from the tool and its raw arguments -- for a
+        shell request ``req.command``, never the rendered preview: the
+        renderer escapes an invisible separator to its spelling, and the
+        spelling carries no whitespace for the outward rules to anchor on,
+        so a TAB between ``git`` and ``push`` would read as not outward.
+        Every request is classified, not only shell commands: an outward
+        tool (``session_message``, ``cluster_submit``, a sending MCP tool)
+        is outward by its name. One classifier, the same rules the guard
+        itself applies; never raises (an error refuses -- fail closed, like
+        ``auto_guard.classify_call``)."""
         from .. import auto_guard
         try:
-            if req.kind != tc.CONFIRM or not req.is_shell or not req.command:
-                return False
             verdict = auto_guard.classify_call(
-                req.tool or "bash", {"command": req.command})
+                req.tool or "bash", dict(req.args or {}))
             return bool(verdict and verdict.kind in {"outward", "protected"})
         except Exception:
             return True
