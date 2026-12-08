@@ -191,15 +191,14 @@ def test_the_reported_payload_is_what_the_view_parses():
 def test_insert_mode_reports_the_two_clicked_states_and_then_ends(page):
     """The insert gesture: two clicks -> ONE ``insert:`` payload, then done.
 
-    The fixture's three computed states are ``ref``, ``mid`` and ``TS-1-xyz``
-    (``_profile()`` asks for four dGs but ``make_profile`` builds three), so
-    the pair is taken from those. Whether a pair may be JOINED is Python's
-    decision, not the page's: the page reports the two it saw.
+    The pair is taken from the fixture's minima ``ref`` and ``s1``. Whether a
+    pair may be JOINED is Python's decision, not the page's: the page reports
+    the two it saw.
     """
     page.evaluate('() => {const h = document.querySelector(".%s");'
                   ' if (h) h.querySelector("input").value = "";}' % SYNC_CSS)
     page.evaluate('() => window.__delfinProfile.setInsert(true)')
-    for state in ('ref', 'mid'):
+    for state in ('ref', 's1'):
         box = _bar_box(page, state)
         page.mouse.click(box['x'] + box['width'] / 2,
                          box['y'] + box['height'] / 2)
@@ -208,13 +207,13 @@ def test_insert_mode_reports_the_two_clicked_states_and_then_ends(page):
     assert payload and payload.startswith('insert:'), payload
     data = json.loads(payload.split(':', 1)[1])
     assert isinstance(data.get('seq'), int), data
-    assert data['between'] == ['ref', 'mid'], data
+    assert data['between'] == ['ref', 's1'], data
     # The pair is the whole gesture: the mode ended, so a further click is a
     # plain selection, not a third endpoint.
     still = page.evaluate('() => document.querySelector("svg.gibbs-profile-svg")'
                           '.classList.contains("gibbs-insert-mode")')
     assert still is False, still
-    box = _bar_box(page, 'TS-1-xyz')
+    box = _bar_box(page, 's2')
     page.mouse.click(box['x'] + box['width'] / 2, box['y'] + box['height'] / 2)
     page.wait_for_timeout(150)
     assert _sync(page).startswith('select:'), _sync(page)
