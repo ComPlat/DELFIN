@@ -79,8 +79,8 @@ from collections.abc import Callable
 
 from .bug_report import RedactionFailed
 from .chat_media import _ELEMENTS as _ELEMENT_TABLE
-from .knowledge_check import _EMAIL_RE as _kc_EMAIL_RE
 from .knowledge_check import _UNITS as _kc_UNITS
+from .knowledge_check import _EMAIL_RE as _kc_EMAIL_RE
 from .knowledge_check import _URL_RE as _kc_URL_RE
 from .web_tools import _INDEX_MAX_BYTES
 
@@ -561,6 +561,10 @@ MCM-41 MCM-48 MCM-50 SBA-15 SBA-16 ZIF-90
 _SCIENCE_EXTRA = frozenset("""
 HSE03 HSE06 HSE12 MD17 S66 S66x8 QM9 QM7b ISO17
 S22 S22x5 S30L X23 X40 GW100 MOR41 ROST61 OE62 GDB-13 GDB-17 GMTKN30 GMTKN55
+OC20 OC22 MD22 SPICE ff14SB ff19SB ff99SB GAFF GAFF2
+wB97X-D wB97X-D3 wB97X-V wB97M-V wB97X-3c
+1H 2H 3H 11B 13C 14C 15N 17O 18O 19F 27Al 29Si 31P 33S 57Fe 59Co 77Se 103Rh 119Sn
+125Te 129Xe 183W 195Pt 199Hg 207Pb
 MGCDB84 BH76 W4-11 MB16-43 MMFF94 MMFF94s P450
 """.split())
 #: Programs, standards and data compilations a question cites with a version
@@ -571,7 +575,8 @@ MGCDB84 BH76 W4-11 MB16-43 MMFF94 MMFF94s P450
 #: programs DELFIN drives are ``TOOL_WORDS``.
 _PUBLIC_NAMES = frozenset("""
 VASP CASTEP CP2K GAMESS MOLCAS MOLPRO TURBOMOLE NWCHEM CHARMM GROMACS LAMMPS
-NAMD G09 G16 ISO IUPAC CODATA NIST IEEE ICSD CSD PDB
+NAMD G09 G16 ISO IUPAC CODATA NIST IEEE ICSD CSD PDB CUDA GCC PEP
+NMR EPR ESR IR UV XPS XRD MS MD DFT TDDFT
 """.split())
 
 
@@ -620,6 +625,13 @@ def is_science_word(token: str) -> bool:
             or _names_a_nuclide_or_cluster(core))
 
 
+def _in_science_vocabulary(core: str) -> bool:
+    """Whether *core* is a NAMED method, basis set, material or data set --
+    the list, without the nuclide and cluster shapes ``is_science_word`` also
+    reads from the periodic table."""
+    return _normalise_vocab(core) in _science_vocabulary()
+
+
 #: Element symbols in the periodic table's spelling, from the table
 #: ``chat_media`` reads molecule files with (Z = 1..118).
 _ELEMENT_Z = {sym: z for z, sym in enumerate(_ELEMENT_TABLE) if sym}
@@ -648,36 +660,27 @@ def _names_a_nuclide_or_cluster(core: str) -> bool:
     if not m:
         return False
     symbols = re.findall(r"[A-Z][a-z]?", m.group(1))
-    if not all(sym in _ELEMENT_Z for sym in symbols):
+    if not all(sym in _ELEMENT_Z for sym in symbols) or m.group(2)[0] == "0":
         return False
-    return len(symbols) == 1 or not m.group(1).isupper()
+    if len(symbols) == 1:
+        # One symbol of ONE letter and a number is how a sample is numbered
+        # (``S123``, ``C045``, ``P001``); a cluster is written with a
+        # two-letter metal (``Au55``, ``Pt13``, ``Mn12``).
+        return len(symbols[0]) == 2
+    return not m.group(1).isupper()
 
 
 def _is_public_name(core: str) -> bool:
     """Whether *core* names public science or software, never a code: a
-    method, material, data set, nuclide or cluster (``is_science_word``), a
-    program DELFIN drives (``TOOL_WORDS``), or a language, tool or library
-    (``CODE_WORDS``).
+    named method, material, data set, technique or standard
+    (``_in_science_vocabulary``, which holds ``_PUBLIC_NAMES``) or a program
+    DELFIN drives (``TOOL_WORDS``).
 
-    Asked where a capitalised word is followed by a number (``CUDA 12``), not
-    after a label: ``project Python`` names a project, and the capital decides
-    that (``_names_private_thing``)."""
-    low = core.lower()
-    return is_science_word(core) or low in TOOL_WORDS or low in CODE_WORDS
-
-
-#: A unit after a number, so ``NMR 400 MHz``, ``MD 300 K`` and ``UV 254 nm``
-#: are read as a quantity and not as a spaced identifier. The units are
-#: ``knowledge_check``'s (the one list of what a measured value carries); the
-#: single capitals ``A`` and ``V`` are left out, because after a code and a
-#: number they write a sub-batch (``DX 4471 A``) as often as a unit.
-_QUANTITY_UNIT_RE = re.compile(rf"^(?:{_kc_UNITS})$")
-
-
-def _is_unit(token: str) -> bool:
-    """Whether *token* is the unit of the number before it."""
-    core = str(token or "").strip("\"'`(),;:.")
-    return bool(_QUANTITY_UNIT_RE.match(core)) and core not in ("A", "V")
+    Asked where a capitalised word is followed by a number (``ORCA 6``,
+    ``CUDA 12``, ``NMR 400 MHz``). A list, not a shape: ``API 1234`` and
+    ``DX 4471 K`` are a code and its number, and a unit after the number does
+    not make the code a technique (measured 2026-12-08)."""
+    return _in_science_vocabulary(core) or core.lower() in TOOL_WORDS
 
 
 #: What a caller is told when a redaction step raised. One string, so the
@@ -766,45 +769,57 @@ def _identity_hits(text: str) -> list[str]:
     return out
 
 
-#: First parts of a two-part relative path that name a place in a file tree,
-#: not a chemical or a method: ``X/Y`` with one of these in front is a path.
-_DIRECTORY_WORDS = frozenset("""
-archive backup backups cluster data documents downloads home jobs mnt project
-projects results run runs scratch share shared src storage tmp user users work
-workspace
-""".split())
+#: A unit, so ``kcal/mol`` and ``mg/mL`` read as notation: ``knowledge_check``'s
+#: list (what a measured value carries) and the units a ratio is built from.
+_UNIT_RE = re.compile(
+    rf"^(?:{_kc_UNITS}|kJ|J|mol|mmol|L|mL|g|mg|kg|s|ms|min|h|atom|cell|f\.u\.)$")
+#: Abbreviations a formula is written with besides element symbols
+#: (``MeOH``, ``EtOH``, ``PhH``).
+_FORMULA_GROUPS = frozenset({"Me", "Et", "Pr", "Bu", "Ph", "Ac", "Bn", "Ts"})
+#: A Pople or correlation-consistent basis set and its auxiliary letter
+#: (``6-31G(d)``, ``6-311+G(2d,p)``); the path shape stops before a closing
+#: parenthesis, so it may be missing here.
+_BASIS_LIKE_RE = re.compile(r"^\d-\d{2,3}\+{0,2}G\*{0,2}(?:\([\w,+]+\)?)?$")
 
 
 def _reads_as_path(hit: str) -> bool:
     """Whether a ``_PLAIN_PATH_RE`` candidate is a path, not science notation.
 
-    A path has a root (``/``, ``./``, ``../``, ``~``, ``file:``), more than one
-    separator, or a part only a file system writes: a dot (a file name, a DOI,
-    ``v1.2/``), an underscore (``alice_project/notes``) or an identifier shape
-    (``work/DX4471``, ``data/run1``). ``B3LYP/6-31G(d)``, ``PBE0/def2-TZVP``,
-    ``MeOH/H2O``, ``N2/O2``, ``TCP/IP`` and ``def2/J`` have none of these.
-
-    The composite ``B3LYP/6-31G(d)//PBE0/def2-TZVP`` (energy//geometry) is
-    read part by part, and every part has to name a method or basis set DELFIN
-    knows (``is_science_word``), so a ``//`` carries no directory past the rule.
+    A rooted candidate (``/``, ``./``, ``../``, ``~``, ``file:``) is a path.
+    Otherwise notation is an allow-list: every part between the slashes must
+    read as science (``_notation_part``) -- ``B3LYP/6-31G(d)``,
+    ``PBE0/def2-TZVP``, ``BP86/def2-SVP/J``, ``MeOH/H2O``, ``HOMO/LUMO``,
+    ``SPC/E``. A part that does not (``alice/thesis``, ``novartis/aspirin``,
+    ``work/DX4471``) makes the whole candidate a path: a rule that looked for
+    what a path has let every two-word folder through (measured 2026-12-08).
+    The composite ``B3LYP/6-31G(d)//PBE0/def2-TZVP`` is read part by part.
     """
     h = str(hit or "").strip().strip("\"'`()[],;")
     if h.startswith(("/", "./", "../", "~", "file:")):
         return True
     if "//" in h:
-        return any(_reads_as_path(part)
-                   or not any(is_science_word(seg) for seg in part.split("/"))
-                   for part in h.split("//"))
-    segments = h.split("/")
-    if len(segments) > 2:
+        return any(_reads_as_path(part) for part in h.split("//"))
+    return not all(_notation_part(seg) for seg in h.split("/"))
+
+
+def _notation_part(seg: str) -> bool:
+    """Whether one side of ``X/Y`` reads as science notation: a named method,
+    basis set or material (``B3LYP``, ``6-31G(d)``, ``def2``), a formula of
+    element symbols (``H2O``, ``N2``, ``MeOH``), or a short token in capitals
+    (``HOMO``, ``QM``, ``SPC``, ``E``, ``J``)."""
+    core = seg.strip("\"'`()[],;")
+    if not core:
+        return False
+    if is_science_word(core) or _BASIS_LIKE_RE.match(core):
         return True
-    # A first part that names a place in a file tree makes the second part a
-    # folder of someone's: ``projects/novartis``, ``data/aspirin``.
-    if segments[0].lower() in _DIRECTORY_WORDS:
+    if _UNIT_RE.match(core):
+        return True                       # kcal/mol, kJ/mol, mg/mL, eV/atom
+    if re.fullmatch(r"[A-Z][A-Z0-9]{0,4}", core):
         return True
-    return any("." in seg or "_" in seg
-               or _names_private_thing(seg, at=0, after_label=False)
-               for seg in segments)
+    symbols = re.findall(r"[A-Z][a-z]?", core)
+    return (bool(re.fullmatch(r"(?:[A-Z][a-z]?\d*)+", core))
+            and all(sym in _ELEMENT_Z or sym in _FORMULA_GROUPS
+                    for sym in symbols))
 
 
 def _names_a_private_file(hit: str) -> bool:
@@ -822,7 +837,8 @@ def _names_a_host(hit: str) -> bool:
     ``pandas.mycompany.com`` has three parts and stays a host.
     """
     parts = hit.split(".")
-    return not (len(parts) == 2 and parts[0].lower() in CODE_PACKAGES)
+    return not (len(parts) == 2 and parts[0].lower() in CODE_PACKAGES
+                and parts[1].lower() == "io")
 
 
 def _parses_as_molecule(token: str) -> bool:
@@ -951,7 +967,10 @@ def _redact_steps(query: str) -> str:
         # A method, a basis set or a material is never an identifier, whatever
         # its shape. Checked first, and it also clears a pending label so
         # "compound B97-3c" does not eat the method name.
-        if is_science_word(core):
+        # Directly after a label (``sample Au55``) only a NAMED one clears it:
+        # a cluster or nuclide shape there is the sample's number.
+        if is_science_word(core) and not (
+                dropped_label and not _in_science_vocabulary(core)):
             dropped_label = False
             drop_name = False
             saw_identifier = False
@@ -993,8 +1012,7 @@ def _redact_steps(query: str) -> str:
         # ``NMR 400 MHz`` (measured 2026-12-08: all lost both halves).
         if (_LABEL_CODE_RE.match(core) and i + 1 < len(words)
                 and words[i + 1].strip("\"'`").strip("-").isdigit()
-                and not _is_public_name(core.rstrip("-"))
-                and not (i + 2 < len(words) and _is_unit(words[i + 2]))):
+                and not _is_public_name(core.rstrip("-"))):
             saw_identifier = True
             skip_digits = True
             continue

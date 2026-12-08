@@ -163,8 +163,8 @@ def test_a_machine_named_like_a_method_does_not_take_the_method(monkeypatch):
     called ``PBE0``. Without the guard the identity pass removes ``PBE0`` from
     ``PBE0/def2-TZVP`` and the question goes out as ``/def2-TZVP``.
     """
-    monkeypatch.setattr(ss, "_identity", lambda: {"home": "/home/beispiel",
-                                                  "account": "beispiel",
+    monkeypatch.setattr(ss, "_identity", lambda: {"home": "/home/alice",
+                                                  "account": "alice",
                                                   "host": "PBE0"})
     assert ss.public_query("PBE0/def2-TZVP energies") == "PBE0/def2-TZVP energies"
 
@@ -263,3 +263,45 @@ def test_a_folder_under_a_directory_word_is_a_path(question, private):
     project or company name through as ``projects/novartis``."""
     assert private not in ss.public_query(question), ss.public_query(question)
 
+
+
+# -- the final review's must-not cases (2026-12-08) ---------------------------
+
+@pytest.mark.parametrize("question,private", [
+    ("sample S123 in toluene", "S123"),
+    ("compound C045 binding energy", "C045"),
+    ("batch B12 purity", "B12"),
+    ("measured P001 and P002", "P001"),
+    ("sample Au55 yield", "Au55"),
+    ("alice/thesis chapter on DFT", "alice"),
+    ("hmax/ligands docking", "hmax"),
+    ("BASF/oncology screening", "BASF"),
+    ("DX 4471 K shows a phase change", "4471"),
+    ("sample XYZ 4471 ppm", "4471"),
+    ("API 1234 tablet dissolution", "1234"),
+    ("jobs on jax.internal crashed", "jax.internal"),
+    ("B3LYP/alice//PBE0/bob comparison", "alice"),
+])
+def test_a_private_shape_the_notation_rules_must_not_let_through(question, private):
+    """Each of these reached every public source through one of the notation
+    exemptions (a one-letter cluster, a two-word folder, a unit after a code,
+    a code word before a number, a library-named host, one science part in a
+    composite): measured at 73f6e890b by the final review."""
+    sent = ss.public_query(question)
+    assert private not in sent, (question, sent)
+
+
+@pytest.mark.parametrize("question", [
+    "BP86/def2-SVP/J single points",
+    "wB97X-D/def2-TZVP benchmark",
+    "M06-2X/6-31G* scan",
+    "B3LYP/6-311+G(2d,p) frequencies",
+    "AMBER ff14SB parameters",
+    "OC20 dataset adsorption",
+    "barrier in kJ/mol",
+    "solubility in mg/mL",
+    "compound 13C labelling",
+])
+def test_notation_the_allow_list_keeps(question):
+    """Controls for the allow-list: every part of each is science."""
+    assert ss.public_query(question) == question

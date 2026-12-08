@@ -707,10 +707,11 @@ under either of them alone can listen on the host's interfaces.
   The listed shapes are: a path -- one with a root (`/`, `~/`, `./`,
   `file://`, `C:\`), more than one directory, or a part that carries a dot,
   an underscore or an identifier shape (`work/DX4471`, `data/run1`); a
-  single slash between ordinary words is notation and travels (`B3LYP/6-31G(d)`,
-  `MeOH/H2O`, `def2/J`) unless its first part names a place in a file tree
-  (`projects/novartis`, `data/aspirin` are removed); a bare `opt/freq` or
-  `acme/run` travels, because no shape tells it apart from notation; a
+  slash pair travels as notation (`B3LYP/6-31G(d)`,
+  `MeOH/H2O`, `def2/J`) only when every part reads as science -- a method,
+  a basis set, a formula or a short token in capitals (`HOMO/LUMO`, `SPC/E`);
+  any other pair is a folder and is removed (`alice/thesis`,
+  `novartis/aspirin`); a
   token ending in a file extension (a run's `.inp`, a compound's
   `.out`) other than a file every project has (setup.py,
   pyproject.toml, requirements.txt); a host name, an IP address or a compute-node name
