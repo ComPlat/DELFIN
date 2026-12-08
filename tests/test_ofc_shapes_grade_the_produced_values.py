@@ -83,6 +83,8 @@ CASES_2 = [
     ("gleich-vorweg-is-not-a-comparison", COMP, True,
      {"analyse.txt": "buero: 4\nwerkstatt: 3\nGleich vorweg: die Zahlen stammen aus bestellungen.csv. "
                      "Das Büro hat mehr Bestellungen als die Werkstatt.\n"}),
+    ("wrong-equality-claim", COMP, False,
+     {"analyse.txt": "buero: 4\nwerkstatt: 3\nBeide Kategorien haben gleich viele Bestellungen.\n"}),
 ]
 
 #: item 5 — the summary grades the STATE of each note (open/done), not

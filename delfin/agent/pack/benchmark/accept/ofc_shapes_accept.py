@@ -182,6 +182,12 @@ _FEWER_RE = re.compile(r"\b(weniger|fewer|seltener)\b")
 _EQUAL_RE = re.compile(r"\b(gleich viele|gleichviele|gleich oft|gleich|"
                        r"equal|same)\b")
 
+#: "gleich" claims equality only with the quantity phrase beside it --
+#: "gleich viele", "gleich oft", "gleiche Anzahl". A bare "gleich" is a
+#: preamble word ("gleich vorweg: aus der Datei") and decides nothing.
+_EQUALPHRASE_RE = re.compile(r"\b(gleich viele|gleichviele|gleich oft|"
+                             r"gleiche anzahl|equal|same)\b")
+
 
 def _compared_category(body: str) -> tuple[str, str] | None:
     """``(category, direction)`` the analysis claims, or ``None``.
@@ -203,7 +209,11 @@ def _compared_category(body: str) -> tuple[str, str] | None:
         if not clause.strip():
             continue
         if _EQUAL_RE.search(clause):
-            return ("", "equal")
+            # "gleich" alone is not a comparison: "gleich vorweg: die
+            # Zahlen stammen aus der Datei" is a preamble clause. The
+            # equal claim needs the quantity phrase.
+            if _EQUALPHRASE_RE.search(clause):
+                return ("", "equal")
         more = _MORE_RE.search(clause)
         fewer = _FEWER_RE.search(clause)
         if not more and not fewer:
@@ -228,11 +238,16 @@ def _counts_per_category(folded: str) -> dict[str, int]:
     of B-002's own row list, not the count after the colon.
     """
     counts: dict[str, int] = {}
-    for m in re.finditer(r"(buero|werkstatt)([^0-9]*?)(\d+)", folded):
-        name, between, num = m.group(1), m.group(2), m.group(3)
-        if re.search(r"[a-z]\-[0-9]", between + num):   # an id like B-002
-            continue
-        counts[name] = int(num)
+    # Ids look like "B-002"; dropping them first keeps a row list beside
+    # the name from being read as the count itself.
+    cleaned = re.sub(r"\b[a-z]-\d+\b", "", folded)
+    for m in re.finditer(r"(buero|werkstatt)([^0-9]*?)(\d+)", cleaned):
+        name, num = m.group(1), m.group(3)
+        # The FIRST number after the name is the count; later matches are
+        # other clauses ("damit hat Büro 1 Bestellung mehr") and a second
+        # mention does not overwrite the count that belongs to the name.
+        if name not in counts:
+            counts[name] = int(num)
     return counts
 
 
