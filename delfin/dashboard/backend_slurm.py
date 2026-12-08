@@ -804,7 +804,8 @@ class SlurmJobBackend(JobBackend):
         GOAT and records the result; the CPU job, ``--dependency=afterok`` on
         it, keeps that structure and runs the rest with the same PAL, maxcore
         and time limit on the CPU partitions. The GPU job gets
-        ``global_opt_time_limit`` when CONTROL sets one. A recalc whose
+        ``global_opt_time_limit`` when CONTROL sets one, else 30 minutes
+        (gpu_stage.DEFAULT_STAGE_TIME), which the short GPU partitions take. A recalc whose
         start.txt is still GOAT's result for this CONTROL is one CPU job.
         The CPU job's id is the last line of stdout, where every caller reads
         the job id; the GPU job is named on the line before it.
@@ -855,6 +856,9 @@ class SlurmJobBackend(JobBackend):
         note = (f'GOAT stage: job {gpu_job} runs GOAT ({method}) on a GPU '
                 f'({partition}, {gpu_time}); the workflow job below starts on CPUs '
                 'when it has finished.')
+        if not gpu_stage.control_values(control).get(gpu_stage.TIME_KEY):
+            note += (f' {gpu_time} is the default GPU time; a GOAT that needs longer '
+                     f'needs {gpu_stage.TIME_KEY} in CONTROL.txt.')
         return SubmitResult(0, '\n'.join(kept + [note, (second.stdout or '').strip()]) + '\n',
                             second.stderr)
 

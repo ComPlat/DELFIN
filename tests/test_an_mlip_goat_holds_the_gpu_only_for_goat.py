@@ -99,7 +99,9 @@ def test_the_run_is_sent_as_a_gpu_job_for_goat_and_a_cpu_job_after_it(backend, t
     assert result.returncode == 0, result.stderr
     (gpu_cmd, gpu_env), (cpu_cmd, cpu_env) = submitted
     assert _flag(gpu_cmd, "gres") == "gpu:1"
-    assert _flag(gpu_cmd, "partition") == "gpu_long", "a 12 h GOAT does not fit the 30 min partition"
+    # Without global_opt_time_limit: 30 min, which the short partition takes.
+    assert _flag(gpu_cmd, "time") == "00:30:00"
+    assert _flag(gpu_cmd, "partition") == "gpu_short,gpu_long"
     assert gpu_env[gpu_stage.STAGE_ENV] == gpu_stage.GLOBAL_OPT
     assert _flag(gpu_cmd, "job-name") == "fc_goat"
 
@@ -108,15 +110,18 @@ def test_the_run_is_sent_as_a_gpu_job_for_goat_and_a_cpu_job_after_it(backend, t
     assert _flag(cpu_cmd, "dependency") == "afterok:101"
     assert "--kill-on-invalid-dep=yes" in cpu_cmd
     assert cpu_env[gpu_stage.STAGE_ENV] == gpu_stage.AFTER_GLOBAL_OPT
-    # PAL, maxcore and the time limit are the run's own in both jobs.
+    # PAL and maxcore are the run's own in both jobs, the time limit in the CPU job.
     for cmd in (gpu_cmd, cpu_cmd):
-        assert _flag(cmd, "cpus-per-task") == "8" and _flag(cmd, "time") == "12:00:00"
+        assert _flag(cmd, "cpus-per-task") == "8"
         assert _flag(cmd, "mem") == "21334M"
+    assert _flag(cpu_cmd, "time") == "12:00:00"
     # Every caller reads the job id from the last token or the first
     # "Submitted batch job" line: both are the CPU job, the workflow's.
     assert result.stdout.split()[-1] == "102"
     assert result.stdout.count("Submitted batch job") == 1
     assert "job 101 runs GOAT (mlip:aimnet2) on a GPU" in result.stdout
+    assert "00:30:00 is the default GPU time" in result.stdout
+    assert "global_opt_time_limit" in result.stdout
 
 
 def test_the_agents_submit_names_the_workflow_job_not_the_gpu_job(backend, tmp_path, monkeypatch):
@@ -171,6 +176,32 @@ def test_a_short_goat_time_limit_reaches_the_short_gpu_partition(backend, tmp_pa
     assert _flag(gpu_cmd, "time") == "00:25:00"
     assert _flag(gpu_cmd, "partition") == "gpu_short,gpu_long"
     assert _flag(cpu_cmd, "time") == "12:00:00"
+
+
+def test_a_long_goat_time_limit_leaves_the_short_partition_out(backend, tmp_path):
+    make, submitted, _, _ = backend
+    folder = _folder(tmp_path, CONTROL + "global_opt_time_limit=2h\n")
+    result = make().submit_delfin(str(folder), "fc", mode="delfin", time_limit="12:00:00")
+
+    (gpu_cmd, _), _cpu = submitted
+    assert _flag(gpu_cmd, "time") == "02:00:00"
+    assert _flag(gpu_cmd, "partition") == "gpu_long"
+    assert "default GPU time" not in result.stdout
+
+
+@pytest.mark.parametrize("workflow, expected", [
+    ("12:00:00", "00:30:00"),
+    ("2-00:00:00", "00:30:00"),
+    ("00:20:00", "00:20:00"),     # a workflow limit shorter than the default stays
+    ("20", "20"),                 # SLURM's bare minutes
+    ("UNLIMITED", "00:30:00"),
+])
+def test_the_default_gpu_time(workflow, expected):
+    assert gpu_stage.stage_time_limit(CONTROL, workflow) == expected
+
+
+def test_a_set_gpu_time_is_kept_as_written():
+    assert gpu_stage.stage_time_limit(CONTROL + "global_opt_time_limit=3h\n", "00:20:00") == "3h"
 
 
 @pytest.mark.parametrize("extra, why", [
@@ -336,3 +367,36 @@ def test_the_control_keys_are_checked():
     assert _as_global_opt_time_limit("") == "" and _as_global_opt_time_limit("45min") == "00:45:00"
     with pytest.raises(ValueError):
         _as_global_opt_time_limit("soon")
+
+
+# ------------------------------------------------- the GPU job's log at its time limit
+
+def _report_function() -> str:
+    import re
+    from pathlib import Path as _P
+
+    text = (_P(gpu_stage.__file__).resolve().parents[1] / "submit_templates"
+            / "submit_delfin.sh").read_text(encoding="utf-8")
+    match = re.search(r"^report_unfinished_global_opt\(\) \{\n.*?^\}\n", text, re.S | re.M)
+    assert match, "report_unfinished_global_opt not in the job script"
+    assert "report_unfinished_global_opt" in text[text.index("cleanup() {"):], \
+        "the signal cleanup calls it"
+    return match.group(0)
+
+
+@pytest.mark.parametrize("stage, marker, says", [
+    ("global-opt", False, True),         # GOAT ran out of time
+    ("global-opt", True, False),         # GOAT finished, the signal came later
+    ("after-global-opt", False, False),  # the CPU job
+    ("", False, False),                  # a run in one job
+])
+def test_the_gpu_job_says_when_goat_ran_out_of_time(tmp_path, stage, marker, says):
+    if marker:
+        (tmp_path / gpu_stage.MARKER).write_text("{}\n")
+    script = (f'RUN_DIR="{tmp_path}"; DELFIN_WORKFLOW_STAGE="{stage}"; SLURM_JOB_ID=7\n'
+              'scontrol() { echo "JobId=7 TimeLimit=00:30:00 RunTime=00:30:04"; }\n'
+              + _report_function() + "report_unfinished_global_opt; echo rc=$?\n")
+    out = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30)
+    assert out.stdout.rstrip().endswith("rc=0"), out.stdout + out.stderr
+    assert ("GOAT did not finish in this GPU job (time limit 00:30:00)" in out.stdout) is says
+    assert ("global_opt_time_limit" in out.stdout) is says

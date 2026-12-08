@@ -16,7 +16,7 @@ run: ...`) and to `XTB_GOAT.method.json`.  Every choice has a CONTROL key.
 | Workers (orca-mlips) | `%goat nworkers 8`, `%pal nprocs 8` (fewer on a small GPU) | 40 workers ran the GPU out of memory (orca-mlips restarted its server 259 times), 8 ran | `goat_max_workers` |
 | GPU partition, `--gres` | the configured GPU partitions that hold the time limit (one scontrol query), asked with `sbatch --test-only` | D1 | `runtime.slurm.gpu_partitions`, `DELFIN_MLP_CLUSTER_GPU_PARTITIONS` |
 | GPU job, CPU job | GOAT alone in a GPU job (`<name>_goat`); the workflow after it (OCCUPIER, frequencies, IMAG, ...) in a CPU job that waits for it (`--dependency=afterok`). Classic, manually and OCCUPIER runs; not with `stability_constant=yes` | one job held the GPU through all of the DFT: a 30 min run on an H100 finished GOAT after 10 min and spent the rest in OCCUPIER | `global_opt_gpu_stage=no` keeps one GPU job |
-| GPU job time limit | the workflow's time limit | GOAT of 17 atoms took about 10 min, of 81 atoms about 5 h: no fixed default fits both | `global_opt_time_limit` (e.g. `00:30:00` for small molecules, which lets the 30 min GPU partitions take the job) |
+| GPU job time limit | 30 min, or the workflow's limit when shorter | the 30 min GPU partitions started jobs within a day, longer ones waited 10 days and more (measured 2026-12-08); GOAT of 17 atoms (aimnet2) took 10 min. A GOAT that does not finish ends the GPU job; its log says to raise the limit (81 atoms took about 5 h) | `global_opt_time_limit` |
 | Speed switches | off: slim client (curl) and ORCA staged to local disk measured no faster | ethanol, see "Speed" | `mlip_fast_client`; `DELFIN_STAGE_ORCA` |
 
 The ORCA input is the one the ORCA 6.1 tutorial describes for an MLIP GOAT
@@ -52,10 +52,13 @@ measured when it was run for real.
 submit through it) sends such a run as two jobs
 (`delfin/workflows/gpu_stage.py`):
 
-1. `<name>_goat` on a GPU partition: the workflow up to and including GOAT.
+1. `<name>_goat` on a GPU partition, for 30 min unless `global_opt_time_limit`
+   sets another limit (the short GPU partitions start such a job soonest):
+   the workflow up to and including GOAT.
    It records what GOAT was computed from and the `start.txt` it left in
    `GLOBAL_OPT_STAGE.json`, and ends with exit 0. When GOAT did not finish,
-   it ends with exit 1 and SLURM removes the CPU job.
+   it ends with exit 1 and SLURM removes the CPU job. When the time limit
+   ends it first, its log says so and names `global_opt_time_limit`.
 2. `<name>` on the CPU partitions, `--dependency=afterok` on the first, with
    the run's PAL, maxcore and time limit: it keeps `start.txt` and runs
    everything after GOAT. It refuses to start from a `start.txt` that

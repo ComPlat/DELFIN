@@ -1214,7 +1214,7 @@ def _as_global_opt_gpu_stage(value: Any) -> str:
 
 
 def _as_global_opt_time_limit(value: Any) -> str:
-    """Time limit of an MLIP GOAT's GPU job; "" = the workflow's time limit."""
+    """Time limit of an MLIP GOAT's GPU job; "" = 30 min (gpu_stage.DEFAULT_STAGE_TIME)."""
     text = str(value or "").strip()
     if not text:
         return ""
@@ -2752,10 +2752,10 @@ CONTROL_FIELD_SPECS: Iterable[FieldSpec] = (
               allowed="yes (default) or no (also true/false, on/off, 1/0)"),
     FieldSpec("global_opt_time_limit", _as_global_opt_time_limit, default="",
               help="Time limit of that GPU job (HH:MM:SS, D-HH:MM:SS, or 45min, 2h). "
-                   "Empty: the workflow's time limit. A short one can start on the "
-                   "short GPU partitions; GOAT is not restartable, so it must hold "
-                   "the whole GOAT.",
-              allowed="empty (the workflow's time limit), or a time SLURM understands: HH:MM:SS, D-HH:MM:SS, or a duration such as 45min or 2h"),
+                   "Empty: 30 min (or the workflow's limit when shorter), which the "
+                   "short GPU partitions start soonest. GOAT is not restartable, so it "
+                   "must hold the whole GOAT; a larger molecule needs a longer one.",
+              allowed="empty (30 min), or a time SLURM understands: HH:MM:SS, D-HH:MM:SS, or a duration such as 45min or 2h"),
     FieldSpec("mlip_fast_client", _as_mlip_fast_client, default=None, allow_none=True,
               help="orca-external-tools client of an MLIP GOAT: auto (DELFIN's "
                    "measured default), yes (the same request sent with curl, no "

@@ -35,8 +35,14 @@ AFTER_GLOBAL_OPT = "after-global-opt"
 MARKER = "GLOBAL_OPT_STAGE.json"
 #: CONTROL: ``yes`` (default) splits an MLIP GOAT run, ``no`` keeps one GPU job.
 SPLIT_KEY = "global_opt_gpu_stage"
-#: CONTROL: time limit of the GPU job; empty = the workflow's time limit.
+#: CONTROL: time limit of the GPU job; empty = :data:`DEFAULT_STAGE_TIME`.
 TIME_KEY = "global_opt_time_limit"
+#: The GPU job's time limit when CONTROL sets none. A cluster's 30-minute
+#: GPU partitions start a job within hours, when longer jobs wait for weeks
+#: (measured 2026-12-08: 30 min jobs within a day, longer ones 10 days and
+#: more). GOAT of 17 atoms with aimnet2 took 10 min; a GOAT that needs
+#: longer ends the GPU job, and its log says to set ``global_opt_time_limit``.
+DEFAULT_STAGE_TIME = "00:30:00"
 
 #: The CONTROL keys whose value reaches GOAT or the structure it starts from.
 _GOAT_INPUT_KEYS = (
@@ -103,9 +109,48 @@ def split_applies(control_text: str) -> str:
     return method
 
 
+def _seconds(limit: str) -> Optional[int]:
+    """A SLURM time limit in seconds; None when it is unlimited or unreadable."""
+    from delfin.slurm_submit import normalize_time_limit
+
+    try:
+        text = normalize_time_limit(limit)
+    except ValueError:
+        return None
+    if text in ("UNLIMITED", "INFINITE"):
+        return None
+    days = 0
+    if "-" in text:
+        head, text = text.split("-", 1)
+        days = int(head)
+        # days-hours, days-hours:minutes, days-hours:minutes:seconds
+        parts = [int(part) for part in text.split(":")] + [0, 0]
+        hours, minutes, seconds = parts[:3]
+    else:
+        # minutes, minutes:seconds, hours:minutes:seconds
+        parts = [int(part) for part in text.split(":")]
+        if len(parts) == 3:
+            hours, minutes, seconds = parts
+        else:
+            hours, minutes, seconds = 0, parts[0], (parts[1] if len(parts) > 1 else 0)
+    return days * 86400 + hours * 3600 + minutes * 60 + seconds
+
+
 def stage_time_limit(control_text: str, workflow_time_limit: str) -> str:
-    """The GPU job's time limit: ``global_opt_time_limit`` when set, else the workflow's."""
-    return control_values(control_text).get(TIME_KEY) or workflow_time_limit
+    """The GPU job's time limit.
+
+    ``global_opt_time_limit`` when CONTROL sets one, else
+    :data:`DEFAULT_STAGE_TIME`, or the workflow's own limit when that is
+    shorter still.
+    """
+    configured = control_values(control_text).get(TIME_KEY)
+    if configured:
+        return configured
+    workflow = _seconds(workflow_time_limit)
+    default = _seconds(DEFAULT_STAGE_TIME)
+    if workflow is not None and default is not None and workflow < default:
+        return workflow_time_limit
+    return DEFAULT_STAGE_TIME
 
 
 def _sha256(path: Path) -> str:
