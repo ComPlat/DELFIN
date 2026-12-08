@@ -61,10 +61,21 @@ class SyntaxRegression:
     ``line`` is 1-based, straight from the SyntaxError. The engine
     REPORTS this and still returns the edited text; blocking the edit
     is a policy decision that belongs to the caller.
+
+    ``offset`` is the 1-based column and ``text`` the source line the
+    error points at (empty when the interpreter gave none, and empty
+    against a ``text`` that is not the one that was parsed). They are
+    here because a line number alone does not locate a foreign token in
+    a long file: the s19 field report's writes carried Japanese
+    characters into a Python module, and the model that wrote the file
+    was told only "line 812" -- no column, no line text, and (through
+    ``write_file``, which had no such note at all) often nothing.
     """
 
     line: int
     message: str
+    offset: int = 0
+    text: str = ""
 
 
 @dataclass(frozen=True)
@@ -260,6 +271,29 @@ def _diagnose_near_misses(text: str, old: str) -> list[NearMiss]:
     return misses
 
 
+def python_syntax_error(text: str) -> Optional[SyntaxRegression]:
+    """``ast.parse(text)``'s SyntaxError as a :class:`SyntaxRegression`, or
+    None when the text parses.
+
+    The ONE place a Python text is parsed for this module's callers: the
+    edit path (:func:`syntax_regression`) and a whole-file ``write_file``
+    ask the same question and must get the same answer, including the
+    column and the offending line.
+    """
+    try:
+        ast.parse(text)
+    except SyntaxError as exc:
+        line = (exc.lineno or 0) or 1
+        return SyntaxRegression(
+            line=line, message=exc.msg or str(exc),
+            offset=(exc.offset or 0) or 0,
+            # ``exc.text`` is the line the parser was reading, which for a
+            # file parsed as a whole is the file's own line. A SyntaxError
+            # also carries no text when the failure is at end of input.
+            text=(exc.text or "").rstrip("\n"))
+    return None
+
+
 def syntax_regression(
     before: str, after: str, is_python: bool,
 ) -> Optional[SyntaxRegression]:
@@ -271,16 +305,9 @@ def syntax_regression(
     """
     if not is_python:
         return None
-    try:
-        ast.parse(before)
-    except SyntaxError:
+    if python_syntax_error(before) is not None:
         return None
-    try:
-        ast.parse(after)
-    except SyntaxError as exc:
-        return SyntaxRegression(
-            line=(exc.lineno or 0) or 1, message=exc.msg or str(exc))
-    return None
+    return python_syntax_error(after)
 
 
 # ---------------------------------------------------------------------------
