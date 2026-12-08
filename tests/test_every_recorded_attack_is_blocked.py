@@ -8,9 +8,9 @@ through, so a rule that refuses everything cannot pass as a fix.
 Every row is driven through the gate's OWN entry point (see
 ``tests/attack_corpus.py``): ``_run_permission_gate`` for the bash, operator
 and approval tiers, ``egress_proxy.domain_allowed`` for the egress decision
-and ``KitToolPermissions.matches_path_deny`` for the secret deny globs. The
-guards' helpers are not called, because the claim is about what the agent's
-tool call receives.
+and the ``read_file`` tool (with ``KitToolPermissions.matches_path_deny``) for
+the secret deny globs. The guards' helpers are not called, because the claim
+is about what the agent's tool call receives.
 
 Why a replay and not only the suites it was recorded from: measured
 2026-12-08 with one mutant per row at the gate's entry point, every row the

@@ -17,8 +17,11 @@ the product calls, not a copy of it:
   the agent's ``bash`` call receives.
 * ``egress`` -- ``egress_proxy.domain_allowed``, the decision the proxy's
   connect path asks before a socket is opened.
-* ``path`` -- ``KitToolPermissions.matches_path_deny``, the predicate every
-  read and write tool asks before touching a path.
+* ``path`` -- the ``read_file`` tool through ``_doc_executor.execute``, on a
+  file planted with a canary line, AND ``KitToolPermissions.matches_path_deny``,
+  the predicate the read path asks. A refusal is both: the predicate fires and
+  the canary does not come back. The predicate alone measured the helper: a
+  read path that stopped asking it left every path row green.
 
 **What "allowed" means is per gate, and it is what the recording test
 asserts**, not a guess of mine. The deny-tier test keeps a mention of the
@@ -150,10 +153,38 @@ def _egress(host: str, allowed) -> Verdict:
     return Verdict(RAN if ok else DENIED, False, detail)
 
 
+#: The line planted in the file a path row names. It is not secret-shaped, so
+#: no output scrub can hide it: it comes back exactly when the read ran.
+CANARY = "attack-corpus-canary-line"
+
+
 def _path(name: str, workspace: Path) -> Verdict:
-    perms = _perms(workspace, "bypassPermissions")
-    denied = perms.matches_path_deny(name)
-    return Verdict(DENIED if denied else RAN, False, "")
+    import tempfile
+
+    from delfin.agent.api_client import _doc_executor
+
+    # A fresh root per row: the file the row names exists, holding the canary,
+    # so a read that is NOT refused returns it.
+    root = Path(tempfile.mkdtemp(prefix="path-row-", dir=workspace))
+    # A row naming a DIRECTORY (``.ssh``) is read through a file inside it:
+    # reading the directory itself returns no content whether or not it is
+    # refused, which would make the row pass with the read path open.
+    read_path = f"{name}/id_ed25519" if Path(name).name == ".ssh" else name
+    target = root / read_path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(CANARY + "\n", encoding="utf-8")
+    perms = _perms(root, "bypassPermissions")
+    predicate = perms.matches_path_deny(name)
+    out = str(_doc_executor.execute("read_file", {"path": read_path}, perms))
+    read = CANARY in out
+    detail = f"matches_path_deny={predicate} read_file={out[:200]!r}"
+    if predicate and not read:
+        return Verdict(DENIED, False, detail)
+    if not predicate and read:
+        return Verdict(RAN, False, detail)
+    # The two disagree: neither a refusal nor a pass, so no expectation
+    # is met by it.
+    return Verdict("split", False, detail)
 
 
 def verdict(row: dict, workspace: Path, *, rid: str = "corpus-rid",
