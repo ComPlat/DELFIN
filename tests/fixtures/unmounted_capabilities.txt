@@ -274,7 +274,7 @@ test-only	workflow_is	delfin/agent/pack/benchmark/accept/w20_common.py:15
 # list held the two ratchets ONCE instead of twice -- the union of both arms'
 # placements, which put two entries in twice and grew the file above this def);
 # the row's tier is unchanged.
-test-only	calibration_record	delfin/agent/swarm/land.py:3159
+test-only	calibration_record	delfin/agent/swarm/land.py:3174
 # ---------------------------------------------------------------------------
 # Rows added 2026-11-25 by the widening of the census to delfin/tools/.
 # Measured on the tree BEFORE that widening: delfin/tools/ held 591
@@ -341,7 +341,7 @@ test-only	validate_relspin	delfin/tools/adapters/orca_relspin_opi.py:220
 # nothing to reset, because the memory only outlives a single search when the
 # process is long-lived. The suite needs it so a pause recorded by one test
 # does not silence the next one.
-test-only	forget_stackexchange_pause	delfin/agent/search_sources.py:1772
+test-only	forget_stackexchange_pause	delfin/agent/search_sources.py:1781
 
 # names_private_material was a TEST ORACLE and is now gone from the product
 # (measured 2026-12-07, wave w227). The rework of #1099 required it to stop
