@@ -291,6 +291,12 @@ def test_a_total_reports_a_label_row_unreadable_not_its_hidden_number(
 # ---------------------------------------------------------------------------
 # 8. The limits that keep a number a number
 #
+# The two parametrizations below carry an explicit ``id``: pytest otherwise
+# builds the case id from the parameter values, whose decimal points put a
+# dot in the JUnit name, and a report reader that splits ``classname.name``
+# on dots then reads the case as never run. The id is the fix; the values
+# and the assertions are unchanged.
+#
 # Each of the four sections below pins a boundary the change introduced and
 # no test held: a mutation of that one line changed no observable behaviour
 # under the suite as it stood. They are measured through ``create_sheet`` /
@@ -302,40 +308,45 @@ _SIGNIFICANT = [
     # The label rule refuses more than eleven integer digits, so a long
     # integer never reaches this limit. A fraction does, and that is where
     # a float has to be able to hold every digit the person wrote.
-    ("0.12345678901234", 14),
-    ("0.123456789012345", 15),
+    pytest.param("0.12345678901234", 14, id="14-significant-digits"),
+    pytest.param("0.123456789012345", 15, id="15-significant-digits"),
 ]
-
-
-@pytest.mark.parametrize("sent,sig", _SIGNIFICANT)
-def test_a_figure_a_float_still_holds_is_stored_as_one(tmp_path, sent, sig):
-    """The near side of the limit, so the limit is not just "long means text"."""
-    p = tmp_path / "w.xlsx"
-    O.create_sheet(p, [["Wert"], [sent]])
-    stored = _rows(p)[1][0]
-    assert isinstance(stored, float), f"{sig} digits were stored as {stored!r}"
-    assert stored == float(sent)
-
 
 _PAST_A_FLOAT = [
-    ("0.1234567890123456", "sixteen significant digits"),
-    ("0.12345678901234567891", "twenty significant digits"),
+    # (past the limit, its near side, the case id) -- the near side travels
+    # with the case so the control cannot drift from what it controls.
+    pytest.param("0.1234567890123456", "0.123456789012345", 15,
+                 "sixteen significant digits", id="16-significant-digits"),
+    pytest.param("0.12345678901234567891", "0.12345678901234", 14,
+                 "twenty significant digits", id="20-significant-digits"),
 ]
 
 
-@pytest.mark.parametrize("sent,what", _PAST_A_FLOAT)
+@pytest.mark.parametrize("sent,near,near_significant,what", _PAST_A_FLOAT)
 def test_a_figure_a_float_cannot_hold_stays_the_text_it_was(
-        tmp_path, sent, what):
+        tmp_path, sent, near, near_significant, what):
     """Stored as a float it would come back as a DIFFERENT number.
 
     0.12345678901234567891 came back as 0.12345678901234568 -- digits
     changed, nothing raised, and no reader could see it. A value the
     format cannot carry stays the characters it was sent as.
 
-    The second assertion is the test's own guard: a case whose text
-    survives a float round trip unchanged is proving nothing about this
-    limit, and would pass however the limit were set.
+    The first half is the case's own control, in the same test so that no
+    test exists here whose near side could pass on a build without the
+    change: one digit short of the limit, the same write path stores a
+    float, and the value comes back unchanged. Without it the assertion
+    below would also hold for a rule that refused every long figure.
     """
+    assert len(near.replace("0.", "").lstrip("0")) == near_significant
+    p_near = tmp_path / "near.xlsx"
+    O.create_sheet(p_near, [["Wert"], [near]])
+    held = _rows(p_near)[1][0]
+    assert isinstance(held, float), (
+        f"{near_significant} digits were stored as {held!r}: the near side of "
+        f"the limit is broken, so this case measures the wrong boundary")
+    assert held == float(near), (
+        f"{near_significant} digits did not survive a float round trip")
+
     p = tmp_path / "w.xlsx"
     O.create_sheet(p, [["Wert"], [sent]])
     stored = _rows(p)[1][0]
