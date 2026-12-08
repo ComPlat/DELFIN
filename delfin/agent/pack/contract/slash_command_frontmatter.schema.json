@@ -1,0 +1,17 @@
+{
+  "properties": {
+    "argument-hint": {
+      "type": "string"
+    },
+    "argument_hint": {
+      "type": "string"
+    },
+    "description": {
+      "type": "string"
+    },
+    "name": {
+      "type": "string"
+    }
+  },
+  "type": "object"
+}

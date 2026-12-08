@@ -1187,6 +1187,25 @@ progress_heartbeat() {
     return 0
 }
 
+# A node that removes a running job's scratch. Seen 2026-12-06 on several
+# compute nodes: the job's node-local scratch vanished minutes into the run,
+# and the run then failed with errors that point at DELFIN or ORCA ("No
+# module named delfin", a missing library, getcwd failing). The job script
+# removes its scratch only after the run's end, so a run directory missing
+# before that was removed by something else. Says so once per shell.
+_SCRATCH_LOST_SAID=0
+report_lost_scratch() {
+    [ "$RUN_DIR" = "$ORIGIN_DIR" ] && return 0
+    [ -d "$RUN_DIR" ] && return 0
+    [ "$_SCRATCH_LOST_SAID" = 1 ] && return 0
+    _SCRATCH_LOST_SAID=1
+    echo "[wrapper] $(date '+%Y-%m-%d %H:%M:%S') The job's scratch directory is gone: $RUN_DIR"
+    echo "[wrapper] Node ${SLURMD_NODENAME:-${SLURM_JOB_NODELIST:-unknown}} removed it while the job ran; the job did not."
+    echo "[wrapper] Errors from here on follow from the missing files, not from the input."
+    echo "[wrapper] Resubmit; if it happens again, report the node to the cluster support."
+    return 0
+}
+
 periodic_copy() {
     sleep 60
     # Rescue ORCA isolated-dir files first so the .out header (and any
@@ -1199,6 +1218,7 @@ periodic_copy() {
         sleep "${SYNC_INTERVAL}"
         [ -d "$RUN_DIR" ] && rescue_iso_files
         [ -d "$RUN_DIR" ] && sync_results_back "periodic" "minimal"
+        report_lost_scratch
         progress_heartbeat
     done
 }
@@ -1274,6 +1294,7 @@ cleanup() {
 
 handle_early_warning() {
     set +e
+    _WAIT_INTERRUPTED=1
     echo ""
     echo "[warning] Approaching walltime -- performing preemptive sync..."
     [ -d "$RUN_DIR" ] && sync_results_back "preemptive-walltime" "full"
@@ -1402,8 +1423,18 @@ echo "[wrapper] local_runner PID: $_DELFIN_PID"
 # completion marker. Any non-zero EXIT_CODE is propagated via exit at
 # the very end of the script.
 set +e
-wait "$_DELFIN_PID"
-EXIT_CODE=$?
+# A trapped signal ends `wait` at once with 128+signal, whether or not
+# local_runner still runs: the walltime warning (USR1, handle_early_warning)
+# did, and the wrapper then cleaned up the scratch under a running ORCA -- it
+# failed minutes before its time limit with exit 138. The handler marks the
+# interruption; `wait` is asked again, and returns local_runner's own exit
+# status, also when it ended while the handler ran.
+while true; do
+    _WAIT_INTERRUPTED=0
+    wait "$_DELFIN_PID"
+    EXIT_CODE=$?
+    [ "$_WAIT_INTERRUPTED" = 1 ] || break
+done
 if [ "$EXIT_CODE" -ne 0 ]; then
     echo "[wrapper] local_runner exited with code $EXIT_CODE"
 fi
@@ -1421,6 +1452,8 @@ echo "========================================"
 if [ "$EXIT_CODE" -eq 0 ]; then
     _postprocess_nmr_if_needed
 fi
+
+report_lost_scratch
 
 # Final result sync
 sync_results_back "job-end" "full"

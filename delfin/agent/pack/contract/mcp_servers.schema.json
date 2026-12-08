@@ -1,0 +1,57 @@
+{
+  "properties": {
+    "servers": {
+      "properties": {
+        "args": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "command": {
+          "type": "string"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "env": {
+          "type": [
+            "object",
+            "array"
+          ]
+        },
+        "headers": {
+          "type": "object"
+        },
+        "read_roots": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "roots": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "type": {
+          "enum": [
+            "http",
+            "sse",
+            "streamable-http"
+          ],
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  },
+  "required": [
+    "servers"
+  ],
+  "type": "object"
+}

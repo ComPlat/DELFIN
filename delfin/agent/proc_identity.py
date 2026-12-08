@@ -47,7 +47,58 @@ def start_ticks(pid) -> Optional[int]:
     try:
         stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
         return int(stat[stat.rindex(")") + 1:].split()[19])
+    except (FileNotFoundError, PermissionError):
+        return _registered_start_ticks(pid)
     except (OSError, IndexError, ValueError):
+        return None
+
+
+def start_epoch(pid) -> float | None:
+    """When *pid* began, in seconds since the epoch, or None off Linux.
+
+    :func:`start_ticks` counted from the boot moment ``btime`` that
+    ``/proc/stat`` names. It is comparable with a ``time.time()`` written
+    down by whoever started the process, which :func:`start_ticks` alone is
+    not: a record that holds only the wall-clock moment of its launch can
+    still tell its own process from a later holder of the same pid. The
+    resolution is one clock tick plus the second ``btime`` is rounded to.
+    """
+    ticks = start_ticks(pid)
+    if ticks is None:
+        return None
+    try:
+        hz = os.sysconf("SC_CLK_TCK")
+        for line in Path("/proc/stat").read_text(encoding="utf-8").splitlines():
+            if line.startswith("btime "):
+                return int(line.split()[1]) + ticks / float(hz)
+    except (OSError, ValueError, IndexError):
+        return None
+    return None
+
+
+def _registered_start_ticks(pid: int) -> Optional[int]:
+    """The start time a PROTECTED process of ours recorded about itself.
+
+    ``process_guard.protect()`` makes a DELFIN process non-dumpable. Where
+    /proc is mounted ``hidepid=invisible`` (the cluster login nodes since
+    the December 2026 maintenance), a non-dumpable process's /proc entry
+    is then invisible to every other process of the user, its own children
+    included, while ``kill(pid, 0)`` still reaches it. Read as "gone", that
+    ended every dashboard kernel in its first cell: the kernel's lifeline
+    check could not see the launcher it lives under.
+
+    A protected process writes its own start time (read from /proc/self,
+    which it always sees) into the register the emergency stop reads. That
+    record answers for it here -- only for a pid that exists and that this
+    user may signal, so a process of another user, or a pid nobody holds,
+    is never vouched for by a leftover file.
+    """
+    try:
+        from . import process_guard
+        rec = process_guard.hidden_record(pid)
+        ticks = (rec or {}).get("ticks")
+        return int(ticks) if ticks is not None else None
+    except (ValueError, TypeError, ImportError):
         return None
 
 

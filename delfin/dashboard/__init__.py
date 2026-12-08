@@ -1282,7 +1282,10 @@ def create_dashboard(backend='auto', calc_dir=None, orca_base=None, *,
     # its own: they open the address they always open, and it tells them.
     # Excluded by kernel id, so a resume -- which renders INTO the kept
     # kernel -- never offers to go back to the page you are on.
-    _returning = _session.build_returning_banner()
+    # Not in a window of its own: it was opened FOR a running session, and
+    # the session the banner would name is usually the very window that
+    # opened it ("this window is a new, empty one" was simply false there).
+    _returning = None if _solo else _session.build_returning_banner()
 
     # One beacon, so the server can tell a page that was closed from a
     # connection that dropped. It renders nothing.

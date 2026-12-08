@@ -30,6 +30,8 @@ from pathlib import Path
 
 import pytest
 
+from conftest import child_env
+
 _ROOT = Path(__file__).resolve().parents[1]
 
 # Small and fast (seconds each at quality extreme), and covering the three
@@ -76,8 +78,12 @@ def _side_dashboard(smiles: str, work: Path) -> dict:
     return {"exit": 0, "frames": frames}
 
 
-def _clean_env(hashseed: str) -> dict:
-    env = {k: v for k, v in os.environ.items()
+def _clean_env(hashseed: str, tmp: Path) -> dict:
+    # child_env first: the child re-runs THIS file, which imports delfin,
+    # so its ~/.delfin sinks must resolve outside the real home (the guard
+    # in test_a_child_process_writes_into_no_real_home.py sees the script
+    # child since 2026-12-03).
+    env = {k: v for k, v in child_env(tmp).items()
            if not k.startswith("DELFIN_") and k != "PYTHONHASHSEED"}
     if hashseed is not None:
         env["PYTHONHASHSEED"] = hashseed
@@ -92,7 +98,7 @@ def _run_side(side: str, smiles: str, tmp: Path, hashseed: str) -> dict:
     out = work / "result.json"
     proc = subprocess.run(
         [sys.executable, str(Path(__file__).resolve()), side, smiles, str(out)],
-        cwd=str(work), env=_clean_env(hashseed), capture_output=True, text=True,
+        cwd=str(work), env=_clean_env(hashseed, tmp), capture_output=True, text=True,
         timeout=900)
     assert proc.returncode == 0, (side, proc.stdout[-2000:], proc.stderr[-4000:])
     data = json.loads(out.read_text())

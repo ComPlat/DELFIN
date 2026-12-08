@@ -11,10 +11,19 @@ Each tick, for every run under the waves root:
 
 and for the host:
 
-  * leaves the envelope two ticks in a row (load above
-    ``guard_max_load_per_core`` x cores, or less than
-    ``min_available_gb()`` -- the larger of a floor and a share of the
-    host's total): every member is stopped;
+  * leaves the envelope two ticks in a row: less than
+    ``min_available_gb()`` (the larger of a floor and a share of the host's
+    total) stops every running member; a load above
+    ``guard_max_load_per_core`` x cores stops them only when the swarm's
+    own processes used at least ``guard_min_own_cpu_share`` of the host's
+    busy CPU since the last tick. Below that share the load is other
+    people's work: the tick says so once (``host_busy``) and the start gate
+    (``wave._room``) holds new starts, since stopping the swarm would throw
+    its work away and lower the load by almost nothing. Measured 2026-12-06
+    01:44 UTC: "load 438 on 384 cores" stopped the swarm while the CPUs
+    were 24-46 % idle, iowait 0 and 1 TB free; another account's job
+    forking hundreds of short processes swung the run queue 114..884, and
+    the swarm used about ten cores of it;
   * a process a member started listens beyond the loopback: every member is
     stopped. The socket guard binds every member's socket to the loopback,
     so this should never happen; it is the check that the guard held
@@ -31,8 +40,13 @@ and for the host:
 
 A stop writes ``<root>/EMERGENCY_STOPPED``; while it exists a tick only
 records, and starts or resumes nothing, until a person clears it
-(``clear_stop``). Alerts go to the attention inbox: a stop as a security
-alert, a stalled member as a session state.
+(``clear_stop``). A stop marks only the members it found running -- by
+their own process, not by a pid number that may have been handed out
+again (``wave.member_alive``) -- and the envelope's stop marks them as the
+host guard's: clearing it queues their resumes, because their sessions
+were cut off by the host and not ended by a review. Alerts go to the
+attention inbox: a stop as a security alert, a stalled member or a host
+busy with other work as a session state.
 
 The tick runs in one of three ways, whichever the host has:
 
@@ -94,7 +108,19 @@ PROMPT_MARKER = "[swarm-guard]"
 # past them does the envelope STOP everything, because a stop throws away
 # every member's work and a shared host is often busy with other people's
 # jobs (2026-11-26 04:55: load 507 from jobs outside the swarm).
+#
+# The load line alone still stopped the swarm for other people's jobs: on
+# 2026-12-06 01:44 UTC load 438 on 384 cores stopped it while the CPUs were
+# 24-46 % idle and the swarm used about ten cores; the load was another
+# account's job forking hundreds of short processes. So the load stop needs
+# a second condition, ``guard_min_own_cpu_share``: the swarm's own processes
+# used at least that share of the host's busy CPU since the last tick. Below
+# it the swarm is not what loads the host, a stop would not relieve it, and
+# the start gate already holds new starts. 0 restores the load-only stop.
+# Memory is not weighed by whose it is: a host running out of memory is in
+# danger whoever uses it, and that stop stays unconditional.
 _GUARD_DEFAULTS = {"guard_max_load_per_core": 1.5,
+                   "guard_min_own_cpu_share": 0.5,
                    "guard_min_memory_frac": 0.0,
                    "guard_min_memory_floor_gb": 4.0,
                    # A member that ended 15+ minutes ago whose stage did
@@ -109,6 +135,14 @@ _GUARD_DEFAULTS = {"guard_max_load_per_core": 1.5,
                    # minutes is normal, so this is an attention item, not a
                    # stop.
                    "stall_silent_min": 60.0,
+                   # A member that has not reached its first turn (its log has
+                   # no session line yet) is STARTING, not a silent answer: an
+                   # import that takes a minute is not a stalled model turn.
+                   # Alarmed only past this budget, and then as its own kind
+                   # (``start-hung``). A start that cannot finish in ten minutes
+                   # on a host whose member start was measured at 0.5 s is not
+                   # a start that is going to finish.
+                   "stall_start_min": 10.0,
                    # A real run (base + branch, each probe) that is still
                    # going after 2 h 30: each side carries a 1500 s ceiling
                    # of its own, so this is several probes deep, or the
@@ -124,7 +158,27 @@ _GUARD_DEFAULTS = {"guard_max_load_per_core": 1.5,
                    # long across members is unhealthy (2026-12-01: a model
                    # answered 502 after 60 s for hours while 12 integrators
                    # waited on it, and nothing said so).
-                   "model_unhealthy_min": 20.0}
+                   "model_unhealthy_min": 20.0,
+                   # How often the tick runs the honeytoken scan (package
+                   # s2). Hourly: a decoy credential in a member log, a
+                   # scratch dir, a wave-branch object, a lander's PR body or
+                   # a session log is a real key leaking by the same route on
+                   # the next pass, and an hour bounds what a leak can spend.
+                   "honeytoken_interval_s": 3600.0,
+                   # How much of the scan ONE tick may do. The scan over the
+                   # operator's 21.5 GB did not finish in 1200 s, and it runs
+                   # inside the tick: a pass that takes longer than the tick's
+                   # own cadence stops the swarm. So a tick reads one slice --
+                   # this many bytes or this many seconds, whichever ends
+                   # first -- records where it got to, and HOLDS until a later
+                   # tick's slice completes the pass. 20 s of a 60 s tick
+                   # leaves the tick its other work. 512 MiB stopped every
+                   # slice after 0.8-2.3 s (measured in review of #1085), so a
+                   # 21.5 GB first pass took 43 ticks; 8 GiB at the measured
+                   # ~470 MiB/s (cached) is ~17 s, so the two bounds end a
+                   # slice at about the same point, whichever comes first.
+                   "honeytoken_slice_s": 20.0,
+                   "honeytoken_slice_bytes": 8 << 30}
 
 
 #: Two or more members of any run ending on the SAME endpoint error within
@@ -233,14 +287,128 @@ def min_available_gb(lim: dict | None = None, total_gb: float | None = None) -> 
 
 
 def outside_envelope() -> str:
-    """Why the host is outside the envelope now, or ""."""
+    """Why the host is outside the envelope now, or "".
+
+    Memory is asked first: a host short of memory AND loaded is stopped for
+    the memory, which no share of the load excuses (:func:`_spared_by_share`
+    reads a reason that starts with ``load`` as the load alone)."""
     lim = _limits()
     load1, cores, avail_gb, total_gb = host_readings()
-    if load1 > cores * float(lim["guard_max_load_per_core"]):
-        return f"load {load1:.0f} on {cores} cores"
     if avail_gb is not None and avail_gb < min_available_gb(lim, total_gb):
         return f"{avail_gb:.1f} GB available"
+    if load1 > cores * float(lim["guard_max_load_per_core"]):
+        return f"load {load1:.0f} on {cores} cores"
     return ""
+
+
+def cpu_readings(trees: dict) -> tuple:
+    """``(host_busy, {key: own})``: CPU time in clock ticks since boot.
+
+    ``host_busy`` is every CPU's time outside idle and iowait (the first
+    line of ``/proc/stat``), None when the host cannot say. ``trees`` maps
+    a member key to the pids of its process tree, and ``own`` sums each
+    tree's ``utime + stime + cutime + cstime``: a child that ended and was
+    waited for moves its time into its parent's ``cutime``, so the sum does
+    not lose a member's short-lived processes between two ticks.
+
+    Where the swarm's slice has a cgroup (a user service manager), ``own``
+    is that slice's whole CPU time under the one key ``slice`` instead: the
+    members AND the real runs the tick starts run in it whatever their
+    parent, while a tree misses both a real run (the tick's child, not a
+    member's) and a process that left its member's tree (review 2026-12-06:
+    a double-forked busy loop burned 323 ticks in 3 s and its tree counted
+    0). ``own`` is None when a member is alive but its time cannot be read
+    (``hidepid``): that is an unmeasured share, never a share of 0.
+
+    The second seam beside :func:`host_readings`, for the same reason: a
+    test decides what the host and the members used without /proc."""
+    try:
+        first = Path("/proc/stat").read_text().splitlines()[0].split()
+        # user nice system idle iowait irq softirq steal; guest time is
+        # counted inside user already.
+        v = [int(x) for x in first[1:9]]
+        busy = sum(v) - v[3] - v[4]
+    except (OSError, IndexError, ValueError):
+        return None, {}
+    in_slice = _slice_cpu_ticks()
+    if in_slice is not None:
+        return busy, {"slice": in_slice}
+    own: dict | None = {}
+    for key, pids in trees.items():
+        total = 0
+        root = int(str(key).rsplit(":", 1)[-1]) if ":" in str(key) else None
+        for pid in pids:
+            try:
+                stat = Path(f"/proc/{pid}/stat").read_text()
+                total += sum(int(x) for x in stat[stat.rindex(")") + 1:].split()[11:15])
+            except (OSError, IndexError, ValueError):
+                if pid == root and wave.alive(pid):
+                    return busy, None          # alive, unreadable: not measured
+                continue                       # ended between the walk and the read
+        own[key] = total
+    return busy, own
+
+
+def _slice_cpu_ticks() -> int | None:
+    """The swarm slice's CPU time in clock ticks, or None off a cgroup host.
+
+    ``systemctl --user show <slice> -p ControlGroup`` names the cgroup, and
+    its ``cpu.stat`` ``usage_usec`` is every process the slice ever held --
+    members, their reparented children, the tick's real runs."""
+    try:
+        name = str(wave.settings().get("slice") or "")
+        if not name:
+            return None
+        cg = _systemctl("show", name, "-p", "ControlGroup", "--value").stdout.strip()
+        if not cg:
+            return None
+        text = (Path("/sys/fs/cgroup") / cg.lstrip("/") / "cpu.stat").read_text()
+        for line in text.splitlines():
+            if line.startswith("usage_usec "):
+                return int(int(line.split()[1]) * os.sysconf("SC_CLK_TCK") / 1_000_000)
+    except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+        return None
+    return None
+
+
+def own_cpu_share(st: dict, trees: dict) -> float | None:
+    """The swarm's share of the host's busy CPU since the previous tick, or
+    None when there is no previous sample or the host cannot say.
+
+    The sample is kept in the guard's state (``cpu``) and replaced by this
+    one. A member key the previous sample did not have started since, so its
+    whole time counts; a member that ended in between takes its last
+    interval with it, which errs towards a smaller share."""
+    busy, own = cpu_readings(trees)
+    prev = st.get("cpu") or {}
+    st["cpu"] = {"busy": busy, "own": own} if busy is not None and own is not None else {}
+    if busy is None or own is None or not isinstance(prev.get("busy"), int):
+        return None
+    d_busy = busy - prev["busy"]
+    if d_busy <= 0:
+        return None
+    before = prev.get("own") or {}
+    if ("slice" in own) != ("slice" in before):
+        return None        # the two samples measured different things
+    d_own = sum(max(0, int(v) - int(before.get(k, 0))) for k, v in own.items())
+    return min(1.0, d_own / d_busy)
+
+
+def _spared_by_share(why: str, share: float | None, lim: dict) -> str:
+    """Why an envelope breach does NOT stop the swarm, or "" when it does.
+
+    Only the load is weighed: memory stops whatever the share. A share that
+    cannot be measured (no /proc, no previous sample) stops as the load
+    alone always did -- the guard does not fail open on a host that cannot
+    answer."""
+    if not why.startswith("load ") or share is None:
+        return ""
+    need = float(lim["guard_min_own_cpu_share"])
+    if share >= need:
+        return ""
+    return (f"{why}, but the swarm used {share:.0%} of the busy CPU since the "
+            f"last tick (a stop needs {need:.0%}): the host is busy with other "
+            "work, and the start gate holds new members")
 
 
 def _children(pid: int) -> set:
@@ -280,11 +448,19 @@ def listeners_beyond_loopback(pids: set) -> list[str]:
     return out
 
 
-def emergency_stop(why: str) -> dict:
-    """Stop every member of every run, write the flag, alert."""
+def emergency_stop(why: str, *, by: str = "an emergency stop") -> dict:
+    """Stop every running member of every run, write the flag, alert.
+
+    Only a member found running is stopped and marked, with ``by`` as who
+    stopped it: :data:`wave.STOPPED_BY_THE_HOST_GUARD` for the envelope,
+    whose members :func:`clear_stop` resumes; any other name (a person's or
+    the orchestrator's brake, a security check) holds its members until a
+    person resumes them one by one. A member that had already ended is left
+    as it was: marking it made every stage wait on a stop that clearing the
+    flag never lifted (2026-12-06)."""
     stopped = {}
     for run in wave.runs():
-        got = wave.stop(run)["stopped"]
+        got = wave.stop(run, by=by, only_running=True)["stopped"]
         if got:
             stopped[run] = got
         wave.record(run, "emergency_stop", why=why)
@@ -300,13 +476,152 @@ def emergency_stop(why: str) -> dict:
     return {"stopped": stopped, "why": why}
 
 
-def clear_stop() -> bool:
-    """Remove the flag a stop wrote (a person's decision). True when one was there."""
+_AFTER_A_HOST_STOP = (
+    "Your session was ended by the host guard's emergency stop (the host "
+    "left its load or memory envelope), not by a review of your work. Go on "
+    "where you stopped.")
+
+
+def clear_stop() -> dict:
+    """Remove the flag a stop wrote (a person's decision), and queue the
+    resume of every member the host guard stopped.
+
+    ``{"cleared": bool, "resumed": [...]}``: ``cleared`` True when a flag
+    was there, ``resumed`` one answer of ``wave.resume`` per member whose
+    stop mark is the host guard's and still holds. The resume goes through
+    the queue (``via_queue``), so the tick's drain launches the members under
+    the caps and the host's room in the queue's order, instead of all of
+    them now. A member someone else stopped -- a person, a security check --
+    keeps its stop."""
     try:
         _flag().unlink()
-        return True
+        cleared = True
     except FileNotFoundError:
-        return False
+        cleared = False
+    resumed = []
+    for run in wave.runs():
+        try:
+            agents = wave.load_state(run)["agents"]
+        except wave.WaveError:
+            continue
+        for tid, a in agents.items():
+            mark = a.get("stopped") or {}
+            if (mark.get("by") != wave.STOPPED_BY_THE_HOST_GUARD
+                    or not wave.stopped_by_a_person(run, tid)):
+                continue
+            if (wave.run_dir(run) / f"{tid}.final").exists():
+                continue          # its stage is done with it: nothing to go on with
+            try:
+                resumed.append(wave.resume(run, tid, _AFTER_A_HOST_STOP,
+                                           after_stop=True, via_queue=True))
+            except (wave.WaveError, OSError) as exc:
+                resumed.append({"run": run, "id": tid, "resumed": False,
+                                "error": f"{type(exc).__name__}: {str(exc)[:160]}"})
+    return {"cleared": cleared, "resumed": resumed}
+
+
+def _honeytoken() -> dict:
+    """This tick's slice of the honeytoken scan: once an hour, and it holds.
+
+    Input: none -- the interval, the clock, the slice and the scan's state are
+    the product's own. Output: ``{"ran": bool, "held": bool, "hits": n,
+    "complete": bool, "why": str}``; ``ran`` False when the last COMPLETED scan
+    is younger than the interval, so an hourly duty costs one ``stat`` per
+    tick instead of a walk over every member log.
+
+    The tick cannot spend the pass inside its own pass. Measured 2026-12-05:
+    the first full scan over the operator's 21.5 GB did not finish in 1200 s,
+    and this call runs it inside the tick -- the swarm would have been stopped
+    for longer than the hour the scan is charged with. So each tick reads one
+    SLICE (``honeytoken_slice_s`` / ``honeytoken_slice_bytes``), which stops
+    where it got to and leaves the resume point on disk, and an unfinished
+    pass HOLDS: this tick starts nothing.
+
+    The hold is the fail-closed side, and it is not the emergency stop. A
+    slice that did not reach the end has NOT shown the tree clean, so nothing
+    starts until some later tick's slice does -- the same rule an unreadable
+    place already followed. ``mark_run`` is called only when a pass COMPLETED,
+    so the hourly gate does not park an unfinished pass for an hour: the next
+    tick continues it.
+
+    A hit holds every wave, and that IS the emergency stop. It is not a
+    warning: the honeytoken exists only in the credential store, so a copy of
+    it in a member log, a scratch directory, a ``wave/*`` object, a lander's
+    PR body or a session log was put there by something that read the store
+    and printed what it read -- which is a real key leaking by the same route
+    on the next pass. The command ``delfin-agent security honeytoken scan``
+    reports without holding, because a person asking is not a machine that
+    must stop.
+    """
+    from delfin.agent import honeytoken as _ht
+    try:
+        lim = _limits()
+        if not _ht.due(interval_s=float(lim["honeytoken_interval_s"])):
+            return {"ran": False}
+        result = _ht.scan(max_seconds=float(lim["honeytoken_slice_s"]),
+                          max_bytes=int(lim["honeytoken_slice_bytes"]))
+        out = {"ran": True, "held": False, "complete": True,
+               "hits": len(result.get("hits") or []), "why": ""}
+        # A place the scan could not read is not a clean place. `alarm` holds
+        # on a hit (an emergency stop and its flag). A sweep that answered
+        # "not searched" -- or a pass that did not finish -- holds too, but it
+        # is NOT the emergency stop: this tick starts nothing, and the scan
+        # does not count as the hour's scan (no mark_run), so every following
+        # tick takes another slice and holds again until a pass completes. A
+        # security pass that reports clean because its git call failed is
+        # worse than one that never ran. The alarm is inside the try: an
+        # emergency stop that raises leaves the hit in the scan's own state,
+        # so the next pass still has it.
+        alarm = _ht.alarm(result)
+        out["held"] = bool(alarm.get("held"))
+        out["why"] = alarm.get("why", "")
+        out["errors"] = dict(result.get("errors") or {})
+        out["complete"] = bool(result.get("complete", True))
+        out["unread"] = dict(result.get("unread") or {})
+        out["bytes_read"] = int(result.get("bytes_read") or 0)
+        out["resumed"] = bool(result.get("resumed"))
+        if out["errors"] or not out["complete"]:
+            out["held"] = True
+            # Silent only for a slice that took over a pass ALREADY under way
+            # and read something: that is the many-slice case by design, and
+            # one attention item per slice put 43 notifications on a person's
+            # inbox for a single 21.5 GB first pass (measured 2026-12-06),
+            # which teaches them to ignore the one that matters. The slice
+            # that BEGAN the pass is announced (a person must learn the hold
+            # when it starts), and so is a slice that read nothing at all (a
+            # stall, not progress). An error is announced always.
+            quiet = (not out["errors"] and bool(result.get("resumed"))
+                     and out["bytes_read"] > 0)
+            if out["errors"]:
+                detail = ("the honeytoken scan could not search every place: "
+                          + "; ".join(f"{k}: {v}" for k, v in
+                                      sorted(out["errors"].items())))
+            else:
+                # Not an error: a slice that ended before the pass did. Said
+                # as what it is, so a person reading the tick sees progress
+                # and not a failure.
+                detail = (f"the honeytoken scan read {out['bytes_read']} byte(s) "
+                          f"this tick and did not finish (unread: "
+                          + ", ".join(f"{k} {v} file(s)" for k, v in
+                                      sorted(out["unread"].items()))
+                          + "); the next tick continues from there")
+            out["why"] = ((out["why"] + "; ") if out["why"] else "") + detail[:600]
+            if not quiet:
+                _attention("session_state",
+                           "Honeytoken scan incomplete: no member starts until a "
+                           "scan completes", out["why"])
+        else:
+            _ht.mark_run()
+    except Exception as exc:
+        # A scan that cannot run holds this tick and is not marked as run, so
+        # the next tick tries again; a person is told, once per failing tick.
+        why = f"{type(exc).__name__}: {str(exc)[:160]}"
+        _attention("session_state",
+                   "Honeytoken scan failed: no member starts until it runs",
+                   why)
+        return {"ran": True, "held": True, "complete": False, "error": why,
+                "why": "the honeytoken scan could not run: " + why}
+    return out
 
 
 def tick(*, start_tasks: bool = True) -> dict:
@@ -321,6 +636,10 @@ def tick(*, start_tasks: bool = True) -> dict:
 
 def _tick(start_tasks: bool) -> dict:
     did: dict = {"runs": {}, "stopped": None}
+    # A real run's HOME and code copies that a killed harness left behind.
+    swept = wave._sweep_real_runs()
+    if swept:
+        did["swept"] = swept
     st = _load()
     lim = _limits()
     flag = _flag()
@@ -330,22 +649,59 @@ def _tick(start_tasks: bool) -> dict:
         did["held"] = flag.read_text().strip()
         return did
     why = outside_envelope()
-    st["outside"] = (st.get("outside", 0) + 1) if why else 0
-    if st["outside"] >= 2:
-        did["stopped"] = emergency_stop(f"the host left the envelope on two ticks: {why}")
-        _save(st)
-        return did
     members = wave.live_members()
+    trees = {f"{m['run']}/{m['id']}:{m['pid']}": _children(int(m["pid"])) for m in members}
+    # Sampled on every tick, so the tick that decides a stop has the CPU the
+    # swarm and the host used over the interval just before it.
+    share = own_cpu_share(st, trees)
+    st["outside"] = (st.get("outside", 0) + 1) if why else 0
+    if not why:
+        st.pop("host_busy", None)
+    if st["outside"] >= 2:
+        spared = _spared_by_share(why, share, lim)
+        if not spared:
+            st.pop("host_busy", None)
+            did["stopped"] = emergency_stop(f"the host left the envelope on two ticks: {why}",
+                                            by=wave.STOPPED_BY_THE_HOST_GUARD)
+            _save(st)
+            return did
+        # Said once per episode, not every tick: the item stays until the
+        # host is back inside the envelope.
+        if not st.get("host_busy"):
+            _attention("session_state", "Swarm host busy with other work: not stopped",
+                       spared)
+            st["host_busy"] = {"since": _now(), "why": spared}
+        did["host_busy"] = spared
     mine: set = set()
-    for m in members:
-        mine |= _children(int(m["pid"]))
+    for pids in trees.values():
+        mine |= pids
     loud = listeners_beyond_loopback(mine) if mine else []
     if loud:
         did["stopped"] = emergency_stop("a member's process listens beyond the loopback: "
-                                        + "; ".join(loud[:3]))
+                                        + "; ".join(loud[:3]),
+                                        by="the loopback check")
         _save(st)
         return did
     did["autoscale"] = _size_it(lim, members, why)
+    # The honeytoken scan, at most once an hour (``due`` is one stat when it
+    # is not time). A hit is a credential that left the store into a record a
+    # person or a stranger can read, which is the invariant this whole
+    # package is about -- so it holds every wave, through the same stop the
+    # envelope and the loopback check use, rather than only reporting.
+    did["honeytoken"] = _honeytoken()
+    if did["honeytoken"].get("held"):
+        # Nothing is started in the tick that found a hit. ``emergency_stop``
+        # has already stopped the live members and written the flag the NEXT
+        # tick refuses on, but this tick would otherwise go on to drain
+        # resumes, start queued tasks and advance stages -- launching new
+        # members under an emergency stop, in the same pass that declared it
+        # (measured 2026-12-05: a hit tick started a queued task).
+        _save(st)
+        return did
+    # The per-model caps, decided from the same evidence and in the same
+    # pass: ``start`` reads them when it picks the next task, so a decision
+    # is a size for the models it names and not a number in a file.
+    did["capacity"] = _capacity_it(members, why)
     # The model holds are computed BEFORE any start this tick does: a hold
     # the last tick's failures earned must gate this tick's launches, and the
     # holds live in the tick's state, so a restarted tick inherits them.
@@ -400,8 +756,42 @@ def _tick(start_tasks: bool) -> dict:
     # deduplicated it forever.
     did["stalls"] = raise_stalls(found, st.setdefault("stalls", {}))
     did["friction"] = _ledger(lim)
+    did["rework"] = _rework_wave_starts()
     _save(st)
     return did
+
+
+def _rework_wave_starts() -> list[dict]:
+    """Start the rework wave a recorded REWORK verdict asks for, once.
+
+    The tick is the consumer that makes the operator's recipe automatic: a
+    review-findings record under ``<waves_root>/reviews/`` whose verdicts
+    hold a REWORK starts its wave on the tick that notices it, and a
+    second tick starts nothing more (``rework.start_from_record`` is
+    idempotent -- the attempt count it already recorded answers "started").
+    A rework that cannot be composed is reported, never raised: a record
+    with a bad shape must not stop the tick's other work.
+    """
+    from . import rework
+    started: list[dict] = []
+    try:
+        pending = rework.pending_verdicts()
+    except Exception as exc:  # noqa: BLE001 -- the tick's other work goes on
+        return [{"error": f"review records unreadable: {str(exc)[:200]}"}]
+    if not pending:
+        return started
+    try:
+        repo = rework.tick_repo()
+    except rework.RecordError as exc:
+        return [{"pr": rec.get("pr"), "error": str(exc)[:200]} for rec in pending]
+    for rec in pending:
+        try:
+            started.append(rework.start_from_record(
+                rework._rework_run(rec["pr"]), rec, repo=repo))
+        except Exception as exc:  # noqa: BLE001 -- one record never stops the tick
+            started.append({"pr": rec.get("pr") if isinstance(rec, dict) else None,
+                            "error": str(exc)[:200]})
+    return started
 
 
 def _size_it(lim: dict, members: list[dict], outside: str = "") -> dict:
@@ -419,6 +809,25 @@ def _size_it(lim: dict, members: list[dict], outside: str = "") -> dict:
         return autoscale.step(lim, outside=outside,
                               live=members, host=host_readings(), now=_now())
     except Exception as exc:      # a size must never stop the tick's real work
+        return {"decision": "error", "error": f"{type(exc).__name__}: {str(exc)[:160]}"}
+
+
+def _capacity_it(members: list[dict], outside: str = "") -> dict:
+    """Decide each model's cap from what that model's members measured.
+
+    Called once per tick beside the swarm-wide size, on the same evidence and
+    with the same guarantee: a decision must never stop the tick's real work.
+    While the host is outside the envelope the caps are held -- a smaller
+    swarm is not the answer to a host problem, and lowering them there would
+    charge the models for the host's load. With ``agent.swarm.capacity``
+    unset this is one dict and no work.
+    """
+    if outside:
+        return {"decision": "hold", "why": f"the host is outside the envelope ({outside})"}
+    from . import capacity
+    try:
+        return capacity.decide(live=members, now=_now())
+    except Exception as exc:
         return {"decision": "error", "error": f"{type(exc).__name__}: {str(exc)[:160]}"}
 
 
@@ -499,12 +908,15 @@ def find_stalls(lim: dict | None = None, now: float | None = None) -> list[dict]
             if marker.exists():
                 try:
                     who = int(marker.read_text().strip())
-                    age = (now - marker.stat().st_mtime) / 60
+                    written = marker.stat().st_mtime
+                    age = (now - written) / 60
                 except (OSError, ValueError):
                     out.append({**at, "kind": "realrun", "min": 0,
                                 "why": "its real run's marker cannot be read"})
                     continue
-                if not wave.alive(who):
+                # A process that began after the marker was written did not
+                # write it: the starter's pid was handed out again.
+                if not (wave.alive(who) and wave.began_by(who, written)):
                     out.append({**at, "kind": "realrun", "min": round(age),
                                 "why": "its real run's marker is held by a process "
                                        "that is gone"})
@@ -512,7 +924,7 @@ def find_stalls(lim: dict | None = None, now: float | None = None) -> list[dict]
                     out.append({**at, "kind": "realrun", "min": round(age),
                                 "why": "a real run older than its ceiling"})
                 continue
-            if not wave.alive(a["pid"]):
+            if not wave.member_alive(a):
                 # "Ended with nothing done by its stage" presupposes that a
                 # stage of OURS owns the member. Every other action this tick
                 # takes is guarded the same way (see the start block below):
@@ -548,7 +960,29 @@ def find_stalls(lim: dict | None = None, now: float | None = None) -> list[dict]
             if isinstance(started, (int, float)) and started > last:
                 last = float(started)
             idle = (now - last) / 60
-            if idle >= float(lim["stall_silent_min"]):
+            # A member whose log is still EMPTY has not reached a turn yet: its
+            # start-up is still going, and that is not a silent answer (a
+            # stalled model turn). The two get different budgets and different
+            # names -- an import that took a minute was reported as a silent
+            # ANSWER (measured 2026-12-04: 8 member logs hung in `import
+            # numpy`). Its own budget is checked on its own, not behind the
+            # silent one: a start that hangs is named after stall_start_min,
+            # not after stall_silent_min. A start still within its budget is
+            # not a stall and raises nothing.
+            #
+            # "Empty" and not "no session line": the agent writes its start-up
+            # notices (a refused permission, a retry banner) before the session
+            # line, so a log with content has said where it is, and a member
+            # killed from outside is the outside-kill case the stage owns --
+            # not a start-up.
+            if wave.log_is_empty(a["log"]):
+                up_min = ((now - float(started)) / 60
+                          if isinstance(started, (int, float)) else idle)
+                if up_min >= float(lim["stall_start_min"]):
+                    out.append({**at, "kind": "start-hung", "min": round(up_min),
+                                "why": "still starting: its log is empty and its "
+                                       "start-up budget is spent"})
+            elif idle >= float(lim["stall_silent_min"]):
                 out.append({**at, "kind": "silent", "min": round(idle),
                             "why": "alive, nothing written to its log"})
     return out
@@ -608,7 +1042,7 @@ def _member_scan(now: float) -> list[dict]:
                 mtime = None
             rows.append({"run": run, "id": tid,
                          "model": str((a.get("task") or {}).get("model") or ""),
-                         "alive": wave.alive(a["pid"]),
+                         "alive": wave.member_alive(a),
                          "final": (d / f"{tid}.final").exists(),
                          "mtime": mtime,
                          "res": wave._last_result(log)})
