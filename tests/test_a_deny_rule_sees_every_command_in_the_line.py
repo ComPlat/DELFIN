@@ -230,9 +230,49 @@ def test_a_shell_script_is_read_line_by_line(perms):
 ])
 def test_the_rule_answers_in_bounded_time(perms, cmd):
     """The widened git-option group first read ``--a`` two ways and took
-    seconds per added token; one such line hung the gate."""
+    seconds per added token; one such line hung the gate.
+
+    A generous absolute ceiling, not a tight one: the property is that the
+    rule does not hang on an adversarial line, and the same rule takes 26 ms
+    on an idle host and 1.8 s on a loaded CI runner for the same input
+    (measured: ``nohup`` + 100000 spaces, 2 calls, 0.17 s here).  A 1.0 s
+    budget measured the runner.  ``test_the_rule_scales_with_the_line`` is
+    the part that would catch the backtracking this fixture exists for.
+    """
     import time
     t0 = time.monotonic()
     perms.matches_bash_deny(cmd)
     perms.matches_bash_deny("echo\n" + cmd)
-    assert time.monotonic() - t0 < 1.0
+    assert time.monotonic() - t0 < 10.0, (
+        'the rule did not finish on an adversarial line in ten seconds')
+
+
+def test_the_rule_scales_with_the_line(perms):
+    """Linear in the length of the line, which is the property that hung.
+
+    The regression this guards was super-linear: the git-option group read
+    one ``--a`` two ways, so cost grew with the product of the option count
+    and the token count.  A ratio catches that on any machine, where an
+    absolute budget catches only the machine it was measured on.
+
+    Measured here: two calls at 20000 and 40000 spaces take 45 ms and 86 ms
+    (ratio 1.9), and at 80000, 167 ms.  The bound is 3.0 for a doubling, so
+    an idle host at 2.0 and a loaded one at ~2.5 both pass and quadratic
+    (4.0) does not.
+    """
+    import time
+
+    def cost(spaces):
+        cmd = 'nohup' + ' ' * spaces + 'x'
+        started = time.monotonic()
+        perms.matches_bash_deny(cmd)
+        perms.matches_bash_deny('echo\n' + cmd)
+        return time.monotonic() - started
+
+    cost(20000)                       # warm: first call imports and compiles
+    small, large = cost(40000), cost(80000)
+    assert small > 0.0 and large > 0.0
+    assert large / small < 3.0, (
+        'doubling the line took %.1fx the time (%.1f ms -> %.1f ms): the '
+        'rule is not linear in the line' % (large / small, small * 1e3,
+                                            large * 1e3))
