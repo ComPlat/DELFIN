@@ -13,7 +13,7 @@ scripts of its own around DELFIN's internals:
   wave_tick                                           one pass now
   wave_emergency_stop, wave_clear_stop                the brake
   wave_friction                                       what the members ran into
-  wave_capacity                                       per model: live, calls, stalls, refused share, give-ups
+  wave_capacity                                       per model: live, cap, refused share, give-ups
   wave_land                                           checked, reviewed, opened as a PR
   wave_guard_install, wave_guard_remove               the tick as a service or schedule
 
@@ -229,7 +229,7 @@ def h_friction(runs: list | None = None, top: int = 30) -> str:
 
 
 def h_capacity() -> str:
-    """Per model: live, cap, calls, stalls, refused share, give-ups, why."""
+    """Per model: live, cap, refused share, give-ups, last decision."""
     def view():
         from . import capacity
         got = capacity.view()

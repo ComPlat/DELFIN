@@ -167,7 +167,7 @@ def collect(run_names: list[str] | None = None) -> list[dict]:
             # the member's worktree and are read through member_files.
             sources = [(lambda p=Path(a["log"]): p.read_text(errors="replace"), "member")]
             sources += [(lambda rel=rel: member_files.read_text(wt, rel),
-                         _SRC_REALRUN + Path(rel).stem)
+                         "realrun:" + Path(rel).stem)
                         for rel in member_files.list_files(wt, "scratch/realrun", "*.jsonl")]
             for read, src in sources:
                 try:
@@ -227,12 +227,6 @@ def report(run_names: list[str] | None = None, top: int = 30) -> dict:
 #: ``member``; the ledger adds the member, because a line that only says
 #: "member" cannot be traced back to the log it came from.
 _SRC = "member:"
-
-#: The prefix of a REAL-RUN probe's log, which the sweep reads beside the
-#: member's own (``_sources``). A consumer that judges a model from saturation
-#: evidence has to tell the two apart: a probe runs a member against a failure
-#: on purpose, so its lines measure the test, not the model.
-_SRC_REALRUN = "realrun:"
 
 #: How many ledger lines the once-an-hour report keeps. Each line is one
 #: friction record (a few hundred bytes); 50k lines is a few MB, which holds
@@ -294,7 +288,7 @@ def _sources(run: str, tid: str, a: dict) -> list[tuple[Path, str]]:
         # Through member_files: no link below the member's tree is followed
         # (a linked scratch/realrun listed a harness directory, 2026-11-29).
         from . import member_files
-        out += [(wt / rel, _SRC_REALRUN + Path(rel).stem)
+        out += [(wt / rel, "realrun:" + Path(rel).stem)
                 for rel in member_files.list_files(wt, "scratch/realrun", "*.jsonl")]
     return out
 

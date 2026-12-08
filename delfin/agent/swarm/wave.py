@@ -955,67 +955,12 @@ def live_members(run_names: Iterable[str] | None = None) -> list[dict]:
     return out
 
 
-def _git(repo: Path, *args: str, cwd: Path | None = None,
-         env: dict | None = None) -> str:
+def _git(repo: Path, *args: str, cwd: Path | None = None) -> str:
     """git through ``safe_git``: a member's worktree is the member's to write,
     and a program its repository configuration named would run here, outside
-    the member's cage, with the person's rights. *env* adds to safe_git's
-    cleaned environment (``LC_ALL=C`` for a message that is matched)."""
+    the member's cage, with the person's rights."""
     from delfin.agent import safe_git
-    if env is None:
-        return safe_git.check_output(list(args), str(cwd or repo)).strip()
-    r = safe_git.run(list(args), str(cwd or repo), env=env)
-    if r.returncode == safe_git.MISSING:
-        raise FileNotFoundError(r.stderr)
-    if r.returncode != 0:
-        raise subprocess.CalledProcessError(r.returncode, r.args, r.stdout,
-                                            r.stderr)
-    return r.stdout.strip()
-
-
-#: How often, and how far apart, a git configuration write that met a busy
-#: file is tried again. A running member's cage read-only-binds a stand-in
-#: over the repository's ``.git/config`` (``branch_cage``) for as long as one
-#: caged command runs; on the shared filesystem the host's rename onto that
-#: file then fails with "Device or resource busy". Field case 2026-12-07 (run
-#: gibbs): every start of a queued member failed for 40 minutes while one
-#: member sat in a caged ``sleep 300`` loop.
-_CONFIG_BUSY_TRIES = 6
-_CONFIG_BUSY_PAUSE_S = 5.0
-
-
-def _git_config_set(repo: Path, key: str, value: str, *, cwd: Path | None = None,
-                    worktree: bool = False, sleep=time.sleep) -> None:
-    """Set one git configuration key, writing only when it differs.
-
-    The read comes first: a value already set (``extensions.worktreeConfig``
-    after the first member of a repository) is never rewritten, so a start
-    does not need the shared ``.git/config`` to be writable at all. A write
-    that meets a busy file is tried again ``_CONFIG_BUSY_TRIES`` times; any
-    other failure, and the last busy one, raise as before.
-
-    The read names the scope it writes (``--local`` or ``--worktree``): an
-    unscoped ``--get`` also answers from ``/etc/gitconfig`` and
-    ``~/.gitconfig``, so a global ``extensions.worktreeConfig = true`` made
-    the write look done while the repository never got the key, and the
-    next ``--worktree`` write failed. The write runs with ``LC_ALL=C`` so
-    the busy message is matched in git's own English on every host."""
-    scope = ["--worktree"] if worktree else ["--local"]
-    try:
-        if _git(repo, "config", *scope, "--get", key, cwd=cwd) == value:
-            return
-    except subprocess.CalledProcessError:
-        pass                                  # unset: git exits 1 on a missing key
-    for attempt in range(_CONFIG_BUSY_TRIES):
-        try:
-            _git(repo, "config", *scope, key, value, cwd=cwd,
-                 env={"LC_ALL": "C"})
-            return
-        except subprocess.CalledProcessError as exc:
-            said = f"{exc.stderr or ''}{exc.output or ''}".lower()
-            if "resource busy" not in said or attempt == _CONFIG_BUSY_TRIES - 1:
-                raise
-            sleep(_CONFIG_BUSY_PAUSE_S)
+    return safe_git.check_output(list(args), str(cwd or repo)).strip()
 
 
 def deny_patterns(repo: Path, cfg: dict | None = None) -> list[str]:
@@ -1268,8 +1213,8 @@ def _launch(run: str, task: dict, repo: Path, session: str = "") -> dict:
         _git(repo, "worktree", "add", "-q", "-b", branch, str(wt), str(task.get("base") or "origin/main"))
     # A member commits; its push goes nowhere (the cage holds no credential
     # either): the orchestrator reviews the branch and pushes it.
-    _git_config_set(repo, "extensions.worktreeConfig", "true")
-    _git_config_set(repo, "remote.origin.pushurl", _PUSH_NOWHERE, cwd=wt, worktree=True)
+    _git(repo, "config", "extensions.worktreeConfig", "true")
+    _git(repo, "config", "--worktree", "remote.origin.pushurl", _PUSH_NOWHERE, cwd=wt)
     from . import member_files
     for src in task.get("attach") or []:
         p = Path(src).expanduser()
@@ -1458,39 +1403,6 @@ def _sweep_real_runs() -> list:
         return []
 
 
-def _merged_task_list(d: Path, tasks: list[dict], agents: dict) -> list[dict]:
-    """The run's task list after a start with *tasks*.
-
-    A start of a run that already has a list ADDS to it instead of replacing
-    it: the tick, ``status`` and the stages read ``tasks.json`` as the whole
-    run, so a start with one new task used to drop every other task from the
-    run's view while their members kept running (field case 2026-12-07, run
-    gibbs: ``status`` showed 1 of 6 members). A task the run already has is
-    replaced by the new definition only while it has not started; a started
-    task keeps the definition its member was started with."""
-    try:
-        current = json.loads((d / "tasks.json").read_text())
-    except FileNotFoundError:
-        return list(tasks)                    # a new run: nothing to keep
-    except (OSError, ValueError) as exc:
-        # An unreadable list is not an empty one: replacing it would drop
-        # every task the run already has -- the loss this function exists
-        # to prevent.
-        raise WaveError(f"run {d.name}: tasks.json cannot be read "
-                        f"({type(exc).__name__}); repair it before starting "
-                        "more tasks") from None
-    given = {t["id"]: t for t in tasks}
-    merged = [given[t["id"]] if t["id"] in given and t["id"] not in agents else t
-              for t in current]
-    have = {t["id"] for t in merged}
-    return merged + [t for t in tasks if t["id"] not in have]
-
-
-def _write_task_list(d: Path, tasks: list[dict]) -> None:
-    from ..state_file import write_json_atomic
-    write_json_atomic(d / "tasks.json", tasks, mode=0o644, indent=1)
-
-
 def start(run: str, tasks: list[dict], repo: str | Path, *, parallel: int | None = None,
           wait: bool = True, poll_s: float = 30.0) -> dict:
     """Start the run's tasks as they become ready, at most ``parallel`` at a
@@ -1519,9 +1431,9 @@ def start(run: str, tasks: list[dict], repo: str | Path, *, parallel: int | None
         record_harness = refresh_harness(cfg)        # a new run: the harness on main
     else:
         record_harness = None
+    (d / "tasks.json").write_text(json.dumps(tasks, indent=1))
     with _state_lock(run):
         st = load_state(run)
-        _write_task_list(d, _merged_task_list(d, tasks, st["agents"]))
         st.setdefault("repo", str(repo))
         # The run keeps its limit: the tick starts the rest of the queue
         # with no limit of its own, and used the default (2026-11-24).
@@ -1664,21 +1576,19 @@ def add_tasks(run: str, tasks: list[dict]) -> dict:
     after the reviewers). An id the run already has is refused; the tick
     starts the new tasks when they are ready."""
     d = run_dir(run)
-    # Read, check and write under the one lock ``start`` holds too: read
-    # outside it, a concurrent start's write between the read and this
-    # write was lost.
+    try:
+        current = json.loads((d / "tasks.json").read_text())
+    except (OSError, ValueError):
+        raise WaveError(f"run {run} has no task list; start it first")
+    known = {t["id"] for t in current}
+    clash = sorted(known & {str(t.get("id")) for t in tasks if isinstance(t, dict)})
+    if clash:
+        raise WaveError(f"run {run} already has tasks {', '.join(clash)}")
+    merged = validate_tasks(current + list(tasks))
     with _state_lock(run):
-        try:
-            current = json.loads((d / "tasks.json").read_text())
-        except (OSError, ValueError):
-            raise WaveError(f"run {run} has no task list; start it first")
-        known = {t["id"] for t in current}
-        clash = sorted(known & {str(t.get("id")) for t in tasks
-                                if isinstance(t, dict)})
-        if clash:
-            raise WaveError(f"run {run} already has tasks {', '.join(clash)}")
-        merged = validate_tasks(current + list(tasks))
-        _write_task_list(d, merged)
+        tmp = d / "tasks.json.tmp"
+        tmp.write_text(json.dumps(merged, indent=1))
+        os.replace(tmp, d / "tasks.json")
     for t in tasks:
         record(run, "task_added", t["id"])
     return {"run": run, "added": [t["id"] for t in tasks], "tasks": len(merged)}

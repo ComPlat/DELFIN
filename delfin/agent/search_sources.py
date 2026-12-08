@@ -67,6 +67,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import contextvars
+import hashlib
 import json
 import math
 import os
@@ -76,7 +77,9 @@ import time
 import urllib.parse
 import zlib
 from collections.abc import Callable
+from pathlib import Path
 
+from . import state_paths
 from .bug_report import RedactionFailed
 from .chat_media import _ELEMENTS as _ELEMENT_TABLE
 from .knowledge_check import _UNITS as _kc_UNITS
@@ -1262,6 +1265,81 @@ DOCS: tuple[tuple[str, str, frozenset], ...] = (
 
 _INDEX_CACHE: dict[str, dict | None] = {}
 _INDEX_LOCK = threading.Lock()
+
+#: How long a manual index kept on disk stays usable. A manual is revised; an
+#: index from a year ago answers with pages that no longer exist.
+_INDEX_DISK_TTL_S = 14 * 24 * 3600.0
+
+#: The whole cache directory's budget. The ORCA manual's ``searchindex.js``
+#: alone is a few megabytes and a shared login home has a quota, so the
+#: directory is bounded rather than allowed to grow with every manual.
+_INDEX_DISK_MAX_BYTES = 64 * 1024 * 1024
+
+
+def _index_cache_dir() -> Path:
+    """Where a manual's downloaded index is kept between agent processes.
+
+    Under the user's state tree, so everything that already redirects or
+    sweeps ``state_paths.state_root()`` reaches this cache too, and so a
+    cache file is owner-only like the rest of that tree.
+    """
+    return state_paths.state_root() / "cache" / "manual_index"
+
+
+def _index_disk_path(base: str) -> Path:
+    """The cache file of one manual, named by the manual's base URL.
+
+    A hash and not the URL itself: a base can carry a path with ``/`` and
+    ``:`` in it, which is not a filename on every filesystem DELFIN runs on.
+    """
+    stem = hashlib.sha256(base.encode("utf-8")).hexdigest()[:32]
+    return _index_cache_dir() / f"{stem}.json"
+
+
+def _parse_index(text: str) -> dict | None:
+    """A Sphinx index from a ``Search.setIndex({...})`` body, or None.
+
+    One parser for the two ways an index arrives -- downloaded just now, or
+    read from the disk cache -- so a body can never be accepted by one path
+    and rejected by the other.
+    """
+    try:
+        return json.loads(text[text.index("(") + 1: text.rindex(")")])
+    except (ValueError, TypeError):
+        return None
+
+
+def _prune_index_disk() -> None:
+    """Drop the least recently used index files while the cache is over budget.
+
+    Least recently USED, not oldest written: a manual asked every day is a
+    live index and is not dropped in favour of one downloaded once in
+    September. Failing to prune is not a reason to lose the index just
+    fetched, so nothing here raises.
+    """
+    try:
+        files = [p for p in _index_cache_dir().glob("*.json") if p.is_file()]
+    except OSError:
+        return
+    sized: list[tuple[float, int, Path]] = []
+    total = 0
+    for path in files:
+        try:
+            st = path.stat()
+        except OSError:
+            continue
+        sized.append((st.st_mtime, st.st_size, path))
+        total += st.st_size
+    if total <= _INDEX_DISK_MAX_BYTES:
+        return
+    for _mtime, size, path in sorted(sized):
+        try:
+            path.unlink()
+        except OSError:
+            continue
+        total -= size
+        if total <= _INDEX_DISK_MAX_BYTES:
+            break
 # The cap on a manual's search index lives in web_tools, which downloads it
 # (``_fetch_index``): one number, read by the reader and by the parser, so a
 # body can never be fetched under one limit and accepted under another.
@@ -1348,22 +1426,62 @@ def _stems(word: str) -> list[str]:
     return stem_forms(word)
 
 
+def _read_index_file(path: Path) -> dict | None:
+    """The index kept in *path*, or None when it is absent, stale or unreadable."""
+    try:
+        if time.time() - path.stat().st_mtime > _INDEX_DISK_TTL_S:
+            return None
+        return _parse_index(path.read_text(encoding="utf-8", errors="replace"))
+    except OSError:
+        return None
+
+
 def _load_index(base: str, fetch: Callable, timeout_s: float) -> dict | None:
+    """A manual's search index, from memory, from the disk, or downloaded.
+
+    Kept on disk as well as in memory (measured 2026-12-08): the in-memory
+    dict lived as long as one agent process, so every new session -- DELFIN
+    starts one per turn -- downloaded every manual's multi-megabyte index
+    again. What is cached is the INDEX the manual publishes, never a question
+    and never an answer, so the privacy rule is untouched: the only thing
+    that reaches the host is the index URL, which is the same every time.
+
+    A failure is not an answer: nothing is written when the fetch raised, when
+    the body is over ``_INDEX_MAX_BYTES`` or when it does not parse.
+    """
     with _INDEX_LOCK:
         if base in _INDEX_CACHE:
             return _INDEX_CACHE[base]
-    index = None
+    path = _index_disk_path(base)
+    index = _read_index_file(path)
+    if index is not None:
+        # It was just used, and the budget drops the least recently used.
+        try:
+            os.utime(path, None)
+        except OSError:
+            pass
+        with _INDEX_LOCK:
+            _INDEX_CACHE[base] = index
+        return index
     try:
         body = fetch(base + "searchindex.js", timeout_s)[0]
-        if len(body) <= _INDEX_MAX_BYTES:
-            text = body.decode("utf-8", errors="replace")
-            index = json.loads(text[text.index("(") + 1: text.rindex(")")])
     except Exception:
-        index = None
+        return None
+    if len(body) > _INDEX_MAX_BYTES:
+        return None
+    text = body.decode("utf-8", errors="replace")
+    index = _parse_index(text)
+    if index is None:
+        return None
+    try:
+        state_paths.write_text_atomic(path, text)
+        _prune_index_disk()
+    except OSError:
+        # A cache that cannot be written is a slower next session, not a
+        # search that fails.
+        pass
     with _INDEX_LOCK:
-        # A failure is not cached: the next search may reach the manual.
-        if index is not None:
-            _INDEX_CACHE[base] = index
+        _INDEX_CACHE[base] = index
     return index
 
 
@@ -1802,12 +1920,18 @@ def stackexchange_search(query: str, site: str, fetch: Callable,
             continue
         answered = "answered" if item.get("is_answered") else "unanswered"
         tags = ", ".join(item.get("tags") or [])[:120]
-        hits.append({"title": title, "url": link,
-                     "snippet": f"{site}: {answered}, score {item.get('score', 0)}"
-                                + (f"; tags: {tags}" if tags else ""),
-                     "source": f"stackexchange:{site}",
-                     "_quality": (1.0 if item.get("is_answered") else 0.0)
-                     + min(2.0, max(0, int(item.get("score") or 0)) / 10)})
+        hit = {"title": title, "url": link,
+               "snippet": f"{site}: {answered}, score {item.get('score', 0)}"
+                          + (f"; tags: {tags}" if tags else ""),
+               "source": f"stackexchange:{site}",
+               "_quality": (1.0 if item.get("is_answered") else 0.0)
+               + min(2.0, max(0, int(item.get("score") or 0)) / 10)}
+        # The day the API states the question was asked or last active.
+        stamp = (_day_stamp(item.get("last_activity_date"))
+                 or _day_stamp(item.get("creation_date")))
+        if stamp:
+            hit["date"] = stamp
+        hits.append(hit)
     return hits
 
 
@@ -1826,10 +1950,17 @@ def github_search(query: str, fetch: Callable, timeout_s: float,
         if not name or not link.startswith("https://github.com/"):
             continue
         desc = str(repo.get("description") or "").strip()
-        hits.append({"title": name, "url": link,
-                     "snippet": (desc[:220] + f" ({repo.get('stargazers_count', 0)} stars)").strip(),
-                     "source": "github",
-                     "_quality": min(2.0, math.log10(1 + int(repo.get("stargazers_count") or 0)) / 2)})
+        hit = {"title": name, "url": link,
+               "snippet": (desc[:220] + f" ({repo.get('stargazers_count', 0)} stars)").strip(),
+               "source": "github",
+               "_quality": min(2.0, math.log10(1 + int(repo.get("stargazers_count") or 0)) / 2)}
+        # The day the API says it last changed: a repository answer from 2019
+        # is a different answer from one updated last week. The day, not the
+        # second, because that is the precision the stamp supports here.
+        stamp = _day_stamp(repo.get("updated_at"))
+        if stamp:
+            hit["date"] = stamp
+        hits.append(hit)
     return hits
 
 
@@ -1860,12 +1991,20 @@ def github_issue_search(query: str, fetch: Callable, timeout_s: float,
         state = str(item.get("state") or "")
         comments = int(item.get("comments") or 0)
         body = str(item.get("body") or "")[:200]
-        hits.append({"title": title[:200], "url": link,
-                     "snippet": (f"{repo}: {state}, {comments} comments"
-                                 + (f"; {body}" if body else ""))[:300],
-                     "source": "github:issues",
-                     "_quality": (1.0 if state == "closed" else 0.0)
-                     + min(2.0, comments / 5)})
+        hit = {"title": title[:200], "url": link,
+               "snippet": (f"{repo}: {state}, {comments} comments"
+                           + (f"; {body}" if body else ""))[:300],
+               "source": "github:issues",
+               "_quality": (1.0 if state == "closed" else 0.0)
+               + min(2.0, comments / 5)}
+        # An issue's own stamps: the day it was last touched when the API
+        # says, else the day it was opened. Its answer to an error message is
+        # worth more when someone hit it recently.
+        stamp = (_day_stamp(item.get("updated_at"))
+                 or _day_stamp(item.get("created_at")))
+        if stamp:
+            hit["date"] = stamp
+        hits.append(hit)
     return hits
 
 
@@ -1946,7 +2085,8 @@ def code_question(query: str) -> bool:
 
 def gather(query: str, fetch: Callable, timeout_for: Callable[[], float | None],
            max_results: int = 8, extra: dict | None = None,
-           always: list[dict] | None = None) -> dict[str, list[dict]]:
+           always: list[dict] | None = None,
+           metadata: dict | None = None) -> dict[str, list[dict]]:
     """Ask every source that fits *query* at once; {source: hits}.
 
     ``timeout_for()`` gives each request what is left of the search's time
@@ -1955,6 +2095,12 @@ def gather(query: str, fetch: Callable, timeout_for: Callable[[], float | None],
     whole search shares. ``always`` are hits already found (DELFIN's own
     documentation, read from disk) which are returned under their own key
     whatever the network does.
+
+    ``metadata``, when given, receives ``sources_asked`` (every source that
+    was started) and ``sources_failed`` ({source: kind of failure}). It is an
+    out-parameter and not a second return value: what a caller receives here
+    is the hits, and changing that would change the question every existing
+    caller asks.
     """
     qterms = set(terms(query))
     jobs: dict[str, Callable[[float], list[dict]]] = {}
@@ -2032,15 +2178,29 @@ def gather(query: str, fetch: Callable, timeout_for: Callable[[], float | None],
     jobs.update(extra or {})
 
     results: dict[str, list[dict]] = {}
+    #: Every source that was actually started, and every one of those that
+    #: FAILED -- named, never folded into an empty result. A source that raised
+    #: and a source that found nothing both answer ``[]``, and that is the
+    #: difference between "the literature has nothing" and "OpenAlex could not
+    #: be reached". ``_accounting`` hands both to the caller.
+    asked: list[str] = []
+    failed: dict[str, str] = {}
     lock = threading.Lock()
 
     def run(name: str, job: Callable[[float], list[dict]]) -> None:
         t = timeout_for()
         if t is None:
             return
+        with lock:
+            asked.append(name)
         try:
             hits = job(t) or []
-        except Exception:
+        except Exception as exc:
+            # The KIND is said, the message is not: an exception's text can
+            # carry a host, a path or an account name and this reaches the
+            # model and the transcript.
+            with lock:
+                failed[name] = _failure_kind(exc)
             hits = []
         with lock:
             results[name] = hits
@@ -2079,7 +2239,21 @@ def gather(query: str, fetch: Callable, timeout_for: Callable[[], float | None],
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
     with lock:
-        return {k: v for k, v in dict(results).items() if v}
+        # The accounting is kept on the returned dict rather than added as a
+        # second return value, which would have changed what every existing
+        # caller of ``gather`` receives. ``_ss_accounting`` reads it back.
+        #
+        # It is MERGED, not replaced: a caller may already have named a source
+        # it asked outside this pool (a reader that reports its own failure, a
+        # manual merged in afterwards), and overwriting the dict here would
+        # throw those names away -- which is how a failing OpenAlex read as an
+        # empty answer again.
+        found = {k: v for k, v in dict(results).items() if v}
+        if metadata is not None:
+            known = metadata.setdefault("sources_asked", [])
+            known.extend(n for n in asked if n not in known)
+            metadata.setdefault("sources_failed", {}).update(failed)
+        return found
 
 
 #: How much a source's kind of answer is worth before its words are counted.
@@ -2107,6 +2281,31 @@ def _prior(source: str) -> float:
     return _PRIOR.get(source.split(":", 1)[0], 0.0)
 
 
+def _doi_key(url: str) -> str:
+    """The DOI a hit's URL resolves, normalised, or "" when it holds none.
+
+    Two indexes describe one paper with two URLs -- OpenAlex answers with the
+    DOI as the registrar spells it, Crossref with the lower-case form, a
+    publisher or a Wikipedia citation with ``dx.doi.org`` or ``http``. A DOI
+    is case-insensitive, so all of those name ONE document, and ``rank``
+    (which de-duplicates by URL) served the same work two or three times.
+
+    The rule for what a DOI is lives in ``source_apis``; this only takes the
+    last path segment and hands it there, the way ``doi_in`` already does.
+    """
+    text = str(url or "").strip()
+    parsed = urllib.parse.urlparse(text if "//" in text else "https://" + text)
+    host = parsed.hostname or ""
+    if host not in ("doi.org", "dx.doi.org", "www.doi.org"):
+        return ""
+    try:
+        from .source_apis import _DOI_RE, _normalise_doi
+    except Exception:  # best-effort: without the rule, no de-duplication
+        return ""
+    candidate = _normalise_doi(parsed.path.lstrip("/").rstrip("/"))
+    return candidate if candidate and _DOI_RE.match(candidate) else ""
+
+
 def rank(query: str, hits: list[dict], max_results: int) -> list[dict]:
     """Order *hits* by how much of the question each names (a word in the
     title twice what it counts in the snippet), plus what its source and its
@@ -2114,6 +2313,8 @@ def rank(query: str, hits: list[dict], max_results: int) -> list[dict]:
     index score) are worth.
     Hits naming none of the question are left out; at most half the list
     comes from any one source, so one index cannot crowd out the others.
+    Two hits of one DOI are one hit: the better-ranked one survives whole,
+    keeping its own source, URL and snippet.
 
     A manual hit is scored on the words its index actually matched
     (``_matched``) and not on its snippet: the snippet is generated from those
@@ -2125,11 +2326,20 @@ def rank(query: str, hits: list[dict], max_results: int) -> list[dict]:
     qset = set(qterms)
     scored = []
     seen = set()
+    seen_dois: set[str] = set()
     for i, hit in enumerate(hits):
         url = str(hit.get("url") or "").split("#")[0].rstrip("/")
         if url in seen:
             continue
         seen.add(url)
+        doi = _doi_key(url)
+        if doi:
+            # The highest-ranked spelling was kept when it was scored, and the
+            # list is walked in ranking order, so a later spelling of the same
+            # DOI is the same work arriving twice.
+            if doi in seen_dois:
+                continue
+            seen_dois.add(doi)
         source = str(hit.get("source", ""))
         kind = source.split(":", 1)[0]
         matched = hit.get("_matched")
@@ -2171,6 +2381,44 @@ def rank(query: str, hits: list[dict], max_results: int) -> list[dict]:
             rest.append(hit)
     out = (out + rest)[:max_results]
     return [{k: v for k, v in h.items() if not k.startswith("_")} for h in out]
+
+
+def _failure_kind(exc: BaseException) -> str:
+    """What kind of failure *exc* is, in words that name no host and no path.
+
+    The message is deliberately not used: an exception's text can carry a
+    host, a path or an account name, and this string is shown to the model and
+    kept in the transcript. A source that could not be asked is named, never
+    reported as an empty result.
+    """
+    import urllib.error
+    if isinstance(exc, urllib.error.HTTPError):
+        return f"HTTP error {exc.code}"
+    if isinstance(exc, urllib.error.URLError):
+        return "network error"
+    if isinstance(exc, TimeoutError):
+        return "timeout"
+    if isinstance(exc, (ValueError, json.JSONDecodeError)):
+        return "unreadable answer"
+    return f"error ({type(exc).__name__})"
+
+
+def _day_stamp(value) -> str:
+    """The day an API's timestamp names (``2026-12-01T10:11:12Z`` -> the date).
+
+    GitHub and Stack Exchange both answer with ISO-8601 UTC stamps where only
+    the day is meaningful for a citation, and Stack Exchange's search API
+    gives epoch seconds. A stamp that is missing, malformed or not a string
+    that starts with a date yields "" -- a date is never guessed, because an
+    invented date in a scientific answer is worse than no date.
+    """
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        try:
+            return time.strftime("%Y-%m-%d", time.gmtime(float(value)))
+        except (OverflowError, OSError, ValueError):
+            return ""
+    match = re.match(r"\s*(\d{4}-\d{2}-\d{2})", str(value or ""))
+    return match.group(1) if match else ""
 
 
 def _plain(text: str) -> str:
