@@ -57,6 +57,18 @@ class Redactor:
                 self._lookup_failed = True
         return self._known
 
+    def _spellings(self) -> list[str]:
+        """Every held value as it can appear in a shown text: raw, and as
+        the approval renderer escapes it (``repl_render.visible_escapes``:
+        a backslash becomes two, a TAB ``\\t``). A preview is escaped
+        BEFORE it reaches this redactor, so an exact match on the raw value
+        alone let a held password with a backslash through to the phone.
+        Longest first, so a value inside a longer one is masked whole."""
+        from ..repl_render import visible_escapes
+        spellings = set(self._known)
+        spellings.update(visible_escapes(s) for s in self._known)
+        return sorted(spellings, key=len, reverse=True)
+
     def text(self, text: str) -> str:
         # The lookup must run BEFORE the degraded-window check: if the
         # flag were read first, the one call that hits the failure would
@@ -64,7 +76,7 @@ class Redactor:
         self._known_values()
         if self._lookup_failed:
             return "[redaction failed -- text withheld]"
-        for secret in self._known:
+        for secret in self._spellings():
             if secret in text:
                 text = text.replace(secret, "[redacted:credential]")
         if self._shapes is not None:
