@@ -198,6 +198,14 @@ that printed without a tripwire are marked as such rather than dressed up.
 | `python3 -m pytest -q tests/test_a_dotted_parameter_is_still_a_case.py` (branch) | `5 passed in 1.04s` | `scratch/runs/branch-dotted.txt` |
 | the same file in `scratch/basecopy` | `3 failed, 2 passed in 0.98s` | `scratch/runs/base-dotted.txt` |
 | the named id, branch | `2 passed in 1.02s` | `scratch/runs/branch-phone.txt` |
+| the whole phone file on the **merged tree** (`origin/main` + the bundle's 17 changed files) | `12 passed in 1.64s` | `scratch/runs/merged-phone.txt` |
+
+The merged tree was the one variable I had not isolated: `origin/main` is **not**
+an ancestor of this branch (`git merge-base --is-ancestor origin/main HEAD` →
+no; 69 commits here are not on main), so the duty measures a tree I had never
+run the phone test against. Built it with `git archive origin/main | tar -x` and
+the bundle's own `git diff origin/main...HEAD` file list overlaid: the file is
+healthy there too, twelve cases.
 
 The first four rows were run before I knew the gate would want a file per
 number. Rather than quote them a second time from memory, they say plainly that
