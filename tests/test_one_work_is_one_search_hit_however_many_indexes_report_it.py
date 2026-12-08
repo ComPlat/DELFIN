@@ -88,22 +88,34 @@ def test_the_surviving_hit_keeps_the_first_source_and_its_url():
     assert ranked[0]["snippet"] == "first, Advanced Science, 2018", ranked
 
 
-@pytest.mark.parametrize("spelling", [
-    "https://doi.org/10.1002/advs.201700989",
-    "http://doi.org/10.1002/advs.201700989",
-    "https://dx.doi.org/10.1002/advs.201700989",
-    "https://doi.org/10.1002/ADVS.201700989",
-    "https://doi.org/10.1002/advs.201700989/",
-])
-def test_every_spelling_of_one_doi_is_the_same_work(spelling):
+def test_every_spelling_of_one_doi_is_the_same_work():
     """The spellings a real answer mixes. ``_normalise_doi`` decides them --
     it strips ``dx.``, the scheme, the case and the trailing slash -- so this
-    module does not restate the rule."""
-    a = _hit("Triazatruxene TADF donor", "https://doi.org/10.1002/advs.201700989",
-             "Advanced Science, 2018", "openalex")
-    b = _hit("Triazatruxene TADF donor", spelling, "Crossref, 2018", "crossref")
-    ranked = ss.rank("triazatruxene TADF donor", [a, b], 5)
-    assert len(ranked) == 1, (spelling, ranked)
+    module does not restate the rule.
+
+    One case over all five spellings, not a parametrized case per spelling:
+    the landing duty measures an added test by its bare nodeid, and a
+    parametrized nodeid has no bare case, so it reported this test as one
+    that "did not run" and refused the branch. Every spelling is still
+    asserted, and the first two are the ones dedup on the URL alone already
+    collapses -- they are in the list so the DOI rule is not credited with
+    what the URL rule does.
+    """
+    spellings = [
+        "https://doi.org/10.1002/advs.201700989",
+        "http://doi.org/10.1002/advs.201700989",
+        "https://dx.doi.org/10.1002/advs.201700989",
+        "https://doi.org/10.1002/ADVS.201700989",
+        "https://doi.org/10.1002/advs.201700989/",
+    ]
+    for spelling in spellings:
+        a = _hit("Triazatruxene TADF donor",
+                 "https://doi.org/10.1002/advs.201700989",
+                 "Advanced Science, 2018", "openalex")
+        b = _hit("Triazatruxene TADF donor", spelling, "Crossref, 2018",
+                 "crossref")
+        ranked = ss.rank("triazatruxene TADF donor", [a, b], 5)
+        assert len(ranked) == 1, (spelling, ranked)
 
 
 # -- what must stay apart ---------------------------------------------------
