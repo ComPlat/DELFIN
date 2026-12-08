@@ -55,19 +55,23 @@ COLLAPSED = "true git stash pop"
 @pytest.mark.parametrize("raw, expected", [
     # Every line stays a line.
     ("true\ngit stash pop", ["true", "git stash pop"]),
-    # A carriage return is named, not acted on and not deleted.
-    ("true\rgit stash pop", ["true\\x0dgit stash pop"]),
-    # A tab is kept: it cannot move the cursor to another line.
-    ("true\tgit stash pop", ["true\tgit stash pop"]),
+    # A carriage return is named, not acted on and not deleted. The
+    # spelling is ``\r``: one spelling per character, the same one
+    # ``repl_render.visible_escapes`` gives (a CR is not spelled
+    # ``\x0d`` anywhere else in the tree).
+    ("true\rgit stash pop", ["true\\rgit stash pop"]),
+    # A tab is ESCAPED, not kept raw: one spelling per character, and the
+    # renderer a person reads spells it ``\t``.
+    ("true\tgit stash pop", ["true\\tgit stash pop"]),
     # An ESC sequence is named whole -- the reader sees the colour code.
     ("ok\x1b[31mred\x1b[0m", ["ok\\x1b[31mred\\x1b[0m"]),
     ("ring\x07", ["ring\\x07"]),
     ("nul\x00here", ["nul\\x00here"]),
     # Zero-width: U+200B, U+200C, U+200D, U+FEFF.
-    ("git stash\u200bpop", ["git stash\\u200bpop"]),
-    ("git stash\u200dpop", ["git stash\\u200dpop"]),
+    ("git stash\u200bpop", ["git stash\\u200Bpop"]),
+    ("git stash\u200dpop", ["git stash\\u200Dpop"]),
     # Bidi overrides and isolates: U+202A..U+202E, U+2066..U+2069.
-    ("git \u202estash pop", ["git \\u202estash pop"]),
+    ("git \u202estash pop", ["git \\u202Estash pop"]),
     ("git \u2066stash\u2069 pop", ["git \\u2066stash\\u2069 pop"]),
     # A plain command comes through untouched -- the control case.
     ("pytest -q tests/", ["pytest -q tests/"]),
@@ -134,13 +138,13 @@ def test_the_cli_prompt_shows_both_lines_inside_its_frame():
 
 def test_the_cli_prompt_names_a_control_character_instead_of_dropping_it():
     shown = _cli_prompt("true\rgit stash pop")
-    assert "\\x0d" in shown
+    assert "\\r" in shown
     assert "truegit stash pop" not in shown
 
 
 def test_the_cli_prompt_names_a_bidi_override():
     shown = _cli_prompt("git \u202estash pop")
-    assert "\\u202e" in shown
+    assert "\\u202E" in shown
 
 
 # ---------------------------------------------------------------------------
@@ -160,11 +164,11 @@ def test_the_phone_card_keeps_every_line_and_names_a_control_character():
     assert "$ true" in card and "git stash pop" in card
 
     shown = _card("$ true\rgit stash pop")
-    assert "\\x0d" in shown
+    assert "\\r" in shown
     assert "truegit stash pop" not in shown
 
     block = mr.preview_block({"text": "$ git \u200bstash pop"})
-    assert "\\u200b" in block
+    assert "\\u200B" in block
 
 
 # ---------------------------------------------------------------------------
@@ -235,5 +239,5 @@ def test_the_transcript_row_keeps_the_second_line_visible():
 
 def test_the_transcript_row_names_a_carriage_return():
     row = _transcript_rows("true\rgit stash pop")
-    assert "\\x0d" in row
+    assert "\\r" in row
     assert "truegit stash pop" not in row

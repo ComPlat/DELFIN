@@ -65,7 +65,7 @@ def _preview(req: tc.ConfirmRequest) -> str:
         return "\n".join(command_lines(req.preview or ""))
     except Exception:
         from .. import repl_render as rr
-        return "\n".join(rr.visible_command(req.preview or ""))
+        return rr.visible_escapes(req.preview or "")
 
 
 def _purpose(req: tc.ConfirmRequest) -> str:
@@ -163,6 +163,27 @@ class ProtocolBroker(tc.TerminalConfirmBroker):
         self._waiting_changed()
         return req
 
+    def _is_outward(self, req: tc.ConfirmRequest) -> bool:
+        """True when the request is outward (auto_guard): it publishes or
+        sends something, so the phone is refused and the request stays
+        explicit. Classified from the tool and its raw arguments -- for a
+        shell request ``req.command``, never the rendered preview: the
+        renderer escapes an invisible separator to its spelling, and the
+        spelling carries no whitespace for the outward rules to anchor on,
+        so a TAB between ``git`` and ``push`` would read as not outward.
+        Every request is classified, not only shell commands: an outward
+        tool (``session_message``, ``cluster_submit``, a sending MCP tool)
+        is outward by its name. One classifier, the same rules the guard
+        itself applies; never raises (an error refuses -- fail closed, like
+        ``auto_guard.classify_call``)."""
+        from .. import auto_guard
+        try:
+            verdict = auto_guard.classify_call(
+                req.tool or "bash", dict(req.args or {}))
+            return bool(verdict and verdict.kind in {"outward", "protected"})
+        except Exception:
+            return True
+
     def describe(self, req: tc.ConfirmRequest) -> dict[str, Any]:
         """Everything a window needs to draw and answer ``req``."""
         suggestion = ""
@@ -187,7 +208,16 @@ class ProtocolBroker(tc.TerminalConfirmBroker):
                       # The preview opens with what cannot be undone; the
                       # options above offer nothing that outlives it.
                       "irreversible": (req.kind == tc.CONFIRM
-                                       and req.is_irreversible)},
+                                       and req.is_irreversible),
+                      # Classified from the RAW command, never the rendered
+                      # preview: the renderer escapes an invisible separator
+                      # to its spelling ("\\t"), and the spelling carries no
+                      # whitespace for the outward rules to anchor on, so a
+                      # "git push" separated by a TAB or a NO-BREAK SPACE
+                      # would read as not outward and the phone could
+                      # approve it. One classifier, applied where the raw
+                      # command is in hand.
+                      "outward": self._is_outward(req)},
         }
         if suggestion:
             fields["suggestion"] = suggestion

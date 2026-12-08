@@ -106,15 +106,16 @@ def redact_args(args: dict) -> str:
 
 
 def redact_preview(preview: str) -> str:
-    """Strip control characters, then mask credential-looking lines.
+    """The approval body as the person must see it, then credential lines masked.
 
-    Kept for the callers that hold the preview as TEXT (a window's
-    payload, a log line). A surface that DRAWS the preview asks
-    :func:`command_lines` instead: this one deletes an escape sequence,
-    which is right for storage and wrong for an approval, where the
-    reader has to see that the text contained one.
+    The characters are ESCAPED, not stripped (``repl_render.render_run_command``):
+    a preview shows what a command does, and deleting a carriage return or an
+    ANSI sequence from it is what made ``true`` + CR + a second command read
+    as the single word ``truegit stash pop``. Escaping keeps every line and
+    every invisible character that runs visible to the person deciding.
+    Masking runs afterwards, per line, so a credential is still masked.
     """
-    text = rr.strip_control(str(preview or ""))
+    text = rr.render_run_command(str(preview or ""))
     out = []
     for line in text.splitlines():
         out.append(redact(line))
@@ -140,16 +141,31 @@ def command_lines(preview: str, *, max_lines: int = 0, width: int = 0,
 
 
 def _inline_args(args: dict) -> str:
-    """One-line argument rendering with the same redaction as the JSON form."""
+    """One-line argument rendering with the same redaction as the JSON form.
+
+    The value is ESCAPED before it is joined (``repl_render.visible_escapes``)
+    and not only redacted: the frame prints this line above the body, and a
+    live carriage return in an argument jumped the cursor back to column 0 and
+    overwrote the line being read. The body already escapes its text, so this
+    is the same contract for the line above it.
+    """
     parts = []
     for key, val in (args or {}).items():
         if _CRED_KEY.search(str(key)):
             continue
         if isinstance(val, str):
-            parts.append(f"{key}={redact(val)}")
+            parts.append(f"{key}={rr.visible_escapes(redact(val))}")
         else:
-            parts.append(f"{key}={val!r}")
-    return " ".join(parts) or "{}"
+            # repr already spells a newline or a TAB as an escape; only
+            # what repr leaves raw (a printable zero-width character) is
+            # escaped, so its own backslashes are not doubled.
+            parts.append(
+                f"{key}={rr.visible_escapes(repr(val)).replace(chr(92) * 2, chr(92))}")
+    # The row is ONE line: a newline in an argument would start a row
+    # outside the frame, which is exactly the bug the frame was drawn to
+    # end. ``visible_escapes`` keeps a line break as a line break (right
+    # for a body, wrong for this row), so the break is spelled here.
+    return " ".join(parts).replace("\n", "\\n") or "{}"
 
 
 class Confirm:
@@ -225,23 +241,25 @@ class Confirm:
         # named: this prompt used to print `command=true` and then let
         # the command's own newline start a row outside the frame, so
         # `true\ngit stash pop` showed as the one word `truegit stash pop`.
+        body = redact_preview(preview)
         lines = [f"┌─ {name}"]
         if tool in _WRITE_TOOLS:
             lines.append("│  command:")
             arg_rows = command_lines(redact_args(args), width=96) or ["{}"]
             for ln in arg_rows:
                 lines.append("│    " + ln)
-            body = command_lines(preview)
-            if any(row.strip() for row in body):
+            if body.strip():
                 lines.append("│  diff:")
                 lines.extend(self._diff_lines(body))
         else:
-            arg_rows = command_lines(_inline_args(args), width=96)
-            lines.append("│  command: " + (arg_rows[0] if arg_rows else "{}"))
-            for ln in arg_rows[1:]:
-                lines.append("│            " + ln)
-            for ln in command_lines(preview, max_lines=24, width=96):
-                lines.append("│  " + ln)
+            lines.append("│  command: " + rr.truncate_middle(
+                _inline_args(args), 96))
+            body_lines = body.splitlines()
+            for ln in body_lines[:24]:
+                lines.append("│  " + rr.truncate_middle(ln, 96))
+            # A cut is said, never silent: what is not shown is counted.
+            if len(body_lines) > 24:
+                lines.append(f"│  … {len(body_lines) - 24} more lines")
         keys = ("[y] allow   [n] deny   [s] allow for this session"
                 + (f"   ({int(self.timeout_s)}s)" if self.timeout_s else ""))
         lines.append("└─ " + keys)
