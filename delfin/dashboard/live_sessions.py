@@ -638,14 +638,29 @@ class Transcript:
 
 
 def _tool_line(event: dict) -> str:
+    """One transcript row for a tool call: its name and the argument that
+    matters, with every line of a multi-line command kept.
+
+    This used to flatten the value with ``" ".join(value.split())``, so
+    ``true\\ngit stash pop`` -- the command the person is being asked to
+    approve -- was shown as the single line ``true git stash pop``. The
+    transcript is where a dashboard reader checks the approval against
+    what will run, so it goes through the same funnel as the dialog
+    (``cli_approve.command_lines``): real lines, and a control or
+    invisible character named instead of acted on. ``max_lines`` keeps
+    a row tall enough to read; the count says what is above it.
+    """
     name = str(event.get("name") or "tool")
     args = event.get("input") or {}
     if isinstance(args, dict):
         for key in ("command", "path", "file_path", "pattern", "query", "url", "description"):
             value = args.get(key)
             if isinstance(value, str) and value.strip():
-                first = " ".join(value.split())
-                return f"{name}  {first[:120]}"
+                from delfin.agent.cli_approve import command_lines
+                rows = command_lines(value, max_lines=6, width=120)
+                first = rows[0] if rows else ""
+                rest = [f"    {row}" for row in rows[1:]]
+                return "\n".join([f"{name}  {first}", *rest]).rstrip()
     return name
 
 

@@ -795,16 +795,39 @@ class KitConfirmBroker:
 
         persist_pat, persist_kind, persist_disabled_reason = self.persistence_for(req)
 
+        # Every text of the request is shown through the one approval
+        # renderer (cli_approve.redact_preview): escaped, not raw -- a
+        # right-to-left override reorders a line in HTML as on a terminal --
+        # and with credential lines masked.
+        def _shown(text: str) -> str:
+            try:
+                from .cli_approve import redact_preview
+                return redact_preview(text)
+            except Exception:
+                from . import repl_render as _rr
+                return _rr.visible_escapes(text)
+
         # ---- 2. Header: tool name + path/cmd snippet + rationale ----
+        # The subtitle is ONE row of inline HTML, where a line break draws
+        # as a space: `true` + LF + `git stash pop` read as one command
+        # there. The break is spelled and the cut is counted.
+        def _row(text: str, width: int = 0) -> str:
+            try:
+                from .cli_approve import command_row
+                return command_row(text, width=width)
+            except Exception:
+                from . import repl_render as _rr
+                return _rr.one_row(text, width=width)
+
         if tool == "bash":
-            subtitle = f'$&nbsp;<code>{_html_escape(cmd[:200])}</code>'
+            subtitle = f'$&nbsp;<code>{_html_escape(_row(cmd, 200))}</code>'
         elif path_arg:
-            subtitle = f'<code>{_html_escape(path_arg)}</code>'
+            subtitle = f'<code>{_html_escape(_row(path_arg))}</code>'
         else:
             subtitle = ""
         rationale_html = (
             f'<div style="font-size:11px; color:#9aa5b1; margin:2px 0;">'
-            f'<i>Agent rationale:</i> {_html_escape(rationale)}</div>'
+            f'<i>Agent rationale:</i> {_html_escape(_shown(rationale))}</div>'
             if rationale else ""
         )
 
@@ -814,13 +837,17 @@ class KitConfirmBroker:
         # read before the command and before the buttons.
         from . import irreversible as _irr
         said, shown = _irr.split(req.preview)
+        # Cut with a count, never a bare 6000-character slice that said
+        # nothing about the rest (repl_render.cut_lines).
+        from . import repl_render as _rr
+        shown = "\n".join(_rr.cut_lines(_shown(shown).split("\n"),
+                                         max_lines=200, width=2000))
         preview_pre = (
             f'<pre style="max-height:280px; overflow:auto; '
             f'font-size:11px; line-height:1.4; padding:6px; '
             f'background:rgba(127,127,127,0.06); '
             f'border-left:2px solid #94a3b8; margin:4px 0;">'
-            f'{_html_escape(shown[:6000])}'
-            f'{"…" if len(shown) > 6000 else ""}'
+            f'{_html_escape(shown)}'
             f'</pre>'
         )
         if said is not None:

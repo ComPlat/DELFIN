@@ -273,6 +273,30 @@ def _last_geometry_xyz(path: Path, text: str) -> str:
     return "\n".join(out)
 
 
+def _electronic_eh(text: str, program: str) -> Optional[float]:
+    """The final electronic energy of one output, in Eh; ``None`` if unread.
+
+    Read by DELFIN's own reader (``delfin.energies``), never by a second
+    regex: an ORCA output's last ``FINAL SINGLE POINT ENERGY`` is the job's
+    final electronic energy at the geometry it ended on, and xtb's
+    ``TOTAL ENERGY`` the same number. ``None`` where the output does not
+    print one -- silence is not a value.
+
+    An SP output needs it: it is what a ``composite`` route combines with a
+    frequency run's thermal correction, and it is what tells a single point
+    at another level of theory apart from a copy of the same job. Without it
+    ``energies`` refuses every ``energy: electronic`` route for lack of a
+    number, which is what this field was always meant to carry.
+    """
+    if program == "ORCA":
+        from delfin.energies import electronic_energy_in_text
+        return electronic_energy_in_text(text, "")
+    if program == "xtb":
+        m = _XTB_E_EH.findall(text)
+        return float(m[-1]) if m else None
+    return None
+
+
 def _calc_kind(input_text: str, has_freq_block: bool) -> str:
     """``opt | optts | sp | freq | other`` from the input echo.
 
@@ -478,6 +502,8 @@ def read_record(path, root) -> SpeciesRecord:
         else:
             warnings.append("no TOTAL FREE ENERGY line: g_eh=None")
 
+    e_eh = _electronic_eh(text, program)
+
     if program == "ORCA" and _TERMINATED not in text:
         warnings.append("output did not terminate normally")
     elif program == "xtb" and "normal end of the xtb program" not in text:
@@ -541,7 +567,7 @@ def read_record(path, root) -> SpeciesRecord:
         basis=basis,
         solvation=solvation,
         g_eh=g_eh,
-        e_eh=None,
+        e_eh=e_eh,
         imag_cm=tuple(imag_cm),
         formula=formula,
         charge=charge,
@@ -614,16 +640,25 @@ def discover(root, *, include=None, exclude=DEFAULT_EXCLUDE) -> list[SpeciesReco
     return). ``include`` narrows the discovery to named subfolders of
     ``root``; ``exclude`` replaces ``DEFAULT_EXCLUDE``.
 
-    **Duplicates**: two records with the same fingerprint (same
-    structure -- a job output and its copy in ``final/``) -> the later
-    one gets ``duplicate_of`` and a warning. Nothing is merged or
-    deleted: one output stays one record.
+    **Duplicates**: two records are the same structure when their element
+    column matches AND their final geometry matches within
+    :data:`SAME_GEOMETRY_A` AND the finals they carry agree within
+    :data:`SAME_ENERGY_EH` -- a job output and its copy in ``final/``. The
+    later one gets ``duplicate_of`` and a warning. Two calculations with the
+    same atoms in the same order are NOT duplicates: an intermediate and the
+    saddle after it, two conformers and two isomers of one formula all share
+    the element column, and calling them one structure silently drops every
+    state but the first from the route. Nothing is merged or deleted: one
+    output stays one record.
     """
     root = Path(root)
     if not root.is_dir():
         raise GibbsProfileError(f"{root}: no such discovery root")
     skipped: list = []
     records: list[SpeciesRecord] = []
+    #: fingerprint -> the records that carried it, in the order they were read.
+    #: A bucket, not a single match: two different structures share the element
+    #: column, so the third file of a bucket must be compared with both.
     seen: dict = {}
     for sub in (include or [None]):
         base = root / sub if sub else root
@@ -633,16 +668,18 @@ def discover(root, *, include=None, exclude=DEFAULT_EXCLUDE) -> list[SpeciesReco
         for path in _outputs(base, exclude, skipped):
             record = read_record(path, root)
             fp = _fingerprint_of(record)
-            earlier = seen.get(fp)
+            earlier = next((one for one in seen.get(fp, ())
+                            if _same_structure(record, one)), None)
             if earlier is not None:
                 record = _replace(
                     record,
                     duplicate_of=earlier.key,
                     warnings=tuple(record.warnings) + (
-                        f"duplicate of {earlier.key}: same structure, later file",
+                        f"duplicate of {earlier.key}: same structure, "
+                        f"geometry and energy, later file",
                     ))
             else:
-                seen[fp] = record
+                seen.setdefault(fp, []).append(record)
             records.append(record)
     discover.skipped = skipped
     _LOG.info("discover: %d records, %d skipped paths",
@@ -663,11 +700,97 @@ def discover_with_report(root, *, include=None, exclude=DEFAULT_EXCLUDE):
 
 
 #: The fingerprint of a record: the element column of its final geometry,
-#: the same rule ``delfin.dashboard.reaction_graph.fingerprint`` keeps --
-#: a job output and its copy in ``final/`` are the same structure.
+#: the same rule ``delfin.dashboard.reaction_graph.fingerprint`` keeps.
+#:
+#: The fingerprint is a *bucket*, not an identity. Two runs of one reaction
+#: have the same atoms in the same order -- an intermediate and the saddle
+#: after it, two conformers, every isomer of one formula -- so a record is only
+#: a duplicate when the films match in kind, which :func:`_same_structure`
+#: decides from the coordinates and the energy.
 def _fingerprint_of(record: SpeciesRecord) -> str:
     from delfin.dashboard.reaction_graph import fingerprint
     return fingerprint(record.xyz)
+
+
+#: Two records are the same structure when their final geometries agree to
+#: this many angstrom per coordinate. A copy of an output is byte-identical,
+#: so the tolerance only has to absorb the rounding of a re-printed geometry
+#: -- not a re-optimisation, which is a different structure by definition.
+SAME_GEOMETRY_A = 1e-4
+
+#: ... and their final energies agree to this many hartree. A copy carries the
+#: same number; one structure re-run at another level of theory carries
+#: another, and the two are different records (a single point to be paired,
+#: not a duplicate to be skipped).
+SAME_ENERGY_EH = 1e-6
+
+
+def _coordinates_of(xyz: str):
+    """``(symbols, coords)`` of an XYZ block, or ``None`` if it cannot be read.
+
+    The block is parsed by :func:`delfin.tools.geometry_edit.parse_xyz`, the
+    reader the editor uses; a second parser is how the two disagree later.
+    An empty or unreadable geometry is ``None`` -- the structure is unknown, and
+    an unknown structure is never called the same as another one.
+    """
+    if not xyz or not str(xyz).strip():
+        return None
+    from delfin.tools.geometry_edit import parse_xyz
+    try:
+        geom = parse_xyz(str(xyz))
+    except ValueError:
+        # GeometryError and the float/index failures of a truncated block.
+        return None
+    if not geom.symbols or not geom.coords:
+        return None
+    return list(geom.symbols), list(geom.coords)
+
+
+def _same_geometry(record: SpeciesRecord, earlier: SpeciesRecord) -> bool:
+    """Whether two records' final geometries are the same structure.
+
+    Same atoms in the same order (the fingerprint already says so, and it is
+    re-checked here so this stands alone), and every coordinate within
+    :data:`SAME_GEOMETRY_A`. No alignment: a copy of a file carries the
+    coordinates of its original, and a molecule that has to be rotated to be
+    compared is a different geometry, not the same one written twice.
+    """
+    left = _coordinates_of(record.xyz)
+    right = _coordinates_of(earlier.xyz)
+    if left is None or right is None:
+        return False
+    left_symbols, left_coords = left
+    right_symbols, right_coords = right
+    if left_symbols != right_symbols:
+        return False
+    for (lx, ly, lz), (rx, ry, rz) in zip(left_coords, right_coords):
+        if (abs(lx - rx) > SAME_GEOMETRY_A or abs(ly - ry) > SAME_GEOMETRY_A
+                or abs(lz - rz) > SAME_GEOMETRY_A):
+            return False
+    return True
+
+
+def _same_energy(record: SpeciesRecord, earlier: SpeciesRecord) -> bool:
+    """Whether the finals both records carry agree to :data:`SAME_ENERGY_EH`.
+
+    ``g_eh`` (the Gibbs energy of a frequency run) and ``e_eh`` (a final
+    electronic energy) are each compared where BOTH records have one; a pair
+    where either side has no number is not evidence either way, so it does not
+    make a duplicate out of two structures whose energies merely went unread.
+    """
+    for field_name in ("g_eh", "e_eh"):
+        mine = getattr(record, field_name)
+        theirs = getattr(earlier, field_name)
+        if mine is None or theirs is None:
+            continue
+        if abs(mine - theirs) > SAME_ENERGY_EH:
+            return False
+    return True
+
+
+def _same_structure(record: SpeciesRecord, earlier: SpeciesRecord) -> bool:
+    """A duplicate: same element column, same final geometry, same final energy."""
+    return _same_geometry(record, earlier) and _same_energy(record, earlier)
 
 
 #: Skip report of the last ``discover`` call: ``(path, reason)`` pairs.
