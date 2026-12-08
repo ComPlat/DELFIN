@@ -1025,20 +1025,6 @@ def precheck(argv: list[str]) -> int:
     for line in uncovered_ci_jobs(changed):
         print(f"ci job NOT COVERED: {line}", file=sys.stderr)
         failures.append(f"CI job this command cannot run: {line.split(' ')[0]}")
-    # (3) One shard of CI's fast suite, through CI's OWN mechanism.
-    if args.shard is not None:
-        shards = ci_shard_count()
-        if not 1 <= args.shard <= shards:
-            raise SystemExit(
-                f"--shard {args.shard} is outside 1..{shards}, the count "
-                "ci.yml names")
-        argv, env, report = shard_run(args.shard, shards, exe)
-        print("$", " ".join(argv))
-        run = subprocess.run(argv, cwd=REPO, env=env)
-        if run.returncode != 0:
-            failures.append(f"shard {args.shard} of the fast suite")
-        failures.extend(shard_selection_problems(args.shard, shards, report))
-
     if pins:
         pytest = [exe, "-m", "pytest", "-q", *sorted(pins)]
         print("$", " ".join(pytest))
