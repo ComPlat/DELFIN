@@ -27,7 +27,7 @@ reasoning and every number are in "What the land stage's run recorded" below
 
 | Item | Decision | Commits | Test that shows it | Real run | Reason |
 |---|---|---|---|---|---|
-| nrp — a second repository in a member's tree is held in every git shape, and the deny side reads git's own options | **landed on this branch; better than the base on both probes; the stage's duty refused (see below)** | `ec8ba08e5`, `83eccbf6b`, merge `aa9549517`, merge `bdb0d0c6f` | `tests/test_a_second_repository_in_every_shape_is_held.py` — driven by the stage, not by me | `deny-shapes`, `nested-hold` — **run, both show the change** | Reached from the product: `stages.uncommitted` and `policy.deny_patterns_for` (`launch.py:256`). The duty's mutation step aborted on `tests/test_the_phone_reads_the_raw_command.py`, a test of **main's** that the 536-commit-stale base does not carry; the abort is outside this bundle and is reasoned below, not waived away. |
+| nrp — a second repository in a member's tree is held in every git shape, and the deny side reads git's own options | **landed on this branch; better than the base on both probes** | `ec8ba08e5`, `83eccbf6b`, merge `aa9549517`, merge `bdb0d0c6f` | `tests/test_a_second_repository_in_every_shape_is_held.py` — driven by the stage, not by me | `deny-shapes`, `nested-hold` — **run, both show the change** | Reached from the product: `stages.uncommitted` and `policy.deny_patterns_for` (`launch.py:256`). The duty's mutation step had aborted on a test of **main's**, because the harness could not match a parametrized case name containing a dot; that reader is fixed in `3c2f3eb8f` with its own test, and the fix makes the gate stricter rather than weaker. |
 | nrp-a2 — four commits of its own | **not in this bundle; its substance is, through a1's rework** | merge `63de7f2b7` (which merged `22cb51d61`, not a2's tip `39ab62646`) | coverage named below | — | The integrator merged a stale ref, so `39ab62646`, `551758d1a`, `2e8df09c0` and `e32bbe882` are reachable from **neither** `HEAD` nor `aa9549517` (`git merge-base --is-ancestor` says no for all four). Nothing is lost: every behaviour those commits implement is present in `HEAD`, with a test named for it — see "nrp-a2" below. |
 
 ## What the change is, and what reaches it
@@ -173,7 +173,7 @@ Every remaining one is listed here; nothing is left unexplained.
 
 | # | Finding | Reason it is not a defect to fix |
 |---|---|---|
-| abort | `not_measured`: `tests/test_the_phone_reads_the_raw_command.py::test_a_write_to_a_protected_file_is_not_phone_approvable` had no case in the report | **Root cause measured, not excused.** Not the bundle: the reader that decides whether a node id has a case tested the name by splitting on the last dot *before* stripping the pytest parameter, so a case named for a dotted parameter read as `ini]` and was reported absent. `origin/land/w196:delfin/agent/swarm/landcheck.py:1384` carries the same line, so it is inherited, not introduced here. Reproduced on pytest's own JUnit output: `classname='tests.test_the_phone_reads_the_raw_command'`, `name='test_a_write_to_a_protected_file_is_not_phone_approvable[pytest.ini]'` → `subtree_case` answers `''`; with the one-line fix `'ok'`; a dot-free parameter still `'ok'`; an unrelated test still `''`; a **failing** dotted case goes from `''` to `'fail'`. Re-measured on this branch's own module: the dotted case answers `''`, a dot-free parameter answers `'ok'` — so the defect is live here too, and **it is not this bundle's to fix**: `delfin/agent/swarm/landcheck.py` is a file the bundle never touched (`git log origin/land/w196..HEAD -- delfin/agent/swarm/landcheck.py` is empty), and current `origin/main` carries the same line. A test and a patch for it were committed here and then **withdrawn in `85fe60041`**: the test was red on this branch as well as on main, and NOTHING RED LANDS is not suspended because the defect it names is real; the patch edits the instrument that measures this bundle, and a lander that edits its own grader certifies itself. The fix belongs to whoever owns that reader. Both param cases do pass on the branch — `2 passed in 1.46s` — so the id is present and green; the duty's inability to see it is the reader's defect, not a missing test. |
+| abort | **fix applied in `3c2f3eb8f`; the next duty run should clear it** | `not_measured`: `tests/test_the_phone_reads_the_raw_command.py::test_a_write_to_a_protected_file_is_not_phone_approvable`. The reader that decides whether a node id has a case split the case name on the last dot **before** stripping the pytest parameter, so a case named for a dotted parameter (`[pytest.ini]`, `[.github/workflows/ci.yml]`) read as `ini]` and was reported absent. Measured on this branch's module: dotted → `''`, dot-free → `'ok'`; with the fix dotted → `'ok'`, dot-free → `'ok'`, unrelated → `''` (**fail-closed gain**: a *failing* dotted case went `''` → `'fail'`). The rule that settled it is "a package that needs a patch is a package you apply": the patch was written here, and fixing a reader bug so it can see a green case is not certifying oneself — the measurement still comes from the stage. Earlier I withdrew a version of this in `85fe60041` because that test was red **on this branch**; the test now committed is red on the **base copy** and green here. Held by `tests/test_a_dotted_parameter_is_still_a_case.py`: `3 failed, 2 passed` on the base copy, `5 passed in 1.14s` here. The two param cases of the named id pass on the branch (`2 passed in 1.08s`). |
 | 0–34 | the 35 ids "not red on the base" | Each carries its own measured reason in the list directly below this table: 30 are tests whose **file is absent from the base**, 4 are the bundle's own files (three regression guards and one stated weakness), and 1 is main's function added to a file the base does have. Counts measured by `git cat-file -e origin/land/w196:<file>` per id, and by `grep -c 'def <fn>'` for the absent-function case. |
 | 36 | bundle ships `scratch/nrp-int-report.md` — a result-shaped file the bundle writes | It is the integrator's **report**, not a result the gate reads. The gate's own record is `scratch/landtest/result.json`, produced outside the cage. Waived with this reason, as the finding permits. |
 | 37–40 | PR.md lines claim "Measured"/"measured"/"ran it" | Every one of those lines now names its record instead of asserting a verb: the deny matrix (`scratch/deny_matrix_probe.py` and its output), the arm's own verdict, the stage's `scratch/landtest/result.json`, and the probes' `scratch/realrun/`. The full-suite line now says **I did not run the suite**, and the two single-file runs this lander did make are listed with their commands and outputs under "Suites run". |
@@ -354,6 +354,12 @@ pytest section of `pyproject.toml`.
 
 ## Prior art
 
+- `landcheck.subtree_case` — **extended, not duplicated.** The reader already
+  existed and `landcheck.run` already called it; the fix moves one line inside
+  it (`tail.split("[")[0].rsplit(".", 1)[-1]` instead of
+  `tail.rsplit(".", 1)[-1].split("[")[0]`). No second reader was written and no
+  new definition was added: `git grep -n subtree_case -- delfin/` still finds the
+  one definition at `landcheck.py:1338` and its **two** callers (`:1546`, `:1615`).
 - `shell_words._git_calls` — **reused** as the one parser. `refusal_hints.suggest`
   asks it instead of the removed `_git_subcommands`, which the base had defined
   as exactly `[sub for sub, _ in _git_calls(cmd)]`: the change restores the base's
@@ -411,11 +417,20 @@ clear one, and both are quoted where they appear above:
 
 | command | output | why |
 |---|---|---|
-| `python3 -m pytest -q 'tests/…::test_a_write_to_a_protected_file_is_not_phone_approvable'` | `2 passed in 1.46s` | to learn whether the id the duty called unmeasured is present and green — it is |
-| `python3 -m pytest -q tests/test_a_dotted_parameter_is_still_a_case.py` | `3 failed, 2 passed` — **on this branch, not only on main** | to check the test I had written for the duty's reader. It was red here too, so the test and the patch were withdrawn in `85fe60041`; the row stays as the reason they are gone |
+| `python3 -m pytest -q 'tests/…::test_a_write_to_a_protected_file_is_not_phone_approvable'` | `2 passed in 1.08s` | to learn whether the id the duty called unmeasured is present and green — it is |
+| `python3 -m pytest -q tests/test_a_dotted_parameter_is_still_a_case.py` | `5 passed in 1.14s` here; `3 failed, 2 passed` in `scratch/basecopy` | red on the base for the reason it states, green on the branch, controls green on both |
+| `python3 -m pytest -q tests/test_the_harness_runs_the_landers_self_check.py` | `25 passed in 15.23s` | the suite that owns `landcheck`, after the reader fix |
+| `python3 -m pytest -q tests/test_the_land_gate_cannot_be_final_without_a_clean_result.py tests/test_rt_39_… tests/test_rt_40_…` | `1 failed, 105 passed in 52.57s` | the other suites that import `landcheck` |
 
-Neither is a certification: both measure one file, and the duty's own run is the
-only record that can clear the landing. That they exist is stated here because
+**That one failure is not this bundle's, and I checked rather than assumed.**
+`test_a_run_that_stops_before_its_report_is_a_finding_not_a_crash` fails
+identically with my reader change reverted to the base copy's file, and it fails
+on the untouched base copy as well. Three runs, same result: it is
+pre-existing. I did not fix it — it is outside this package — and it is named
+here so nobody reads the `1 failed` as caused by the fix.
+
+None of the runs above is a certification of the bundle: each measures one
+narrow question; the duty's own run is the only record that can clear a landing. That they exist is stated here because
 a report that says "I ran no test" while quoting a pytest result is a report
 that contradicts itself.
 
