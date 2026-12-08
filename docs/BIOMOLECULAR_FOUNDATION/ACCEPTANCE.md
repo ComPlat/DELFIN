@@ -92,3 +92,53 @@ Er verlangt ein bereits installiertes Vina und einen neuen Ausgabeordner. Er
 läuft nicht durch gewöhnliche pytest-Sammlung und wurde hier nicht gestartet.
 Die regulären Tests verwenden kontrollierte Engine-Grenzen; ein zufällig auf
 dem Testrechner vorhandenes Vina führt zu keiner echten Rechnung.
+
+## Maschinenlesbare Referenzabnahme
+
+`python -m delfin.tools.bio.acceptance --plan plan.json --reference reference.json
+--output /new/reference-run --cores 1` führt einen vorhandenen nativen Bio-Plan
+explizit aus und bewertet skalare numerische Adapterdaten. Vorher ist eine
+unabhängig kuratierte Referenz nötig; dieses Werkzeug erzeugt keine Sollwerte aus
+seinem eigenen Lauf. Der Ausgabeordner muss neu sein. Die Installation folgt der
+bestehenden nativen Bereitstellungspolitik des Plans.
+
+Die Referenz enthält genau:
+
+```json
+{
+  "schema_version": 1,
+  "source": "Publikation oder dokumentierter unabhängiger Referenzlauf",
+  "revision": "unveränderliche Referenzrevision",
+  "plan_sha256": "Digest des nativen Plans",
+  "inputs_sha256": {"complex": "SHA-256 der Eingabedatei"},
+  "checks": [
+    {"node": "simulate", "path": ["observable"], "expected": 0.0,
+     "atol": 0.001, "unit": "Einheit des Adapterfelds"}
+  ]
+}
+```
+
+Das Beispiel ist nur das Schema, kein ausführbarer wissenschaftlicher
+Referenzfall. `path` muss existierende Schlüssel innerhalb von `step.data`
+benennen. Es erfolgt keine Einheitenkonvertierung. Die Referenz muss dieselbe
+Einheit verwenden wie das konkrete Adapterfeld. Der Plan-Digest wird mit
+`delfin.tools.bio.acceptance.digest(plan)` gebildet. Alle Plan-Eingaben benötigen
+Hashes; sie werden vor und nach dem Lauf geprüft. Native Laufprotokolle erfassen
+zusätzlich Implementierungen, Laufzeitabhängigkeiten und verschachtelte Artefakte.
+Referenzvergleich von zusätzlichen Dateien in Einstellungen sowie strengere
+Umgebungsabnahme bleiben Aufgabe der jeweiligen kuratierten Referenz.
+
+Fehlende, nichtendliche oder außerhalb der Toleranz liegende Werte, blockierte
+Ausführung und fehlgeschlagene Knoten führen zum Status `failed` und CLI-Exitcode
+1. `plan.json`, `reference.json`, `execution.json` und `acceptance.json` bleiben
+zusammen erhalten. Ein bestandener Vergleich gilt ausschließlich für die
+angegebenen Observablen. Reale Docking-/MD-/Parameter-Referenzfälle auf dem
+Zielcluster sind weiterhin ausstehend; die neuen automatisierten Tests prüfen
+nur den Abnahmevertrag ohne externe Engine.
+
+Methodischer Bezug: PoseBusters prüft chemische/geometrische Plausibilität
+zusätzlich zur Referenzpose, siehe https://doi.org/10.1039/D3SC04185A.
+Die jeweiligen Prüfwerte und Toleranzen müssen im kuratierten Fall getrennt
+festgelegt werden; ein Dockingscore allein ist keine Pose-Abnahme.
+MD-Unsicherheiten und Equilibrierung sind eine weitere Ausbaustufe, orientiert an
+https://pymbar.readthedocs.io/en/stable/timeseries.html.
