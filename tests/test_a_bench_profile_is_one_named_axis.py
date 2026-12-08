@@ -162,6 +162,20 @@ class TestAMalformedProfileSaysWhatIsWrong:
             f"came last while the report claims both: {err[-400:]!r}")
 
 
+    def test_a_setting_with_an_empty_value_is_refused(
+            self, tmp_path, monkeypatch, capsys):
+        """``--switch K=`` is refused as "not a declared axis"; the same
+        setting inside a profile is the same non-axis and must be too."""
+        repo, commit = _repo(tmp_path)
+        rc, _out, err = _bench(
+            repo,
+            ["bench", "ab", "--model", "m", "--base", commit, "--head", commit,
+             "--profile", "empty=DELFIN_CLASSIFIER=off,DELFIN_VERIFY_NUDGE="],
+            monkeypatch, capsys)
+        assert rc == 2, f"expected the refusal (2), got {rc}: {err[-400:]!r}"
+        assert "DELFIN_VERIFY_NUDGE" in err, (
+            f"the refusal must name the setting with no value: {err[-400:]!r}")
+
 class TestAProfileAndASwitchAreTwoAxes:
     """Two declared axes are two axes however they are spelled."""
 

@@ -12,7 +12,9 @@ WHAT IS MEASURED, in three parts:
    raise after the run has started, and the ``running`` record written before
    it is still on disk, parses, and names the input files with their sha256.
 2. **A resume continues the same record.** Finishing after that crash keeps the
-   ``step_id`` the provisional record already had, instead of minting a new
+   ``step_id`` the provisional record already had (the inputs did not change,
+   and the id is content-derived) and names it in ``resumed_from``, instead of
+   minting a new
    identity for a run that was already half-recorded.
 3. **A completed run is not silently replaced.** A second run in a folder that
    holds a finished record sets that record aside rather than losing it -- a
@@ -151,6 +153,33 @@ class TestAResumeContinuesTheSameRecord:
         assert kept["result"]["phase"] == pr.PHASE_COMPLETE
         assert kept["step_id"] == first["step_id"]
 
+
+    def test_a_recalc_from_changed_inputs_gets_its_own_content_id(self, tmp_path):
+        """``step_id`` is content-derived (``compute_step_id``): the same
+        inputs give the same id, so a downstream result can name its ancestor.
+        A recalc in the same folder from an EDITED CONTROL is a different
+        calculation; handing it the finished run's id made two different
+        contents answer to one id, and a link to the first run then resolved
+        to the second. The continuity belongs in ``resumed_from``."""
+        pr = _module()
+        run = _run_folder(tmp_path)
+        pr.begin_record(run)
+        pr.finish_record(run)
+        first = pr.read_record(run)
+
+        control = run / "CONTROL.txt"
+        control.write_text(control.read_text(encoding="utf-8")
+                           .replace("charge=0", "charge=1"), encoding="utf-8")
+        pr.begin_record(run)
+        pr.finish_record(run)
+        second = pr.read_record(run)
+
+        assert second["step_id"] == pr.build_record(run)["step_id"], (
+            "the record's id is not the id of what it was made of: "
+            f"{second['step_id']!r}")
+        assert second["step_id"] != first["step_id"], (
+            "a calculation from different inputs carries the earlier run's id")
+        assert second.get("resumed_from", {}).get("step_id") == first["step_id"]
 
 class TestTheControlAFinishedRunStillWritesItsRecord:
     """Green on both sides: the ordinary finish path is unchanged."""

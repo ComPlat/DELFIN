@@ -1976,7 +1976,7 @@ def main(argv: list[str] | None = None) -> int:
     # end of the run, so a crash or a wall-time kill left no record at all --
     # exactly when a person needs to know what the crashed run was computing.
     # The record is marked phase="running" and replaced by a phase="complete"
-    # one when the run finishes; a resumed run keeps the earlier step_id.
+    # one when the run finishes, which names it in resumed_from.
     try:
         from delfin.provenance_record import begin_record
 
@@ -2380,9 +2380,8 @@ def main(argv: list[str] | None = None) -> int:
             logger.warning("Failed to generate DELFIN_Data.json: %s", exc, exc_info=True)
 
         # Auto-write PROVENANCE.json alongside the run's DELFIN_Data.json.
-        # finish_record stamps phase="complete" and carries forward the
-        # identity the provisional record (written at the top of this
-        # function) already gave this run, so a crash-and-resume keeps one id.
+        # finish_record stamps phase="complete" and names the provisional
+        # record (written at the top of this function) in resumed_from.
         try:
             from delfin.provenance_record import finish_record
 

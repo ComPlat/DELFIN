@@ -384,7 +384,7 @@ def begin_record(result_dir: str | Path, *,
     from.
     """
     run_root = Path(result_dir).resolve()
-    previous = _complete_record_at(run_root)
+    previous = _record_at(run_root, PHASE_COMPLETE)
     record = build_record(run_root, result_type=result_type, phase=PHASE_RUNNING)
     if previous is not None:
         _keep_complete_aside(run_root)
@@ -401,40 +401,29 @@ def finish_record(result_dir: str | Path, *,
     run's record aside" rule are stated once: the two writers differ only in
     the phase they stamp.
 
-    A ``running`` record left by THIS run contributes the continuity -- a
-    resumed run's ``step_id`` and ``resumed_from`` survive into the finished
-    record, so the pseudo-id a crash left behind and the finished id are the
-    same id. Rebuilding the record instead (the shape before this function)
-    silently dropped that and minted a new identity for a run that had already
-    been halfway recorded.
+    A ``running`` record left by THIS run contributes the continuity: the
+    finished record names it in ``resumed_from``. The ``step_id`` stays the
+    content-derived one, so a run whose inputs did not change between start
+    and finish has the id the crash left, and one whose inputs did change says
+    so instead of borrowing the provisional id.
     """
     run_root = Path(result_dir).resolve()
-    previous = _complete_record_at(run_root)
-    running = _running_record_at(run_root)
+    previous = _record_at(run_root, PHASE_COMPLETE)
+    running = _record_at(run_root, PHASE_RUNNING)
     record = build_record(run_root, result_type=result_type, phase=PHASE_COMPLETE)
     if previous is not None:
         # An EARLIER, finished run's record; this run supersedes it.
         _keep_complete_aside(run_root)
         record = _continue_chain(record, previous)
+    elif running is not None and isinstance(running.get("resumed_from"), dict):
+        # THIS run's provisional record already names the finished run it
+        # supersedes (``begin_record`` set that one aside): keep that link,
+        # which the aside file is the only other place to find.
+        record["resumed_from"] = running["resumed_from"]
     elif running is not None:
-        # THIS run's own provisional record: carry its identity forward.
+        # THIS run's own provisional record: name it as what this continues.
         record = _continue_chain(record, running)
     return write_record(record, run_root)
-
-
-def _running_record_at(run_root: Path) -> dict | None:
-    """The existing record at ``run_root`` when it is a ``running`` one, else None."""
-    path = run_root / PROVENANCE_FILE
-    if not path.is_file():
-        return None
-    try:
-        record = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError, UnicodeDecodeError):
-        return None
-    if not isinstance(record, dict):
-        return None
-    phase = (record.get("result") or {}).get("phase", PHASE_COMPLETE)
-    return record if phase == PHASE_RUNNING else None
 
 
 def _keep_complete_aside(run_root: Path) -> Path | None:
@@ -459,11 +448,11 @@ def _keep_complete_aside(run_root: Path) -> Path | None:
     return aside
 
 
-def _complete_record_at(run_root: Path) -> dict | None:
-    """The existing record at ``run_root`` when it is a COMPLETE one, else None.
+def _record_at(run_root: Path, phase: str) -> dict | None:
+    """The record at ``run_root`` when it parses and is in ``phase``, else None.
 
-    A ``running`` record from this run (or a crashed predecessor) is not
-    returned: it is what this run is about to replace.
+    A record written before phases existed counts as ``complete``: it was
+    written by a finished run.
     """
     path = run_root / PROVENANCE_FILE
     if not path.is_file():
@@ -474,24 +463,23 @@ def _complete_record_at(run_root: Path) -> dict | None:
         return None
     if not isinstance(record, dict):
         return None
-    phase = (record.get("result") or {}).get("phase", PHASE_COMPLETE)
-    return record if phase == PHASE_COMPLETE else None
+    got = (record.get("result") or {}).get("phase", PHASE_COMPLETE)
+    return record if got == phase else None
 
 
 def _continue_chain(record: dict, previous: dict) -> dict:
-    """Make ``record`` the CONTINUATION of ``previous`` rather than a new step.
+    """Record that ``record`` continues ``previous`` (``resumed_from``).
 
-    A resumed run (a recalc, a re-submission after a wall-time kill) is the
-    same result continuing, not a second result. Its ``step_id`` is kept from
-    the previous record so anything already linked to it still resolves, and
-    the continuity is recorded in ``resumed_from``. The rest of the record is
-    rebuilt: a resume can be made from different inputs (an edited CONTROL),
-    and reporting the previous digests as current would be the defect, not the
-    fix.
+    The ``step_id`` is NOT taken over: it is content-derived
+    (:func:`compute_step_id`), so a resume from the same inputs already has the
+    same id, and a resume from different inputs (an edited CONTROL) is a
+    different calculation. Handing that one the previous id made two different
+    contents answer to one id, and a downstream link to the first run resolved
+    to the second (measured in review, 2026-12-08). The rest of the record is
+    rebuilt for the same reason: reporting the previous digests as current
+    would be the defect, not the fix.
     """
     prior_id = str(previous.get("step_id") or "")
-    if prior_id and prior_id != record.get("step_id"):
-        record["step_id"] = prior_id
     record["resumed_from"] = {
         "step_id": prior_id or MISSING,
         "created": (previous.get("result") or {}).get("created", MISSING),

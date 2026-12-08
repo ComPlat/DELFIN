@@ -1029,7 +1029,9 @@ def parse_harness_profile(text: str) -> HarnessProfile:
             continue
         key, has_value, value = item.partition(_PROFILE_ASSIGN)
         key = key.strip()
-        if not has_value or not key:
+        # An empty VALUE is refused too, as ``--switch K=`` is: a setting with
+        # no value is not a declared axis.
+        if not has_value or not key or not value.strip():
             raise AbRefused(
                 f"--profile {name}: setting {item!r} is not KEY=VALUE, so the "
                 f"declaration reads as NAME=VALUE rather than "
