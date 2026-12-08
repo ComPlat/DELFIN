@@ -1040,6 +1040,46 @@ def test_duty(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = 
                 "tests": [], "seconds": round(time.monotonic() - started, 1),
                 "pre_existing": [], "own": [], "recorded": False}
 
+    # The SELECTION keeps a file the branch DELETED: that is what names the
+    # removal to a reader, and ``landcheck.removed_invariants`` reports it as a
+    # finding of its own. The RUN cannot take it -- pytest aborts the whole
+    # selection with exit 4 ("file or directory not found"), and the duty then
+    # reports no verdict rather than a measured one. Measured on a tests-only
+    # bundle that replaces one invariant suite with another: "the report has no
+    # test case for a selection of 51 (exit 4); nothing was measured". So the
+    # argv is what gets the guard, not the selection.
+    #
+    # The guard asks whether the BRANCH DELETED the path, not whether the file
+    # is absent from ``wt``: a caller may hand a tree that holds none of the
+    # selection yet (a bare directory in a test, a tree mid-archive), and
+    # dropping every such name left argv empty and returned before the cage --
+    # which is the run path ``test_rt_39`` pins. Only a path git records as
+    # deleted is unmeasurable, and only it is dropped; anything else is handed
+    # to pytest, whose verdict step (``landcheck.report_verdict``) refuses a
+    # run that collected nothing. Fail closed either way.
+    deleted: set[str] = set()
+    try:
+        gone = git(["diff", "--name-only", "--diff-filter=D", f"{base}...HEAD"], wt)
+        # An error EXIT (``git`` returns it, it does not raise) leaves the
+        # listing empty and the selection whole. That stays closed: a deleted
+        # path left in the argv is pytest's exit 4, which the verdict step
+        # below refuses. Refusing here instead would refuse every caller that
+        # hands a tree with no repository (``test_rt_39`` pins one).
+        deleted = set((gone.stdout or "").split())
+    except Exception as exc:  # noqa: BLE001 -- a listing that cannot run refuses
+        return {"ok": False, "why": ("the deleted paths cannot be listed, so "
+                                     "the run cannot be trusted to hold only "
+                                     f"measurable files ({exc})"), "tests": tests,
+                "seconds": round(time.monotonic() - started, 1),
+                "pre_existing": [], "own": [], "recorded": False}
+    runnable = [t for t in tests if t not in deleted]
+    if not runnable:
+        return {"ok": False, "why": ("every selected test file is one the branch "
+                                     "deleted, so there is nothing to run"),
+                "tests": tests,
+                "seconds": round(time.monotonic() - started, 1),
+                "pre_existing": [], "own": [], "recorded": False}
+
     def cases(report: Path) -> dict[str, str]:
         got: dict[str, str] = {}
         root = ET.parse(report).getroot()
@@ -1061,7 +1101,7 @@ def test_duty(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = 
     try:
         run_branch_code([PYCI, "-m", "pytest", "-q", "-p", "no:cacheprovider",
                          *harness_pytest_args(report_dir, wt),
-                         f"--junitxml={branch_report}", *tests],
+                         f"--junitxml={branch_report}", *runnable],
                         wt, timeout=timeout, write=[report_dir])
         if not _junit_counts(branch_report)[0]:
             return {"ok": False,
@@ -1072,16 +1112,28 @@ def test_duty(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = 
         try:
             _archive_tree(Path(wt), base, Path(base_tree))
             base_report = Path(report_dir) / "base.xml"
-            run_branch_code([PYCI, "-m", "pytest", "-q", "-p", "no:cacheprovider",
-                             *harness_pytest_args(report_dir, base_tree),
-                             f"--junitxml={base_report}", *tests],
-                            base_tree, timeout=timeout, write=[report_dir])
-            if not _junit_counts(base_report)[0]:
-                return {"ok": False,
-                        "why": f"the control run left no verdict: {_junit_counts(base_report)[1]}",
-                        "tests": tests, "seconds": round(time.monotonic() - started, 1),
-                        "pre_existing": [], "own": [], "recorded": False}
-            on_branch, on_base = cases(branch_report), cases(base_report)
+            # The base tree is its own archive: a file the branch deleted is
+            # still THERE, and measuring it there is the control that says the
+            # removal changed an outcome. So each side is filtered by its own
+            # tree, not by the branch's.
+            on_base_side = [t for t in tests if (Path(base_tree) / t).is_file()]
+            # Every selected file new on the branch leaves the base side
+            # nothing to run, and pytest given no path collects the WHOLE
+            # suite of the base tree. Not run then: a branch failure with no
+            # base result already counts as the branch's own.
+            on_base: dict[str, str] = {}
+            if on_base_side:
+                run_branch_code([PYCI, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                                 *harness_pytest_args(report_dir, base_tree),
+                                 f"--junitxml={base_report}", *on_base_side],
+                                base_tree, timeout=timeout, write=[report_dir])
+                if not _junit_counts(base_report)[0]:
+                    return {"ok": False,
+                            "why": f"the control run left no verdict: {_junit_counts(base_report)[1]}",
+                            "tests": tests, "seconds": round(time.monotonic() - started, 1),
+                            "pre_existing": [], "own": [], "recorded": False}
+                on_base = cases(base_report)
+            on_branch = cases(branch_report)
             own = sorted(n for n, s in on_branch.items()
                          if s == "fail" and on_base.get(n) != "fail")
             pre_existing = sorted(n for n, s in on_branch.items()

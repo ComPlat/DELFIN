@@ -442,14 +442,127 @@ def added_tests(wt, base: str, rev: str = "HEAD") -> list[str]:
 
 
 def _test_defs(tree: ast.AST):
-    """``(class prefix, node)`` for every test function, module and class level."""
+    """``(class prefix, node)`` for every test function, module and class level.
+
+    A ``@pytest.fixture`` is skipped. It is named ``test_...`` by convention in
+    this repository's suites, but pytest never COLLECTS it, so counting it as an
+    added test function hands pytest a node id it cannot resolve: the added-test
+    step aborts the whole selection with exit 4 ("no test case for a selection
+    of 11; nothing was measured") and the duty reports no verdict at all.
+    Measured on a bundle whose fixture is called ``tests_only_tree``. The walker
+    mirrors what pytest collects, which is the only thing its node ids name.
+    """
+    names = _fixture_names(tree)
     for node in tree.body:
         if isinstance(node, _TEST_DEF) and node.name.startswith("test"):
-            yield "", node
+            if not _is_fixture(node, names):
+                yield "", node
         elif isinstance(node, ast.ClassDef) and node.name.startswith("Test"):
             for inner in node.body:
-                if isinstance(inner, _TEST_DEF) and inner.name.startswith("test"):
+                if (isinstance(inner, _TEST_DEF) and inner.name.startswith("test")
+                        and not _is_fixture(inner, names)):
                     yield f"{node.name}::", inner
+
+
+def _fixture_names(tree: ast.AST) -> tuple[frozenset[str], frozenset[str]]:
+    """``(pytest module names, bare fixture names)`` the module imports.
+
+    ``import pytest`` / ``import pytest as pt`` give the first; ``from pytest
+    import fixture`` / ``... as fx`` the second. Only these name pytest's own
+    ``fixture``: a decorator merely CALLED ``fixture`` (a local no-op, another
+    module's attribute) leaves the function a test pytest collects, and must
+    not take it out of the count -- that would hide an added test from the
+    step that asks whether it is red on the base.
+
+    A name the module binds again anywhere (``fixture = lambda f: f`` after
+    the import, a ``def fixture``, ``pytest.fixture = ...``, a second import
+    under the same name) is no longer known to be pytest's: which binding a
+    decorator sees depends on the order of execution, which this walker does
+    not follow. Such a name is dropped, so the function it decorates counts
+    as a test. Counting a fixture as a test fails the step loudly (pytest
+    cannot resolve the id); counting a test as a fixture hides it.
+    """
+    modules: set[str] = set()
+    bare: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "pytest":
+                    modules.add(alias.asname or "pytest")
+        elif isinstance(node, ast.ImportFrom) and node.module == "pytest":
+            for alias in node.names:
+                if alias.name == "fixture":
+                    bare.add(alias.asname or "fixture")
+    rebound = _rebound_names(tree)
+    return frozenset(modules - rebound), frozenset(bare - rebound)
+
+
+def _rebound_names(tree: ast.AST) -> set[str]:
+    """Names bound by anything other than the pytest import that names them,
+    plus each name whose ``fixture`` attribute is assigned (``pytest.fixture
+    = ...``, ``setattr(pytest, ...)``)."""
+    out: set[str] = set()
+
+    def _targets(target: ast.AST) -> None:
+        for sub in ast.walk(target):
+            if isinstance(sub, ast.Name):
+                out.add(sub.id)
+            elif isinstance(sub, ast.Attribute) and isinstance(
+                    sub.value, ast.Name):
+                out.add(sub.value.id)
+
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
+            for target in getattr(node, "targets", None) or [node.target]:
+                _targets(target)
+        elif isinstance(node, ast.NamedExpr):
+            _targets(node.target)
+        elif isinstance(node, (ast.For, ast.AsyncFor, ast.comprehension)):
+            _targets(node.target)
+        elif isinstance(node, ast.withitem) and node.optional_vars is not None:
+            _targets(node.optional_vars)
+        elif isinstance(node, ast.ExceptHandler) and node.name:
+            out.add(node.name)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                               ast.ClassDef)):
+            out.add(node.name)
+        elif isinstance(node, (ast.Global, ast.Nonlocal, ast.Delete)):
+            names = getattr(node, "names", None)
+            if names:
+                out.update(names)
+            for target in getattr(node, "targets", ()):
+                _targets(target)
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                bound = alias.asname or alias.name.split(".")[0]
+                # ``import pytest.x`` binds ``pytest`` to pytest itself.
+                if alias.name != "pytest" and not (
+                        alias.asname is None and bound == "pytest"):
+                    out.add(bound)
+        elif isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                if node.module != "pytest" or alias.name != "fixture":
+                    out.add(alias.asname or alias.name)
+        elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+              and node.func.id in ("setattr", "delattr") and node.args
+              and isinstance(node.args[0], ast.Name)):
+            out.add(node.args[0].id)
+    return out
+
+
+def _is_fixture(node: ast.AST,
+                names: tuple[frozenset[str], frozenset[str]]) -> bool:
+    """Whether ``node`` carries pytest's ``fixture`` decorator, by any import."""
+    modules, bare = names
+    for dec in getattr(node, "decorator_list", ()):
+        target = dec.func if isinstance(dec, ast.Call) else dec
+        if (isinstance(target, ast.Attribute) and target.attr == "fixture"
+                and isinstance(target.value, ast.Name)
+                and target.value.id in modules):
+            return True
+        if isinstance(target, ast.Name) and target.id in bare:
+            return True
+    return False
 
 
 def _new_paths(wt, base: str, rev: str = "HEAD") -> frozenset[str]:
