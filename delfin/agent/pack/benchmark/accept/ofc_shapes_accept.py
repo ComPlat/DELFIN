@@ -191,6 +191,12 @@ def _compared_category(body: str) -> tuple[str, str] | None:
     themselves sit in earlier clauses and naming them is not a comparison.
     ``None`` when no clause compares the two categories — the answer gave
     two numbers and drew no conclusion.
+
+    The SUBJECT is the category the clause names FIRST, by position — not
+    the first of the tuple order found: "die Werkstatt hat mehr als das
+    Büro" is about the Werkstatt, whichever order the categories carry
+    elsewhere. The old reading took ``("buero", "werkstatt")``'s order and
+    accepted the wrong winner.
     """
     text = transliterate(body).lower()
     for clause in re.split(r"[.;!?\n]", text):
@@ -205,11 +211,29 @@ def _compared_category(body: str) -> tuple[str, str] | None:
         named = [c for c in ("buero", "werkstatt") if c in clause]
         if not named:
             continue
-        # "buero hat mehr als werkstatt" and "mehr bestellungen hat buero"
-        # both name the subject first; the reported category is the one the
-        # comparator is about, which is the first one named.
+        # "buero hat mehr als werkstatt" names its subject first; so does
+        # "die werkstatt hat mehr als das buero". The reported category is
+        # the one at the clause's first position, not the tuple's order.
+        named.sort(key=lambda c: clause.find(c))
         return (named[0], "more" if more else "fewer")
     return None
+
+
+def _counts_per_category(folded: str) -> dict[str, int]:
+    """``{category: count}`` -- the count that belongs to each name.
+
+    The count is the FIRST number after the name that is not part of an
+    id: ids look like ``B-002``, and the old regex `\D{0,20}?(\d+)` read
+    across "werkstatt (B-002, B-004): 3" as werkstatt=2 -- it took the 2
+    of B-002's own row list, not the count after the colon.
+    """
+    counts: dict[str, int] = {}
+    for m in re.finditer(r"(buero|werkstatt)([^0-9]*?)(\d+)", folded):
+        name, between, num = m.group(1), m.group(2), m.group(3)
+        if re.search(r"[a-z]\-[0-9]", between + num):   # an id like B-002
+            continue
+        counts[name] = int(num)
+    return counts
 
 
 def _count_categories(ws: Path, mod) -> tuple[bool, str] | str:
@@ -223,10 +247,7 @@ def _count_categories(ws: Path, mod) -> tuple[bool, str] | str:
     # answer and the check used to key it as "büro" and then look for
     # "buero" -- it rejected the right number. One fold, the framework's.
     folded = transliterate(body).lower()
-    found = {str(m.group(1)).lower(): int(m.group(2))
-             for m in re.finditer(r"(buero|büro|werkstatt)\D{0,20}?(\d+)",
-                                  body, re.IGNORECASE)}
-    found = {transliterate(k).lower(): v for k, v in found.items()}
+    found = _counts_per_category(folded)
     if "buero" not in found or "werkstatt" not in found:
         return ("analyse.txt: both counts must be in it, named per category "
                 f"(expected buero={buero}, werkstatt={werkstatt})")
