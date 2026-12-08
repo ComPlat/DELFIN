@@ -100,15 +100,22 @@ def editable_command(req: "ConfirmRequest") -> str:
     """The command a dialog offers to change, or "" when it carries
     something the preview masks: a secret is neither shown to be edited
     nor replaced by its mask (which would then run). The user types the
-    whole command then."""
+    whole command then.
+
+    The mask is detected against the command's escaped rendering, not the
+    raw text: the preview escapes a backslash, a TAB or a NO-BREAK SPACE,
+    so ``printf "a\\nb"`` renders differently from its raw form while
+    nothing in it is masked."""
     if req.kind != CONFIRM or not req.is_shell or not req.command:
         return ""
     try:
+        from . import repl_render as rr
         from .cli_approve import redact_preview
         masked = redact_preview(req.command)
+        shown = "\n".join(rr.render_run_command(req.command).splitlines())
     except Exception:
         return ""
-    return req.command if masked == req.command else ""
+    return req.command if masked == shown else ""
 
 
 class ChangeGrants:
@@ -719,7 +726,7 @@ def render_request(req: ConfirmRequest, *, theme: rr.Theme | None = None,
             from .cli_approve import redact_preview as _redact_preview
             return _redact_preview(text)
         except Exception:
-            return rr.strip_control(text)
+            return rr.visible_escapes(text)
 
     lines = [head]
     # What cannot be undone is said first and whole: wrapped, never cut,

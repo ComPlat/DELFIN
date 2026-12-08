@@ -179,11 +179,22 @@ def write_json_atomic(path: str | Path, data: Any, *,
     place. The ``write_json_atomic`` this was measured against left that
     window open; every copy it replaces already used ``mkstemp``.
     """
-    p = Path(path)
-    p.parent.mkdir(parents=True, exist_ok=True)
     payload = (json.dumps(data, indent=indent, ensure_ascii=ensure_ascii,
                           default=default, sort_keys=sort_keys)
                + ("\n" if newline else "")).encode("utf-8")
+    write_bytes_atomic(path, payload, mode=mode, fsync_dir=fsync_dir,
+                       chmod_after=chmod_after)
+
+
+def write_bytes_atomic(path: str | Path, payload: bytes, *,
+                       mode: int = 0o600, fsync_dir: bool = False,
+                       chmod_after: int | None = None) -> None:
+    """Write *payload* so a reader sees the old file or the new one, never
+    a part. The one temp-file-then-rename in the code base:
+    ``write_json_atomic`` encodes and calls this, and a writer of other
+    bytes (a served script, a text file) calls it directly."""
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=f".{p.name}.", suffix=".tmp",
                                     dir=str(p.parent))
     tmp = Path(tmp_name)
