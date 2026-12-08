@@ -45,6 +45,32 @@ _NEW_TEST = "def test_the_change():\n    assert 1 + 1 == 2\n"
 #: A test that fails on EVERY tree: the pre-existing failure the comparison
 #: must report as the base's, not the branch's.
 _ALWAYS_RED = "def test_pre_existing():\n    assert False, 'red on the base too'\n"
+#: A fixture whose name begins ``test``: pytest never collects it, but a naive
+#: walk of ``test*`` defs did, and the node id it emitted aborted the run.
+_WITH_FIXTURE = (
+    "\n\nimport pytest\n"
+    "\n\n@pytest.fixture\ndef tests_only_tree():\n    return {}\n")
+#: The same name as a member of a ``Test*`` class. pytest does not collect it
+#: either, but the walker has a SECOND branch for class bodies, and a guard
+#: only on the module-level branch leaves this one emitting the same
+#: unresolvable id -- measured: the class-branch mutant alone survived.
+_WITH_CLASS_FIXTURE = (
+    "\n\nimport pytest\n"
+    "\n\nclass TestGroup:\n"
+    "    @pytest.fixture\n"
+    "    def tests_only_tree(self):\n"
+    "        return {}\n"
+    "\n"
+    "    def test_inside_the_class(self):\n"
+    "        assert 1 + 1 == 2\n")
+#: A fixture spelled with the DIRECT import, ``from pytest import fixture``,
+#: so the decorator is a bare ``ast.Name`` and not a ``pytest.fixture``
+#: attribute. ``_is_fixture`` names both spellings, and a suite that only ever
+#: writes ``@pytest.fixture`` leaves the bare-name branch untested -- measured:
+#: that branch alone was the mutant the stage reported as surviving.
+_WITH_BARE_FIXTURE = (
+    "\n\nfrom pytest import fixture\n"
+    "\n\n@fixture\ndef tests_only_tree():\n    return {}\n")
 
 
 def _git(*args, cwd):
@@ -383,3 +409,328 @@ def test_the_composed_lander_brief_says_the_duty_and_names_the_verb():
     assert "TEST DUTY" in brief
     assert "FULL test suite once" not in brief
     assert "full suite is CI's" in brief or "FULL test suite is CI's" in brief
+
+
+@pytest.fixture
+def member_wt(tmp_path, monkeypatch):
+    """A member worktree whose branch changes ONLY ``tests/``, and deletes one.
+
+    The field case (2026-12-07, this wave's lander): a bundle that replaces one
+    repo-wide invariant suite with another touches nothing under ``delfin/``,
+    so ``consuming_tests`` takes its tests-only path. ``git diff --name-only``
+    lists the DELETED file, which the branch's ``tests/`` no longer holds, and
+    pytest aborts the whole selection with exit 4 -- the duty then reports no
+    verdict at all.
+    """
+    wt = tmp_path / "wt"
+    (wt / "scratch").mkdir(parents=True)
+    (wt / "delfin").mkdir()
+    (wt / "tests").mkdir()
+    env = {"GIT_AUTHOR_NAME": "person", "GIT_AUTHOR_EMAIL": "person@example.org",
+           "GIT_COMMITTER_NAME": "person",
+           "GIT_COMMITTER_EMAIL": "person@example.org",
+           "GIT_CONFIG_GLOBAL": str(tmp_path / "gitconfig"),
+           "HOME": str(tmp_path), "PATH": os.environ["PATH"]}
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+    _git("init", "-q", "-b", "main", cwd=wt)
+    (wt / "scratch" / ".gitignore").write_text("*\n")
+    (wt / "delfin" / "__init__.py").write_text("")
+    (wt / "tests" / "test_replaced.py").write_text(_BASE_TEST)
+    (wt / "tests" / "test_kept.py").write_text(_BASE_TEST)
+    _git("add", "-A", cwd=wt)
+    _git("commit", "-qm", "base", cwd=wt)
+    _git("update-ref", "refs/remotes/origin/main", "HEAD", cwd=wt)
+    # The branch: deletes one test, adds another, touches no product module.
+    _git("rm", "-q", "tests/test_replaced.py", cwd=wt)
+    (wt / "tests" / "test_added.py").write_text(_NEW_TEST)
+    _git("add", "-A", cwd=wt)
+    _git("commit", "-qm", "replace a suite", cwd=wt)
+    return {"root": tmp_path, "wt": wt}
+
+
+def test_a_deleted_test_is_not_handed_to_the_run(member_wt, monkeypatch):
+    """The SELECTION names a deleted suite; the RUN is not handed it.
+
+    Two contracts meet here and they are not the same one. The selection keeps
+    the deleted name, because naming a removal is what lets a reader see it
+    (``landcheck.removed_invariants`` reports it as a finding of its own). The
+    pytest argv cannot take it: the file is not in the branch's tree, so pytest
+    aborts the whole run with exit 4 and the duty reports no verdict at all.
+
+    This drives ``land.test_duty`` -- the function the land stage runs -- and
+    reads the argv it hands to the run, so it measures the change rather than
+    re-deriving the filter. The input that makes it fail: the run gets the
+    selection verbatim, and ``tests/test_replaced.py`` is in that argv although
+    the branch deleted it. Measured on this wave's bundle as "the report has no
+    test case for a selection of 51 (exit 4); nothing was measured".
+    """
+    seen: dict[str, list[str]] = {}
+
+    def fake_run(cmd, tree, *, env=None, timeout=1800, write=()):
+        side = "base" if "duty-base" in str(tree) else "branch"
+        seen[side] = [c for c in cmd if c.startswith("tests/")]
+        xml = Path(next(c for c in cmd if c.startswith("--junitxml="))
+                   .split("=", 1)[1])
+        _junit(xml, [("tests.test_x", "test_ok")])
+        class R:
+            returncode = 0
+            stdout = ""
+            stderr = ""
+        return R()
+
+    monkeypatch.setattr(pr_bot, "run_branch_code", fake_run)
+    got = pr_bot.test_duty(member_wt["wt"], "origin/main")
+    branch_argv = seen.get("branch") or []
+    # The removed suite is named by the selection, so a reader learns of it...
+    assert "tests/test_replaced.py" in got["tests"], got["tests"]
+    # ...and it is not handed to the run, which is what made pytest exit 4.
+    assert "tests/test_replaced.py" not in branch_argv, branch_argv
+    assert "tests/test_added.py" in branch_argv, branch_argv
+
+
+def test_a_fixture_is_not_counted_as_an_added_test(member_wt):
+    """A ``@pytest.fixture`` named ``test_...`` is not a test function.
+
+    INPUT THAT FAILS IT: a bundle whose new suite carries a fixture called
+    ``tests_only_tree``. ``landcheck.added_tests`` walked every ``test*``
+    ``def`` and emitted its node id, but pytest never COLLECTS a fixture, so
+    the added-test step handed pytest ``...::tests_only_tree`` -- an id no run
+    can resolve. pytest answered exit 4 and the duty reported no verdict at
+    all ("the report has no test case for a selection of 11; nothing was
+    measured", this wave's bundle, 2026-12-07). The walker now mirrors what
+    pytest collects; the fixture stays out and the real tests stay in.
+    """
+    from delfin.agent.swarm import landcheck as lc
+
+    wt = member_wt["wt"]
+    (wt / "tests" / "test_added.py").write_text(_NEW_TEST + _WITH_FIXTURE)
+    _git("add", "-A", cwd=wt)
+    _git("commit", "-qm", "add a fixture beside the test", cwd=wt)
+
+    got = lc.added_tests(wt, "refs/remotes/origin/main")
+    assert "tests/test_added.py::tests_only_tree" not in got, got
+    assert "tests/test_added.py::test_the_change" in got, got
+
+
+def test_a_fixture_inside_a_test_class_is_not_counted_either(member_wt):
+    """The walker has a second branch for class bodies; a guard on one is not a guard.
+
+    INPUT THAT FAILS IT: a new suite carrying ``TestGroup`` with a
+    ``@pytest.fixture`` called ``tests_only_tree`` and one real test method.
+    ``added_tests`` walks class bodies through its own condition, so a fixture
+    guard applied only to the module-level branch still emits
+    ``tests/test_added.py::TestGroup::tests_only_tree`` -- an id pytest cannot
+    resolve, which aborts the whole selection with exit 4. Measured on this
+    branch: negating the class-branch guard alone left this behaviour unchanged
+    until this test existed.
+    """
+    from delfin.agent.swarm import landcheck as lc
+
+    wt = member_wt["wt"]
+    (wt / "tests" / "test_added.py").write_text(_NEW_TEST + _WITH_CLASS_FIXTURE)
+    _git("add", "-A", cwd=wt)
+    _git("commit", "-qm", "add a class-nested fixture", cwd=wt)
+
+    got = lc.added_tests(wt, "refs/remotes/origin/main")
+    assert "tests/test_added.py::TestGroup::tests_only_tree" not in got, got
+    assert "tests/test_added.py::TestGroup::test_inside_the_class" in got, got
+
+def test_a_fixture_imported_by_name_is_not_counted_either(member_wt):
+    """The bare ``@fixture`` spelling reaches a different branch of the guard.
+
+    INPUT THAT FAILS IT: a new suite carrying ``from pytest import fixture`` and
+    a ``tests_only_tree`` decorated with the bare name. The decorator is then an
+    ``ast.Name``, not a ``pytest.fixture`` attribute, and ``_is_fixture`` names
+    both spellings for that reason. Every case in this file wrote the attribute
+    spelling, so negating the bare-name branch changed nothing and the stage
+    reported that line as the surviving mutant.
+
+    Measured: negating the bare-name branch leaves the walker emitting
+    ``tests/test_added.py::tests_only_tree``, an id pytest cannot resolve, which
+    aborts the selection with exit 4.
+    """
+    from delfin.agent.swarm import landcheck as lc
+
+    wt = member_wt["wt"]
+    (wt / "tests" / "test_added.py").write_text(_NEW_TEST + _WITH_BARE_FIXTURE)
+    _git("add", "-A", cwd=wt)
+    _git("commit", "-qm", "add a bare-decorated fixture", cwd=wt)
+
+    got = lc.added_tests(wt, "refs/remotes/origin/main")
+    assert "tests/test_added.py::tests_only_tree" not in got, got
+    assert "tests/test_added.py::test_the_change" in got, got
+
+
+def test_a_listing_that_cannot_run_refuses_instead_of_running_unguarded(
+        member_wt, monkeypatch):
+    """A guard that cannot list the deletions must refuse, not run blind.
+
+    The run is filtered by what git records as deleted. If that listing RAISES
+    -- a git that is missing, a worktree mid-archive, a permission it does not
+    have -- there is no way to tell a measurable file from one the branch
+    removed, so the only honest answer is a refusal. Failing OPEN here (the
+    mutant: ``except Exception: deleted = set()``) leaves every other test in
+    this file green and hands pytest a name it cannot resolve, which is the
+    exit 4 this whole guard exists to prevent: a gate that cannot measure
+    would report a run that measured nothing.
+
+    INPUT THAT FAILS IT: make the deleted-path listing raise; the duty must
+    return ``ok: False`` with a reason and must never reach the cage (which
+    would have run pytest over an unguarded selection).
+    """
+    reached: list[str] = []
+
+    def fake_run(cmd, tree, *, env=None, timeout=1800, write=()):
+        reached.append(str(tree))
+        raise AssertionError("the cage must not be reached when the guard "
+                             "cannot list the deletions")
+
+    real_git = pr_bot.git
+
+    def boom(args, wt, **kwargs):
+        # Only the DELETED-PATH listing fails: the selection is computed by
+        # other git calls, and those must still answer, or this would measure
+        # a broken worktree instead of the guard under test.
+        if "--diff-filter=D" in list(args):
+            raise OSError("git is not there")
+        return real_git(args, wt, **kwargs)
+
+    monkeypatch.setattr(pr_bot, "run_branch_code", fake_run)
+    monkeypatch.setattr(pr_bot, "git", boom)
+    got = pr_bot.test_duty(member_wt["wt"], "origin/main")
+    assert got["ok"] is False, got
+    assert "cannot be listed" in (got.get("why") or ""), got
+    assert not reached, reached
+
+
+def test_a_control_side_with_nothing_to_run_does_not_run_the_whole_suite(
+        member_wt, monkeypatch):
+    """The base run is handed test paths, or it is not run at all.
+
+    Each side is filtered by its own tree, and a test file the branch ADDS is
+    not in the base's archive. When every selected file is new, the base side's
+    list is empty -- and ``pytest`` with no path collects its default: the
+    whole suite of the base tree, inside the cage, for up to the duty's
+    timeout. The branch's failures then have no base result, which already
+    counts them as the branch's own, so the control has nothing to add.
+
+    INPUT THAT FAILS IT: a branch whose only consuming test is a file it adds;
+    the base run must not be started with no test path, nor handed the new
+    file (absent from the base tree: exit 4, no verdict).
+    """
+    wt = member_wt["wt"]
+    # Back to the base, then a branch that only ADDS a test file.
+    _git("reset", "-q", "--hard", "refs/remotes/origin/main", cwd=wt)
+    (wt / "tests" / "test_only_new.py").write_text(_NEW_TEST)
+    _git("add", "-A", cwd=wt)
+    _git("commit", "-qm", "add one suite", cwd=wt)
+
+    runs: dict[str, list[str]] = {}
+
+    def fake_run(cmd, tree, *, env=None, timeout=1800, write=()):
+        side = "base" if "duty-base" in str(tree) else "branch"
+        runs[side] = [c for c in cmd if c.startswith("tests/")]
+        # A path the tree does not hold is pytest's exit 4: no verdict.
+        runs[side + "_absent"] = [c for c in runs[side]
+                                  if not (Path(tree) / c).is_file()]
+        xml = Path(next(c for c in cmd if c.startswith("--junitxml="))
+                   .split("=", 1)[1])
+        _junit(xml, [("tests.test_only_new", "test_the_change")])
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(pr_bot, "run_branch_code", fake_run)
+    got = pr_bot.test_duty(wt, "origin/main")
+    assert runs.get("branch") == ["tests/test_only_new.py"], runs
+    assert "base" not in runs or runs["base"], (
+        "the base run was started with no test path, which pytest answers by "
+        f"collecting the whole suite: {runs}")
+    assert not runs.get("base_absent"), (
+        "the base run was handed a file the base tree does not hold, which "
+        f"pytest answers with exit 4: {runs}")
+    assert got["ok"] is True, got
+
+
+def test_a_decorator_named_fixture_from_elsewhere_does_not_hide_a_test(member_wt):
+    """Only pytest's own ``fixture`` takes a ``test_*`` def out of the count.
+
+    The walker skips a fixture because pytest never collects one. It matched
+    the decorator by its last NAME, so any callable called ``fixture`` -- a
+    helper module's no-op, ``something.fixture`` -- took a real test out of
+    ``added_tests`` while pytest still collects and runs it. The added-test
+    step (a new test must be red on the base) then never judged it.
+
+    INPUT THAT FAILS IT: a new suite defining ``def fixture(f): return f`` and
+    decorating its only test with it; the test must still be counted.
+    """
+    from delfin.agent.swarm import landcheck as lc
+
+    wt = member_wt["wt"]
+    (wt / "tests" / "test_added.py").write_text(
+        "import helpers\n\n\n"
+        "def fixture(f):\n    return f\n\n\n"
+        "@fixture\ndef test_hidden_by_a_local_decorator():\n    assert True\n\n\n"
+        "@helpers.fixture\ndef test_hidden_by_a_module_attribute():\n"
+        "    assert True\n")
+    _git("add", "-A", cwd=wt)
+    _git("commit", "-qm", "decorate tests with a homemade fixture", cwd=wt)
+
+    got = lc.added_tests(wt, "refs/remotes/origin/main")
+    assert "tests/test_added.py::test_hidden_by_a_local_decorator" in got, got
+    assert "tests/test_added.py::test_hidden_by_a_module_attribute" in got, got
+
+
+def test_pytest_fixture_under_an_alias_is_still_a_fixture(member_wt):
+    """The stricter match keeps every spelling pytest itself honours.
+
+    ``import pytest as pt`` with ``@pt.fixture``, and ``from pytest import
+    fixture as fx`` with ``@fx(...)``: pytest does not collect either, so the
+    walker must not emit them (an id pytest cannot resolve aborts the run).
+    """
+    from delfin.agent.swarm import landcheck as lc
+
+    wt = member_wt["wt"]
+    (wt / "tests" / "test_added.py").write_text(
+        "import pytest as pt\nfrom pytest import fixture as fx\n\n\n"
+        "@pt.fixture\ndef tests_by_alias():\n    return 1\n\n\n"
+        "@fx(scope='module')\ndef tests_by_renamed_import():\n    return 2\n\n\n"
+        + _NEW_TEST)
+    _git("add", "-A", cwd=wt)
+    _git("commit", "-qm", "aliased fixtures", cwd=wt)
+
+    got = lc.added_tests(wt, "refs/remotes/origin/main")
+    assert "tests/test_added.py::tests_by_alias" not in got, got
+    assert "tests/test_added.py::tests_by_renamed_import" not in got, got
+    assert "tests/test_added.py::test_the_change" in got, got
+
+
+def test_a_fixture_name_bound_again_does_not_hide_a_test(member_wt):
+    """An imported ``fixture`` (or ``pytest``) rebound in the module is not
+    pytest's any more, so a ``test_*`` it decorates is still counted.
+
+    INPUT THAT FAILS IT: ``from pytest import fixture`` followed by
+    ``fixture = lambda f: f`` and ``@fixture def test_hidden()``. pytest
+    collects and runs ``test_hidden``; a walker that trusts the import alone
+    takes it out of ``added_tests``, so the step that asks whether a new test
+    is red on the base never sees it. The same for ``import pytest`` followed
+    by ``pytest.fixture = lambda f: f``.
+    """
+    from delfin.agent.swarm import landcheck as lc
+
+    wt = member_wt["wt"]
+    (wt / "tests" / "test_added.py").write_text(
+        "from pytest import fixture\n"
+        "fixture = lambda f: f\n\n\n"
+        "@fixture\ndef test_hidden_by_a_rebound_import():\n    assert True\n")
+    (wt / "tests" / "test_added_two.py").write_text(
+        "import pytest\n"
+        "pytest.fixture = lambda f: f\n\n\n"
+        "@pytest.fixture\ndef test_hidden_by_a_patched_module():\n"
+        "    assert True\n")
+    _git("add", "-A", cwd=wt)
+    _git("commit", "-qm", "rebind the fixture decorator", cwd=wt)
+
+    got = lc.added_tests(wt, "refs/remotes/origin/main")
+    assert "tests/test_added.py::test_hidden_by_a_rebound_import" in got, got
+    assert ("tests/test_added_two.py::test_hidden_by_a_patched_module"
+            in got), got
