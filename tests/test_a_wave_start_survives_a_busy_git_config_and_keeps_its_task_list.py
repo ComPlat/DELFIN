@@ -39,7 +39,7 @@ def _busy(cmd):
 def test_a_value_already_set_is_not_written_again(monkeypatch, tmp_path):
     calls = []
 
-    def fake_git(repo, *args, cwd=None):
+    def fake_git(repo, *args, cwd=None, env=None):
         calls.append(args)
         if "--get" in args:
             return "true"
@@ -47,14 +47,14 @@ def test_a_value_already_set_is_not_written_again(monkeypatch, tmp_path):
 
     monkeypatch.setattr(wave, "_git", fake_git)
     wave._git_config_set(tmp_path, "extensions.worktreeConfig", "true")
-    assert calls == [("config", "--get", "extensions.worktreeConfig")]
+    assert calls == [("config", "--local", "--get", "extensions.worktreeConfig")]
 
 
 def test_a_busy_config_is_tried_again_until_it_is_free(monkeypatch, tmp_path):
     writes = []
     pauses = []
 
-    def fake_git(repo, *args, cwd=None):
+    def fake_git(repo, *args, cwd=None, env=None):
         if "--get" in args:
             raise subprocess.CalledProcessError(1, args, "", "")   # unset
         writes.append(args)
@@ -70,7 +70,7 @@ def test_a_busy_config_is_tried_again_until_it_is_free(monkeypatch, tmp_path):
 
 
 def test_a_config_that_stays_busy_still_raises(monkeypatch, tmp_path):
-    def fake_git(repo, *args, cwd=None):
+    def fake_git(repo, *args, cwd=None, env=None):
         if "--get" in args:
             raise subprocess.CalledProcessError(1, args, "", "")
         raise _busy(args)
@@ -83,7 +83,7 @@ def test_a_config_that_stays_busy_still_raises(monkeypatch, tmp_path):
 def test_any_other_config_failure_raises_at_once(monkeypatch, tmp_path):
     writes = []
 
-    def fake_git(repo, *args, cwd=None):
+    def fake_git(repo, *args, cwd=None, env=None):
         if "--get" in args:
             raise subprocess.CalledProcessError(1, args, "", "")
         writes.append(args)
@@ -98,7 +98,7 @@ def test_any_other_config_failure_raises_at_once(monkeypatch, tmp_path):
 def test_a_worktree_key_is_read_and_written_in_the_worktree_scope(monkeypatch, tmp_path):
     calls = []
 
-    def fake_git(repo, *args, cwd=None):
+    def fake_git(repo, *args, cwd=None, env=None):
         calls.append((args, cwd))
         if "--get" in args:
             raise subprocess.CalledProcessError(1, args, "", "")
@@ -154,10 +154,10 @@ def test_a_member_start_does_not_rewrite_a_set_worktree_config(waves, monkeypatc
     real = wave._git
     writes = []
 
-    def counting(repo, *args, cwd=None):
+    def counting(repo, *args, cwd=None, env=None):
         if args[:1] == ("config",) and "--get" not in args:
             writes.append(args)
-        return real(repo, *args, cwd=cwd)
+        return real(repo, *args, cwd=cwd, env=env)
 
     monkeypatch.setattr(wave, "_git", counting)
     wave.start("k3", [_task("b", "prmd")], waves["repo"], wait=False)
@@ -194,11 +194,15 @@ def _slurm(monkeypatch, repo, run_dir):
 
 
 def test_a_relative_repository_is_rendered_as_an_absolute_path(monkeypatch, tmp_path):
+    """Asserted on the ``git -C <repository>`` token itself: the run dir's
+    absolute path already contained the repository's, so a substring check
+    passed on a script that never resolved "." (review 2026-12-08)."""
     repo = tmp_path / "repo"
     (repo / "tests").mkdir(parents=True)
     monkeypatch.chdir(repo)
     got = _slurm(monkeypatch, ".", str(repo / "run"))
-    assert str(repo.resolve()) in got["text"]
+    assert f"-C {repo.resolve()} " in got["text"] or \
+        f"-C '{repo.resolve()}'" in got["text"], got["text"]
 
 
 def test_without_a_run_dir_the_job_files_go_under_the_ignored_delfin_dir(monkeypatch, tmp_path):
@@ -209,3 +213,65 @@ def test_without_a_run_dir_the_job_files_go_under_the_ignored_delfin_dir(monkeyp
     run_dir = got["run_dir"].resolve()
     assert run_dir.parent == (repo / ".delfin" / "hpc_tests").resolve()
     assert run_dir.name.startswith("main-")
+
+
+# -- review 2026-12-08 ---------------------------------------------------------------
+
+def test_an_unreadable_task_list_is_refused_not_replaced(tmp_path):
+    """A list that exists but cannot be parsed is not an empty one: replacing
+    it dropped every task the run had -- the loss this PR fixes."""
+    (tmp_path / "tasks.json").write_text("{not json")
+    with pytest.raises(wave.WaveError):
+        wave._merged_task_list(tmp_path, [{"id": "c"}], {})
+    assert (tmp_path / "tasks.json").read_text() == "{not json"
+
+
+def test_a_global_worktree_config_does_not_hide_the_repositorys_missing_key(
+        tmp_path, monkeypatch):
+    """An unscoped --get also reads ~/.gitconfig: a global
+    extensions.worktreeConfig=true made the write look done, the repository
+    never got the key, and every --worktree write then failed."""
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".gitconfig").write_text("[extensions]\n\tworktreeConfig = true\n")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    wave._git_config_set(repo, "extensions.worktreeConfig", "true")
+    local = subprocess.run(["git", "-C", str(repo), "config", "--local", "--get",
+                            "extensions.worktreeConfig"],
+                           capture_output=True, text=True)
+    assert local.stdout.strip() == "true", local
+
+
+def test_the_config_write_reads_git_in_its_own_english(monkeypatch, tmp_path):
+    """The busy message is matched in English; a translated one never
+    retried. The write asks git for LC_ALL=C."""
+    seen = []
+
+    def fake_git(repo, *args, cwd=None, env=None):
+        if "--get" in args:
+            raise subprocess.CalledProcessError(1, args, "", "")
+        seen.append(env)
+        return ""
+
+    monkeypatch.setattr(wave, "_git", fake_git)
+    wave._git_config_set(tmp_path, "k.v", "x")
+    assert seen == [{"LC_ALL": "C"}]
+
+
+def test_both_task_list_writers_use_the_one_atomic_write(tmp_path, monkeypatch):
+    """start and add_tasks write tasks.json through ``_write_task_list``
+    (``state_file.write_json_atomic``); add_tasks kept a temp-then-rename of
+    its own and read outside the lock."""
+    written = []
+    monkeypatch.setattr(wave, "run_dir", lambda run: tmp_path)
+    monkeypatch.setattr(wave, "_write_task_list",
+                        lambda d, tasks: written.append([t["id"] for t in tasks]))
+    monkeypatch.setattr(wave, "validate_tasks", lambda tasks: tasks)
+    monkeypatch.setattr(wave, "record", lambda *a, **k: None)
+    (tmp_path / "tasks.json").write_text(json.dumps([{"id": "a"}]))
+    wave.add_tasks("r", [{"id": "b"}])
+    assert written == [["a", "b"]]
+

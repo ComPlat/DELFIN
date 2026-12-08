@@ -955,12 +955,22 @@ def live_members(run_names: Iterable[str] | None = None) -> list[dict]:
     return out
 
 
-def _git(repo: Path, *args: str, cwd: Path | None = None) -> str:
+def _git(repo: Path, *args: str, cwd: Path | None = None,
+         env: dict | None = None) -> str:
     """git through ``safe_git``: a member's worktree is the member's to write,
     and a program its repository configuration named would run here, outside
-    the member's cage, with the person's rights."""
+    the member's cage, with the person's rights. *env* adds to safe_git's
+    cleaned environment (``LC_ALL=C`` for a message that is matched)."""
     from delfin.agent import safe_git
-    return safe_git.check_output(list(args), str(cwd or repo)).strip()
+    if env is None:
+        return safe_git.check_output(list(args), str(cwd or repo)).strip()
+    r = safe_git.run(list(args), str(cwd or repo), env=env)
+    if r.returncode == safe_git.MISSING:
+        raise FileNotFoundError(r.stderr)
+    if r.returncode != 0:
+        raise subprocess.CalledProcessError(r.returncode, r.args, r.stdout,
+                                            r.stderr)
+    return r.stdout.strip()
 
 
 #: How often, and how far apart, a git configuration write that met a busy
@@ -982,8 +992,15 @@ def _git_config_set(repo: Path, key: str, value: str, *, cwd: Path | None = None
     after the first member of a repository) is never rewritten, so a start
     does not need the shared ``.git/config`` to be writable at all. A write
     that meets a busy file is tried again ``_CONFIG_BUSY_TRIES`` times; any
-    other failure, and the last busy one, raise as before."""
-    scope = ["--worktree"] if worktree else []
+    other failure, and the last busy one, raise as before.
+
+    The read names the scope it writes (``--local`` or ``--worktree``): an
+    unscoped ``--get`` also answers from ``/etc/gitconfig`` and
+    ``~/.gitconfig``, so a global ``extensions.worktreeConfig = true`` made
+    the write look done while the repository never got the key, and the
+    next ``--worktree`` write failed. The write runs with ``LC_ALL=C`` so
+    the busy message is matched in git's own English on every host."""
+    scope = ["--worktree"] if worktree else ["--local"]
     try:
         if _git(repo, "config", *scope, "--get", key, cwd=cwd) == value:
             return
@@ -991,7 +1008,8 @@ def _git_config_set(repo: Path, key: str, value: str, *, cwd: Path | None = None
         pass                                  # unset: git exits 1 on a missing key
     for attempt in range(_CONFIG_BUSY_TRIES):
         try:
-            _git(repo, "config", *scope, key, value, cwd=cwd)
+            _git(repo, "config", *scope, key, value, cwd=cwd,
+                 env={"LC_ALL": "C"})
             return
         except subprocess.CalledProcessError as exc:
             said = f"{exc.stderr or ''}{exc.output or ''}".lower()
@@ -1452,8 +1470,15 @@ def _merged_task_list(d: Path, tasks: list[dict], agents: dict) -> list[dict]:
     task keeps the definition its member was started with."""
     try:
         current = json.loads((d / "tasks.json").read_text())
-    except (OSError, ValueError):
-        return list(tasks)
+    except FileNotFoundError:
+        return list(tasks)                    # a new run: nothing to keep
+    except (OSError, ValueError) as exc:
+        # An unreadable list is not an empty one: replacing it would drop
+        # every task the run already has -- the loss this function exists
+        # to prevent.
+        raise WaveError(f"run {d.name}: tasks.json cannot be read "
+                        f"({type(exc).__name__}); repair it before starting "
+                        "more tasks") from None
     given = {t["id"]: t for t in tasks}
     merged = [given[t["id"]] if t["id"] in given and t["id"] not in agents else t
               for t in current]
@@ -1639,19 +1664,21 @@ def add_tasks(run: str, tasks: list[dict]) -> dict:
     after the reviewers). An id the run already has is refused; the tick
     starts the new tasks when they are ready."""
     d = run_dir(run)
-    try:
-        current = json.loads((d / "tasks.json").read_text())
-    except (OSError, ValueError):
-        raise WaveError(f"run {run} has no task list; start it first")
-    known = {t["id"] for t in current}
-    clash = sorted(known & {str(t.get("id")) for t in tasks if isinstance(t, dict)})
-    if clash:
-        raise WaveError(f"run {run} already has tasks {', '.join(clash)}")
-    merged = validate_tasks(current + list(tasks))
+    # Read, check and write under the one lock ``start`` holds too: read
+    # outside it, a concurrent start's write between the read and this
+    # write was lost.
     with _state_lock(run):
-        tmp = d / "tasks.json.tmp"
-        tmp.write_text(json.dumps(merged, indent=1))
-        os.replace(tmp, d / "tasks.json")
+        try:
+            current = json.loads((d / "tasks.json").read_text())
+        except (OSError, ValueError):
+            raise WaveError(f"run {run} has no task list; start it first")
+        known = {t["id"] for t in current}
+        clash = sorted(known & {str(t.get("id")) for t in tasks
+                                if isinstance(t, dict)})
+        if clash:
+            raise WaveError(f"run {run} already has tasks {', '.join(clash)}")
+        merged = validate_tasks(current + list(tasks))
+        _write_task_list(d, merged)
     for t in tasks:
         record(run, "task_added", t["id"])
     return {"run": run, "added": [t["id"] for t in tasks], "tasks": len(merged)}
