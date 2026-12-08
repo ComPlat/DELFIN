@@ -168,8 +168,9 @@ def test_two_members_cut_once_each_are_two_stalls(swarm):  # noqa: F811
     must not swallow a real second stall. Two different members, one cut each,
     is two stalled members -- the rule's own floor, and the cap falls. An
     implementation that collapsed every row of a model into one would pass the
-    test above and fail here. PIN, not a claim: measured 4 passed on an
-    untouched base copy with this file."""
+    test above and fail here. PIN, not a claim: measured pass on the package's
+    base (land/w204) with this file copied onto it, in a run where the four
+    claims around it fail."""
     swarm["settings"](capacity=dict(ON), model_caps={})
     tids = _live(swarm, 6, cap=16)
     for tid in tids:
@@ -332,18 +333,26 @@ def test_a_second_caller_of_the_decision_is_held_too(swarm):  # noqa: F811
 
 
 def test_the_decision_resumes_once_the_stop_is_cleared(swarm):  # noqa: F811
-    """The other half: holding must not be sticky. Cleared, the next pass
-    judges -- so a stop that is lifted does not silently leave a model
-    unmeasured for the rest of the run. PIN, not a claim: the base already
-    resumes once the flag is gone, measured 4 passed on an untouched base copy
-    with this file.
+    """The other half: holding must not be sticky. Cleared, the pass after the
+    settling one judges -- so a stop that is lifted does not silently leave a
+    model unmeasured for the rest of the run.
+
+    A stop costs exactly one window: the first pass after the clear settles it
+    (sweeps at its own clock, writes ``at``, judges nothing), and the pass after
+    that decides on real evidence. This case drives the second one and asserts
+    it acts on six stalls of a 12-live model, so "hold the stop" cannot be met
+    by never measuring again.
+
+    CORRECTED: this used to claim "the base already resumes once the flag is
+    gone -- measured 4 passed on an untouched base copy". That was wrong twice
+    over. Main has no settling pass, so its FIRST post-clear pass decides and
+    this assertion would see the stop's own boundary unmeasured; and the case
+    is red there for a simpler reason still (measured on an untouched copy of
+    main: ``KeyError: 'capacity'`` -- main's tick has no such key). It is a
+    PROOF, not a pin.
 
     The clock is advanced before the stalls are written, because evidence
-    written at the instant the stop is cleared IS the stop's evidence: the
-    held pass sweeps and marks at that same clock, so its window boundary is
-    there and only a later row lands in the judged window. That distinction is
-    the point of the stop rule, not a weakening of this test -- the pass below
-    really does decide and really does act on six stalls of a 12-live model.
+    written at the instant the stop is cleared IS the stop's evidence.
     """
     swarm["settings"](capacity=dict(ON), model_caps={})
     tids = _live(swarm, 12)
@@ -353,6 +362,8 @@ def test_the_decision_resumes_once_the_stop_is_cleared(swarm):  # noqa: F811
     assert guard.tick()["capacity"]["decision"] == "held"
     flag.unlink()
     swarm["advance"](61)               # the next interval, past the stop
+    assert guard.tick()["capacity"]["decision"] == "held"    # settles the stop
+    swarm["advance"](61)
     for tid in tids[:6]:
         _zero_byte(swarm, tid)
     row = _models(guard.tick()["capacity"])[M_A]
