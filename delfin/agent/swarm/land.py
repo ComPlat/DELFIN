@@ -236,6 +236,41 @@ def _is_test_path(path: str) -> bool:
                 and Path(path).name.startswith("test_"))
 
 
+def _gitlinks_in(tree: str, rev: str = "") -> set[str]:
+    """The paths ``git ls-tree -r -z`` recorded as gitlinks (mode ``160000``).
+
+    Input: the NUL-separated output of ``git ls-tree -r -z --full-tree``, and
+    the revision it was read from (for the refusal sentence only). Output: the
+    set of paths whose mode is ``160000``.
+
+    Raises ``RuntimeError`` on a record that is not ``<mode> SP <type> SP
+    <sha>``. git always writes three fields, so any other count is a record
+    that was cut short (a closed pipe, a truncated buffer) -- and skipping it
+    would answer "this tree carries no nested repository" about a tree that
+    was never read, when a gitlink cut before its mode is exactly what this
+    search exists to find. The caller turns the raise into "is NOT known".
+
+    Split out of ``_added_or_nested_refusal``'s closure so the parse can be
+    driven on its own: a closure inside a function is reachable only by making
+    git produce malformed output, and a fake git proves the fake, not the git
+    that a branch runs against.
+    """
+    found: set[str] = set()
+    for record in tree.split("\0"):
+        if not record.strip():
+            continue
+        meta, _, path = record.partition("\t")
+        try:
+            mode, _kind, _sha = meta.split(" ")
+        except ValueError:
+            raise RuntimeError(
+                f"git ls-tree {rev or '?'} returned a record that is not "
+                f"<mode> <type> <sha> ({meta.strip()[:60]!r})") from None
+        if mode == "160000" and path:
+            found.add(path)
+    return found
+
+
 def _added_or_nested_refusal(wt: Path, base: str) -> str:
     """Why the branch ADDS a path `.gitignore` covers or a nested repository,
     or "".
@@ -277,15 +312,7 @@ def _added_or_nested_refusal(wt: Path, base: str) -> str:
             raise RuntimeError(
                 f"git ls-tree {rev} failed ({tree.returncode}: "
                 f"{(tree.stderr or '').strip()[:120]})")
-        found: set[str] = set()
-        for record in (tree.stdout or "").split("\0"):
-            if not record.strip():
-                continue
-            meta, _, path = record.partition("\t")
-            bits = meta.split(" ")
-            if len(bits) >= 2 and bits[0] == "160000" and path:
-                found.add(path)
-        return found
+        return _gitlinks_in(tree.stdout or "", rev)
 
     try:
         links = _links("HEAD") - _links(base)
