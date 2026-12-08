@@ -28,6 +28,8 @@ from __future__ import annotations
 
 import re
 
+from .shell_words import _git_calls
+
 #: A plain relative path: no shell syntax, no home, variable or root anchor.
 _PLAIN_RELATIVE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_./+-]*")
 
@@ -202,8 +204,7 @@ def suggest(command: str, reason: str = "") -> str:
     # only thing there is.
     second_tree = {"clone", "worktree", "submodule", "init"}
     try:
-        from .shell_words import _git_subcommands
-        subs = set(_git_subcommands(cmd))
+        subs = {sub for sub, _flags in _git_calls(cmd)}
     except Exception:          # fail closed: no route beats a wrong route
         subs = set()
     if subs & second_tree:

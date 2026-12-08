@@ -158,21 +158,48 @@ def test_list_entries_names_what_is_at_each_name(tree):
     assert dict(member_files.list_entries(tree, "."))["link_dir"] == "link"
 
 
-def test_an_ordinary_directory_is_not_a_second_repository(tree):
-    """The other control: ``git status`` writes an untracked directory as
-    ``d1/``, so a trailing slash alone does not make an entry a repository.
-    An empty directory is not in ``uncommitted`` at all (git does not list it),
-    but a file in one is -- and that file is work, not a tree to move out."""
+def test_an_ordinary_directory_is_not_a_second_repository(tree, tmp_path,
+                                                         monkeypatch):
+    """``git status`` writes an untracked folder of ordinary files exactly as
+    it writes a nested repository: ``?? d1/``, with the slash.
+
+    So a trailing slash is evidence of a DIRECTORY, never of a tree, and the
+    note must send the member to commit the work -- not to move it out of the
+    worktree, which would throw it away. Measured 2026-12-08 (rework round 3):
+    the note said "Your worktree holds a SECOND REPOSITORY in d1/ ... do not
+    `git add` it" and ``scratch/UNCOMMITTED.md`` listed ``- nested: d1/``.
+
+    The earlier version of this test asserted the phrase "A second repository
+    is not work", which appears in NO note, so it could not fail on any
+    implementation. This one drives ``_dirty`` -- the product writer, whose
+    signature is the same on the base and on the fix -- so it fails on the
+    base for the WORDING, not for a call shape.
+    """
     (tree / "d1").mkdir()
     (tree / "d1" / "note.txt").write_text("work\n")
-    assert stages.nested_repo_roots(tree) == []
+    _git("init", "-q", "--bare", "real.bare", cwd=tree)
+    assert stages.nested_repo_roots(tree) == ["real.bare"]
     # git names the untracked DIRECTORY (``?? d1/``), so the entry that ends in
-    # a slash here is ordinary work -- and the note must NOT tell the member to
-    # move it out, only to commit it.
-    assert stages.uncommitted(tree) == ["d1/"]
-    note = stages._dirty_note(stages.uncommitted(tree))
-    assert "A second repository is not work" not in note, note
-    assert "d1/" in note
+    # a slash here is ordinary work.
+    loose = stages.uncommitted(tree)
+    assert "d1/" in loose and "real.bare/" in loose, loose
+
+    # The integrator's file: only the repository may carry the nested label.
+    (tmp_path / "waves" / "run-d").mkdir(parents=True)
+    monkeypatch.setattr(wave, "run_dir", lambda r: tmp_path / "waves" / r)
+    monkeypatch.setattr(wave, "record", lambda *a, **k: {})
+    stages._dirty("run-d", "d1-a1", loose, tree)
+    body = (tree / "scratch" / "UNCOMMITTED.md").read_text()
+    assert "- nested: real.bare/" in body, body
+    assert "- nested: d1/" not in body, body
+    assert "- d1/" in body, body
+
+    # ... and the member's note says the same thing.
+    note = stages._dirty_note(loose, tree)
+    assert "SECOND REPOSITORY" in note, note          # about real.bare/
+    assert "do not `git add`" in note, note
+    move_para = note.split("SECOND REPOSITORY", 1)[1].split("\n\n", 1)[0]
+    assert "d1/" not in move_para, move_para
 
 
 def test_a_scan_that_runs_out_of_budget_holds_the_member(tree, monkeypatch):
@@ -198,10 +225,15 @@ def test_a_scan_that_runs_out_of_budget_holds_the_member(tree, monkeypatch):
 
 
 def test_a_committed_submodule_is_not_held(tree):
-    """A submodule the member committed is a GITLINK in the index, not a
-    repository it left behind: its checked-out ``.git`` is a file, so the disk
-    walk names it, and holding it holds every task that legitimately uses a
-    submodule -- for a state git reports as clean.
+    """A submodule the BASE declares is the task's own dependency, not a
+    repository the member left behind: its checked-out ``.git`` is a file, so
+    the disk walk names it, and holding it holds every task that legitimately
+    uses a submodule -- for a state git reports as clean.
+
+    The submodule is added to the BASE commit here, because that is the state
+    the exemption is for. A submodule the MEMBER adds and commits is held --
+    see ``test_a_submodule_the_member_commits_is_held``; read at ``HEAD`` the
+    exemption was member-controlled (rework round 3, 2026-12-08).
 
     The failing input is the one this removes: with the gitlink filter gone,
     ``uncommitted`` answers ``["deps/sub/"]`` for a clean tree.
@@ -215,39 +247,116 @@ def test_a_committed_submodule_is_not_held(tree):
     _git("-c", "protocol.file.allow=always", "submodule", "add", "-q",
          str(upstream), "deps/sub", cwd=tree)
     _git("commit", "-qm", "add the submodule", cwd=tree)
-
-    assert (tree / "deps/sub" / ".git").is_file()
-    assert stages._committed_gitlinks(tree) == {"deps/sub"}
+    # The member's branch, cut from the commit that carries the gitlink. It is
+    # created with `git worktree add -b`, as `wave._launch` creates it, so the
+    # reflog records `branch: Created from ...` -- which is what
+    # `_base_commit` reads and what makes the dependency recognisably the
+    # base's rather than the member's.
+    wt = tree.parent / "member"
+    _git("worktree", "add", "-q", "-b", "wave/t/t1", str(wt), "main", cwd=tree)
+    # The member checks out the dependency the base declares. A worktree does
+    # not populate submodule contents by itself, so without this there is no
+    # ``.git`` on disk and the case would pass for the wrong reason.
+    _git("-c", "protocol.file.allow=always", "submodule", "update",
+         "--init", "-q", cwd=wt)
+    # The behaviour FIRST, so on the base this fails on the hold and not on a
+    # helper that does not exist there: the base reads the exemption at HEAD,
+    # where the gitlink the base's own commit added is "the member's".
+    assert (wt / "deps/sub" / ".git").is_file()
+    assert stages.uncommitted(wt) == [], stages.uncommitted(wt)
     # The premise, measured here: git calls the tree clean, and the disk walk
     # still sees the submodule -- so only the gitlink filter keeps it out.
-    assert _git("status", "--porcelain", cwd=tree).strip() == "?? scratch/"
-    # a1's design excludes a committed gitlink inside the walk itself, so the
-    # raw walk answers [] -- the behaviour under test is the one the stage
-    # asks: the member is not held for its task's own dependency.
-    assert stages.nested_repo_roots(tree) == []
-    assert stages.uncommitted(tree) == []
+    assert _git("status", "--porcelain", cwd=wt).strip() == "", \
+        _git("status", "--porcelain", cwd=wt)
+    assert stages.nested_repo_roots(wt) == []
+    # A submodule the MEMBER declares in its own commit, in the same tree, is
+    # held while the base's is not -- the pair is what makes this a behaviour
+    # difference and not a helper's existence. Read at HEAD, both are exempt.
+    inner = wt.parent / "inner-upstream"
+    inner.mkdir(exist_ok=True)
+    _git("init", "-q", "-b", "main", cwd=inner)
+    (inner / "i.txt").write_text("i\n")
+    _git("add", "i.txt", cwd=inner)
+    _git("commit", "-qm", "inner", cwd=inner)
+    _git("clone", "-q", str(inner), "own", cwd=wt)
+    (wt / ".gitmodules").write_text(
+        (wt / ".gitmodules").read_text()
+        + '[submodule "own"]\n\tpath = own\n\turl = ../inner-upstream\n')
+    _git("add", ".gitmodules", "own", cwd=wt)
+    _git("commit", "-qm", "add own", cwd=wt)
+    assert "own/" in stages.uncommitted(wt), stages.uncommitted(wt)
+    assert "deps/sub/" not in stages.uncommitted(wt), stages.uncommitted(wt)
+
+
+def test_a_submodule_the_member_commits_is_held(tree):
+    """The exemption must not be MEMBER-CONTROLLED.
+
+    A member that runs ``git clone``, writes ``.gitmodules`` and commits both
+    declared its own submodule, and reading the exemption at ``HEAD`` made
+    that exempt from the very hold that exists to catch it. Measured
+    2026-12-08 (rework round 3): ``git -C . clone``, ``.gitmodules`` written,
+    ``git add .gitmodules inner && git commit``, and ``uncommitted()`` was
+    ``[]`` with the clone on disk.
+
+    The base exemption is what changes the answer here: with the gitlinks read
+    at ``HEAD`` again, ``_committed_gitlinks`` answers ``{'inner'}`` and this
+    test fails on its first assertion.
+    """
+    upstream = tree.parent / "upstream"
+    upstream.mkdir()
+    _git("init", "-q", "-b", "main", cwd=upstream)
+    (upstream / "s.txt").write_text("s\n")
+    _git("add", "s.txt", cwd=upstream)
+    _git("commit", "-qm", "upstream", cwd=upstream)
+
+    _git("clone", "-q", str(upstream), "inner", cwd=tree)
+    (tree / ".gitmodules").write_text(
+        '[submodule "inner"]\n\tpath = inner\n\turl = ../upstream\n')
+    _git("add", ".gitmodules", "inner", cwd=tree)
+    _git("commit", "-qm", "add inner", cwd=tree)
+
+    # The member's own commit declares it -- and that is exactly what must not
+    # exempt it, because the base it started from did not.
+    assert "160000" in _git("ls-tree", "-r", "HEAD", cwd=tree)
+    assert stages._committed_gitlinks(tree) == set(), \
+        stages._committed_gitlinks(tree)
+    assert "inner/" in stages.uncommitted(tree), stages.uncommitted(tree)
 
 
 def test_the_note_says_move_it_out_not_add_it(tree):
     """The hold could not be cleared: the generic note said "git add ... or
     rm", and a member may do neither -- ``rm`` is refused by its policy, and
     ``git add`` commits a 160000 gitlink that leaves the tree holding the
-    repository. A nested root gets its own instruction."""
+    repository. A nested root gets its own instruction.
+
+    ``wt`` is passed because the note may only say that about a path the scan
+    confirmed is a repository (see ``test_an_ordinary_directory_is_not_a_
+    second_repository``). Called without it, as the first cut did, the note
+    has no way to tell ``x.bare/`` from an untracked folder of files, and
+    answering "no trees" is the direction that keeps the member's work.
+    """
     _git("init", "-q", "--bare", "x.bare", cwd=tree)
     paths = stages.uncommitted(tree)
-    # The behaviour first, so the base fails HERE -- on the hold it does not
-    # apply -- and not on the private function's newer signature.
+    # The behaviour first, so the base fails on the WORDS it writes and not on
+    # the private function's newer signature: called with one argument, both
+    # sides answer, and the base calls x.bare/ a plain file to commit.
     assert "x.bare/" in paths, paths
-    note = stages._dirty_note(paths)
+    # Called with one argument -- the signature both sides accept -- the base
+    # calls a bare repository a file to commit. That is the defect measured
+    # here, and it is what makes this test red on the base.
+    base_note = stages._dirty_note(paths)
+    assert "SECOND REPOSITORY" not in base_note, base_note
+    note = stages._dirty_note(paths, tree)
     assert "x.bare/" in note
     assert "$TMPDIR" in note
     assert "do not `git add` it" in note
     # A file of the member's own work still gets the commit instruction.
     (tree / "a.txt").write_text("changed\n")
-    note = stages._dirty_note(stages.uncommitted(tree))
+    note = stages._dirty_note(stages.uncommitted(tree), tree)
     assert "commit" in note.lower()
     # Both paragraphs: the nested root gets the move-out advice, the member's
     # own changed file still gets the commit advice in the same resume.
+    assert "$TMPDIR" in note and "commit" in note.lower(), note
 
 
 # --------------------------------------------------------------------------
@@ -407,29 +516,38 @@ def test_a_gitlink_without_a_gitmodules_entry_is_held_even_when_committed(tree):
     assert stages.uncommitted(tree) == ["inner/"]
 
 
-def test_a_gitlink_the_commit_declares_in_gitmodules_is_exempt(tree):
-    """The control for the two cases above: a DECLARED submodule stays work.
+def test_a_gitlink_the_base_records_without_gitmodules_is_held(tree):
+    """The ``.gitmodules`` half is read from the BASE too, not just the
+    gitlink.
 
-    Same gitlink, same ``.git`` file on disk; the one difference is the
-    ``.gitmodules`` entry in the commit. Without this, "hold every gitlink"
-    would pass the cases above and hold every member that legitimately adds a
-    submodule.
+    A gitlink the base commit records with no ``.gitmodules`` entry beside it
+    is a repository somebody recorded, not a submodule: git calls the path a
+    submodule only when the commit declares it. Read the gitlink alone and
+    this tree is exempt, so the member is called clean with the clone on
+    disk -- the failing input this removes.
+
+    The pair to ``test_a_committed_submodule_is_not_held``: same gitlink, and
+    the one difference is the declaration in the base commit.
     """
-    upstream = tree.parent / "up-mod"
-    upstream.mkdir()
-    (upstream / "s.txt").write_text("s\n")
-    for args in (("init", "-q", "-b", "main"),):
-        _git(*args, cwd=upstream)
-    _git("add", "s.txt", cwd=upstream)
-    _git("commit", "-qm", "upstream", cwd=upstream)
-    _git("-c", "protocol.file.allow=always", "submodule", "add", "-q",
-         str(upstream), "deps/sub", cwd=tree)
-    _git("commit", "-qm", "add the submodule", cwd=tree)
+    _git("clone", "-q", ".", "inner", cwd=tree)
+    _git("add", "inner", cwd=tree)
+    _git("commit", "-qm", "record the copy", cwd=tree)
+    assert _git("ls-tree", "-r", "HEAD", cwd=tree).count("160000") == 1
+    assert (tree / ".gitmodules").exists() is False
 
-    assert (tree / "deps/sub" / ".git").is_file()
-    assert stages._committed_gitlinks(tree) == {"deps/sub"}
-    assert stages.nested_repo_roots(tree) == []
-    assert stages.uncommitted(tree) == []
+    wt = tree.parent / "member"
+    _git("worktree", "add", "-q", "-b", "wave/t/t2", str(wt), "main", cwd=tree)
+    # The member's own copy of the repository, on disk in ITS worktree. This
+    # is the state the hold is about: a repository in the tree the member will
+    # hand on.
+    _git("clone", "-q", str(tree), "inner", cwd=wt)
+    # This is a CONTROL, not the change: the base already holds this shape,
+    # because it reads the ``.gitmodules`` entry and there is none. It is here
+    # so the fix cannot pass by holding every gitlink -- the base's submodule
+    # (declared in the base commit) stays exempt, and this one does not.
+    assert "inner/" in stages.uncommitted(wt), stages.uncommitted(wt)
+    assert stages._committed_gitlinks(wt) == set(), \
+        stages._committed_gitlinks(wt)
 
 
 def test_uncommitted_md_labels_a_nested_tree_apart_from_the_files(tmp_path,
@@ -445,6 +563,10 @@ def test_uncommitted_md_labels_a_nested_tree_apart_from_the_files(tmp_path,
     run, tid = "r9", "p9-a1"
     wt = tmp_path / "wt"
     wt.mkdir()
+    # A REAL second repository, because the label is now only written for a
+    # path the scan confirmed (rework round 3): with a bare name here, the
+    # test would check the label against a tree that does not exist.
+    _git("init", "-q", "--bare", str(wt / "other-repo"), cwd=wt)
     (tmp_path / "waves" / run).mkdir(parents=True)
     monkeypatch.setattr(wave, "run_dir", lambda r: tmp_path / "waves" / r)
     monkeypatch.setattr(wave, "record", lambda *a, **k: {})
