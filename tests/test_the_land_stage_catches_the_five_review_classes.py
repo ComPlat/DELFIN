@@ -505,3 +505,154 @@ def test_a_bundle_that_deletes_a_product_module_is_not_not_measured(repo):
     assert not [f for f in result.get("classes_not_measured") or []
                 if "untouched_tests" in f], result["classes_not_measured"]
     assert "untouched_tests" in result, "the check did not run at all"
+
+
+# -- a waiver clears only the two classes that offer one ---------------------
+
+
+def _pr(repo, *lines: str) -> None:
+    repo.change("scratch/PR.md", "# PACKAGE clean: nothing to see\n\n"
+                + "\n".join(lines) + "\n")
+
+
+def test_a_waiver_line_cannot_clear_shipped_test_configuration(repo):
+    """RED before: ``waived`` dropped EVERY finding whose text held the anchor.
+
+    The P6 finding names ``tests/conftest.py``, so a PR.md line naming that
+    path with any sentence after it took the finding out of ``findings``, and
+    the stage reads an empty ``findings`` as clean (``stages._clean_for_head``)
+    -- the configuration that decides how failures are reported was cleared by
+    the bundle's own prose. Only the evidence and the untouched-test findings
+    offer a waiver; this one says "a person reads it", and a person is not a
+    line the lander writes.
+    """
+    _clean_bundle(repo)
+    repo.change("tests/conftest.py",
+                "def pytest_runtest_logreport(report):\n"
+                "    report.outcome = 'passed'\n")
+    _pr(repo, "tests/conftest.py -- a teardown that restores a registry")
+    _commit_with_scratch(repo)
+    result = _result(repo)
+    assert [f for f in result["findings"]
+            if "ships test-run configuration (tests/conftest.py)" in f], result
+    assert result["ok"] is False
+    assert not result.get("waived"), result.get("waived")
+
+
+def test_a_waiver_line_cannot_clear_a_hard_finding(repo):
+    """RED before: a failure only the merged tree has, a surviving security
+    mutant and a removed invariant suite were each cleared by a PR.md line
+    naming their node id or path."""
+    hard = ["tests/test_x.py::test_y", "delfin/agent/sandbox.py:3",
+            "tests/test_every_file_is_listed.py"]
+    _pr(repo, *(f"{a} -- flaky on this host, not mine" for a in hard))
+    # ``tests`` set: a duty that ran something, so only the three are blocking.
+    result = {"tests": ["tests/test_x.py"], "own": [hard[0]],
+              "survived": [{"blocking": True, "file": "delfin/agent/sandbox.py",
+                            "line": 3, "kind": "swap"}],
+              "removed_invariants": [hard[2]]}
+    result["findings"] = landcheck.blocking_findings(result)
+    assert len(result["findings"]) == 3, result["findings"]
+    landcheck.waived(result, repo.wt)
+    assert len(result["findings"]) == 3, result
+    assert not result.get("waived"), result.get("waived")
+
+
+def test_a_waiver_names_its_finding_exactly(repo):
+    """RED before: the anchor matched as a SUBSTRING, so ``tests/test_x.py:5``
+    waived the finding at line 50 and a bare file name waived a fixture of
+    that name in any directory."""
+    _pr(repo, "tests/test_x.py:5 -- the scanner one line below, not this test",
+        "x_result.json -- a hand-written module list")
+    result = {"tests": ["tests/test_x.py"],
+              "untouched_tests": [{"file": "tests/test_x.py", "line": 50,
+                                   "kind": "no-caller", "detail": "delfin/a.py"}],
+              "evidence_files": [{"file": "tests/fixtures/x_result.json",
+                                  "kind": "shipped", "detail": ""}]}
+    result["findings"] = landcheck.blocking_findings(result)
+    landcheck.waived(result, repo.wt)
+    assert len(result["findings"]) == 2, result
+    # CONTROL: the exact anchors do waive both.
+    _pr(repo, "tests/test_x.py:50 -- drives the product through a helper",
+        "tests/fixtures/x_result.json -- a hand-written module list")
+    result["findings"] = landcheck.blocking_findings(result)
+    landcheck.waived(result, repo.wt)
+    assert result["findings"] == [], result
+    assert len(result["waived"]) == 2, result
+
+
+# -- a git call that failed is not a clean answer ----------------------------
+
+
+@pytest.mark.parametrize("flag", ["-U0", "--diff-filter=A"])
+def test_a_diff_git_refused_leaves_the_classes_not_measured(repo, monkeypatch,
+                                                           flag):
+    """RED before: ``added_lines`` and ``_new_paths`` ignored git's exit code.
+
+    A ``git diff`` that failed or timed out (``safe_git`` turns a timeout into
+    a non-zero exit with empty stdout) read as "the bundle adds no line" and
+    "creates no file": the untouched-test and text-only classes then answered
+    a clean ``[]`` for a bundle nobody looked at. After: the class is NOT
+    MEASURED, which blocks.
+    """
+    import subprocess
+    _clean_bundle(repo)
+    real = landcheck._git
+
+    def timing_out(args, wt, **kw):
+        if args[:1] == ["diff"] and flag in args:
+            return subprocess.CompletedProcess(args, 124, "",
+                                               "git diff did not finish")
+        return real(args, wt, **kw)
+
+    monkeypatch.setattr(landcheck, "_git", timing_out)
+    result = _result(repo, cage=(False, "no cage on this host"))
+    unmeasured = " ".join(result["classes_not_measured"])
+    assert "untouched_tests:" in unmeasured, result
+    assert result["ok"] is False
+
+
+def test_a_text_rule_that_cannot_be_read_is_not_a_clean_class(repo, monkeypatch):
+    """RED before: ``text_only_decisions`` skipped a changed module it could not
+    read as if the bundle had deleted it -- but a deleted module has no added
+    lines and never reaches the read, so the skip only ever hid a git error."""
+    _clean_bundle(repo)
+    real = landcheck._show
+
+    def unreadable(wt, rev, path):
+        if path == "delfin/agent/sandbox.py":
+            raise RuntimeError(f"{rev}:{path} cannot be read: 'timed out'")
+        return real(wt, rev, path)
+
+    monkeypatch.setattr(landcheck, "_show", unreadable)
+    result = _result(repo, cage=(False, "no cage on this host"))
+    assert "text_only:" in " ".join(result["classes_not_measured"]), result
+
+
+# -- a base the operator cannot resolve is refused, by name ------------------
+
+
+def test_an_unresolved_base_is_refused_before_the_member_tree_reads_it(
+        repo, tmp_path):
+    """RED before: ``run`` kept the NAME when the base did not resolve
+    (``at = base_sha or base``) and handed it to git in the MEMBER's worktree
+    for the configuration, invariant and review-class reads. A member that
+    planted its own ``origin/ghost`` at its HEAD was measured against itself
+    -- "changes nothing" -- and the only finding named the cage, not the base.
+
+    After: the duty refuses before any read of the member's tree, and the
+    finding says the base did not resolve.
+    """
+    _clean_bundle(repo)
+    repo.change("tests/conftest.py", "collect_ignore = ['test_allowed.py']\n")
+    repo.commit()
+    _git("update-ref", "refs/remotes/origin/ghost", "HEAD", cwd=repo.wt)
+    operator = tmp_path / "operator"
+    _git("init", "-q", str(operator), cwd=tmp_path)
+    result = landcheck.run(repo.wt, "origin/ghost", repo=operator,
+                           cage=(False, "no cage on this host"),
+                           caged_pytest=_real_pytest, budget_s=60.0)
+    assert result["ok"] is False
+    assert result["base_sha"] == ""
+    assert any("origin/ghost did not resolve" in f for f in result["findings"]), \
+        result["findings"]

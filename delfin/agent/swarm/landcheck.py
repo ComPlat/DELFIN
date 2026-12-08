@@ -434,7 +434,15 @@ def added_lines(wt, base: str, rev: str = "HEAD") -> dict[str, set[int]]:
     out: dict[str, set[int]] = {}
     cur = ""
     nxt = 0
-    for line in (_git(["diff", "-U0", f"{base}...{rev}"], wt).stdout or "").splitlines():
+    # A diff git refused or that timed out (``safe_git`` returns a non-zero
+    # exit with empty stdout) is not "the bundle adds no line": every caller
+    # -- the mutants, the added tests, the review classes -- would then answer
+    # a clean empty selection for a bundle nobody read.
+    got = _git(["diff", "-U0", f"{base}...{rev}"], wt)
+    if got.returncode != 0:
+        raise RuntimeError(f"git diff -U0 {base}...{rev} failed: "
+                           f"{(got.stderr or '')[-200:]!r}")
+    for line in (got.stdout or "").splitlines():
         if line.startswith("+++ b/"):
             cur = line[6:]
             out.setdefault(cur, set())
@@ -487,8 +495,11 @@ def _test_defs(tree: ast.AST):
 
 def _new_paths(wt, base: str, rev: str = "HEAD") -> frozenset[str]:
     """The paths the bundle creates (``A`` in ``--diff-filter``)."""
-    got = _git(["diff", "--name-only", "--diff-filter=A", f"{base}...{rev}"], wt)
-    return frozenset((got.stdout or "").split())
+    got = _git(["diff", "--name-only", "-z", "--diff-filter=A", f"{base}...{rev}"], wt)
+    if got.returncode != 0:
+        raise RuntimeError(f"git diff --diff-filter=A {base}...{rev} failed: "
+                           f"{(got.stderr or '')[-200:]!r}")
+    return frozenset(p for p in (got.stdout or "").split("\0") if p)
 
 
 def operator_repo(run: str, wt) -> Path:
@@ -1077,7 +1088,21 @@ def waived(result: dict, worktree) -> None:
     waive it with a reason line in scratch/PR.md") when no code read such a
     line: a promise a gate cannot keep is how a lander learns the gate's
     sentences are decoration. Implemented here, or not promised at all.
+
+    ONLY the findings that make that promise can be waived: a shipped evidence
+    file and an added test that calls nothing changed (:func:`_waivable`). Every
+    other finding -- a failure only the merged tree has, a surviving security
+    mutant, shipped test-run configuration, a removed invariant suite, a class
+    NOT MEASURED -- stays, whatever PR.md says: the stage reads an empty
+    ``findings`` as clean, so a waiver that reached them let the bundle's own
+    prose clear them. And the anchor must be the finding's own, EXACTLY:
+    ``tests/test_x.py:5`` does not waive the finding at line 50.
+
+    ``ok`` is the caller's to set from what is left; this only moves lines.
     """
+    offered = _waivable(result)
+    if not offered:
+        return
     from . import member_files
     try:
         text = member_files.read_text(worktree, "scratch/PR.md", limit=1 << 20)
@@ -1093,14 +1118,40 @@ def waived(result: dict, worktree) -> None:
         return
     kept: list[str] = []
     for line in result.get("findings") or []:
-        hit = next((a for a in wavers if a in line), "")
-        if hit:
+        hit = offered.get(line, "")
+        if hit and hit in wavers:
             result.setdefault("waived", []).append(
                 {"finding": line, "anchor": hit, "reason": wavers[hit]})
             continue
         kept.append(line)
     result["findings"] = kept
-    result["ok"] = not kept
+
+
+def _waivable(result: dict) -> dict[str, str]:
+    """``{finding line: its anchor}`` for the findings a waiver may clear.
+
+    Composed by the same functions ``blocking_findings`` writes them with, so
+    the line a waiver matches is the line the lander was shown.
+    """
+    got = {_evidence_finding(f): f["file"]
+           for f in result.get("evidence_files") or []}
+    got.update({_untouched_finding(f): f"{f['file']}:{f['line']}"
+                for f in result.get("untouched_tests") or []})
+    return got
+
+
+def _evidence_finding(f: dict) -> str:
+    return (f"the bundle ships its own evidence ({f['file']}): "
+            + (f"read by {f['detail']}" if f.get("detail")
+               else "a result-shaped file the bundle writes, not the harness")
+            + "; a person may waive it with a reason line in scratch/PR.md")
+
+
+def _untouched_finding(f: dict) -> str:
+    return (f"{f['file']}:{f['line']} is an added test that calls into "
+            f"none of the changed product modules ({f['detail']}), so it "
+            f"measures code that is not in review; a person may waive it "
+            f"with a reason line in scratch/PR.md")
 
 
 #: The shapes a finding's anchor takes: ``path:line`` (a handler, a text rule,
@@ -1302,7 +1353,7 @@ def product_untouched_tests(wt, base: str, rev: str = "HEAD") -> list[dict]:
     # whether or not the bundle adds a definition to it (a line changed inside
     # an existing function is still a change a test consumes by importing it).
     for path in changed:
-        if path in _new_paths(wt, base, rev) or (added.get(path) or set()):
+        if path in fresh or (added.get(path) or set()):
             mod = path[:-3].replace("/", ".")      # delfin.agent...land
             dotted.add(mod)
             dotted.add(mod.rpartition(".")[2])     # land
@@ -1315,7 +1366,7 @@ def product_untouched_tests(wt, base: str, rev: str = "HEAD") -> list[dict]:
     # disagree, and did (a test driving the product through a helper module).
     out: list[dict] = []
     for path in added_or_changed_tests(wt, base, rev):
-        if path not in _new_paths(wt, base, rev):
+        if path not in fresh:
             continue                    # changed in place is not an ADDED test
         data = _source(wt, path, rev)
         try:
@@ -1637,11 +1688,11 @@ def text_only_decisions(wt, base: str, rev: str = "HEAD") -> list[dict]:
     for path in product_files(wt, base, rev):
         lines = added.get(path) or set()
         if not lines:
-            continue
-        try:
-            data = _source(wt, path, rev).decode("utf-8", "surrogateescape")
-        except (RuntimeError, OSError):
-            continue                    # DELETED by the bundle: no added lines
+            continue                    # DELETED or touched without an added line
+        # A module with added lines EXISTS at ``rev``, so a read that fails here
+        # is git failing, not a deletion: it raises, and ``run`` reports the
+        # class NOT MEASURED instead of a clean answer nobody looked for.
+        data = _source(wt, path, rev).decode("utf-8", "surrogateescape")
         for i, text in enumerate(data.splitlines(), 1):
             if i not in lines:
                 continue
@@ -1688,6 +1739,9 @@ def blocking_findings(result: dict) -> list[str]:
     settle; none of them can be a measured pass.
     """
     out: list[str] = []
+    if result.get("base_unresolved"):
+        out.append(f"the base is not usable: {result['base_unresolved']} -- "
+                   f"nothing was measured against it, NOT clean")
     merged = result.get("merged") or {}
     if merged and not merged.get("ok") and not merged.get("conflicts"):
         # No tree and no named conflict: git itself refused, and the sentence
@@ -1760,15 +1814,9 @@ def blocking_findings(result: dict) -> list[str]:
     # base as their control. A copy beside them could only disagree with them,
     # and did -- see the note above :data:`VERDICT_NAME`.
     for f in result.get("evidence_files") or []:
-        out.append(f"the bundle ships its own evidence ({f['file']}): "
-                   + (f"read by {f['detail']}" if f.get("detail")
-                      else "a result-shaped file the bundle writes, not the harness")
-                   + "; a person may waive it with a reason line in scratch/PR.md")
+        out.append(_evidence_finding(f))
     for f in result.get("untouched_tests") or []:
-        out.append(f"{f['file']}:{f['line']} is an added test that calls into "
-                   f"none of the changed product modules ({f['detail']}), so it "
-                   f"measures code that is not in review; a person may waive it "
-                   f"with a reason line in scratch/PR.md")
+        out.append(_untouched_finding(f))
     for f in result.get("claims") or []:
         out.append(f"scratch/PR.md:{f['line']} claims {f['claim']!r} -- {f['why']}")
     for f in result.get("text_only") or []:
@@ -1874,10 +1922,8 @@ def run(wt, base: str = "origin/main", *, run: str = "", tid: str = "",
     from . import land
     got_base = resolved or land._resolved_base(wt, base, run=run, repo=repo)
     refreshed = got_base["refreshed"]
-    # The commit every later call is handed. An unresolvable base leaves the
-    # name in place only for the sentences; the merge below then refuses.
+    # The commit every later call is handed.
     base_sha = str(got_base.get("sha") or "")
-    at = base_sha or base
     result: dict = {"ok": True, "base": base, "base_sha": base_sha,
                     "merged": {}, "tests": [],
                     "own": [], "pre_existing": [], "not_red": [],
@@ -1885,12 +1931,29 @@ def run(wt, base: str = "origin/main", *, run: str = "", tid: str = "",
                     "mutants_applied": 0, "mutants_chosen": 0,
                     "cage": {"available": True, "why": ""}, "seconds": 0.0,
                     "truncated": False, "skipped_steps": [], "findings": [],
-                    "head": _head(wt), "config_files": config_paths(wt, at),
-                    "removed_invariants": removed_invariants(wt, at),
+                    "head": _head(wt), "config_files": [],
+                    "removed_invariants": [],
                     "duty_failures": 0,
                     "evidence_files": [],
                     "untouched_tests": [], "claims": [], "text_only": [],
                     "classes_not_measured": []}
+    # A base that never resolved names no commit. Its NAME must not stand in
+    # for it: every read below runs git in the MEMBER's worktree, whose refs
+    # and ``config.worktree`` the member writes, so a fallback to the name
+    # measured the bundle against whatever the member made "the base" mean.
+    # The duty refuses here, as ``land.test_duty`` does, and says why.
+    if not base_sha:
+        result["ok"] = False
+        result["base_unresolved"] = str(got_base.get("why")
+                                        or f"{base} did not resolve to a commit")
+        result["findings"] = blocking_findings(result)
+        result["seconds"] = round(time.monotonic() - started, 1)
+        _record(run, tid, result)
+        write_record(run, tid, result)
+        return result
+    at = base_sha
+    result["config_files"] = config_paths(wt, at)
+    result["removed_invariants"] = removed_invariants(wt, at)
     # The five review classes, measured HERE -- before the cage is consulted and
     # before any budget is spent. They are pure reads of the bundle (diff + AST),
     # so a host whose cage cannot be built still answers them; that is the point
@@ -1915,9 +1978,10 @@ def run(wt, base: str = "origin/main", *, run: str = "", tid: str = "",
     # ``blocking_findings``; the run still proceeds so the report is complete.
     if not ok:
         result["cage"] = {"available": False, "why": why}
-        result["ok"] = False
         result["findings"] = blocking_findings(result)
         waived(result, wt)
+        # Never ``ok`` without a cage: nothing was RUN, whatever was waived.
+        result["ok"] = False
         result["seconds"] = round(time.monotonic() - started, 1)
         _record(run, tid, result)
         write_record(run, tid, result)
@@ -1934,7 +1998,7 @@ def run(wt, base: str = "origin/main", *, run: str = "", tid: str = "",
     # PR.md at the end (the lander answers after it is told). A search that
     # could not run says so; it never reads as "nothing resembles it".
     try:
-        result["prior_art"] = prior_art(wt, base_sha or base)
+        result["prior_art"] = prior_art(wt, base_sha)
     except (RuntimeError, OSError, ValueError, IndexError) as exc:
         result["prior_art_error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
     try:
@@ -2000,7 +2064,7 @@ def run(wt, base: str = "origin/main", *, run: str = "", tid: str = "",
     # measured on the w235 bundle (2026-12-07): the prior-art duplicate and
     # the broken-search findings were both in ``findings`` and ``ok`` stayed
     # True. It is derived from the findings AFTER the waiver, so a finding a
-    # person waived does not block, and one they did waive cannot un-block.
+    # person waived does not block, and every other one still does.
     result["ok"] = not result["findings"]
     _record(run, tid, result)
     write_record(run, tid, result)
