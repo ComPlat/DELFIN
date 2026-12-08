@@ -34,6 +34,10 @@ timeouts.  They moved to their own files, one per build cost class:
 * ``test_user_smiles_fesc_cyclam_determinism.py`` — ONLY the Fe/Sc
   determinism test: two real builds, ~1404 s, alone in its file so it
   fits the 1700 s per-file budget.
+* ``test_user_smiles_fe_carbonyl_nhc.py`` — the three Fe(CO)3(NHC)2 CN=5
+  variants (2026-12-08): the slowest determinism case measured 66.0 s of
+  call time and the whole file 81.1 s in CI, so the entry class lives in
+  its own slow-marked file.
 """
 from __future__ import annotations
 
@@ -68,36 +72,6 @@ USER_SMILES = [
         ),
         min_isomers=5,
         required_label_fragments=[],
-        forbidden_label_fragments=[],
-    ),
-    dict(
-        name="Fe(CO)3(NHC)2 CN=5 — neutral C",
-        smiles=(
-            "O#[C][Fe-2]([C]#O)(C1=[N+](C)C=CN1C)([C]#O)"
-            "C2=[N+](C)C=CN2C"
-        ),
-        min_isomers=3,
-        required_label_fragments=["C0-C0-ax", "C1-C1-ax"],
-        forbidden_label_fragments=[],
-    ),
-    dict(
-        name="Fe(CO)3(NHC)2 CN=5 — [C+]/[Fe-3] variant",
-        smiles=(
-            "O#[C+][Fe-3]([C+]#O)(C1=[N+](C)C=CN1C)([C+]#O)"
-            "C2=[N+](C)C=CN2C"
-        ),
-        min_isomers=3,
-        required_label_fragments=["C0-C0-ax", "C1-C1-ax"],
-        forbidden_label_fragments=[],
-    ),
-    dict(
-        name="Fe(CO)3(NHC)2 CN=5 — [C+]/[Fe-5] variant",
-        smiles=(
-            "O#[C+][Fe-5]([C+]#O)(C1=[N+](C)C=CN1C)([C+]#O)"
-            "C2=[N+](C)C=CN2C"
-        ),
-        min_isomers=3,
-        required_label_fragments=["C0-C0-ax", "C1-C1-ax"],
         forbidden_label_fragments=[],
     ),
     dict(
@@ -197,7 +171,7 @@ def _built(smi: str):
 #     8.4  Co(en)2Cl2 bidentate
 #     5.4  Zr(H2O)8 CN=8 homoleptic
 #     2.9  Fe(H2O)7 CN=7 homoleptic
-#     6.4-6.6  Fe(CO)3(NHC)2 CN=5, the three variants
+#     6.4-6.6  Fe(CO)3(NHC)2 CN=5, the three variants  -> own file (see above)
 #
 # This file was marked slow as a whole, so the one twelve-minute case exiled
 # eleven others with it and the SMILES contract was checked nowhere except a
@@ -210,9 +184,6 @@ def _built(smi: str):
 _BUILD_SECONDS = {
     "Cd-histidine CN=7": 194.6,
     "Cd MA2B2C2 (triazolothiadiazine N4O2Cl2)": 46.1,
-    "Fe(CO)3(NHC)2 CN=5 — neutral C": 6.5,
-    "Fe(CO)3(NHC)2 CN=5 — [C+]/[Fe-3] variant": 6.6,
-    "Fe(CO)3(NHC)2 CN=5 — [C+]/[Fe-5] variant": 6.4,
     "Co(en)2Cl2 bidentate": 8.4,
     "Fe2 (mu-Cl)2 bimetallic": 16.5,
     "Fe(H2O)7 CN=7 homoleptic": 2.9,
@@ -399,9 +370,10 @@ def test_the_gate_actually_gets_some_of_this_suite():
 
 def test_the_gate_set_stays_within_its_budget():
     """Two builds per entry: one shared by the read-only tests, one more for
-    the determinism comparison. 39.0 s for the current set at the
-    2026-10-15 figures (the three Fe(CO)3(NHC)2 variants); the 8.3 s this
-    once said came from build times recorded 5-6x too low."""
+    the determinism comparison. 16.8 s for the current set at the
+    2026-10-15 figures (Co(en)2Cl2 alone since the three Fe(CO)3(NHC)2
+    variants moved to their own file); the 8.3 s this once said came from
+    build times recorded 5-6x too low."""
     total = 2 * sum(_BUILD_SECONDS[e["name"]] for e in USER_SMILES if _in_gate(e))
 
     assert total <= 45.0, (
