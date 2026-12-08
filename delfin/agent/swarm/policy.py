@@ -26,6 +26,103 @@ class PolicyError(ValueError):
     """A role policy cannot be built, with the reason in prose."""
 
 
+#: git's own options that carry a value, so the subcommand is not mistaken
+#: for one of their arguments. The long names are written out because the
+#: deny patterns below have to recognise them: an option the pattern does not
+#: know (`-C .`, `-c a=b`) stands between `git` and the subcommand and hid it
+#: from every rule that read the two words as adjacent (measured 2026-12-08,
+#: rework round 3 of #1098: `git -C . clone` was ALLOWED).
+_GIT_VALUE_OPTS = ("git-dir", "work-tree", "namespace", "exec-path",
+                   "config-env", "super-prefix")
+_GIT_VALUE_OPTS_RE = "|".join(_GIT_VALUE_OPTS)
+
+#: A command position: the start of the text, after a separator, or after a
+#: word that runs the next one. A git word that only MENTIONS a command
+#: (`grep -rn "git clone" docs/`, a commit message) stands at none of these,
+#: and was refused by the unanchored rules this replaces (measured
+#: 2026-12-08: `grep -rn "git clone" docs/` was refused although it runs no
+#: git call at all).
+_AT_A_CALL = (r"(?:^|[;|&`(]\s*"
+              r"|\b(?:xargs|exec|eval|command|env|nohup|time)\s+)")
+
+#: The program word, optionally quoted or path-qualified.
+_GIT = r"(?:/[^\s;|&`(]*/)?git['\"]?"
+
+#: git's own options before the subcommand, one parse per token.
+#:
+#: EVERY branch here is excluded from every other by a lookahead, and the
+#: separation is what makes the group LINEAR. The first cut put the value
+#: options and a generic `--?\w+` flag in one alternation; `-C` matched both,
+#: so `git -C -C -C ...` had exponentially many parses and the gate hung:
+#: measured 2026-12-08 with `scratch/probe_backtracking.py`, 20 option tokens
+#: cost 240 ms and 30 cost more than ten seconds, on a pattern the gate runs
+#: over every view of EVERY command. The product documents the same hazard
+#: for the stash rule (``api_client._DEFAULT_BASH_DENY_PATTERNS``: "a value
+#: never starts with `-`, a flag starts with a word character after its
+#: dashes -- or the group backtracks exponentially"). Measured after the
+#: split: 0.6 ms at 40 repeated tokens.
+#:
+#:   -C/-c VALUE          a value that does not start with `-`
+#:   --NAME=VALUE         the long value options, attached form
+#:   --NAME VALUE         the long value options, separate form
+#:   --other              any other long option, never one of the names
+#:   -x                   a short option that is not -C/-c and not `--`
+_GIT_OPTS = (r"(?:(?:-C|-c)[ \t]+[^-\s]\S*[ \t]+"
+             r"|--(?:" + _GIT_VALUE_OPTS_RE + r")=\S+[ \t]+"
+             r"|--(?:" + _GIT_VALUE_OPTS_RE + r")[ \t]+[^-\s]\S*[ \t]+"
+             r"|--(?!(?:" + _GIT_VALUE_OPTS_RE + r")(?:[=\s\t]))[^\s;|&]+[ \t]+"
+             r"|-(?!-)(?![Cc][ \t])[^\s;|&]+[ \t]+)*")
+
+#: The subcommand's own flags, before the verb that decides what it does
+#: (`git worktree -f add`).
+_GIT_FLAGS = r"(?:--?[^\s;|&]+[ \t]+)*"
+
+#: The shapes that make a SECOND REPOSITORY in a member's worktree. A member
+#: works in the one worktree it was started in: another tree beside it is
+#: what w166 left behind, files the stage cannot tell from work.
+#:
+#: These replace four UNANCHORED patterns (`git\s+clone\b` and its siblings),
+#: which decided from the prose and were wrong in both directions (measured
+#: 2026-12-08, rework round 3 of #1098):
+#:
+#:   allowed, although they make a tree --
+#:     git -C . clone, git -c a=b clone, git --no-pager clone,
+#:     git --bare init, git -C . worktree add, git -c alias.c=clone c
+#:   refused, although they run nothing --
+#:     grep -rn "git clone" docs/, git commit -m "... git clone ..."
+#:
+#: The stage-side hold (`stages.nested_repo_roots`, `stages.uncommitted`) is
+#: the boundary; this list is the first line, so it has to be right about
+#: both directions. What a pattern CANNOT see is an interpreter payload it
+#: could only recognise by matching prose (`python3 -c "os.system('git
+#: clone')"`), which is why one branch below is a program rule and why the
+#: stage answers fail-closed for the rest.
+SECOND_TREE_DENY_PATTERNS: tuple[str, ...] = (
+    _AT_A_CALL + _GIT + r"[ \t]+" + _GIT_OPTS + r"clone\b",
+    _AT_A_CALL + _GIT + r"[ \t]+" + _GIT_OPTS + r"worktree[ \t]+"
+    + _GIT_FLAGS + r"add\b",
+    _AT_A_CALL + _GIT + r"[ \t]+" + _GIT_OPTS + r"submodule[ \t]+"
+    + _GIT_FLAGS + r"add\b",
+    # `git init` only makes a second repository when it writes one the
+    # worktree does not already hold: a bare one, or one whose git directory
+    # is somewhere else.
+    _AT_A_CALL + r"(?=[^;|&]*(?:--bare|--separate-git-dir)\b)"
+    + _GIT + r"[ \t]+" + _GIT_OPTS + r"init\b",
+    # The same three behind an alias defined on the SAME command line:
+    # `git -c alias.c=clone c a b` runs clone, so the alias body is what
+    # decides. A body that is shell text (`alias.x='!git clone ...'`) names
+    # the command itself and is caught by the rules above.
+    _AT_A_CALL + _GIT + r"[ \t]+[^;|&]*-c[ \t]+[\"']?alias\.[\w.-]+="
+    r"(?:clone|worktree|submodule|init)\b",
+    # A program that RUNS the string handed to it. The text is the only place
+    # this shape is visible at all, and it was refused before; not losing it
+    # is what keeps this change from trading one hole for another.
+    _AT_A_CALL + r"(?:[^\s;|&]*/)?(?:python[0-9.]*|perl|ruby|node|php)\b"
+    r"[^|&]*?\bgit\b[^|&]*?\b(?:clone\b|submodule[ \t]+add\b"
+    r"|worktree[ \t]+add\b|init\b[^|&]*(?:--bare|--separate-git-dir)\b)",
+)
+
+
 # ---------------------------------------------------------------------------
 # Member-wide COMMON patterns. Every role refuses all of these.
 #
@@ -51,10 +148,11 @@ COMMON_DENY_PATTERNS: tuple[str, ...] = (
     # inside the member's own tree, so the narrowed git MOUNT cannot refuse it
     # (measured 2026-12-06); this list is the layer that does, and
     # `stages.nested_repo_roots` still holds whatever gets through another way.
-    r"git\s+worktree\s+add\b",
-    r"git\s+clone\b",
-    r"git\s+submodule\s+add\b",
-    r"git\s+init\b[^;|&]*(?:--bare|--separate-git-dir)\b",
+    #
+    # The four shapes are anchored at a command position and read git's own
+    # options now; see SECOND_TREE_DENY_PATTERNS for what that fixed and the
+    # measurement behind it.
+    *SECOND_TREE_DENY_PATTERNS,
     r"git\s+fetch\b",
     r"git\s+pull\b",
     # patch application writes files the write-scope check cannot see:

@@ -346,12 +346,21 @@ def test_a_repository_copied_into_scratch_is_not_the_members(waves):
         "a member was held for a repository in its own scratch/"
 
 
-def test_a_committed_submodule_is_not_held(waves):
-    """A gitlink (mode 160000) and a ``.git`` file are the member's own work.
+def test_a_submodule_the_member_adds_is_held(waves):
+    """A gitlink the BASE does not have is the member adding a repository.
 
-    The disk walk saw the submodule's ``.git`` and counted it as a second
-    repository; a member that legitimately committed a submodule could never
-    be final.
+    This case used to assert the opposite -- that a committed submodule is
+    never held -- and that is what made the exemption member-controlled: the
+    stand-in below clones a repository, declares it in ``.gitmodules`` and
+    commits both, and reading the exemption at ``HEAD`` then called the
+    member clean. Measured 2026-12-08 (rework round 3): ``uncommitted()`` was
+    ``[]`` with the clone on disk.
+
+    A submodule the base ALREADY declares is still exempt, and that is the
+    other half of the pair
+    (``test_a_second_repository_is_found_in_every_shape.py::
+    test_a_committed_submodule_is_not_held``), so this is not "hold every
+    gitlink": it is "hold the one the member made".
     """
     _start("r7", [_task("p7-a1", "PRMD=1 SUBMODULE=1")], waves["repo"])
     a = _wait_ended("r7", "p7-a1")
@@ -360,27 +369,61 @@ def test_a_committed_submodule_is_not_held(waves):
     status = subprocess.run(["git", "ls-files", "-s"], cwd=wt,
                             capture_output=True, text=True).stdout
     assert "160000" in status, status
-    assert stages.uncommitted(wt) == [], stages.uncommitted(wt)
+    # The base the member started from has no such gitlink -- the premise.
+    # The hold is asserted first, so the base fails on the hold it does not
+    # apply (it reads the gitlink at HEAD, where the member put it) and not on
+    # a helper's existence.
+    assert "submod/" in stages.uncommitted(wt), stages.uncommitted(wt)
+    assert stages._base_commit(wt), "the member's base was not recorded"
+    assert stages._committed_gitlinks(wt) == set(), \
+        stages._committed_gitlinks(wt)
     guard.tick()
-    assert (wave.run_dir("r7") / "p7-a1.final").exists(), \
-        "a member was held for a submodule it committed itself"
+    assert not (wave.run_dir("r7") / "p7-a1.final").exists(), \
+        "a member was called final with the repository it added still in it"
 
 
 # --------------------------------------------------------------------------
 # The note, which is the half that makes the hold clearable.
 # --------------------------------------------------------------------------
 
-def test_a_nested_root_is_sent_out_of_the_tree_not_staged():
+def test_a_nested_root_is_sent_out_of_the_tree_not_staged(tmp_path):
     """The note is what a held member reads, and its advice has to be
     POSSIBLE. ``rm`` is refused to a member by its own policy, and ``git add``
     of a ``.git`` that is a gitlink commits the submodule -- so "git add or
-    rm" named no act that both works and is allowed."""
-    note = stages._dirty_note(["other-repo/"])
+    rm" named no act that both works and is allowed.
+
+    The repository is real and the note is given the worktree, because either
+    alone proves nothing: a trailing ``/`` is what git writes for an untracked
+    folder too, so the move-out paragraph may only be said about a path the
+    scan confirmed.
+    """
+    tree = tmp_path / "wt"
+    tree.mkdir()
+    subprocess.run(["git", "init", "-q", "--bare", str(tree / "other-repo")],
+                   check=True, capture_output=True)
+    # The half that can be asked without the worktree: git names it dirty at
+    # all, which is what makes the note reachable.
+    paths = stages.uncommitted(tree)
+    assert "other-repo/" in paths, paths
+    # Without the worktree nothing is confirmed, so the note must NOT say
+    # "SECOND REPOSITORY" -- a trailing slash is what git writes for an
+    # untracked folder of ordinary files too, and this call is the one both
+    # sides accept. On the base it says exactly the wrong thing here.
+    unconfirmed = stages._dirty_note(["other-repo/"])
+    assert "SECOND REPOSITORY" not in unconfirmed, unconfirmed
+    assert "move" not in unconfirmed.lower(), unconfirmed
+    # ... and with the worktree, which is the repair: the same path is still
+    # a tree, because the scan confirms it.
+    note = stages._dirty_note(["other-repo/"], tree)
     assert "move" in note.lower(), note
     assert "$TMPDIR" in note or "scratch" in note, note
     assert "git add" in note and "do not" in note.lower(), note
+    # Without the worktree nothing is confirmed, so the note asks for the
+    # commit instead -- the act that keeps the work.
+    assert "move" not in stages._dirty_note(["other-repo/"]).lower(), \
+        stages._dirty_note(["other-repo/"])
     # The ordinary commit advice still applies to ordinary files.
-    assert "git commit" in stages._dirty_note(["src/x.py"])
+    assert "git commit" in stages._dirty_note(["src/x.py"], tree)
 
 
 def test_an_unfinished_scan_is_held_and_never_reported_as_a_path():
@@ -392,4 +435,34 @@ def test_an_unfinished_scan_is_held_and_never_reported_as_a_path():
     assert "too large" in note.lower() or "cannot" in note.lower(), note
     assert mark not in stages._listing([mark, "a.txt"])
     assert stages._listing([mark, "a.txt"]) != "(no file name could be read)"
+
+
+def test_a_git_that_cannot_answer_still_reports_the_tree(tmp_path, monkeypatch):
+    """``uncommitted`` must not answer ``[]`` when ``git status`` fails.
+
+    The surviving mutant (rework round 3, item 6) returns the empty list on
+    the failure path instead of the nested trees and scan marks, so a member
+    whose git cannot answer is called clean with a repository still in its
+    tree. The two halves are measured apart: the tree IS a repository (read
+    from the disk, git never asked), and git DOES fail (``wave._git`` raises
+    what a non-repository produces).
+    """
+    tree = tmp_path / "wt"
+    tree.mkdir()
+    subprocess.run(["git", "init", "-q", "--bare", str(tree / "other-repo")],
+                   check=True, capture_output=True)
+    # The disk half, measured without git at all.
+    assert "other-repo" in stages.nested_repo_roots(tree)
+
+    def refuses(*a, **k):
+        raise subprocess.CalledProcessError(128, ["git", "status"])
+
+    monkeypatch.setattr(stages.wave, "_git", refuses)
+    got = stages.uncommitted(tree)
+    # The mutant answers [] here, and the member is called clean.
+    assert "other-repo/" in got, got
+    # A scan that could not finish is carried the same way.
+    monkeypatch.setattr(stages, "nested_repo_roots",
+                        lambda wt: [stages._NESTED_BUDGET_MARK])
+    assert stages._NESTED_BUDGET_MARK in stages.uncommitted(tree)
 

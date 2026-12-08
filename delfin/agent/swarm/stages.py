@@ -240,10 +240,18 @@ def nested_repo_roots(wt) -> list[str]:
     2026-12-07 on twelve real member trees: three carried ``scratch/base`` or
     ``scratch/wt-base`` and would have been held for it).
 
-    A COMMITTED submodule is not held: its ``.git`` file and its gitlink
-    (mode 160000 in HEAD, with a ``.gitmodules`` entry) are part of the
-    member's work, not a tree it smuggled in. The gitlink lookup is the
-    harness's own git (``wave._git``), never the branch's.
+    The one exception is a gitlink the worktree COMMITS under ``scratch/``.
+    That is not a report being copied in, it is a repository the member
+    added, and because the walk skips the directory nothing else would see
+    it (measured 2026-12-08: a submodule committed under ``scratch/inner``
+    answered ``uncommitted() == []``). It is held like any other gitlink.
+
+    A COMMITTED submodule the BASE already declares is not held: its ``.git``
+    file and its gitlink (mode 160000 in the base, with a ``.gitmodules``
+    entry there) are the task's own dependency, not a tree the member
+    smuggled in. A submodule the MEMBER declares in its own commit is not
+    exempt -- that is the repository this check exists to catch. The gitlink
+    lookup is the harness's own git (``wave._git``), never the branch's.
     """
     from . import member_files
 
@@ -253,16 +261,50 @@ def nested_repo_roots(wt) -> list[str]:
     blind = False
 
     def bare(rel: str) -> bool:
-        """Whether ``rel`` holds the bare shape: ``HEAD``, ``objects/``,
-        ``refs/``. Asked of a directory that has no ``.git``, so a plain
-        directory of files never answers yes (its name is not ``objects``);
-        either of the two may be a LINK, which git accepts."""
-        return (member_files.entry_kind(wt, f"{rel}/HEAD") == "file"
-                and member_files.entry_kind(wt, f"{rel}/objects") in ("dir", "link")
+        """Whether ``rel`` holds a repository with no ``.git`` entry.
+
+        Two shapes git accepts, and the first cut read only the first:
+
+        * ``HEAD`` + ``objects/`` + ``refs/`` -- what ``git init --bare`` and
+          ``git clone --bare`` write. ``objects`` and ``refs`` may be LINKS.
+        * ``HEAD`` + ``commondir`` -- a git directory that keeps its object
+          store elsewhere, which git accepts and which reads a repository in
+          its own right (``git --git-dir=<that dir> ls-tree HEAD`` answers the
+          other tree's files). Nothing else is required: the objects and the
+          refs are behind the ``commondir`` file.
+
+        ``HEAD`` itself may be a SYMLINK: ``git --git-dir`` accepts a ``HEAD``
+        that links to ``refs/heads/master``, and the first cut asked
+        ``== "file"``, so that repository was invisible and the member was
+        called clean inside an ignored folder (measured 2026-12-08 with git
+        2.43: ``rev-parse --verify HEAD`` and ``log`` both answer it).
+
+        Asked of a directory that has no ``.git``, so a plain directory of
+        files does not answer yes by name alone: it needs a ``HEAD`` AND
+        either the object store or the ``commondir`` that stands in for it.
+        """
+        if member_files.entry_kind(wt, f"{rel}/HEAD") not in ("file", "link"):
+            return False
+        if member_files.entry_kind(wt, f"{rel}/commondir") in ("file", "link"):
+            return True
+        return (member_files.entry_kind(wt, f"{rel}/objects") in ("dir", "link")
                 and member_files.entry_kind(wt, f"{rel}/refs") in ("dir", "link"))
 
     try:
         committed = _committed_gitlinks(wt)
+
+        # A gitlink the worktree COMMITS under ``scratch/`` is not a report: it
+        # is a repository the member added, and the walk below skips
+        # ``scratch/`` so nothing else would ever see it. Measured 2026-12-08:
+        # ``git submodule add`` (or a clone and ``git add -f``) into
+        # ``scratch/inner``, committed, answered ``uncommitted() == []``. The
+        # base exemption still applies -- a gitlink the BASE declares under
+        # ``scratch/`` is the task's own -- and so does the ``.gitmodules``
+        # half: a gitlink with no entry is held either way.
+        committed_all = _gitlinks(wt, "HEAD")
+        for rel in sorted(committed_all - committed):
+            if _is_scratch(rel):
+                out.append(rel)
 
         # The member's OWN ``.git`` is the root of the walk, not a tree below
         # it -- and it has exactly the bare shape (HEAD + objects/ + refs/), so
@@ -294,8 +336,13 @@ def nested_repo_roots(wt) -> list[str]:
                 if rel not in committed:
                     out.append(rel)
                 continue
+            # No scratch filter here: `scratch/` at the ROOT is already out of
+            # the frontier above, so no descendant of it can reach this line.
+            # The filter this replaces joined the folder name twice
+            # (`f"{rel}/{child}"` for a `child` that already carried `rel`),
+            # so it never matched anything -- dead code that read as a check.
             frontier += [child for child, kind in member_files.list_entries(wt, rel)
-                         if kind == "dir" and not _is_scratch(f"{rel}/{child}")]
+                         if kind == "dir"]
     except Exception:                      # noqa: BLE001 -- see below
         # Fail closed, for the same reason the budget mark exists: a walk
         # that raised read LESS than the tree, so "nothing nested" would be a
@@ -319,33 +366,99 @@ def _is_scratch(rel: str) -> bool:
     return rel == _SCRATCH_DIR or rel.startswith(_SCRATCH_DIR + "/")
 
 
+def _base_commit(wt) -> str:
+    """The commit the member's branch was cut from, or "" when git did not
+    record it -- the base the hold compares a gitlink against.
+
+    ``wave._launch`` makes the worktree with ``git worktree add -b
+    wave/<run>/<tid> <wt> <task["base"]>``, so the base ref is not recorded
+    on the branch (no upstream), and ``merge-base HEAD <ref>`` would need the
+    ref's name. What git DOES record at creation is the branch reflog's
+    ``branch: Created from <ref>`` entry, whose commit is that base: measured
+    2026-12-08 on a throwaway repository, the entry held the base commit and
+    still held it after the member had committed on top.
+
+    "" when git recorded nothing, and the caller treats that as "the base
+    declares nothing", so every gitlink the worktree carries is HELD.
+
+    There is deliberately NO ``HEAD~1`` guess here. It was tried and measured
+    against this rule and is wrong in both directions: it hides the content of
+    the newest commit, so a submodule the BASE added in its last commit was
+    held as if the member had smuggled it in, and it still exempts nothing a
+    member added. A wrong base is worse than no base, because "no base" fails
+    closed and a wrong one fails open.
+    """
+    def git(*args: str) -> str:
+        """The harness's own git, run in the member's worktree.
+
+        A nested function, not a lambda: a one-line lambda here needed a
+        ``# noqa: E731`` to silence ruff, and a blanket suppression next to
+        a git call would also have hidden any other warning ruff raises on
+        that line -- including the ones this module cares about.
+        """
+        return wave._git(Path(wt), *args, cwd=Path(wt))
+
+    try:
+        branch = git("rev-parse", "--abbrev-ref", "HEAD")
+        if not branch or branch == "HEAD":
+            return ""
+        log = git("reflog", "show", "--format=%H %gs", branch)
+    except (subprocess.CalledProcessError, OSError):
+        return ""
+    for line in log.splitlines():
+        sha, _, subject = line.partition(" ")
+        if subject.startswith("branch: Created from") and sha:
+            return sha
+    return ""
+
+
 def _committed_gitlinks(wt) -> set[str]:
-    """The paths the worktree COMMITS as submodules: a gitlink (mode 160000)
-    in ``HEAD`` **and** a ``path =`` entry for it in ``HEAD``'s
+    """The paths the BASE commit already declares as submodules: a gitlink
+    (mode 160000) in it **and** a ``path =`` entry for it in its
     ``.gitmodules``.
 
-    Both halves matter, and the first cut asked only the second question of
-    the wrong place. It read ``git ls-files -s`` -- the INDEX -- and
-    ``safe_git`` runs ``status``/``diff`` with ``--ignore-submodules=all``, so
-    ``git clone u inner && git add inner`` was clean at once: the index held a
-    gitlink, ``status`` ignored it, and the disk walk's ``inner`` was filtered
-    out as a "committed submodule". Measured 2026-12-07 on a throwaway
-    repository: the same tree answered ``stages.uncommitted() == []`` with the
-    clone on disk. A gitlink that is only in the index is a member ADDING a
-    repository, which is exactly what the hold is for.
+    BASE, not ``HEAD``, and that word is the fix of rework round 3. Read at
+    ``HEAD`` the exemption was MEMBER-CONTROLLED: a member ran
+    ``git clone u inner``, wrote ``.gitmodules``, committed both, and its own
+    commit then made ``inner`` a "committed submodule" -- exempt from the
+    hold that exists to catch exactly that. Measured 2026-12-08 on a
+    throwaway repository: ``_committed_gitlinks`` answered ``{'inner'}`` and
+    ``uncommitted() == []`` with the clone the member made on disk.
 
-    HEAD, not the index, and ``.gitmodules``, not the mere presence of a
-    gitlink: a submodule is declared in ``.gitmodules`` at the same commit
-    that records the gitlink, so a path git calls a submodule is one the
-    member declared. A gitlink with no entry there is a nested repository
-    ``git add`` swallowed, and the caller holds it.
+    The question the hold asks is "did this member ADD a repository", so the
+    comparison has to be against the tree it started from: the fork point
+    between the worktree's ``HEAD`` and the commit its branch was cut from.
+    A submodule the base already carries is the task's own dependency and
+    stays exempt (holding it holds every task that legitimately uses one);
+    a gitlink the member's own commits introduced is held.
+
+    ``.gitmodules`` is read from the SAME commit as the gitlinks, and both
+    halves are required: a gitlink with no entry there is a nested
+    repository ``git add`` swallowed.
 
     Read with the harness's own git. A failure answers the empty set -- the
     caller then holds such a tree, which is the direction that costs a member
     a second look rather than passing a repository nobody asked for.
     """
+    base = _base_commit(wt)
+    gitlinks = _gitlinks(wt, base)
+    if not gitlinks:
+        return set()
+    return gitlinks & _gitmodules_paths(wt, base)
+
+
+def _gitlinks(wt, rev: str) -> set[str]:
+    """The paths ``rev`` records as gitlinks (mode 160000); empty for an
+    empty *rev* or a git that will not answer.
+
+    Both readers of a gitlink need the same listing -- the base exemption
+    (:func:`_committed_gitlinks`) and the committed-under-``scratch/`` check
+    in :func:`nested_repo_roots` -- so the ``ls-tree`` lives here once.
+    """
+    if not rev:
+        return set()
     try:
-        listed = wave._git(Path(wt), "ls-tree", "-r", "HEAD", cwd=Path(wt))
+        listed = wave._git(Path(wt), "ls-tree", "-r", rev, cwd=Path(wt))
     except (subprocess.CalledProcessError, OSError):
         return set()
     gitlinks: set[str] = set()
@@ -354,23 +467,26 @@ def _committed_gitlinks(wt) -> set[str]:
         head, _, path = line.partition("\t")
         if head.split()[:1] == ["160000"] and path:
             gitlinks.add(path.rstrip("/"))
-    if not gitlinks:
-        return set()
-    return gitlinks & _gitmodules_paths(wt)
+    return gitlinks
 
 
-def _gitmodules_paths(wt) -> set[str]:
-    """Every ``path =`` value ``HEAD``'s ``.gitmodules`` declares; empty when
+def _gitmodules_paths(wt, rev: str) -> set[str]:
+    """Every ``path =`` value ``rev``'s ``.gitmodules`` declares; empty when
     the commit has no such file.
 
-    Asked of the BLOB at HEAD (``git config --blob``), never of the file on
-    disk: the question is which submodules the member's COMMIT declares, and a
-    worktree copy the member has edited (or not yet added) is not that. A
-    failure -- no ``.gitmodules`` in the commit is the ordinary one -- answers
-    the empty set, which makes every gitlink held rather than exempted.
+    Asked of the BLOB at *rev* (``git config --blob``), never of the file on
+    disk: the question is which submodules the BASE declares, and a worktree
+    copy the member has edited or added is not that -- which is the whole
+    point of reading the base rather than ``HEAD`` (a member that writes
+    ``.gitmodules`` and commits it declares its own submodule otherwise).
+    A failure -- no ``.gitmodules`` in the commit is the ordinary one, and an
+    empty *rev* is the no-base case -- answers the empty set, which makes
+    every gitlink held rather than exempted.
     """
+    if not rev:
+        return set()
     try:
-        out = wave._git(Path(wt), "config", "--blob", "HEAD:.gitmodules",
+        out = wave._git(Path(wt), "config", "--blob", f"{rev}:.gitmodules",
                         "--get-regexp", r"\.path$", cwd=Path(wt))
     except (subprocess.CalledProcessError, OSError):
         return set()
@@ -556,25 +672,36 @@ def _scan_marks(paths: list[str]) -> list[str]:
     return [m for m in _SCAN_MARKS if m in present]
 
 
-def _paths_git_names_as_trees(paths: list[str]) -> list[str]:
-    """The paths among ``paths`` that git writes with a trailing ``/``, i.e.
-    the ones :func:`uncommitted` marked as a whole directory rather than a
-    changed file -- an empty directory, a directory of untracked files, or a
-    nested repository.
+def _paths_git_names_as_trees(paths: list[str], wt) -> list[str]:
+    """The paths among ``paths`` that are BOTH named as a directory by git (a
+    trailing ``/``) and confirmed a repository by :func:`nested_repo_roots`.
 
-    It is the one mark that says which of two different acts the note has to
-    ask for, so it is added in one place (``uncommitted``) and read in one
-    (here) rather than each caller guessing from a name.
+    Both halves are required, and the first cut had only the first. ``git
+    status --porcelain`` writes an untracked folder of ordinary files as
+    ``?? newdir/``, exactly as it writes a nested repository -- so a trailing
+    slash alone is evidence of a DIRECTORY, never of a tree. Measured
+    2026-12-08 on a throwaway repository: ``mkdir newdir; echo y >
+    newdir/work.py`` made the note say "Your worktree holds a SECOND
+    REPOSITORY in newdir/ ... do not `git add` it" and made
+    ``scratch/UNCOMMITTED.md`` list ``- nested: newdir/``. A member told that
+    would throw real work away, which is worse than the hold the note is for.
 
-    Named for the mark it reads, not for the repository: a trailing slash is
-    git's own spelling of "this entry is a directory", so it is NOT the same
-    question as :func:`nested_repo_roots` (which walks the tree and asks what
-    is AT each name) and must not read as if it were.
+    The scan is the only thing that can say "a repository is AT this name",
+    so it is asked here rather than guessed from git's spelling. A path the
+    scan did not confirm gets the commit advice, which is always safe.
+
+    ``wt`` is the worktree the paths are relative to. Without it nothing is
+    confirmed and nothing is called a tree -- the direction that costs a
+    commit rather than a deleted directory.
     """
-    return [p for p in paths if p.endswith("/")]
+    if wt is None:
+        return []
+    found = {r for r in nested_repo_roots(wt) if r not in _SCAN_MARKS}
+    return [p for p in paths
+            if p.endswith("/") and p.rstrip("/") in found]
 
 
-def _dirty_note(paths: list[str]) -> str:
+def _dirty_note(paths: list[str], wt=None) -> str:
     """The note a member is resumed with, one paragraph per kind of path in
     it: a second repository is moved out, anything else is committed, and a
     scan that could not finish (or could not look) says which.
@@ -584,8 +711,12 @@ def _dirty_note(paths: list[str]) -> str:
     same resume. The two scanner marks are separate paragraphs for the same
     reason: "reduce the tree" does not help a member whose tree is small and
     whose one directory is unreadable.
+
+    ``wt`` is what lets the move-out paragraph be said about a path that IS a
+    repository (see :func:`_paths_git_names_as_trees`); it is required for
+    that paragraph and for nothing else.
     """
-    trees = _paths_git_names_as_trees(paths)
+    trees = _paths_git_names_as_trees(paths, wt)
     rest = [p for p in paths if p not in trees]
     marks = _scan_marks(paths)
     rest = [p for p in rest if p not in _SCAN_MARKS]
@@ -616,7 +747,10 @@ def _dirty(run: str, tid: str, paths: list[str], wt: Path) -> dict:
     """
     _mark(run, tid, "dirty", "\n".join(paths) + "\n")
     wave.record(run, "member_dirty", tid, files=paths[:50], n=len(paths))
-    trees = _paths_git_names_as_trees(paths)
+    # The worktree, so only a path the scan confirms is labelled `nested:`.
+    # Without it an untracked folder of ordinary files was labelled a second
+    # repository here as well as in the note (measured 2026-12-08).
+    trees = _paths_git_names_as_trees(paths, wt)
     rest = [p for p in paths if p not in trees and p not in _SCAN_MARKS]
     marks = _scan_marks(paths)
     # Each mark is its own line here, and only its own line: the file is what
@@ -1118,7 +1252,7 @@ def advance(run: str, busy: set | None = None, *, start_real_run=None,
                 _mark(run, tid, "dirty_resumed", "\n".join(loose) + "\n")
                 wave.record(run, "dirty_resume", tid, files=loose[:50], n=len(loose))
                 try:
-                    got = wave.resume(run, tid, _dirty_note(loose),
+                    got = wave.resume(run, tid, _dirty_note(loose, wt),
                                       wait_max_s=_stage_wait_s())
                 except wave.WaitTimeout:
                     # Without the resume the note never reached the member;

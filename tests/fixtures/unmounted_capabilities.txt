@@ -337,24 +337,9 @@ test-only	validate_relspin	delfin/tools/adapters/orca_relspin_opi.py:220
 # does not silence the next one.
 test-only	forget_stackexchange_pause	delfin/agent/search_sources.py:916
 
-# _git_call_text, _is_git_rule and _git_word_runs STAY test-only, measured
-# 2026-12-07 (rework round 2 of #1098). They are the deny half of the
-# nested-repository package: a rule about a git SUBCOMMAND is decided from
-# the parsed call (`_git_call_text` normalises the line, `_is_git_rule`
-# recognises the rule) and, where a git word reaches a shell without being a
-# call this module splits, from the literal word in a command position
-# (`_git_word_runs`). So `git -C . clone`, `git --no-pager clone`, an alias
-# and a quoted program are read as the subcommand they run;
-# `grep -rn "git clone" docs/` and a commit message citing it are not.
-#
-# Their product caller is patches/api_client.nested-repo-spellings.patch,
-# which wires all three into matches_bash_deny in delfin/agent/api_client.py.
-# Until the operator applies that patch the scan sees no caller, which is
-# what this tier says: the suite reaches all three and the running product
-# reaches none until the operator applies it. The patch was measured both ways: without it the gate
-# refuses 9 of 18 matrix rows, with its decision 18 of 18
-# (scratch/matrix/measure.py, scratch/matrix/measure_patched.py). Deleting
-# any of the three would strand the patch's deny half.
-test-only	_git_call_text	delfin/agent/shell_words.py:276
-test-only	_is_git_rule	delfin/agent/shell_words.py:318
-test-only	_git_word_runs	delfin/agent/shell_words.py:226
+# The three deny-half helpers (_git_call_text, _is_git_rule, _git_word_runs)
+# stood here as test-only, reached by an unapplied patch to api_client.py.
+# Rework round 3 of #1098 made the deny side work WITHOUT that patch -- the
+# rules in swarm/policy.SECOND_TREE_DENY_PATTERNS are asked of the views
+# matches_bash_deny already yields -- so the patch and the three helpers are
+# gone: no second copy of the shell parser, and nothing left without a caller.
