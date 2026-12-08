@@ -335,7 +335,7 @@ test-only	validate_relspin	delfin/tools/adapters/orca_relspin_opi.py:220
 # nothing to reset, because the memory only outlives a single search when the
 # process is long-lived. The suite needs it so a pause recorded by one test
 # does not silence the next one.
-test-only	forget_stackexchange_pause	delfin/agent/search_sources.py:916
+test-only	forget_stackexchange_pause	delfin/agent/search_sources.py:1772
 
 # _git_call_text, _is_git_rule and _git_word_runs STAY test-only, measured
 # 2026-12-07 (rework round 2 of #1098). They are the deny half of the
@@ -358,3 +358,10 @@ test-only	forget_stackexchange_pause	delfin/agent/search_sources.py:916
 test-only	_git_call_text	delfin/agent/shell_words.py:276
 test-only	_is_git_rule	delfin/agent/shell_words.py:318
 test-only	_git_word_runs	delfin/agent/shell_words.py:226
+
+# names_private_material was a TEST ORACLE and is now gone from the product
+# (measured 2026-12-07, wave w227). The rework of #1099 required it to stop
+# being a second decision the product carries: it lives in
+# tests/test_a_public_source_receives_only_public_words.py, built from the
+# same tables, so it cannot drift from them. There is no row for it here
+# because there is no product symbol left to point at.

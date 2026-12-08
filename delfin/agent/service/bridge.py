@@ -266,6 +266,11 @@ def _said_and_action(preview: str) -> tuple[str, str]:
     return preview[:len(preview) - len(action)].rstrip("\n"), action
 
 
+#: The characters of an action the numbered approvals listing shows; an
+#: action longer than this is shown cut there and is never approvable from it.
+_LISTING_SHOWN = 300
+
+
 def _with_said(said: str, action: str, limit: int) -> str:
     return (said + "\n\n" if said else "") + _truncate(action, limit)
 
@@ -1254,11 +1259,19 @@ class Bridge:
                 # but never phone-approved.
                 outward = self._outward(req)
                 said, action = _said_and_action(preview)
-                approvable = ("y" in options and len(action) <= 1400
-                              and not flags.get("protected") and not outward)
+                # Never approve a cut action: the listing shows
+                # _LISTING_SHOWN characters, so a longer action is approved
+                # in its session, which shows it whole up to 1400. A denial
+                # needs no reading, so a cut action can still be denied here.
+                cut = len(action) > _LISTING_SHOWN
+                explicit = ("y" not in options or len(action) > 1400
+                            or bool(flags.get("protected")) or outward)
+                approvable = not explicit and not cut
                 items.append({
                     "tool": str(req.get("tool") or ""),
-                    "text": _with_said(said, action, 300),
+                    "text": _with_said(said, action, _LISTING_SHOWN),
+                    "cut": cut,
+                    "explicit": explicit,
                     "risk": what,
                     "session": title,
                     "sessionId": sid,
@@ -1289,16 +1302,28 @@ class Bridge:
         return {"ok": True, "items": items, "check": self._approvals_check(items)}
 
     def _outward(self, req: dict) -> bool:
-        """True when the existing classifier (auto_guard) marks this
-        request outward: it publishes or sends something. One classifier,
-        not a second list: the same rules the agent's own guard applies
-        to git push, gh pr create/merge, forge API writes, mail, uploads
-        and the outward MCP tools. Never raises (an error refuses)."""
+        """True when the request is outward: it publishes or sends
+        something, so it is shown but never phone-approved. The verdict
+        comes from the RAW command, never the rendered preview: the
+        renderer escapes an invisible separator to its spelling
+        ("\\t"), and the spelling carries no whitespace for the outward
+        rules to anchor on, so a "git push" separated by a TAB or a
+        NO-BREAK SPACE would classify as not outward and the phone could
+        approve it. The classification runs where the raw command is in
+        hand (approvals.describe -> flags.outward); a request that
+        carries no such verdict -- an older event, or a direct call --
+        is classified here from the raw command field itself, again
+        never the rendered text. Never raises (an error refuses)."""
+        flags = req.get("flags") or {}
+        if "outward" in flags:
+            return bool(flags.get("outward"))
         from delfin.agent import auto_guard
         name = str(req.get("tool") or "")
-        text = _said_and_action(str(req.get("preview") or ""))[1]
-        # The preview holds the command as the screen shows it ("$ cmd");
-        # auto_guard matches shell commands either way.
+        # The raw command when the request carries it; a request that
+        # carries only the preview (an event built by hand, an older
+        # broker) is classified from the preview text as before.
+        raw = str(req.get("command") or "")
+        text = raw or _said_and_action(str(req.get("preview") or ""))[1]
         verdict = auto_guard.classify_call(name, {"command": text})
         return bool(verdict and verdict.kind in {"outward", "protected"})
 
@@ -1340,8 +1365,10 @@ class Bridge:
                 return {"error": f"No open request number {n}. approvals lists the open ones."}
             if not self._approvals_check_ok(items, check):
                 return {"error": 'The check does not match or the request has changed. First approvals, then answer.'}
-            if not item["approvable"]:
+            if item["explicit"]:
                 return {"error": 'This request is always explicit: please approve it at the dashboard.'}
+            if item["cut"] and ok:
+                return {"error": 'This request is too long to show here whole: approve it in its session or at the dashboard.'}
             key = (item["sessionId"], item["requestId"])
             shown = self._approvals_raw.get(key)
             live = await self._request("session.pending", {"sessionId": item["sessionId"]})
