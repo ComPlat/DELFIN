@@ -14,7 +14,7 @@ what the second place cannot see it deletes.
   directory was gone therefore also dropped the admin entry of a worktree the
   plan never named.
 
-Measured on the untouched tree (git 2.43.0, ``scratch/probe_git_behaviour.py``):
+Measured on the untouched tree (git 2.43.0, a planted repository):
 porcelain is ``''`` while ``--ignored`` says ``'!! results/'``; the ``remove``
 exits 0 and the file is gone; a targeted ``remove`` of a directory-less entry
 leaves a second such entry's admin directory in place, so the prune call was
@@ -242,6 +242,11 @@ def test_a_worktree_that_moved_since_the_listing_is_refused(repo, tmp_path):
     worktree was re-checked for "still merged" alone, and a commit pushed onto
     the branch after the merge is not in ``origin/main``, so a row that moved
     was removed with work on it.
+
+    A PIN, green on main as well: ``branch_cleanup.delete`` already compared
+    the sha of every worktree whose directory exists. The defect lived in the
+    draft's own re-check in ``sprawl``, which this bundle deletes in favour of
+    ``delete``; the test keeps the check ``sprawl --apply`` now relies on.
     """
     wt = _merged_worktree(repo, tmp_path / "wt-moved", "feat-moved")
     cands, _ = BC.candidates(repo, gh=None)

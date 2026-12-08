@@ -536,7 +536,12 @@ def test_apply_removes_exactly_what_the_plan_named(planted, tmp_path):
 
 def test_apply_refuses_a_worktree_that_became_dirty(planted, tmp_path):
     """The plan is a reading, not a permission. Between the report and the
-    apply somebody may type into the tree, and that work has no commit."""
+    apply somebody may type into the tree, and that work has no commit.
+
+    A PIN, green on the draft (``land/w187``) too: the draft re-checked
+    cleanliness itself, the rework hands the row to ``branch_cleanup.delete``,
+    and this test holds that the refusal survived the move.
+    """
     plan_path = tmp_path / "plan.json"
     _sprawl("--repo", str(planted["repo"]), "--plan", str(plan_path),
             cwd=str(tmp_path))
@@ -569,6 +574,9 @@ def test_apply_reads_the_plan_it_is_given_and_nothing_else(tmp_path):
     An empty plan applied quietly would teach the operator that the command
     works when it did nothing -- the empty-answer defect this package is
     written against.
+
+    A PIN, green on the draft (``land/w187``) too: ``read_plan`` is unchanged
+    by the rework. Red on main only because the command does not exist there.
     """
     bad = tmp_path / "not-a-plan.json"
     bad.write_text('{"hello": "world"}\n')
@@ -1009,6 +1017,10 @@ def test_a_plan_tampered_to_name_an_outside_directory_is_refused(
     name it, and the refusal has to come before anything is removed.
 
     FALSIFIED on the draft: nothing demonstrated the refusal at all.
+
+    A PIN, not a change: green on the draft (``land/w187``) too, whose apply
+    also refused the swapped-in path. It holds the refusal in place now that
+    it comes from ``branch_cleanup.delete`` ("no longer a worktree").
     """
     outside = tmp_path / "not-a-worktree"
     outside.mkdir()
