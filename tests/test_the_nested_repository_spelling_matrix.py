@@ -120,7 +120,20 @@ def member_perms(tmp_path):
                                 bash_deny_patterns=tuple(patterns))
 
 
-@pytest.mark.parametrize("cmd,sub,runs", SPELLINGS)
+#: Dot-free ids, one per row, in the same order as :data:`SPELLINGS`. A case id
+#: built from the command itself carries the dots in ``git clone . inner``, and
+#: the land stage's node-id matcher splits a case name on dots to find the
+#: function -- so such a case was reported as NEVER RUN (\"no case in the
+#: report\"), which reads as a gate refusal against a test that passed. The ids
+#: are the rows' own names, so a failure still says which spelling broke.
+SPELLING_IDS = [
+    "plain", "global-C", "global-c", "no-pager", "bare-init", "alias",
+    "quoted-program", "quoted-subcommand", "worktree-add", "through-bash",
+    "through-xargs", "grep-mention", "commit-message",
+]
+
+
+@pytest.mark.parametrize("cmd,sub,runs", SPELLINGS, ids=SPELLING_IDS)
 def test_every_spelling_parses_to_the_subcommand_it_runs(cmd, sub, runs):
     """``git -C . clone`` is ``clone`` to the shell, so it is to the parser.
 
@@ -153,7 +166,7 @@ def test_the_harmless_search_is_not_a_git_call():
     assert _git_call_text('grep -rn "git clone" docs/') == []
 
 
-@pytest.mark.parametrize("cmd,_,_runs", SPELLINGS)
+@pytest.mark.parametrize("cmd,_,_runs", SPELLINGS, ids=SPELLING_IDS)
 def test_the_patched_rule_refuses_every_spelling_that_runs_git(
         member_perms, cmd, _, _runs):
     """Every spelling that MAKES A TREE is refused by the patched rule.
@@ -198,7 +211,8 @@ def test_the_patched_rule_refuses_every_spelling_that_runs_git(
         os.environ.pop("DELFIN_SWARM_RUN", None)
 
 
-@pytest.mark.parametrize("cmd", STILL_REFUSED)
+@pytest.mark.parametrize("cmd", STILL_REFUSED,
+                         ids=["find-exec", "alias-body", "interpreter-payload"])
 def test_a_refusal_the_branch_already_had_is_not_lost(member_perms, cmd):
     """Applying the patch must not trade one hole for another.
 
@@ -218,7 +232,9 @@ def test_a_refusal_the_branch_already_had_is_not_lost(member_perms, cmd):
                                  'git commit -m "x: git clone is refused"',
                                  "git status --porcelain",
                                  "git log --oneline -3",
-                                 "git worktree list"])
+                                 "git worktree list"],
+                         ids=["grep-needle", "commit-message", "status", "log",
+                              "worktree-list"])
 def test_harmless_text_is_allowed_by_the_patched_rule(member_perms, cmd):
     """The other direction, so the case above cannot be satisfied by refusing
     everything: a read, a message that names the rule, and the sanctioned
