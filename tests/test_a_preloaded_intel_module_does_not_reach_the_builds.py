@@ -42,11 +42,26 @@ def _gnu_bin(tmp_path: Path, *names: str) -> Path:
     return bin_dir
 
 
+def _intel_shell(tmp_path: Path) -> dict:
+    """INTEL_SHELL with compilers that answer --version as icx/icpx/ifx do."""
+    intel = tmp_path / "intel"
+    intel.mkdir()
+    env = dict(INTEL_SHELL)
+    for var, name in (("CC", "icx"), ("CXX", "icpx"), ("FC", "ifx"), ("F77", "ifx")):
+        tool = intel / name
+        tool.write_text("#!/bin/sh\necho 'Intel(R) oneAPI DPC++/C++ Compiler 2025.1.0'\n", encoding="utf-8")
+        tool.chmod(0o755)
+        env[var] = str(tool)
+    return env
+
+
 def _after_toolchain(env: dict) -> tuple[dict, str]:
     script = ("set -euo pipefail\n"
               "log() { printf '[delfin-install] %s\\n' \"$*\"; }\n"
               "have() { command -v \"$1\" >/dev/null 2>&1; }\n"
-              + _function(INSTALLER, "use_gnu_toolchain")
+              + "FOREIGN_TOOLCHAIN=0\n"
+              + "".join(_function(INSTALLER, n) for n in
+                        ("compiler_is_gnu", "shell_has_foreign_toolchain", "use_gnu_toolchain"))
               + "use_gnu_toolchain\n"
               + "".join(f'printf "%s=%s\\n" {v} "${{{v}-<unset>}}"\n' for v in REPORTED))
     out = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30,
@@ -58,7 +73,7 @@ def _after_toolchain(env: dict) -> tuple[dict, str]:
 
 def test_intel_compilers_and_flags_are_set_aside_for_the_gnu_ones(tmp_path):
     bin_dir = _gnu_bin(tmp_path, "gcc", "g++", "gfortran")
-    values, out = _after_toolchain({"PATH": f"{bin_dir}:/usr/bin:/bin", **INTEL_SHELL})
+    values, out = _after_toolchain({"PATH": f"{bin_dir}:/usr/bin:/bin", **_intel_shell(tmp_path)})
     assert values["CC"] == "gcc"
     assert values["CXX"] == "g++"
     assert values["FC"] == values["F77"] == values["F90"] == "gfortran"
@@ -67,16 +82,38 @@ def test_intel_compilers_and_flags_are_set_aside_for_the_gnu_ones(tmp_path):
     assert "set aside from this shell" in out and "CFLAGS" in out and "DELFIN_KEEP_COMPILER_ENV=1" in out
 
 
-def test_a_shell_without_a_module_is_left_quiet(tmp_path):
+def test_a_shell_without_a_module_is_left_as_it_is(tmp_path):
     bin_dir = _gnu_bin(tmp_path, "gcc", "g++", "gfortran")
     values, out = _after_toolchain({"PATH": f"{bin_dir}:/usr/bin:/bin"})
-    assert values["CC"] == "gcc"
+    assert all(values[v] == "<unset>" for v in REPORTED)
     assert "set aside" not in out
+
+
+def test_a_gnu_module_shell_keeps_its_compilers_and_flags(tmp_path):
+    # Other clusters: a gcc module with its own flags is not touched.
+    gnu = tmp_path / "gcc-13" / "bin"
+    gnu.mkdir(parents=True)
+    for name in ("gcc", "g++", "gfortran"):
+        (gnu / name).write_text(f"#!/bin/sh\necho '{name} (GCC) 13.2.0'\n", encoding="utf-8")
+        (gnu / name).chmod(0o755)
+    shell = {"PATH": f"{gnu}:/usr/bin:/bin", "CC": str(gnu / "gcc"), "CXX": str(gnu / "g++"),
+             "FC": str(gnu / "gfortran"), "CFLAGS": "-O3 -march=native", "FFLAGS": "-O3"}
+    values, out = _after_toolchain(shell)
+    assert values["CC"] == shell["CC"] and values["FC"] == shell["FC"]
+    assert values["CFLAGS"] == "-O3 -march=native" and values["FFLAGS"] == "-O3"
+    assert values["F77"] == "<unset>"
+    assert "set aside" not in out
+
+
+def test_an_intel_flag_alone_is_enough_to_step_in(tmp_path):
+    bin_dir = _gnu_bin(tmp_path, "gcc", "g++", "gfortran")
+    values, out = _after_toolchain({"PATH": f"{bin_dir}:/usr/bin:/bin", "CFLAGS": "-O2 -xCORE-AVX2"})
+    assert values["CFLAGS"] == "<unset>" and "set aside" in out
 
 
 def test_without_gfortran_an_intel_fortran_is_not_left_behind(tmp_path):
     bin_dir = _gnu_bin(tmp_path, "gcc", "g++")
-    values, _ = _after_toolchain({"PATH": f"{bin_dir}:/usr/bin:/bin", **INTEL_SHELL})
+    values, _ = _after_toolchain({"PATH": f"{bin_dir}:/usr/bin:/bin", **_intel_shell(tmp_path)})
     if not any(Path(d, "gfortran").exists() for d in ("/usr/bin", "/bin")):
         assert values["FC"] == "<unset>"
     assert "ifx" not in values["FC"]
@@ -84,9 +121,10 @@ def test_without_gfortran_an_intel_fortran_is_not_left_behind(tmp_path):
 
 def test_keep_compiler_env_keeps_the_shells_choice(tmp_path):
     bin_dir = _gnu_bin(tmp_path, "gcc", "g++", "gfortran")
-    values, _ = _after_toolchain({"PATH": f"{bin_dir}:/usr/bin:/bin", **INTEL_SHELL,
+    intel = _intel_shell(tmp_path)
+    values, _ = _after_toolchain({"PATH": f"{bin_dir}:/usr/bin:/bin", **intel,
                                   "DELFIN_KEEP_COMPILER_ENV": "1"})
-    assert values["CC"] == INTEL_SHELL["CC"]
+    assert values["CC"] == intel["CC"]
     assert values["CFLAGS"] == INTEL_SHELL["CFLAGS"]
 
 
@@ -96,10 +134,10 @@ def test_the_toolchain_is_settled_before_anything_is_built():
     assert main.index("use_gnu_toolchain") < main.index("ensure_venv")
 
 
-def test_openmpi_brings_its_own_hwloc_and_libevent():
+def test_openmpi_brings_its_own_hwloc_and_libevent_only_beside_a_foreign_module():
     build = _function(INSTALLER, "build_openmpi")
-    assert "--with-hwloc=internal" in build
-    assert "--with-libevent=internal" in build
+    assert 'if [ "$FOREIGN_TOOLCHAIN" = 1 ]; then own_libs="--with-hwloc=internal --with-libevent=internal"; fi' in build
+    assert "${own_libs:+$own_libs}" in build
 
 
 def test_mpi_builds_use_the_installers_openmpi_not_the_modules(tmp_path):
@@ -110,7 +148,7 @@ def test_mpi_builds_use_the_installers_openmpi_not_the_modules(tmp_path):
         (ompi / "bin" / name).chmod(0o755)
     script = ("set -euo pipefail\nlog() { printf '%s\\n' \"$*\"; }\n"
               + _function(INSTALLER, "use_own_openmpi")
-              + f'OMPI_FOUND="{ompi}"\nuse_own_openmpi\n'
+              + f'FOREIGN_TOOLCHAIN=1\nOMPI_FOUND="{ompi}"\nuse_own_openmpi\n'
               + 'printf "%s\\n" "$MPICC" "$MPIRUN" "$MPI_ROOT" "${PATH%%:*}"\n')
     env = {"PATH": "/usr/bin:/bin", "MPICC": "/opt/module/openmpi-5.0/bin/mpicc",
            "MPI_ROOT": "/opt/module/openmpi-5.0"}
@@ -120,20 +158,66 @@ def test_mpi_builds_use_the_installers_openmpi_not_the_modules(tmp_path):
     assert any("not /opt/module/openmpi-5.0/bin/mpicc" in line for line in lines)
 
 
+def test_without_a_foreign_module_the_shells_mpi_is_left_alone(tmp_path):
+    ompi = tmp_path / "openmpi-4.1.8"
+    (ompi / "bin").mkdir(parents=True)
+    (ompi / "bin" / "mpicc").write_text("#!/bin/sh\n", encoding="utf-8")
+    (ompi / "bin" / "mpicc").chmod(0o755)
+    script = ("set -euo pipefail\nlog() { :; }\n" + _function(INSTALLER, "use_own_openmpi")
+              + f'FOREIGN_TOOLCHAIN=0\nOMPI_FOUND="{ompi}"\nuse_own_openmpi\necho "$MPICC"\n')
+    out = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30, check=True,
+                         env={"PATH": "/usr/bin:/bin", "MPICC": "/opt/site/openmpi/bin/mpicc"}).stdout
+    assert out.strip() == "/opt/site/openmpi/bin/mpicc"
+
+
 def test_mpi_is_settled_after_openmpi_and_before_the_tools():
     main = _function(INSTALLER, "main")
     assert main.index("ensure_openmpi") < main.index("use_own_openmpi") < main.index("run_tools")
 
 
-def test_an_openmpi_that_loads_only_with_the_module_is_not_reused(tmp_path):
-    prefix = tmp_path / "openmpi-4.1.8"
+
+def _icx_like_openmpi(root: Path) -> Path:
+    """An OpenMPI prefix whose ompi_info starts only while the module's lib dir is on the path."""
+    prefix = root / "openmpi-4.1.8"
     (prefix / "bin").mkdir(parents=True)
     (prefix / "lib").mkdir()
-    # Stands in for an icx build: it starts only while the module's lib dir is on the path.
     (prefix / "bin" / "ompi_info").write_text(
         '#!/bin/sh\ncase ":$LD_LIBRARY_PATH:" in *:/opt/intel/compiler/lib:*) exit 0 ;; esac\nexit 127\n',
         encoding="utf-8")
     (prefix / "bin" / "ompi_info").chmod(0o755)
-    script = _function(INSTALLER, "openmpi_works") + f'openmpi_works "{prefix}"\n'
-    env = {"PATH": "/usr/bin:/bin", "LD_LIBRARY_PATH": "/opt/intel/compiler/lib"}
-    assert subprocess.run(["bash", "-c", script], env=env, timeout=30).returncode != 0
+    (prefix / "bin" / "mpirun").write_text("#!/bin/sh\necho 'mpirun (Open MPI) 4.1.8'\n", encoding="utf-8")
+    (prefix / "bin" / "mpirun").chmod(0o755)
+    return prefix
+
+
+MODULE_SHELL = {"PATH": "/usr/bin:/bin", "LD_LIBRARY_PATH": "/opt/intel/compiler/lib"}
+
+
+def _ensure_openmpi(prefix_root: Path, env_extra: dict) -> subprocess.CompletedProcess:
+    script = ("set -uo pipefail\n"
+              "log() { printf 'LOG %s\\n' \"$*\"; }\nwarn() { printf 'WARN %s\\n' \"$*\"; }\n"
+              + "".join(_function(INSTALLER, n) for n in
+                        ("openmpi_works", "own_openmpi_works", "mpirun_version", "ensure_openmpi"))
+              + 'build_openmpi() { echo "BUILD $1"; OMPI_FOUND="$PREFIX/openmpi-$1"; }\n'
+              + f'PREFIX="{prefix_root}"\nWANT_OPENMPI=1\nORCA_FOUND=""\nDEFAULT_OPENMPI=4.1.8\n'
+              + 'OPENMPI_PREFIX="${OPENMPI_PREFIX:-}"\nensure_openmpi\necho "FOUND=$OMPI_FOUND"\n')
+    return subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30,
+                          env={**MODULE_SHELL, **env_extra})
+
+
+def test_the_installers_own_icx_openmpi_is_set_aside_and_built_again(tmp_path):
+    prefix = _icx_like_openmpi(tmp_path)
+    out = _ensure_openmpi(tmp_path, {}).stdout
+    assert "BUILD 4.1.8" in out
+    assert "loads only with this shell's modules" in out
+    assert (tmp_path / "openmpi-4.1.8.unusable" / "bin" / "ompi_info").exists()
+    assert not prefix.exists()
+
+
+def test_an_openmpi_named_by_the_site_keeps_leaning_on_its_module(tmp_path):
+    # Another cluster's OpenMPI module may need that module's libraries: it is used as before.
+    site = _icx_like_openmpi(tmp_path / "site")
+    out = _ensure_openmpi(tmp_path / "prefix", {"OPENMPI_PREFIX": str(site)}).stdout
+    assert f"FOUND={site}" in out
+    assert "BUILD" not in out
+    assert site.exists()

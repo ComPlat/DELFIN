@@ -141,11 +141,32 @@ fi
 # Intel oneAPI, with CC=icx, FC=ifx and CFLAGS=-O2 -xCORE-AVX2. What is built
 # here has to run without that module (ORCA's OpenMPI on a compute node, a job
 # with other modules), and a tool build that calls gcc by name stops on the
-# Intel flag ("gcc: error: language CORE-AVX2 not recognized"). So every build
-# uses the system's GNU compilers with their own flags;
-# DELFIN_KEEP_COMPILER_ENV=1 keeps the shell's compilers and flags instead.
+# Intel flag ("gcc: error: language CORE-AVX2 not recognized"). Where the shell
+# names a compiler that is not GNU, or an Intel -x/-ax flag, the builds use the
+# system's GNU compilers with their own flags. A shell with no compiler set, or
+# with GNU ones (a gcc module), is left exactly as it is.
+# DELFIN_KEEP_COMPILER_ENV=1 keeps the shell's compilers and flags in any case.
+FOREIGN_TOOLCHAIN=0
+
+compiler_is_gnu() {
+  "${1%% *}" --version 2>/dev/null | head -n 1 | grep -q -E 'GCC|GNU'
+}
+
+shell_has_foreign_toolchain() {
+  local var
+  for var in CC CXX FC F77 F90; do
+    if [ -n "${!var:-}" ] && ! compiler_is_gnu "${!var}"; then return 0; fi
+  done
+  for var in CFLAGS CXXFLAGS FFLAGS FCFLAGS; do
+    if printf ' %s' "${!var:-}" | grep -q -E '[[:space:]]-a?x[A-Z]'; then return 0; fi
+  done
+  return 1
+}
+
 use_gnu_toolchain() {
   [ "${DELFIN_KEEP_COMPILER_ENV:-0}" = 1 ] && return 0
+  shell_has_foreign_toolchain || return 0
+  FOREIGN_TOOLCHAIN=1
   local var pair gnu was changed=""
   for var in CFLAGS CXXFLAGS FFLAGS FCFLAGS; do
     if [ -n "${!var:-}" ]; then changed="$changed $var"; unset "$var"; fi
@@ -162,17 +183,17 @@ use_gnu_toolchain() {
       unset "$var"
     fi
   done
-  if [ -n "$changed" ]; then
-    log "builds use the system GNU compilers; set aside from this shell:$changed (DELFIN_KEEP_COMPILER_ENV=1 keeps them)"
-  fi
+  log "builds use the system GNU compilers; set aside from this shell:$changed (DELFIN_KEEP_COMPILER_ENV=1 keeps them)"
   return 0
 }
 
 # The same module set points MPICC, MPIRUN and MPI_ROOT at its own MPI (on
 # HAICORE an OpenMPI 5.0 built with icx); Genarris builds mpi4py with $MPICC.
-# Once this installer has the OpenMPI ORCA runs with, the tool builds use that.
+# Where use_gnu_toolchain set such a module aside, the tool builds use the
+# OpenMPI this installer set up for ORCA instead.
 use_own_openmpi() {
   [ "${DELFIN_KEEP_COMPILER_ENV:-0}" = 1 ] && return 0
+  [ "$FOREIGN_TOOLCHAIN" = 1 ] || return 0
   [ -n "${OMPI_FOUND:-}" ] && [ -x "$OMPI_FOUND/bin/mpicc" ] || return 0
   if [ -n "${MPICC:-}" ] && [ "$MPICC" != "$OMPI_FOUND/bin/mpicc" ]; then
     log "MPI builds use $OMPI_FOUND, not $MPICC from this shell"
@@ -659,11 +680,18 @@ openmpi_sha256() {
 }
 
 # A prefix whose ompi_info starts: its libraries load. mpirun --version alone
-# answers even when a library it needs at run time is gone. It is asked with
-# only its own lib on LD_LIBRARY_PATH, as ~/.delfin_env.sh and a job give it:
-# a build that loads only while this shell's compiler module is there (an
-# OpenMPI built with icx needs libimf and libsvml) does not count.
+# answers even when a library it needs at run time is gone.
 openmpi_works() {
+  [ -x "$1/bin/ompi_info" ] && "$1/bin/ompi_info" --parsable >/dev/null 2>&1
+}
+
+# The OpenMPI this installer builds under $PREFIX has to stand on its own: it is
+# asked with only its own lib on LD_LIBRARY_PATH, as ~/.delfin_env.sh and a job
+# give it. One built by an earlier run inside a compiler module (an icx build
+# needs libimf and libsvml) loads only while that module is there, and is built
+# again. An OpenMPI of the site's or named by OPENMPI_PREFIX keeps the check
+# above: it may rightly lean on the libraries of the module it comes from.
+own_openmpi_works() {
   [ -x "$1/bin/ompi_info" ] && LD_LIBRARY_PATH="$1/lib" "$1/bin/ompi_info" --parsable >/dev/null 2>&1
 }
 
@@ -712,9 +740,13 @@ build_openmpi() {
   log "checksum verified: openmpi-$want.tar.gz"
   rm -rf "$build/openmpi-$want"
   tar -xzf "$build/openmpi-$want.tar.gz" -C "$build" || { warn "cannot unpack $build/openmpi-$want.tar.gz"; return 1; }
+  # Beside a compiler module set aside above, the module's hwloc and libevent
+  # are on the library path too; OpenMPI then brings its own.
+  local own_libs=""
+  if [ "$FOREIGN_TOOLCHAIN" = 1 ]; then own_libs="--with-hwloc=internal --with-libevent=internal"; fi
   if ! ( cd "$build/openmpi-$want" \
          && ./configure --prefix="$target" --enable-mpi-cxx --enable-mca-no-build=fs-gpfs --disable-oshmem \
-              --with-hwloc=internal --with-libevent=internal \
+              ${own_libs:+$own_libs} \
          && make -j "$MAKE_JOBS" \
          && make install ) >"$build/openmpi-$want.log" 2>&1; then
     warn "the OpenMPI $want build failed; see $build/openmpi-$want.log"
@@ -744,6 +776,14 @@ ensure_openmpi() {
     version="$(mpirun_version "$candidate")"
     if [ -n "$version" ] && [ "${version%.*}" = "${want%.*}" ]; then
       prefix="$(dirname "$(dirname "$(readlink -f "$candidate")")")"
+      if [ "$prefix" = "$(readlink -f "$PREFIX/openmpi-$want" 2>/dev/null || echo "$PREFIX/openmpi-$want")" ]; then
+        if ! own_openmpi_works "$prefix"; then
+          warn "OpenMPI $version at $prefix loads only with this shell's modules; it is moved to $prefix.unusable and built again"
+          rm -rf "$prefix.unusable"
+          mv "$prefix" "$prefix.unusable" || true
+          continue
+        fi
+      fi
       if openmpi_works "$prefix"; then
         OMPI_FOUND="$prefix"
         log "OpenMPI $version at $OMPI_FOUND (wanted: $want)"
