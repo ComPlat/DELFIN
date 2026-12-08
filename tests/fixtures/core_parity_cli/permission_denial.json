@@ -1,0 +1,181 @@
+{
+  "events": [
+    {
+      "output_truncated": false,
+      "stop_reason": null,
+      "text": "",
+      "tool_name": "",
+      "tool_output": "",
+      "type": "message_start"
+    },
+    {
+      "output_truncated": false,
+      "stop_reason": null,
+      "text": "",
+      "tool_name": "",
+      "tool_output": "",
+      "type": "round_usage"
+    },
+    {
+      "output_truncated": false,
+      "stop_reason": null,
+      "text": "",
+      "tool_name": "mcp__delfin-docs__read_file",
+      "tool_output": "",
+      "type": "tool_use"
+    },
+    {
+      "output_truncated": false,
+      "stop_reason": null,
+      "text": "",
+      "tool_name": "mcp__delfin-docs__read_file",
+      "tool_output": "{\"error\": \"Tool 'read_file' was excluded from this session \\u2014 tool 'read_file' is on this session's --disallowed-tools list. The list was set when the session started and cannot be changed from inside it.\"}",
+      "type": "tool_result"
+    },
+    {
+      "output_truncated": false,
+      "stop_reason": null,
+      "text": "I could not read it.",
+      "tool_name": "",
+      "tool_output": "",
+      "type": "text_delta"
+    },
+    {
+      "output_truncated": false,
+      "stop_reason": null,
+      "text": "",
+      "tool_name": "",
+      "tool_output": "",
+      "type": "message_start"
+    },
+    {
+      "output_truncated": false,
+      "stop_reason": null,
+      "text": "",
+      "tool_name": "",
+      "tool_output": "",
+      "type": "round_usage"
+    },
+    {
+      "output_truncated": false,
+      "stop_reason": "end_turn",
+      "text": "",
+      "tool_name": "",
+      "tool_output": "",
+      "type": "message_delta"
+    }
+  ],
+  "excluded": {
+    "events": [
+      "waiting"
+    ],
+    "why": "the waiting tick is emitted on a wall-clock interval, so its count depends on how fast this machine ran; it is not a decision the loop made"
+  },
+  "requests": [
+    {
+      "max_tokens": 32768,
+      "messages": [
+        {
+          "content": "<SYSTEM-PROMPT: system_prompt.json>",
+          "role": "system"
+        },
+        {
+          "content": "do the task\n\n# Context status (auto-injected each turn)\n- Compaction trigger: 95% of window (gentle trim from 70%)\n- Current usage: 1 msgs, ~2 tokens (0.0% of 200,000)\n- Last compaction: (none this session)\n\nThis session may use 384 CPU(s). Size -j / -n / PAL to that, not to the machine's total.",
+          "role": "user"
+        },
+        {
+          "content": null,
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "function": {
+                "arguments": "{\"path\": \"notes.md\"}",
+                "name": "read_file"
+              },
+              "id": "call-1",
+              "type": "function"
+            }
+          ]
+        },
+        {
+          "content": "{\"error\": \"Tool 'read_file' was excluded from this session \\u2014 tool 'read_file' is on this session's --disallowed-tools list. The list was set when the session started and cannot be changed from inside it.\"}",
+          "role": "tool",
+          "tool_call_id": "call-1"
+        }
+      ],
+      "model": "m",
+      "stream": true,
+      "stream_options": {
+        "include_usage": true
+      },
+      "tool_count": 27,
+      "tools_sha256": "ef36943564bd3045b637f330bb89fd955fd864e0daac00e3e705878113a5fdd9"
+    },
+    {
+      "max_tokens": 32768,
+      "messages": [
+        {
+          "content": "<SYSTEM-PROMPT: system_prompt.json>",
+          "role": "system"
+        },
+        {
+          "content": "do the task\n\n# Context status (auto-injected each turn)\n- Compaction trigger: 95% of window (gentle trim from 70%)\n- Current usage: 1 msgs, ~2 tokens (0.0% of 200,000)\n- Last compaction: (none this session)\n\nThis session may use 384 CPU(s). Size -j / -n / PAL to that, not to the machine's total.",
+          "role": "user"
+        },
+        {
+          "content": null,
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "function": {
+                "arguments": "{\"path\": \"notes.md\"}",
+                "name": "read_file"
+              },
+              "id": "call-1",
+              "type": "function"
+            }
+          ]
+        },
+        {
+          "content": "{\"error\": \"Tool 'read_file' was excluded from this session \\u2014 tool 'read_file' is on this session's --disallowed-tools list. The list was set when the session started and cannot be changed from inside it.\"}",
+          "role": "tool",
+          "tool_call_id": "call-1"
+        }
+      ],
+      "model": "m",
+      "stream": true,
+      "stream_options": {
+        "include_usage": true
+      },
+      "tool_count": 27,
+      "tools_sha256": "ef36943564bd3045b637f330bb89fd955fd864e0daac00e3e705878113a5fdd9"
+    }
+  ],
+  "returncode": 5,
+  "scenario": "permission_denial",
+  "session": [
+    {
+      "content": "do the task",
+      "role": "user"
+    },
+    {
+      "content": "I could not read it.",
+      "role": "assistant"
+    }
+  ],
+  "system_prompt_chars": 48313,
+  "system_prompt_sha256": "2af57e986c10ec8d167c868ba51f66c2b9b05e5ac40bbbe4595e5e6b239be86e",
+  "tool_calls": [
+    {
+      "arguments": {
+        "path": "notes.md"
+      },
+      "name": "read_file",
+      "result_head": "{\"error\": \"Tool 'read_file' was excluded from this session \\u2014 tool 'read_file' is on this session's --disallowed-tools list. The list was set when the session started and cannot be changed from inside it.\"}",
+      "verdict": "error"
+    }
+  ],
+  "tool_surfaces": {
+    "ef36943564bd3045b637f330bb89fd955fd864e0daac00e3e705878113a5fdd9": "<tool-surface: tool_surfaces/<digest>.json>"
+  }
+}
