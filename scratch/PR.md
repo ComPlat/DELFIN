@@ -78,10 +78,10 @@ Co-Authored-By: DELFIN-Agent (deepseek-v4.1-flash-at-hzdr, alias-deepseek-v41-fl
 
 The gate's remaining refusal is only the cage: `bwrap: loopback: Failed RTM_NEWADDR: Permission denied`, the limitation this branch was built under and the reason the land stage's duty exists.
 
-## Suites run on the finished tree
+## Suites run on the finished tree (targeted, per finding)
 
 | suite | command | result |
-|---|---|---|
+|---|---|---|---|
 | attack-suite registry (the finding "fails only once merged with current main") | `pytest tests/test_every_attack_suite_is_registered.py -q -p no:randomly` | **11 passed** in 38.27 s |
 | deny tier, main's version restored | `pytest tests/test_a_deny_rule_sees_every_command_in_the_line.py -q -p no:randomly` | **122 passed** in 4.15 s |
 | deny tier linearity, main's instrument | `pytest tests/test_a_deny_pattern_answers_in_linear_time.py::test_the_whole_deny_tier_grows_linearly_with_the_line ::test_the_heredoc_walk_answers_as_the_nested_loops -q` | **2 passed** in 3.90 s |
@@ -91,7 +91,7 @@ The gate's remaining refusal is only the cage: `bwrap: loopback: Failed RTM_NEWA
 
 The two skips are main's own cage guard on pre-existing tests in `test_the_terminal_on_a_real_pty.py:160,174` — `DELFIN_EXPECT_ISOLATION`, "a caged command is refused here ([Errno 16] seccomp filter: Device or resource busy)". This build host cannot run a caged command; the skip is the guard reporting exactly that, and the bundle's own new pty file ran all of its tests.
 
-**Not run:** the full suite (CI's), and `tests/` complete. A `pytest tests/` run over this tree was started and the host's process budget killed it at 70 processes; the suite is CI's job and is named as such above.
+**Not run:** the full suite (CI's), and `tests/` complete. Two attempts were made and neither finished: a `pytest tests/` run was killed by the host's process budget at 70 processes, and a later `-m "not slow"` run over all of `tests/` was killed at its 1800 s job cap. The suite is CI's job and is named as such above.
 
 ## Red on the base
 
@@ -151,7 +151,7 @@ Base `_SKIPIF` is `skipif\s*\(([^\n]{0,200})`; the branch's `_SKIPS_HOST` altern
 2. The `determinism` branch run wrote "`_GATE_BUDGET_S = 10.0` now that the three … moved out", which reads as the threshold having been changed. It was not: `_GATE_BUDGET_S` is 10.0 on `origin/main` too and the bundle does not touch line 195. The **entry count** changed, not the rule. Verified by `git diff origin/main...HEAD -- tests/test_user_smiles_suite.py`.
 3. **Real, and deliberately not fixed here:** the same run noticed `tests/conftest.py:1950` still says "The five cheap entries now run on every push" while the gate set is one entry. That line is **already on `origin/main`** (`git show origin/main:tests/conftest.py | grep 'five cheap'` → line 1950) and is not in this bundle's diff; correcting it would be an unrelated change on a shared file. It is a comment in the deliberately-absent block, not an assertion.
 
-## Suites run, with numbers
+## Suites run, with their base control
 
 All on the finished tree, `--timeout=300`, `-p no:cacheprovider`, `-m "not slow"` exactly as CI's fast job selects. CI's own filter is what excludes the slow-marked structure builds; that is stated rather than hidden.
 
@@ -168,5 +168,6 @@ The counts differ between branch and base because the branch moves three entries
 
 ## What is not tested here, stated plainly
 
-- **The full suite is CI's.** `pytest -m "not slow"` over all of `tests/` was started and this host killed it at ~1 700 s / the 1800 s job cap (the same process-budget pressure as above). Neither run finished, so **nothing about the full suite follows from this branch's own work** — the PR CI opens is where it is measured.
+- **The full suite is CI's**, and it is what runs on the PR this branch becomes. Neither of my two attempts at `tests/` complete finished (named above), so **no full-suite total from this branch's own work is claimed anywhere in this text.**
 - `scratch/conftest-prime.patch` is **not applied** (`tests/conftest.py` is a gate self-path); the suite is correct without it and ~10 s slower per run.
+- `test_min_isomer_floor[Cd-histidine CN=7]` is slow-marked and its base-vs-branch status is **unmeasured** on this host (process budget), not presumed either way.
