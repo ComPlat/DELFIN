@@ -7,24 +7,34 @@ regressions. They already run in the fast suite. What was missing was a record
 of WHICH attack each one covers, kept honest by a check rather than by a hand
 list.
 
-``tests/fixtures/attack_corpus/references.json`` is that record. It replaces an
-earlier corpus (``attacks.json``, 149 replayed rows) that copied literal
-``parametrize`` lists out of six of these files. Mutating the stash deny regex
-or the egress match turned the copy and the original red together, so the copy
-carried no coverage of its own and would drift the moment a list changed. A
-second copy of a check is not a second check.
+``tests/fixtures/attack_corpus/references.json`` is that record. It sits
+beside the recorded-attack corpus (``attacks.json``, ``legit.json``), which
+``tests/test_every_recorded_attack_is_blocked.py`` replays through the gates'
+own entry points. The two answer different questions: the corpus says that
+each recorded input is still refused (or still let through); the index says
+that every suite holding such an attack is known, linked and runs in every CI
+run. Neither replaces the other -- measured 2026-12-08 with one mutant per
+corpus row at the gate's entry point: twelve rows reach that entry point in
+none of the six suites they were recorded from, so only the replay holds
+them.
 
 What this module enforces:
 
 * :func:`test_every_attack_suite_is_registered` derives the population by RULE
-  -- every ``tests/test_rt*.py`` plus every fast-suite file that calls one of
-  the gate predicates -- and fails on each file the index does not name. A new
+  -- every ``tests/test_rt*.py``, every fast-suite file that calls one of the
+  gate predicates, and every file a corpus row names as its source -- and
+  fails on each file the index does not name. A new
   suite is picked up, never remembered. The glob is ``test_rt*`` and not
   ``test_rt_*`` on purpose: ``delfin/agent/swarm/land.py:126-144`` records that
   a ``test_rt_`` prefix missed four suites after a merge, one of them
   ``test_rtx2s_*``, and that file is in this suite's population today.
 * :func:`test_every_index_link_resolves` reads each entry's ``link`` against the
   file's AST, so a link cannot outlive the test it names.
+* :func:`test_every_registered_suite_runs_in_the_fast_suite` and
+  :func:`test_no_registered_suite_is_quietly_host_bound` hold each registered
+  file to what makes it part of every CI run: not in conftest's
+  ``_SLOW_TEST_FILES``, and no skip unless its entry says why; the list of
+  such entries is a ratchet (``host_bound_suites``).
 * :func:`test_a_recorded_gap_is_still_open` drives the REAL gate for each attack
   class the index records as uncovered. It is a strict xfail: it fails today
   because the class is open, and it turns into a failing XPASS if someone
@@ -114,6 +124,15 @@ def _predicates_called(path: Path) -> set[str]:
             if isinstance(n, (ast.Attribute, ast.Name))} & set(GATE_PREDICATES)
 
 
+#: The text spellings of a skip the replaced reference check refused without a
+#: reason. Read as TEXT on purpose: a per-test ``@pytest.mark.skipif(`` takes
+#: that case out of the run on a host that lacks something exactly as a
+#: module-level one does, and a text match fails closed (a comment naming one
+#: asks for a reason; it never lets a real skip through).
+SKIP_SPELLINGS = ("pytest.mark.skip(", "pytest.mark.skipif(",
+                  "skip(allow_module_level=True")
+
+
 def _skips_itself(path: Path) -> bool:
     """Whether the module skips every test in it with a module-level marker.
 
@@ -131,6 +150,41 @@ def _skips_itself(path: Path) -> bool:
     return False
 
 
+def _host_bound(path: Path) -> list[str]:
+    """Why some test in ``path`` may not run on every host, or ``[]``.
+
+    The union of the two readings: the text spellings (any skip marker,
+    per-test or module-level) and the AST reading of ``pytestmark`` (which
+    also sees a marker bound to another name first).
+    """
+    text = path.read_text(encoding="utf-8")
+    found = [m for m in SKIP_SPELLINGS if m in text]
+    if _skips_itself(path):
+        found.append("module-level pytestmark skip")
+    return found
+
+
+def _corpus_sources() -> set[Path]:
+    """The files the recorded-attack corpus names as its rows' sources.
+
+    A row's recording suite is an attack suite whatever predicate it calls:
+    ``tests/test_edge_shapes_of_environment_and_chaining.py`` calls only
+    ``_run_permission_gate`` and was left out of the index while its rows were
+    replayed. An unreadable corpus fails here; it is never "no sources".
+    """
+    out: set[Path] = set()
+    for name in ("attacks.json", "legit.json"):
+        path = TESTS / "fixtures" / "attack_corpus" / name
+        try:
+            cases = json.loads(path.read_text(encoding="utf-8"))["cases"]
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            pytest.fail(f"{path} cannot be read ({exc}); the corpus sources "
+                        "are part of the attack-suite population")
+        for row in cases:
+            out.add(ROOT / str(row["source"]).split("::", 1)[0].split(":", 1)[0])
+    return out
+
+
 def _is_fast_suite(path: Path) -> bool:
     """Whether the file runs in CI's fast selection rather than the slow job.
 
@@ -146,9 +200,10 @@ def attack_suites() -> list[Path]:
 
     Rule: ``tests/<RT_GLOB>`` (the cage regressions, which need no predicate to
     qualify) UNION every fast-suite ``tests/test_*.py`` that calls a gate
-    predicate.
+    predicate UNION every file a recorded-attack corpus row names.
     """
     found: set[Path] = {Path(p) for p in glob.glob(str(TESTS / RT_GLOB))}
+    found |= _corpus_sources()
     for path in sorted(TESTS.glob("test_*.py")):
         if path in found:
             continue
@@ -246,25 +301,59 @@ def test_every_index_link_resolves():
 
 
 def test_no_registered_suite_is_quietly_host_bound():
-    """A registered suite that skips itself must say so in its entry.
+    """A registered suite that skips anything must say so in its entry.
 
-    The replaced corpus carried this ratchet against ``counts.json``; with the
-    corpus gone the field it read went with it, and a suite that skips on a
-    missing host would then count as registered coverage while running nowhere.
-    Measured 2026-12-07: ``worktree-unregister`` is skipped module-wide on a
-    missing functional ``bwrap`` (its claim is about the mount), so the index
-    must carry that reason rather than let it read as a test that runs.
+    The replaced reference check refused ANY skip marker in a referenced file
+    without a ``known_host_bound`` reason; reading only a module-level
+    ``pytestmark`` let a per-test ``skipif`` through, so this reads both (see
+    :func:`_host_bound`). Measured 2026-12-08: the proxy suite that records
+    the egress rows carries per-test ``skipif`` on Landlock and bwrap, and
+    the module-level reading alone passed it as a suite that runs everywhere.
     """
     silent = []
     for entry in _index()["suites"]:
         path = _source_file(entry)
         if not path.is_file():
             continue                     # named by the source check above
-        if _skips_itself(path) and not entry.get("known_host_bound"):
-            silent.append((entry.get("id"), path.name))
+        bound = _host_bound(path)
+        if bound and not entry.get("known_host_bound"):
+            silent.append((entry.get("id"), path.name, bound))
     assert not silent, (
-        "registered suites that skip themselves without a "
-        f"'known_host_bound' reason (id, file): {silent}")
+        "registered suites that skip on some hosts without a "
+        f"'known_host_bound' reason (id, file, markers): {silent}")
+
+
+def test_the_host_bound_list_is_a_ratchet():
+    """Adding a host-bound suite is an edit to ``host_bound_suites`` too.
+
+    A recorded attack that runs on some machines only is a finding, not
+    coverage; the list makes a new one a visible change of the index rather
+    than one more reason string inside an entry.
+    """
+    payload = _index()
+    bound = sorted(e["id"] for e in payload["suites"]
+                   if e.get("known_host_bound"))
+    recorded = payload.get("host_bound_suites")
+    assert isinstance(recorded, list), (
+        f"{INDEX} names no 'host_bound_suites' list")
+    assert bound == sorted(recorded), (
+        f"the host-bound entries {bound} are not the recorded list "
+        f"{sorted(recorded)}")
+
+
+def test_every_registered_suite_runs_in_the_fast_suite():
+    """A registered suite CI deselects is not a test that runs on every change.
+
+    ``conftest._SLOW_TEST_FILES`` moves a file out of CI's ``-m "not slow"``
+    run. The population rule already skips slow files when it LOOKS for
+    suites, so without this check a registered file moved there later would
+    stay in the index and read as coverage while running only nightly.
+    """
+    import conftest
+    slow = [(e.get("id"), _source_file(e).name) for e in _index()["suites"]
+            if _source_file(e).name in conftest._SLOW_TEST_FILES]
+    assert not slow, (
+        f"registered attack suites in conftest._SLOW_TEST_FILES: {slow}")
 
 
 def test_no_suite_is_registered_twice():

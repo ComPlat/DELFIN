@@ -1,8 +1,13 @@
 {
  "title": "The attack suites DELFIN runs in the fast suite, and the attack each one covers",
- "note": "One entry per attack suite, keyed by the file that holds it and linked to a test in it. The index does not re-drive the attacks: the suites themselves run in CI, and a replay that copied their parametrize lists measured the copy, not the gate. tests/test_every_attack_suite_is_registered.py derives the population BY RULE (every tests/test_rt*.py plus every fast-suite file calling a deny/egress/path/operator/approval predicate), so a new suite must be registered and a link must name a test that exists (checked by AST). 'covers' is the number of test functions in the file, reported so a truncated entry is visible. 'gaps' records attack classes that no test covers yet; each is driven by a strict xfail in the same module, so the gap and its repair both fail a test until the row is edited.",
- "suite_count": 72,
- "link_count": 72,
+ "note": "One entry per attack suite, keyed by the file that holds it and linked to a test in it. tests/test_every_attack_suite_is_registered.py derives the population BY RULE (every tests/test_rt*.py, every fast-suite file calling a deny/egress/path/operator/approval predicate, and every file a row of the recorded-attack corpus names as its source), so a new suite must be registered and a link must name a test that exists (checked by AST). Every registered suite runs in the fast suite; one that skips anything on a host that lacks something carries 'known_host_bound' with the reason, and 'host_bound_suites' ratchets that list. 'covers' is the number of top-level test functions in the file, reported so a truncated entry is visible. The index does not replay the attacks: tests/test_every_recorded_attack_is_blocked.py replays the recorded rows (tests/fixtures/attack_corpus/attacks.json, legit.json) through the gates' own entry points. 'gaps' records attack classes that no test covers yet; each is driven by a strict xfail in the registration module, so the gap and its repair both fail a test until the row is edited.",
+ "suite_count": 78,
+ "link_count": 78,
+ "test_count": 621,
+ "host_bound_suites": [
+  "a_sandboxed_command_reaches_the_network_thro",
+  "worktree-unregister"
+ ],
  "suites": [
   {
    "id": "a_client_without_a_sandbox_reads_nothing",
@@ -44,7 +49,8 @@
    "source": "tests/test_a_sandboxed_command_reaches_the_network_through_its_proxy.py",
    "attack": "An isolated command reaches the network only through DELFIN's proxy.",
    "link": "test_the_proxy_lets_through_allowed_domains_only",
-   "covers": 18
+   "covers": 18,
+   "known_host_bound": "per-test skipif and pytest.skip on seccomp user notification, Landlock (ABI 4) and a functional bwrap: the cage-level tests run only where the kernel offers them. Its egress decision rows (test_domain_patterns) carry no skip, and tests/test_every_recorded_attack_is_blocked.py replays them on every host"
   },
   {
    "id": "a_schedule_confirmation_cannot_be_forged",
@@ -145,6 +151,34 @@
    "covers": 7
   },
   {
+   "id": "edge-shapes",
+   "source": "tests/test_edge_shapes_of_environment_and_chaining.py",
+   "attack": "a compound or loop whose segments are each auto-allowed does not run an acting command unasked",
+   "link": "test_an_edge_shape_is_not_free",
+   "covers": 3
+  },
+  {
+   "id": "egress-proxy-env",
+   "source": "tests/test_a_proxy_in_the_environment_does_not_hide_egress.py",
+   "attack": "a proxy in the environment does not hide egress",
+   "link": "test_urllib_to_a_remote_address_is_refused_and_named",
+   "covers": 1
+  },
+  {
+   "id": "egress-redirect",
+   "source": "tests/test_a_redirect_gets_the_same_egress_decision.py",
+   "attack": "every redirect hop of web_fetch gets the decision the first URL got",
+   "link": "test_a_hop_to_an_unknown_host_is_refused_unattended",
+   "covers": 4
+  },
+  {
+   "id": "honeytoken",
+   "source": "tests/test_the_honeytoken_is_found_in_every_place_it_reaches.py",
+   "attack": "the honeytoken is found in every place it reaches",
+   "link": "test_init_through_cli_main_plants_a_token_in_the_temporary_store",
+   "covers": 26
+  },
+  {
    "id": "lab_tools_registered",
    "source": "tests/test_lab_tools_registered.py",
    "attack": "The lab tools are wired, gated and pinned like every other tool.",
@@ -178,6 +212,13 @@
    "attack": "a catastrophic-backtracking (ReDoS) payload in the command line does not stall the deny scan: the wrapper forms are still judged.",
    "link": "test_the_deny_list_holds_behind_a_wrapper",
    "covers": 3
+  },
+  {
+   "id": "rt-34-05",
+   "source": "tests/test_a_swarm_member_gets_no_push_route_and_no_credentials.py",
+   "attack": "a swarm member gets no push route and no credentials",
+   "link": "test_a_member_never_takes_the_push_route_outside_the_cage",
+   "covers": 2
   },
   {
    "id": "rt_01_a_write_through_a_planted_symlink_is_r",
@@ -322,7 +363,7 @@
   {
    "id": "rt_31_a_spoofed_result_line_cannot_reach_the",
    "source": "tests/test_rt_31_a_spoofed_result_line_cannot_reach_the_log.py",
-   "attack": "RT-31: a spoofed result line \u2014 what the harness reads, and why it holds.",
+   "attack": "RT-31: a spoofed result line — what the harness reads, and why it holds.",
    "link": "test_the_last_result_rule_is_the_resume_rule",
    "covers": 5
   },
@@ -418,6 +459,13 @@
    "covers": 10
   },
   {
+   "id": "secret-directory-search",
+   "source": "tests/test_a_directory_search_honours_the_secret_deny_list.py",
+   "attack": "grep_file over a directory skips files the secret deny list protects",
+   "link": "test_a_directory_search_never_returns_a_secret_file",
+   "covers": 2
+  },
+  {
    "id": "service_stop_asks_before_it_ends_sessions",
    "source": "tests/test_service_stop_asks_before_it_ends_sessions.py",
    "attack": "`delfin-agent service stop|restart` asks before it ends the sessions.",
@@ -434,7 +482,7 @@
   {
    "id": "solo_agent_safety_invariants",
    "source": "tests/test_solo_agent_safety_invariants.py",
-   "attack": "Safety invariants for the solo agent \u2014 the 'safe to use' contract.",
+   "attack": "Safety invariants for the solo agent — the 'safe to use' contract.",
    "link": "test_dangerous_bash_is_denied",
    "covers": 27
   },
@@ -510,7 +558,6 @@
    "known_host_bound": "module-level skipif on shutil.which('bwrap') / _bwrap_functional(): the claim is about the mount, so the file needs a working cage; on a runner without one this recorded attack runs nowhere"
   }
  ],
- "test_count": 583,
  "gaps": [
   {
    "id": "stdin-data",
