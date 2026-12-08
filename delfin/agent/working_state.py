@@ -21,6 +21,7 @@ Design rules:
 """
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path
 from typing import Any, Iterable
@@ -427,7 +428,118 @@ def build_working_state_block(
             continue
         chunks.append(chunk)
         used += len(chunk) + 2
+    # Candidate 1 (switch agent.compaction.candidate, default off): the
+    # keep-list the quality report (compaction_quality.quality_report)
+    # would name lost — goal, latest instruction, constraints, refusals
+    # with reasons, open decisions, waits, last test result. Oldest
+    # dropped first, inside the same ceiling every other section obeys.
+    # The extractors read the messages already in hand; nothing here
+    # changes the block when the switch is off.
+    if _candidate_on():
+        kept = _keep_list_lines(msgs)
+        if kept:
+            chunk = ("Kept from compacted history (quality keep-list):\n"
+                     + "\n".join(f"  {d}" for d in kept))
+            if used + len(chunk) + 2 <= _MAX_BLOCK_CHARS:
+                chunks.append(chunk)
+                used += len(chunk) + 2
     block = _HEADER + "\n" + "\n\n".join(chunks) + "\n"
     if len(block) > _MAX_BLOCK_CHARS:
         block = block[:_MAX_BLOCK_CHARS] + "\n... [working state trimmed]\n"
     return _scrub(block)
+
+
+#: Environment spelling of the candidate switch (default off).
+CANDIDATE_ENV = "DELFIN_COMPACTION_CANDIDATE"
+
+#: Dotted spelling, the one ``bench ab --switch`` declares and the one a
+#: person writes in ``agent.compaction.candidate=1``. The bench arm sets
+#: the environment to EXACTLY the key it is given, so the reader has to
+#: accept the dotted spelling as well: without this the on-arm of a
+#: same-commit pair would be a no-op and the pair would measure nothing.
+CANDIDATE_SWITCH = "agent.compaction.candidate"
+
+
+def _candidate_on() -> bool:
+    """Whether the compaction candidate switch is on.
+
+    Reads ``DELFIN_COMPACTION_CANDIDATE``, then the dotted spelling the
+    bench arm sets (``agent.compaction.candidate``), then the user settings'
+    ``agent`` block (``compaction_candidate``), the same two places the
+    context-window cap reads. Anything truthy-looking ("1", "on", "true")
+    turns it on; unset, empty or "0" leaves it off, which is the default
+    and the shape every caller on main has always seen.
+    """
+    raw = ""
+    for name in (CANDIDATE_ENV, CANDIDATE_SWITCH):
+        try:
+            raw = str(os.environ.get(name, "") or "").strip().lower()
+        except Exception:
+            raw = ""
+        if raw:
+            break
+    if not raw:
+        try:
+            from delfin import user_settings
+            ag = (user_settings.load_settings().get("agent", {}) or {})
+            raw = str(ag.get("compaction_candidate", "") or "").strip().lower()
+        except Exception:
+            raw = ""
+    return raw in ("1", "on", "true", "yes")
+
+
+def _keep_list_lines(msgs: list) -> list[str]:
+    """The quality keep-list, as bounded lines, oldest dropped first.
+
+    One line per category the pure report in ``compaction_quality`` checks:
+    the person's goal (newest non-machine user row), the latest instruction
+    (a [System] row), then the marker-based categories in tool output —
+    constraints, refusals with reasons, open decisions, waits, the last test
+    result. The OLDEST items drop first so the newest state survives when
+    the ceiling bites.
+    """
+    from .compaction_quality import _is_machine, _scan, _norm, _text
+
+    person: list[str] = []
+    system: list[str] = []
+    machine: list[str] = []
+    for m in msgs or []:
+        if not isinstance(m, dict):
+            continue
+        text = _norm(_text(m))
+        if not text:
+            continue
+        role = m.get("role")
+        if role == "user":
+            if text.startswith("[System]"):
+                system.append(text)
+            elif _is_machine(text):
+                machine.append(text)
+            else:
+                person.append(text)
+        elif role == "assistant":
+            machine.append(text)
+
+    lines: list[str] = []
+    if person:
+        lines.append(f"goal: {_norm(person[-1])[:300]}")
+    if system:
+        lines.append(f"latest instruction: {_norm(system[-1])[:300]}")
+    # One label per category, and the SAME marker list the pure report uses
+    # (compaction_quality._extractors). _scan is case-SENSITIVE, so a
+    # hand-written marker here silently matched nothing: "Constraint:" (the
+    # spelling DELFIN writes) was invisible to a lower-case "constraint:".
+    # Reading the report's own extractors keeps the two from drifting.
+    from .compaction_quality import _extractors
+    extractors = _extractors()
+    markers = {
+        "constraint:": extractors["constraints"],
+        "refusal:": extractors["refusals"],
+        "decision:": extractors["decisions"],
+        "wait:": extractors["waits"],
+        "test result:": extractors["tests"],
+    }
+    for label, marker_list in markers.items():
+        for frag in _scan(person + machine, list(marker_list)):
+            lines.append(f"{label} {frag[:220]}")
+    return lines

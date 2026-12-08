@@ -18,6 +18,9 @@ on:
       # an attended session gets, and the break surfaced only when an
       # unrelated commit happened to touch a file on this list.
       - "delfin/agent/api_client.py"
+      # _scrubbed_bash_env's body (the env the tests run commands with)
+      # moved here in the core split, step 1.
+      - "delfin/agent/scrub.py"
       - "tests/test_the_sandbox_holds_on_macos.py"
       - "tests/test_a_command_ends_with_everything_it_started.py"
       - ".github/workflows/sandbox-macos.yml"

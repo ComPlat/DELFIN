@@ -266,9 +266,18 @@ def configure_parser(
                    help="Tick forever at this interval (default: one pass)")
     w = wsub.add_parser("emergency-stop", help="Stop every member of every run and hold")
     w.add_argument("why")
-    wsub.add_parser("clear-stop", help="Lift an emergency stop (a person's decision)")
+    wsub.add_parser("clear-stop", help="Lift an emergency stop (a person's decision); members the host guard stopped are queued to resume")
     w = wsub.add_parser("friction", help="What the members ran into, counted")
     w.add_argument("runs", nargs="*")
+    wsub.add_parser(
+        "capacity",
+        help="Per model: live, cap, refused share, give-ups, last decision",
+        description=("One row per model: how many members it is running, the "
+                     "cap that binds it (agent.swarm.model_caps and the cap "
+                     "decided from what its members measured), the share of its "
+                     "calls the endpoint refused, the members that gave up after "
+                     "their last retry, and why its cap is what it is "
+                     "(delfin/agent/swarm/capacity.py)."))
     w = wsub.add_parser("guard", help="Install or remove the tick (scheduler or systemd)")
     w.add_argument("action", choices=("install", "remove"))
     w.add_argument("--every", type=int, default=1, help="Minutes between ticks")
@@ -291,6 +300,69 @@ def configure_parser(
     w.add_argument("member", help="The member whose worktree is tested")
     w.add_argument("--base", default="origin/main",
                    help="The ref the control side runs on (default: origin/main)")
+    w.add_argument("--no-selfcheck", action="store_true", dest="no_selfcheck",
+                   help="Run only the consuming-test duty, not the self-check "
+                        "(merged-with-main, red-on-base, mutants, drift)")
+    lc = wsub.add_parser(
+        "land-check",
+        help="Run the lander's self-check in THIS process (what the detached "
+             "duty runs; writes the harness record for the run)")
+    lc.add_argument("run")
+    lc.add_argument("--tid", required=True)
+    lc.add_argument("--worktree", required=True)
+    lc.add_argument("--base", default="origin/main")
+    w = wsub.add_parser("rework",
+                        help="Compose and start the rework wave a review verdict "
+                             "asks for (the operator's recipe, as code)",
+                        description="delfin/agent/swarm/rework.py: at most 4 findings "
+                                    "per package grouped by file, base = origin/<the "
+                                    "PR's branch>, the roster from "
+                                    "agent.swarm.rework_roster, priority from the "
+                                    "record (12, or 14 for a blocking containment "
+                                    "finding). A second REWORK verdict is CLOSED only "
+                                    "with --close: a person's command.")
+    w.add_argument("pr", help="The PR number the review record belongs to")
+    w.add_argument("--record", default="", help="Path to the review-findings record "
+                                            "(default: <waves_root>/reviews/<pr>.json)")
+    w.add_argument("--repo", default=".", help="The git repository (default: here)")
+    w.add_argument("--dry-run", action="store_true",
+                   help="Compose the wave and print it; start nothing, close nothing")
+    w.add_argument("--close", action="store_true",
+                   help="Close the PR: a person's decision, for a record that "
+                        "collected its second REWORK verdict. Without it the tick "
+                        "only recommends closing")
+    w = wsub.add_parser("review-record",
+                        help="Write the review-findings record a rework wave is "
+                             "composed from (the reviewer's own pen)",
+                        description="delfin/agent/swarm/rework.py: writes "
+                                    "<waves_root>/reviews/<pr>.json, 0600 and atomically, "
+                                    "validated by the recipe that reads it. The verdict "
+                                    "is appended to the record already there, so a "
+                                    "second REWORK is the second line of the file.")
+    w.add_argument("pr", help="The PR number the review is about")
+    w.add_argument("--verdict", required=True,
+                   choices=("MERGE", "MERGE AFTER SMALL FIXES", "REWORK"),
+                   help="This review's overall decision")
+    w.add_argument("--findings", required=True,
+                   help="A JSON file with the findings (a list, or an object with "
+                        "findings, probes, branch and priority)")
+    w.add_argument("--branch", default="",
+                   help="The PR's branch, which is the wave's base (default: the "
+                        "record's own, or the file's)")
+    w.add_argument("--path", default="",
+                   help="Write the record here instead of <waves_root>/reviews/")
+    w = wsub.add_parser("land-pcov",
+                        help="Run the lander's patch-coverage hint: the lines the "
+                             "branch adds that no consuming test runs (a hint for "
+                             "the reviewer, never a verdict)")
+    w.add_argument("run", help="The wave run the member belongs to")
+    w.add_argument("member", help="The member whose worktree is measured")
+    w.add_argument("--base", default="origin/main",
+                   help="The ref the branch is measured against (default: origin/main)")
+    w.add_argument("--timeout", type=int, default=3600,
+                   help="Wall-clock cap for the caged coverage run, seconds "
+                        "(default: 3600); over it the hint reads 'coverage not "
+                        "measured' and the landing is not blocked")
     wsub.add_parser("mcp", help="Serve the wave verbs over MCP on stdio")
 
     parser.set_defaults(func=run_args, swarm_help=parser.format_help)
@@ -350,6 +422,56 @@ def _cmd_wave(args: argparse.Namespace) -> int:
     if verb == "land-test":
         from .swarm import land
         return _cmd_land_test(args, land)
+    if verb == "land-check":
+        from .swarm import landcheck
+        return landcheck.main(["--run", args.run, "--tid", args.tid,
+                               "--worktree", args.worktree, "--base", args.base])
+    if verb == "rework":
+        from .swarm import rework
+        from .swarm import wave as _wave
+        try:
+            rec = rework.load_record(args.pr, path=args.record or None)
+            run = rework._rework_run(args.pr)
+            if args.close:
+                if rework.rework_verdicts(rec) < 2:
+                    print(json.dumps({"error": (
+                        f"PR {args.pr} has not failed its second review "
+                        f"({rework.rework_verdicts(rec)} REWORK verdict(s)); closing "
+                        "it is not what the recipe asks for")}, indent=1))
+                    return 1
+                closed = _close_or_answer(rework, rec, run, args)
+                return 0 if closed else 1
+            if args.dry_run:
+                out = rework.compose_from_record(run, rec, repo=args.repo)
+            else:
+                out = rework.start_from_record(run, rec, repo=args.repo)
+        except (rework.RecordError, _wave.WaveError) as exc:
+            # A wave this recipe will not compose is answered, never a
+            # traceback: the refusal names the setting or the record a person
+            # has to change, and that text is the whole point of it.
+            print(json.dumps({"error": str(exc)}, indent=1))
+            return 1
+        print(json.dumps(out, indent=1, default=str))
+        return 0
+    if verb == "review-record":
+        from .swarm import rework
+        try:
+            findings = json.loads(Path(args.findings).read_text())
+        except (OSError, ValueError) as exc:
+            print(f"cannot read the findings: {exc}")
+            return 2
+        try:
+            written = rework.write_record(args.pr, args.verdict, findings,
+                                          branch=args.branch,
+                                          path=args.path or None)
+        except rework.RecordError as exc:
+            print(json.dumps({"error": str(exc)}, indent=1))
+            return 1
+        print(json.dumps({"written": str(written), "pr": args.pr,
+                          "verdict": args.verdict}, indent=1))
+        return 0
+    if verb == "land-pcov":
+        return _cmd_land_pcov(args)
     if verb == "start":
         try:
             tasks = json.loads(Path(args.tasks).read_text())
@@ -408,6 +530,8 @@ def _cmd_wave(args: argparse.Namespace) -> int:
         out = M.h_clear_stop()
     elif verb == "friction":
         out = M.h_friction(args.runs or None)
+    elif verb == "capacity":
+        out = M.h_capacity()
     elif verb == "guard":
         out = (M.h_guard_install(args.every, args.systemd) if args.action == "install"
                else M.h_guard_remove())
@@ -756,6 +880,27 @@ def _cmd_merge(args: argparse.Namespace) -> int:
     return 0
 
 
+def _close_or_answer(rework, rec: dict, run: str, args: argparse.Namespace) -> bool:
+    """Close the PR, and when the forge CLI cannot be run at all, say so.
+
+    ``close_pr`` shells out to ``gh``; on a host without it ``subprocess.run``
+    raises ``FileNotFoundError`` and the command answers with a traceback
+    instead of its own JSON. The failure is reported the way every other one
+    in this body is -- one ``error`` key and a non-zero exit -- because an
+    operator on a machine without the forge still needs to read what happened.
+    """
+    try:
+        closed = rework.close_pr(rec, repo=args.repo)
+    except FileNotFoundError as exc:
+        missing = getattr(exc, "filename", None) or "the forge CLI"
+        print(json.dumps({"error": (
+            f"cannot close PR {args.pr}: {missing} is not installed or not on "
+            "PATH; the record is unchanged and the branch is kept")}, indent=1))
+        return False
+    print(json.dumps(rework.record_close(run, rec, closed), indent=1))
+    return closed
+
+
 def _cmd_land_test(args: argparse.Namespace, land) -> int:
     """`delfin-agent swarm wave land-test RUN MEMBER [--base REF]`.
 
@@ -763,6 +908,12 @@ def _cmd_land_test(args: argparse.Namespace, land) -> int:
     consume the member's change, once on the branch and once on the base,
     compared test by test; the phase's wall-clock seconds go into the run's
     event log (kind ``land_tests``). Nothing is merged or pushed here.
+
+    Then the SELF-CHECK (``land.land_check``): current ``--base`` merged into
+    the bundle, the tests the bundle adds run on the base, one mutation at a
+    time of its decisive lines, and one blank line at the top of each file it
+    changes. Its ``findings`` are what stops a landing; ``--no-selfcheck``
+    runs the old duty alone (for a report of the consuming tests only).
     """
     from .swarm import wave
     try:
@@ -793,7 +944,96 @@ def _cmd_land_test(args: argparse.Namespace, land) -> int:
     if not duty["recorded"]:
         print("  (the wall-clock record did not reach the run's event log)")
         return 1
-    return 0 if duty["ok"] else 1
+    code = 0 if duty["ok"] else 1
+    if getattr(args, "no_selfcheck", False):
+        return code
+    try:
+        got = land.land_check(wt, args.base, run=args.run, tid=args.member)
+    except Exception as exc:
+        print(f"ERROR: the self-check did not run: {exc}", file=sys.stderr)
+        return 1
+    cage = got.get("cage") or {}
+    if not cage.get("available", True):
+        print(f"  self-check: NOT MADE ({cage.get('why')}); the bundle is "
+              f"held, never tested uncaged")
+        return 1
+    merged = got.get("merged") or {}
+    refreshed = merged.get("refreshed") or {}
+    # Item 10: a ref nobody could refresh is not "current". The merge still ran,
+    # on the ref as of the last fetch, and the line says so.
+    stale = bool(merged.get("ok") and refreshed and refreshed.get("ok") is False)
+    if merged.get("ok") and stale:
+        print(f"  merged with STALE {args.base}: {merged['tree'][:12]} -- "
+              f"the base is as of the last fetch "
+              f"({refreshed.get('why') or 'not refreshed'}); not current main")
+    elif merged.get("ok"):
+        print(f"  merged with current {args.base}: {merged['tree'][:12]} -- "
+              f"{len(got.get('tests') or [])} consuming file(s) run on it")
+    else:
+        print(f"  merged with current {args.base}: {merged.get('why')}")
+    print(f"  self-check: {got.get('mutants_chosen', 0)} mutant(s), "
+          f"{len(got.get('survived') or [])} survived; "
+          f"{len(got.get('not_red') or [])} added test(s) not red on the base; "
+          f"{len(got.get('pins_lines') or [])} pinning line numbers; "
+          f"{got.get('seconds')} s")
+    for line in got.get("findings") or []:
+        print(f"  FINDING: {line}")
+    return code if got.get("ok") else 1
+
+
+
+def _cmd_land_pcov(args: argparse.Namespace) -> int:
+    """`delfin-agent swarm wave land-pcov RUN MEMBER [--base REF] [--timeout S]`.
+
+    Runs the land stage's patch-coverage hint (``patch_coverage.measure``):
+    the lines the member's branch adds that no consuming test runs, returned in
+    memory and — when measured — recorded under the run directory
+    (``<run>/patch-coverage/<member>.md``), never in the member's worktree,
+    which the member could rewrite into a fake measurement. The phase's
+    wall-clock seconds go into the run's event log (kind ``patch_coverage``),
+    the same shape as ``land_tests``. A hint, never a verdict: every outcome
+    that is not a missing diff exits 0 — an abstention says "coverage not
+    measured" and never blocks a landing.
+    """
+    import time
+
+    from .swarm import patch_coverage, wave
+    try:
+        st = wave.load_state(args.run)
+    except Exception as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+    a = (st.get("agents") or {}).get(args.member)
+    if not a:
+        print(f"ERROR: {args.run}/{args.member} has no member record",
+              file=sys.stderr)
+        return 1
+    wt = Path(a["worktree"])
+    started = time.monotonic()
+    try:
+        block, why = patch_coverage.measure(wt, args.base, timeout=args.timeout)
+    except Exception as exc:
+        print(f"ERROR: the coverage step did not run: {exc}", file=sys.stderr)
+        return 1
+    seconds = round(time.monotonic() - started, 1)
+    measured = bool(block.strip()) and why == ""
+    path = ""
+    if measured:
+        path = patch_coverage.write_snapshot(args.run, args.member, block)
+    try:
+        wave.record(args.run, "patch_coverage", args.member,
+                    seconds=seconds, measured=measured, why=why[:200])
+    except Exception:
+        pass
+    print(f"{args.run}/{args.member}: patch coverage in {seconds} s — "
+          + ("measured" if measured else (why or "coverage not measured")))
+    if block.strip():
+        print("\n".join(block.splitlines()[:12]))
+    if path:
+        print(f"(block recorded at {path})")
+    # A hint never blocks a landing: only a diff that cannot be READ at all
+    # is an error here, and it says so without a block.
+    return 0 if (measured or block.strip()) else 1
 
 
 def _cmd_verdict(args: argparse.Namespace) -> int:

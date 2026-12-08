@@ -13,13 +13,15 @@ import pytest
 
 pytest.importorskip("ipywidgets")
 
-import ipywidgets as widgets                                     # noqa: E402
-from ipywidgets.widgets.widget import _instances                 # noqa: E402
+import ipywidgets as widgets  # noqa: E402
+from ipywidgets.widgets.widget import _instances  # noqa: E402
 
-from delfin.dashboard import agent_sessions as AS                # noqa: E402
-from delfin.dashboard import kept_agent_sessions as K            # noqa: E402
-from delfin.dashboard.widget_lifecycle import (                  # noqa: E402
-    close_dropped, replace_children)
+from delfin.dashboard import agent_sessions as AS  # noqa: E402
+from delfin.dashboard import kept_agent_sessions as K  # noqa: E402
+from delfin.dashboard.widget_lifecycle import (  # noqa: E402
+    close_dropped,
+    replace_children,
+)
 
 
 def _descendants(w):
@@ -129,7 +131,8 @@ def test_refreshing_the_resume_list_leaves_no_widgets_behind(home, monkeypatch):
         # A row that leaves is closed; one that comes is a new button.
         gone = [b for b in box.children if "Task 1" == b.description][0]
         rows[:] = _rows(12)[2:] + _rows(14)[12:]
-        search.value = "Task"; search.value = ""
+        search.value = "Task"
+        search.value = ""
         assert gone.comm is None and gone not in box.children
         assert all(w.comm is not None for w in box.children)
         assert {b.description for b in box.children if isinstance(b, widgets.Button)} \
@@ -158,7 +161,8 @@ def test_searching_the_help_tab_leaves_no_widgets_behind():
     search = next(w for w in _descendants(widget)
                   if isinstance(w, widgets.Text)
                   and w.placeholder.startswith("filter keys"))
-    search.value = "a"; search.value = ""
+    search.value = "a"
+    search.value = ""
     before = len(_instances)
     for q in ("a", "pal", "", "xyz-nothing", "", "a", ""):
         search.value = q
@@ -172,6 +176,7 @@ def test_two_refreshes_at_once_never_leave_a_closed_button_shown(home, monkeypat
     (measured: 12 shown, 9 of them closed, send_state raising). One refresh
     at a time leaves only open buttons."""
     import threading
+
     from delfin.dashboard.context import DashboardContext
 
     rows = _rows(12)
