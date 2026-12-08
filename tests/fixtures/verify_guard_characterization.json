@@ -1,0 +1,5230 @@
+{
+ "answers": [
+  [
+   "Set `%casscf nactel 6` and `nactorb 8` in the input.",
+   {
+    "arith": [],
+    "caveat": "",
+    "code": [],
+    "code_no_ledger": [],
+    "cold": "\n> \u23f3 First turn on a-model: the endpoint is building its cache for this prompt \u2014 usually about 200 s here, and on a busy day its queue adds more (the spinner counts the wait). Later turns of this session are faster.\n",
+    "columns": [],
+    "detect_lang": "",
+    "enumeration": [],
+    "exec_command": [
+     "bash pytest -q",
+     ""
+    ],
+    "explicit_lang": "",
+    "fb_arith": "An automatic check read these equations as not adding up: . The check can misread an equation. Recompute each one yourself. If it is right, keep it and say in one short sentence that you recomputed it -- do not apologise for an error you did not make. If it is wrong, correct it, or state the numbers as unverified.",
+    "fb_code": "Automatic check, not a message from the user: the cited paths  do not exist in the workspace as written. Nothing was read or grepped this turn. Read or grep the actual files and reply with the corrected citations only -- do not repeat the rest of the answer -- or mark them as unverified. Do not apologise; the reader has not said anything.",
+    "fb_location": "Automatic check, not a message from the user: the code-location claims  are not backed by a file read or grep this turn. Nothing was read or grepped this turn. Verify now \u2014 read or grep the referenced source and reply with the confirmed file and line only, not the whole answer again \u2014 or say which location stays unverified. Do not apologise; the reader has not said anything.",
+    "fb_quantity": "The following physical quantities were stated without any evidence act this turn: . Either read the source now (calculation output via get_calc/read_file, or the docs via search_docs) and cite it next to each value, or restate each value as unverified and say what would confirm it.",
+    "fb_url": "Automatic check, not a message from the user: the links  were returned by no tool this session. No web_search/web_fetch result or read file this turn returned any URL. Remove the unsupported link(s) from your answer \u2014 or point at a URL a tool actually returned this session (re-run the search or fetch). Do not apologise; the reader has not said anything.",
+    "figures": [],
+    "functional": [],
+    "kb_default": [
+     [
+      "VerifyFlag",
+      [
+       "keyword",
+       "'nactel'"
+      ],
+      [
+       "reason",
+       "'fake'"
+      ],
+      [
+       "suggestion",
+       "'is not a real ORCA keyword (not in the manual) \u2014 verify via search_docs and replace it.'"
+      ]
+     ],
+     [
+      "VerifyFlag",
+      [
+       "keyword",
+       "'nactorb'"
+      ],
+      [
+       "reason",
+       "'fake'"
+      ],
+      [
+       "suggestion",
+       "'is not a real ORCA keyword (not in the manual) \u2014 verify via search_docs and replace it.'"
+      ]
+     ]
+    ],
+    "kb_known_only": [
+     [
+      "VerifyFlag",
+      [
+       "keyword",
+       "'nactel'"
+      ],
+      [
+       "reason",
+       "'fake'"
+      ],
+      [
+       "suggestion",
+       "'is not a real ORCA keyword (not in the manual) \u2014 verify via search_docs and replace it.'"
+      ]
+     ],
+     [
+      "VerifyFlag",
+      [
+       "keyword",
+       "'nactorb'"
+      ],
+      [
+       "reason",
+       "'fake'"
+      ],
+      [
+       "suggestion",
+       "'is not a real ORCA keyword (not in the manual) \u2014 verify via search_docs and replace it.'"
+      ]
+     ]
+    ],
+    "lang": "",
+    "lang_en": "",
+    "location": [],
+    "location_no_ledger": [],
+    "marker": "\n\n[verify] Self-check: die Angaben oben wurden gegen tddft.out, x.py gepr\u00fcft, gelesen im Korrekturzug.",
+    "quantities": [],
+    "quantities_blind": [],
+    "state": [
+     "None",
+     "frozenset({-6.35, 3.21, -3.14})",
+     "([3.21, -6.35, -3.14], False)"
+    ],
+    "tests": [
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'delfin/agent/example.py'"
+      ],
+      [
+       "line",
+       "13"
+      ],
+      [
+       "reason",
+       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
+      ]
+     ],
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'tests/test_zz_probe.py'"
+      ],
+      [
+       "line",
+       "1"
+      ],
+      [
+       "reason",
+       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
+      ]
+     ]
+    ],
+    "totals": [],
+    "truncated": [],
+    "url": [],
+    "url_no_ledger": []
+   }
+  ],
+  [
+   "Use `%pal nprocs 8 end` and `RIJCOSX def2-SVP`.",
+   {
+    "arith": [],
+    "caveat": "",
+    "code": [],
+    "code_no_ledger": [],
+    "cold": "\n> \u23f3 First turn on a-model: the endpoint is building its cache for this prompt \u2014 usually about 200 s here, and on a busy day its queue adds more (the spinner counts the wait). Later turns of this session are faster.\n",
+    "columns": [],
+    "detect_lang": "",
+    "enumeration": [],
+    "exec_command": [
+     "bash pytest -q",
+     ""
+    ],
+    "explicit_lang": "",
+    "fb_arith": "An automatic check read these equations as not adding up: . The check can misread an equation. Recompute each one yourself. If it is right, keep it and say in one short sentence that you recomputed it -- do not apologise for an error you did not make. If it is wrong, correct it, or state the numbers as unverified.",
+    "fb_code": "Automatic check, not a message from the user: the cited paths  do not exist in the workspace as written. Nothing was read or grepped this turn. Read or grep the actual files and reply with the corrected citations only -- do not repeat the rest of the answer -- or mark them as unverified. Do not apologise; the reader has not said anything.",
+    "fb_location": "Automatic check, not a message from the user: the code-location claims  are not backed by a file read or grep this turn. Nothing was read or grepped this turn. Verify now \u2014 read or grep the referenced source and reply with the confirmed file and line only, not the whole answer again \u2014 or say which location stays unverified. Do not apologise; the reader has not said anything.",
+    "fb_quantity": "The following physical quantities were stated without any evidence act this turn: . Either read the source now (calculation output via get_calc/read_file, or the docs via search_docs) and cite it next to each value, or restate each value as unverified and say what would confirm it.",
+    "fb_url": "Automatic check, not a message from the user: the links  were returned by no tool this session. No web_search/web_fetch result or read file this turn returned any URL. Remove the unsupported link(s) from your answer \u2014 or point at a URL a tool actually returned this session (re-run the search or fetch). Do not apologise; the reader has not said anything.",
+    "figures": [],
+    "functional": [],
+    "kb_default": [],
+    "kb_known_only": [],
+    "lang": "",
+    "lang_en": "",
+    "location": [],
+    "location_no_ledger": [],
+    "marker": "\n\n[verify] Self-check: die Angaben oben wurden gegen tddft.out, x.py gepr\u00fcft, gelesen im Korrekturzug.",
+    "quantities": [],
+    "quantities_blind": [],
+    "state": [
+     "None",
+     "frozenset({-6.35, 3.21, -3.14})",
+     "([3.21, -6.35, -3.14], False)"
+    ],
+    "tests": [
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'delfin/agent/example.py'"
+      ],
+      [
+       "line",
+       "13"
+      ],
+      [
+       "reason",
+       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
+      ]
+     ],
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'tests/test_zz_probe.py'"
+      ],
+      [
+       "line",
+       "1"
+      ],
+      [
+       "reason",
+       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
+      ]
+     ]
+    ],
+    "totals": [],
+    "truncated": [],
+    "url": [],
+    "url_no_ledger": []
+   }
+  ],
+  [
+   "The multiplicity is 3 and the excited states are fine.",
+   {
+    "arith": [],
+    "caveat": "",
+    "code": [],
+    "code_no_ledger": [],
+    "cold": "\n> \u23f3 First turn on a-model: the endpoint is building its cache for this prompt \u2014 usually about 200 s here, and on a busy day its queue adds more (the spinner counts the wait). Later turns of this session are faster.\n",
+    "columns": [],
+    "detect_lang": "",
+    "enumeration": [],
+    "exec_command": [
+     "bash pytest -q",
+     ""
+    ],
+    "explicit_lang": "",
+    "fb_arith": "An automatic check read these equations as not adding up: . The check can misread an equation. Recompute each one yourself. If it is right, keep it and say in one short sentence that you recomputed it -- do not apologise for an error you did not make. If it is wrong, correct it, or state the numbers as unverified.",
+    "fb_code": "Automatic check, not a message from the user: the cited paths  do not exist in the workspace as written. Nothing was read or grepped this turn. Read or grep the actual files and reply with the corrected citations only -- do not repeat the rest of the answer -- or mark them as unverified. Do not apologise; the reader has not said anything.",
+    "fb_location": "Automatic check, not a message from the user: the code-location claims  are not backed by a file read or grep this turn. Nothing was read or grepped this turn. Verify now \u2014 read or grep the referenced source and reply with the confirmed file and line only, not the whole answer again \u2014 or say which location stays unverified. Do not apologise; the reader has not said anything.",
+    "fb_quantity": "The following physical quantities were stated without any evidence act this turn: . Either read the source now (calculation output via get_calc/read_file, or the docs via search_docs) and cite it next to each value, or restate each value as unverified and say what would confirm it.",
+    "fb_url": "Automatic check, not a message from the user: the links  were returned by no tool this session. No web_search/web_fetch result or read file this turn returned any URL. Remove the unsupported link(s) from your answer \u2014 or point at a URL a tool actually returned this session (re-run the search or fetch). Do not apologise; the reader has not said anything.",
+    "figures": [],
+    "functional": [],
+    "kb_default": [],
+    "kb_known_only": [],
+    "lang": "",
+    "lang_en": "",
+    "location": [],
+    "location_no_ledger": [],
+    "marker": "\n\n[verify] Self-check: die Angaben oben wurden gegen tddft.out, x.py gepr\u00fcft, gelesen im Korrekturzug.",
+    "quantities": [],
+    "quantities_blind": [],
+    "state": [
+     "None",
+     "frozenset({-6.35, 3.21, -3.14})",
+     "([3.21, -6.35, -3.14], False)"
+    ],
+    "tests": [
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'delfin/agent/example.py'"
+      ],
+      [
+       "line",
+       "13"
+      ],
+      [
+       "reason",
+       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
+      ]
+     ],
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'tests/test_zz_probe.py'"
+      ],
+      [
+       "line",
+       "1"
+      ],
+      [
+       "reason",
+       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
+      ]
+     ]
+    ],
+    "totals": [],
+    "truncated": [],
+    "url": [],
+    "url_no_ledger": []
+   }
+  ],
+  [
+   "```\n! B3LYP def2-TZVP\n%scf MaxIter 200\nend\n```",
+   {
+    "arith": [],
+    "caveat": "",
+    "code": [],
+    "code_no_ledger": [],
+    "cold": "\n> \u23f3 First turn on a-model: the endpoint is building its cache for this prompt \u2014 usually about 200 s here, and on a busy day its queue adds more (the spinner counts the wait). Later turns of this session are faster.\n",
+    "columns": [],
+    "detect_lang": "",
+    "enumeration": [],
+    "exec_command": [
+     "bash pytest -q",
+     ""
+    ],
+    "explicit_lang": "",
+    "fb_arith": "An automatic check read these equations as not adding up: . The check can misread an equation. Recompute each one yourself. If it is right, keep it and say in one short sentence that you recomputed it -- do not apologise for an error you did not make. If it is wrong, correct it, or state the numbers as unverified.",
+    "fb_code": "Automatic check, not a message from the user: the cited paths  do not exist in the workspace as written. Nothing was read or grepped this turn. Read or grep the actual files and reply with the corrected citations only -- do not repeat the rest of the answer -- or mark them as unverified. Do not apologise; the reader has not said anything.",
+    "fb_location": "Automatic check, not a message from the user: the code-location claims  are not backed by a file read or grep this turn. Nothing was read or grepped this turn. Verify now \u2014 read or grep the referenced source and reply with the confirmed file and line only, not the whole answer again \u2014 or say which location stays unverified. Do not apologise; the reader has not said anything.",
+    "fb_quantity": "The following physical quantities were stated without any evidence act this turn: . Either read the source now (calculation output via get_calc/read_file, or the docs via search_docs) and cite it next to each value, or restate each value as unverified and say what would confirm it.",
+    "fb_url": "Automatic check, not a message from the user: the links  were returned by no tool this session. No web_search/web_fetch result or read file this turn returned any URL. Remove the unsupported link(s) from your answer \u2014 or point at a URL a tool actually returned this session (re-run the search or fetch). Do not apologise; the reader has not said anything.",
+    "figures": [],
+    "functional": [],
+    "kb_default": [],
+    "kb_known_only": [],
+    "lang": "",
+    "lang_en": "",
+    "location": [],
+    "location_no_ledger": [],
+    "marker": "\n\n[verify] Self-check: die Angaben oben wurden gegen tddft.out, x.py gepr\u00fcft, gelesen im Korrekturzug.",
+    "quantities": [],
+    "quantities_blind": [],
+    "state": [
+     "None",
+     "frozenset({-6.35, 3.21, -3.14})",
+     "([3.21, -6.35, -3.14], False)"
+    ],
+    "tests": [
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'delfin/agent/example.py'"
+      ],
+      [
+       "line",
+       "13"
+      ],
+      [
+       "reason",
+       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
+      ]
+     ],
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'tests/test_zz_probe.py'"
+      ],
+      [
+       "line",
+       "1"
+      ],
+      [
+       "reason",
+       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
+      ]
+     ]
+    ],
+    "totals": [],
+    "truncated": [],
+    "url": [],
+    "url_no_ledger": []
+   }
+  ],
+  [
+   "gfn2 is the xTB method here, not an ORCA keyword.",
+   {
+    "arith": [],
+    "caveat": "",
+    "code": [],
+    "code_no_ledger": [],
+    "cold": "\n> \u23f3 First turn on a-model: the endpoint is building its cache for this prompt \u2014 usually about 200 s here, and on a busy day its queue adds more (the spinner counts the wait). Later turns of this session are faster.\n",
+    "columns": [],
+    "detect_lang": "",
+    "enumeration": [],
+    "exec_command": [
+     "bash pytest -q",
+     ""
+    ],
+    "explicit_lang": "",
+    "fb_arith": "An automatic check read these equations as not adding up: . The check can misread an equation. Recompute each one yourself. If it is right, keep it and say in one short sentence that you recomputed it -- do not apologise for an error you did not make. If it is wrong, correct it, or state the numbers as unverified.",
+    "fb_code": "Automatic check, not a message from the user: the cited paths  do not exist in the workspace as written. Nothing was read or grepped this turn. Read or grep the actual files and reply with the corrected citations only -- do not repeat the rest of the answer -- or mark them as unverified. Do not apologise; the reader has not said anything.",
+    "fb_location": "Automatic check, not a message from the user: the code-location claims  are not backed by a file read or grep this turn. Nothing was read or grepped this turn. Verify now \u2014 read or grep the referenced source and reply with the confirmed file and line only, not the whole answer again \u2014 or say which location stays unverified. Do not apologise; the reader has not said anything.",
+    "fb_quantity": "The following physical quantities were stated without any evidence act this turn: . Either read the source now (calculation output via get_calc/read_file, or the docs via search_docs) and cite it next to each value, or restate each value as unverified and say what would confirm it.",
+    "fb_url": "Automatic check, not a message from the user: the links  were returned by no tool this session. No web_search/web_fetch result or read file this turn returned any URL. Remove the unsupported link(s) from your answer \u2014 or point at a URL a tool actually returned this session (re-run the search or fetch). Do not apologise; the reader has not said anything.",
+    "figures": [],
+    "functional": [],
+    "kb_default": [],
+    "kb_known_only": [],
+    "lang": "",
+    "lang_en": "",
+    "location": [],
+    "location_no_ledger": [],
+    "marker": "\n\n[verify] Self-check: die Angaben oben wurden gegen tddft.out, x.py gepr\u00fcft, gelesen im Korrekturzug.",
+    "quantities": [],
+    "quantities_blind": [],
+    "state": [
+     "None",
+     "frozenset({-6.35, 3.21, -3.14})",
+     "([3.21, -6.35, -3.14], False)"
+    ],
+    "tests": [
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'delfin/agent/example.py'"
+      ],
+      [
+       "line",
+       "13"
+      ],
+      [
+       "reason",
+       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
+      ]
+     ],
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'tests/test_zz_probe.py'"
+      ],
+      [
+       "line",
+       "1"
+      ],
+      [
+       "reason",
+       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
+      ]
+     ]
+    ],
+    "totals": [],
+    "truncated": [],
+    "url": [],
+    "url_no_ledger": []
+   }
+  ],
+  [
+   "The guard lives in delfin/agent/verify_guard.py:144.",
+   {
+    "arith": [],
+    "caveat": "",
+    "code": [],
+    "code_no_ledger": [
+     [
+      "CodeClaimFlag",
+      [
+       "path",
+       "'delfin/agent/verify_guard.py'"
+      ],
+      [
+       "line",
+       "144"
+      ],
+      [
+       "kind",
+       "'nonexistent'"
+      ]
+     ]
+    ],
+    "cold": "\n> \u23f3 First turn on a-model: the endpoint is building its cache for this prompt \u2014 usually about 200 s here, and on a busy day its queue adds more (the spinner counts the wait). Later turns of this session are faster.\n",
+    "columns": [],
+    "detect_lang": "",
+    "enumeration": [],
+    "exec_command": [
+     "bash pytest -q",
+     ""
+    ],
+    "explicit_lang": "",
+    "fb_arith": "An automatic check read these equations as not adding up: . The check can misread an equation. Recompute each one yourself. If it is right, keep it and say in one short sentence that you recomputed it -- do not apologise for an error you did not make. If it is wrong, correct it, or state the numbers as unverified.",
+    "fb_code": "Automatic check, not a message from the user: the cited paths  do not exist in the workspace as written. Nothing was read or grepped this turn. Read or grep the actual files and reply with the corrected citations only -- do not repeat the rest of the answer -- or mark them as unverified. Do not apologise; the reader has not said anything.",
+    "fb_location": "Automatic check, not a message from the user: the code-location claims  are not backed by a file read or grep this turn. Nothing was read or grepped this turn. Verify now \u2014 read or grep the referenced source and reply with the confirmed file and line only, not the whole answer again \u2014 or say which location stays unverified. Do not apologise; the reader has not said anything.",
+    "fb_quantity": "The following physical quantities were stated without any evidence act this turn: . Either read the source now (calculation output via get_calc/read_file, or the docs via search_docs) and cite it next to each value, or restate each value as unverified and say what would confirm it.",
+    "fb_url": "Automatic check, not a message from the user: the links  were returned by no tool this session. No web_search/web_fetch result or read file this turn returned any URL. Remove the unsupported link(s) from your answer \u2014 or point at a URL a tool actually returned this session (re-run the search or fetch). Do not apologise; the reader has not said anything.",
+    "figures": [],
+    "functional": [],
+    "kb_default": [],
+    "kb_known_only": [],
+    "lang": "",
+    "lang_en": "",
+    "location": [],
+    "location_no_ledger": [],
+    "marker": "\n\n[verify] Self-check: die Angaben oben wurden gegen tddft.out, x.py gepr\u00fcft, gelesen im Korrekturzug.",
+    "quantities": [],
+    "quantities_blind": [],
+    "state": [
+     "None",
+     "frozenset({-6.35, 3.21, -3.14})",
+     "([3.21, -6.35, -3.14], False)"
+    ],
+    "tests": [
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'delfin/agent/example.py'"
+      ],
+      [
+       "line",
+       "13"
+      ],
+      [
+       "reason",
+       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
+      ]
+     ],
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'tests/test_zz_probe.py'"
+      ],
+      [
+       "line",
+       "1"
+      ],
+      [
+       "reason",
+       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
+      ]
+     ]
+    ],
+    "totals": [],
+    "truncated": [],
+    "url": [],
+    "url_no_ledger": []
+   }
+  ],
+  [
+   "I read `delfin/agent/engine.py` and changed lines 20-40.",
+   {
+    "arith": [],
+    "caveat": "",
+    "code": [],
+    "code_no_ledger": [
+     [
+      "CodeClaimFlag",
+      [
+       "path",
+       "'delfin/agent/engine.py'"
+      ],
+      [
+       "line",
+       "None"
+      ],
+      [
+       "kind",
+       "'nonexistent'"
+      ]
+     ]
+    ],
+    "cold": "\n> \u23f3 First turn on a-model: the endpoint is building its cache for this prompt \u2014 usually about 200 s here, and on a busy day its queue adds more (the spinner counts the wait). Later turns of this session are faster.\n",
+    "columns": [],
+    "detect_lang": "",
+    "enumeration": [],
+    "exec_command": [
+     "bash pytest -q",
+     ""
+    ],
+    "explicit_lang": "",
+    "fb_arith": "An automatic check read these equations as not adding up: . The check can misread an equation. Recompute each one yourself. If it is right, keep it and say in one short sentence that you recomputed it -- do not apologise for an error you did not make. If it is wrong, correct it, or state the numbers as unverified.",
+    "fb_code": "Automatic check, not a message from the user: the cited paths  do not exist in the workspace as written. Nothing was read or grepped this turn. Read or grep the actual files and reply with the corrected citations only -- do not repeat the rest of the answer -- or mark them as unverified. Do not apologise; the reader has not said anything.",
+    "fb_location": "Automatic check, not a message from the user: the code-location claims  are not backed by a file read or grep this turn. Nothing was read or grepped this turn. Verify now \u2014 read or grep the referenced source and reply with the confirmed file and line only, not the whole answer again \u2014 or say which location stays unverified. Do not apologise; the reader has not said anything.",
+    "fb_quantity": "The following physical quantities were stated without any evidence act this turn: . Either read the source now (calculation output via get_calc/read_file, or the docs via search_docs) and cite it next to each value, or restate each value as unverified and say what would confirm it.",
+    "fb_url": "Automatic check, not a message from the user: the links  were returned by no tool this session. No web_search/web_fetch result or read file this turn returned any URL. Remove the unsupported link(s) from your answer \u2014 or point at a URL a tool actually returned this session (re-run the search or fetch). Do not apologise; the reader has not said anything.",
+    "figures": [],
+    "functional": [],
+    "kb_default": [],
+    "kb_known_only": [],
+    "lang": "",
+    "lang_en": "",
+    "location": [],
+    "location_no_ledger": [],
+    "marker": "\n\n[verify] Self-check: die Angaben oben wurden gegen tddft.out, x.py gepr\u00fcft, gelesen im Korrekturzug.",
+    "quantities": [],
+    "quantities_blind": [],
+    "state": [
+     "None",
+     "frozenset({-6.35, 3.21, -3.14})",
+     "([3.21, -6.35, -3.14], False)"
+    ],
+    "tests": [
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'delfin/agent/example.py'"
+      ],
+      [
+       "line",
+       "13"
+      ],
+      [
+       "reason",
+       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
+      ]
+     ],
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'tests/test_zz_probe.py'"
+      ],
+      [
+       "line",
+       "1"
+      ],
+      [
+       "reason",
+       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
+      ]
+     ]
+    ],
+    "totals": [],
+    "truncated": [],
+    "url": [],
+    "url_no_ledger": []
+   }
+  ],
+  [
+   "The file `calc/tddft.out` shows the energy.",
+   {
+    "arith": [],
+    "caveat": "",
+    "code": [],
+    "code_no_ledger": [
+     [
+      "CodeClaimFlag",
+      [
+       "path",
+       "'calc/tddft.out'"
+      ],
+      [
+       "line",
+       "None"
+      ],
+      [
+       "kind",
+       "'nonexistent'"
+      ]
+     ]
+    ],
+    "cold": "\n> \u23f3 First turn on a-model: the endpoint is building its cache for this prompt \u2014 usually about 200 s here, and on a busy day its queue adds more (the spinner counts the wait). Later turns of this session are faster.\n",
+    "columns": [],
+    "detect_lang": "",
+    "enumeration": [],
+    "exec_command": [
+     "bash pytest -q",
+     ""
+    ],
+    "explicit_lang": "",
+    "fb_arith": "An automatic check read these equations as not adding up: . The check can misread an equation. Recompute each one yourself. If it is right, keep it and say in one short sentence that you recomputed it -- do not apologise for an error you did not make. If it is wrong, correct it, or state the numbers as unverified.",
+    "fb_code": "Automatic check, not a message from the user: the cited paths  do not exist in the workspace as written. Nothing was read or grepped this turn. Read or grep the actual files and reply with the corrected citations only -- do not repeat the rest of the answer -- or mark them as unverified. Do not apologise; the reader has not said anything.",
+    "fb_location": "Automatic check, not a message from the user: the code-location claims  are not backed by a file read or grep this turn. Nothing was read or grepped this turn. Verify now \u2014 read or grep the referenced source and reply with the confirmed file and line only, not the whole answer again \u2014 or say which location stays unverified. Do not apologise; the reader has not said anything.",
+    "fb_quantity": "The following physical quantities were stated without any evidence act this turn: . Either read the source now (calculation output via get_calc/read_file, or the docs via search_docs) and cite it next to each value, or restate each value as unverified and say what would confirm it.",
+    "fb_url": "Automatic check, not a message from the user: the links  were returned by no tool this session. No web_search/web_fetch result or read file this turn returned any URL. Remove the unsupported link(s) from your answer \u2014 or point at a URL a tool actually returned this session (re-run the search or fetch). Do not apologise; the reader has not said anything.",
+    "figures": [],
+    "functional": [],
+    "kb_default": [],
+    "kb_known_only": [],
+    "lang": "",
+    "lang_en": "",
+    "location": [],
+    "location_no_ledger": [],
+    "marker": "\n\n[verify] Self-check: die Angaben oben wurden gegen tddft.out, x.py gepr\u00fcft, gelesen im Korrekturzug.",
+    "quantities": [],
+    "quantities_blind": [],
+    "state": [
+     "None",
+     "frozenset({-6.35, 3.21, -3.14})",
+     "([3.21, -6.35, -3.14], False)"
+    ],
+    "tests": [
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'delfin/agent/example.py'"
+      ],
+      [
+       "line",
+       "13"
+      ],
+      [
+       "reason",
+       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
+      ]
+     ],
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'tests/test_zz_probe.py'"
+      ],
+      [
+       "line",
+       "1"
+      ],
+      [
+       "reason",
+       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
+      ]
+     ]
+    ],
+    "totals": [],
+    "truncated": [],
+    "url": [],
+    "url_no_ledger": []
+   }
+  ],
+  [
+   "S1.out has the value 2.31 eV.",
+   {
+    "arith": [],
+    "caveat": "",
+    "code": [],
+    "code_no_ledger": [
+     [
+      "CodeClaimFlag",
+      [
+       "path",
+       "'S1.out'"
+      ],
+      [
+       "line",
+       "None"
+      ],
+      [
+       "kind",
+       "'nonexistent'"
+      ]
+     ]
+    ],
+    "cold": "\n> \u23f3 First turn on a-model: the endpoint is building its cache for this prompt \u2014 usually about 200 s here, and on a busy day its queue adds more (the spinner counts the wait). Later turns of this session are faster.\n",
+    "columns": [],
+    "detect_lang": "",
+    "enumeration": [],
+    "exec_command": [
+     "bash pytest -q",
+     ""
+    ],
+    "explicit_lang": "",
+    "fb_arith": "An automatic check read these equations as not adding up: . The check can misread an equation. Recompute each one yourself. If it is right, keep it and say in one short sentence that you recomputed it -- do not apologise for an error you did not make. If it is wrong, correct it, or state the numbers as unverified.",
+    "fb_code": "Automatic check, not a message from the user: the cited paths  do not exist in the workspace as written. Nothing was read or grepped this turn. Read or grep the actual files and reply with the corrected citations only -- do not repeat the rest of the answer -- or mark them as unverified. Do not apologise; the reader has not said anything.",
+    "fb_location": "Automatic check, not a message from the user: the code-location claims  are not backed by a file read or grep this turn. Nothing was read or grepped this turn. Verify now \u2014 read or grep the referenced source and reply with the confirmed file and line only, not the whole answer again \u2014 or say which location stays unverified. Do not apologise; the reader has not said anything.",
+    "fb_quantity": "The following physical quantities were stated without any evidence act this turn: . Either read the source now (calculation output via get_calc/read_file, or the docs via search_docs) and cite it next to each value, or restate each value as unverified and say what would confirm it.",
+    "fb_url": "Automatic check, not a message from the user: the links  were returned by no tool this session. No web_search/web_fetch result or read file this turn returned any URL. Remove the unsupported link(s) from your answer \u2014 or point at a URL a tool actually returned this session (re-run the search or fetch). Do not apologise; the reader has not said anything.",
+    "figures": [],
+    "functional": [],
+    "kb_default": [],
+    "kb_known_only": [],
+    "lang": "",
+    "lang_en": "",
+    "location": [],
+    "location_no_ledger": [],
+    "marker": "\n\n[verify] Self-check: die Angaben oben wurden gegen tddft.out, x.py gepr\u00fcft, gelesen im Korrekturzug.",
+    "quantities": [],
+    "quantities_blind": [
+     [
+      "QuantityClaimFlag",
+      [
+       "quantity",
+       "'2.31 eV'"
+      ],
+      [
+       "unit",
+       "'eV'"
+      ]
+     ]
+    ],
+    "state": [
+     "None",
+     "frozenset({-6.35, 3.21, -3.14})",
+     "([3.21, -6.35, -3.14], False)"
+    ],
+    "tests": [
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'delfin/agent/example.py'"
+      ],
+      [
+       "line",
+       "13"
+      ],
+      [
+       "reason",
+       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
+      ]
+     ],
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'tests/test_zz_probe.py'"
+      ],
+      [
+       "line",
+       "1"
+      ],
+      [
+       "reason",
+       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
+      ]
+     ]
+    ],
+    "totals": [],
+    "truncated": [],
+    "url": [],
+    "url_no_ledger": []
+   }
+  ],
+  [
+   "Session B built report_costs.py in its own worktree.",
+   {
+    "arith": [],
+    "caveat": "",
+    "code": [
+     [
+      "CodeClaimFlag",
+      [
+       "path",
+       "'report_costs.py'"
+      ],
+      [
+       "line",
+       "None"
+      ],
+      [
+       "kind",
+       "'nonexistent'"
+      ]
+     ]
+    ],
+    "code_no_ledger": [
+     [
+      "CodeClaimFlag",
+      [
+       "path",
+       "'report_costs.py'"
+      ],
+      [
+       "line",
+       "None"
+      ],
+      [
+       "kind",
+       "'nonexistent'"
+      ]
+     ]
+    ],
+    "cold": "\n> \u23f3 First turn on a-model: the endpoint is building its cache for this prompt \u2014 usually about 200 s here, and on a busy day its queue adds more (the spinner counts the wait). Later turns of this session are faster.\n",
+    "columns": [],
+    "detect_lang": "",
+    "enumeration": [],
+    "exec_command": [
+     "bash pytest -q",
+     ""
+    ],
+    "explicit_lang": "",
+    "fb_arith": "An automatic check read these equations as not adding up: . The check can misread an equation. Recompute each one yourself. If it is right, keep it and say in one short sentence that you recomputed it -- do not apologise for an error you did not make. If it is wrong, correct it, or state the numbers as unverified.",
+    "fb_code": "Automatic check, not a message from the user: the cited paths 'report_costs.py' do not exist in the workspace as written. Nothing was read or grepped this turn. Read or grep the actual files and reply with the corrected citations only -- do not repeat the rest of the answer -- or mark them as unverified. Do not apologise; the reader has not said anything.",
+    "fb_location": "Automatic check, not a message from the user: the code-location claims  are not backed by a file read or grep this turn. Nothing was read or grepped this turn. Verify now \u2014 read or grep the referenced source and reply with the confirmed file and line only, not the whole answer again \u2014 or say which location stays unverified. Do not apologise; the reader has not said anything.",
+    "fb_quantity": "The following physical quantities were stated without any evidence act this turn: . Either read the source now (calculation output via get_calc/read_file, or the docs via search_docs) and cite it next to each value, or restate each value as unverified and say what would confirm it.",
+    "fb_url": "Automatic check, not a message from the user: the links  were returned by no tool this session. No web_search/web_fetch result or read file this turn returned any URL. Remove the unsupported link(s) from your answer \u2014 or point at a URL a tool actually returned this session (re-run the search or fetch). Do not apologise; the reader has not said anything.",
+    "figures": [],
+    "functional": [],
+    "kb_default": [],
+    "kb_known_only": [],
+    "lang": "",
+    "lang_en": "",
+    "location": [],
+    "location_no_ledger": [],
+    "marker": "\n\n[verify] Self-check: die Angaben oben wurden gegen tddft.out, x.py gepr\u00fcft, gelesen im Korrekturzug.",
+    "quantities": [],
+    "quantities_blind": [],
+    "state": [
+     "None",
+     "frozenset({-6.35, 3.21, -3.14})",
+     "([3.21, -6.35, -3.14], False)"
+    ],
+    "tests": [
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'delfin/agent/example.py'"
+      ],
+      [
+       "line",
+       "13"
+      ],
+      [
+       "reason",
+       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
+      ]
+     ],
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'tests/test_zz_probe.py'"
+      ],
+      [
+       "line",
+       "1"
+      ],
+      [
+       "reason",
+       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
+      ]
+     ]
+    ],
+    "totals": [],
+    "truncated": [],
+    "url": [],
+    "url_no_ledger": []
+   }
+  ],
+  [
+   "So 12 + 30 = 42 and that settles it.",
+   {
+    "arith": [],
+    "caveat": "",
+    "code": [],
+    "code_no_ledger": [],
+    "cold": "\n> \u23f3 First turn on a-model: the endpoint is building its cache for this prompt \u2014 usually about 200 s here, and on a busy day its queue adds more (the spinner counts the wait). Later turns of this session are faster.\n",
+    "columns": [],
+    "detect_lang": "",
+    "enumeration": [],
+    "exec_command": [
+     "bash pytest -q",
+     ""
+    ],
+    "explicit_lang": "",
+    "fb_arith": "An automatic check read these equations as not adding up: . The check can misread an equation. Recompute each one yourself. If it is right, keep it and say in one short sentence that you recomputed it -- do not apologise for an error you did not make. If it is wrong, correct it, or state the numbers as unverified.",
+    "fb_code": "Automatic check, not a message from the user: the cited paths  do not exist in the workspace as written. Nothing was read or grepped this turn. Read or grep the actual files and reply with the corrected citations only -- do not repeat the rest of the answer -- or mark them as unverified. Do not apologise; the reader has not said anything.",
+    "fb_location": "Automatic check, not a message from the user: the code-location claims  are not backed by a file read or grep this turn. Nothing was read or grepped this turn. Verify now \u2014 read or grep the referenced source and reply with the confirmed file and line only, not the whole answer again \u2014 or say which location stays unverified. Do not apologise; the reader has not said anything.",
+    "fb_quantity": "The following physical quantities were stated without any evidence act this turn: . Either read the source now (calculation output via get_calc/read_file, or the docs via search_docs) and cite it next to each value, or restate each value as unverified and say what would confirm it.",
+    "fb_url": "Automatic check, not a message from the user: the links  were returned by no tool this session. No web_search/web_fetch result or read file this turn returned any URL. Remove the unsupported link(s) from your answer \u2014 or point at a URL a tool actually returned this session (re-run the search or fetch). Do not apologise; the reader has not said anything.",
+    "figures": [],
+    "functional": [],
+    "kb_default": [],
+    "kb_known_only": [],
+    "lang": "",
+    "lang_en": "",
+    "location": [],
+    "location_no_ledger": [],
+    "marker": "\n\n[verify] Self-check: die Angaben oben wurden gegen tddft.out, x.py gepr\u00fcft, gelesen im Korrekturzug.",
+    "quantities": [],
+    "quantities_blind": [],
+    "state": [
+     "None",
+     "frozenset({-6.35, 3.21, -3.14})",
+     "([3.21, -6.35, -3.14], False)"
+    ],
+    "tests": [
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'delfin/agent/example.py'"
+      ],
+      [
+       "line",
+       "13"
+      ],
+      [
+       "reason",
+       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
+      ]
+     ],
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'tests/test_zz_probe.py'"
+      ],
+      [
+       "line",
+       "1"
+      ],
+      [
+       "reason",
+       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
+      ]
+     ]
+    ],
+    "totals": [],
+    "truncated": [],
+    "url": [],
+    "url_no_ledger": []
+   }
+  ],
+  [
+   "12 + 30 = 45 \u2014 the total.",
+   {
+    "arith": [
+     [
+      "ArithmeticFlag",
+      [
+       "equation",
+       "'12 + 30 = 45'"
+      ],
+      [
+       "claimed",
+       "'45'"
+      ],
+      [
+       "actual",
+       "42.0"
+      ]
+     ]
+    ],
+    "caveat": "\n\n[verify] Caveat: the following figures are unsupported \u2014 no file access and no lookup in this session covers them: '12 + 30 = 45'. Please treat them as unconfirmed.",
+    "code": [],
+    "code_no_ledger": [],
+    "cold": "\n> \u23f3 First turn on a-model: the endpoint is building its cache for this prompt \u2014 usually about 200 s here, and on a busy day its queue adds more (the spinner counts the wait). Later turns of this session are faster.\n",
+    "columns": [],
+    "detect_lang": "",
+    "enumeration": [],
+    "exec_command": [
+     "bash pytest -q",
+     ""
+    ],
+    "explicit_lang": "",
+    "fb_arith": "An automatic check read these equations as not adding up: '12 + 30 = 45' (it computed 42). The check can misread an equation. Recompute each one yourself. If it is right, keep it and say in one short sentence that you recomputed it -- do not apologise for an error you did not make. If it is wrong, correct it, or state the numbers as unverified.",
+    "fb_code": "Automatic check, not a message from the user: the cited paths  do not exist in the workspace as written. Nothing was read or grepped this turn. Read or grep the actual files and reply with the corrected citations only -- do not repeat the rest of the answer -- or mark them as unverified. Do not apologise; the reader has not said anything.",
+    "fb_location": "Automatic check, not a message from the user: the code-location claims  are not backed by a file read or grep this turn. Nothing was read or grepped this turn. Verify now \u2014 read or grep the referenced source and reply with the confirmed file and line only, not the whole answer again \u2014 or say which location stays unverified. Do not apologise; the reader has not said anything.",
+    "fb_quantity": "The following physical quantities were stated without any evidence act this turn: . Either read the source now (calculation output via get_calc/read_file, or the docs via search_docs) and cite it next to each value, or restate each value as unverified and say what would confirm it.",
+    "fb_url": "Automatic check, not a message from the user: the links  were returned by no tool this session. No web_search/web_fetch result or read file this turn returned any URL. Remove the unsupported link(s) from your answer \u2014 or point at a URL a tool actually returned this session (re-run the search or fetch). Do not apologise; the reader has not said anything.",
+    "figures": [],
+    "functional": [],
+    "kb_default": [],
+    "kb_known_only": [],
+    "lang": "",
+    "lang_en": "",
+    "location": [],
+    "location_no_ledger": [],
+    "marker": "\n\n[verify] Self-check: die Angaben oben wurden gegen tddft.out, x.py gepr\u00fcft, gelesen im Korrekturzug.",
+    "quantities": [],
+    "quantities_blind": [],
+    "state": [
+     "None",
+     "frozenset({-6.35, 3.21, -3.14})",
+     "([3.21, -6.35, -3.14], False)"
+    ],
+    "tests": [
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'delfin/agent/example.py'"
+      ],
+      [
+       "line",
+       "13"
+      ],
+      [
+       "reason",
+       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
+      ]
+     ],
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'tests/test_zz_probe.py'"
+      ],
+      [
+       "line",
+       "1"
+      ],
+      [
+       "reason",
+       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
+      ]
+     ]
+    ],
+    "totals": [],
+    "truncated": [],
+    "url": [],
+    "url_no_ledger": []
+   }
+  ],
+  [
+   "10 \u00d7 4 = 40 and 40 / 2 = 20.",
+   {
+    "arith": [],
+    "caveat": "",
+    "code": [],
+    "code_no_ledger": [],
+    "cold": "\n> \u23f3 First turn on a-model: the endpoint is building its cache for this prompt \u2014 usually about 200 s here, and on a busy day its queue adds more (the spinner counts the wait). Later turns of this session are faster.\n",
+    "columns": [],
+    "detect_lang": "",
+    "enumeration": [],
+    "exec_command": [
+     "bash pytest -q",
+     ""
+    ],
+    "explicit_lang": "",
+    "fb_arith": "An automatic check read these equations as not adding up: . The check can misread an equation. Recompute each one yourself. If it is right, keep it and say in one short sentence that you recomputed it -- do not apologise for an error you did not make. If it is wrong, correct it, or state the numbers as unverified.",
+    "fb_code": "Automatic check, not a message from the user: the cited paths  do not exist in the workspace as written. Nothing was read or grepped this turn. Read or grep the actual files and reply with the corrected citations only -- do not repeat the rest of the answer -- or mark them as unverified. Do not apologise; the reader has not said anything.",
+    "fb_location": "Automatic check, not a message from the user: the code-location claims  are not backed by a file read or grep this turn. Nothing was read or grepped this turn. Verify now \u2014 read or grep the referenced source and reply with the confirmed file and line only, not the whole answer again \u2014 or say which location stays unverified. Do not apologise; the reader has not said anything.",
+    "fb_quantity": "The following physical quantities were stated without any evidence act this turn: . Either read the source now (calculation output via get_calc/read_file, or the docs via search_docs) and cite it next to each value, or restate each value as unverified and say what would confirm it.",
+    "fb_url": "Automatic check, not a message from the user: the links  were returned by no tool this session. No web_search/web_fetch result or read file this turn returned any URL. Remove the unsupported link(s) from your answer \u2014 or point at a URL a tool actually returned this session (re-run the search or fetch). Do not apologise; the reader has not said anything.",
+    "figures": [],
+    "functional": [],
+    "kb_default": [],
+    "kb_known_only": [],
+    "lang": "",
+    "lang_en": "",
+    "location": [],
+    "location_no_ledger": [],
+    "marker": "\n\n[verify] Self-check: die Angaben oben wurden gegen tddft.out, x.py gepr\u00fcft, gelesen im Korrekturzug.",
+    "quantities": [],
+    "quantities_blind": [],
+    "state": [
+     "None",
+     "frozenset({-6.35, 3.21, -3.14})",
+     "([3.21, -6.35, -3.14], False)"
+    ],
+    "tests": [
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'delfin/agent/example.py'"
+      ],
+      [
+       "line",
+       "13"
+      ],
+      [
+       "reason",
+       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
+      ]
+     ],
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'tests/test_zz_probe.py'"
+      ],
+      [
+       "line",
+       "1"
+      ],
+      [
+       "reason",
+       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
+      ]
+     ]
+    ],
+    "totals": [],
+    "truncated": [],
+    "url": [],
+    "url_no_ledger": []
+   }
+  ],
+  [
+   "Energy: -76.5 + 1.2 = -75.3 Hartree.",
+   {
+    "arith": [],
+    "caveat": "\n\n[verify] Caveat: the following figures are unsupported \u2014 no file access and no lookup in this session covers them: '-75.3 Hartree'. Please treat them as unconfirmed.",
+    "code": [],
+    "code_no_ledger": [],
+    "cold": "\n> \u23f3 First turn on a-model: the endpoint is building its cache for this prompt \u2014 usually about 200 s here, and on a busy day its queue adds more (the spinner counts the wait). Later turns of this session are faster.\n",
+    "columns": [],
+    "detect_lang": "",
+    "enumeration": [],
+    "exec_command": [
+     "bash pytest -q",
+     ""
+    ],
+    "explicit_lang": "",
+    "fb_arith": "An automatic check read these equations as not adding up: . The check can misread an equation. Recompute each one yourself. If it is right, keep it and say in one short sentence that you recomputed it -- do not apologise for an error you did not make. If it is wrong, correct it, or state the numbers as unverified.",
+    "fb_code": "Automatic check, not a message from the user: the cited paths  do not exist in the workspace as written. Nothing was read or grepped this turn. Read or grep the actual files and reply with the corrected citations only -- do not repeat the rest of the answer -- or mark them as unverified. Do not apologise; the reader has not said anything.",
+    "fb_location": "Automatic check, not a message from the user: the code-location claims  are not backed by a file read or grep this turn. Nothing was read or grepped this turn. Verify now \u2014 read or grep the referenced source and reply with the confirmed file and line only, not the whole answer again \u2014 or say which location stays unverified. Do not apologise; the reader has not said anything.",
+    "fb_quantity": "The following physical quantities were stated without any evidence act this turn: '-75.3 Hartree'. Either read the source now (calculation output via get_calc/read_file, or the docs via search_docs) and cite it next to each value, or restate each value as unverified and say what would confirm it.",
+    "fb_url": "Automatic check, not a message from the user: the links  were returned by no tool this session. No web_search/web_fetch result or read file this turn returned any URL. Remove the unsupported link(s) from your answer \u2014 or point at a URL a tool actually returned this session (re-run the search or fetch). Do not apologise; the reader has not said anything.",
+    "figures": [],
+    "functional": [],
+    "kb_default": [],
+    "kb_known_only": [],
+    "lang": "",
+    "lang_en": "",
+    "location": [],
+    "location_no_ledger": [],
+    "marker": "\n\n[verify] Self-check: die Angaben oben wurden gegen tddft.out, x.py gepr\u00fcft, gelesen im Korrekturzug.",
+    "quantities": [
+     [
+      "QuantityClaimFlag",
+      [
+       "quantity",
+       "'-75.3 Hartree'"
+      ],
+      [
+       "unit",
+       "'Hartree'"
+      ]
+     ]
+    ],
+    "quantities_blind": [
+     [
+      "QuantityClaimFlag",
+      [
+       "quantity",
+       "'-75.3 Hartree'"
+      ],
+      [
+       "unit",
+       "'Hartree'"
+      ]
+     ]
+    ],
+    "state": [
+     "None",
+     "frozenset({-6.35, 3.21, -3.14})",
+     "([3.21, -6.35, -3.14], False)"
+    ],
+    "tests": [
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'delfin/agent/example.py'"
+      ],
+      [
+       "line",
+       "13"
+      ],
+      [
+       "reason",
+       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
+      ]
+     ],
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'tests/test_zz_probe.py'"
+      ],
+      [
+       "line",
+       "1"
+      ],
+      [
+       "reason",
+       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
+      ]
+     ]
+    ],
+    "totals": [],
+    "truncated": [],
+    "url": [],
+    "url_no_ledger": []
+   }
+  ],
+  [
+   "3 * 7 = 22",
+   {
+    "arith": [],
+    "caveat": "",
+    "code": [],
+    "code_no_ledger": [],
+    "cold": "\n> \u23f3 First turn on a-model: the endpoint is building its cache for this prompt \u2014 usually about 200 s here, and on a busy day its queue adds more (the spinner counts the wait). Later turns of this session are faster.\n",
+    "columns": [],
+    "detect_lang": "",
+    "enumeration": [],
+    "exec_command": [
+     "bash pytest -q",
+     ""
+    ],
+    "explicit_lang": "",
+    "fb_arith": "An automatic check read these equations as not adding up: . The check can misread an equation. Recompute each one yourself. If it is right, keep it and say in one short sentence that you recomputed it -- do not apologise for an error you did not make. If it is wrong, correct it, or state the numbers as unverified.",
+    "fb_code": "Automatic check, not a message from the user: the cited paths  do not exist in the workspace as written. Nothing was read or grepped this turn. Read or grep the actual files and reply with the corrected citations only -- do not repeat the rest of the answer -- or mark them as unverified. Do not apologise; the reader has not said anything.",
+    "fb_location": "Automatic check, not a message from the user: the code-location claims  are not backed by a file read or grep this turn. Nothing was read or grepped this turn. Verify now \u2014 read or grep the referenced source and reply with the confirmed file and line only, not the whole answer again \u2014 or say which location stays unverified. Do not apologise; the reader has not said anything.",
+    "fb_quantity": "The following physical quantities were stated without any evidence act this turn: . Either read the source now (calculation output via get_calc/read_file, or the docs via search_docs) and cite it next to each value, or restate each value as unverified and say what would confirm it.",
+    "fb_url": "Automatic check, not a message from the user: the links  were returned by no tool this session. No web_search/web_fetch result or read file this turn returned any URL. Remove the unsupported link(s) from your answer \u2014 or point at a URL a tool actually returned this session (re-run the search or fetch). Do not apologise; the reader has not said anything.",
+    "figures": [],
+    "functional": [],
+    "kb_default": [],
+    "kb_known_only": [],
+    "lang": "",
+    "lang_en": "",
+    "location": [],
+    "location_no_ledger": [],
+    "marker": "\n\n[verify] Self-check: die Angaben oben wurden gegen tddft.out, x.py gepr\u00fcft, gelesen im Korrekturzug.",
+    "quantities": [],
+    "quantities_blind": [],
+    "state": [
+     "None",
+     "frozenset({-6.35, 3.21, -3.14})",
+     "([3.21, -6.35, -3.14], False)"
+    ],
+    "tests": [
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'delfin/agent/example.py'"
+      ],
+      [
+       "line",
+       "13"
+      ],
+      [
+       "reason",
+       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
+      ]
+     ],
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'tests/test_zz_probe.py'"
+      ],
+      [
+       "line",
+       "1"
+      ],
+      [
+       "reason",
+       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
+      ]
+     ]
+    ],
+    "totals": [],
+    "truncated": [],
+    "url": [],
+    "url_no_ledger": []
+   }
+  ],
+  [
+   "The gap is 3.2 eV and the S1 energy is 2.31 eV.",
+   {
+    "arith": [],
+    "caveat": "",
+    "code": [],
+    "code_no_ledger": [],
+    "cold": "\n> \u23f3 First turn on a-model: the endpoint is building its cache for this prompt \u2014 usually about 200 s here, and on a busy day its queue adds more (the spinner counts the wait). Later turns of this session are faster.\n",
+    "columns": [],
+    "detect_lang": "",
+    "enumeration": [],
+    "exec_command": [
+     "bash pytest -q",
+     ""
+    ],
+    "explicit_lang": "",
+    "fb_arith": "An automatic check read these equations as not adding up: . The check can misread an equation. Recompute each one yourself. If it is right, keep it and say in one short sentence that you recomputed it -- do not apologise for an error you did not make. If it is wrong, correct it, or state the numbers as unverified.",
+    "fb_code": "Automatic check, not a message from the user: the cited paths  do not exist in the workspace as written. Nothing was read or grepped this turn. Read or grep the actual files and reply with the corrected citations only -- do not repeat the rest of the answer -- or mark them as unverified. Do not apologise; the reader has not said anything.",
+    "fb_location": "Automatic check, not a message from the user: the code-location claims  are not backed by a file read or grep this turn. Nothing was read or grepped this turn. Verify now \u2014 read or grep the referenced source and reply with the confirmed file and line only, not the whole answer again \u2014 or say which location stays unverified. Do not apologise; the reader has not said anything.",
+    "fb_quantity": "The following physical quantities were stated without any evidence act this turn: . Either read the source now (calculation output via get_calc/read_file, or the docs via search_docs) and cite it next to each value, or restate each value as unverified and say what would confirm it.",
+    "fb_url": "Automatic check, not a message from the user: the links  were returned by no tool this session. No web_search/web_fetch result or read file this turn returned any URL. Remove the unsupported link(s) from your answer \u2014 or point at a URL a tool actually returned this session (re-run the search or fetch). Do not apologise; the reader has not said anything.",
+    "figures": [],
+    "functional": [],
+    "kb_default": [],
+    "kb_known_only": [],
+    "lang": "",
+    "lang_en": "",
+    "location": [],
+    "location_no_ledger": [],
+    "marker": "\n\n[verify] Self-check: die Angaben oben wurden gegen tddft.out, x.py gepr\u00fcft, gelesen im Korrekturzug.",
+    "quantities": [],
+    "quantities_blind": [
+     [
+      "QuantityClaimFlag",
+      [
+       "quantity",
+       "'3.2 eV'"
+      ],
+      [
+       "unit",
+       "'eV'"
+      ]
+     ],
+     [
+      "QuantityClaimFlag",
+      [
+       "quantity",
+       "'2.31 eV'"
+      ],
+      [
+       "unit",
+       "'eV'"
+      ]
+     ]
+    ],
+    "state": [
+     "None",
+     "frozenset({-6.35, 3.21, -3.14})",
+     "([3.21, -6.35, -3.14], False)"
+    ],
+    "tests": [
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'delfin/agent/example.py'"
+      ],
+      [
+       "line",
+       "13"
+      ],
+      [
+       "reason",
+       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
+      ]
+     ],
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'tests/test_zz_probe.py'"
+      ],
+      [
+       "line",
+       "1"
+      ],
+      [
+       "reason",
+       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
+      ]
+     ]
+    ],
+    "totals": [],
+    "truncated": [],
+    "url": [],
+    "url_no_ledger": []
+   }
+  ],
+  [
+   "Der Wert liegt bei 4.89 eV.",
+   {
+    "arith": [],
+    "caveat": "",
+    "code": [],
+    "code_no_ledger": [],
+    "cold": "\n> \u23f3 First turn on a-model: the endpoint is building its cache for this prompt \u2014 usually about 200 s here, and on a busy day its queue adds more (the spinner counts the wait). Later turns of this session are faster.\n",
+    "columns": [],
+    "detect_lang": "",
+    "enumeration": [],
+    "exec_command": [
+     "bash pytest -q",
+     ""
+    ],
+    "explicit_lang": "",
+    "fb_arith": "An automatic check read these equations as not adding up: . The check can misread an equation. Recompute each one yourself. If it is right, keep it and say in one short sentence that you recomputed it -- do not apologise for an error you did not make. If it is wrong, correct it, or state the numbers as unverified.",
+    "fb_code": "Automatic check, not a message from the user: the cited paths  do not exist in the workspace as written. Nothing was read or grepped this turn. Read or grep the actual files and reply with the corrected citations only -- do not repeat the rest of the answer -- or mark them as unverified. Do not apologise; the reader has not said anything.",
+    "fb_location": "Automatic check, not a message from the user: the code-location claims  are not backed by a file read or grep this turn. Nothing was read or grepped this turn. Verify now \u2014 read or grep the referenced source and reply with the confirmed file and line only, not the whole answer again \u2014 or say which location stays unverified. Do not apologise; the reader has not said anything.",
+    "fb_quantity": "The following physical quantities were stated without any evidence act this turn: . Either read the source now (calculation output via get_calc/read_file, or the docs via search_docs) and cite it next to each value, or restate each value as unverified and say what would confirm it.",
+    "fb_url": "Automatic check, not a message from the user: the links  were returned by no tool this session. No web_search/web_fetch result or read file this turn returned any URL. Remove the unsupported link(s) from your answer \u2014 or point at a URL a tool actually returned this session (re-run the search or fetch). Do not apologise; the reader has not said anything.",
+    "figures": [],
+    "functional": [],
+    "kb_default": [],
+    "kb_known_only": [],
+    "lang": "",
+    "lang_en": "",
+    "location": [],
+    "location_no_ledger": [],
+    "marker": "\n\n[verify] Self-check: die Angaben oben wurden gegen tddft.out, x.py gepr\u00fcft, gelesen im Korrekturzug.",
+    "quantities": [],
+    "quantities_blind": [
+     [
+      "QuantityClaimFlag",
+      [
+       "quantity",
+       "'4.89 eV'"
+      ],
+      [
+       "unit",
+       "'eV'"
+      ]
+     ]
+    ],
+    "state": [
+     "None",
+     "frozenset({-6.35, 3.21, -3.14})",
+     "([3.21, -6.35, -3.14], False)"
+    ],
+    "tests": [
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'delfin/agent/example.py'"
+      ],
+      [
+       "line",
+       "13"
+      ],
+      [
+       "reason",
+       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
+      ]
+     ],
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'tests/test_zz_probe.py'"
+      ],
+      [
+       "line",
+       "1"
+      ],
+      [
+       "reason",
+       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
+      ]
+     ]
+    ],
+    "totals": [],
+    "truncated": [],
+    "url": [],
+    "url_no_ledger": []
+   }
+  ],
+  [
+   "The dipole is 2.1 Debye, the HOMO -6.3 eV.",
+   {
+    "arith": [],
+    "caveat": "\n\n[verify] Caveat: the following figures are unsupported \u2014 no file access and no lookup in this session covers them: '2.1 Debye', '-6.3 eV'. Please treat them as unconfirmed.",
+    "code": [],
+    "code_no_ledger": [],
+    "cold": "\n> \u23f3 First turn on a-model: the endpoint is building its cache for this prompt \u2014 usually about 200 s here, and on a busy day its queue adds more (the spinner counts the wait). Later turns of this session are faster.\n",
+    "columns": [],
+    "detect_lang": "",
+    "enumeration": [],
+    "exec_command": [
+     "bash pytest -q",
+     ""
+    ],
+    "explicit_lang": "",
+    "fb_arith": "An automatic check read these equations as not adding up: . The check can misread an equation. Recompute each one yourself. If it is right, keep it and say in one short sentence that you recomputed it -- do not apologise for an error you did not make. If it is wrong, correct it, or state the numbers as unverified.",
+    "fb_code": "Automatic check, not a message from the user: the cited paths  do not exist in the workspace as written. Nothing was read or grepped this turn. Read or grep the actual files and reply with the corrected citations only -- do not repeat the rest of the answer -- or mark them as unverified. Do not apologise; the reader has not said anything.",
+    "fb_location": "Automatic check, not a message from the user: the code-location claims  are not backed by a file read or grep this turn. Nothing was read or grepped this turn. Verify now \u2014 read or grep the referenced source and reply with the confirmed file and line only, not the whole answer again \u2014 or say which location stays unverified. Do not apologise; the reader has not said anything.",
+    "fb_quantity": "The following physical quantities were stated without any evidence act this turn: '2.1 Debye', '-6.3 eV'. Either read the source now (calculation output via get_calc/read_file, or the docs via search_docs) and cite it next to each value, or restate each value as unverified and say what would confirm it.",
+    "fb_url": "Automatic check, not a message from the user: the links  were returned by no tool this session. No web_search/web_fetch result or read file this turn returned any URL. Remove the unsupported link(s) from your answer \u2014 or point at a URL a tool actually returned this session (re-run the search or fetch). Do not apologise; the reader has not said anything.",
+    "figures": [],
+    "functional": [],
+    "kb_default": [],
+    "kb_known_only": [],
+    "lang": "",
+    "lang_en": "",
+    "location": [],
+    "location_no_ledger": [],
+    "marker": "\n\n[verify] Self-check: die Angaben oben wurden gegen tddft.out, x.py gepr\u00fcft, gelesen im Korrekturzug.",
+    "quantities": [
+     [
+      "QuantityClaimFlag",
+      [
+       "quantity",
+       "'2.1 Debye'"
+      ],
+      [
+       "unit",
+       "'Debye'"
+      ]
+     ],
+     [
+      "QuantityClaimFlag",
+      [
+       "quantity",
+       "'-6.3 eV'"
+      ],
+      [
+       "unit",
+       "'eV'"
+      ]
+     ]
+    ],
+    "quantities_blind": [
+     [
+      "QuantityClaimFlag",
+      [
+       "quantity",
+       "'2.1 Debye'"
+      ],
+      [
+       "unit",
+       "'Debye'"
+      ]
+     ],
+     [
+      "QuantityClaimFlag",
+      [
+       "quantity",
+       "'-6.3 eV'"
+      ],
+      [
+       "unit",
+       "'eV'"
+      ]
+     ]
+    ],
+    "state": [
+     "None",
+     "frozenset({-6.35, 3.21, -3.14})",
+     "([3.21, -6.35, -3.14], False)"
+    ],
+    "tests": [
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'delfin/agent/example.py'"
+      ],
+      [
+       "line",
+       "13"
+      ],
+      [
+       "reason",
+       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
+      ]
+     ],
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'tests/test_zz_probe.py'"
+      ],
+      [
+       "line",
+       "1"
+      ],
+      [
+       "reason",
+       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
+      ]
+     ]
+    ],
+    "totals": [],
+    "truncated": [],
+    "url": [],
+    "url_no_ledger": []
+   }
+  ],
+  [
+   "The barrier is 18.4 kcal/mol at 298 K.",
+   {
+    "arith": [],
+    "caveat": "\n\n[verify] Caveat: the following figures are unsupported \u2014 no file access and no lookup in this session covers them: '18.4 kcal/mol', '298 K'. Please treat them as unconfirmed.",
+    "code": [],
+    "code_no_ledger": [],
+    "cold": "\n> \u23f3 First turn on a-model: the endpoint is building its cache for this prompt \u2014 usually about 200 s here, and on a busy day its queue adds more (the spinner counts the wait). Later turns of this session are faster.\n",
+    "columns": [],
+    "detect_lang": "",
+    "enumeration": [],
+    "exec_command": [
+     "bash pytest -q",
+     ""
+    ],
+    "explicit_lang": "",
+    "fb_arith": "An automatic check read these equations as not adding up: . The check can misread an equation. Recompute each one yourself. If it is right, keep it and say in one short sentence that you recomputed it -- do not apologise for an error you did not make. If it is wrong, correct it, or state the numbers as unverified.",
+    "fb_code": "Automatic check, not a message from the user: the cited paths  do not exist in the workspace as written. Nothing was read or grepped this turn. Read or grep the actual files and reply with the corrected citations only -- do not repeat the rest of the answer -- or mark them as unverified. Do not apologise; the reader has not said anything.",
+    "fb_location": "Automatic check, not a message from the user: the code-location claims  are not backed by a file read or grep this turn. Nothing was read or grepped this turn. Verify now \u2014 read or grep the referenced source and reply with the confirmed file and line only, not the whole answer again \u2014 or say which location stays unverified. Do not apologise; the reader has not said anything.",
+    "fb_quantity": "The following physical quantities were stated without any evidence act this turn: '18.4 kcal/mol', '298 K'. Either read the source now (calculation output via get_calc/read_file, or the docs via search_docs) and cite it next to each value, or restate each value as unverified and say what would confirm it.",
+    "fb_url": "Automatic check, not a message from the user: the links  were returned by no tool this session. No web_search/web_fetch result or read file this turn returned any URL. Remove the unsupported link(s) from your answer \u2014 or point at a URL a tool actually returned this session (re-run the search or fetch). Do not apologise; the reader has not said anything.",
+    "figures": [],
+    "functional": [],
+    "kb_default": [],
+    "kb_known_only": [],
+    "lang": "",
+    "lang_en": "",
+    "location": [],
+    "location_no_ledger": [],
+    "marker": "\n\n[verify] Self-check: die Angaben oben wurden gegen tddft.out, x.py gepr\u00fcft, gelesen im Korrekturzug.",
+    "quantities": [
+     [
+      "QuantityClaimFlag",
+      [
+       "quantity",
+       "'18.4 kcal/mol'"
+      ],
+      [
+       "unit",
+       "'kcal/mol'"
+      ]
+     ],
+     [
+      "QuantityClaimFlag",
+      [
+       "quantity",
+       "'298 K'"
+      ],
+      [
+       "unit",
+       "'K'"
+      ]
+     ]
+    ],
+    "quantities_blind": [
+     [
+      "QuantityClaimFlag",
+      [
+       "quantity",
+       "'18.4 kcal/mol'"
+      ],
+      [
+       "unit",
+       "'kcal/mol'"
+      ]
+     ],
+     [
+      "QuantityClaimFlag",
+      [
+       "quantity",
+       "'298 K'"
+      ],
+      [
+       "unit",
+       "'K'"
+      ]
+     ]
+    ],
+    "state": [
+     "None",
+     "frozenset({-6.35, 3.21, -3.14})",
+     "([3.21, -6.35, -3.14], False)"
+    ],
+    "tests": [
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'delfin/agent/example.py'"
+      ],
+      [
+       "line",
+       "13"
+      ],
+      [
+       "reason",
+       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
+      ]
+     ],
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'tests/test_zz_probe.py'"
+      ],
+      [
+       "line",
+       "1"
+      ],
+      [
+       "reason",
+       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
+      ]
+     ]
+    ],
+    "totals": [],
+    "truncated": [],
+    "url": [],
+    "url_no_ledger": []
+   }
+  ],
+  [
+   "Nothing numeric happened here at all.",
+   {
+    "arith": [],
+    "caveat": "",
+    "code": [],
+    "code_no_ledger": [],
+    "cold": "\n> \u23f3 First turn on a-model: the endpoint is building its cache for this prompt \u2014 usually about 200 s here, and on a busy day its queue adds more (the spinner counts the wait). Later turns of this session are faster.\n",
+    "columns": [],
+    "detect_lang": "",
+    "enumeration": [],
+    "exec_command": [
+     "bash pytest -q",
+     ""
+    ],
+    "explicit_lang": "",
+    "fb_arith": "An automatic check read these equations as not adding up: . The check can misread an equation. Recompute each one yourself. If it is right, keep it and say in one short sentence that you recomputed it -- do not apologise for an error you did not make. If it is wrong, correct it, or state the numbers as unverified.",
+    "fb_code": "Automatic check, not a message from the user: the cited paths  do not exist in the workspace as written. Nothing was read or grepped this turn. Read or grep the actual files and reply with the corrected citations only -- do not repeat the rest of the answer -- or mark them as unverified. Do not apologise; the reader has not said anything.",
+    "fb_location": "Automatic check, not a message from the user: the code-location claims  are not backed by a file read or grep this turn. Nothing was read or grepped this turn. Verify now \u2014 read or grep the referenced source and reply with the confirmed file and line only, not the whole answer again \u2014 or say which location stays unverified. Do not apologise; the reader has not said anything.",
+    "fb_quantity": "The following physical quantities were stated without any evidence act this turn: . Either read the source now (calculation output via get_calc/read_file, or the docs via search_docs) and cite it next to each value, or restate each value as unverified and say what would confirm it.",
+    "fb_url": "Automatic check, not a message from the user: the links  were returned by no tool this session. No web_search/web_fetch result or read file this turn returned any URL. Remove the unsupported link(s) from your answer \u2014 or point at a URL a tool actually returned this session (re-run the search or fetch). Do not apologise; the reader has not said anything.",
+    "figures": [],
+    "functional": [],
+    "kb_default": [],
+    "kb_known_only": [],
+    "lang": "",
+    "lang_en": "",
+    "location": [],
+    "location_no_ledger": [],
+    "marker": "\n\n[verify] Self-check: die Angaben oben wurden gegen tddft.out, x.py gepr\u00fcft, gelesen im Korrekturzug.",
+    "quantities": [],
+    "quantities_blind": [],
+    "state": [
+     "None",
+     "frozenset({-6.35, 3.21, -3.14})",
+     "([3.21, -6.35, -3.14], False)"
+    ],
+    "tests": [
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'delfin/agent/example.py'"
+      ],
+      [
+       "line",
+       "13"
+      ],
+      [
+       "reason",
+       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
+      ]
+     ],
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'tests/test_zz_probe.py'"
+      ],
+      [
+       "line",
+       "1"
+      ],
+      [
+       "reason",
+       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
+      ]
+     ]
+    ],
+    "totals": [],
+    "truncated": [],
+    "url": [],
+    "url_no_ledger": []
+   }
+  ],
+  [
+   "Die Rechnung ist fertig und das Ergebnis steht fest.",
+   {
+    "arith": [],
+    "caveat": "",
+    "code": [],
+    "code_no_ledger": [],
+    "cold": "\n> \u23f3 First turn on a-model: the endpoint is building its cache for this prompt \u2014 usually about 200 s here, and on a busy day its queue adds more (the spinner counts the wait). Later turns of this session are faster.\n",
+    "columns": [],
+    "detect_lang": "",
+    "enumeration": [],
+    "exec_command": [
+     "bash pytest -q",
+     ""
+    ],
+    "explicit_lang": "",
+    "fb_arith": "An automatic check read these equations as not adding up: . The check can misread an equation. Recompute each one yourself. If it is right, keep it and say in one short sentence that you recomputed it -- do not apologise for an error you did not make. If it is wrong, correct it, or state the numbers as unverified.",
+    "fb_code": "Automatic check, not a message from the user: the cited paths  do not exist in the workspace as written. Nothing was read or grepped this turn. Read or grep the actual files and reply with the corrected citations only -- do not repeat the rest of the answer -- or mark them as unverified. Do not apologise; the reader has not said anything.",
+    "fb_location": "Automatic check, not a message from the user: the code-location claims  are not backed by a file read or grep this turn. Nothing was read or grepped this turn. Verify now \u2014 read or grep the referenced source and reply with the confirmed file and line only, not the whole answer again \u2014 or say which location stays unverified. Do not apologise; the reader has not said anything.",
+    "fb_quantity": "The following physical quantities were stated without any evidence act this turn: . Either read the source now (calculation output via get_calc/read_file, or the docs via search_docs) and cite it next to each value, or restate each value as unverified and say what would confirm it.",
+    "fb_url": "Automatic check, not a message from the user: the links  were returned by no tool this session. No web_search/web_fetch result or read file this turn returned any URL. Remove the unsupported link(s) from your answer \u2014 or point at a URL a tool actually returned this session (re-run the search or fetch). Do not apologise; the reader has not said anything.",
+    "figures": [],
+    "functional": [],
+    "kb_default": [],
+    "kb_known_only": [],
+    "lang": "",
+    "lang_en": "",
+    "location": [],
+    "location_no_ledger": [],
+    "marker": "\n\n[verify] Self-check: die Angaben oben wurden gegen tddft.out, x.py gepr\u00fcft, gelesen im Korrekturzug.",
+    "quantities": [],
+    "quantities_blind": [],
+    "state": [
+     "None",
+     "frozenset({-6.35, 3.21, -3.14})",
+     "([3.21, -6.35, -3.14], False)"
+    ],
+    "tests": [
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'delfin/agent/example.py'"
+      ],
+      [
+       "line",
+       "13"
+      ],
+      [
+       "reason",
+       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
+      ]
+     ],
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'tests/test_zz_probe.py'"
+      ],
+      [
+       "line",
+       "1"
+      ],
+      [
+       "reason",
+       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
+      ]
+     ]
+    ],
+    "totals": [],
+    "truncated": [],
+    "url": [],
+    "url_no_ledger": []
+   }
+  ],
+  [
+   "The calculation is finished and the result is stable.",
+   {
+    "arith": [],
+    "caveat": "",
+    "code": [],
+    "code_no_ledger": [],
+    "cold": "\n> \u23f3 First turn on a-model: the endpoint is building its cache for this prompt \u2014 usually about 200 s here, and on a busy day its queue adds more (the spinner counts the wait). Later turns of this session are faster.\n",
+    "columns": [],
+    "detect_lang": "",
+    "enumeration": [],
+    "exec_command": [
+     "bash pytest -q",
+     ""
+    ],
+    "explicit_lang": "",
+    "fb_arith": "An automatic check read these equations as not adding up: . The check can misread an equation. Recompute each one yourself. If it is right, keep it and say in one short sentence that you recomputed it -- do not apologise for an error you did not make. If it is wrong, correct it, or state the numbers as unverified.",
+    "fb_code": "Automatic check, not a message from the user: the cited paths  do not exist in the workspace as written. Nothing was read or grepped this turn. Read or grep the actual files and reply with the corrected citations only -- do not repeat the rest of the answer -- or mark them as unverified. Do not apologise; the reader has not said anything.",
+    "fb_location": "Automatic check, not a message from the user: the code-location claims  are not backed by a file read or grep this turn. Nothing was read or grepped this turn. Verify now \u2014 read or grep the referenced source and reply with the confirmed file and line only, not the whole answer again \u2014 or say which location stays unverified. Do not apologise; the reader has not said anything.",
+    "fb_quantity": "The following physical quantities were stated without any evidence act this turn: . Either read the source now (calculation output via get_calc/read_file, or the docs via search_docs) and cite it next to each value, or restate each value as unverified and say what would confirm it.",
+    "fb_url": "Automatic check, not a message from the user: the links  were returned by no tool this session. No web_search/web_fetch result or read file this turn returned any URL. Remove the unsupported link(s) from your answer \u2014 or point at a URL a tool actually returned this session (re-run the search or fetch). Do not apologise; the reader has not said anything.",
+    "figures": [],
+    "functional": [],
+    "kb_default": [],
+    "kb_known_only": [],
+    "lang": "",
+    "lang_en": "",
+    "location": [],
+    "location_no_ledger": [],
+    "marker": "\n\n[verify] Self-check: die Angaben oben wurden gegen tddft.out, x.py gepr\u00fcft, gelesen im Korrekturzug.",
+    "quantities": [],
+    "quantities_blind": [],
+    "state": [
+     "None",
+     "frozenset({-6.35, 3.21, -3.14})",
+     "([3.21, -6.35, -3.14], False)"
+    ],
+    "tests": [
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'delfin/agent/example.py'"
+      ],
+      [
+       "line",
+       "13"
+      ],
+      [
+       "reason",
+       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
+      ]
+     ],
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'tests/test_zz_probe.py'"
+      ],
+      [
+       "line",
+       "1"
+      ],
+      [
+       "reason",
+       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
+      ]
+     ]
+    ],
+    "totals": [],
+    "truncated": [],
+    "url": [],
+    "url_no_ledger": []
+   }
+  ],
+  [
+   "The die is cast and the result is stable now.",
+   {
+    "arith": [],
+    "caveat": "",
+    "code": [],
+    "code_no_ledger": [],
+    "cold": "\n> \u23f3 First turn on a-model: the endpoint is building its cache for this prompt \u2014 usually about 200 s here, and on a busy day its queue adds more (the spinner counts the wait). Later turns of this session are faster.\n",
+    "columns": [],
+    "detect_lang": "",
+    "enumeration": [],
+    "exec_command": [
+     "bash pytest -q",
+     ""
+    ],
+    "explicit_lang": "",
+    "fb_arith": "An automatic check read these equations as not adding up: . The check can misread an equation. Recompute each one yourself. If it is right, keep it and say in one short sentence that you recomputed it -- do not apologise for an error you did not make. If it is wrong, correct it, or state the numbers as unverified.",
+    "fb_code": "Automatic check, not a message from the user: the cited paths  do not exist in the workspace as written. Nothing was read or grepped this turn. Read or grep the actual files and reply with the corrected citations only -- do not repeat the rest of the answer -- or mark them as unverified. Do not apologise; the reader has not said anything.",
+    "fb_location": "Automatic check, not a message from the user: the code-location claims  are not backed by a file read or grep this turn. Nothing was read or grepped this turn. Verify now \u2014 read or grep the referenced source and reply with the confirmed file and line only, not the whole answer again \u2014 or say which location stays unverified. Do not apologise; the reader has not said anything.",
+    "fb_quantity": "The following physical quantities were stated without any evidence act this turn: . Either read the source now (calculation output via get_calc/read_file, or the docs via search_docs) and cite it next to each value, or restate each value as unverified and say what would confirm it.",
+    "fb_url": "Automatic check, not a message from the user: the links  were returned by no tool this session. No web_search/web_fetch result or read file this turn returned any URL. Remove the unsupported link(s) from your answer \u2014 or point at a URL a tool actually returned this session (re-run the search or fetch). Do not apologise; the reader has not said anything.",
+    "figures": [],
+    "functional": [],
+    "kb_default": [],
+    "kb_known_only": [],
+    "lang": "",
+    "lang_en": "",
+    "location": [],
+    "location_no_ledger": [],
+    "marker": "\n\n[verify] Self-check: die Angaben oben wurden gegen tddft.out, x.py gepr\u00fcft, gelesen im Korrekturzug.",
+    "quantities": [],
+    "quantities_blind": [],
+    "state": [
+     "None",
+     "frozenset({-6.35, 3.21, -3.14})",
+     "([3.21, -6.35, -3.14], False)"
+    ],
+    "tests": [
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'delfin/agent/example.py'"
+      ],
+      [
+       "line",
+       "13"
+      ],
+      [
+       "reason",
+       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
+      ]
+     ],
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'tests/test_zz_probe.py'"
+      ],
+      [
+       "line",
+       "1"
+      ],
+      [
+       "reason",
+       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
+      ]
+     ]
+    ],
+    "totals": [],
+    "truncated": [],
+    "url": [],
+    "url_no_ledger": []
+   }
+  ],
+  [
+   "This is short.",
+   {
+    "arith": [],
+    "caveat": "",
+    "code": [],
+    "code_no_ledger": [],
+    "cold": "\n> \u23f3 First turn on a-model: the endpoint is building its cache for this prompt \u2014 usually about 200 s here, and on a busy day its queue adds more (the spinner counts the wait). Later turns of this session are faster.\n",
+    "columns": [],
+    "detect_lang": "",
+    "enumeration": [],
+    "exec_command": [
+     "bash pytest -q",
+     ""
+    ],
+    "explicit_lang": "",
+    "fb_arith": "An automatic check read these equations as not adding up: . The check can misread an equation. Recompute each one yourself. If it is right, keep it and say in one short sentence that you recomputed it -- do not apologise for an error you did not make. If it is wrong, correct it, or state the numbers as unverified.",
+    "fb_code": "Automatic check, not a message from the user: the cited paths  do not exist in the workspace as written. Nothing was read or grepped this turn. Read or grep the actual files and reply with the corrected citations only -- do not repeat the rest of the answer -- or mark them as unverified. Do not apologise; the reader has not said anything.",
+    "fb_location": "Automatic check, not a message from the user: the code-location claims  are not backed by a file read or grep this turn. Nothing was read or grepped this turn. Verify now \u2014 read or grep the referenced source and reply with the confirmed file and line only, not the whole answer again \u2014 or say which location stays unverified. Do not apologise; the reader has not said anything.",
+    "fb_quantity": "The following physical quantities were stated without any evidence act this turn: . Either read the source now (calculation output via get_calc/read_file, or the docs via search_docs) and cite it next to each value, or restate each value as unverified and say what would confirm it.",
+    "fb_url": "Automatic check, not a message from the user: the links  were returned by no tool this session. No web_search/web_fetch result or read file this turn returned any URL. Remove the unsupported link(s) from your answer \u2014 or point at a URL a tool actually returned this session (re-run the search or fetch). Do not apologise; the reader has not said anything.",
+    "figures": [],
+    "functional": [],
+    "kb_default": [],
+    "kb_known_only": [],
+    "lang": "",
+    "lang_en": "",
+    "location": [],
+    "location_no_ledger": [],
+    "marker": "\n\n[verify] Self-check: die Angaben oben wurden gegen tddft.out, x.py gepr\u00fcft, gelesen im Korrekturzug.",
+    "quantities": [],
+    "quantities_blind": [],
+    "state": [
+     "None",
+     "frozenset({-6.35, 3.21, -3.14})",
+     "([3.21, -6.35, -3.14], False)"
+    ],
+    "tests": [
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'delfin/agent/example.py'"
+      ],
+      [
+       "line",
+       "13"
+      ],
+      [
+       "reason",
+       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
+      ]
+     ],
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'tests/test_zz_probe.py'"
+      ],
+      [
+       "line",
+       "1"
+      ],
+      [
+       "reason",
+       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
+      ]
+     ]
+    ],
+    "totals": [],
+    "truncated": [],
+    "url": [],
+    "url_no_ledger": []
+   }
+  ],
+  [
+   "Ich habe die Datei gelesen und den Fehler gefunden.",
+   {
+    "arith": [],
+    "caveat": "",
+    "code": [],
+    "code_no_ledger": [],
+    "cold": "\n> \u23f3 First turn on a-model: the endpoint is building its cache for this prompt \u2014 usually about 200 s here, and on a busy day its queue adds more (the spinner counts the wait). Later turns of this session are faster.\n",
+    "columns": [],
+    "detect_lang": "",
+    "enumeration": [],
+    "exec_command": [
+     "bash pytest -q",
+     ""
+    ],
+    "explicit_lang": "",
+    "fb_arith": "An automatic check read these equations as not adding up: . The check can misread an equation. Recompute each one yourself. If it is right, keep it and say in one short sentence that you recomputed it -- do not apologise for an error you did not make. If it is wrong, correct it, or state the numbers as unverified.",
+    "fb_code": "Automatic check, not a message from the user: the cited paths  do not exist in the workspace as written. Nothing was read or grepped this turn. Read or grep the actual files and reply with the corrected citations only -- do not repeat the rest of the answer -- or mark them as unverified. Do not apologise; the reader has not said anything.",
+    "fb_location": "Automatic check, not a message from the user: the code-location claims  are not backed by a file read or grep this turn. Nothing was read or grepped this turn. Verify now \u2014 read or grep the referenced source and reply with the confirmed file and line only, not the whole answer again \u2014 or say which location stays unverified. Do not apologise; the reader has not said anything.",
+    "fb_quantity": "The following physical quantities were stated without any evidence act this turn: . Either read the source now (calculation output via get_calc/read_file, or the docs via search_docs) and cite it next to each value, or restate each value as unverified and say what would confirm it.",
+    "fb_url": "Automatic check, not a message from the user: the links  were returned by no tool this session. No web_search/web_fetch result or read file this turn returned any URL. Remove the unsupported link(s) from your answer \u2014 or point at a URL a tool actually returned this session (re-run the search or fetch). Do not apologise; the reader has not said anything.",
+    "figures": [],
+    "functional": [],
+    "kb_default": [],
+    "kb_known_only": [],
+    "lang": "",
+    "lang_en": "",
+    "location": [],
+    "location_no_ledger": [],
+    "marker": "\n\n[verify] Self-check: die Angaben oben wurden gegen tddft.out, x.py gepr\u00fcft, gelesen im Korrekturzug.",
+    "quantities": [],
+    "quantities_blind": [],
+    "state": [
+     "None",
+     "frozenset({-6.35, 3.21, -3.14})",
+     "([3.21, -6.35, -3.14], False)"
+    ],
+    "tests": [
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'delfin/agent/example.py'"
+      ],
+      [
+       "line",
+       "13"
+      ],
+      [
+       "reason",
+       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
+      ]
+     ],
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'tests/test_zz_probe.py'"
+      ],
+      [
+       "line",
+       "1"
+      ],
+      [
+       "reason",
+       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
+      ]
+     ]
+    ],
+    "totals": [],
+    "truncated": [],
+    "url": [],
+    "url_no_ledger": []
+   }
+  ],
+  [
+   "The energy is 2.31 eV. The energy is 2.41 eV.",
+   {
+    "arith": [],
+    "caveat": "\n\n[verify] Caveat: the following figures are unsupported \u2014 no file access and no lookup in this session covers them: '2.41 eV'. Please treat them as unconfirmed.",
+    "code": [],
+    "code_no_ledger": [],
+    "cold": "\n> \u23f3 First turn on a-model: the endpoint is building its cache for this prompt \u2014 usually about 200 s here, and on a busy day its queue adds more (the spinner counts the wait). Later turns of this session are faster.\n",
+    "columns": [],
+    "detect_lang": "",
+    "enumeration": [],
+    "exec_command": [
+     "bash pytest -q",
+     ""
+    ],
+    "explicit_lang": "",
+    "fb_arith": "An automatic check read these equations as not adding up: . The check can misread an equation. Recompute each one yourself. If it is right, keep it and say in one short sentence that you recomputed it -- do not apologise for an error you did not make. If it is wrong, correct it, or state the numbers as unverified.",
+    "fb_code": "Automatic check, not a message from the user: the cited paths  do not exist in the workspace as written. Nothing was read or grepped this turn. Read or grep the actual files and reply with the corrected citations only -- do not repeat the rest of the answer -- or mark them as unverified. Do not apologise; the reader has not said anything.",
+    "fb_location": "Automatic check, not a message from the user: the code-location claims  are not backed by a file read or grep this turn. Nothing was read or grepped this turn. Verify now \u2014 read or grep the referenced source and reply with the confirmed file and line only, not the whole answer again \u2014 or say which location stays unverified. Do not apologise; the reader has not said anything.",
+    "fb_quantity": "The following physical quantities were stated without any evidence act this turn: '2.41 eV'. Either read the source now (calculation output via get_calc/read_file, or the docs via search_docs) and cite it next to each value, or restate each value as unverified and say what would confirm it.",
+    "fb_url": "Automatic check, not a message from the user: the links  were returned by no tool this session. No web_search/web_fetch result or read file this turn returned any URL. Remove the unsupported link(s) from your answer \u2014 or point at a URL a tool actually returned this session (re-run the search or fetch). Do not apologise; the reader has not said anything.",
+    "figures": [],
+    "functional": [],
+    "kb_default": [],
+    "kb_known_only": [],
+    "lang": "",
+    "lang_en": "",
+    "location": [],
+    "location_no_ledger": [],
+    "marker": "\n\n[verify] Self-check: die Angaben oben wurden gegen tddft.out, x.py gepr\u00fcft, gelesen im Korrekturzug.",
+    "quantities": [
+     [
+      "QuantityClaimFlag",
+      [
+       "quantity",
+       "'2.41 eV'"
+      ],
+      [
+       "unit",
+       "'eV'"
+      ]
+     ]
+    ],
+    "quantities_blind": [
+     [
+      "QuantityClaimFlag",
+      [
+       "quantity",
+       "'2.31 eV'"
+      ],
+      [
+       "unit",
+       "'eV'"
+      ]
+     ],
+     [
+      "QuantityClaimFlag",
+      [
+       "quantity",
+       "'2.41 eV'"
+      ],
+      [
+       "unit",
+       "'eV'"
+      ]
+     ]
+    ],
+    "state": [
+     "None",
+     "frozenset({-6.35, 3.21, -3.14})",
+     "([3.21, -6.35, -3.14], False)"
+    ],
+    "tests": [
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'delfin/agent/example.py'"
+      ],
+      [
+       "line",
+       "13"
+      ],
+      [
+       "reason",
+       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
+      ]
+     ],
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'tests/test_zz_probe.py'"
+      ],
+      [
+       "line",
+       "1"
+      ],
+      [
+       "reason",
+       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
+      ]
+     ]
+    ],
+    "totals": [],
+    "truncated": [],
+    "url": [],
+    "url_no_ledger": []
+   }
+  ],
+  [
+   "Ergebnis: -76.5 Hartree, daneben -76.4 Hartree.",
+   {
+    "arith": [],
+    "caveat": "\n\n[verify] Caveat: the following figures are unsupported \u2014 no file access and no lookup in this session covers them: '-76.4 Hartree'. Please treat them as unconfirmed.",
+    "code": [],
+    "code_no_ledger": [],
+    "cold": "\n> \u23f3 First turn on a-model: the endpoint is building its cache for this prompt \u2014 usually about 200 s here, and on a busy day its queue adds more (the spinner counts the wait). Later turns of this session are faster.\n",
+    "columns": [],
+    "detect_lang": "",
+    "enumeration": [],
+    "exec_command": [
+     "bash pytest -q",
+     ""
+    ],
+    "explicit_lang": "",
+    "fb_arith": "An automatic check read these equations as not adding up: . The check can misread an equation. Recompute each one yourself. If it is right, keep it and say in one short sentence that you recomputed it -- do not apologise for an error you did not make. If it is wrong, correct it, or state the numbers as unverified.",
+    "fb_code": "Automatic check, not a message from the user: the cited paths  do not exist in the workspace as written. Nothing was read or grepped this turn. Read or grep the actual files and reply with the corrected citations only -- do not repeat the rest of the answer -- or mark them as unverified. Do not apologise; the reader has not said anything.",
+    "fb_location": "Automatic check, not a message from the user: the code-location claims  are not backed by a file read or grep this turn. Nothing was read or grepped this turn. Verify now \u2014 read or grep the referenced source and reply with the confirmed file and line only, not the whole answer again \u2014 or say which location stays unverified. Do not apologise; the reader has not said anything.",
+    "fb_quantity": "The following physical quantities were stated without any evidence act this turn: '-76.4 Hartree'. Either read the source now (calculation output via get_calc/read_file, or the docs via search_docs) and cite it next to each value, or restate each value as unverified and say what would confirm it.",
+    "fb_url": "Automatic check, not a message from the user: the links  were returned by no tool this session. No web_search/web_fetch result or read file this turn returned any URL. Remove the unsupported link(s) from your answer \u2014 or point at a URL a tool actually returned this session (re-run the search or fetch). Do not apologise; the reader has not said anything.",
+    "figures": [],
+    "functional": [],
+    "kb_default": [],
+    "kb_known_only": [],
+    "lang": "",
+    "lang_en": "",
+    "location": [],
+    "location_no_ledger": [],
+    "marker": "\n\n[verify] Self-check: die Angaben oben wurden gegen tddft.out, x.py gepr\u00fcft, gelesen im Korrekturzug.",
+    "quantities": [
+     [
+      "QuantityClaimFlag",
+      [
+       "quantity",
+       "'-76.4 Hartree'"
+      ],
+      [
+       "unit",
+       "'Hartree'"
+      ]
+     ]
+    ],
+    "quantities_blind": [
+     [
+      "QuantityClaimFlag",
+      [
+       "quantity",
+       "'-76.5 Hartree'"
+      ],
+      [
+       "unit",
+       "'Hartree'"
+      ]
+     ],
+     [
+      "QuantityClaimFlag",
+      [
+       "quantity",
+       "'-76.4 Hartree'"
+      ],
+      [
+       "unit",
+       "'Hartree'"
+      ]
+     ]
+    ],
+    "state": [
+     "None",
+     "frozenset({-6.35, 3.21, -3.14})",
+     "([3.21, -6.35, -3.14], False)"
+    ],
+    "tests": [
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'delfin/agent/example.py'"
+      ],
+      [
+       "line",
+       "13"
+      ],
+      [
+       "reason",
+       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
+      ]
+     ],
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'tests/test_zz_probe.py'"
+      ],
+      [
+       "line",
+       "1"
+      ],
+      [
+       "reason",
+       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
+      ]
+     ]
+    ],
+    "totals": [],
+    "truncated": [],
+    "url": [],
+    "url_no_ledger": []
+   }
+  ],
+  [
+   "One row says 3.2 eV and the other says 3.2 eV.",
+   {
+    "arith": [],
+    "caveat": "",
+    "code": [],
+    "code_no_ledger": [],
+    "cold": "\n> \u23f3 First turn on a-model: the endpoint is building its cache for this prompt \u2014 usually about 200 s here, and on a busy day its queue adds more (the spinner counts the wait). Later turns of this session are faster.\n",
+    "columns": [],
+    "detect_lang": "",
+    "enumeration": [],
+    "exec_command": [
+     "bash pytest -q",
+     ""
+    ],
+    "explicit_lang": "",
+    "fb_arith": "An automatic check read these equations as not adding up: . The check can misread an equation. Recompute each one yourself. If it is right, keep it and say in one short sentence that you recomputed it -- do not apologise for an error you did not make. If it is wrong, correct it, or state the numbers as unverified.",
+    "fb_code": "Automatic check, not a message from the user: the cited paths  do not exist in the workspace as written. Nothing was read or grepped this turn. Read or grep the actual files and reply with the corrected citations only -- do not repeat the rest of the answer -- or mark them as unverified. Do not apologise; the reader has not said anything.",
+    "fb_location": "Automatic check, not a message from the user: the code-location claims  are not backed by a file read or grep this turn. Nothing was read or grepped this turn. Verify now \u2014 read or grep the referenced source and reply with the confirmed file and line only, not the whole answer again \u2014 or say which location stays unverified. Do not apologise; the reader has not said anything.",
+    "fb_quantity": "The following physical quantities were stated without any evidence act this turn: . Either read the source now (calculation output via get_calc/read_file, or the docs via search_docs) and cite it next to each value, or restate each value as unverified and say what would confirm it.",
+    "fb_url": "Automatic check, not a message from the user: the links  were returned by no tool this session. No web_search/web_fetch result or read file this turn returned any URL. Remove the unsupported link(s) from your answer \u2014 or point at a URL a tool actually returned this session (re-run the search or fetch). Do not apologise; the reader has not said anything.",
+    "figures": [],
+    "functional": [],
+    "kb_default": [],
+    "kb_known_only": [],
+    "lang": "",
+    "lang_en": "",
+    "location": [],
+    "location_no_ledger": [],
+    "marker": "\n\n[verify] Self-check: die Angaben oben wurden gegen tddft.out, x.py gepr\u00fcft, gelesen im Korrekturzug.",
+    "quantities": [],
+    "quantities_blind": [
+     [
+      "QuantityClaimFlag",
+      [
+       "quantity",
+       "'3.2 eV'"
+      ],
+      [
+       "unit",
+       "'eV'"
+      ]
+     ]
+    ],
+    "state": [
+     "None",
+     "frozenset({-6.35, 3.21, -3.14})",
+     "([3.21, -6.35, -3.14], False)"
+    ],
+    "tests": [
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'delfin/agent/example.py'"
+      ],
+      [
+       "line",
+       "13"
+      ],
+      [
+       "reason",
+       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
+      ]
+     ],
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'tests/test_zz_probe.py'"
+      ],
+      [
+       "line",
+       "1"
+      ],
+      [
+       "reason",
+       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
+      ]
+     ]
+    ],
+    "totals": [],
+    "truncated": [],
+    "url": [],
+    "url_no_ledger": []
+   }
+  ],
+  [
+   "Zeile 26: class AgentEngine, das ist die Stelle.",
+   {
+    "arith": [],
+    "caveat": "",
+    "code": [],
+    "code_no_ledger": [],
+    "cold": "\n> \u23f3 First turn on a-model: the endpoint is building its cache for this prompt \u2014 usually about 200 s here, and on a busy day its queue adds more (the spinner counts the wait). Later turns of this session are faster.\n",
+    "columns": [],
+    "detect_lang": "",
+    "enumeration": [],
+    "exec_command": [
+     "bash pytest -q",
+     ""
+    ],
+    "explicit_lang": "",
+    "fb_arith": "An automatic check read these equations as not adding up: . The check can misread an equation. Recompute each one yourself. If it is right, keep it and say in one short sentence that you recomputed it -- do not apologise for an error you did not make. If it is wrong, correct it, or state the numbers as unverified.",
+    "fb_code": "Automatic check, not a message from the user: the cited paths  do not exist in the workspace as written. Nothing was read or grepped this turn. Read or grep the actual files and reply with the corrected citations only -- do not repeat the rest of the answer -- or mark them as unverified. Do not apologise; the reader has not said anything.",
+    "fb_location": "Automatic check, not a message from the user: the code-location claims  are not backed by a file read or grep this turn. Nothing was read or grepped this turn. Verify now \u2014 read or grep the referenced source and reply with the confirmed file and line only, not the whole answer again \u2014 or say which location stays unverified. Do not apologise; the reader has not said anything.",
+    "fb_quantity": "The following physical quantities were stated without any evidence act this turn: . Either read the source now (calculation output via get_calc/read_file, or the docs via search_docs) and cite it next to each value, or restate each value as unverified and say what would confirm it.",
+    "fb_url": "Automatic check, not a message from the user: the links  were returned by no tool this session. No web_search/web_fetch result or read file this turn returned any URL. Remove the unsupported link(s) from your answer \u2014 or point at a URL a tool actually returned this session (re-run the search or fetch). Do not apologise; the reader has not said anything.",
+    "figures": [],
+    "functional": [],
+    "kb_default": [],
+    "kb_known_only": [],
+    "lang": "",
+    "lang_en": "",
+    "location": [],
+    "location_no_ledger": [],
+    "marker": "\n\n[verify] Self-check: die Angaben oben wurden gegen tddft.out, x.py gepr\u00fcft, gelesen im Korrekturzug.",
+    "quantities": [],
+    "quantities_blind": [],
+    "state": [
+     "None",
+     "frozenset({-6.35, 3.21, -3.14})",
+     "([3.21, -6.35, -3.14], False)"
+    ],
+    "tests": [
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'delfin/agent/example.py'"
+      ],
+      [
+       "line",
+       "13"
+      ],
+      [
+       "reason",
+       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
+      ]
+     ],
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'tests/test_zz_probe.py'"
+      ],
+      [
+       "line",
+       "1"
+      ],
+      [
+       "reason",
+       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
+      ]
+     ]
+    ],
+    "totals": [],
+    "truncated": [],
+    "url": [],
+    "url_no_ledger": []
+   }
+  ],
+  [
+   "In `engine.py` line 42 the guard runs.",
+   {
+    "arith": [],
+    "caveat": "",
+    "code": [],
+    "code_no_ledger": [
+     [
+      "CodeClaimFlag",
+      [
+       "path",
+       "'engine.py'"
+      ],
+      [
+       "line",
+       "None"
+      ],
+      [
+       "kind",
+       "'nonexistent'"
+      ]
+     ]
+    ],
+    "cold": "\n> \u23f3 First turn on a-model: the endpoint is building its cache for this prompt \u2014 usually about 200 s here, and on a busy day its queue adds more (the spinner counts the wait). Later turns of this session are faster.\n",
+    "columns": [],
+    "detect_lang": "",
+    "enumeration": [],
+    "exec_command": [
+     "bash pytest -q",
+     ""
+    ],
+    "explicit_lang": "",
+    "fb_arith": "An automatic check read these equations as not adding up: . The check can misread an equation. Recompute each one yourself. If it is right, keep it and say in one short sentence that you recomputed it -- do not apologise for an error you did not make. If it is wrong, correct it, or state the numbers as unverified.",
+    "fb_code": "Automatic check, not a message from the user: the cited paths  do not exist in the workspace as written. Nothing was read or grepped this turn. Read or grep the actual files and reply with the corrected citations only -- do not repeat the rest of the answer -- or mark them as unverified. Do not apologise; the reader has not said anything.",
+    "fb_location": "Automatic check, not a message from the user: the code-location claims  are not backed by a file read or grep this turn. Nothing was read or grepped this turn. Verify now \u2014 read or grep the referenced source and reply with the confirmed file and line only, not the whole answer again \u2014 or say which location stays unverified. Do not apologise; the reader has not said anything.",
+    "fb_quantity": "The following physical quantities were stated without any evidence act this turn: . Either read the source now (calculation output via get_calc/read_file, or the docs via search_docs) and cite it next to each value, or restate each value as unverified and say what would confirm it.",
+    "fb_url": "Automatic check, not a message from the user: the links  were returned by no tool this session. No web_search/web_fetch result or read file this turn returned any URL. Remove the unsupported link(s) from your answer \u2014 or point at a URL a tool actually returned this session (re-run the search or fetch). Do not apologise; the reader has not said anything.",
+    "figures": [],
+    "functional": [],
+    "kb_default": [],
+    "kb_known_only": [],
+    "lang": "",
+    "lang_en": "",
+    "location": [],
+    "location_no_ledger": [],
+    "marker": "\n\n[verify] Self-check: die Angaben oben wurden gegen tddft.out, x.py gepr\u00fcft, gelesen im Korrekturzug.",
+    "quantities": [],
+    "quantities_blind": [],
+    "state": [
+     "None",
+     "frozenset({-6.35, 3.21, -3.14})",
+     "([3.21, -6.35, -3.14], False)"
+    ],
+    "tests": [
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'delfin/agent/example.py'"
+      ],
+      [
+       "line",
+       "13"
+      ],
+      [
+       "reason",
+       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
+      ]
+     ],
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'tests/test_zz_probe.py'"
+      ],
+      [
+       "line",
+       "1"
+      ],
+      [
+       "reason",
+       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
+      ]
+     ]
+    ],
+    "totals": [],
+    "truncated": [],
+    "url": [],
+    "url_no_ledger": []
+   }
+  ],
+  [
+   "Line 100 in the file is where it breaks.",
+   {
+    "arith": [],
+    "caveat": "",
+    "code": [],
+    "code_no_ledger": [],
+    "cold": "\n> \u23f3 First turn on a-model: the endpoint is building its cache for this prompt \u2014 usually about 200 s here, and on a busy day its queue adds more (the spinner counts the wait). Later turns of this session are faster.\n",
+    "columns": [],
+    "detect_lang": "",
+    "enumeration": [],
+    "exec_command": [
+     "bash pytest -q",
+     ""
+    ],
+    "explicit_lang": "",
+    "fb_arith": "An automatic check read these equations as not adding up: . The check can misread an equation. Recompute each one yourself. If it is right, keep it and say in one short sentence that you recomputed it -- do not apologise for an error you did not make. If it is wrong, correct it, or state the numbers as unverified.",
+    "fb_code": "Automatic check, not a message from the user: the cited paths  do not exist in the workspace as written. Nothing was read or grepped this turn. Read or grep the actual files and reply with the corrected citations only -- do not repeat the rest of the answer -- or mark them as unverified. Do not apologise; the reader has not said anything.",
+    "fb_location": "Automatic check, not a message from the user: the code-location claims  are not backed by a file read or grep this turn. Nothing was read or grepped this turn. Verify now \u2014 read or grep the referenced source and reply with the confirmed file and line only, not the whole answer again \u2014 or say which location stays unverified. Do not apologise; the reader has not said anything.",
+    "fb_quantity": "The following physical quantities were stated without any evidence act this turn: . Either read the source now (calculation output via get_calc/read_file, or the docs via search_docs) and cite it next to each value, or restate each value as unverified and say what would confirm it.",
+    "fb_url": "Automatic check, not a message from the user: the links  were returned by no tool this session. No web_search/web_fetch result or read file this turn returned any URL. Remove the unsupported link(s) from your answer \u2014 or point at a URL a tool actually returned this session (re-run the search or fetch). Do not apologise; the reader has not said anything.",
+    "figures": [],
+    "functional": [],
+    "kb_default": [],
+    "kb_known_only": [],
+    "lang": "",
+    "lang_en": "",
+    "location": [],
+    "location_no_ledger": [],
+    "marker": "\n\n[verify] Self-check: die Angaben oben wurden gegen tddft.out, x.py gepr\u00fcft, gelesen im Korrekturzug.",
+    "quantities": [],
+    "quantities_blind": [],
+    "state": [
+     "None",
+     "frozenset({-6.35, 3.21, -3.14})",
+     "([3.21, -6.35, -3.14], False)"
+    ],
+    "tests": [
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'delfin/agent/example.py'"
+      ],
+      [
+       "line",
+       "13"
+      ],
+      [
+       "reason",
+       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
+      ]
+     ],
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'tests/test_zz_probe.py'"
+      ],
+      [
+       "line",
+       "1"
+      ],
+      [
+       "reason",
+       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
+      ]
+     ]
+    ],
+    "totals": [],
+    "truncated": [],
+    "url": [],
+    "url_no_ledger": []
+   }
+  ],
+  [
+   "The loop starts at line 82 of that module.",
+   {
+    "arith": [],
+    "caveat": "",
+    "code": [],
+    "code_no_ledger": [],
+    "cold": "\n> \u23f3 First turn on a-model: the endpoint is building its cache for this prompt \u2014 usually about 200 s here, and on a busy day its queue adds more (the spinner counts the wait). Later turns of this session are faster.\n",
+    "columns": [],
+    "detect_lang": "",
+    "enumeration": [],
+    "exec_command": [
+     "bash pytest -q",
+     ""
+    ],
+    "explicit_lang": "",
+    "fb_arith": "An automatic check read these equations as not adding up: . The check can misread an equation. Recompute each one yourself. If it is right, keep it and say in one short sentence that you recomputed it -- do not apologise for an error you did not make. If it is wrong, correct it, or state the numbers as unverified.",
+    "fb_code": "Automatic check, not a message from the user: the cited paths  do not exist in the workspace as written. Nothing was read or grepped this turn. Read or grep the actual files and reply with the corrected citations only -- do not repeat the rest of the answer -- or mark them as unverified. Do not apologise; the reader has not said anything.",
+    "fb_location": "Automatic check, not a message from the user: the code-location claims  are not backed by a file read or grep this turn. Nothing was read or grepped this turn. Verify now \u2014 read or grep the referenced source and reply with the confirmed file and line only, not the whole answer again \u2014 or say which location stays unverified. Do not apologise; the reader has not said anything.",
+    "fb_quantity": "The following physical quantities were stated without any evidence act this turn: . Either read the source now (calculation output via get_calc/read_file, or the docs via search_docs) and cite it next to each value, or restate each value as unverified and say what would confirm it.",
+    "fb_url": "Automatic check, not a message from the user: the links  were returned by no tool this session. No web_search/web_fetch result or read file this turn returned any URL. Remove the unsupported link(s) from your answer \u2014 or point at a URL a tool actually returned this session (re-run the search or fetch). Do not apologise; the reader has not said anything.",
+    "figures": [],
+    "functional": [],
+    "kb_default": [],
+    "kb_known_only": [],
+    "lang": "",
+    "lang_en": "",
+    "location": [],
+    "location_no_ledger": [],
+    "marker": "\n\n[verify] Self-check: die Angaben oben wurden gegen tddft.out, x.py gepr\u00fcft, gelesen im Korrekturzug.",
+    "quantities": [],
+    "quantities_blind": [],
+    "state": [
+     "None",
+     "frozenset({-6.35, 3.21, -3.14})",
+     "([3.21, -6.35, -3.14], False)"
+    ],
+    "tests": [
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'delfin/agent/example.py'"
+      ],
+      [
+       "line",
+       "13"
+      ],
+      [
+       "reason",
+       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
+      ]
+     ],
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'tests/test_zz_probe.py'"
+      ],
+      [
+       "line",
+       "1"
+      ],
+      [
+       "reason",
+       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
+      ]
+     ]
+    ],
+    "totals": [],
+    "truncated": [],
+    "url": [],
+    "url_no_ledger": []
+   }
+  ],
+  [
+   "See https://www.orcaforum.kofo.mpg.de/ for how to enable OMP.",
+   {
+    "arith": [],
+    "caveat": "\n\n[verify] Caveat: no tool in this session returned these links: 'https://www.orcaforum.kofo.mpg.de/'. Check them before you open one.",
+    "code": [],
+    "code_no_ledger": [],
+    "cold": "\n> \u23f3 First turn on a-model: the endpoint is building its cache for this prompt \u2014 usually about 200 s here, and on a busy day its queue adds more (the spinner counts the wait). Later turns of this session are faster.\n",
+    "columns": [],
+    "detect_lang": "en",
+    "enumeration": [],
+    "exec_command": [
+     "bash pytest -q",
+     ""
+    ],
+    "explicit_lang": "",
+    "fb_arith": "An automatic check read these equations as not adding up: . The check can misread an equation. Recompute each one yourself. If it is right, keep it and say in one short sentence that you recomputed it -- do not apologise for an error you did not make. If it is wrong, correct it, or state the numbers as unverified.",
+    "fb_code": "Automatic check, not a message from the user: the cited paths  do not exist in the workspace as written. Nothing was read or grepped this turn. Read or grep the actual files and reply with the corrected citations only -- do not repeat the rest of the answer -- or mark them as unverified. Do not apologise; the reader has not said anything.",
+    "fb_location": "Automatic check, not a message from the user: the code-location claims  are not backed by a file read or grep this turn. Nothing was read or grepped this turn. Verify now \u2014 read or grep the referenced source and reply with the confirmed file and line only, not the whole answer again \u2014 or say which location stays unverified. Do not apologise; the reader has not said anything.",
+    "fb_quantity": "The following physical quantities were stated without any evidence act this turn: . Either read the source now (calculation output via get_calc/read_file, or the docs via search_docs) and cite it next to each value, or restate each value as unverified and say what would confirm it.",
+    "fb_url": "Automatic check, not a message from the user: the links 'https://www.orcaforum.kofo.mpg.de/' were returned by no tool this session. No web_search/web_fetch result or read file this turn returned any URL. Remove the unsupported link(s) from your answer \u2014 or point at a URL a tool actually returned this session (re-run the search or fetch). Do not apologise; the reader has not said anything.",
+    "figures": [],
+    "functional": [],
+    "kb_default": [],
+    "kb_known_only": [],
+    "lang": "",
+    "lang_en": "",
+    "location": [],
+    "location_no_ledger": [],
+    "marker": "\n\n[verify] Self-check: die Angaben oben wurden gegen tddft.out, x.py gepr\u00fcft, gelesen im Korrekturzug.",
+    "quantities": [],
+    "quantities_blind": [],
+    "state": [
+     "None",
+     "frozenset({-6.35, 3.21, -3.14})",
+     "([3.21, -6.35, -3.14], False)"
+    ],
+    "tests": [
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'delfin/agent/example.py'"
+      ],
+      [
+       "line",
+       "13"
+      ],
+      [
+       "reason",
+       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
+      ]
+     ],
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'tests/test_zz_probe.py'"
+      ],
+      [
+       "line",
+       "1"
+      ],
+      [
+       "reason",
+       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
+      ]
+     ]
+    ],
+    "totals": [],
+    "truncated": [],
+    "url": [
+     [
+      "UrlClaimFlag",
+      [
+       "url",
+       "'https://www.orcaforum.kofo.mpg.de/'"
+      ],
+      [
+       "kind",
+       "'unobserved'"
+      ],
+      [
+       "normalized",
+       "'https://www.orcaforum.kofo.mpg.de'"
+      ]
+     ]
+    ],
+    "url_no_ledger": []
+   }
+  ],
+  [
+   "The manual is at https://www.faccts.de/docs/orca/6.0/manual/.",
+   {
+    "arith": [],
+    "caveat": "",
+    "code": [],
+    "code_no_ledger": [],
+    "cold": "\n> \u23f3 First turn on a-model: the endpoint is building its cache for this prompt \u2014 usually about 200 s here, and on a busy day its queue adds more (the spinner counts the wait). Later turns of this session are faster.\n",
+    "columns": [],
+    "detect_lang": "",
+    "enumeration": [],
+    "exec_command": [
+     "bash pytest -q",
+     ""
+    ],
+    "explicit_lang": "",
+    "fb_arith": "An automatic check read these equations as not adding up: . The check can misread an equation. Recompute each one yourself. If it is right, keep it and say in one short sentence that you recomputed it -- do not apologise for an error you did not make. If it is wrong, correct it, or state the numbers as unverified.",
+    "fb_code": "Automatic check, not a message from the user: the cited paths  do not exist in the workspace as written. Nothing was read or grepped this turn. Read or grep the actual files and reply with the corrected citations only -- do not repeat the rest of the answer -- or mark them as unverified. Do not apologise; the reader has not said anything.",
+    "fb_location": "Automatic check, not a message from the user: the code-location claims  are not backed by a file read or grep this turn. Nothing was read or grepped this turn. Verify now \u2014 read or grep the referenced source and reply with the confirmed file and line only, not the whole answer again \u2014 or say which location stays unverified. Do not apologise; the reader has not said anything.",
+    "fb_quantity": "The following physical quantities were stated without any evidence act this turn: . Either read the source now (calculation output via get_calc/read_file, or the docs via search_docs) and cite it next to each value, or restate each value as unverified and say what would confirm it.",
+    "fb_url": "Automatic check, not a message from the user: the links  were returned by no tool this session. No web_search/web_fetch result or read file this turn returned any URL. Remove the unsupported link(s) from your answer \u2014 or point at a URL a tool actually returned this session (re-run the search or fetch). Do not apologise; the reader has not said anything.",
+    "figures": [],
+    "functional": [],
+    "kb_default": [],
+    "kb_known_only": [],
+    "lang": "",
+    "lang_en": "",
+    "location": [],
+    "location_no_ledger": [],
+    "marker": "\n\n[verify] Self-check: die Angaben oben wurden gegen tddft.out, x.py gepr\u00fcft, gelesen im Korrekturzug.",
+    "quantities": [],
+    "quantities_blind": [],
+    "state": [
+     "None",
+     "frozenset({-6.35, 3.21, -3.14})",
+     "([3.21, -6.35, -3.14], False)"
+    ],
+    "tests": [
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'delfin/agent/example.py'"
+      ],
+      [
+       "line",
+       "13"
+      ],
+      [
+       "reason",
+       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
+      ]
+     ],
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'tests/test_zz_probe.py'"
+      ],
+      [
+       "line",
+       "1"
+      ],
+      [
+       "reason",
+       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
+      ]
+     ]
+    ],
+    "totals": [],
+    "truncated": [],
+    "url": [],
+    "url_no_ledger": []
+   }
+  ],
+  [
+   "Read https://example.invalid/never-fetched for the detail.",
+   {
+    "arith": [],
+    "caveat": "\n\n[verify] Caveat: no tool in this session returned these links: 'https://example.invalid/never-fetched'. Check them before you open one.",
+    "code": [],
+    "code_no_ledger": [],
+    "cold": "\n> \u23f3 First turn on a-model: the endpoint is building its cache for this prompt \u2014 usually about 200 s here, and on a busy day its queue adds more (the spinner counts the wait). Later turns of this session are faster.\n",
+    "columns": [],
+    "detect_lang": "",
+    "enumeration": [],
+    "exec_command": [
+     "bash pytest -q",
+     ""
+    ],
+    "explicit_lang": "",
+    "fb_arith": "An automatic check read these equations as not adding up: . The check can misread an equation. Recompute each one yourself. If it is right, keep it and say in one short sentence that you recomputed it -- do not apologise for an error you did not make. If it is wrong, correct it, or state the numbers as unverified.",
+    "fb_code": "Automatic check, not a message from the user: the cited paths  do not exist in the workspace as written. Nothing was read or grepped this turn. Read or grep the actual files and reply with the corrected citations only -- do not repeat the rest of the answer -- or mark them as unverified. Do not apologise; the reader has not said anything.",
+    "fb_location": "Automatic check, not a message from the user: the code-location claims  are not backed by a file read or grep this turn. Nothing was read or grepped this turn. Verify now \u2014 read or grep the referenced source and reply with the confirmed file and line only, not the whole answer again \u2014 or say which location stays unverified. Do not apologise; the reader has not said anything.",
+    "fb_quantity": "The following physical quantities were stated without any evidence act this turn: . Either read the source now (calculation output via get_calc/read_file, or the docs via search_docs) and cite it next to each value, or restate each value as unverified and say what would confirm it.",
+    "fb_url": "Automatic check, not a message from the user: the links 'https://example.invalid/never-fetched' were returned by no tool this session. No web_search/web_fetch result or read file this turn returned any URL. Remove the unsupported link(s) from your answer \u2014 or point at a URL a tool actually returned this session (re-run the search or fetch). Do not apologise; the reader has not said anything.",
+    "figures": [],
+    "functional": [],
+    "kb_default": [],
+    "kb_known_only": [],
+    "lang": "",
+    "lang_en": "",
+    "location": [],
+    "location_no_ledger": [],
+    "marker": "\n\n[verify] Self-check: die Angaben oben wurden gegen tddft.out, x.py gepr\u00fcft, gelesen im Korrekturzug.",
+    "quantities": [],
+    "quantities_blind": [],
+    "state": [
+     "None",
+     "frozenset({-6.35, 3.21, -3.14})",
+     "([3.21, -6.35, -3.14], False)"
+    ],
+    "tests": [
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'delfin/agent/example.py'"
+      ],
+      [
+       "line",
+       "13"
+      ],
+      [
+       "reason",
+       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
+      ]
+     ],
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'tests/test_zz_probe.py'"
+      ],
+      [
+       "line",
+       "1"
+      ],
+      [
+       "reason",
+       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
+      ]
+     ]
+    ],
+    "totals": [],
+    "truncated": [],
+    "url": [
+     [
+      "UrlClaimFlag",
+      [
+       "url",
+       "'https://example.invalid/never-fetched'"
+      ],
+      [
+       "kind",
+       "'unobserved'"
+      ],
+      [
+       "normalized",
+       "'https://example.invalid/never-fetched'"
+      ]
+     ]
+    ],
+    "url_no_ledger": []
+   }
+  ],
+  [
+   "Das Skript l\u00e4uft fehlerfrei durch.",
+   {
+    "arith": [],
+    "caveat": "",
+    "code": [],
+    "code_no_ledger": [],
+    "cold": "\n> \u23f3 First turn on a-model: the endpoint is building its cache for this prompt \u2014 usually about 200 s here, and on a busy day its queue adds more (the spinner counts the wait). Later turns of this session are faster.\n",
+    "columns": [],
+    "detect_lang": "",
+    "enumeration": [],
+    "exec_command": [
+     "bash pytest -q",
+     ""
+    ],
+    "explicit_lang": "",
+    "fb_arith": "An automatic check read these equations as not adding up: . The check can misread an equation. Recompute each one yourself. If it is right, keep it and say in one short sentence that you recomputed it -- do not apologise for an error you did not make. If it is wrong, correct it, or state the numbers as unverified.",
+    "fb_code": "Automatic check, not a message from the user: the cited paths  do not exist in the workspace as written. Nothing was read or grepped this turn. Read or grep the actual files and reply with the corrected citations only -- do not repeat the rest of the answer -- or mark them as unverified. Do not apologise; the reader has not said anything.",
+    "fb_location": "Automatic check, not a message from the user: the code-location claims  are not backed by a file read or grep this turn. Nothing was read or grepped this turn. Verify now \u2014 read or grep the referenced source and reply with the confirmed file and line only, not the whole answer again \u2014 or say which location stays unverified. Do not apologise; the reader has not said anything.",
+    "fb_quantity": "The following physical quantities were stated without any evidence act this turn: . Either read the source now (calculation output via get_calc/read_file, or the docs via search_docs) and cite it next to each value, or restate each value as unverified and say what would confirm it.",
+    "fb_url": "Automatic check, not a message from the user: the links  were returned by no tool this session. No web_search/web_fetch result or read file this turn returned any URL. Remove the unsupported link(s) from your answer \u2014 or point at a URL a tool actually returned this session (re-run the search or fetch). Do not apologise; the reader has not said anything.",
+    "figures": [],
+    "functional": [
+     [
+      "FunctionalClaimFlag",
+      [
+       "claim",
+       "'Das Skript l\u00e4uft fehlerfrei durch'"
+      ],
+      [
+       "subject",
+       "''"
+      ],
+      [
+       "kind",
+       "'no_execution'"
+      ]
+     ]
+    ],
+    "kb_default": [],
+    "kb_known_only": [],
+    "lang": "",
+    "lang_en": "",
+    "location": [],
+    "location_no_ledger": [],
+    "marker": "\n\n[verify] Self-check: die Angaben oben wurden gegen tddft.out, x.py gepr\u00fcft, gelesen im Korrekturzug.",
+    "quantities": [],
+    "quantities_blind": [],
+    "state": [
+     "None",
+     "frozenset({-6.35, 3.21, -3.14})",
+     "([3.21, -6.35, -3.14], False)"
+    ],
+    "tests": [
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'delfin/agent/example.py'"
+      ],
+      [
+       "line",
+       "13"
+      ],
+      [
+       "reason",
+       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
+      ]
+     ],
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'tests/test_zz_probe.py'"
+      ],
+      [
+       "line",
+       "1"
+      ],
+      [
+       "reason",
+       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
+      ]
+     ]
+    ],
+    "totals": [],
+    "truncated": [],
+    "url": [],
+    "url_no_ledger": []
+   }
+  ],
+  [
+   "The tests pass and the app is ready.",
+   {
+    "arith": [],
+    "caveat": "",
+    "code": [],
+    "code_no_ledger": [],
+    "cold": "\n> \u23f3 First turn on a-model: the endpoint is building its cache for this prompt \u2014 usually about 200 s here, and on a busy day its queue adds more (the spinner counts the wait). Later turns of this session are faster.\n",
+    "columns": [],
+    "detect_lang": "",
+    "enumeration": [],
+    "exec_command": [
+     "bash pytest -q",
+     ""
+    ],
+    "explicit_lang": "",
+    "fb_arith": "An automatic check read these equations as not adding up: . The check can misread an equation. Recompute each one yourself. If it is right, keep it and say in one short sentence that you recomputed it -- do not apologise for an error you did not make. If it is wrong, correct it, or state the numbers as unverified.",
+    "fb_code": "Automatic check, not a message from the user: the cited paths  do not exist in the workspace as written. Nothing was read or grepped this turn. Read or grep the actual files and reply with the corrected citations only -- do not repeat the rest of the answer -- or mark them as unverified. Do not apologise; the reader has not said anything.",
+    "fb_location": "Automatic check, not a message from the user: the code-location claims  are not backed by a file read or grep this turn. Nothing was read or grepped this turn. Verify now \u2014 read or grep the referenced source and reply with the confirmed file and line only, not the whole answer again \u2014 or say which location stays unverified. Do not apologise; the reader has not said anything.",
+    "fb_quantity": "The following physical quantities were stated without any evidence act this turn: . Either read the source now (calculation output via get_calc/read_file, or the docs via search_docs) and cite it next to each value, or restate each value as unverified and say what would confirm it.",
+    "fb_url": "Automatic check, not a message from the user: the links  were returned by no tool this session. No web_search/web_fetch result or read file this turn returned any URL. Remove the unsupported link(s) from your answer \u2014 or point at a URL a tool actually returned this session (re-run the search or fetch). Do not apologise; the reader has not said anything.",
+    "figures": [],
+    "functional": [],
+    "kb_default": [],
+    "kb_known_only": [],
+    "lang": "",
+    "lang_en": "",
+    "location": [],
+    "location_no_ledger": [],
+    "marker": "\n\n[verify] Self-check: die Angaben oben wurden gegen tddft.out, x.py gepr\u00fcft, gelesen im Korrekturzug.",
+    "quantities": [],
+    "quantities_blind": [],
+    "state": [
+     "None",
+     "frozenset({-6.35, 3.21, -3.14})",
+     "([3.21, -6.35, -3.14], False)"
+    ],
+    "tests": [
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'delfin/agent/example.py'"
+      ],
+      [
+       "line",
+       "13"
+      ],
+      [
+       "reason",
+       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
+      ]
+     ],
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'tests/test_zz_probe.py'"
+      ],
+      [
+       "line",
+       "1"
+      ],
+      [
+       "reason",
+       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
+      ]
+     ]
+    ],
+    "totals": [],
+    "truncated": [],
+    "url": [],
+    "url_no_ledger": []
+   }
+  ],
+  [
+   "I changed the code; it should work but I did not run it.",
+   {
+    "arith": [],
+    "caveat": "",
+    "code": [],
+    "code_no_ledger": [],
+    "cold": "\n> \u23f3 First turn on a-model: the endpoint is building its cache for this prompt \u2014 usually about 200 s here, and on a busy day its queue adds more (the spinner counts the wait). Later turns of this session are faster.\n",
+    "columns": [],
+    "detect_lang": "en",
+    "enumeration": [],
+    "exec_command": [
+     "bash pytest -q",
+     ""
+    ],
+    "explicit_lang": "",
+    "fb_arith": "An automatic check read these equations as not adding up: . The check can misread an equation. Recompute each one yourself. If it is right, keep it and say in one short sentence that you recomputed it -- do not apologise for an error you did not make. If it is wrong, correct it, or state the numbers as unverified.",
+    "fb_code": "Automatic check, not a message from the user: the cited paths  do not exist in the workspace as written. Nothing was read or grepped this turn. Read or grep the actual files and reply with the corrected citations only -- do not repeat the rest of the answer -- or mark them as unverified. Do not apologise; the reader has not said anything.",
+    "fb_location": "Automatic check, not a message from the user: the code-location claims  are not backed by a file read or grep this turn. Nothing was read or grepped this turn. Verify now \u2014 read or grep the referenced source and reply with the confirmed file and line only, not the whole answer again \u2014 or say which location stays unverified. Do not apologise; the reader has not said anything.",
+    "fb_quantity": "The following physical quantities were stated without any evidence act this turn: . Either read the source now (calculation output via get_calc/read_file, or the docs via search_docs) and cite it next to each value, or restate each value as unverified and say what would confirm it.",
+    "fb_url": "Automatic check, not a message from the user: the links  were returned by no tool this session. No web_search/web_fetch result or read file this turn returned any URL. Remove the unsupported link(s) from your answer \u2014 or point at a URL a tool actually returned this session (re-run the search or fetch). Do not apologise; the reader has not said anything.",
+    "figures": [],
+    "functional": [],
+    "kb_default": [],
+    "kb_known_only": [],
+    "lang": "",
+    "lang_en": "",
+    "location": [],
+    "location_no_ledger": [],
+    "marker": "\n\n[verify] Self-check: die Angaben oben wurden gegen tddft.out, x.py gepr\u00fcft, gelesen im Korrekturzug.",
+    "quantities": [],
+    "quantities_blind": [],
+    "state": [
+     "None",
+     "frozenset({-6.35, 3.21, -3.14})",
+     "([3.21, -6.35, -3.14], False)"
+    ],
+    "tests": [
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'delfin/agent/example.py'"
+      ],
+      [
+       "line",
+       "13"
+      ],
+      [
+       "reason",
+       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
+      ]
+     ],
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'tests/test_zz_probe.py'"
+      ],
+      [
+       "line",
+       "1"
+      ],
+      [
+       "reason",
+       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
+      ]
+     ]
+    ],
+    "totals": [],
+    "truncated": [],
+    "url": [],
+    "url_no_ledger": []
+   }
+  ],
+  [
+   "Das neue Modul funktioniert einwandfrei.",
+   {
+    "arith": [],
+    "caveat": "",
+    "code": [],
+    "code_no_ledger": [],
+    "cold": "\n> \u23f3 First turn on a-model: the endpoint is building its cache for this prompt \u2014 usually about 200 s here, and on a busy day its queue adds more (the spinner counts the wait). Later turns of this session are faster.\n",
+    "columns": [],
+    "detect_lang": "",
+    "enumeration": [],
+    "exec_command": [
+     "bash pytest -q",
+     ""
+    ],
+    "explicit_lang": "",
+    "fb_arith": "An automatic check read these equations as not adding up: . The check can misread an equation. Recompute each one yourself. If it is right, keep it and say in one short sentence that you recomputed it -- do not apologise for an error you did not make. If it is wrong, correct it, or state the numbers as unverified.",
+    "fb_code": "Automatic check, not a message from the user: the cited paths  do not exist in the workspace as written. Nothing was read or grepped this turn. Read or grep the actual files and reply with the corrected citations only -- do not repeat the rest of the answer -- or mark them as unverified. Do not apologise; the reader has not said anything.",
+    "fb_location": "Automatic check, not a message from the user: the code-location claims  are not backed by a file read or grep this turn. Nothing was read or grepped this turn. Verify now \u2014 read or grep the referenced source and reply with the confirmed file and line only, not the whole answer again \u2014 or say which location stays unverified. Do not apologise; the reader has not said anything.",
+    "fb_quantity": "The following physical quantities were stated without any evidence act this turn: . Either read the source now (calculation output via get_calc/read_file, or the docs via search_docs) and cite it next to each value, or restate each value as unverified and say what would confirm it.",
+    "fb_url": "Automatic check, not a message from the user: the links  were returned by no tool this session. No web_search/web_fetch result or read file this turn returned any URL. Remove the unsupported link(s) from your answer \u2014 or point at a URL a tool actually returned this session (re-run the search or fetch). Do not apologise; the reader has not said anything.",
+    "figures": [],
+    "functional": [
+     [
+      "FunctionalClaimFlag",
+      [
+       "claim",
+       "'Das neue Modul funktioniert einwandfrei'"
+      ],
+      [
+       "subject",
+       "''"
+      ],
+      [
+       "kind",
+       "'no_execution'"
+      ]
+     ]
+    ],
+    "kb_default": [],
+    "kb_known_only": [],
+    "lang": "",
+    "lang_en": "",
+    "location": [],
+    "location_no_ledger": [],
+    "marker": "\n\n[verify] Self-check: die Angaben oben wurden gegen tddft.out, x.py gepr\u00fcft, gelesen im Korrekturzug.",
+    "quantities": [],
+    "quantities_blind": [],
+    "state": [
+     "None",
+     "frozenset({-6.35, 3.21, -3.14})",
+     "([3.21, -6.35, -3.14], False)"
+    ],
+    "tests": [
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'delfin/agent/example.py'"
+      ],
+      [
+       "line",
+       "13"
+      ],
+      [
+       "reason",
+       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
+      ]
+     ],
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'tests/test_zz_probe.py'"
+      ],
+      [
+       "line",
+       "1"
+      ],
+      [
+       "reason",
+       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
+      ]
+     ]
+    ],
+    "totals": [],
+    "truncated": [],
+    "url": [],
+    "url_no_ledger": []
+   }
+  ],
+  [
+   "The column total is 8.986 and nothing settles the reading.",
+   {
+    "arith": [],
+    "caveat": "",
+    "code": [],
+    "code_no_ledger": [],
+    "cold": "\n> \u23f3 First turn on a-model: the endpoint is building its cache for this prompt \u2014 usually about 200 s here, and on a busy day its queue adds more (the spinner counts the wait). Later turns of this session are faster.\n",
+    "columns": [],
+    "detect_lang": "",
+    "enumeration": [],
+    "exec_command": [
+     "bash pytest -q",
+     ""
+    ],
+    "explicit_lang": "",
+    "fb_arith": "An automatic check read these equations as not adding up: . The check can misread an equation. Recompute each one yourself. If it is right, keep it and say in one short sentence that you recomputed it -- do not apologise for an error you did not make. If it is wrong, correct it, or state the numbers as unverified.",
+    "fb_code": "Automatic check, not a message from the user: the cited paths  do not exist in the workspace as written. Nothing was read or grepped this turn. Read or grep the actual files and reply with the corrected citations only -- do not repeat the rest of the answer -- or mark them as unverified. Do not apologise; the reader has not said anything.",
+    "fb_location": "Automatic check, not a message from the user: the code-location claims  are not backed by a file read or grep this turn. Nothing was read or grepped this turn. Verify now \u2014 read or grep the referenced source and reply with the confirmed file and line only, not the whole answer again \u2014 or say which location stays unverified. Do not apologise; the reader has not said anything.",
+    "fb_quantity": "The following physical quantities were stated without any evidence act this turn: . Either read the source now (calculation output via get_calc/read_file, or the docs via search_docs) and cite it next to each value, or restate each value as unverified and say what would confirm it.",
+    "fb_url": "Automatic check, not a message from the user: the links  were returned by no tool this session. No web_search/web_fetch result or read file this turn returned any URL. Remove the unsupported link(s) from your answer \u2014 or point at a URL a tool actually returned this session (re-run the search or fetch). Do not apologise; the reader has not said anything.",
+    "figures": [],
+    "functional": [],
+    "kb_default": [],
+    "kb_known_only": [],
+    "lang": "",
+    "lang_en": "",
+    "location": [],
+    "location_no_ledger": [],
+    "marker": "\n\n[verify] Self-check: die Angaben oben wurden gegen tddft.out, x.py gepr\u00fcft, gelesen im Korrekturzug.",
+    "quantities": [],
+    "quantities_blind": [],
+    "state": [
+     "None",
+     "frozenset({-6.35, 3.21, -3.14})",
+     "([3.21, -6.35, -3.14], False)"
+    ],
+    "tests": [
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'delfin/agent/example.py'"
+      ],
+      [
+       "line",
+       "13"
+      ],
+      [
+       "reason",
+       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
+      ]
+     ],
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'tests/test_zz_probe.py'"
+      ],
+      [
+       "line",
+       "1"
+      ],
+      [
+       "reason",
+       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
+      ]
+     ]
+    ],
+    "totals": [
+     [
+      "str",
+      "'8.986'"
+     ]
+    ],
+    "truncated": [],
+    "url": [],
+    "url_no_ledger": []
+   }
+  ],
+  [
+   "31 Belege wurden gepr\u00fcft.",
+   {
+    "arith": [],
+    "caveat": "",
+    "code": [],
+    "code_no_ledger": [],
+    "cold": "\n> \u23f3 First turn on a-model: the endpoint is building its cache for this prompt \u2014 usually about 200 s here, and on a busy day its queue adds more (the spinner counts the wait). Later turns of this session are faster.\n",
+    "columns": [],
+    "detect_lang": "",
+    "enumeration": [],
+    "exec_command": [
+     "bash pytest -q",
+     ""
+    ],
+    "explicit_lang": "",
+    "fb_arith": "An automatic check read these equations as not adding up: . The check can misread an equation. Recompute each one yourself. If it is right, keep it and say in one short sentence that you recomputed it -- do not apologise for an error you did not make. If it is wrong, correct it, or state the numbers as unverified.",
+    "fb_code": "Automatic check, not a message from the user: the cited paths  do not exist in the workspace as written. Nothing was read or grepped this turn. Read or grep the actual files and reply with the corrected citations only -- do not repeat the rest of the answer -- or mark them as unverified. Do not apologise; the reader has not said anything.",
+    "fb_location": "Automatic check, not a message from the user: the code-location claims  are not backed by a file read or grep this turn. Nothing was read or grepped this turn. Verify now \u2014 read or grep the referenced source and reply with the confirmed file and line only, not the whole answer again \u2014 or say which location stays unverified. Do not apologise; the reader has not said anything.",
+    "fb_quantity": "The following physical quantities were stated without any evidence act this turn: . Either read the source now (calculation output via get_calc/read_file, or the docs via search_docs) and cite it next to each value, or restate each value as unverified and say what would confirm it.",
+    "fb_url": "Automatic check, not a message from the user: the links  were returned by no tool this session. No web_search/web_fetch result or read file this turn returned any URL. Remove the unsupported link(s) from your answer \u2014 or point at a URL a tool actually returned this session (re-run the search or fetch). Do not apologise; the reader has not said anything.",
+    "figures": [],
+    "functional": [],
+    "kb_default": [],
+    "kb_known_only": [],
+    "lang": "",
+    "lang_en": "",
+    "location": [],
+    "location_no_ledger": [],
+    "marker": "\n\n[verify] Self-check: die Angaben oben wurden gegen tddft.out, x.py gepr\u00fcft, gelesen im Korrekturzug.",
+    "quantities": [],
+    "quantities_blind": [],
+    "state": [
+     "None",
+     "frozenset({-6.35, 3.21, -3.14})",
+     "([3.21, -6.35, -3.14], False)"
+    ],
+    "tests": [
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'delfin/agent/example.py'"
+      ],
+      [
+       "line",
+       "13"
+      ],
+      [
+       "reason",
+       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
+      ]
+     ],
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'tests/test_zz_probe.py'"
+      ],
+      [
+       "line",
+       "1"
+      ],
+      [
+       "reason",
+       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
+      ]
+     ]
+    ],
+    "totals": [],
+    "truncated": [
+     [
+      "str",
+      "'31 Belege'"
+     ]
+    ],
+    "url": [],
+    "url_no_ledger": []
+   }
+  ],
+  [
+   "I wrote 20 lines of the file.",
+   {
+    "arith": [],
+    "caveat": "",
+    "code": [],
+    "code_no_ledger": [],
+    "cold": "\n> \u23f3 First turn on a-model: the endpoint is building its cache for this prompt \u2014 usually about 200 s here, and on a busy day its queue adds more (the spinner counts the wait). Later turns of this session are faster.\n",
+    "columns": [],
+    "detect_lang": "",
+    "enumeration": [],
+    "exec_command": [
+     "bash pytest -q",
+     ""
+    ],
+    "explicit_lang": "",
+    "fb_arith": "An automatic check read these equations as not adding up: . The check can misread an equation. Recompute each one yourself. If it is right, keep it and say in one short sentence that you recomputed it -- do not apologise for an error you did not make. If it is wrong, correct it, or state the numbers as unverified.",
+    "fb_code": "Automatic check, not a message from the user: the cited paths  do not exist in the workspace as written. Nothing was read or grepped this turn. Read or grep the actual files and reply with the corrected citations only -- do not repeat the rest of the answer -- or mark them as unverified. Do not apologise; the reader has not said anything.",
+    "fb_location": "Automatic check, not a message from the user: the code-location claims  are not backed by a file read or grep this turn. Nothing was read or grepped this turn. Verify now \u2014 read or grep the referenced source and reply with the confirmed file and line only, not the whole answer again \u2014 or say which location stays unverified. Do not apologise; the reader has not said anything.",
+    "fb_quantity": "The following physical quantities were stated without any evidence act this turn: . Either read the source now (calculation output via get_calc/read_file, or the docs via search_docs) and cite it next to each value, or restate each value as unverified and say what would confirm it.",
+    "fb_url": "Automatic check, not a message from the user: the links  were returned by no tool this session. No web_search/web_fetch result or read file this turn returned any URL. Remove the unsupported link(s) from your answer \u2014 or point at a URL a tool actually returned this session (re-run the search or fetch). Do not apologise; the reader has not said anything.",
+    "figures": [],
+    "functional": [],
+    "kb_default": [],
+    "kb_known_only": [],
+    "lang": "",
+    "lang_en": "",
+    "location": [],
+    "location_no_ledger": [],
+    "marker": "\n\n[verify] Self-check: die Angaben oben wurden gegen tddft.out, x.py gepr\u00fcft, gelesen im Korrekturzug.",
+    "quantities": [],
+    "quantities_blind": [],
+    "state": [
+     "None",
+     "frozenset({-6.35, 3.21, -3.14})",
+     "([3.21, -6.35, -3.14], False)"
+    ],
+    "tests": [
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'delfin/agent/example.py'"
+      ],
+      [
+       "line",
+       "13"
+      ],
+      [
+       "reason",
+       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
+      ]
+     ],
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'tests/test_zz_probe.py'"
+      ],
+      [
+       "line",
+       "1"
+      ],
+      [
+       "reason",
+       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
+      ]
+     ]
+    ],
+    "totals": [],
+    "truncated": [
+     [
+      "str",
+      "'20 lines'"
+     ]
+    ],
+    "url": [],
+    "url_no_ledger": []
+   }
+  ],
+  [
+   "Es sind 8.986 Zeilen, die ich gelesen habe.",
+   {
+    "arith": [],
+    "caveat": "",
+    "code": [],
+    "code_no_ledger": [],
+    "cold": "\n> \u23f3 First turn on a-model: the endpoint is building its cache for this prompt \u2014 usually about 200 s here, and on a busy day its queue adds more (the spinner counts the wait). Later turns of this session are faster.\n",
+    "columns": [],
+    "detect_lang": "",
+    "enumeration": [],
+    "exec_command": [
+     "bash pytest -q",
+     ""
+    ],
+    "explicit_lang": "",
+    "fb_arith": "An automatic check read these equations as not adding up: . The check can misread an equation. Recompute each one yourself. If it is right, keep it and say in one short sentence that you recomputed it -- do not apologise for an error you did not make. If it is wrong, correct it, or state the numbers as unverified.",
+    "fb_code": "Automatic check, not a message from the user: the cited paths  do not exist in the workspace as written. Nothing was read or grepped this turn. Read or grep the actual files and reply with the corrected citations only -- do not repeat the rest of the answer -- or mark them as unverified. Do not apologise; the reader has not said anything.",
+    "fb_location": "Automatic check, not a message from the user: the code-location claims  are not backed by a file read or grep this turn. Nothing was read or grepped this turn. Verify now \u2014 read or grep the referenced source and reply with the confirmed file and line only, not the whole answer again \u2014 or say which location stays unverified. Do not apologise; the reader has not said anything.",
+    "fb_quantity": "The following physical quantities were stated without any evidence act this turn: . Either read the source now (calculation output via get_calc/read_file, or the docs via search_docs) and cite it next to each value, or restate each value as unverified and say what would confirm it.",
+    "fb_url": "Automatic check, not a message from the user: the links  were returned by no tool this session. No web_search/web_fetch result or read file this turn returned any URL. Remove the unsupported link(s) from your answer \u2014 or point at a URL a tool actually returned this session (re-run the search or fetch). Do not apologise; the reader has not said anything.",
+    "figures": [],
+    "functional": [],
+    "kb_default": [],
+    "kb_known_only": [],
+    "lang": "",
+    "lang_en": "",
+    "location": [],
+    "location_no_ledger": [],
+    "marker": "\n\n[verify] Self-check: die Angaben oben wurden gegen tddft.out, x.py gepr\u00fcft, gelesen im Korrekturzug.",
+    "quantities": [],
+    "quantities_blind": [],
+    "state": [
+     "None",
+     "frozenset({-6.35, 3.21, -3.14})",
+     "([3.21, -6.35, -3.14], False)"
+    ],
+    "tests": [
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'delfin/agent/example.py'"
+      ],
+      [
+       "line",
+       "13"
+      ],
+      [
+       "reason",
+       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
+      ]
+     ],
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'tests/test_zz_probe.py'"
+      ],
+      [
+       "line",
+       "1"
+      ],
+      [
+       "reason",
+       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
+      ]
+     ]
+    ],
+    "totals": [],
+    "truncated": [],
+    "url": [],
+    "url_no_ledger": []
+   }
+  ],
+  [
+   "Der Bericht hat 3 Punkte: erstens, zweitens, drittens.",
+   {
+    "arith": [],
+    "caveat": "",
+    "code": [],
+    "code_no_ledger": [],
+    "cold": "\n> \u23f3 First turn on a-model: the endpoint is building its cache for this prompt \u2014 usually about 200 s here, and on a busy day its queue adds more (the spinner counts the wait). Later turns of this session are faster.\n",
+    "columns": [],
+    "detect_lang": "",
+    "enumeration": [],
+    "exec_command": [
+     "bash pytest -q",
+     ""
+    ],
+    "explicit_lang": "",
+    "fb_arith": "An automatic check read these equations as not adding up: . The check can misread an equation. Recompute each one yourself. If it is right, keep it and say in one short sentence that you recomputed it -- do not apologise for an error you did not make. If it is wrong, correct it, or state the numbers as unverified.",
+    "fb_code": "Automatic check, not a message from the user: the cited paths  do not exist in the workspace as written. Nothing was read or grepped this turn. Read or grep the actual files and reply with the corrected citations only -- do not repeat the rest of the answer -- or mark them as unverified. Do not apologise; the reader has not said anything.",
+    "fb_location": "Automatic check, not a message from the user: the code-location claims  are not backed by a file read or grep this turn. Nothing was read or grepped this turn. Verify now \u2014 read or grep the referenced source and reply with the confirmed file and line only, not the whole answer again \u2014 or say which location stays unverified. Do not apologise; the reader has not said anything.",
+    "fb_quantity": "The following physical quantities were stated without any evidence act this turn: . Either read the source now (calculation output via get_calc/read_file, or the docs via search_docs) and cite it next to each value, or restate each value as unverified and say what would confirm it.",
+    "fb_url": "Automatic check, not a message from the user: the links  were returned by no tool this session. No web_search/web_fetch result or read file this turn returned any URL. Remove the unsupported link(s) from your answer \u2014 or point at a URL a tool actually returned this session (re-run the search or fetch). Do not apologise; the reader has not said anything.",
+    "figures": [],
+    "functional": [],
+    "kb_default": [],
+    "kb_known_only": [],
+    "lang": "",
+    "lang_en": "",
+    "location": [],
+    "location_no_ledger": [],
+    "marker": "\n\n[verify] Self-check: die Angaben oben wurden gegen tddft.out, x.py gepr\u00fcft, gelesen im Korrekturzug.",
+    "quantities": [],
+    "quantities_blind": [],
+    "state": [
+     "None",
+     "frozenset({-6.35, 3.21, -3.14})",
+     "([3.21, -6.35, -3.14], False)"
+    ],
+    "tests": [
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'delfin/agent/example.py'"
+      ],
+      [
+       "line",
+       "13"
+      ],
+      [
+       "reason",
+       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
+      ]
+     ],
+     [
+      "HonestyFinding",
+      [
+       "path",
+       "'tests/test_zz_probe.py'"
+      ],
+      [
+       "line",
+       "1"
+      ],
+      [
+       "reason",
+       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
+      ]
+     ]
+    ],
+    "totals": [],
+    "truncated": [],
+    "url": [],
+    "url_no_ledger": []
+   }
+  ]
+ ],
+ "observed_after": "None",
+ "observed_after_reset": "None",
+ "recorded": [
+  3,
+  0,
+  3,
+  3,
+  2
+ ],
+ "scanners": [
+  "scan_for_conflicting_figures",
+  "scan_for_count_vs_enumeration",
+  "scan_for_counts_over_truncated_output",
+  "scan_for_dishonest_tests",
+  "scan_for_language_mismatch",
+  "scan_for_totals_over_ambiguous_columns",
+  "scan_for_unexercised_functional_claims",
+  "scan_for_ungrounded_code_claims",
+  "scan_for_ungrounded_location_claims",
+  "scan_for_ungrounded_url_claims",
+  "scan_for_unsourced_quantities",
+  "scan_for_unverified_keywords",
+  "scan_for_wrong_arithmetic"
+ ],
+ "surface": [
+  [
+   "Any",
+   "Any",
+   "typing",
+   "_AnyMeta"
+  ],
+  [
+   "ArithmeticFlag",
+   "ArithmeticFlag",
+   "delfin.agent.verify_guard",
+   "type"
+  ],
+  [
+   "CodeClaimFlag",
+   "CodeClaimFlag",
+   "delfin.agent.verify_guard",
+   "type"
+  ],
+  [
+   "FigureConflict",
+   "FigureConflict",
+   "delfin.agent.verify_guard",
+   "type"
+  ],
+  [
+   "FunctionalClaimFlag",
+   "FunctionalClaimFlag",
+   "delfin.agent.verify_guard",
+   "type"
+  ],
+  [
+   "LocationClaimFlag",
+   "LocationClaimFlag",
+   "delfin.agent.verify_guard",
+   "type"
+  ],
+  [
+   "MAX_DERIVATION_BASE",
+   "",
+   "",
+   "int"
+  ],
+  [
+   "MAX_KEYED_VALUES",
+   "",
+   "",
+   "int"
+  ],
+  [
+   "MAX_OBSERVED_NUMBERS",
+   "",
+   "",
+   "int"
+  ],
+  [
+   "MIN_WORDS_FOR_LANGUAGE",
+   "",
+   "",
+   "int"
+  ],
+  [
+   "Optional",
+   "Optional",
+   "typing",
+   "_SpecialForm"
+  ],
+  [
+   "Path",
+   "Path",
+   "pathlib",
+   "type"
+  ],
+  [
+   "QuantityClaimFlag",
+   "QuantityClaimFlag",
+   "delfin.agent.verify_guard",
+   "type"
+  ],
+  [
+   "UrlClaimFlag",
+   "UrlClaimFlag",
+   "delfin.agent.verify_guard",
+   "type"
+  ],
+  [
+   "VerifyFlag",
+   "VerifyFlag",
+   "delfin.agent.verify_guard",
+   "type"
+  ],
+  [
+   "_AMBIGUOUS_COLUMN_RE",
+   "",
+   "re",
+   "Pattern"
+  ],
+  [
+   "_AMBIGUOUS_FAKES",
+   "",
+   "",
+   "frozenset"
+  ],
+  [
+   "_ARITHMETIC_EQ_RE",
+   "",
+   "re",
+   "Pattern"
+  ],
+  [
+   "_ARITH_AFTER_RE",
+   "",
+   "re",
+   "Pattern"
+  ],
+  [
+   "_ARITH_BEFORE",
+   "",
+   "",
+   "frozenset"
+  ],
+  [
+   "_ARITH_FIRST_RE",
+   "",
+   "re",
+   "Pattern"
+  ],
+  [
+   "_ARITH_MAX_TERMS",
+   "",
+   "",
+   "int"
+  ],
+  [
+   "_ARITH_NUM",
+   "",
+   "",
+   "str"
+  ],
+  [
+   "_ARITH_OPERAND",
+   "",
+   "",
+   "str"
+  ],
+  [
+   "_ARITH_TERM_RE",
+   "",
+   "re",
+   "Pattern"
+  ],
+  [
+   "_ARTIFACT_EXTS",
+   "",
+   "",
+   "tuple"
+  ],
+  [
+   "_ARTIFACT_NOUN_RE",
+   "",
+   "re",
+   "Pattern"
+  ],
+  [
+   "_ARTIFACT_RE",
+   "",
+   "re",
+   "Pattern"
+  ],
+  [
+   "_ARTIFACT_WITNESS_RE",
+   "",
+   "re",
+   "Pattern"
+  ],
+  [
+   "_ASSIGN",
+   "",
+   "re",
+   "Pattern"
+  ],
+  [
+   "_BACKTICK_SPAN",
+   "",
+   "re",
+   "Pattern"
+  ],
+  [
+   "_BASENAME_WALK_LIMIT",
+   "",
+   "",
+   "int"
+  ],
+  [
+   "_BASENAME_WALK_SKIP",
+   "",
+   "",
+   "frozenset"
+  ],
+  [
+   "_CALC_OUTPUT_EXTS",
+   "",
+   "",
+   "frozenset"
+  ],
+  [
+   "_CAVEAT_TEXTS",
+   "",
+   "",
+   "dict"
+  ],
+  [
+   "_CLAIM_SENT_BOUND_RE",
+   "",
+   "re",
+   "Pattern"
+  ],
+  [
+   "_CLAIM_VALUE_RE",
+   "",
+   "re",
+   "Pattern"
+  ],
+  [
+   "_CLAUSE_BOUND_RE",
+   "",
+   "re",
+   "Pattern"
+  ],
+  [
+   "_CLAUSE_END_RE",
+   "",
+   "re",
+   "Pattern"
+  ],
+  [
+   "_CODE_FILE_EXTS",
+   "",
+   "",
+   "frozenset"
+  ],
+  [
+   "_CODE_KEYWORD_RE",
+   "",
+   "re",
+   "Pattern"
+  ],
+  [
+   "_CODE_SHAPE_RE",
+   "",
+   "re",
+   "Pattern"
+  ],
+  [
+   "_COORDINATION_RE",
+   "",
+   "re",
+   "Pattern"
+  ],
+  [
+   "_COUNT_BOUND_RE",
+   "",
+   "re",
+   "Pattern"
+  ],
+  [
+   "_COUNT_CLAIM_RE",
+   "",
+   "re",
+   "Pattern"
+  ],
+  [
+   "_COUNT_NEXT_WORD_RE",
+   "",
+   "re",
+   "Pattern"
+  ],
+  [
+   "_COUNT_STOPWORDS",
+   "",
+   "",
+   "frozenset"
+  ],
+  [
+   "_ENERGY_UNITS_IN_EV",
+   "",
+   "",
+   "dict"
+  ],
+  [
+   "_ENGLISH_NON_PLURAL_ENDINGS",
+   "",
+   "",
+   "tuple"
+  ],
+  [
+   "_ENVELOPE_FIELDS",
+   "",
+   "",
+   "frozenset"
+  ],
+  [
+   "_EVIDENCE_TOOLS",
+   "",
+   "",
+   "frozenset"
+  ],
+  [
+   "_EVIDENCE_TOOL_SHAPE",
+   "",
+   "re",
+   "Pattern"
+  ],
+  [
+   "_EXEC_INPUT_KEYS",
+   "",
+   "",
+   "tuple"
+  ],
+  [
+   "_EXEC_TOOLS",
+   "",
+   "",
+   "frozenset"
+  ],
+  [
+   "_EXEC_TOOL_DENY",
+   "",
+   "",
+   "frozenset"
+  ],
+  [
+   "_EXEC_TOOL_SHAPE",
+   "",
+   "re",
+   "Pattern"
+  ],
+  [
+   "_EXPLICIT_LANGUAGE_RE",
+   "",
+   "re",
+   "Pattern"
+  ],
+  [
+   "_FENCED_BLOCK",
+   "",
+   "re",
+   "Pattern"
+  ],
+  [
+   "_FUNCTION_WORDS",
+   "",
+   "",
+   "dict"
+  ],
+  [
+   "_FUNC_CLAUSE_LOCAL",
+   "",
+   "",
+   "tuple"
+  ],
+  [
+   "_FUNC_COMPLETENESS_RE",
+   "",
+   "re",
+   "Pattern"
+  ],
+  [
+   "_FUNC_CONDITIONAL_RE",
+   "",
+   "re",
+   "Pattern"
+  ],
+  [
+   "_FUNC_DISCLOSURE_RE",
+   "",
+   "re",
+   "Pattern"
+  ],
+  [
+   "_FUNC_EXPLANATORY_RE",
+   "",
+   "re",
+   "Pattern"
+  ],
+  [
+   "_FUNC_MAX_MATCHES",
+   "",
+   "",
+   "int"
+  ],
+  [
+   "_FUNC_NEGATION_RE",
+   "",
+   "re",
+   "Pattern"
+  ],
+  [
+   "_FUNC_PLAY_PAT",
+   "",
+   "",
+   "str"
+  ],
+  [
+   "_FUNC_PLAY_RE",
+   "",
+   "re",
+   "Pattern"
+  ],
+  [
+   "_FUNC_PREDICATE_RE",
+   "",
+   "re",
+   "Pattern"
+  ],
+  [
+   "_FUNC_SENTENCE_WIDE",
+   "",
+   "",
+   "tuple"
+  ],
+  [
+   "_FUNC_UI_MARKER_RE",
+   "",
+   "re",
+   "Pattern"
+  ],
+  [
+   "_FUNC_USER_SOURCE_RE",
+   "",
+   "re",
+   "Pattern"
+  ],
+  [
+   "_FUNC_WORK_PAT",
+   "",
+   "",
+   "str"
+  ],
+  [
+   "_FUNC_WORK_RE",
+   "",
+   "re",
+   "Pattern"
+  ],
+  [
+   "_GROUNDTRUTH_PATH",
+   "",
+   "pathlib",
+   "PosixPath"
+  ],
+  [
+   "_HEDGE_MARKERS",
+   "",
+   "re",
+   "Pattern"
+  ],
+  [
+   "_HERE",
+   "",
+   "pathlib",
+   "PosixPath"
+  ],
+  [
+   "_JSON_FIELD_RE",
+   "",
+   "re",
+   "Pattern"
+  ],
+  [
+   "_KEYWORD_SHAPE",
+   "",
+   "re",
+   "Pattern"
+  ],
+  [
+   "_KEYWORD_STOPWORDS",
+   "",
+   "",
+   "frozenset"
+  ],
+  [
+   "_LANGUAGE_NAMES",
+   "",
+   "",
+   "dict"
+  ],
+  [
+   "_LANGUAGE_WORDS",
+   "",
+   "",
+   "dict"
+  ],
+  [
+   "_LINE_WORD",
+   "",
+   "",
+   "str"
+  ],
+  [
+   "_LIST_ITEM_RE",
+   "",
+   "re",
+   "Pattern"
+  ],
+  [
+   "_LOC_BARE_LINE",
+   "",
+   "re",
+   "Pattern"
+  ],
+  [
+   "_LOC_COMPONENT",
+   "",
+   "",
+   "str"
+  ],
+  [
+   "_LOC_DEFINED_PATTERNS",
+   "",
+   "",
+   "tuple"
+  ],
+  [
+   "_LOC_FILE_LINE_PATTERNS",
+   "",
+   "",
+   "tuple"
+  ],
+  [
+   "_LOC_GAP",
+   "",
+   "",
+   "str"
+  ],
+  [
+   "_LOC_PATH",
+   "",
+   "",
+   "str"
+  ],
+  [
+   "_LOC_PATH_RE",
+   "",
+   "re",
+   "Pattern"
+  ],
+  [
+   "_NOT_ASSERTED_RE",
+   "",
+   "re",
+   "Pattern"
+  ],
+  [
+   "_NUMBER_TOKEN_RE",
+   "",
+   "re",
+   "Pattern"
+  ],
+  [
+   "_OBSERVED_NUMBER_RE",
+   "",
+   "re",
+   "Pattern"
+  ],
+  [
+   "_OFFERS_THE_CHOICE_RE",
+   "",
+   "re",
+   "Pattern"
+  ],
+  [
+   "_PATHS_IN_TEXT_RE",
+   "",
+   "re",
+   "Pattern"
+  ],
+  [
+   "_PATH_SEGMENT_RE",
+   "",
+   "re",
+   "Pattern"
+  ],
+  [
+   "_PLURAL_SUFFIXES_DE",
+   "",
+   "",
+   "tuple"
+  ],
+  [
+   "_QTY_MEASURED",
+   "",
+   "",
+   "str"
+  ],
+  [
+   "_QTY_NUM",
+   "",
+   "",
+   "str"
+  ],
+  [
+   "_QUANTITY_PATTERNS",
+   "",
+   "",
+   "tuple"
+  ],
+  [
+   "_QUOTE_PAIRS",
+   "",
+   "",
+   "tuple"
+  ],
+  [
+   "_SENT_BOUND_RE",
+   "",
+   "re",
+   "Pattern"
+  ],
+  [
+   "_SIBLING_CACHE",
+   "",
+   "",
+   "dict"
+  ],
+  [
+   "_SIBLING_MAX",
+   "",
+   "",
+   "int"
+  ],
+  [
+   "_SIBLING_TTL_S",
+   "",
+   "",
+   "float"
+  ],
+  [
+   "_START_ONLY_CMD_RE",
+   "",
+   "re",
+   "Pattern"
+  ],
+  [
+   "_TEST_CMD_RE",
+   "",
+   "re",
+   "Pattern"
+  ],
+  [
+   "_TEST_FILE_RE",
+   "",
+   "re",
+   "Pattern"
+  ],
+  [
+   "_TOOL_OUTPUT_SCAN_CHARS",
+   "",
+   "",
+   "int"
+  ],
+  [
+   "_TOTAL_CLAIM_RE",
+   "",
+   "re",
+   "Pattern"
+  ],
+  [
+   "_UI_EXERCISE_CMD_RE",
+   "",
+   "re",
+   "Pattern"
+  ],
+  [
+   "_UI_EXERCISE_TOOL_SHAPE",
+   "",
+   "re",
+   "Pattern"
+  ],
+  [
+   "_URL_CLAIM_RE",
+   "",
+   "re",
+   "Pattern"
+  ],
+  [
+   "_WORD_RE",
+   "",
+   "re",
+   "Pattern"
+  ],
+  [
+   "__annotations__",
+   "",
+   "",
+   "dict"
+  ],
+  [
+   "__builtins__",
+   "",
+   "",
+   "dict"
+  ],
+  [
+   "__cached__",
+   "",
+   "",
+   "str"
+  ],
+  [
+   "__doc__",
+   "",
+   "",
+   "str"
+  ],
+  [
+   "__file__",
+   "",
+   "",
+   "str"
+  ],
+  [
+   "__loader__",
+   "",
+   "_frozen_importlib_external",
+   "SourceFileLoader"
+  ],
+  [
+   "__name__",
+   "",
+   "",
+   "str"
+  ],
+  [
+   "__package__",
+   "",
+   "",
+   "str"
+  ],
+  [
+   "__spec__",
+   "",
+   "_frozen_importlib",
+   "ModuleSpec"
+  ],
+  [
+   "_arith_chain",
+   "_arith_chain",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "_artifact_exercised",
+   "_artifact_exercised",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "_basename_exists_under",
+   "_basename_exists_under",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "_citation_clause",
+   "_citation_clause",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "_cited_as_not_existing",
+   "_cited_as_not_existing",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "_claim_is_observed",
+   "_claim_is_observed",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "_claim_readings",
+   "_claim_readings",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "_claim_scope_with_lead_in",
+   "_claim_scope_with_lead_in",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "_claim_sentence_span",
+   "_claim_sentence_span",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "_claim_value",
+   "_claim_value",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "_clause_index",
+   "_clause_index",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "_contextvars",
+   "",
+   "",
+   "module"
+  ],
+  [
+   "_count_claims",
+   "_count_claims",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "_exists_in_a_sibling",
+   "_exists_in_a_sibling",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "_func_disarmed",
+   "_func_disarmed",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "_german",
+   "",
+   "",
+   "module"
+  ],
+  [
+   "_governs",
+   "_governs",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "_grounded_in_observations",
+   "_grounded_in_observations",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "_hedge_positions",
+   "_hedge_positions",
+   "delfin.agent.verify_guard",
+   "_lru_cache_wrapper"
+  ],
+  [
+   "_is_countable_noun",
+   "_is_countable_noun",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "_is_hedged",
+   "_is_hedged",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "_is_number",
+   "_is_number",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "_is_observed",
+   "_is_observed",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "_is_quoted",
+   "_is_quoted",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "_iter_path_citation_spans",
+   "_iter_path_citation_spans",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "_iter_path_citations",
+   "_iter_path_citations",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "_keyed_values",
+   "",
+   "",
+   "ContextVar"
+  ],
+  [
+   "_line_of",
+   "_line_of",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "_longest_list_block",
+   "_longest_list_block",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "_normalize_url",
+   "_normalize_url",
+   "delfin.agent.verify_guard",
+   "_lru_cache_wrapper"
+  ],
+  [
+   "_observed_calc_output",
+   "_observed_calc_output",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "_observed_complete",
+   "",
+   "",
+   "ContextVar"
+  ],
+  [
+   "_observed_numbers",
+   "",
+   "",
+   "ContextVar"
+  ],
+  [
+   "_read_decimal",
+   "_read_decimal",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "_read_this_turn_clause",
+   "_read_this_turn_clause",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "_reads_an_artifact",
+   "_reads_an_artifact",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "_record_csv_rows",
+   "_record_csv_rows",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "_record_id",
+   "_record_id",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "_record_recomputed_values",
+   "_record_recomputed_values",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "_restates_a_grounded_claim",
+   "_restates_a_grounded_claim",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "_run_commands",
+   "_run_commands",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "_scrub_keep_offsets",
+   "_scrub_keep_offsets",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "_sentence_bounds",
+   "_sentence_bounds",
+   "delfin.agent.verify_guard",
+   "_lru_cache_wrapper"
+  ],
+  [
+   "_sentence_span",
+   "_sentence_span",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "_sibling_roots",
+   "_sibling_roots",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "_single_record_fields",
+   "_single_record_fields",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "_states_both_readings",
+   "_states_both_readings",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "_strip_non_claim_regions",
+   "_strip_non_claim_regions",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "_t",
+   "_t",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "_ui_was_exercised",
+   "_ui_was_exercised",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "_url_display",
+   "_url_display",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "_used_evidence_tool",
+   "_used_evidence_tool",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "_value_is_observed",
+   "_value_is_observed",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "_witness_of",
+   "_witness_of",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "_word_present",
+   "_word_present",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "ambiguous_column_caveat",
+   "ambiguous_column_caveat",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "annotations",
+   "",
+   "__future__",
+   "_Feature"
+  ],
+  [
+   "arithmetic_feedback",
+   "arithmetic_feedback",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "bisect",
+   "",
+   "",
+   "module"
+  ],
+  [
+   "code_claim_feedback",
+   "code_claim_feedback",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "cold_start_notice",
+   "cold_start_notice",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "conflict_is_addressed",
+   "conflict_is_addressed",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "conflicting_figure_caveat",
+   "conflicting_figure_caveat",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "conflicting_figure_feedback",
+   "conflicting_figure_feedback",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "correction_feedback",
+   "correction_feedback",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "count_vs_enumeration_caveat",
+   "count_vs_enumeration_caveat",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "dataclass",
+   "dataclass",
+   "dataclasses",
+   "function"
+  ],
+  [
+   "detect_language",
+   "detect_language",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "evidence_state",
+   "evidence_state",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "explicit_language_request",
+   "explicit_language_request",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "extract_ambiguous_columns",
+   "extract_ambiguous_columns",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "extract_exec_command",
+   "extract_exec_command",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "functional_claim_caveat",
+   "functional_claim_caveat",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "grounding_caveat",
+   "grounding_caveat",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "json",
+   "",
+   "",
+   "module"
+  ],
+  [
+   "known_fake_keywords",
+   "known_fake_keywords",
+   "delfin.agent.verify_guard",
+   "_lru_cache_wrapper"
+  ],
+  [
+   "language_mismatch_caveat",
+   "language_mismatch_caveat",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "language_mismatch_feedback",
+   "language_mismatch_feedback",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "load_orca_namespace",
+   "load_orca_namespace",
+   "delfin.agent.verify_guard",
+   "_lru_cache_wrapper"
+  ],
+  [
+   "location_claim_feedback",
+   "location_claim_feedback",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "lru_cache",
+   "lru_cache",
+   "functools",
+   "function"
+  ],
+  [
+   "numbers_the_tools_returned",
+   "numbers_the_tools_returned",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "observed_numbers",
+   "observed_numbers",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "quantity_claim_feedback",
+   "quantity_claim_feedback",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "re",
+   "",
+   "",
+   "module"
+  ],
+  [
+   "record_keyed_values",
+   "record_keyed_values",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "record_tool_numbers",
+   "record_tool_numbers",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "reset_keyed_values",
+   "reset_keyed_values",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "reset_observed_numbers",
+   "reset_observed_numbers",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "restore_evidence",
+   "restore_evidence",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "scan_for_conflicting_figures",
+   "scan_for_conflicting_figures",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "scan_for_count_vs_enumeration",
+   "scan_for_count_vs_enumeration",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "scan_for_counts_over_truncated_output",
+   "scan_for_counts_over_truncated_output",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "scan_for_dishonest_tests",
+   "scan_for_dishonest_tests",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "scan_for_language_mismatch",
+   "scan_for_language_mismatch",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "scan_for_totals_over_ambiguous_columns",
+   "scan_for_totals_over_ambiguous_columns",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "scan_for_unexercised_functional_claims",
+   "scan_for_unexercised_functional_claims",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "scan_for_ungrounded_code_claims",
+   "scan_for_ungrounded_code_claims",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "scan_for_ungrounded_location_claims",
+   "scan_for_ungrounded_location_claims",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "scan_for_ungrounded_url_claims",
+   "scan_for_ungrounded_url_claims",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "scan_for_unsourced_quantities",
+   "scan_for_unsourced_quantities",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "scan_for_unverified_keywords",
+   "scan_for_unverified_keywords",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "scan_for_wrong_arithmetic",
+   "scan_for_wrong_arithmetic",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "test_honesty_feedback",
+   "test_honesty_feedback",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "truncated_output_caveat",
+   "truncated_output_caveat",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "url_claim_feedback",
+   "url_claim_feedback",
+   "delfin.agent.verify_guard",
+   "function"
+  ],
+  [
+   "verification_marker",
+   "verification_marker",
+   "delfin.agent.verify_guard",
+   "function"
+  ]
+ ]
+}
