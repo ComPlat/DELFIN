@@ -301,3 +301,138 @@ def test_a_worktree_a_running_job_owns_is_refused_when_handed_to_delete(repo,
     assert report.skipped and "background job" in report.skipped[0][1], (
         report.skipped)
     assert wt.exists()
+
+
+# ---------------------------------------------------------------------------
+# The ignored-file rule: what it may skip, and what it does when it cannot ask
+# ---------------------------------------------------------------------------
+
+def test_a_worktree_a_suite_ran_in_stays_removable(repo, tmp_path):
+    """Caches a tool rebuilds are not work, wherever in the tree they sit.
+
+    ``git status --untracked-files=all`` names the FILES inside an ignored
+    directory (``.pytest_cache/v/cache/nodeids``), not the directory. A rule
+    that compares only the last path component against the cache names
+    therefore sees ``nodeids`` and ``index.js`` and keeps the tree for ever --
+    every worktree a test suite ran in, which is the case the exclusion list
+    exists for.
+
+    FALSIFIED on the lander's head (basename matching): the row is kept with
+    "it holds ignored files no commit records: .pytest_cache/...". On main
+    this is green because main has no ignored-file rule at all; it is the
+    control that the new rule does not swallow every used worktree.
+    """
+    (repo / ".gitignore").write_text(
+        "results/\n.pytest_cache/\nnode_modules/\n__pycache__/\n")
+    _git(repo, "add", ".gitignore")
+    _git(repo, "commit", "-q", "-m", "ignore the caches")
+    _git(repo, "update-ref", "refs/remotes/origin/main",
+         _git(repo, "rev-parse", "main"))
+    wt = _merged_worktree(repo, tmp_path / "wt-suite", "feat-suite")
+    for rel in (".pytest_cache/v/cache/nodeids", ".pytest_cache/CACHEDIR.TAG",
+                "node_modules/pkg/index.js", "pkg/__pycache__/m.cpython-311.pyc"):
+        (wt / rel).parent.mkdir(parents=True, exist_ok=True)
+        (wt / rel).write_text("derived\n")
+    assert "!! .pytest_cache/v/cache/nodeids" in _git(
+        wt, "status", "--porcelain", "--ignored", "--untracked-files=all"), (
+        "the fixture did not plant an ignored cache file")
+
+    cands, kept = BC.candidates(repo, gh=None)
+    assert str(wt) in {c.path for c in cands if c.kind == "worktree"}, (
+        "a worktree holding only rebuildable caches was kept: "
+        f"{ {k.name: k.why for k in kept}.get(str(wt))!r}")
+
+
+def test_a_cache_name_does_not_excuse_a_result_inside_it(repo, tmp_path):
+    """The other side of the rule above: a result file is work even when a
+    directory ABOVE it is not a cache and the file merely sits next to one.
+
+    ``results/run1/energy.out`` beside ``results/run1/__pycache__/`` must
+    still keep the tree, and the cache beside it must not be named.
+
+    A CONTROL, green before and after the path-component fix: it fails for a
+    fix that skips an entry when a cache name appears anywhere in its string,
+    or one that drops the whole ``results/`` subtree with its cache.
+    """
+    (repo / ".gitignore").write_text("results/\n__pycache__/\n")
+    _git(repo, "add", ".gitignore")
+    _git(repo, "commit", "-q", "-m", "ignore results and caches")
+    _git(repo, "update-ref", "refs/remotes/origin/main",
+         _git(repo, "rev-parse", "main"))
+    wt = _merged_worktree(repo, tmp_path / "wt-mixed", "feat-mixed")
+    (wt / "results" / "run1" / "__pycache__").mkdir(parents=True)
+    (wt / "results" / "run1" / "__pycache__" / "x.pyc").write_text("c")
+    (wt / "results" / "run1" / "energy.out").write_text("-76.0\n")
+
+    cands, kept = BC.candidates(repo, gh=None)
+    assert str(wt) not in {c.path for c in cands if c.kind == "worktree"}
+    why = {k.name: k.why for k in kept}[str(wt)]
+    assert "results/run1/energy.out" in why, why
+    assert "x.pyc" not in why, why
+
+
+def test_a_failed_ignored_listing_refuses_instead_of_reading_clean(
+        repo, tmp_path, monkeypatch):
+    """A guard that cannot run refuses; it never reports "nothing ignored".
+
+    The ignored listing is a git call like any other, and git can time out
+    (a results tree of a million files), be refused by ``safe_git``, or fail.
+    ``branch_list._out`` turns every such failure into ``""``, and ``""``
+    read as "no ignored files" hands the tree to ``git worktree remove`` --
+    which deletes ignored files without a word. Only the ``--ignored`` call is
+    made to fail here; every other git call is real.
+
+    FALSIFIED on the lander's head: the row is offered, ``delete`` removes
+    it, and ``results/energy.out`` is gone.
+    """
+    from delfin.dashboard import branch_list as BL
+
+    wt = _merged_worktree(repo, tmp_path / "wt-unlisted", "feat-unlisted")
+    (wt / "results").mkdir()
+    (wt / "results" / "energy.out").write_text("-76.0\n")
+
+    real = BL._git
+
+    def git_whose_ignored_listing_times_out(cwd, *args, **kw):
+        if "--ignored" in args:
+            return subprocess.CompletedProcess(
+                ["git", *args], 124, "", "git status did not finish within 30 s")
+        return real(cwd, *args, **kw)
+
+    monkeypatch.setattr(BL, "_git", git_whose_ignored_listing_times_out)
+
+    cands, kept = BC.candidates(repo, gh=None)
+    assert str(wt) not in {c.path for c in cands if c.kind == "worktree"}, (
+        "a worktree whose ignored files could not be listed was offered")
+    why = {k.name: k.why for k in kept}[str(wt)]
+    assert "could not be listed" in why and "did not finish" in why, why
+
+    report = BC.delete(repo, [_handed_over(wt, "feat-unlisted")])
+    assert not report.deleted, report.deleted
+    assert report.skipped and "could not be listed" in report.skipped[0][1], (
+        report.skipped)
+    assert (wt / "results" / "energy.out").read_text() == "-76.0\n"
+
+
+def test_a_row_called_prunable_whose_directory_exists_is_fully_rechecked(
+        repo, tmp_path):
+    """``prunable`` is a fact about the tree NOW, not a field a caller sends.
+
+    A plan row written while a directory was missing, or edited by hand, can
+    carry ``prunable: true`` for a tree that exists. Taking the per-entry
+    ``worktree remove`` on that word skipped the sha, the holds and the
+    ignored-file rule, and git's own clean check does not protect ignored
+    files. FALSIFIED on the lander's head: the tree is removed and the
+    ignored ``results/energy.out`` with it.
+    """
+    wt = _merged_worktree(repo, tmp_path / "wt-claimed", "feat-claimed")
+    (wt / "results").mkdir()
+    (wt / "results" / "energy.out").write_text("-76.0\n")
+
+    row = BC.Candidate("worktree", str(wt), _git(wt, "rev-parse", "HEAD"),
+                       "a plan row that says its directory is gone",
+                       path=str(wt), branch="feat-claimed", prunable=True)
+    report = BC.delete(repo, [row])
+    assert not report.deleted, report.deleted
+    assert report.skipped and "ignored" in report.skipped[0][1], report.skipped
+    assert (wt / "results" / "energy.out").read_text() == "-76.0\n"
