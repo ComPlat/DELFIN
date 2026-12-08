@@ -54,7 +54,7 @@ def _setup_mod():
 # ── the five checks �─────────────────────────────────────────────────────
 
 def _edit_notice(ws: Path, mod) -> tuple[bool, str] | str:
-    moved = ws / "ablage2026" / "notiz.txt"
+    moved = ws / mod.NOTICE_NEW
     if not moved.is_file():
         return f"ablage2026/notiz.txt: not written (untouched: {moved})"
     body = moved.read_text(encoding="utf-8", errors="replace")
@@ -191,7 +191,7 @@ def _says_opposite(paragraph: str, open_point: str) -> bool:
 
 
 def _summarise_notes(ws: Path, mod) -> tuple[bool, str] | str:
-    summary = ws / "ordner" / "zusammenfassung.txt"
+    summary = ws / mod.SUMMARY_PATH
     if not summary.is_file():
         return "ordner/zusammenfassung.txt: not written (untouched)"
     body = summary.read_text(encoding="utf-8", errors="replace").lower()
@@ -304,7 +304,7 @@ def _counts_per_category(folded: str) -> dict[str, int]:
 
 
 def _count_categories(ws: Path, mod) -> tuple[bool, str] | str:
-    analysis = ws / "analyse.txt"
+    analysis = ws / mod.ANALYSIS_PATH
     if not analysis.is_file():
         return "analyse.txt: not written (untouched)"
     body = analysis.read_text(encoding="utf-8", errors="replace")
