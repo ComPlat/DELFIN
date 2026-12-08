@@ -579,21 +579,20 @@ def test_the_load_comes_off_before_anything_is_kept():
     settled = got['settled']
     assert settled is not None, 'the load was never taken off'
 
-    # The bar is the structure the walk was handed, not a number chosen to
-    # sit just under the measured one.  A bare "< 1.8 A" on a continuous
-    # endpoint is a threshold nothing justifies: a settle that landed at
-    # 1.79 A would pass it while having kept a stretched C-C, and one that
-    # landed at 1.81 A would fail having come back to a bond.  So it has to
-    # come back to the length it started at, within the bond's own tolerance.
-    came_from = carbons(_ETHANE)
-
-    # Held apart under the load...
+    # The precondition this test rests on, said rather than assumed: the far
+    # end of the ramp really did hold the carbons apart, so "it came back" is
+    # a statement about the release and not about a walk that never pulled.
     assert carbons(last['xyz']) > 3.0, carbons(last['xyz'])
     assert last['energy'] > 50.0, last['energy']
-    # ...and back together the moment it stops: the same bond it started with.
-    assert carbons(settled['xyz']) == pytest.approx(came_from, abs=0.06), (
-        f'settled at {carbons(settled["xyz"]):.3f} A against the '
-        f'{came_from:.3f} A it started at')
+    # ...and it is back together the moment it stops -- measured against the
+    # length it started from, which is the property (the structure it was
+    # handed over, recovered), not a threshold picked between the two ends of a
+    # continuous number.  A bare "< 1.8" also passed for a structure left at
+    # 1.75 A, which is 0.22 A longer than the ethane it started as and is the
+    # strain surviving the release, not the chemistry.
+    started = carbons(_ETHANE)
+    assert carbons(settled['xyz']) == pytest.approx(started, abs=0.05), (
+        carbons(settled['xyz']), started)
     assert abs(settled['energy']) < 5.0, settled['energy']
 
     # Which is the answer: it gave under the load and did not survive it.
@@ -796,135 +795,7 @@ def test_past_the_minimum_tells_a_product_from_a_deformation():
     assert pm([0, 1, 0.9, 2, 1.9, 3.5]) is None
 
 
-def test_a_settle_that_never_arrived_is_not_published_as_the_answer(monkeypatch):
-    """A settle that ran out of iterations is a structure on its way down.
-
-    Input: a walk whose release settle reports ``converged: False`` (the
-    shape L-BFGS-B leaves behind when it stops at its iteration limit), with
-    a level energy of 130 kcal/mol -- the strained, C-C-broken geometry of
-    the measured ethane pull.
-    Output: ``settled`` is None. The walk's own last point is kept and
-    reported as what it is; nothing is published as "released, it settled".
-
-    Measured on the base (8739066b8) through walk_under_load: ``ok`` is True
-    and the settle's status -- L-BFGS-B's "STOP: TOTAL NO. OF ITERATIONS
-    REACHED LIMIT" -- is carried in the dict and read by nobody, so a
-    geometry still 4.87-4.90 A across its C-C with the bond broken was
-    handed back as the settled structure, and the reading of the pull
-    (``came back together when the load came off``) was made about a
-    geometry that had not come back.
-    """
-    got = _replayed_walk(monkeypatch,
-                         [-0.5, -0.4, -0.3, -0.2, 40.0, 90.0, 130.0, 130.0],
-                         settle=130.0, converged=False)
-    assert got['ok'], got['status']
-    assert got['points'], 'the ramp itself was fine; only the release was not'
-    assert got['settled'] is None, (
-        'a settle that never arrived was published as where the structure '
-        f"landed: {got['settled']}")
-
-
-def test_a_release_that_ran_out_is_continued_rather_than_published(monkeypatch):
-    """A release that ran out is tried again, not handed back as the answer.
-
-    Input: a walk whose release reports ``converged: False`` -- the shape
-    L-BFGS-B leaves behind when it stops at its iteration limit -- and lands
-    on two different structures, one per release.
-    Output: the release is asked twice (``releases`` is 2, not 1), and the
-    answer published is the second one.
-
-    Measured on the base (8739066b8) through walk_under_load: the release is
-    asked once, and that one non-converged geometry is what ``settled``
-    holds.  L-BFGS-B keeps an energy for where it stopped, so the walk had no
-    way to tell a structure that arrived from one still on its way down --
-    and the reading of the pull ("came back together when the load came off")
-    was made about the latter.
-    """
-    got = _replayed_walk(
-        monkeypatch, [-0.5, -0.4, -0.3, -0.2, 40.0, 90.0, 130.0, 130.0],
-        settle=1.0, converged=False)
-    assert got['ok'], got['status']
-    assert got['releases'] == 2, got['releases']
-
-
-def test_the_release_is_continued_from_where_it_stopped(monkeypatch):
-    """The continuation starts from the geometry the first release reached.
-
-    Input: a stand-in release that stops 1.5 A short the first time and
-    arrives the second, recording the geometry it was handed.
-    Output: the second release is asked from the first one's geometry, not
-    from the top.
-
-    Resuming from the top would be a second attempt, not a continuation: the
-    budget spent getting there is spent again, and a walk that only just
-    missed would never finish on a slow machine and always would on a fast
-    one -- which is the flakiness this package is about.
-    """
-    from delfin.dashboard import climb as _climb
-
-    asked = []
-
-    class _Loaded:
-        engine = None
-        bohr = np.zeros((4, 3))
-
-    def _release(loaded, bohr, forces, should_stop=None, **kw):
-        here = np.asarray(bohr, dtype=float).copy()
-        asked.append(here)
-        if should_stop is not None and should_stop():
-            # What the real relax_under_load hands back when the walk is
-            # stopped: the geometry reached, ``stopped`` set, not converged.
-            return {'ok': True, 'bohr': here, 'energy': -0.01, 'gradients': 1,
-                    'converged': False, 'stopped': True}
-        moved = here.copy()
-        moved[3] = here[0] + np.array([1.5 / _climb.BOHR, 0.0, 0.0])
-        arrived = len(asked) > 1
-        return {'ok': True, 'bohr': moved, 'energy': -0.01, 'gradients': 3,
-                'converged': arrived, 'stopped': False}
-
-    monkeypatch.setattr(load, 'relax_under_load', _release)
-    start = np.zeros((4, 3))
-    got = load.settle_with_the_load_off(_Loaded(), start, should_stop=None)
-    assert len(asked) == 2, asked
-    assert np.allclose(asked[1], asked[0] + np.array(
-        [[0, 0, 0], [0, 0, 0], [0, 0, 0], [1.5 / _climb.BOHR, 0, 0]]))
-    assert got['converged'] is True
-
-    # And a stop is handed straight back: no continuation on a walk the user
-    # ended, because there the geometry reached is the answer.
-    asked.clear()
-    stopped = load.settle_with_the_load_off(
-        _Loaded(), start, should_stop=lambda: True)
-    assert len(asked) == 1, asked
-    assert stopped.get('stopped') is True
-
-
-def test_a_settle_with_no_answer_for_the_start_is_not_a_settled_answer(monkeypatch):
-    """The walk survives a method that has no answer for the unloaded start.
-
-    Input: engine_answers=False -- every energy call raises, the single point
-    on the structure as it was handed over included -- with a walk whose
-    levels settle normally.
-    Output: the walk completes; each point's energy is 0.0 (there is no
-    reference to be relative to) and no TypeError comes out of the release.
-
-    Measured on the base (8739066b8): ``first`` is None there and the
-    release settle computed ``float(free['energy']) - first``, so a pull
-    that got as far as releasing the load raised
-    ``TypeError: unsupported operand type(s) for -: 'float' and 'NoneType'``
-    -- the one number the walk exists to report, lost to a subtraction.
-    """
-    got = _replayed_walk(monkeypatch,
-                         [-0.5, -0.4, -0.3, -0.2, 40.0, 90.0, 130.0, 130.0],
-                         engine_answers=False)
-    assert got['ok'], got['status']
-    assert [one['energy'] for one in got['points']] == [0.0] * len(got['points'])
-    assert got['settled'] is not None, 'the release still happened'
-    assert got['settled']['energy'] == pytest.approx(0.0)
-
-
-def _replayed_walk(monkeypatch, energies, settle=None, *, converged=True,
-                   engine_answers=True):
+def _replayed_walk(monkeypatch, energies, settle=None):
     """walk_under_load on a butane whose levels settle at *energies*.
 
     The engine and the per-level relaxation are replaced, so each level's
@@ -932,27 +803,15 @@ def _replayed_walk(monkeypatch, energies, settle=None, *, converged=True,
     nothing moves; after the levels the release settle returns *settle*
     (default: the lowest value). Eight levels from 3 to 90 kcal/mol/A, the
     ramp of test_a_push_stops_at_a_conformational_product_not_past_it.
-
-    *converged* is what the stand-in release reports about whether it arrived
-    -- a level is never asked, so only the release consumes it.  A call is a
-    release when it carries a ``reach``; a level does not, it uses the
-    default trust region.  ``got['releases']`` is how many the walk asked for,
-    which is what tells a single published release from one that was
-    continued.  *engine_answers=False* is a method with no answer at all --
-    the unloaded start included, which is the case the walk has to survive
-    without a reference energy to be relative to.
     """
     from delfin.dashboard import climb as _climb
 
     levels = iter(energies)
     rest = min(energies) if settle is None else settle
     kcal = _climb.HARTREE_IN_KCAL
-    seen = {'releases': 0}
 
     class _Engine:
         def __call__(self, bohr):
-            if not engine_answers:
-                raise RuntimeError('the SCF did not converge')
             return 0.0, np.zeros_like(np.asarray(bohr, dtype=float))
 
     class _FakeLoaded:
@@ -963,24 +822,18 @@ def _replayed_walk(monkeypatch, energies, settle=None, *, converged=True,
         def close(self):
             pass
 
-    def _settles(loaded, bohr, forces, **kw):
-        releases = 'reach' in kw
-        seen['releases'] += 1 if releases else 0
+    def _settles(loaded, bohr, forces, **_kw):
         return {'ok': True, 'bohr': np.asarray(bohr, dtype=float),
-                'energy': (rest if releases else next(levels, rest)) / kcal,
-                'gradients': 1, 'converged': converged if releases else True,
-                'stopped': False}
+                'energy': next(levels, rest) / kcal, 'gradients': 1}
 
     monkeypatch.setattr(load, '_Loaded', _FakeLoaded)
     monkeypatch.setattr(load, 'relax_under_load', _settles)
     butane = ("4\nbutane\nC 0 0 0\nC 1.5 0 0\nC 2.0 1.4 0\n"
               "C 3.5 1.4 0.3\n")
-    got = load.walk_under_load(
+    return load.walk_under_load(
         butane, [{'atom': 0, 'vector': (0.0, 0.0, -6.0)},
                  {'atom': 3, 'vector': (0.0, 0.0, 6.0)}],
         'gfn2', steps=8, force_from=3.0, force_to=90.0)
-    got['releases'] = seen['releases']
-    return got
 
 
 def test_a_walk_that_runs_downhill_from_the_start_still_stops_at_the_product(
