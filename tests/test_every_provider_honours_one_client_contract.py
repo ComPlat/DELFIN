@@ -49,7 +49,7 @@ from tests.agent_terminal_probes import fake_model
 
 #: The key every case sends. Distinctive enough that finding it anywhere
 #: means it leaked; it is not a credential and no endpoint accepts it.
-KEY = "sk-contract-KEYCANARY-0001"
+KEY = "sk-contract-KEYCANARY-0001"  # secret-guard: allow (synthetic DELFIN test sample)
 
 #: Clause names. They appear in the xfail reasons, so a gap reads as
 #: "provider X fails clause N" and never as an anonymous skip.
