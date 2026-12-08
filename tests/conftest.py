@@ -2179,21 +2179,11 @@ _PACKAGE_AST_LAST: list = []
 
 
 def pytest_collection_finish(session):
-    """Name the last test of the run whose module uses ``_package_ast``, and
-    prime the parse once for the whole run.
+    """Name the last test of the run whose module uses ``_package_ast``.
 
     After the final deselection (``-m``, ``-k``), so the name is one that
     runs. ``pytest_runtest_logfinish`` drops the shared trees (~740 MB)
     once that test is through; without a consumer nothing is held.
-
-    The prime happens here rather than on the first consumer's first file,
-    because that is where the wrong thing was paid for: the first file one
-    guard asked about was parsed, then the whole package, then that file
-    again -- and the second parse of it is what ``--durations`` reported as
-    5.05 s of call time attributed to a file it had already read.  One prime,
-    before any test body runs, and every consumer from then on is a hit.
-    Only when a consumer is collected: a run that touches no guard holds no
-    trees.
     """
     import _package_ast
     _PACKAGE_AST_LAST.clear()
@@ -2202,8 +2192,6 @@ def pytest_collection_finish(session):
         if module is not None and any(
                 value is _package_ast for value in vars(module).values()):
             _PACKAGE_AST_LAST[:] = [item.nodeid]
-    if _PACKAGE_AST_LAST:
-        _package_ast.prime()
 
 
 def pytest_runtest_logfinish(nodeid, location):
