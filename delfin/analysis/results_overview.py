@@ -27,7 +27,8 @@ import re
 import numpy as _np
 from typing import Any, Dict, List, Optional
 
-from delfin.atom_mapping import is_element_symbol
+from delfin.atom_mapping import (
+    atomic_mass, cov_radius, is_element_symbol, metal_symbols)
 from delfin.common.units import HARTREE_TO_KJ_MOL
 
 _LOG = logging.getLogger(__name__)
@@ -55,14 +56,19 @@ RSS_BOUND_DISTANCE = 2.0
 RSS_SHAPE_DISTANCES = (1.7, 1.8, 1.9, 2.1, 2.2, 2.3)
 
 # Metric ids offered in the dashboard tab.  Values are extracted lazily.
+# The stored potentials are already referenced: cli_calculations subtracts
+# E_ref (the solvent's absolute Fc+/Fc potential, config.get_E_ref) from
+# every E_ox/E_red, and the CLI report and the docx report print them as
+# "vs. Fc+/Fc".  The headers here name the same reference.
 METRICS: List[Dict[str, str]] = [
-    {"id": "redox_E_ox", "label": "Oxidation potential E_ox (V vs E_ref)"},
-    {"id": "redox_E_ox_2", "label": "Oxidation potential E_ox2 (V vs E_ref)"},
-    {"id": "redox_E_ox_3", "label": "Oxidation potential E_ox3 (V vs E_ref)"},
-    {"id": "redox_E_red", "label": "Reduction potential E_red (V vs E_ref)"},
-    {"id": "redox_E_red_2", "label": "Reduction potential E_red2 (V vs E_ref)"},
-    {"id": "redox_E_red_3", "label": "Reduction potential E_red3 (V vs E_ref)"},
-    {"id": "redox_E_ref", "label": "Reference potential E_ref (V)"},
+    {"id": "redox_E_ox", "label": "Oxidation potential E_ox (V vs Fc+/Fc)"},
+    {"id": "redox_E_ox_2", "label": "Oxidation potential E_ox2 (V vs Fc+/Fc)"},
+    {"id": "redox_E_ox_3", "label": "Oxidation potential E_ox3 (V vs Fc+/Fc)"},
+    {"id": "redox_E_red", "label": "Reduction potential E_red (V vs Fc+/Fc)"},
+    {"id": "redox_E_red_2", "label": "Reduction potential E_red2 (V vs Fc+/Fc)"},
+    {"id": "redox_E_red_3", "label": "Reduction potential E_red3 (V vs Fc+/Fc)"},
+    {"id": "redox_E_ref",
+     "label": "Reference potential E_ref (V, absolute)"},
     {"id": "redox_method", "label": "Redox method (m1/m2/m3 flags)"},
     {"id": "mult_ground", "label": "Multiplicity ground state (charge/mult bs)"},
     {"id": "mult_oxidized", "label": "Multiplicity oxidized (charge/mult bs)"},
@@ -181,40 +187,209 @@ def parse_rss_dat(calc_dir: str) -> List[tuple]:
     return points
 
 
-_SMILES_METALS = {
-    "Li", "Na", "K", "Rb", "Cs", "Be", "Mg", "Ca", "Sr", "Ba",
-    "Sc", "Ti", "V", "Cr", "Mn", "Fe", "Co", "Ni", "Cu", "Zn",
-    "Y", "Zr", "Nb", "Mo", "Tc", "Ru", "Rh", "Pd", "Ag", "Cd",
-    "La", "Hf", "Ta", "W", "Re", "Os", "Ir", "Pt", "Au", "Hg",
-    "Al", "Ga", "In", "Sn", "Pb", "Bi", "Ce", "Sm", "Eu", "Gd",
-}
-
-
-def _smiles_from_3d(calc_dir: str):
-    """Derive a kekulized SMILES from initial.xyz (metal-stripped).
+def _smiles_from_3d(calc_dir: str, charge: Optional[int] = None):
+    """Derive a SMILES from initial.xyz.
 
     Fallback for older calcs whose DELFIN_Data.json carries no
-    input.smiles (46 of 115 do).  The heavy+H graph minus metals is
-      built as an RDKit molecule with the XYZ coordinates as conformer,
-      then rdDetermineBonds assigns connectivity and orders; a short
-      charge sweep finds the fragment charge that admits a valid
-      ordering (proven on 106-138_106: charge -2 yields the fully
-      kekulized complex; 106-138_109 needs -3, 106-138_108..113 need
-      -2).  None if RDKit is absent or no ordering is valid for any
-      charge in the sweep.
+    input.smiles (46 of 115 do).  The atom list is handed to
+    :func:`_smiles_from_atoms`; ``charge`` is the structure's known total
+    charge (DELFIN_Data.json ``metadata.charge`` for initial.xyz), which
+    makes the SMILES net charge equal to it.  None if RDKit is absent or
+    no bond-order assignment is valid.
     """
     atoms = _parse_xyz(calc_dir)
     if not atoms:
         return None
-    return _smiles_from_atoms(atoms)
+    return _smiles_from_atoms(atoms, charge=charge)
 
 
-def _smiles_from_atoms(atoms):
+def _known_charge(value) -> Optional[int]:
+    """``value`` as a whole-number charge, or None (absent, bool, non-integer)."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    if isinstance(value, str):
+        try:
+            return int(value.strip())
+        except ValueError:
+            return None
+    return None
+
+
+def _metadata_charge(data: Optional[dict]) -> Optional[int]:
+    """Total charge of the initial structure from DELFIN_Data.json metadata."""
+    meta = (data or {}).get("metadata") if isinstance(data, dict) else None
+    if not isinstance(meta, dict):
+        return None
+    return _known_charge(meta.get("charge"))
+
+
+def _neighbour_map(sym, pos):
+    """Distance neighbours: ``d(i, j) <= 1.25 * (r_i + r_j)`` (covalent r).
+
+    One definition for the three SMILES derivations below, which each
+    carried their own copy of the loop.
+    """
+    cov = [_xyz_cov(s) for s in sym]
+    nb: Dict[int, List[int]] = {}
+    for i in range(len(sym)):
+        for j in range(i + 1, len(sym)):
+            d = float(_np.linalg.norm(pos[i] - pos[j]))
+            if d <= 1.25 * (cov[i] + cov[j]):
+                nb.setdefault(i, []).append(j)
+                nb.setdefault(j, []).append(i)
+    return nb
+
+
+def _set_metal_charges(mol, metal_idx, total: int) -> None:
+    """Spread ``total`` over the atoms ``metal_idx`` as formal charges.
+
+    Integer split; the first metals take the remainder, so the charges sum
+    to ``total`` exactly.  This is how a SMILES built from a ligand
+    assignment reaches the complex's known net charge: the ligand atoms
+    carry their own charges and the metal centres carry the rest.
+    """
+    if not metal_idx:
+        return
+    base, extra = divmod(int(total), len(metal_idx))
+    for k, idx in enumerate(metal_idx):
+        mol.GetAtomWithIdx(idx).SetFormalCharge(base + (1 if k < extra else 0))
+
+
+def _metal_free_smiles(sym, pos, charge: Optional[int] = None):
+    """SMILES with real bond orders for a metal-free atom list.
+
+    Connectivity and bond orders both come from ``rdDetermineBonds``; the
+    explicit hydrogens are folded into their heavy atoms afterwards.
+    Connectivity alone (the metal-kept fallback below) leaves every atom
+    under-valent, which RDKit writes as radicals: CO2 came out as
+    ``[O][C][O]`` and benzene as ``[H][C]1[C]([H])...``.
+
+    ``charge`` None: the first charge of 0, +1, -1, ... that admits a
+    valid assignment.  ``charge`` known: exactly that charge.  A radical
+    ion (an odd electron count, e.g. any ox/red stage of a closed-shell
+    molecule) has no closed-shell assignment at its own charge
+    (``DetermineBondOrders`` refuses it), so the closed-shell parent one
+    electron away (``charge + 1`` or ``charge - 1``) is assigned and one
+    of its multiple bonds is opened: one end becomes the radical, the
+    other carries the added (-1) or removed (+1) electron.  Benzene at
+    charge -1 is ``[CH]1C=CC=C[CH-]1``, CO2 at -1 is ``O=[C][O-]``.  Of
+    all openings the one whose text re-reads with exactly one unpaired
+    electron and the fewest bracket atoms is taken (then the shortest,
+    then the alphabetically first, so the choice is reproducible).  None when no assignment matches the known charge.
+    """
+    from rdkit import Chem
+    from rdkit.Chem import rdDetermineBonds
+
+    base = Chem.RWMol()
+    for s in sym:
+        base.AddAtom(Chem.Atom(s))
+    conf = Chem.Conformer(len(sym))
+    for i, p in enumerate(pos):
+        conf.SetAtomPosition(i, (float(p[0]), float(p[1]), float(p[2])))
+    base.AddConformer(conf)
+    rdDetermineBonds.DetermineConnectivity(base)
+    # Nitro N: three neighbours, two of them terminal O.  The assignment
+    # misses its N+ on push-pull chromophores (p-nitroaniline failed at
+    # every charge, off by one each time, measured on the archive's
+    # JOSA-2016 set); seeded with N+ it finds Nc1ccc([N+](=O)[O-])cc1.
+    nitro = [
+        a.GetIdx() for a in base.GetAtoms()
+        if a.GetSymbol() == "N" and a.GetDegree() == 3
+        and sum(1 for n in a.GetNeighbors()
+                if n.GetSymbol() == "O" and n.GetDegree() == 1) == 2]
+
+    def _assign(q):
+        trial = Chem.RWMol(base)
+        try:
+            rdDetermineBonds.DetermineBondOrders(trial, charge=q)
+            return trial
+        except Exception:  # noqa: BLE001 - retried with the nitro seed
+            if not nitro:
+                raise
+        trial = Chem.RWMol(base)
+        for idx in nitro:
+            trial.GetAtomWithIdx(idx).SetFormalCharge(1)
+        rdDetermineBonds.DetermineBondOrders(trial, charge=q)
+        return trial
+
+    def _text(mol):
+        return Chem.MolToSmiles(Chem.RemoveHs(mol))
+
+    charges = ((0, 1, -1, 2, -2, 3, -3, 4, -4) if charge is None
+               else (charge,))
+    for q in charges:
+        try:
+            return _text(_assign(q))
+        except Exception as exc:  # noqa: BLE001 - charge probe
+            _LOG.debug("DetermineBondOrders charge=%s failed: %s", q, exc)
+    if charge is None:
+        return None
+    best = None
+    for parent_q in (charge + 1, charge - 1):
+        try:
+            parent = _assign(parent_q)
+            Chem.Kekulize(parent, clearAromaticFlags=True)
+        except Exception:  # noqa: BLE001 - charge probe
+            continue
+        step = charge - parent_q  # -1: one electron added, +1: removed
+        for bond in parent.GetBonds():
+            lower = {Chem.BondType.DOUBLE: Chem.BondType.SINGLE,
+                     Chem.BondType.TRIPLE: Chem.BondType.DOUBLE}.get(
+                         bond.GetBondType())
+            if lower is None:
+                continue
+            ends = (bond.GetBeginAtomIdx(), bond.GetEndAtomIdx())
+            for rad, chg in (ends, ends[::-1]):
+                cand = Chem.RWMol(parent)
+                cand.GetBondBetweenAtoms(rad, chg).SetBondType(lower)
+                r_atom = cand.GetAtomWithIdx(rad)
+                r_atom.SetNumRadicalElectrons(
+                    r_atom.GetNumRadicalElectrons() + 1)
+                r_atom.SetNoImplicit(True)
+                c_atom = cand.GetAtomWithIdx(chg)
+                c_atom.SetFormalCharge(c_atom.GetFormalCharge() + step)
+                c_atom.SetNoImplicit(True)
+                try:
+                    Chem.SanitizeMol(cand)
+                    text = _text(cand)
+                except Exception:  # noqa: BLE001 - invalid valence
+                    continue
+                # A SMILES is read back with RDKit's default valences, so
+                # an opening whose text re-reads with more than the one
+                # unpaired electron (``[O+]`` on a single bond reads as
+                # three) is ranked behind every one that re-reads right.
+                back = Chem.MolFromSmiles(text)
+                unpaired = (sum(a.GetNumRadicalElectrons()
+                                for a in back.GetAtoms())
+                            if back is not None else 99)
+                score = (abs(unpaired - 1), text.count("["), len(text),
+                         text)
+                if best is None or score < best[0]:
+                    best = (score, text)
+    if best is not None:
+        return best[1]
+    return None
+
+
+def _smiles_from_atoms(atoms, charge: Optional[int] = None):
     """SMILES for one atom list [(symbol, x, y, z), ...].
 
     The body of :func:`_smiles_from_3d`, split out so a redox stage read
     from its own ``<stage>.inp`` can be derived the same way as
     initial.xyz.  ``None`` when RDKit is absent or no derivation works.
+
+    ``charge`` is the structure's known total charge (the ``* xyz q m``
+    line of the stage's ORCA input, DELFIN_Data.json metadata for
+    initial.xyz).  With it the SMILES net charge equals the complex
+    charge: the ligand atoms keep the charges of their bond-order
+    assignment and the metal centres carry the difference
+    (neutral Fe(py)2Cl2 is ``[Cl-]->[Fe+2]<-[Cl-]...``, not a net -2).
+    Without it the derivation is the charge-free one, and the net charge
+    is whatever the ligand assignment gives.
     """
     try:
         from rdkit import Chem
@@ -223,7 +398,19 @@ def _smiles_from_atoms(atoms):
         return None
     if not atoms:
         return None
+    charge = _known_charge(charge)
     sym = [a[0] for a in atoms]
+    pos = _np.array([[a[1], a[2], a[3]] for a in atoms], dtype=float)
+    metals = metal_symbols()
+    _metals = [i for i, s in enumerate(sym) if s in metals]
+    if not _metals:
+        # Metal-free: no coordination bond to protect, so the plain
+        # bond-order assignment applies to the whole molecule.
+        try:
+            return _metal_free_smiles(sym, pos, charge)
+        except Exception:  # noqa: BLE001 - RDKit refuses the geometry
+            return None
+    _nb = _neighbour_map(sym, pos)
     # --- metal-start derivation (preferred, readable SMILES) --------------
     # Metal KEPT, but the bond ORDERS are determined on the ligand graph
     # WITHOUT the Hs first and the H are stripped afterwards.  Doing it
@@ -233,76 +420,70 @@ def _smiles_from_atoms(atoms):
     # atoms their implicit hydrogens.  Measured on the same calc:
     # 33 -> 6 brackets, aromatic rings (c1ccnc...) intact, metal drawn.
     try:
-        _pos = _np.array([[a[1], a[2], a[3]] for a in atoms])
-        _cov = [_XYZ_COVALENT.get(s, _XYZ_COVALENT_DEFAULT) for s in sym]
-        _nb = {}
-        for _i in range(len(sym)):
-            for _j in range(_i + 1, len(sym)):
-                _d = float(_np.linalg.norm(_pos[_i] - _pos[_j]))
-                if _d <= 1.25 * (_cov[_i] + _cov[_j]):
-                    _nb.setdefault(_i, []).append(_j)
-                    _nb.setdefault(_j, []).append(_i)
-        _metals = [i for i, s in enumerate(sym) if s in _SMILES_METALS]
-        if _metals:
-            # ligand graph: heavy atoms + H, no metal
-            _keep = [i for i in range(len(sym)) if i not in _metals]
-            _rw = Chem.RWMol()
-            for _i in _keep:
-                _rw.AddAtom(Chem.Atom(sym[_i]))
-            _conf = Chem.Conformer(len(_keep))
-            for _k, _i in enumerate(_keep):
-                _conf.SetAtomPosition(
-                    _k, (float(_pos[_i][0]), float(_pos[_i][1]),
-                         float(_pos[_i][2])))
-            _rw.AddConformer(_conf)
-            _lig = None
-            _lig_score = None
-            for _ch in (0, -2, -1, 1, -3, 2, 3, -4, 4):
-                _t = Chem.RWMol(_rw)
-                try:
-                    rdDetermineBonds.DetermineConnectivity(_t)
-                    rdDetermineBonds.DetermineBondOrders(_t, charge=_ch)
-                except Exception:  # noqa: BLE001 - charge probe
-                    continue
-                # Score, do not take the first valid charge: the first
-                # one that parses is often chemically wrong (measured on
-                # 106-138_116: charge -2 gives [CH+][CH+][C+]..., 32
-                # bracketed atoms, while charge 0 gives the aromatic
-                # ligand, 0 brackets).  Fewer brackets = more implicit
-                # H = the reading a chemist expects.
-                try:
-                    _cand = Chem.RemoveHs(_t)
-                    _txt = Chem.MolToSmiles(_cand)
-                except Exception:  # noqa: BLE001
-                    continue
-                _score = (_txt.count("["), -len(_txt))
-                if _lig_score is None or _score < _lig_score:
-                    _lig, _lig_score = _t, _score
-                if _score[0] == 0:
-                    break  # nothing can beat a bracket-free ligand
-            if _lig is not None:
-                _lig = Chem.RemoveHs(_lig)
-                _comb = Chem.RWMol(_lig)
-                _heavy = [_i for _i in _keep if sym[_i] != "H"]
-                # EVERY metal, not only the first. The ligand graph above
-                # excludes all of them, so adding just `_metals[0]` back
-                # silently dropped the rest: a complex with two Zn centres
-                # came out with one metal and an orphaned ring, which is a
-                # different molecule rather than a cosmetic slip. Each metal
-                # is added with NoImplicit and its own coordination bonds as
-                # DATIVE, in the original atom order so the drawing is stable.
-                for _m in _metals:
-                    _mi = _comb.AddAtom(Chem.Atom(sym[_m]))
-                    _comb.GetAtomWithIdx(_mi).SetNoImplicit(True)
-                    for _j in _nb.get(_m, ()):
-                        if sym[_j] == "H":
-                            continue
-                        try:
-                            _tgt = _heavy.index(_j)
-                        except ValueError:
-                            continue  # ligand on a metal this graph dropped
-                        _comb.AddBond(_mi, _tgt, Chem.BondType.DATIVE)
-                return Chem.MolToSmiles(_comb.GetMol())
+        # ligand graph: heavy atoms + H, no metal
+        _keep = [i for i in range(len(sym)) if i not in _metals]
+        _rw = Chem.RWMol()
+        for _i in _keep:
+            _rw.AddAtom(Chem.Atom(sym[_i]))
+        _conf = Chem.Conformer(len(_keep))
+        for _k, _i in enumerate(_keep):
+            _conf.SetAtomPosition(
+                _k, (float(pos[_i][0]), float(pos[_i][1]),
+                     float(pos[_i][2])))
+        _rw.AddConformer(_conf)
+        _lig = None
+        _lig_q = 0
+        _lig_score = None
+        for _ch in (0, -2, -1, 1, -3, 2, 3, -4, 4):
+            _t = Chem.RWMol(_rw)
+            try:
+                rdDetermineBonds.DetermineConnectivity(_t)
+                rdDetermineBonds.DetermineBondOrders(_t, charge=_ch)
+            except Exception:  # noqa: BLE001 - charge probe
+                continue
+            # Score, do not take the first valid charge: the first
+            # one that parses is often chemically wrong (measured on
+            # 106-138_116: charge -2 gives [CH+][CH+][C+]..., 32
+            # bracketed atoms, while charge 0 gives the aromatic
+            # ligand, 0 brackets).  Fewer brackets = more implicit
+            # H = the reading a chemist expects.
+            try:
+                _cand = Chem.RemoveHs(_t)
+                _txt = Chem.MolToSmiles(_cand)
+            except Exception:  # noqa: BLE001
+                continue
+            _score = (_txt.count("["), -len(_txt))
+            if _lig_score is None or _score < _lig_score:
+                _lig, _lig_q, _lig_score = _t, _ch, _score
+            if _score[0] == 0:
+                break  # nothing can beat a bracket-free ligand
+        if _lig is not None:
+            _lig = Chem.RemoveHs(_lig)
+            _comb = Chem.RWMol(_lig)
+            _heavy = [_i for _i in _keep if sym[_i] != "H"]
+            # EVERY metal, not only the first. The ligand graph above
+            # excludes all of them, so adding just `_metals[0]` back
+            # silently dropped the rest: a complex with two Zn centres
+            # came out with one metal and an orphaned ring, which is a
+            # different molecule rather than a cosmetic slip. Each metal
+            # is added with NoImplicit and its own coordination bonds as
+            # DATIVE, in the original atom order so the drawing is stable.
+            _added = []
+            for _m in _metals:
+                _mi = _comb.AddAtom(Chem.Atom(sym[_m]))
+                _added.append(_mi)
+                _comb.GetAtomWithIdx(_mi).SetNoImplicit(True)
+                for _j in _nb.get(_m, ()):
+                    if sym[_j] == "H":
+                        continue
+                    try:
+                        _tgt = _heavy.index(_j)
+                    except ValueError:
+                        continue  # ligand on a metal this graph dropped
+                    _comb.AddBond(_mi, _tgt, Chem.BondType.DATIVE)
+            if charge is not None:
+                _set_metal_charges(_comb, _added, charge - _lig_q)
+            return Chem.MolToSmiles(_comb.GetMol())
     except Exception:
         pass  # exotic metal cases: fall through to the old variants
     # --- metal-KEPT derivation (legacy, bracketed style) ------------------
@@ -312,31 +493,25 @@ def _smiles_from_atoms(atoms):
     # NoImplicit, its coordination bonds as DATIVE, then connectivity
     # detection runs on the whole graph.  Kept as a fallback because it
     # accepts graphs where the ligand-only bond-order assignment fails.
+    # Every non-metal atom is neutral here, so a known charge sits on
+    # the metal centres.
     try:
-        pos_all = _np.array([[a[1], a[2], a[3]] for a in atoms])
-        cov_all = [_XYZ_COVALENT.get(s, _XYZ_COVALENT_DEFAULT) for s in sym]
-        nb_all = {}
-        for _i in range(len(sym)):
-            for _j in range(_i + 1, len(sym)):
-                _d = float(_np.linalg.norm(pos_all[_i] - pos_all[_j]))
-                if _d <= 1.25 * (cov_all[_i] + cov_all[_j]):
-                    nb_all.setdefault(_i, []).append(_j)
-                    nb_all.setdefault(_j, []).append(_i)
         rw_m = Chem.RWMol()
         for s in sym:
             atom_m = Chem.Atom(s)
-            if s in _SMILES_METALS:
+            if s in metals:
                 atom_m.SetNoImplicit(True)
             rw_m.AddAtom(atom_m)
         conf_m = Chem.Conformer(len(sym))
-        for i, (x, y, z) in enumerate(
-                [[a[1], a[2], a[3]] for a in atoms]):
-            conf_m.SetAtomPosition(i, (float(x), float(y), float(z)))
+        for i, p in enumerate(pos):
+            conf_m.SetAtomPosition(i, (float(p[0]), float(p[1]), float(p[2])))
         rw_m.AddConformer(conf_m)
-        for mi in [i for i, s in enumerate(sym) if s in _SMILES_METALS]:
-            for j in nb_all.get(mi, ()):
+        for mi in _metals:
+            for j in _nb.get(mi, ()):
                 if sym[j] != "H":
                     rw_m.AddBond(mi, j, Chem.BondType.DATIVE)
+        if charge is not None:
+            _set_metal_charges(rw_m, _metals, charge)
         rdDetermineBonds.DetermineConnectivity(rw_m, useHueckel=False)
         Chem.SanitizeMol(
             rw_m,
@@ -346,7 +521,7 @@ def _smiles_from_atoms(atoms):
     except Exception:
         pass  # exotic metal cases: fall through to the stripped variant
     # --- metal-stripped derivation (fallback) -----------------------------
-    keep = [i for i, s in enumerate(sym) if s not in _SMILES_METALS]
+    keep = [i for i, s in enumerate(sym) if s not in metals]
     if not keep:
         return None
     # Metal-bound O/N/S donors (thiolate, carboxylate O-, phenolate,
@@ -357,21 +532,13 @@ def _smiles_from_atoms(atoms):
     # with the seed, the lone pair stays on the donor).  A metal-bound
     # O/N counts only when it is NOT water (2 H) and not a plain amine
     # (H on the donor): those are neutral ligands.
-    pos = _np.array([[a[1], a[2], a[3]] for a in atoms])
-    nb3d = {}
-    cov3d = [_XYZ_COVALENT.get(s, _XYZ_COVALENT_DEFAULT) for s in sym]
-    for i in range(len(sym)):
-        for j in range(i + 1, len(sym)):
-            d = float(_np.linalg.norm(pos[i] - pos[j]))
-            if d <= 1.25 * (cov3d[i] + cov3d[j]):
-                nb3d.setdefault(i, []).append(j)
-                nb3d.setdefault(j, []).append(i)
+    nb3d = _nb
 
     def _is_chelate_donor(i):
         if sym[i] not in ("O", "S", "N"):
             return False
         nbs = nb3d.get(i, ())
-        if not any(sym[x] in _SMILES_METALS for x in nbs):
+        if not any(sym[x] in metals for x in nbs):
             return False
         n_h = sum(1 for x in nbs if sym[x] == "H")
         if n_h:
@@ -401,16 +568,24 @@ def _smiles_from_atoms(atoms):
                                  float(atoms[i][3])))
     mol.AddConformer(conf)
     base = -n_thiolate
-    for charge in [base + d for d in (0, 1, -1, 2, -2, 3, -3, 4, -4)]:
+    for frag_q in [base + d for d in (0, 1, -1, 2, -2, 3, -3, 4, -4)]:
         try:
             trial = Chem.RWMol(mol)
             rdDetermineBonds.DetermineConnectivity(trial)
-            rdDetermineBonds.DetermineBondOrders(trial, charge=charge)
-            return Chem.MolToSmiles(trial, kekuleSmiles=True)
+            rdDetermineBonds.DetermineBondOrders(trial, charge=frag_q)
         except Exception as exc:  # noqa: BLE001
             _LOG.debug("DetermineBondOrders charge=%s failed: %s",
-                       charge, exc)
+                       frag_q, exc)
             continue
+        if charge is not None:
+            # The stripped fragment is the ligand set alone; with a known
+            # charge the metals come back as separate ions carrying the
+            # difference, so the SMILES still names the whole complex.
+            ions = [trial.AddAtom(Chem.Atom(sym[m])) for m in _metals]
+            for idx in ions:
+                trial.GetAtomWithIdx(idx).SetNoImplicit(True)
+            _set_metal_charges(trial, ions, charge - frag_q)
+        return Chem.MolToSmiles(trial, kekuleSmiles=True)
     _LOG.warning("_smiles_from_3d: all charge attempts failed for a "
                  "fragment; returning None")
     return None
@@ -418,17 +593,15 @@ def _smiles_from_atoms(atoms):
 
 def get_smiles(calc_dir: str):
     """SMILES for a calc: DELFIN_Data.json ``input.smiles`` first, then
-    derived from the 3D structure (None only if neither works)."""
-    path = os.path.join(calc_dir, DELFIN_DATA_NAME)
-    try:
-        with open(path, "r", encoding="utf-8", errors="replace") as fh:
-            data = _json.load(fh)
-    except (OSError, _json.JSONDecodeError):
+    derived from the 3D structure at the metadata charge (None only if
+    neither works)."""
+    data = _load_delfin_data(calc_dir)
+    if not isinstance(data, dict):
         data = None
-    value = (data or {}).get("input", {}).get("smiles")
+    value = ((data or {}).get("input") or {}).get("smiles")
     if value:
         return str(value)
-    return _smiles_from_3d(calc_dir)
+    return _smiles_from_3d(calc_dir, charge=_metadata_charge(data))
 
 
 def _parse_smiles_keep_metals(smiles: str):
@@ -438,20 +611,24 @@ def _parse_smiles_keep_metals(smiles: str):
     ([Fe](C)(C)(pyridine) etc.); the fallback parses without
     sanitizing and then applies the sanitization steps a depiction
     needs, without the kekulization/aromaticity pass that rejects
-    open-shell metal graphs (same pattern as the agent-chat cards,
-    tab_agent._parse_smiles_keep_metals).  None only when even the
-    raw graph cannot be read.
+    open-shell metal graphs.  The one parser for structure drawings:
+    the agent-chat cards (``tab_agent``) import it from here.  None
+    only when even the raw graph cannot be read.
     """
     try:
-        from rdkit import Chem
+        from rdkit import Chem, RDLogger
     except ImportError:
         return None
-    mol = Chem.MolFromSmiles(smiles)
-    if mol is not None:
-        return mol
-    raw = Chem.MolFromSmiles(smiles, sanitize=False)
+    try:
+        mol = Chem.MolFromSmiles(smiles)
+        if mol is not None:
+            return mol
+        raw = Chem.MolFromSmiles(smiles, sanitize=False)
+    except Exception:  # noqa: BLE001 - a non-string or a parser crash
+        return None
     if raw is None:
         return None
+    RDLogger.DisableLog("rdApp.warning")
     try:
         Chem.SanitizeMol(
             raw,
@@ -459,9 +636,11 @@ def _parse_smiles_keep_metals(smiles: str):
                          ^ Chem.SanitizeFlags.SANITIZE_KEKULIZE
                          ^ Chem.SanitizeFlags.SANITIZE_SETAROMATICITY
                          ^ Chem.SanitizeFlags.SANITIZE_PROPERTIES))
-        return raw
-    except Exception:
-        return raw  # depiction tolerates an unsanitized graph
+    except Exception:  # noqa: BLE001
+        pass  # depiction tolerates an unsanitized graph
+    finally:
+        RDLogger.EnableLog("rdApp.warning")
+    return raw
 
 
 def smiles_svg_bytes(smiles: str, size: int = 260):
@@ -631,7 +810,21 @@ _XYZ_COVALENT = {
     "Pd": 1.39, "Ag": 1.45, "Sn": 1.39, "Pt": 1.36, "Au": 1.36,
     "Hg": 1.32, "Pb": 1.46,
 }
-_XYZ_COVALENT_DEFAULT = 1.20
+
+
+def _xyz_cov(symbol: str) -> float:
+    """Covalent radius for bond detection: the table above, else the
+    periodic table's (``atom_mapping.cov_radius``).
+
+    The table keeps the values the drawings were tuned with (Mn/Fe/Co are
+    the low-spin Cordero radii, not DELFIN's high-spin ones); an element it
+    does not list -- Ru, Ir, every lanthanide -- gets its real radius
+    instead of one flat 1.20 A, which left a Tb-N bond of 2.55 A unbonded.
+    """
+    radius = _XYZ_COVALENT.get(symbol)
+    return radius if radius is not None else cov_radius(symbol)
+
+
 #: A bond forms when d(i,j) <= BOND_FACTOR * (r_i + r_j).
 BOND_FACTOR = 1.15
 
@@ -696,17 +889,6 @@ def _parse_xyz(calc_dir: str):
     return atoms or None
 
 
-_XYZ_MASS = {
-    "H": 1.008, "He": 4.003, "Li": 6.94, "Be": 9.012, "B": 10.81,
-    "C": 12.011, "N": 14.007, "O": 15.999, "F": 18.998, "Ne": 20.18,
-    "Na": 22.99, "Mg": 24.305, "Al": 26.982, "Si": 28.085,
-    "P": 30.974, "S": 32.06, "Cl": 35.45, "K": 39.098, "Ca": 40.078,
-    "Ti": 47.867, "V": 50.942, "Cr": 51.996, "Mn": 54.938,
-    "Fe": 55.845, "Co": 58.933, "Ni": 58.693, "Cu": 63.546,
-    "Zn": 65.38, "Br": 79.904, "I": 126.904,
-}
-
-
 def _rotate_inertia(sym, pts):
     """Mass-weighted principal inertia rotation: largest cross-section on z.
 
@@ -727,7 +909,7 @@ def _rotate_inertia(sym, pts):
     import numpy
     pts = numpy.asarray(pts, dtype=float)
     pts = pts - pts.mean(axis=0)  # geometry centre is enough for orientation
-    weights = numpy.array([_XYZ_MASS.get(s, 12.011) for s in sym])
+    weights = numpy.array([atomic_mass(s) for s in sym])
     inertia = (pts * weights[:, None]).T @ pts
     _eigvals, eigvecs = numpy.linalg.eigh(inertia)
     if numpy.linalg.det(eigvecs) < 0:  # keep a right-handed frame
@@ -756,8 +938,7 @@ def _rotate_inertia(sym, pts):
     def _collinear_penalty(view):
         # 0 when no two metal bonds are near-collinear in projection;
         # grows as the smallest angle between two metal bonds shrinks.
-        met = set(_XYZ_MASS) - {"H", "B", "C", "N", "O", "F", "Si", "P",
-                                "S", "Cl", "Br", "I"}
+        met = metal_symbols()
         met_idx = [i for i, s in enumerate(sym) if s in met]
         if len(met_idx) == 0:
             return 0.0
@@ -827,7 +1008,7 @@ def initial_xyz_png_bytes(calc_dir: str, size: int = 320, show_h=True,
         return None
 
     # Bond detection: covalent radii sum x BOND_FACTOR (Cordero 2008).
-    cov = [_XYZ_COVALENT.get(s, _XYZ_COVALENT_DEFAULT) for s in sym]
+    cov = [_xyz_cov(s) for s in sym]
     bonds = _detect_bonds(sym, cov, rotated)
     if bond_orders is None:
         # First source: the calc's own SMILES (correct even for
@@ -884,8 +1065,7 @@ def initial_xyz_png_bytes(calc_dir: str, size: int = 320, show_h=True,
     # 109-112) both labels become unreadable.  Push each atom of a
     # colliding pair APART along its bond direction away from the
     # pair centre; only atoms that are actually labelled move.
-    _MET = set(_XYZ_MASS) - {"H", "B", "C", "N", "O", "F", "Si", "P",
-                             "S", "Cl", "Br", "I"}
+    _MET = metal_symbols()
     labelled = [k for k, s in enumerate(sym_vis) if s not in ("C",)]
     adj_vis = {}
     for i, j in bonds_vis:
@@ -1148,8 +1328,7 @@ def _rdkit_bond_orders(sym, bonds, positions):
         from rdkit.Chem import rdDetermineBonds
     except ImportError:
         return _infer_bond_orders(sym, bonds)
-    metal = set(_XYZ_MASS) - {"H", "B", "C", "N", "O", "F", "Si", "P",
-                              "S", "Cl", "Br", "I"}
+    metal = metal_symbols()
     keep = [i for i, s in enumerate(sym) if s not in metal]
     if len(keep) < 2:
         return _infer_bond_orders(sym, bonds)
@@ -1205,8 +1384,7 @@ def _rdkit_bond_orders(sym, bonds, positions):
     # therefore applies only when the N sits in a FIVE-membered ring
     # (pyrrole/pyrazolate).  Ring membership is decided on the heavy-
     # atom graph by walking 3 and 4 steps back to the N itself.
-    _METALS = set(_XYZ_MASS) - {"H", "B", "C", "N", "O", "F", "Si",
-                                "P", "S", "Cl", "Br", "I"}
+    _METALS = metal_symbols()
     _neigh = {}
     for a, b in bonds:
         _neigh.setdefault(a, []).append(b)
@@ -1269,8 +1447,7 @@ def _rdkit_bond_orders(sym, bonds, positions):
     # atom would become OVERVALENT in the full graph - its heavy-atom
     # degree there (metal bonds included) already reaches its normal
     # valence, so a double bond has no valence left to use.
-    _MET = set(_XYZ_MASS) - {"H", "B", "C", "N", "O", "F", "Si", "P",
-                             "S", "Cl", "Br", "I"}
+    _MET = metal_symbols()
     _VALENCE = {"C": 4, "N": 3, "O": 2, "S": 2, "P": 3, "Si": 4, "B": 3}
     _nb_full = {}
     for a, b in bonds:
@@ -1330,8 +1507,7 @@ def _pyrazolate_complete(sym, bonds, taken, matched):
     two doubles on its ring edges, neither on the N-N edge nor at the
     coordinated N.  ``matched`` is mutated in place and returned.
     """
-    metal = set(_XYZ_MASS) - {"H", "B", "C", "N", "O", "F", "Si", "P",
-                              "S", "Cl", "Br", "I"}
+    metal = metal_symbols()
     _nb_full = {}
     for a, b in bonds:
         _nb_full.setdefault(a, []).append(b)
@@ -1440,8 +1616,7 @@ def _infer_bond_orders(sym, bonds, rotated_pos=None):
     # Metal bonds are dative and do not consume organic valence: a
     # pyridine N coordinated to Fe still has its valence 3 available,
     # so the C=N of the ring is recognised again (same for fluorenyl).
-    _METAL = set(_XYZ_MASS) - {"H", "B", "C", "N", "O", "F", "Si",
-                               "P", "S", "Cl", "Br", "I"}
+    _METAL = metal_symbols()
     need = {}
     for i, s in enumerate(sym):
         v = _VALENCE.get(s)
@@ -1478,8 +1653,7 @@ def _infer_bond_orders(sym, bonds, rotated_pos=None):
     # Everything else (bridging single bonds, long C-N links) must NOT
     # be doubled even when both ends are one bond short - the greedy
     # all-pairs rule drew double lines everywhere (user report 406).
-    METAL = set(_XYZ_MASS) - {"H", "B", "C", "N", "O", "F", "Si",
-                              "P", "S", "Cl", "Br", "I"}
+    METAL = metal_symbols()
     # Chelate rings through the metal are coordination, not aromatic -
     # their bonds must never be doubled.
     rings = [r for r in _find_rings(sym, bonds)
@@ -1611,8 +1785,7 @@ def _render_skeleton(sym, rotated, bonds, size,
     # Metal-ligand bonds are drawn thinner and grey (user report 2026-11-21,
     # Aufgabe 5): they are dative bonds and must read as different from the
     # covalent ligand skeleton.
-    _MET = set(_XYZ_MASS) - {"H", "B", "C", "N", "O", "F", "Si", "P",
-                             "S", "Cl", "Br", "I"}
+    _MET = metal_symbols()
     for i, j in heavy_bonds:
         if tuple(sorted((i, j))) in _dbl:
             continue
@@ -1823,7 +1996,7 @@ def optimized_3d_png_bytes(calc_dir: str, size: int = 320, show_h=False,
         return None
     sym = [a[0] for a in atoms]
     pts = numpy.array([[a[1], a[2], a[3]] for a in atoms])
-    cov = [_XYZ_COVALENT.get(s, _XYZ_COVALENT_DEFAULT) for s in sym]
+    cov = [_xyz_cov(s) for s in sym]
     bonds = _detect_bonds(sym, cov, pts)
     try:
         view = optimize_view_direction(sym, pts, bonds)
@@ -2155,8 +2328,11 @@ def coordinates_page_lines(calc_dir: str) -> Optional[List[str]]:
 # the ``.inp`` and labelling it "optimised" published the starting structure
 # under the result's name. S0 is not a stage file: its geometry is
 # initial.xyz.
-_STATE_STAGES = ("ox_step_1", "ox_step_2", "ox_step_3",
-                 "red_step_1", "red_step_2", "red_step_3")
+#
+# The one list of stage names and their order: the dashboard's stage
+# selector and its export column order read it from here.
+REDOX_STAGES = ("ox_step_1", "ox_step_2", "ox_step_3",
+                "red_step_1", "red_step_2", "red_step_3")
 
 
 def _parse_xyz_file(path: str):
@@ -2248,7 +2424,7 @@ def orca_inp_charge(path: str) -> Optional[int]:
         if not (stripped.startswith("*") and "xyz" in stripped):
             continue
         for tok in stripped.split()[1:]:
-            if tok.lower() == "xyz":
+            if tok.lower() in ("xyz", "xyzfile"):
                 continue
             try:
                 return int(tok)
@@ -2263,7 +2439,8 @@ def state_geometries(calc_dir: str) -> List[Dict[str, str]]:
     One entry per stage with a readable geometry, in the order DELFIN
     numbers its states: ``S0`` (initial.xyz), then ``ox_step_1``,
     ``ox_step_2``, ``ox_step_3``, ``red_step_1``, ``red_step_2``,
-    ``red_step_3``. Each entry is ``{"stage", "xyz", "source", "label"}``:
+    ``red_step_3``. Each entry is ``{"stage", "xyz", "source", "label",
+    "charge"}``:
     the block in the same plain numeric text
     :func:`coordinates_page_lines` produces, so a reader can paste it
     straight into an ORCA input.
@@ -2276,20 +2453,29 @@ def state_geometries(calc_dir: str) -> List[Dict[str, str]]:
     cosmetic slip: for a relaxation that moves a bond by 0.2 A the two
     structures are different molecules at the same label.
 
+    ``charge`` is the total charge the stage was computed at: the
+    ``* xyz <charge> <mult>`` line of ``<stage>.inp`` (also when the
+    coordinates come from ``<stage>.xyz``), DELFIN_Data.json
+    ``metadata.charge`` for S0; None when neither says.  A SMILES derived
+    from the geometry needs it to carry the right net charge.
+
     Empty list when the folder holds neither initial.xyz nor a stage.
     """
-    entries: List[Dict[str, str]] = []
-    for stage in ("S0",) + _STATE_STAGES:
+    entries: List[Dict[str, Any]] = []
+    for stage in ("S0",) + REDOX_STAGES:
         atoms = None
         source = ""
         label = ""
+        charge = None
         if stage == "S0":
             # S0 has no stage file at all; initial.xyz IS its geometry.
             atoms = _parse_xyz(calc_dir)
             if atoms:
                 source = "initial.xyz"
                 label = "start geometry"
+                charge = _metadata_charge(_load_delfin_data(calc_dir))
         else:
+            charge = orca_inp_charge(os.path.join(calc_dir, stage + ".inp"))
             optimised = os.path.join(calc_dir, stage + ".xyz")
             atoms = _parse_xyz_file(optimised)
             if atoms:
@@ -2310,6 +2496,7 @@ def state_geometries(calc_dir: str) -> List[Dict[str, str]]:
                 for sym, x, y, z in atoms),
             "source": source,
             "label": label,
+            "charge": charge,
         })
     return entries
 
@@ -2415,6 +2602,33 @@ def _json_path_get(data: Any, path: str):
     return walk(data, path.split("."))
 
 
+#: Bytes a custom column reads from one file.  An ORCA output of a long
+#: run reaches hundreds of MB; the table builds every row in the kernel
+#: that serves the dashboard.
+CUSTOM_COLUMN_READ_BYTES = 64 * 1024 * 1024
+
+
+def _read_capped_text(path: str, cap: Optional[int] = None) -> str:
+    """Text of ``path``, at most ``cap`` bytes of it.
+
+    A file within the cap is read whole.  A larger one is read as its first
+    and last ``cap // 2`` bytes joined by a newline: "first" patterns live
+    at the head of an output and "last" ones (the final energy) at its
+    tail, and both survive, while a match that would span the cut is lost.
+    """
+    cap = CUSTOM_COLUMN_READ_BYTES if cap is None else int(cap)
+    with open(path, "rb") as fh:
+        size = os.fstat(fh.fileno()).st_size
+        if size <= cap:
+            raw = fh.read(cap)
+        else:
+            half = cap // 2
+            head = fh.read(half)
+            fh.seek(size - half)
+            raw = head + b"\n" + fh.read(half)
+    return raw.decode("utf-8", errors="replace")
+
+
 def extract_custom(calc_dir: str, columns: List[Dict[str, Any]]) -> Dict[str, Any]:
     """User-defined columns, semantics from the calculations-browser
     table panel: {id, label, file, type: text|regex|jsonpath,
@@ -2442,9 +2656,7 @@ def extract_custom(calc_dir: str, columns: List[Dict[str, Any]]) -> Dict[str, An
             else:
                 target = os.path.join(calc_dir, str(col.get("file") or ""))
                 if os.path.isfile(target):
-                    with open(target, "r", encoding="utf-8",
-                              errors="replace") as fh:
-                        content = fh.read()
+                    content = _read_capped_text(target)
                     if ftype == "regex":
                         matches = re.findall(str(pattern or ""), content)
                         if matches:

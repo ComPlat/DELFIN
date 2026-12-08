@@ -160,7 +160,7 @@ def audit_calc(calc_dir):
     sym = [a[0] for a in atoms]
     pts = np.array([[a[1], a[2], a[3]] for a in atoms])
     rot = ro._rotate_inertia(sym, pts)
-    cov = [ro._XYZ_COVALENT.get(s, ro._XYZ_COVALENT_DEFAULT) for s in sym]
+    cov = [ro._xyz_cov(s) for s in sym]
     bonds = ro._detect_bonds(sym, cov, rot)
     if not bonds:
         return [("SKIP", "no bonds")]

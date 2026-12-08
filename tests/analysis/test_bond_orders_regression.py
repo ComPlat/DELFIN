@@ -16,15 +16,14 @@ import numpy as np
 import pytest
 
 from delfin.analysis.results_overview import (
-    _detect_bonds, _rdkit_bond_orders, _XYZ_COVALENT,
-    _XYZ_COVALENT_DEFAULT, _rotate_inertia)
+    _detect_bonds, _rdkit_bond_orders, _rotate_inertia, _xyz_cov)
 
 
 def _build(sym, coords):
     """Return (bonds, positions) for the given xyz list."""
     pos = np.array(coords, dtype=float)
     rotated = _rotate_inertia(sym, pos)
-    cov = [_XYZ_COVALENT.get(s, _XYZ_COVALENT_DEFAULT) for s in sym]
+    cov = [_xyz_cov(s) for s in sym]
     return _detect_bonds(sym, cov, rotated), rotated
 
 
@@ -134,7 +133,7 @@ def _orders_for(name):
     sym = [a[0] for a in atoms]
     pts = np.array([[a[1], a[2], a[3]] for a in atoms])
     rot = ro._rotate_inertia(sym, pts)
-    cov = [ro._XYZ_COVALENT.get(s, ro._XYZ_COVALENT_DEFAULT) for s in sym]
+    cov = [ro._xyz_cov(s) for s in sym]
     bonds = ro._detect_bonds(sym, cov, rot)
     return sym, bonds, smiles_bond_orders(sym, bonds, cd)
 
@@ -204,7 +203,7 @@ def test_nitro_formal_charges_rendered():
     atoms = ro._parse_xyz(cd)
     pts = np.array([[a[1], a[2], a[3]] for a in atoms])
     rot = ro._rotate_inertia(sym, pts)
-    cov = [ro._XYZ_COVALENT.get(s, ro._XYZ_COVALENT_DEFAULT) for s in sym]
+    cov = [ro._xyz_cov(s) for s in sym]
     bonds = ro._detect_bonds(sym, cov, rot)
     from delfin.analysis._smiles_orders import smiles_bond_orders
     bo = smiles_bond_orders(sym, bonds, cd)

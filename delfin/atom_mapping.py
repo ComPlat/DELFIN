@@ -182,6 +182,41 @@ def is_metal(symbol: str) -> bool:
     return symbol.strip().capitalize() not in _NON_METALS
 
 
+_METAL_SYMBOLS: frozenset | None = None
+
+
+def metal_symbols() -> frozenset:
+    """Every element symbol :func:`is_metal` accepts, built once.
+
+    The set form of the same rule, for code that tests membership many
+    times (``s in metals``): lanthanides, actinides and the 4d/5d metals
+    are in it because the rule is by category, not by a curated list.
+    """
+    global _METAL_SYMBOLS
+    if _METAL_SYMBOLS is None:
+        _METAL_SYMBOLS = frozenset(
+            s for s in _element_symbol_set() if is_metal(s))
+    return _METAL_SYMBOLS
+
+
+_MASS_CACHE: dict = {}
+
+
+def atomic_mass(symbol: str) -> float:
+    """Standard atomic weight (u) of an element symbol, from RDKit's table.
+
+    12.011 (carbon) for a label the table does not know, the value the
+    mass-weighted orientation code used before for any unlisted element.
+    """
+    sym = symbol.strip().capitalize()
+    if sym not in _MASS_CACHE:
+        mass = 0.0
+        if sym in _element_symbol_set():
+            mass = float(_periodic_table().GetAtomicWeight(sym))
+        _MASS_CACHE[sym] = mass if mass > 0.0 else 12.011
+    return _MASS_CACHE[sym]
+
+
 # ---------------------------------------------------------------------------
 # XYZ I/O (small, self-contained -- keeps the CLI usable standalone)
 # ---------------------------------------------------------------------------
