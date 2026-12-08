@@ -129,7 +129,8 @@ def test_a_command_with_a_plain_space_is_still_classified_outward():
     ordinary-spelling verdict is asserted through the classifier, which is
     the thing that must hold on both.
     """
-    from delfin.agent import auto_guard, terminal_confirm as tc
+    from delfin.agent import auto_guard
+    from delfin.agent import terminal_confirm as tc
     from delfin.agent.service import approvals
 
     broker = approvals.ProtocolBroker(emit=lambda **_: None)
@@ -153,7 +154,8 @@ def test_a_classifier_that_raises_is_read_as_outward(monkeypatch):
 
     Red on the base: there is no ``_is_outward`` there.
     """
-    from delfin.agent import auto_guard, terminal_confirm as tc
+    from delfin.agent import auto_guard
+    from delfin.agent import terminal_confirm as tc
     from delfin.agent.service import approvals
 
     def boom(tool, args):

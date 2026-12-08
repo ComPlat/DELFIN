@@ -38,7 +38,6 @@ from delfin.agent import cli_approve as ca
 from delfin.agent import repl_render as rr
 from delfin.agent import terminal_confirm as tc
 
-
 SECOND = "echo second-line"
 SPELLINGS = {
     "newline": "true\n" + SECOND,
