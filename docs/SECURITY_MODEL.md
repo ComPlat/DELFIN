@@ -704,10 +704,18 @@ under either of them alone can listen on the host's interfaces.
   compound DX-4471 from Novartis` loses `Novartis`). A question with none of
   those shapes is sent word for word.
 
-  The listed shapes are: an absolute, relative, `./` or `file://` path; a
+  The listed shapes are: a path -- one with a root (`/`, `~/`, `./`,
+  `file://`, `C:\`), more than one directory, or a part that carries a dot,
+  an underscore or an identifier shape (`work/DX4471`, `data/run1`); a
+  single slash between ordinary words is notation and travels (`B3LYP/6-31G(d)`,
+  `MeOH/H2O`, `def2/J`), and so does a bare `scratch/opt`, which no shape
+  tells apart from it; a
   token ending in a file extension (a run's `.inp`, a compound's
-  `.out`); a host name, an IP address or a compute-node name
-  (`hpc01.university.edu`, a dotted-quad or IPv6 address, `cluster-node07`); the account name
+  `.out`) other than a file every project has (setup.py,
+  pyproject.toml, requirements.txt); a host name, an IP address or a compute-node name
+  (`hpc01.university.edu`, a dotted-quad or IPv6 address, `cluster-node07`),
+  where the module path of a library (`ase.io.read`, scipy.io) is not a
+  host; the account name
   and home directory of the user this process runs as; a SMILES string the
   question did not ask to search for, decided by RDKit rather than by the
   presence of a `=`/`#`. A method, basis set or material name
@@ -717,7 +725,12 @@ under either of them alone can listen on the host's interfaces.
   ID shape is dropped only directly after a label word, so `HSE06`, `MCM-41`,
   `SBA-15`, `MD17` and `S66` survive as the subject of their question; and a
   label that is itself an ordinary noun (`run`, `sample`, `ligand`, `crystal`,
-  `molecules`) does not take the word after it.
+  `molecules`) does not take the word after it. The same holds for a nuclide
+  or an element count read from the periodic table (`13C`, `195Pt`, `Au55`,
+  `Mn12`; not `AU55`, `CS12` or `Ni4471`), a named benchmark set or force
+  field (`S22`, `GW100`, `MMFF94`), and a program, standard or quantity cited
+  with a number (`ORCA 6`, `ISO 8601`, `NMR 400 MHz`), which has the shape of
+  a spaced code (`DX 4471`) and is not one.
 
   The person's own keyed engines (Google CSE, Brave) get the same redacted
   text, not the question: a key buys a better index, not the right to see a

@@ -269,10 +269,10 @@ def test_a_code_host_is_asked_the_redacted_question_not_a_vocabulary(monkeypatch
     (``docs/SECURITY_MODEL.md`` states this row; measured 2026-12-07). The
     bundle asks it with the same redacted question every other source gets.
 
-    It is also the test that kills the ``negate_condition`` mutant of
-    ``search_sources.py:598`` (``if redacted:`` -> ``if not (redacted):``):
-    under that mutant the code host falls through to the vocabulary branch and
-    ``q`` is a bare word again, which this asserts it is not.
+    The vocabulary branch itself is gone (2026-12-08): it ran only when the
+    redaction left nothing, and ``web_search`` returns before any source is
+    asked in that case. ``gather`` hands the code host ``public_query``'s
+    answer, the text every other source gets, and this pins that it does.
 
     The engine is made to answer with its bot challenge, because the code host
     is only reached through ``_gather_and_rank``, which ``web_search`` calls

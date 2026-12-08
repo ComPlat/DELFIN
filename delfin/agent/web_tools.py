@@ -1271,8 +1271,7 @@ def _merge_manuals(query: str, hits: list[dict], timeout_s: int) -> list[dict]:
 
     if not hits or any(str(h.get("source", "")).startswith("docs") for h in hits):
         return hits
-    if not set(_ss.terms(query)) & {w for _label, _base, keys in _ss.DOCS
-                                    for w in keys}:
+    if not set(_ss.terms(query)) & _ss.TOOL_WORDS:
         return hits
     try:
         manual = _manual_hits(query, timeout_s)
@@ -1621,7 +1620,12 @@ def web_search(query: str, *, max_results: int = 8,
                 hits = (papers or articles)[:max_results]
                 source = "openalex" if papers else "wikipedia"
             if hits:
-                if attempt != query:
+                # Against the text that was sent, not the question: every
+                # attempt is public text, so comparing it to the question
+                # called any redaction (and a double space) a narrowing, and
+                # the note said "Nothing matched the whole query" about a
+                # search whose first, whole attempt had answered.
+                if attempt != public:
                     narrowed = attempt
                 break
 

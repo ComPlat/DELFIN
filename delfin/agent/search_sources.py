@@ -78,7 +78,9 @@ import zlib
 from collections.abc import Callable
 
 from .bug_report import RedactionFailed
+from .chat_media import _ELEMENTS as _ELEMENT_TABLE
 from .knowledge_check import _EMAIL_RE as _kc_EMAIL_RE
+from .knowledge_check import _UNITS as _kc_UNITS
 from .knowledge_check import _URL_RE as _kc_URL_RE
 from .web_tools import _INDEX_MAX_BYTES
 
@@ -159,12 +161,18 @@ MESSAGE_WORDS = frozenset({
 #: The words that make a question one for the places about code: a language,
 #: a tool, or a file format, as a person names one. Asked by ``names_code`` --
 #: GitHub's REPOSITORY search is asked only for a question naming one of these.
-CODE_WORDS = frozenset("""
-api bash c c++ clang cmake code compile compiler conda cpp csharp docker
-fortran git github golang java javascript json julia jupyter kernel lua make
-makefile matlab module numpy pandas package perl php pip pytest python regex
-rst rust rscript ruby script shell slurm sphinx sql swift tar tcl tmux tsv
-ubuntu virtualenv wsl yaml zsh
+#: The libraries are a list of their own (``CODE_PACKAGES``) because a dotted
+#: name that starts with one is a module path, not a host (``_identity_hits``).
+CODE_PACKAGES = frozenset("""
+ase cclib h5py jax matplotlib mdanalysis networkx numpy openbabel pandas
+pymatgen pyscf rdkit scipy skimage sklearn sympy tensorflow torch xarray
+""".split())
+CODE_WORDS = CODE_PACKAGES | frozenset("""
+api bash c c++ clang cmake code compile compiler conda cpp csharp cuda docker
+fortran gcc gfortran git github golang java javascript json julia jupyter
+kernel lua make makefile matlab module nvcc package pep perl php pip pytest
+python regex rst rust rscript ruby script shell slurm sphinx sql swift tar
+tcl tmux tsv ubuntu virtualenv wsl yaml zsh
 """.split())
 #: The NARROWER set ``code_question`` uses for Stack Overflow and for GitHub's
 #: repository search. Deliberately not ``ERROR_WORDS``: ``invalid``,
@@ -378,7 +386,7 @@ batch compound compounds experiment job lot project sample samples
 """.split())
 
 
-def _names_private_thing(word: str, *, at: int, end: int,
+def _names_private_thing(word: str, *, at: int,
                         after_label: bool = True) -> bool:
     """Whether *word* is the private name a label announces, not a word.
 
@@ -423,10 +431,11 @@ def _names_private_thing(word: str, *, at: int, end: int,
 #: (``ДХ-4471``) is the same identifier, and it travelled on the base because
 #: only ASCII was recognised (measured 2026-12-07). ``12-A`` is the third
 #: alternative: digits, a separator, a letter -- a sample code with its
-#: sub-batch, which no other branch reached.
+#: sub-batch, which no other branch reached. A code with a numbered part after
+#: it (``AB12-3``, ``DX-4471-02``) is the first alternative with that part.
 _ID_TOKEN = re.compile(
     r"^(?:"
-    r"[^\W\d_]{1,4}[-_]?\d{2,}[^\W_]*"                # DX-4471, dx4471, ДХ-4471
+    r"[^\W\d_]{1,4}[-_]?\d{2,}[^\W_]*(?:[-_]\d+)*"   # DX-4471, ДХ-4471, AB12-3
     r"|\d{2,}[^\W\d_]{1,4}[-_]?\d*"                   # 12ab, 2024ab
     r"|\d{1,4}[-_][^\W\d_]{1,3}"                      # 12-A, 7b, 2024-Q
     r"|\d{4}-\d{2}-\d{2}"                             # a date
@@ -435,7 +444,12 @@ _ID_TOKEN = re.compile(
 #: it that survives ``terms`` is split there first, so this reads the raw text.
 #: ``_PLAIN_PATH_RE`` is the same idea for the shapes the base regex missed:
 #: a bare ``dir/file`` with no leading slash, ``./x`` and ``file:///…``
-#: (measured 2026-12-07: all three reached every general index).
+#: (measured 2026-12-07: all three reached every general index). It finds
+#: CANDIDATES only: a slash is also how science is written (``B3LYP/6-31G(d)``,
+#: ``PBE0/def2-TZVP``, ``MeOH/H2O``, ``HOMO/LUMO``, ``SPC/E``), and reading
+#: every ``X/Y`` as a path deleted the method of a method question and left
+#: ``) geometry optimization`` (measured 2026-12-08). ``_reads_as_path``
+#: decides which candidate is one.
 _PATH_TOKEN = re.compile(r"(?:^|[\s\"'(])(/|~[/\\]|[A-Za-z]:\\|\.\./)\S+")
 _PLAIN_PATH_RE = re.compile(
     r"(?:^|[\s\"'(])"                       # start, or after a delimiter
@@ -450,6 +464,15 @@ _FILE_NAME_RE = re.compile(
     r"\S+\.(?:inp|out|xyz|log|err|gbw|bas|pot|hess|engrad|pdb|mol2|sdf|"
     r"csv|dat|json|yaml|yml|toml|sh|py|ipynb|txt|pdf|docx)\b",
     re.IGNORECASE)
+#: File names every project of a kind has, so they name no one's disk: a
+#: question about packaging asks about ``setup.py`` and ``pyproject.toml``,
+#: and the rule above removed them (measured 2026-12-08). Compared whole and
+#: in lower case; a path in front of one (``alice/setup.py``) is not this name.
+_PUBLIC_FILE_NAMES = frozenset("""
+__init__.py __main__.py conftest.py setup.py pyproject.toml requirements.txt
+environment.yml environment.yaml meta.yaml docker-compose.yml
+docker-compose.yaml package.json cmakelists.txt
+""".split())
 #: A host name or an IP where the user's job ran: a dotted quad, a FULL dotted
 #: host name (``hpc01.university.edu``, not ``kit.edu`` out of the middle of
 #: it -- that left ``hpc01.`` behind), a ``<name>-node07`` machine, and
@@ -523,7 +546,7 @@ _MATERIAL_NAMES = frozenset("""
 UiO-66 UiO-67 UiO-68 MIL-53 MIL-100 MIL-101 MIL-125 MIL-140 ZIF-8 ZIF-67
 HKUST-1 MOF-5 MOF-74 PCN-222 PCN-224 NU-1000 C60 C70 C84 graphene fullerene
 fullerenes nanotube porphyrin phthalocyanine MOF MOFs COF COFs
-MCM-41 MCM-48 MCM-50 SBA-15 SBA-16
+MCM-41 MCM-48 MCM-50 SBA-15 SBA-16 ZIF-90
 """.split())
 #: Methods and benchmark sets that are identifier-SHAPED (letters and digits)
 #: and are NOT in the CONTROL validator's tables, because they are not values a
@@ -532,9 +555,23 @@ MCM-41 MCM-48 MCM-50 SBA-15 SBA-16
 #: offer as a keyword, and MD17/S66 are published test sets, not methods.
 #: Named here rather than added to a table the validator uses to REFUSE a
 #: CONTROL value -- a search question naming one of them lost its subject on
-#: the draft (measured 2026-12-07, item 5 of the rework).
+#: the draft (measured 2026-12-07, item 5 of the rework). The benchmark sets
+#: and the force field in the second line went the same way a day later
+#: (``S22 benchmark`` -> ``benchmark``, measured 2026-12-08).
 _SCIENCE_EXTRA = frozenset("""
 HSE03 HSE06 HSE12 MD17 S66 S66x8 QM9 QM7b ISO17
+S22 S22x5 S30L X23 X40 GW100 MOR41 ROST61 OE62 GDB-13 GDB-17 GMTKN30 GMTKN55
+MGCDB84 BH76 W4-11 MB16-43 MMFF94 MMFF94s P450
+""".split())
+#: Programs, standards and data compilations a question cites with a version
+#: or a year: ``VASP 6``, ``ISO 8601``, ``CODATA 2018``, ``G16``. Written in
+#: capitals and followed by a number, they are the shape of a spaced
+#: identifier (``DX 4471``), and the rule for that shape removed both halves
+#: (measured 2026-12-08). Compilers and languages are ``CODE_WORDS``; the
+#: programs DELFIN drives are ``TOOL_WORDS``.
+_PUBLIC_NAMES = frozenset("""
+VASP CASTEP CP2K GAMESS MOLCAS MOLPRO TURBOMOLE NWCHEM CHARMM GROMACS LAMMPS
+NAMD G09 G16 ISO IUPAC CODATA NIST IEEE ICSD CSD PDB
 """.split())
 
 
@@ -560,6 +597,7 @@ def _science_vocabulary() -> frozenset[str]:
         from delfin.common import control_validator as _cv
         names = set(_MATERIAL_NAMES)
         names.update(_SCIENCE_EXTRA)
+        names.update(_PUBLIC_NAMES)
         names.update(_cv.ORCA_FUNCTIONALS)
         names.update(_cv.ORCA_BASIS_SETS)
         _VOCABULARY = frozenset(_normalise_vocab(n) for n in names)
@@ -567,15 +605,79 @@ def _science_vocabulary() -> frozenset[str]:
 
 
 def is_science_word(token: str) -> bool:
-    """Whether *token* names a method, basis set or material DELFIN knows.
+    """Whether *token* names a method, basis set, material, data set, nuclide
+    or cluster.
 
     The one question that keeps an identifier-shaped method name from being
-    mistaken for a compound code.
+    mistaken for a compound code. Two shapes are read from the periodic table
+    instead of a list (``_names_a_nuclide_or_cluster``): ``13C``/``195Pt`` and
+    ``Au55``/``Mn12``.
     """
     core = str(token or "").strip("\"'`(),;:")
     if not core:
         return False
-    return _normalise_vocab(core) in _science_vocabulary()
+    return (_normalise_vocab(core) in _science_vocabulary()
+            or _names_a_nuclide_or_cluster(core))
+
+
+#: Element symbols in the periodic table's spelling, from the table
+#: ``chat_media`` reads molecule files with (Z = 1..118).
+_ELEMENT_Z = {sym: z for z, sym in enumerate(_ELEMENT_TABLE) if sym}
+_NUCLIDE_RE = re.compile(r"^(\d{1,3})([A-Z][a-z]?)$")
+_CLUSTER_RE = re.compile(r"^((?:[A-Z][a-z]?){1,2})(\d{2,3})$")
+
+
+def _names_a_nuclide_or_cluster(core: str) -> bool:
+    """Whether *core* is a nuclide (``13C``, ``57Fe``, ``195Pt``) or a cluster
+    or count of an element (``Au55``, ``Pt13``, ``Mn12``, ``P450``).
+
+    Both are identifier-SHAPED and both were removed (measured 2026-12-08).
+    What separates them from a code is the periodic table, in its spelling:
+    every symbol must be one, so ``DX4471`` (no ``D``, no ``X``), ``12b`` and
+    ``AU55`` stay identifiers. A nuclide's mass number must lie between Z and
+    3Z + 10, which every known nuclide does and ``99B`` does not. Two symbols
+    written in capitals only (``CS12``, ``BN123``) are as much a code as a
+    formula and are not read as one; a count has two or three digits, so
+    ``Ni4471`` stays an identifier.
+    """
+    m = _NUCLIDE_RE.match(core)
+    if m:
+        z = _ELEMENT_Z.get(m.group(2))
+        return bool(z) and z <= int(m.group(1)) <= 3 * z + 10
+    m = _CLUSTER_RE.match(core)
+    if not m:
+        return False
+    symbols = re.findall(r"[A-Z][a-z]?", m.group(1))
+    if not all(sym in _ELEMENT_Z for sym in symbols):
+        return False
+    return len(symbols) == 1 or not m.group(1).isupper()
+
+
+def _is_public_name(core: str) -> bool:
+    """Whether *core* names public science or software, never a code: a
+    method, material, data set, nuclide or cluster (``is_science_word``), a
+    program DELFIN drives (``TOOL_WORDS``), or a language, tool or library
+    (``CODE_WORDS``).
+
+    Asked where a capitalised word is followed by a number (``CUDA 12``), not
+    after a label: ``project Python`` names a project, and the capital decides
+    that (``_names_private_thing``)."""
+    low = core.lower()
+    return is_science_word(core) or low in TOOL_WORDS or low in CODE_WORDS
+
+
+#: A unit after a number, so ``NMR 400 MHz``, ``MD 300 K`` and ``UV 254 nm``
+#: are read as a quantity and not as a spaced identifier. The units are
+#: ``knowledge_check``'s (the one list of what a measured value carries); the
+#: single capitals ``A`` and ``V`` are left out, because after a code and a
+#: number they write a sub-batch (``DX 4471 A``) as often as a unit.
+_QUANTITY_UNIT_RE = re.compile(rf"^(?:{_kc_UNITS})$")
+
+
+def _is_unit(token: str) -> bool:
+    """Whether *token* is the unit of the number before it."""
+    core = str(token or "").strip("\"'`(),;:.")
+    return bool(_QUANTITY_UNIT_RE.match(core)) and core not in ("A", "V")
 
 
 #: What a caller is told when a redaction step raised. One string, so the
@@ -628,15 +730,26 @@ def _identity_hits(text: str) -> list[str]:
     hits.extend(home_paths_in(s, home=who.get("home", ""),
                               account=who.get("account", ""),
                               host=who.get("host", "")))
-    for pattern in (_PATH_TOKEN, _PLAIN_PATH_RE, _FILE_NAME_RE,
-                    _HOST_TOKEN_RE):
-        hits.extend(m.group(0).strip("\"'`()[],;")
-                    for m in pattern.finditer(s))
+    # Each shape with what keeps it from being read too widely: a slash that
+    # writes science, a file name every project has, a module path whose
+    # last part happens to be a top-level domain (``ase.io``, ``scipy.io``).
+    for pattern, is_private in ((_PATH_TOKEN, None),
+                                (_PLAIN_PATH_RE, _reads_as_path),
+                                (_FILE_NAME_RE, _names_a_private_file),
+                                (_HOST_TOKEN_RE, _names_a_host)):
+        for m in pattern.finditer(s):
+            hit = m.group(0).strip("\"'`()[],;").strip()
+            if is_private is None or is_private(hit):
+                hits.append(hit)
     out: list[str] = []
     for hit in hits:
         hit = hit.strip()
         if not hit or hit in out:
             continue
+        # The shapes above already leave a method out (``_reads_as_path``
+        # keeps ``def2/J``); what reaches this is an account or a machine
+        # whose name IS a method or a material (a host called ``PBE0``), and
+        # the method stays the question's subject.
         if is_science_word(hit):
             continue
         out.append(hit)
@@ -651,6 +764,52 @@ def _identity_hits(text: str) -> list[str]:
     out.extend(m.group(0) for m in _SMILES_RE.finditer(s)
                if _parses_as_molecule(m.group(0)))
     return out
+
+
+def _reads_as_path(hit: str) -> bool:
+    """Whether a ``_PLAIN_PATH_RE`` candidate is a path, not science notation.
+
+    A path has a root (``/``, ``./``, ``../``, ``~``, ``file:``), more than one
+    separator, or a part only a file system writes: a dot (a file name, a DOI,
+    ``v1.2/``), an underscore (``alice_project/notes``) or an identifier shape
+    (``work/DX4471``, ``data/run1``). ``B3LYP/6-31G(d)``, ``PBE0/def2-TZVP``,
+    ``MeOH/H2O``, ``N2/O2``, ``TCP/IP`` and ``def2/J`` have none of these.
+
+    The composite ``B3LYP/6-31G(d)//PBE0/def2-TZVP`` (energy//geometry) is
+    read part by part, and every part has to name a method or basis set DELFIN
+    knows (``is_science_word``), so a ``//`` carries no directory past the rule.
+    """
+    h = str(hit or "").strip().strip("\"'`()[],;")
+    if h.startswith(("/", "./", "../", "~", "file:")):
+        return True
+    if "//" in h:
+        return any(_reads_as_path(part)
+                   or not any(is_science_word(seg) for seg in part.split("/"))
+                   for part in h.split("//"))
+    segments = h.split("/")
+    if len(segments) > 2:
+        return True
+    return any("." in seg or "_" in seg
+               or _names_private_thing(seg, at=0, after_label=False)
+               for seg in segments)
+
+
+def _names_a_private_file(hit: str) -> bool:
+    """Whether a ``_FILE_NAME_RE`` hit is somebody's file, not a public name."""
+    return hit.lower() not in _PUBLIC_FILE_NAMES
+
+
+def _names_a_host(hit: str) -> bool:
+    """Whether a ``_HOST_TOKEN_RE`` hit is a host, not a module path.
+
+    ``ase.io``, ``scipy.io`` and ``pymatgen.io`` end in a top-level domain and
+    are the I/O modules of three libraries (``ase.io.read`` lost ``ase.io`` and
+    went out as ``.read``, measured 2026-12-08). Only a TWO-part name whose
+    first part is a library in ``CODE_PACKAGES`` is read as one:
+    ``pandas.mycompany.com`` has three parts and stays a host.
+    """
+    parts = hit.split(".")
+    return not (len(parts) == 2 and parts[0].lower() in CODE_PACKAGES)
 
 
 def _parses_as_molecule(token: str) -> bool:
@@ -672,21 +831,16 @@ def _parses_as_molecule(token: str) -> bool:
         return Chem.MolFromSmiles(token) is not None
 
 
-def public_query(query: str, *, host: str = "") -> str:
+def public_query(query: str) -> str:
     """What a public search source may receive for *query*.
 
-    Two decisions live here because they are one question -- what may this
-    source be told -- and splitting them sent the whole question to a code
-    host for a year:
-
-    * ``host="code"`` is a source with a vocabulary (GitHub's repository
-      search, Stack Overflow): it is asked with the words that name a
-      language, a tool or an error, and with nothing else. That is an
-      allow-list, and it is safe HERE because the question already had to
-      name one of those words to be asked at all.
-    * every other source is a general index that answers an everyday
-      question, which carries no such word, so an allow-list would leave it
-      with an empty query. It gets the question redacted (below) instead.
+    Every source gets the same answer, a code host included. A code host was
+    once asked with the words of a vocabulary instead (``host="code"``), and
+    then with the redacted question and the vocabulary only when the
+    redaction left nothing; that fallback could not run, because
+    ``web_search`` returns before any source is asked when the redaction is
+    empty (removed 2026-12-08). The gate that decides WHETHER to ask a code
+    host (``code_question`` / ``names_code``) stays with the caller.
 
     *narrowed* text -- what ``error_query`` decides for a program's own
     tracker -- is NOT a parameter here. It is already redacted by ``error_query``,
@@ -707,20 +861,6 @@ def public_query(query: str, *, host: str = "") -> str:
     public engine learns nothing, and a proper noun spelled as an ordinary word
     is not distinguishable from a word (see ``docs/SECURITY_MODEL.md``).
     """
-    if host == "code":
-        # A code host is asked with the redacted question too, and not with a
-        # vocabulary alone: "pandas groupby sum returns wrong column" reached
-        # ``api.github.com/search/repositories`` as ``pandas`` (measured
-        # 2026-12-07), which ranks a library above the question. The gate that
-        # decides WHETHER to ask a code host stays where it is (the caller);
-        # what to ask it is the same decision as for every other source.
-        redacted = public_query(query)
-        if redacted:
-            return redacted
-        words = [w for w in terms(query)
-                 if w in CODE_WORDS or w in CODE_QUESTION_WORDS
-                 or w in ERROR_WORDS or w in TOOL_WORDS]
-        return " ".join(dict.fromkeys(words))
     return _redact(query)
 
 
@@ -826,7 +966,7 @@ def _redact_steps(query: str) -> str:
             # ``xtb``, "sample preparation for XPS" lost ``preparation`` and
             # ``XPS``, "ligand field splitting" lost ``field``).
             dropped_label = False
-            if _names_private_thing(core, at=i, end=len(words)):
+            if _names_private_thing(core, at=i):
                 saw_identifier = True
                 continue
         # ``DX 4471``: a short capitalised or non-Latin code, and the NUMBER
@@ -834,13 +974,19 @@ def _redact_steps(query: str) -> str:
         # ``ORCA TDDFT nroots`` would look like a code followed by a word and
         # lose ``ORCA`` (measured 2026-12-07, caught by the existing control
         # that a tool name survives).
+        #
+        # A name a person cites with a version, a year or a quantity has the
+        # same shape and is not a code: ``ORCA 6``, ``CUDA 12``, ``ISO 8601``,
+        # ``NMR 400 MHz`` (measured 2026-12-08: all lost both halves).
         if (_LABEL_CODE_RE.match(core) and i + 1 < len(words)
-                and words[i + 1].strip("\"'`").strip("-").isdigit()):
+                and words[i + 1].strip("\"'`").strip("-").isdigit()
+                and not _is_public_name(core.rstrip("-"))
+                and not (i + 2 < len(words) and _is_unit(words[i + 2]))):
             saw_identifier = True
             skip_digits = True
             continue
         dropped_label = low in _ID_LABELS
-        if _names_private_thing(core, at=i, end=len(words), after_label=dropped_label):
+        if _names_private_thing(core, at=i, after_label=dropped_label):
             saw_identifier = True
             continue
         # The naming preposition only ever took the word directly after the
@@ -1389,7 +1535,7 @@ def docs_search(query: str, label: str, base: str, fetch: Callable,
     except (KeyError, TypeError):
         return []
     n_docs = max(1, len(docnames))
-    words = [w for w in terms(query) if w not in {s for _, _, k in DOCS for s in k}
+    words = [w for w in terms(query) if w not in TOOL_WORDS
              or len(terms(query)) == 1]
     scores: dict[int, float] = {}
     matched: dict[int, set] = {}
@@ -1802,7 +1948,8 @@ def gather(query: str, fetch: Callable, timeout_for: Callable[[], float | None],
     # The narrowed text is handed to the sources from here, and this is the only
     # place that decides it -- there is no second argument to pass it through.
     asked = error_query(query)
-    narrowed = asked or public_query(query)
+    public = public_query(query)
+    narrowed = asked or public
     # The general programming places (Stack Overflow; GitHub below) only for
     # a question that reads like code or an error message: any other
     # question -- a compound, a person's plan -- would reach two more third
@@ -1830,9 +1977,8 @@ def gather(query: str, fetch: Callable, timeout_for: Callable[[], float | None],
     # was the last source given the whole text, so "xtb failed with invalid
     # geometry for compound DX-4471 from Novartis batch 7" reached
     # ``api.github.com/search/repositories`` verbatim (measured 2026-12-06).
-    for_host = public_query(query, host="code")
-    if code and for_host:
-        jobs["github"] = lambda t: github_search(for_host, fetch, t)
+    if code and public:
+        jobs["github"] = lambda t: github_search(public, fetch, t)
     # Its ISSUE search answers a different question -- a program's own error
     # message -- so it needs BOTH a program named in the question and a real
     # error text to narrow to, and it is sent nothing but that narrowed text.
@@ -1841,7 +1987,7 @@ def gather(query: str, fetch: Callable, timeout_for: Callable[[], float | None],
     # (measured 2026-12-05: "ORCA optimisation of
     # tris(bipyridine)ruthenium(II) for my unpublished complex" reached
     # ``api.github.com/search/issues`` verbatim).
-    if asked and (qterms & {w for _, _, keys in DOCS for w in keys}):
+    if asked and (qterms & TOOL_WORDS):
         jobs["github:issues"] = lambda t: github_issue_search(narrowed, fetch, t)
     # The metasearch walks third-party engines turned off unless the person
     # asked for them by name; when it does run it is a general index, so it is
