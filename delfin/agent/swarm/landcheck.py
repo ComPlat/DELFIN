@@ -240,19 +240,30 @@ def _show(wt, rev: str, path: str) -> str:
     return r.stdout or ""
 
 
-def changed_paths(wt, base: str, rev: str = "HEAD") -> list[str]:
+def changed_paths(wt, base: str, rev: str = "HEAD", *,
+                  diff_filter: str = "") -> list[str]:
     """Every path the bundle changes against ``base``, sorted.
 
     ``rev`` is the bundle's tip: ``HEAD`` for the member's own worktree, another
     ref for a replay of a landed branch (which is how the real branches the deep
     review refused are measured without checking them out).
+
+    ``diff_filter`` is git's ``--diff-filter`` letters. ``""`` (the default)
+    keeps every changed path; ``"A"`` keeps only the ones the bundle CREATES.
+    It is a parameter of this function rather than a second function because
+    both callers want one answer -- "which paths does ``base...rev`` touch" --
+    and a copy of that answer is a copy of its two guarantees: a path is split
+    on ``-z`` so a space or a tab inside it cannot split it, and a diff git
+    refused raises instead of reading as "the bundle changes nothing".
     """
+    letters = f"--diff-filter={diff_filter}" if diff_filter else ""
     # ``-z``: a path with a space, a tab or a non-ASCII letter (which git
     # quotes otherwise) is still one path. A diff git refused is not "the
     # bundle changes nothing": every selection built on it would be empty.
-    got = _git(["diff", "--name-only", "-z", f"{base}...{rev}"], wt)
+    got = _git(["diff", "--name-only", "-z", *([letters] if letters else []),
+                f"{base}...{rev}"], wt)
     if got.returncode != 0:
-        raise RuntimeError(f"git diff {base}...{rev} failed: "
+        raise RuntimeError(f"git diff {letters} {base}...{rev} failed: "
                            f"{(got.stderr or '')[-200:]!r}")
     return sorted(p for p in (got.stdout or "").split("\0") if p)
 
@@ -607,12 +618,16 @@ def _is_fixture(node: ast.AST,
 
 
 def _new_paths(wt, base: str, rev: str = "HEAD") -> frozenset[str]:
-    """The paths the bundle creates (``A`` in ``--diff-filter``)."""
-    got = _git(["diff", "--name-only", "-z", "--diff-filter=A", f"{base}...{rev}"], wt)
-    if got.returncode != 0:
-        raise RuntimeError(f"git diff --diff-filter=A {base}...{rev} failed: "
-                           f"{(got.stderr or '')[-200:]!r}")
-    return frozenset(p for p in (got.stdout or "").split("\0") if p)
+    """The paths the bundle creates (``A`` in ``--diff-filter``).
+
+    The one-diff-read and its two guarantees live in :func:`changed_paths`;
+    this only narrows the answer to the created paths and hands back a set.
+    A second body here would be a second answer to "what does the diff say",
+    and the copy this replaced had already drifted: it split the output on
+    whitespace (so a path with a space became two) and skipped the failed-diff
+    check (so a git that refused read as "creates no file").
+    """
+    return frozenset(changed_paths(wt, base, rev, diff_filter="A"))
 
 
 def operator_repo(run: str, wt) -> Path:
@@ -2073,8 +2088,19 @@ def run(wt, base: str = "origin/main", *, run: str = "", tid: str = "",
         write_record(run, tid, result)
         return result
     at = base_sha
-    result["config_files"] = config_paths(wt, at)
-    result["removed_invariants"] = removed_invariants(wt, at)
+    # A diff git refused must not read as "the bundle ships no config file
+    # and removes no invariant": both are selections built on a diff, and an
+    # empty one answers "clean" for a bundle nobody looked at. They are
+    # recorded as NOT MEASURED -- the same pair ``blocking_findings`` reports
+    # from a class below -- instead of raising out of ``run``, which would
+    # leave the whole result unanswered.
+    for key, fn in (("config_files", lambda: config_paths(wt, at)),
+                    ("removed_invariants", lambda: removed_invariants(wt, at))):
+        try:
+            result[key] = fn()
+        except (RuntimeError, OSError) as exc:
+            result["classes_not_measured"].append(
+                f"{key}: {type(exc).__name__}: {str(exc)[:200]}")
     # The five review classes, measured HERE -- before the cage is consulted and
     # before any budget is spent. They are pure reads of the bundle (diff + AST),
     # so a host whose cage cannot be built still answers them; that is the point
