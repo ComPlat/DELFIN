@@ -1,0 +1,35 @@
+--- a/delfin/dashboard/tab_agent.py	2026-12-08 01:19:46.270095745 +0000
++++ b/delfin/dashboard/tab_agent.py	2026-12-08 01:18:15.471084998 +0000
+@@ -5565,9 +5565,14 @@
+     """Render the proposed ACTION list as a compact preview."""
+     if not commands:
+         return ""
++    # Every line of each command, and every deceptive character named:
++    # a 160-character cut showed an approval that was not the command.
++    # cli_approve.command_lines is the same funnel as the dialog.
++    from delfin.agent.cli_approve import command_lines
+     rows = "".join(
+         f'<li style="font-family:monospace;font-size:11px;color:#92400e;'
+-        f'padding:2px 0;">{_html.escape(cmd[:160])}</li>'
++        f'padding:2px 0;white-space:pre-wrap;">'
++        f'{_html.escape(chr(10).join(command_lines(cmd, max_lines=8, width=120)))}</li>'
+         for cmd in commands
+     )
+     return (
+@@ -7019,7 +7024,15 @@
+         return f"Apply patch ({len(str(inp.get('diff') or '').splitlines())} lines)"
+     if _bare in ("Bash", "bash", "bash_background"):
+         cmd = inp.get("command", "")
+-        return f"Run: {cmd[:120]}"
++        # The command as it will run: every line, every control character
++        # named, and a count when it is cut. It used to be cut at 120
++        # characters with nothing said, so the person approved a prefix
++        # they could not tell was a prefix. cli_approve.command_lines is
++        # the same funnel the terminal dialog uses, so the card cannot
++        # disagree with the prompt about what the command is.
++        from delfin.agent.cli_approve import command_lines
++        rows = command_lines(cmd, max_lines=24, width=120)
++        return "Run:\n" + "\n".join(rows)
+     if _bare in ("Read", "Glob", "Grep", "read_file", "grep_file",
+                  "list_files"):
+         target = fp or inp.get("pattern", "")

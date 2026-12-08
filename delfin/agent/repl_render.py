@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from . import markdown_table as _md_table
 
 __all__ = [
-    "Theme", "theme_for", "strip_control", "truncate_middle",
+    "Theme", "theme_for", "strip_control", "truncate_middle", "visible_command",
     "tool_headline", "tool_result_line", "notice_line", "thinking_line",
     "short_tool_name",
     "denied_line", "terminal_width", "human_size",
@@ -46,6 +46,118 @@ _CONTROL_RE = re.compile(
 )
 
 _WS_RE = re.compile(r"\s+")
+
+#: Characters that are INVISIBLE on a terminal but change how the text
+#: around them reads, or hide it: the zero-width set (U+200B ZERO WIDTH
+#: SPACE, U+200C ZWNJ, U+200D ZWJ, U+FEFF ZERO WIDTH NO-BREAK SPACE) and
+#: the bidi controls (U+202A..U+202E, U+2066..U+2069). They are not C0
+#: controls, so ``_CONTROL_RE`` never saw them: ``git stash\\u200bpop``
+#: rendered as ``git stashpop`` -- a command the person reads as one word
+#: and the shell runs as another. A bidi override (U+202E) reverses the
+#: drawing order of what follows, so "pop" and "pop\\u202e" read alike.
+_INVISIBLE = frozenset(
+    "\u200b\u200c\u200d\u2060\ufeff"
+    "\u202a\u202b\u202c\u202d\u202e"
+    "\u2066\u2067\u2068\u2069"
+)
+
+
+def visible_command(text: str, *, max_lines: int = 0, width: int = 0,
+                    more: str = "more lines", mask=None) -> list[str]:
+    """A command as lines that all LOOK on screen like what would run.
+
+    One renderer for every approval surface: the terminal prompt, the
+    dashboard card, the phone's text. A command is what a person decides
+    about, so it is shown EXACTLY -- and "exactly" is a rendering
+    decision, because a terminal is not a faithful medium:
+
+    * **Every line stays a line.** ``true\\ngit stash pop`` is two lines,
+      never ``true git stash pop``: the two read as one command, and only
+      one of them runs a stash.
+    * **A carriage return is an escape, not a cursor move.** ``\\r`` was
+      stripped (and, in one renderer, kept), which turned ``true\\rgit``
+      into ``truegit`` -- text that overwrote itself. It is drawn as
+      ``\\r`` so the reader sees that something came back to column 0.
+    * **Every other control character is its escape too**: ``\\x1b`` for
+      an ANSI sequence (``_CONTROL_RE`` used to delete them, hiding the
+      colour or cursor command in the text), ``\\x07`` for a bell, ``\\t``
+      for a tab (kept as a tab, a tab cannot move a line).
+    * **An invisible character is named**: U+200B becomes ``\\u200b``,
+      U+202E ``\\u202e``. They occur in real commands only by accident or
+      to deceive, and both are worth seeing.
+    * **Nothing is cut silently.** ``width`` cuts the middle of a long
+      LINE (``truncate_middle``'s rule: a command's meaning is at both
+      ends) and ``max_lines`` cuts the tail -- each says how much it hid.
+      A surface that would rather not cut passes 0 for either.
+
+    Output: the lines to draw, in order, including any "... N more
+    lines" row. Never raises; a non-string is rendered as text.
+
+    ``mask`` is applied to each RAW line before it is escaped -- a
+    credential mask reads the text the shell would run, so it must see
+    ``TOKEN=sk-...`` as written, not ``\\x1b``-escaped. Pass
+    ``cli_approve.redact`` there rather than masking afterwards: a
+    second masking pass over escaped text is a second implementation.
+    """
+    lines = _visible_lines(text, mask)
+    out: list[str] = []
+    hidden_lines = 0
+    if max_lines and len(lines) > max_lines:
+        # Keep one row for the count, so the reader is told, at the
+        # bottom, what is above it -- a cut that hides its own size is
+        # how "30 more lines" once became the whole of what was shown.
+        keep = max(1, max_lines - 1)
+        hidden_lines = len(lines) - keep
+        lines = lines[:keep]
+    for line in lines:
+        if width and len(line) > width:
+            out.append(truncate_middle(line, width)
+                       + f"  ({len(line) - width + 1} chars hidden)")
+        else:
+            out.append(line)
+    if hidden_lines:
+        out.append(f"… {hidden_lines} {more}")
+    return out
+
+
+def _visible_lines(text: str, mask=None) -> list[str]:
+    """``text`` split on newlines with every deceptive character escaped."""
+    try:
+        raw = str(text if text is not None else "")
+    except Exception:
+        return ["<unrenderable>"]
+    # A lone \r (DOS line ending) is a line break to every reader that
+    # wrote it; \r inside a line came back to column 0, which is the
+    # hidden-overwrite case and is escaped below.
+    raw = raw.replace("\r\n", "\n")
+    out = []
+    for line in raw.split("\n"):
+        if mask is not None:
+            try:
+                line = mask(line)
+            except Exception:
+                # A mask that cannot read the line withholds it rather
+                # than letting an unmasked line through: a broken
+                # redactor must not become a way to print a secret.
+                line = "<mask failed>"
+        out.append("".join(_visible_char(ch) for ch in line))
+    return out
+
+
+def _visible_char(ch: str) -> str:
+    """One character, as something a terminal will actually show."""
+    if ch == "\t" or ch == " ":
+        return ch
+    if ch in _INVISIBLE:
+        # Named with its code point: "\u200b" is what a reader has to be
+        # told, and the name is short enough to sit in a command line.
+        return f"\\u{ord(ch):04x}"
+    code = ord(ch)
+    # C0 controls, DEL, and C1 (U+0080..U+009F, which several terminals
+    # still read as control sequences once a UTF-8 page is active).
+    if code < 0x20 or 0x7f <= code <= 0x9f:
+        return f"\\x{code:02x}"
+    return ch
 
 # A markdown blockquote marker at the head of a line. Harness speech is
 # never quoting anything, so wherever this appears it is formatting meant

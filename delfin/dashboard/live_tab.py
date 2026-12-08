@@ -555,7 +555,16 @@ def build_live_tab(client: LS.LiveClient, sid: str, *, attached: Optional[dict] 
                 head_bits.append(html.escape(str(asked["purpose"])))
             preview = str(asked.get("preview") or "")
             if preview:
-                head_bits.append(f"<pre>{html.escape(preview[:6000])}</pre>")
+                # Drawn through the same funnel as the terminal prompt
+                # (cli_approve.command_lines): a <pre> keeps the lines,
+                # but a carriage return, an ESC sequence or a bidi
+                # override still reads as what it is only when named.
+                # The old 6000-character cut said nothing about what it
+                # hid; this one says "N more lines".
+                from delfin.agent.cli_approve import command_lines
+                rows = command_lines(preview, max_lines=24, width=100)
+                head_bits.append(
+                    f"<pre>{html.escape(chr(10).join(rows))}</pre>")
         text = widgets.HTML("<br>".join(head_bits))
         if kind == "ask":
             labels = [str(c) for c in asked.get("choices") or []]

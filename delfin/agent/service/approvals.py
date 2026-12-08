@@ -49,13 +49,23 @@ class InvalidAnswer(ValueError):
 
 
 def _preview(req: tc.ConfirmRequest) -> str:
-    """The request's preview with secrets masked, as the REPL shows it."""
+    """The request's preview as every window shows it: secrets masked and
+    every deceptive character NAMED, not deleted.
+
+    The windows (dashboard card, TUI pane) draw this text themselves, so
+    this is the last place that can get it right: an ESC sequence
+    stripped here reached them as if the command had never contained one,
+    and a ``\\r`` deleted here turned ``true\\rgit stash`` into the single
+    word ``truegit stash``. ``cli_approve.command_lines`` is the same
+    funnel the terminal prompt uses, so no window can disagree with the
+    prompt.
+    """
     try:
-        from ..cli_approve import redact_preview
-        return redact_preview(req.preview or "")
+        from ..cli_approve import command_lines
+        return "\n".join(command_lines(req.preview or ""))
     except Exception:
         from .. import repl_render as rr
-        return rr.strip_control(req.preview or "")
+        return "\n".join(rr.visible_command(req.preview or ""))
 
 
 def _purpose(req: tc.ConfirmRequest) -> str:

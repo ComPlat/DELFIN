@@ -1,0 +1,32 @@
+--- a/delfin/agent/kit_confirm.py
++++ b/delfin/agent/kit_confirm.py
+@@ -819,8 +819,7 @@
+             f'font-size:11px; line-height:1.4; padding:6px; '
+             f'background:rgba(127,127,127,0.06); '
+             f'border-left:2px solid #94a3b8; margin:4px 0;">'
+-            f'{_html_escape(shown[:6000])}'
+-            f'{"…" if len(shown) > 6000 else ""}'
++            f'{_html_escape(_visible_pre(shown))}'
+             f'</pre>'
+         )
+         if said is not None:
+@@ -1021,6 +1020,19 @@
+ 
+ # -- helpers ---------------------------------------------------------------
+ 
++def _visible_pre(text: str) -> str:
++    """The preview for the dialog's <pre>: lines kept, characters named.
++
++    A <pre> preserves newlines but a carriage return, an ESC sequence or
++    a bidi override still reads as what it is only when named -- and a
++    6000-character cut used to say nothing about what it hid. Drawn
++    through cli_approve.command_lines, the same funnel as the terminal
++    prompt, and the count of what was cut is shown.
++    """
++    from .cli_approve import command_lines
++    return "\n".join(command_lines(text, max_lines=120, width=200))
++
++
+ def _html_escape(s: str) -> str:
+     return (
+         s.replace("&", "&amp;")
