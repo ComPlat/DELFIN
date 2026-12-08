@@ -43,8 +43,8 @@ class Finding:
     """What one rule found about one subject.
 
     ``reason`` is required for anything but ``ok``, and is what a person
-    reads: "the frequency calculation used B3LYP/def2-SVP and the geometry
-    was optimised at PBE0/def2-TZVP" is a finding; "inconsistent" is not.
+    reads: "the value was derived from a measurement at 298 K and a reference
+    taken at 77 K" is a finding; "inconsistent" is not.
 
     ``evidence`` carries the values the verdict was made from, so a reader
     can check the rule rather than trust it.
@@ -94,9 +94,11 @@ class Rule:
     """One check, tied to the kind of subject it judges.
 
     ``check(subject) -> Finding``. ``subject`` is whatever the rule declared
-    in ``applies_to``; the gate is responsible for passing the right one, and
-    :func:`run_rule` refuses a subject of the wrong class rather than letting
-    the rule fail on an attribute it does not have.
+    in ``applies_to``; the gate is responsible for passing the right one.
+    ``applies_to`` is a kind NAME, not a class, so :func:`run_rule` cannot
+    check the subject's type; what it guarantees is that a rule failing on an
+    attribute the subject does not have becomes an ERROR finding naming the
+    exception, never a pass.
 
     ``severity_if_silent`` does not exist: a rule states its severity in every
     finding it produces, because the same rule can pass on one subject and

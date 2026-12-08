@@ -9,8 +9,8 @@ conversion happens in exactly one place.
 This table is the MECHANISM; a domain brings its vocabulary
 =========================================================
 The codes registered here are the SI bases and derived units every science
-shares: ``J``, ``J/mol`` (a dimension of its own: "1 Eh of one molecule" and
-"2625.5 kJ/mol of a mole of them" are different statements), ``m``, ``nm``,
+shares: ``J``, ``J/mol`` (a dimension of its own: "1 J for one particle" and
+"1 J/mol for a mole of particles" differ by N_A and are different statements), ``m``, ``nm``,
 ``s``, ``s-1``, ``K``, ``mol``, ``kg``, ``g``, ``Pa``, ``V``, ``A``, ``W``,
 ``Hz``, ``C``, ``C m`` and ``1``.
 
@@ -330,7 +330,7 @@ def convert(value: float, from_unit: object, to_unit: object) -> float:
     """``value`` given in ``from_unit`` expressed in ``to_unit``.
 
     Refuses a cross-dimension conversion instead of returning a number,
-    because a potential in V "converted" to an energy in Eh is the defect this
+    because a potential in V "converted" to an energy in J is the defect this
     exists to stop.
     """
     a, b = definition(from_unit), definition(to_unit)

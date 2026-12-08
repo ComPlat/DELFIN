@@ -5,13 +5,13 @@ KINDS (with the unit a kind is measured in), these are the RULES that apply to
 my kinds, and this is how my vocabulary maps to the standards I recognise.
 :class:`Registry` holds those four and does three jobs with them:
 
-1. **Class registration.** :meth:`Registry.register` takes a dataclass and a
+1. **Class registration.** :meth:`Registry.register_class` takes a dataclass and a
    kind name and derives that class's JSON Schema from the dataclass's own
    fields -- so a field added to a class changes its schema without a second
    place to edit, and a schema cannot drift from the type it describes.
 2. **Enumeration.** :meth:`Registry.classes`, :meth:`Registry.rules_for`,
    :meth:`Registry.property_kinds` -- so the result gate (step 3) can ask
-   "which rules apply to a Property of kind k_risc?" without a table of its
+   "which rules apply to a property of kind X?" without a table of its
    own.
 3. **JSON round trip.** :meth:`Registry.to_json` / :meth:`Registry.from_json`
    on the records a domain stores, keyed by class, so a report can be a JSON
@@ -19,10 +19,10 @@ my kinds, and this is how my vocabulary maps to the standards I recognise.
 
 Nothing here names a domain. A registry is constructed by a domain pack and
 handed the pack's own classes, kinds and rules; the core only knows the
-mechanisms. ``test_core_is_domain_neutral`` in
-``tests/test_ontology_core_and_chemistry_pack.py`` constructs a registry under
-a second, non-chemical domain name and seals it, so a change to core that a
-new domain needed would be caught there.
+mechanisms. ``tests/test_the_ontology_core_admits_a_second_domain.py`` builds a
+second, non-chemical pack (``_materials_domain.py`` beside it: its own units, an
+identifier scheme, a class, property kinds and a rule) through the public API
+alone, so a change to core that a new domain needed would be caught there.
 
 Derivation is deliberately a SUBSET of JSON Schema
 =================================================

@@ -6,7 +6,7 @@ dimension*. A :class:`Quantity` therefore has no default unit and no bare
 float form -- a plane ``float`` cannot be turned into a ``Quantity``, because
 the unit would have to be invented.
 
-Uncertainty is a separate axis from precision. ORCA prints a number to eight
+Uncertainty is a separate axis from precision. A program prints a number to eight
 decimals; that says nothing about how far it is from the truth. A prediction
 whose accuracy against a benchmark is unknown states ``uncertainty=None``,
 which the domain's uncertainty rule reports as a warning -- the draft's
@@ -26,8 +26,8 @@ class Quantity:
     """A value in a unit, optionally with an uncertainty and its conditions.
 
     ``value`` is the number as the source states it, in ``unit`` -- no
-    conversion happens here, so a value read out of an ORCA output stays the
-    number ORCA printed until somebody asks for another unit with
+    conversion happens here, so a value read out of a program's output stays
+    the number the program printed until somebody asks for another unit with
     :meth:`to`. That keeps the number reproducible from the output.
 
     ``uncertainty`` is a standard uncertainty in the SAME unit and has no
@@ -96,9 +96,10 @@ class Quantity:
         ``other`` is converted into THIS quantity's unit BEFORE the
         subtraction. Subtracting two numbers that are stated on different
         scales and converting the difference afterwards is a wrong answer that
-        reads as a right one: 1 Eh and 27.211386245988 eV are the same energy,
-        and the difference of the two raw numbers is -26.2, which no tolerance
-        in eV forgives. Measured on this module before this line existed.
+        reads as a right one: 1 m and 1e9 nm are the same length, and the
+        difference of the two raw numbers is about 1e9, which no tolerance in
+        nm forgives. Measured on this module before this line existed (with a
+        domain's energy units, the same arithmetic).
         """
         if not self.compatible_with(other):
             raise units.UnitError(

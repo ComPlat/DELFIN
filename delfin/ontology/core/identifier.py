@@ -1,8 +1,8 @@
 """An identifier as a scheme plus a value, because a bare string is ambiguous.
 
 An identity arrives in several schemes that are not interchangeable, and which
-scheme it is has to be carried with the value: a linear notation and a hashed identifier are both
-"the molecule" and disagree about what they say, a hashed identifier cannot
+scheme it is has to be carried with the value: a linear notation and a hashed
+identifier both name "the same thing" and disagree about what they say, a hashed identifier cannot
 be turned back into what it hashes, and a database id names a curated record
 rather than a structure. Storing any of them as a bare ``str`` loses which one
 it is, and the mistake that follows -- comparing one scheme with another,

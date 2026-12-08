@@ -52,11 +52,11 @@ from typing import Optional, Tuple
 class Agent:
     """Something responsible for an activity: a person, a program, a specialist.
 
-    ``role`` is what the agent did in this context ("ran the ESD calculation",
+    ``role`` is what the agent did in this context ("ran the simulation",
     "reviewed the result"), which is why one program can appear with two
     different roles in one run and the pair is not two agents.
 
-    ``version`` is deliberately a string: "ORCA 6.1.1" and "git a1b2c3d" are
+    ``version`` is deliberately a string: "6.1.1" and "git a1b2c3d" are
     both versions, and forcing a versioning scheme on the core would be a
     domain decision.
     """

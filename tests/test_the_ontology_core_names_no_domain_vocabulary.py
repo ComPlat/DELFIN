@@ -45,9 +45,21 @@ _DOMAIN_WORDS = (
     # chemistry's property vocabulary
     "gibbs", "enthalpy", "singlet", "triplet", "homo", "lumo", "pka",
     "spin-orbit", "soc", "risc", "isc",
+    # chemistry's constants, programs and methods -- a measured atomic unit,
+    # a quantum-chemistry program, a functional or basis set named as an
+    # example is still the vocabulary of one science
+    "eh", "bohr", "calorie", "orca", "xtb", "b3lyp", "pbe0", "def2-svp",
+    "def2-tzvp", "k_risc", "k_isc", "tadf", "molecule", "molecular",
+    "calculationresult",
     # other sciences' words, so that a later pack's term does not arrive here
     "gpa", "millimolar", "icsd",
 )
+
+#: What a core module may import: the standard library, its own package, and
+#: the one exception class it shares with the lab kernel's unit table. A core
+#: that imports a domain pack -- or any other DELFIN module -- depends on
+#: something a second domain would have to carry along.
+_CORE_MAY_IMPORT = ("delfin.ontology.core", "delfin.lab.units")
 
 #: Words that LOOK like one science's and are in fact general. Each needs its
 #: reason, because an allowance without one is how the list stops meaning
@@ -123,3 +135,44 @@ def test_the_allowance_list_is_not_a_loophole():
     assert not stale, (
         "these allowances are for words core no longer uses, so they excuse "
         f"nothing and hide a future use: {stale}")
+
+
+def _delfin_imports(path: Path) -> list[str]:
+    import ast
+
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    package = "delfin.ontology.core"
+    out = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            out += [a.name for a in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            if node.level:
+                out.append(package + (f".{node.module}" if node.module else ""))
+            elif node.module:
+                out.append(node.module)
+    return [name for name in out if name.split(".")[0] == "delfin"]
+
+
+def test_no_core_module_imports_a_domain_or_the_product():
+    """Named input that makes it fail: ``from delfin.ontology.domains.chemistry
+    import units`` in a core module, or ``import delfin.provenance_record``.
+    Text cannot catch a dependency whose module name is neutral; the import
+    graph can."""
+    found = {}
+    for path in _core_sources():
+        bad = [name for name in _delfin_imports(path)
+               if not name.startswith(_CORE_MAY_IMPORT)]
+        if bad:
+            found[str(path.relative_to(ROOT))] = bad
+    assert not found, found
+
+
+def test_the_import_scan_sees_a_planted_domain_import(tmp_path):
+    """Control: the same scan, over a planted module, reports the import."""
+    planted = tmp_path / "planted.py"
+    planted.write_text("from delfin.ontology.domains.chemistry import units\n"
+                       "from . import quantity\n", encoding="utf-8")
+    names = _delfin_imports(planted)
+    assert "delfin.ontology.domains.chemistry" in names
+    assert not all(n.startswith(_CORE_MAY_IMPORT) for n in names)
