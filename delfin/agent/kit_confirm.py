@@ -795,16 +795,28 @@ class KitConfirmBroker:
 
         persist_pat, persist_kind, persist_disabled_reason = self.persistence_for(req)
 
+        # Every text of the request is shown through the one approval
+        # renderer (cli_approve.redact_preview): escaped, not raw -- a
+        # right-to-left override reorders a line in HTML as on a terminal --
+        # and with credential lines masked.
+        def _shown(text: str) -> str:
+            try:
+                from .cli_approve import redact_preview
+                return redact_preview(text)
+            except Exception:
+                from . import repl_render as _rr
+                return _rr.visible_escapes(text)
+
         # ---- 2. Header: tool name + path/cmd snippet + rationale ----
         if tool == "bash":
-            subtitle = f'$&nbsp;<code>{_html_escape(cmd[:200])}</code>'
+            subtitle = f'$&nbsp;<code>{_html_escape(_shown(cmd)[:200])}</code>'
         elif path_arg:
-            subtitle = f'<code>{_html_escape(path_arg)}</code>'
+            subtitle = f'<code>{_html_escape(_shown(path_arg))}</code>'
         else:
             subtitle = ""
         rationale_html = (
             f'<div style="font-size:11px; color:#9aa5b1; margin:2px 0;">'
-            f'<i>Agent rationale:</i> {_html_escape(rationale)}</div>'
+            f'<i>Agent rationale:</i> {_html_escape(_shown(rationale))}</div>'
             if rationale else ""
         )
 
@@ -814,6 +826,7 @@ class KitConfirmBroker:
         # read before the command and before the buttons.
         from . import irreversible as _irr
         said, shown = _irr.split(req.preview)
+        shown = _shown(shown)
         preview_pre = (
             f'<pre style="max-height:280px; overflow:auto; '
             f'font-size:11px; line-height:1.4; padding:6px; '
