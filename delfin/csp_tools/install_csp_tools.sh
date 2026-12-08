@@ -93,10 +93,25 @@ detect_python() {
   return 1
 }
 
+# Python run from /: `python -c` puts the current directory first on
+# sys.path, and the installer works inside the Genarris clone, whose gnrs/
+# then stood in for the installed package -- the SWIG wrapper was "added" to
+# the clone instead of site-packages and the load check imported the clone,
+# which has no compiled extension.
+py_probe() {
+  local py="$1"
+  shift
+  case "${py}" in
+    /*) ;;
+    */*) py="${PWD}/${py}" ;;
+  esac
+  ( cd / && "${py}" "$@" )
+}
+
 python_has_module() {
   local python_bin="$1"
   local module="$2"
-  "${python_bin}" -c "import importlib.util, sys; sys.exit(0 if importlib.util.find_spec('${module}') else 1)" >/dev/null 2>&1
+  py_probe "${python_bin}" -c "import importlib.util, sys; sys.exit(0 if importlib.util.find_spec('${module}') else 1)" >/dev/null 2>&1
 }
 
 # ---------------------------------------------------------------------------
@@ -206,7 +221,7 @@ verify_mpi_consistency() {
 
   # Check what libmpi mpi4py links against
   local mpi4py_libmpi
-  mpi4py_libmpi="$("${python_bin}" -c "
+  mpi4py_libmpi="$(py_probe "${python_bin}" -c "
 import mpi4py.MPI, ctypes.util, pathlib, re, subprocess as sp
 so = pathlib.Path(mpi4py.MPI.__file__)
 out = sp.run(['ldd', str(so)], capture_output=True, text=True).stdout
@@ -282,7 +297,7 @@ copy_swig_wrappers() {
 }
 
 genarris_extension_loads() {
-  "$1" -c "from gnrs.cgenarris import pygenarris_mpi" 2>&1
+  py_probe "$1" -c "from gnrs.cgenarris import pygenarris_mpi" 2>&1
 }
 
 install_genarris() {
@@ -299,7 +314,7 @@ install_genarris() {
     # Installed and its C extension does not load: taken on trust, a broken
     # Genarris would have been reported installed on every run after the first.
     local installed_pkg
-    installed_pkg="$("${python_bin}" -c "import gnrs, os; print(os.path.dirname(gnrs.__file__))")"
+    installed_pkg="$(py_probe "${python_bin}" -c "import gnrs, os; print(os.path.dirname(gnrs.__file__))")"
     if [ -d "${BUILD_DIR}/Genarris/gnrs" ]; then
       copy_swig_wrappers "${BUILD_DIR}/Genarris" "${installed_pkg}"
     fi
@@ -361,7 +376,7 @@ install_genarris() {
   fi
 
   local installed_pkg
-  installed_pkg="$("${python_bin}" -c "import gnrs, os; print(os.path.dirname(gnrs.__file__))")"
+  installed_pkg="$(py_probe "${python_bin}" -c "import gnrs, os; print(os.path.dirname(gnrs.__file__))")"
   copy_swig_wrappers "${genarris_dir}" "${installed_pkg}"
 
   # -- verify C extension actually loads ----------------------------------
@@ -421,13 +436,13 @@ summary() {
   if python_bin="$(detect_python)"; then
     if python_has_module "${python_bin}" "gnrs"; then
       local version
-      version="$("${python_bin}" -c "import gnrs; print(gnrs.__version__)" 2>/dev/null || echo "unknown")"
+      version="$(py_probe "${python_bin}" -c "import gnrs; print(gnrs.__version__)" 2>/dev/null || echo "unknown")"
       printf "  %-16s %s\n" "Genarris (gnrs)" "v${version}"
     else
       printf "  %-16s %s\n" "Genarris (gnrs)" "MISSING"
     fi
 
-    if "${python_bin}" -c "from gnrs.cgenarris import pygenarris_mpi" 2>/dev/null; then
+    if py_probe "${python_bin}" -c "from gnrs.cgenarris import pygenarris_mpi" 2>/dev/null; then
       printf "  %-16s %s\n" "cgenarris ext" "OK"
     else
       printf "  %-16s %s\n" "cgenarris ext" "FAILED (MPI mismatch?)"
