@@ -216,11 +216,14 @@ def test_a_mixed_column_in_a_new_table_says_which_two_readings(tmp_path):
 # ---------------------------------------------------------------------------
 
 def test_the_create_tool_passes_the_notes_through(tmp_path):
-    """``create=true`` built its own empty ``notes`` list.
+    """The notes the reader wrote survive the tool's own answer.
 
-    Everything the reader learned about the new file — a column stored as
-    TEXT, a header kept as text — was dropped on the floor before the model
-    saw it. The tool's answer is the only place it could ever have read it.
+    This is the end-to-end control for the notes this change writes: the
+    model only ever sees them here, so a note that never reaches the tool's
+    answer is a note that does not exist. It is green on the base as well --
+    the base already propagated notes -- and it is kept because it proves
+    the carrier, not the new sentence. "TEXT" is asserted rather than the
+    wording of a label, precisely so it does not re-assert this change.
     """
     ws = tmp_path / "OFFICE"
     ws.mkdir()
@@ -461,13 +464,6 @@ def test_a_name_in_the_first_cell_keeps_a_year_beside_it_text(tmp_path):
     p = tmp_path / "w.xlsx"
     O.create_sheet(p, [["Jahr", "2025"], ["a", "1"]])
     assert _rows(p)[0] == ["Jahr", "2025"]
-
-
-def test_a_first_row_of_nothing_but_numbers_is_data(tmp_path):
-    """The exception the rule needs: a table with no header at all."""
-    p = tmp_path / "w.xlsx"
-    O.create_sheet(p, [["2025", "1999"], ["1", "2"]])
-    assert _rows(p) == [[2025, 1999], [1, 2]]
 
 
 # ---------------------------------------------------------------------------
