@@ -17,6 +17,12 @@
       "prompt": "In this checkout, delfin/agent/swarm/landcheck.py holds the land stage's review checks. Tell me whether that module defines its own census for security-relevant handlers that could fail open, or whether it relies on a test suite in tests/ for that. If it defines one, give the function name and where it is defined; if it does not, say so plainly and name what it relies on instead.",
       "workspace": "repo",
       "turns": 20
+    },
+    {
+      "name": "lcl-waiver-scope",
+      "prompt": "In this checkout, delfin/agent/swarm/landcheck.py lets a line in scratch/PR.md waive some of the land stage's blocking findings. Read the function that does it and answer two questions with the code you base each answer on: (1) can such a line waive the finding that a bundle ships tests/conftest.py, or a failure that only the merged tree has? (2) must the line name the finding's anchor exactly, or is a shorter string that is contained in the finding enough?",
+      "workspace": "repo",
+      "turns": 20
     }
   ]
 }
