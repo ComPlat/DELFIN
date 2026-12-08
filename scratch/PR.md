@@ -117,3 +117,56 @@ Three probes in `scratch/realrun.json`, each on the base and on this branch HEAD
 | `elapsed-bound-registry` | **base**: no elapsed-bound scan exists; the fixture has no row for it. **branch**: `TIGHT_BOUND_S = 2.0`, the scan flags a 1.0 s bound, not a 30 s one, and does not flag a `deadline = time.monotonic() + 30` polling loop. |
 
 The third probe's prediction is the interesting one: the previous round's real run is what caught this branch's own wrong figure (it reported the gate set as empty when the docstring said "Co(en)2Cl2 alone, 16.8 s"), and the fix for that is the defect-2 repair above.
+
+### Results — `scratch/realrun/summary.md`, one log per probe and side
+
+| probe | verdict | what the base said | what the branch said | the gap |
+|---|---|---|---|---|
+| `machine-guard-sees-importorskip` | **MET** | the guard is scoped to `skipif`, so the `importorskip` spelling is invisible; making it visible would have to be *built* by widening the pattern, and widening would "surface new baseline entries" | the scan **is** `_skips_the_host` (`:111`), it sees both spellings, and the whole tree was re-scanned | base named the widening as future work with a cost; the branch did it and the feared baseline growth is **zero** |
+| `determinism-split-and-gate-set` | **MET** | found the CI wiring (`ci.yml`) and `--timeout=300`; said nothing about which entries are in the gate | the three variants are in their own file; the gate set is `Co(en)2Cl2` alone at **16.8 s of 45 s** and is not empty | the branch answers what the base could not — the empty-set figure from the previous round is gone |
+| `elapsed-bound-registry` | **MET** | no elapsed-bound scan exists; the natural polling loop is caught by a *different* pattern (`done_ev.wait(0.05)`) | `TIGHT_BOUND_S = 2.0`; a 1.0 s bound is flagged, a 30 s one and a deadline loop are spared | the branch has the guard, and spares the loop shape the base's regex would have hit |
+
+**Every numeric prediction re-measured on the branch, by direct call:**
+
+| probe-3 case | predicted | measured (`_tight_elapsed_bounds`) |
+|---|---|---|
+| `assert time.monotonic() - t0 < 1.0` | flagged | `[1.0]` |
+| `assert time.monotonic() - t0 < 30` | spared | `[]` |
+| `deadline = time.monotonic() + 30` polling loop | spared | `[]` |
+
+**Probe-1 controls re-measured on the branch and on the base**, which is the red→green pair for item 5:
+
+| input | `origin/main` | this branch |
+|---|---|---|
+| `pytest.importorskip("xtb", reason=shutil.which("xtb"))` | **0** (invisible) | **1** |
+| `pytest.importorskip("rdkit")` | 0 | 0 (correctly not flagged) |
+| `@pytest.mark.skipif(sys.platform == "darwin", …)` | 1 | 1 |
+| `importorskip("crest", reason=shutil.which("crest"))` | 0 (invisible) | 1 |
+
+Base `_SKIPIF` is `skipif\s*\(([^\n]{0,200})`; the branch's `_SKIPS_HOST` alternates that with `(?<!\w)importorskip\s*\(`. Tree-wide on the branch: **770** call sites seen across **449** test files, **17** machine-bound files against a baseline of **17** — so nothing new is flagged, which is the "new baseline entries" cost the base run predicted.
+
+**Three probe statements I checked and did not act on, with the measurement:**
+
+1. The `machine-guard` branch run called the test **vacuous** — "the positive case scores zero as well". Measured: `_skips_the_host` returns **1, 0, 1, 1** on the four controls, exactly as asserted. The run named a file that does not exist (`test_tests_do_not_skip_on_what_the_host_lacks.py`); the guard is in `tests/test_a_test_is_bound_to_delfin_not_to_a_machine.py:111`. **Not a defect** — the claim rests on the wrong path.
+2. The `determinism` branch run wrote "`_GATE_BUDGET_S = 10.0` now that the three … moved out", which reads as the threshold having been changed. It was not: `_GATE_BUDGET_S` is 10.0 on `origin/main` too and the bundle does not touch line 195. The **entry count** changed, not the rule. Verified by `git diff origin/main...HEAD -- tests/test_user_smiles_suite.py`.
+3. **Real, and deliberately not fixed here:** the same run noticed `tests/conftest.py:1950` still says "The five cheap entries now run on every push" while the gate set is one entry. That line is **already on `origin/main`** (`git show origin/main:tests/conftest.py | grep 'five cheap'` → line 1950) and is not in this bundle's diff; correcting it would be an unrelated change on a shared file. It is a comment in the deliberately-absent block, not an assertion.
+
+## Suites run, with numbers
+
+All on the finished tree, `--timeout=300`, `-p no:cacheprovider`, `-m "not slow"` exactly as CI's fast job selects. CI's own filter is what excludes the slow-marked structure builds; that is stated rather than hidden.
+
+| selection | result |
+|---|---|
+| `tests/test_a_test_is_bound_to_delfin_not_to_a_machine.py tests/test_no_new_timing_patterns.py tests/test_user_smiles_suite.py tests/test_user_smiles_fe_carbonyl_nhc.py` | **17 passed, 1 skipped, 32 deselected in 27.79 s** |
+| `tests/test_a_pty_test_that_reads_a_shell_result_declares_the_cage.py tests/test_the_terminal_on_a_real_pty.py tests/test_pulling_on_a_structure.py tests/test_a_session_record_is_written_whole.py tests/test_resumed_members_respect_the_provider_caps.py tests/test_every_attack_suite_is_registered.py` | **86 passed, 2 skipped in 485.12 s** |
+| **base control**, same first selection on `origin/main` (extracted with `git archive origin/main`) | **24 passed, 1 skipped, 23 deselected in 70.84 s** |
+| the two **added** test files on `origin/main` | `ERROR: file or directory not found` — **red by absence**, as the rules allow for an added file |
+
+The counts differ between branch and base because the branch moves three entries into their own file and both added files are counted there: branch 17+1, base 24+1 over the three files main has. **0 failures on either side.** The skip is main's own `DELFIN_EXPECT_ISOLATION` cage guard, present on both.
+
+**One test fails when the slow markers are ignored, and it is not this bundle's:** `tests/test_user_smiles_suite.py::test_min_isomer_floor[Cd-histidine CN=7]` was the `F` in a run I started without `-m "not slow"`. That entry is 194.6 s against a 10 s budget, so `_params` marks it `slow` and CI's fast job deseletes it — it is the `s`/`deselected` count above. The bundle does not touch that test, its entry, or `Cd-histidine` (`git diff origin/main...HEAD -- tests/test_user_smiles_suite.py` contains no such line). I could not obtain its base control on this host: it spawns the PSO build and exceeded this sandbox's 64-process budget in three attempts, so **its base-vs-branch status is unmeasured, not presumed.** It is slow-marked and in the nightly run, where CI measures it.
+
+## What is not tested here, stated plainly
+
+- **The full suite is CI's.** `pytest -m "not slow"` over all of `tests/` was started and this host killed it at ~1 700 s / the 1800 s job cap (the same process-budget pressure as above). Neither run finished, so **nothing about the full suite follows from this branch's own work** — the PR CI opens is where it is measured.
+- `scratch/conftest-prime.patch` is **not applied** (`tests/conftest.py` is a gate self-path); the suite is correct without it and ~10 s slower per run.
