@@ -87,6 +87,17 @@ have to be reconciled by hand — a merge whose outcome I could not measure here
 for when a member's work does not land: not that it was silently lost, but that
 it is named, with the branch it is on.
 
+## What was looked for and found absent
+
+- `scratch/arms/nrp-int/UNCOMMITTED.md` — **absent**. No member of this package
+  ended held as dirty, so no uncommitted worktree had to be taken or written off.
+- `scratch/integrator-empty.md` — **absent**. The integrator was not empty: its
+  branch is 79 commits ahead of the base, well above the 0 that would mean the
+  report described work no commit carries.
+- The arm's report was read first-line for a "should not land" verdict: it says
+  *"this should land — with the real-run row pending, not earned"*. It lands, and
+  the pending row is stated as pending rather than as earned.
+
 ## What the land stage measured
 
 **Nothing yet — the duty was requested in this turn and has not reported.**
