@@ -291,6 +291,11 @@ def reset_js() -> str:
 
 
 def _json_literal(text: str) -> str:
-    """A JS string literal, JSON-quoted so a quote in a label cannot break out."""
+    """A JS string literal, JSON-quoted so a quote in a label cannot break out.
+
+    ``json.dumps`` leaves ``</script>`` intact, and a ``run_js`` payload is
+    injected into script context -- so ``</`` is written as ``<\\/``, which
+    is the same string in JavaScript and can never close a tag.
+    """
     import json
-    return json.dumps(str(text))
+    return json.dumps(str(text)).replace('</', '<\\/')

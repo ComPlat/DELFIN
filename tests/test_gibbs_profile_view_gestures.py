@@ -61,11 +61,13 @@ def test_select_message_calls_on_select():
 
 
 def test_pathway_message_calls_on_pathways():
+    """``on_pathways`` receives the pathway list (spec: ``list[Pathway]``)."""
     got = []
-    view = make_view(on_pathways=lambda label, states: got.append((label, states)))
+    view = make_view(on_pathways=got.append)
     send(view, 'pathway', {'seq': 1, 'label': 'A',
                            'states': ['ref', 'mid']})
-    assert got == [('A', ['ref', 'mid'])], got
+    assert got, 'on_pathways was never called'
+    assert [(p.label, p.states) for p in got[-1]] == [('A', ('ref', 'mid'))], got
 
 
 def test_malformed_message_changes_nothing():
