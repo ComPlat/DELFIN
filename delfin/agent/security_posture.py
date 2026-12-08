@@ -267,16 +267,28 @@ def _audit_log() -> Layer:
     except OSError:
         size = 0
     if size > _CHAIN_SCAN_LIMIT:
-        return Layer("audit_log", "audit log", ACTIVE,
-                     f"{where} is writable; the chain was not read "
-                     f"({size} bytes, over the {_CHAIN_SCAN_LIMIT}-byte "
+        # F9: the size cap keeps the posture check fast (no unbounded read),
+        # but a chain that was NOT read cannot report "active" -- that is
+        # the one layer every unattended start requires, and an unread
+        # layer answering active can never refuse a start. The cap's
+        # purpose survives (nothing large is parsed); the verdict is
+        # degraded: the chain is unverified, and `missing` sees it.
+        return Layer("audit_log", "audit log", UNAVAILABLE,
+                     f"{where} is writable; the chain is UNVERIFIED -- not "
+                     f"read ({size} bytes, over the {_CHAIN_SCAN_LIMIT}-byte "
                      "posture limit -- `delfin-agent audit verify`)")
     try:
         report = audit_log.verify(path)
     except Exception as exc:                     # noqa: BLE001
-        return Layer("audit_log", "audit log", ACTIVE,
+        # F9: an exception from verify() left the chain unread, and
+        # reporting "active" here let an unattended start run with its
+        # only required evidence unread. Unavailable: missing_required
+        # sees it, the unattended start is refused, an attended one
+        # warns with the reason.
+        return Layer("audit_log", "audit log", UNAVAILABLE,
                      f"{where} is writable; the chain could not be read "
-                     f"({type(exc).__name__}: {exc})")
+                     f"({type(exc).__name__}: {exc}) -- UNVERIFIED, "
+                     "`delfin-agent audit verify`")
     problems = list(report.get("problems") or [])
     records = int(report.get("records") or 0)
     if problems:
