@@ -137,6 +137,52 @@ if [ -z "${MAKE_JOBS:-}" ]; then
   if [ "$MAKE_JOBS" -gt 8 ]; then MAKE_JOBS=8; fi
 fi
 
+# Clusters load a compiler module into every login shell; on HAICORE that is
+# Intel oneAPI, with CC=icx, FC=ifx and CFLAGS=-O2 -xCORE-AVX2. What is built
+# here has to run without that module (ORCA's OpenMPI on a compute node, a job
+# with other modules), and a tool build that calls gcc by name stops on the
+# Intel flag ("gcc: error: language CORE-AVX2 not recognized"). So every build
+# uses the system's GNU compilers with their own flags;
+# DELFIN_KEEP_COMPILER_ENV=1 keeps the shell's compilers and flags instead.
+use_gnu_toolchain() {
+  [ "${DELFIN_KEEP_COMPILER_ENV:-0}" = 1 ] && return 0
+  local var pair gnu was changed=""
+  for var in CFLAGS CXXFLAGS FFLAGS FCFLAGS; do
+    if [ -n "${!var:-}" ]; then changed="$changed $var"; unset "$var"; fi
+  done
+  for pair in CC:gcc CXX:g++ FC:gfortran F77:gfortran F90:gfortran; do
+    var="${pair%%:*}"
+    gnu="${pair#*:}"
+    was="${!var:-}"
+    if have "$gnu"; then
+      if [ -n "$was" ] && [ "$was" != "$gnu" ]; then changed="$changed $var"; fi
+      export "$var=$gnu"
+    elif [ -n "$was" ]; then
+      changed="$changed $var"
+      unset "$var"
+    fi
+  done
+  if [ -n "$changed" ]; then
+    log "builds use the system GNU compilers; set aside from this shell:$changed (DELFIN_KEEP_COMPILER_ENV=1 keeps them)"
+  fi
+  return 0
+}
+
+# The same module set points MPICC, MPIRUN and MPI_ROOT at its own MPI (on
+# HAICORE an OpenMPI 5.0 built with icx); Genarris builds mpi4py with $MPICC.
+# Once this installer has the OpenMPI ORCA runs with, the tool builds use that.
+use_own_openmpi() {
+  [ "${DELFIN_KEEP_COMPILER_ENV:-0}" = 1 ] && return 0
+  [ -n "${OMPI_FOUND:-}" ] && [ -x "$OMPI_FOUND/bin/mpicc" ] || return 0
+  if [ -n "${MPICC:-}" ] && [ "$MPICC" != "$OMPI_FOUND/bin/mpicc" ]; then
+    log "MPI builds use $OMPI_FOUND, not $MPICC from this shell"
+  fi
+  export MPICC="$OMPI_FOUND/bin/mpicc" MPICXX="$OMPI_FOUND/bin/mpicxx" \
+         MPIFC="$OMPI_FOUND/bin/mpifort" MPIRUN="$OMPI_FOUND/bin/mpirun" MPI_ROOT="$OMPI_FOUND"
+  export PATH="$OMPI_FOUND/bin:$PATH"
+  return 0
+}
+
 while [ $# -gt 0 ]; do
   case "$1" in
     --profile)   [ $# -ge 2 ] || die "--profile needs core, standard or all"; PROFILE="$2"; shift 2 ;;
@@ -613,9 +659,12 @@ openmpi_sha256() {
 }
 
 # A prefix whose ompi_info starts: its libraries load. mpirun --version alone
-# answers even when a library it needs at run time is gone.
+# answers even when a library it needs at run time is gone. It is asked with
+# only its own lib on LD_LIBRARY_PATH, as ~/.delfin_env.sh and a job give it:
+# a build that loads only while this shell's compiler module is there (an
+# OpenMPI built with icx needs libimf and libsvml) does not count.
 openmpi_works() {
-  [ -x "$1/bin/ompi_info" ] && "$1/bin/ompi_info" --parsable >/dev/null 2>&1
+  [ -x "$1/bin/ompi_info" ] && LD_LIBRARY_PATH="$1/lib" "$1/bin/ompi_info" --parsable >/dev/null 2>&1
 }
 
 mpirun_version() {
@@ -665,6 +714,7 @@ build_openmpi() {
   tar -xzf "$build/openmpi-$want.tar.gz" -C "$build" || { warn "cannot unpack $build/openmpi-$want.tar.gz"; return 1; }
   if ! ( cd "$build/openmpi-$want" \
          && ./configure --prefix="$target" --enable-mpi-cxx --enable-mca-no-build=fs-gpfs --disable-oshmem \
+              --with-hwloc=internal --with-libevent=internal \
          && make -j "$MAKE_JOBS" \
          && make install ) >"$build/openmpi-$want.log" 2>&1; then
     warn "the OpenMPI $want build failed; see $build/openmpi-$want.log"
@@ -877,6 +927,7 @@ main() {
   esac
   if [ -n "$ONLY" ]; then scope="$scope, only $ONLY"; fi
   log "plan: $scope | prefix $PREFIX | checkout $DELFIN_REPO | scheduler $scheduler"
+  use_gnu_toolchain
   STEP="checking what this run needs"
   preflight
   confirm_all
@@ -892,6 +943,7 @@ main() {
   find_orca
   STEP="setting up OpenMPI"
   if ! ensure_openmpi; then FAILED+=("openmpi"); fi
+  use_own_openmpi
   STEP="installing the tools"
   run_tools
   STEP="writing the settings and ~/.delfin_env.sh"
