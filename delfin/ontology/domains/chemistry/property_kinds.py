@@ -111,7 +111,7 @@ PROPERTY_KINDS = (
         "(e^3 a0^3 Eh^-2 = 3.206e-53 C^3 m^3 J^-2) and also quotes esu; all "
         "three are CONDITIONS of the property, never its unit, because a bare "
         "'a.u.' does not say which atomic unit and an esu figure depends on "
-        "which series convention defined beta (the B, T, A and X conventions "
+        "which series convention defined beta (the T, B, B* and X conventions "
         "differ by numerical factors, Willetts et al., J. Chem. Phys. 97, "
         "7590 (1992))."),
     PropertyKind(
