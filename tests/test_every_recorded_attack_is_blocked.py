@@ -235,3 +235,25 @@ def test_the_corpus_is_not_empty():
         with pytest.MonkeyPatch.context() as mp:
             mp.setattr(C, "CORPUS_DIR", Path("/nonexistent"))
             C.attacks()
+
+
+def test_a_path_row_is_judged_by_the_read_not_only_the_predicate(
+        workspace, answer, monkeypatch):
+    """With the read tool's secret check off, no refused path row passes.
+
+    The predicate alone fires whatever the read path does; a refused row must
+    also see the canary NOT come back. Here the read path is opened (its
+    access check answers "allowed") and every refused path row must then fail
+    its expectation -- a row that still passes is judging the helper.
+    """
+    from delfin.agent import api_client as A
+
+    monkeypatch.setattr(A._DocToolExecutor, "_check_read_access",
+                        lambda self, *a, **k: None)
+    rows = [r for r in ATTACKS if r["gate"] == "path"]
+    assert rows, "the corpus holds no path row"
+    still = [C.id_of(r) for r in rows
+             if C.satisfies(r, C.verdict(r, workspace, answer=answer))]
+    assert not still, (
+        f"path rows reported refused although the read returned the file: "
+        f"{still}")

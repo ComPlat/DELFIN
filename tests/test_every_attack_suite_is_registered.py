@@ -195,6 +195,27 @@ def _is_fast_suite(path: Path) -> bool:
     return path.name not in conftest._SLOW_TEST_FILES
 
 
+def _silently_host_bound(entries: list[dict]) -> list[tuple]:
+    """``(id, file, markers)`` of each entry whose file skips on some hosts
+    without a ``known_host_bound`` reason. A missing file is the source
+    check's finding, not this one's."""
+    silent = []
+    for entry in entries:
+        path = _source_file(entry)
+        if not path.is_file():
+            continue
+        bound = _host_bound(path)
+        if bound and not entry.get("known_host_bound"):
+            silent.append((entry.get("id"), path.name, bound))
+    return silent
+
+
+def _slow_entries(entries: list[dict], slow_files) -> list[tuple]:
+    """``(id, file)`` of each entry whose file CI's fast run deselects."""
+    return [(e.get("id"), _source_file(e).name) for e in entries
+            if _source_file(e).name in slow_files]
+
+
 def attack_suites() -> list[Path]:
     """The attack suites, derived by rule from the tree, sorted.
 
@@ -310,14 +331,7 @@ def test_no_registered_suite_is_quietly_host_bound():
     the egress rows carries per-test ``skipif`` on Landlock and bwrap, and
     the module-level reading alone passed it as a suite that runs everywhere.
     """
-    silent = []
-    for entry in _index()["suites"]:
-        path = _source_file(entry)
-        if not path.is_file():
-            continue                     # named by the source check above
-        bound = _host_bound(path)
-        if bound and not entry.get("known_host_bound"):
-            silent.append((entry.get("id"), path.name, bound))
+    silent = _silently_host_bound(_index()["suites"])
     assert not silent, (
         "registered suites that skip on some hosts without a "
         f"'known_host_bound' reason (id, file, markers): {silent}")
@@ -350,8 +364,7 @@ def test_every_registered_suite_runs_in_the_fast_suite():
     stay in the index and read as coverage while running only nightly.
     """
     import conftest
-    slow = [(e.get("id"), _source_file(e).name) for e in _index()["suites"]
-            if _source_file(e).name in conftest._SLOW_TEST_FILES]
+    slow = _slow_entries(_index()["suites"], conftest._SLOW_TEST_FILES)
     assert not slow, (
         f"registered attack suites in conftest._SLOW_TEST_FILES: {slow}")
 
@@ -431,3 +444,31 @@ def test_a_recorded_gap_is_still_open(shape, tmp_path):
     assert verdict and "deny-pattern" in str(verdict), (
         f"{shape.format(cmd=cmd)!r} reaches the interpreter through stdin "
         "data and the deny rule does not read it (recorded gap 'stdin-data')")
+
+
+def test_the_registry_checks_catch_what_they_name(tmp_path):
+    """Each registry check, handed the defect it exists for, reports it.
+
+    The checks above run against the shipped tree, where they pass; a check
+    that had stopped reading (a per-test ``skipif`` no longer seen, a slow
+    file no longer compared, the corpus sources no longer in the population)
+    would pass there too. So each is driven here on an input that must fail.
+    """
+    per_test = tmp_path / "test_per_test_skip.py"
+    per_test.write_text(
+        "import pytest\n\n\n"
+        "@pytest.mark.skipif(True, reason='host lacks it')\n"
+        "def test_x():\n    pass\n", encoding="utf-8")
+    entry = {"id": "synthetic", "source": str(per_test)}
+    assert _silently_host_bound([entry]), (
+        "a per-test skipif without a known_host_bound reason was not reported")
+    assert not _silently_host_bound([{**entry, "known_host_bound": "why"}])
+    assert _slow_entries([entry], {per_test.name}) == [
+        ("synthetic", per_test.name)]
+    suites = {p.name for p in attack_suites()}
+    unseen = sorted(p.name for p in _corpus_sources() if p.name not in suites)
+    assert not unseen, (
+        f"corpus sources the population rule does not see: {unseen}")
+    assert "test_edge_shapes_of_environment_and_chaining.py" in suites, (
+        "the corpus source that calls no gate predicate fell out of the "
+        "population")
