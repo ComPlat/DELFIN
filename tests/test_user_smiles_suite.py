@@ -370,10 +370,10 @@ def test_the_gate_actually_gets_some_of_this_suite():
 
 def test_the_gate_set_stays_within_its_budget():
     """Two builds per entry: one shared by the read-only tests, one more for
-    the determinism comparison. 16.8 s for the current set at the
-    2026-10-15 figures (Co(en)2Cl2 alone since the three Fe(CO)3(NHC)2
-    variants moved to their own file); the 8.3 s this once said came from
-    build times recorded 5-6x too low."""
+    the determinism comparison. The gate set is empty since the three
+    Fe(CO)3(NHC)2 variants moved to their own file and Co(en)2Cl2 stays in
+    _GATE_NO_BUDGET_ROOM — 0 s of gate builds against the 45 s budget. The
+    8.3 s this once said came from build times recorded 5-6x too low."""
     total = 2 * sum(_BUILD_SECONDS[e["name"]] for e in USER_SMILES if _in_gate(e))
 
     assert total <= 45.0, (
