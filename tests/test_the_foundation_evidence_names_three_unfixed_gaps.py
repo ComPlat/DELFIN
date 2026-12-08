@@ -46,8 +46,8 @@ from delfin.agent.swarm import guard, landcheck, wave
 _MODEL = "alias-a-model-the-tick-holds"
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="F1: blocking_findings returns [] for a duty "
-                   "result that reached no measurement (a1's probe)")
+# F1 fixed (see landcheck.blocking_findings): the marker removed, so the
+# pin now measures the fix instead of the gap.
 def test_an_empty_duty_is_a_blocking_finding():
     """F1: a duty that reached no measurement must not be certified ``ok``.
 
@@ -83,8 +83,8 @@ def _waves_root(tmp_path) -> Path:
     return root
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="F7: guard.model_holds() turns a ValueError into "
-                   "{} so a corrupt .guard.json reads as 'nothing held' (a1's probe)")
+# F7 fixed (see guard.model_holds / wave.held_by_mass_failure): the marker
+# removed, so the pin now measures the fix instead of the gap.
 def test_a_corrupt_hold_file_does_not_read_as_no_hold(tmp_path, monkeypatch):
     """F7: an unreadable hold store must not answer "nothing is held".
 
@@ -202,9 +202,8 @@ def _unattended_start(tmp_path, monkeypatch, *, verify_raises: bool):
     return rc, ran
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="F9: security_posture._audit_log reports "
-                   "ACTIVE when verify() raised, so the one layer every unattended "
-                   "start requires can never refuse it (a1's probe)")
+# F9 fixed (see security_posture._audit_log): the marker removed, so the
+# pin now measures the fix instead of the gap.
 def test_an_unverifiable_audit_log_refuses_an_unattended_start(
         tmp_path, monkeypatch, capsys):
     """F9: the layer every unattended start needs must not report ``active``
