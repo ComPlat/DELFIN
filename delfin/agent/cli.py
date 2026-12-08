@@ -8723,8 +8723,9 @@ def build_parser() -> argparse.ArgumentParser:
     t6.add_argument("minutes", type=int, help="Job time limit in minutes")
     t6.add_argument("tests", nargs="+",
                     help="Test paths under tests/, e.g. tests/test_x.py")
-    t6.add_argument("--run-dir", default=".",
-                    help="Dir to write the job and collect logs")
+    t6.add_argument("--run-dir", default=None,
+                    help="Dir to write the job and collect logs "
+                         "(default: <repo>/.delfin/hpc_tests/<ref>-<time>)")
     t6.set_defaults(func=_cmd_test_on_slurm)
 
     # The terminal UI and the service its sessions live in. The handlers
