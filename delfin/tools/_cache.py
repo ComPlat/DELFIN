@@ -151,7 +151,13 @@ def run_step_cached(
     On a hit the result is returned with ``data["_cache"] = "hit"``; on a miss it
     runs normally and the successful result is stored.
     """
+    from delfin.tools._registry import get as get_adapter
     from delfin.tools._runner import run_step
+
+    adapter = get_adapter(step_name)
+    if adapter is not None and not getattr(adapter, "cacheable", True):
+        return run_step(step_name, geometry=geometry, cores=cores,
+                        work_dir=work_dir, **kwargs)
 
     cache = cache or get_cache()
     key = cache_key(step_name, kwargs, geometry)

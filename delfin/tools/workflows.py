@@ -157,12 +157,15 @@ class WorkflowDescriptor(Application):
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "WorkflowDescriptor":
-        # Tolerate a plain serialized Application (no descriptor fields).
+        # Preserve the callable input/output contract as well as the descriptor.
+        application = Application.from_dict(data)
         return cls(
             name=data["name"],
             description=data.get("description", ""),
             version=str(data.get("delfin_application", data.get("version", "1"))),
             category=data.get("category", ""),
+            inputs=application.inputs,
+            outputs=application.outputs,
             kind=data.get("kind", "pipeline"),
             purpose=data.get("purpose", ""),
             entry=data.get("entry", ""),
@@ -576,6 +579,10 @@ def list_workflows(*, root: Optional[Path] = None) -> List[WorkflowDescriptor]:
     for app in list_applications().values():
         # A classic descriptor may share a short name, keep the pipeline one.
         if isinstance(app, WorkflowDescriptor):
+            # Classic descriptors are already listed above; pipeline descriptors
+            # carry their own contract and must remain discoverable as well.
+            if app.kind != "classic-control":
+                out.append(app)
             continue
         out.append(_as_descriptor(app))
     # 3. saved user workflows.

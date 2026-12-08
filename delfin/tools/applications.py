@@ -10,8 +10,8 @@ properties the template does not compute.  Define your own with
 from __future__ import annotations
 
 from delfin.tools._application import Application, OutputSpec, register_application
-from delfin.tools._spec import ParamSpec
 from delfin.tools._keys import key
+from delfin.tools._spec import ParamSpec
 from delfin.tools.templates import (
     classic_opt_freq,
     conformer_dG,
@@ -21,6 +21,7 @@ from delfin.tools.templates import (
     redox_potential,
     xtb_thermochemistry,
 )
+from delfin.xcfit.integration import register_workflow as _register_xc_workflow
 
 # A method input for the native-xTB workflows (GFN level, not a DFT functional).
 _XTB_METHOD = ParamSpec("method", "str", default="gfn2",
@@ -239,3 +240,6 @@ __all__ = [
     "conformer_dG_app",
     "full_workflow_app",
 ]
+
+# XC development is an opt-in numerical workflow; registration imports no engine.
+_register_xc_workflow()
