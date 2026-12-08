@@ -558,16 +558,24 @@ def render_grid(
 # column, and where the column stays ambiguous, say so instead of
 # picking the reading that happens to look plausible.
 
-# Noise a number may legitimately carry: whitespace (including the
-# non-breaking and narrow kinds a spreadsheet emits), currency symbols and
-# a currency code beside it. Nothing else — and that is the point. The
-# earlier rule stripped every character that was not a digit or separator,
-# which turned the document reference "R-001" into "-001" and read it as
-# the number -1. A whole column of references profiled as numeric, and in
-# a reconciliation "R-001" and "X-001" both became -1 and compared EQUAL:
-# two different records reported as agreeing.
+# Noise a number may legitimately carry: whitespace around it, currency
+# symbols and a currency code beside it. Nothing else — and that is the
+# point. The earlier rule stripped every character that was not a digit
+# or separator, which turned the document reference "R-001" into "-001"
+# and read it as the number -1. A whole column of references profiled as
+# numeric, and in a reconciliation "R-001" and "X-001" both became -1 and
+# compared EQUAL: two different records reported as agreeing.
 _CURRENCY_CODE_RE = re.compile(r"(?i)\b(?:eur|usd|chf|gbp|sfr)\b")
-_NUM_NOISE_RE = re.compile(r"[\s\u00a0\u202f\u2009€$£¥']")
+_CURRENCY_SIGN_RE = re.compile(r"[€$£¥]")
+# A space (the plain, non-breaking, narrow and thin kinds a spreadsheet
+# emits) or an apostrophe INSIDE a number groups its whole part in threes
+# — 1 234 567, 1'234.5 — and is nothing else. Stripped wherever it stood,
+# "1 2 3" was stored as 123, "12 34" as 1234 and "1'2'3" as 123, with no
+# note (measured 2026-12-08, review of PR #1007). One kind per number.
+_SPACE_GROUP_CHARS = " \u00a0\u202f\u2009'"
+_SPACE_GROUPED_RE = re.compile(
+    r"^(\d{1,3}(?:([ \u00a0\u202f\u2009'])\d{3})(?:\2\d{3})*)"
+    r"(?:[.,](\d+))?$")
 # Any run of digits, optionally broken by separators. Deliberately NOT
 # "1-3 digits then groups": that shape is right for 1.234,50 and wrong
 # for 1234.50, and rejecting the ungrouped form makes a plain numeric
@@ -594,10 +602,20 @@ def _digits_a_convention_reads(body: str) -> Optional[tuple[str, str]]:
     a bare "digits broken by separators" pattern and was read as 123,
     3122026, 19216811 and 123 (measured 2026-12-07 against PR #1007).
 
+    A space or an apostrophe is the third grouping layout, and the only
+    place either is read: ``1 234 567`` and ``1'234.5`` group in threes,
+    ``1 2 3`` and ``12 34`` do not and are two or three numbers, not one.
+
     None means neither convention reads it, so it is not a number's body at
     all. A body both conventions read (``1.234``) still returns a reading:
     which one applies is the column's question, not this function's.
     """
+    if any(ch in _SPACE_GROUP_CHARS for ch in body):
+        spaced = _SPACE_GROUPED_RE.match(body)
+        if spaced is None:
+            return None
+        whole, _group, fraction = spaced.groups()
+        return "".join(ch for ch in whole if ch.isdigit()), fraction or ""
     for decimal, group in ((".", ","), (",", ".")):
         if body.count(decimal) > 1:        # only grouping may repeat
             continue
@@ -630,11 +648,13 @@ def _numeric_body(value: Any) -> Optional[str]:
     back as a different number, with nothing saying so.
     """
     text = _CURRENCY_CODE_RE.sub("", str(value if value is not None else ""))
-    text = _NUM_NOISE_RE.sub("", text).strip()
-    if not text or not _NUMERIC_SHAPE_RE.match(text):
+    text = _CURRENCY_SIGN_RE.sub("", text).strip()
+    sign = text[:1] if text[:1] in ("+", "-") else ""
+    digits = text[len(sign):].strip()
+    text = sign + "".join(ch for ch in digits if ch not in _SPACE_GROUP_CHARS)
+    if not _NUMERIC_SHAPE_RE.match(text):
         return None
-    sign = text[0] if text[0] in "+-" else ""
-    reading = _digits_a_convention_reads(text[len(sign):])
+    reading = _digits_a_convention_reads(digits)
     if reading is None:
         return None
     if len("".join(reading).lstrip("0")) > _MAX_SIGNIFICANT_DIGITS:
@@ -2092,7 +2112,7 @@ def _column_is_numeric(ws, col_index: int, skip_row: int) -> bool:
     return seen > 0 and numeric * 2 > seen
 
 
-def _label_reason(text: str) -> str:
+def _label_reason(text: str, *, reading: bool = False) -> str:
     """Why ``text`` is a LABEL rather than a number, or "" when it may be one.
 
     A count or an amount arrives spelled as a model spells it, and some of
@@ -2101,15 +2121,26 @@ def _label_reason(text: str) -> str:
     (``4006381333931``). Stored as a number each of them loses characters —
     the leading zero, the plus sign — and nothing raises.
 
+    ``reading=True`` asks it for a value READ from a file for a total, where
+    only the leading zero marks a label — no figure is written as ``007``.
+    A plus sign there is the sign of a signed figure (a delta column of
+    ``+5`` and ``-3`` is where it occurs), and a twelve-digit integer is a
+    figure the read takes exactly: ``_numeric_body`` already refuses one
+    with more digits than a float holds. Writing, both stay text, because
+    a stored number changes what the cell shows — the plus is gone, and a
+    spreadsheet shows a number of more than eleven digits in its General
+    format as ``4.00638E+12``.
+
     The separators are not decided here. That is the column's question, and
     it is answered by ``detect_number_convention``; this asks only whether
     the text could be a number at all.
     """
+    text = text.strip()
     body = text[1:] if text[:1] in "+-" else text
-    if text.startswith("+"):
-        return "it carries a plus sign, as a phone number does"
     whole = body.split(".")[0].split(",")[0]
-    if len(whole.lstrip("0")) > 11:
+    if not reading and text.startswith("+"):
+        return "it carries a plus sign, as a phone number does"
+    if not reading and len(whole.lstrip("0")) > 11:
         return ("it has more than eleven digits before the separator, as a "
                 "barcode or an account number does")
     if len(whole) > 1 and whole.startswith("0"):
@@ -2150,8 +2181,8 @@ def _value_for_a_numeric_column(value: Any, column: str,
     if label:
         return value, (
             f"{text!r} is a label, not a number ({label}) — column "
-            f"{column!r} holds numbers, so it was stored as text and any "
-            "total over that column will report this row as unreadable.")
+            f"{column!r} holds numbers, so it was stored as text, which a "
+            "formula over that column leaves out as unreadable.")
     if not convention:
         convention, reason = detect_number_convention([text])
         if convention == AMBIGUOUS:
@@ -2251,9 +2282,59 @@ def _numbers_in_new_rows(rows: list) -> tuple[list, list[str]]:
         stored = [_value_for_a_numeric_column(v, label, convention=convention)
                   for _, v in texts]
         if any(note for _, note in stored):
+            # Said when a label is what keeps a column of figures text:
+            # ["+3", "-2", "+5"] stayed text with no note and SUM read 0
+            # (measured 2026-12-08). A column of words is text by intent.
+            labels = [v for (_, v), (_, note) in zip(texts, stored)
+                      if note and _label_reason(v)]
+            if labels and any(not note for _, note in stored):
+                notes.append(
+                    f"column {label!r} was stored as TEXT, so a formula over "
+                    f"it counts it as 0: {labels[0]!r} is a label, not a "
+                    f"number ({_label_reason(labels[0])}), and one column "
+                    "holds one kind. Send the values as numbers if the "
+                    "column is a figure.")
             continue
         for (i, _), (number, _note) in zip(texts, stored):
             rows[i][col] = int(number) if number == int(number) else number
+    return rows, notes
+
+
+def _numbers_in_appended_rows(ws: Any, rows: list) -> tuple[list, list[str]]:
+    """``(rows, notes)`` for rows appended below what ``ws`` already holds.
+
+    A sheet without data rows has nothing to say what its columns are, so
+    the rows are read as a new table's body would be -- below the sheet's
+    header, or as the whole table when the sheet is empty. Rows written
+    below a header-only sheet stayed text ("3", "4") because no column had
+    a number to call it numeric (measured 2026-12-08).
+
+    Otherwise each column is asked ONCE whether it holds numbers. Asked
+    per cell, ``_column_is_numeric`` rescanned up to 500 rows for every
+    value, and 1000 rows of 10 took 3.08 s against 0.26 s before the check
+    existed (measured 2026-12-08). The answer is the sheet as it stood
+    before these rows; a new row is empty, so there is no row to skip.
+    """
+    header = [c.value for c in next(ws.iter_rows(min_row=1, max_row=1),
+                                     ())]
+    blank = all(v is None or str(v).strip() == "" for v in header)
+    if blank and int(ws.max_row or 0) <= 1:
+        return _numbers_in_new_rows(rows)
+    if int(ws.max_row or 0) <= 1:
+        converted, notes = _numbers_in_new_rows([header, *rows])
+        return converted[1:], notes
+    rows = [list(r) for r in rows]
+    notes: list[str] = []
+    for col in range(max((len(r) for r in rows), default=0)):
+        if not _column_is_numeric(ws, col + 1, 0):
+            continue
+        label = (_fmt(header[col]) if col < len(header) else ""
+                 ) or column_letter(col + 1)
+        for r in rows:
+            if col < len(r):
+                r[col], note = _value_for_a_numeric_column(r[col], label)
+                if note:
+                    notes.append(note)
     return rows, notes
 
 
@@ -2423,17 +2504,22 @@ def edit_sheet(
         if append_records:
             header = _sheet_header(ws)
             named = {h.strip().lower(): i for i, h in enumerate(header) if h}
-            for record in append_records:
+            # Placed by name, converted as positional rows: one rule for
+            # both kinds of append.
+            width = max(named.values()) + 1
+            placed = [[None] * width for _ in append_records]
+            for record, row_values in zip(append_records, placed):
+                for column, value in record.items():
+                    row_values[named[str(column).strip().lower()]] = value
+            placed, record_notes = _numbers_in_appended_rows(ws, placed)
+            type_notes.extend(record_notes)
+            for record, row_values in zip(append_records, placed):
                 if not appended:
                     first_appended = int(ws.max_row or 0) + 1
                 target_row = int(ws.max_row or 0) + 1
-                for column, value in record.items():
+                for column in record:
                     col_index = named[str(column).strip().lower()] + 1
-                    if _column_is_numeric(ws, col_index, target_row):
-                        value, type_note = _value_for_a_numeric_column(
-                            value, str(column))
-                        if type_note:
-                            type_notes.append(type_note)
+                    value = row_values[col_index - 1]
                     ws.cell(row=target_row, column=col_index).value = value
                     if isinstance(value, str) and value.startswith("="):
                         wrote_formula = True
@@ -2451,8 +2537,9 @@ def edit_sheet(
             if not isinstance(new_row, (list, tuple)):
                 raise OfficeError(
                     f"each appended row must be a list, got {new_row!r}")
-        if new_sheet and append_rows:
-            append_rows, new_notes = _numbers_in_new_rows(append_rows)
+        if append_rows:
+            append_rows, new_notes = _numbers_in_appended_rows(
+                ws, append_rows)
             type_notes.extend(new_notes)
         for new_row in append_rows or []:
             # An empty new sheet reports max_row 1, yet append writes its
@@ -2462,16 +2549,6 @@ def edit_sheet(
                        else int(ws.max_row or 0) + 1)
             if not appended:
                 first_appended = _target
-            if not new_sheet:
-                # Same hazard as a changed cell: a number column stays one.
-                new_row = list(new_row)
-                for _i, _v in enumerate(new_row):
-                    if _column_is_numeric(ws, _i + 1, _target):
-                        new_row[_i], type_note = _value_for_a_numeric_column(
-                            _v, _fmt(ws.cell(row=1, column=_i + 1).value)
-                            or column_letter(_i + 1))
-                        if type_note:
-                            type_notes.append(type_note)
             ws.append(list(new_row))
             for _c, _v in enumerate(new_row, start=1):
                 appended_cells.append({
@@ -2547,11 +2624,15 @@ def create_sheet(
 
     A value sent as text becomes a NUMBER when, and only when, one
     convention reads it unambiguously: at most one decimal separator, and
-    a separator that repeats groups the whole part in threes. ``1.2.3``
-    (a version), ``3.12.2026`` (a date), ``192.168.1.1`` (an address),
-    ``1,2,3`` (a list) and ``007``/``+49721`` (labels) stay text, and the
-    notes say why. A value with more digits than a float holds also stays
-    text, because storing it would store a different number.
+    a separator that repeats groups the whole part in threes; a space or an
+    apostrophe only groups in threes (``1 234 567``, ``1'234.5``).
+    ``1.2.3`` (a version), ``3.12.2026`` (a date), ``192.168.1.1`` (an
+    address), ``1,2,3`` (a list), ``12 34`` (two numbers) and
+    ``007``/``+49721`` (labels) stay text, and so does the rest of their
+    column: one column holds one kind. When a label is what keeps a column
+    of figures text, the notes say so. A value with more digits than a
+    float holds also stays text, because storing it would store a
+    different number.
 
     Row 0 is treated as a header and stays text unless EVERY cell of it is
     numeric — then the table has no header and row 0 is data. A single
@@ -2914,15 +2995,14 @@ def sum_column(
             bucket = groups.setdefault(key, [0.0, 0, 0])
         parsed = parse_number(raw, chosen)
         if parsed is not None and isinstance(raw, str):
-            # The same rule the write path holds: a label ("007", "+49721")
-            # is not a number that happens to parse — it is a postcode or
-            # an article number whose characters a numeric read discards.
-            # The write path kept it text and said so; this total honours
-            # that note by naming the row unreadable instead of silently
-            # summing the number the label hides (measured 2026-12-08: the
-            # probe's total read two "007" rows as 14.0 and the note had
-            # promised them unreadable).
-            if _label_reason(raw):
+            # The label rule the write path holds, asked as a read: "007"
+            # is a postcode or an article number whose leading zero a
+            # numeric read discards, so the row is named, not summed (the
+            # probe's total read two "007" rows as 14.0, measured
+            # 2026-12-08). A plus sign and a long integer are figures on a
+            # read -- "+5" in a delta column was skipped and moved the
+            # total from 3 to -2 -- see _label_reason.
+            if _label_reason(raw, reading=True):
                 skipped.append(_fmt(raw))
                 labels.append(_fmt(raw))
                 if bucket is not None:
@@ -2967,10 +3047,10 @@ def sum_column(
         shown = ", ".join(labels[:3])
         notes.append(
             f"{len(labels)} value(s) in {column!r} are labels, not numbers "
-            f"({shown}) — they parse as digits, but the characters a number "
-            "discards (a leading zero, a plus sign) are the point. They are "
-            "NOT in the total. Same rule the write path holds when it keeps "
-            "them as text.")
+            f"({shown}) — they parse as digits, but the leading zero a number "
+            "discards is the point, as in a postcode or an article number. "
+            "They are NOT in the total. Same rule the write path holds when "
+            "it keeps them as text.")
     if blank:
         notes.append(f"{blank} row(s) have no value in this column.")
     if chosen == DECIMAL_COMMA:

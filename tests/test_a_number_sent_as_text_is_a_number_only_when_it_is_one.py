@@ -271,6 +271,10 @@ def test_a_total_reports_a_label_row_unreadable_not_its_hidden_number(
     holds: ``_label_reason`` decides, and a label is skipped with its
     reason, never summed. Driven through ``sum_column``, the entry point
     ``_execute_sum_column`` calls.
+
+    On a read only the leading zero marks a label (section 14): the
+    postcode ``01234`` is the second label here, where a phone number with
+    its plus sign stood before the read path took the plus as a sign.
     """
     book = tmp_path / "labels.xlsx"
     O.create_sheet(
@@ -278,11 +282,11 @@ def test_a_total_reports_a_label_row_unreadable_not_its_hidden_number(
                ["A-001", "3"],
                ["A-002", "5"],
                ["A-003", "007"],
-               ["A-004", "+49721"]])
+               ["A-004", "01234"]])
     result = O.sum_column(book, "Betrag")
     # The labels are named as unreadable, not summed:
     assert "007" in result["skipped"], result["skipped"]
-    assert "+49721" in result["skipped"], result["skipped"]
+    assert "01234" in result["skipped"], result["skipped"]
     # Only the two real amounts are in the total:
     assert result["total"] == pytest.approx(8.0)
     assert result["counted"] == 2
@@ -490,3 +494,169 @@ def test_the_side_that_wins_is_named_first(tmp_path):
     assert convention == O.AMBIGUOUS
     assert "2 value(s) look like decimal_comma (1.234,50)" in why, why
     assert "1 like decimal_point (1,234.50)" in why, why
+
+
+# ---------------------------------------------------------------------------
+# 12. A space or an apostrophe inside a number only groups its thousands
+#
+# Measured 2026-12-08 in the review of this change: the noise rule stripped
+# a space and an apostrophe wherever they stood, so "1 2 3" was stored as
+# 123 and "12 34" as 1234, with no note. Before the change those cells
+# stayed text.
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("sent", [
+    pytest.param("1 2 3", id="three-numbers"),
+    pytest.param("12 34", id="two-numbers"),
+    pytest.param("1'2'3", id="apostrophes-not-in-threes"),
+    pytest.param("1 23 456", id="a-group-of-two"),
+    pytest.param("1234 567", id="a-head-of-four"),
+    pytest.param("1 234 567", id="two-kinds-of-space"),
+])
+def test_a_space_that_does_not_group_thousands_keeps_the_text(tmp_path, sent):
+    p = tmp_path / "w.xlsx"
+    O.create_sheet(p, [["Wert"], [sent], [sent]])
+    assert _rows(p)[1:] == [[sent], [sent]], f"{sent!r} was stored as a number"
+
+
+@pytest.mark.parametrize("sent,stored", [
+    pytest.param("1 234 567", 1234567, id="spaces-in-threes"),
+    pytest.param("1 234", 1234, id="narrow-no-break-space"),
+    pytest.param("1'234.5", 1234.5, id="swiss-apostrophe"),
+    pytest.param("1 234,56", 1234.56, id="spaces-and-a-decimal-comma"),
+    pytest.param("€ 12,50", 12.5, id="a-currency-sign-and-a-space"),
+    pytest.param("1.234,56", 1234.56, id="german-grouping"),
+    pytest.param("1,234,567.89", 1234567.89, id="english-grouping"),
+])
+def test_a_space_that_groups_thousands_is_still_a_number(tmp_path, sent,
+                                                        stored):
+    """The control: the same rule must not cost a grouped figure."""
+    p = tmp_path / "w.xlsx"
+    O.create_sheet(p, [["Wert"], [sent], [sent]])
+    assert _rows(p)[1:] == [[stored], [stored]], (
+        f"{sent!r} did not survive as a number")
+
+
+def test_a_total_does_not_read_two_numbers_as_one(tmp_path):
+    """The read path asks the same body question: ``12 34`` is not 1234."""
+    p = tmp_path / "w.csv"
+    p.write_text("Wert\n12 34\n5\n", encoding="utf-8")
+    result = O.sum_column(p, "Wert")
+    assert result["total"] == pytest.approx(5.0), result
+    assert "12 34" in result["skipped"], result["skipped"]
+
+
+# ---------------------------------------------------------------------------
+# 13. An append asks each column once, not each cell
+#
+# Measured 2026-12-08: 1000 appended rows of 10 took 3.08 s against 0.26 s
+# before the change, because the column check scanned up to 500 rows for
+# every cell. Counted here, not timed: a call count does not depend on the
+# machine.
+# ---------------------------------------------------------------------------
+
+def _count_column_checks(monkeypatch):
+    calls = []
+    real = O._column_is_numeric
+
+    def counting(ws, col_index, skip_row):
+        calls.append(col_index)
+        return real(ws, col_index, skip_row)
+
+    monkeypatch.setattr(O, "_column_is_numeric", counting)
+    return calls
+
+
+def test_appended_rows_ask_each_column_once(tmp_path, monkeypatch):
+    p = tmp_path / "w.xlsx"
+    O.create_sheet(p, [["A", "B", "C", "D"], [1, 2, 3, 4]])
+    calls = _count_column_checks(monkeypatch)
+    O.edit_sheet(p, append_rows=[[str(i)] * 4 for i in range(200)])
+    assert sorted(calls) == [1, 2, 3, 4], (
+        f"{len(calls)} column checks for 4 columns")
+    assert _rows(p)[-1] == [199] * 4, "the rows were not converted"
+
+
+def test_appended_records_ask_each_column_once(tmp_path, monkeypatch):
+    p = tmp_path / "w.xlsx"
+    O.create_sheet(p, [["A", "B"], [1, 2]])
+    calls = _count_column_checks(monkeypatch)
+    O.edit_sheet(p, append_records=[{"A": str(i), "B": str(i)}
+                                    for i in range(200)])
+    assert sorted(calls) == [1, 2], f"{len(calls)} column checks for 2 columns"
+    assert _rows(p)[-1] == [199, 199], "the records were not converted"
+
+
+# ---------------------------------------------------------------------------
+# 14. On a read, a plus sign is a sign and a long integer is a figure
+#
+# Measured 2026-12-08: a CSV delta column "+5, -3, 1" totalled -2 (the "+5"
+# skipped as a phone number; 3 before the change), a twelve-digit figure was
+# left out, and "  007" was summed because the label check saw the spaces.
+# ---------------------------------------------------------------------------
+
+def _csv_total(tmp_path, column, text):
+    p = tmp_path / "t.csv"
+    p.write_text(text, encoding="utf-8")
+    return O.sum_column(p, column)
+
+
+def test_a_plus_sign_on_a_read_is_a_signed_figure(tmp_path):
+    result = _csv_total(tmp_path, "Delta", "Delta\n+5\n-3\n1\n")
+    assert result["total"] == pytest.approx(3.0), result
+    assert result["skipped"] == [], result["skipped"]
+
+
+def test_a_twelve_digit_integer_on_a_read_is_in_the_total(tmp_path):
+    """The read takes it exactly; refusing it would drop a real row."""
+    result = _csv_total(tmp_path, "Big", "Big\n123456789012\n1\n")
+    assert result["total"] == pytest.approx(123456789013.0), result
+    assert result["skipped"] == [], result["skipped"]
+
+
+def test_a_leading_zero_behind_spaces_is_still_a_label(tmp_path):
+    result = _csv_total(tmp_path, "Pad", "Pad\n5\n\"  007\"\n")
+    assert result["total"] == pytest.approx(5.0), result
+    assert [s.strip() for s in result["skipped"]] == ["007"], result
+
+
+# ---------------------------------------------------------------------------
+# 15. A label that keeps a column of figures text says so
+# ---------------------------------------------------------------------------
+
+def test_a_label_that_keeps_a_new_column_text_is_named(tmp_path):
+    """``["+3", "-2", "+5"]`` stayed text with no note; SUM then read 0."""
+    p = tmp_path / "w.xlsx"
+    out = O.create_sheet(p, [["Delta"], ["+3"], ["-2"], ["+5"]])
+    assert _rows(p)[1:] == [["+3"], ["-2"], ["+5"]]
+    note = " ".join(out["notes"])
+    assert "'Delta'" in note and "TEXT" in note and "'+3'" in note, note
+
+
+def test_a_column_of_words_needs_no_note(tmp_path):
+    """The control: a column with no figure in it is text by intent."""
+    p = tmp_path / "w.xlsx"
+    out = O.create_sheet(p, [["Item", "Code"], ["a", "007"], ["b", "008"]])
+    assert out["notes"] == [], out["notes"]
+
+
+# ---------------------------------------------------------------------------
+# 16. Rows below a header-only sheet are a new table's body
+#
+# Measured 2026-12-08: "3" and "4" appended below a header stayed text, as
+# no column held a number yet to call it numeric.
+# ---------------------------------------------------------------------------
+
+def test_rows_appended_below_a_header_only_sheet_become_numbers(tmp_path):
+    p = tmp_path / "w.xlsx"
+    O.create_sheet(p, [["Tag", "Wert"]])
+    O.edit_sheet(p, append_rows=[["Mo", "3"], ["Di", "4"]])
+    assert _rows(p) == [["Tag", "Wert"], ["Mo", 3], ["Di", 4]]
+
+
+def test_records_appended_below_a_header_only_sheet_become_numbers(tmp_path):
+    p = tmp_path / "w.xlsx"
+    O.create_sheet(p, [["Tag", "Wert"]])
+    O.edit_sheet(p, append_records=[{"Tag": "Mo", "Wert": "3"},
+                                    {"Tag": "Di", "Wert": "4"}])
+    assert _rows(p) == [["Tag", "Wert"], ["Mo", 3], ["Di", 4]]
